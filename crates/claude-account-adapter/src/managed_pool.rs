@@ -289,6 +289,29 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
         ))
     }
 
+    /// A fork only needs the worker on the parent's profile. Keep the reservation
+    /// through dispatch without placing the parent or opening a load fence.
+    pub async fn fork_worker(
+        &self,
+        session: &SessionRef,
+        spawner: &dyn ClaudeWorkerSpawner<D>,
+    ) -> Result<(D, Option<G>), ClaudePoolError> {
+        if let Some((profile, epoch)) = self.placement(session)? {
+            self.accounts
+                .admit_dispatch(session, profile, epoch)
+                .await?;
+            let state = self.state();
+            let worker = state
+                .live_worker(profile)
+                .filter(|w| w.epoch == epoch)
+                .ok_or(ClaudePoolError::WorkerExited)?;
+            return Ok((worker.door.clone(), None));
+        }
+        let (profile, reservation) = self.accounts.acquire_pinned(session).await?;
+        let (door, _) = self.worker_for(profile, spawner).await?;
+        Ok((door, Some(reservation)))
+    }
+
     /// Admit a load of a pinned session. `None` when it is already live on its
     /// worker. Otherwise the pinned profile must still be able to serve it; the
     /// session is placed on that profile's worker, started if none is running, and

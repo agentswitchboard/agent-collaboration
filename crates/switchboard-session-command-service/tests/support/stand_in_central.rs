@@ -10,6 +10,7 @@ use workspace_ids::CentralSessionId;
 /// it records every title it took and every fork it registered.
 #[derive(Default)]
 pub struct StandInCentral {
+    pub agent: Mutex<std::sync::Weak<super::MadeUpAgent>>,
     pub ends: std::sync::atomic::AtomicUsize,
     pub fork_binding_hold: Mutex<Option<Arc<CallHold>>>,
     state: Mutex<CentralState>,
@@ -68,6 +69,13 @@ impl CentralSessionCommandPort for StandInCentral {
         ready(if self.state().refuse_registrations {
             Err(CentralRefused("offline".into()))
         } else {
+            if let Some(agent) = self.agent.lock().expect("agent").upgrade() {
+                agent.end_turn();
+                agent.set_loaded(false);
+                agent.refuse_new_work(
+                    switchboard_session_payloads::CommandRefusalCode::SessionArchived,
+                );
+            }
             Ok(switchboard_session_command_service::ArchiveOutcome::Archived)
         })
     }

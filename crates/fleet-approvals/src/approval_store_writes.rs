@@ -82,7 +82,8 @@ pub(crate) fn plan_approval_state_change(
             context.now,
         )]),
         (ApprovalState::Unraised, ApprovalState::Waiting { saved }) => {
-            let destination_id = ApprovalDestinationRowId::mint(context.ids)?;
+            let destination_id =
+                ApprovalDestinationRowId::mint(context.ids, saved.window.raised_at())?;
             let mut writes = vec![
                 plan_first_save(row_id, scope, saved)?,
                 plan_destination(
@@ -107,8 +108,8 @@ pub(crate) fn plan_approval_state_change(
             Ok(writes)
         }
         (ApprovalState::Waiting { saved }, ApprovalState::Waiting { saved: next }) => {
-            let destination_id = ApprovalDestinationRowId::mint(context.ids)?;
             let changed_at = context.now.max(saved.window.raised_at());
+            let destination_id = ApprovalDestinationRowId::mint(context.ids, changed_at)?;
             Ok(vec![
                 plan_forward_waiting(row_id, scope, saved, changed_at)?,
                 plan_destination(

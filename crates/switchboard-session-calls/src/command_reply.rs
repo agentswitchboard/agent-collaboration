@@ -57,6 +57,7 @@ wire_enum! {
     pub enum CommandEnding {
         CompactionStarted { event_number: u64, turn_id: TurnId },
         Closed { event_number: u64 },
+        Reopened { event_number: u64 },
         Archived { event_number: u64 },
         /// Saved as received; it acts at once (R61).
         Received { event_number: u64 },

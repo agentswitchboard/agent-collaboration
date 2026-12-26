@@ -58,6 +58,10 @@ async fn close_forgets_send_now_before_a_later_stop() {
                 .iter()
                 .all(|e| e.state == WaitingState::Paused)
         );
+        assert!(matches!(
+            issue(&rig, &session, Action::ReopenSession).await,
+            Ending::Reopened { .. }
+        ));
         compact(&rig, &session).await;
         stop(&rig, &session).await;
         if release_other {
@@ -115,15 +119,16 @@ async fn release_never_loads_an_archived_or_externally_ended_session() {
             rig.agent.end_turn();
             rig.agent.set_loaded(false);
             rig.directory.settle(&session.address.session_id);
+            rig.agent.refuse_new_work(Reason::SessionEnded);
         }
         let before = rig.agent.calls();
         for action in [Action::ResumeQueue, release(&id, 1)] {
             assert!(matches!(
                 issue(&rig, &session, action).await,
                 Ending::Refused {
-                    reason: Reason::SessionEnded,
+                    reason,
                     ..
-                }
+                } if reason == if archived_here {Reason::SessionArchived} else {Reason::SessionEnded}
             ));
             assert_eq!(rig.agent.calls(), before);
         }
@@ -268,7 +273,7 @@ async fn reconnect_after_close(refused: bool) {
     use crate::support::authority_feed::{snapshot, sync};
     use crate::support::command_rig::{driver_in, person};
     use central_link_protocol::ticket_authority_feed::AuthorityFloor;
-    use switchboard_session_command_service::CloseOutcome;
+    use switchboard_session_command_service::ControlOutcome;
     use switchboard_session_ports::test_support::fixture_feed_epoch;
 
     let rig = Rig::open().await;
@@ -286,7 +291,9 @@ async fn reconnect_after_close(refused: bool) {
     sync(&rig.feed, partial);
     let sender = driver_in(reconnect_id(), person(2), &workspace(1));
     if refused {
-        *rig.agent.daily.close.lock().expect("close") = Some(CloseOutcome::Refused);
+        *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+            switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+        ));
     }
     let request = rig.command(&session, &rig.new_request_id(), Action::CloseSession);
     let answer = rig.ending(&sender, request).await;
@@ -294,7 +301,7 @@ async fn reconnect_after_close(refused: bool) {
         assert!(matches!(
             answer,
             Ending::Refused {
-                reason: Reason::CloseRefused,
+                reason: Reason::PermissionWithdrawn,
                 ..
             }
         ));

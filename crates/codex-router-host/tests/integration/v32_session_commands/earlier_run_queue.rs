@@ -402,3 +402,64 @@ async fn a_prompt_keeps_its_place_while_its_session_record_cannot_be_had() {
         rig.shutdown().await;
     }
 }
+
+/// A known saved close prevents a claim. A missing or unreadable record
+/// instead leaves the unsent entry handed back and paused (D47, D204).
+#[tokio::test]
+async fn saved_close_and_record_read_failure_keep_distinct_queue_receipts() {
+    use switchboard_session_payloads::CommandRefusalCode;
+
+    for (change, reason) in [
+        (
+            "UPDATE provider_session_records SET requested_policy_json = '!' || requested_policy_json",
+            CommandRefusalCode::SessionStateChanged,
+        ),
+        (
+            "UPDATE provider_session_records SET target_session_id = '!' || target_session_id",
+            CommandRefusalCode::HistoryNotRestored,
+        ),
+    ] {
+        let rig = super::commands::start(FixtureAgent::HeldQueue, 1).await;
+        let session = rig.session(1);
+        let first = keep_waiting(&rig, &session, FIRST).await;
+        let mut expected = rig.waiting(&session).await;
+        rig.alter_file(
+            "operations.sqlite",
+            "UPDATE provider_session_records SET desired_state = 'closed', closed_at_ms = 1",
+        )
+        .await;
+        rig.service.dispatch_waiting(&session.key).await;
+        assert_eq!(rig.waiting(&session).await, expected);
+        rig.alter_file(
+            "operations.sqlite",
+            "UPDATE provider_session_records SET desired_state = 'open', closed_at_ms = NULL",
+        )
+        .await;
+        rig.alter_file("operations.sqlite", change).await;
+        rig.service.dispatch_waiting(&session.key).await;
+        let events = rig
+            .writer
+            .request_events(&session.key, first.as_str())
+            .await
+            .expect("events");
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.record.payload,
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::HandedBack { reason: saved, .. }
+                } if *saved == reason
+            )),
+            "missing {reason:?} hand-back: {events:?}"
+        );
+        let entry = expected.first_mut().expect("waiting entry");
+        entry.version += 2;
+        entry.state = WaitingState::Paused;
+        assert_eq!(rig.waiting(&session).await, expected);
+        assert!(
+            !rig.output_signal_path()
+                .with_file_name("prompts.jsonl")
+                .exists()
+        );
+        rig.shutdown().await;
+    }
+}

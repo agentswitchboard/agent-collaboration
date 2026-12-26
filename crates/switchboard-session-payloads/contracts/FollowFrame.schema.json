@@ -286,10 +286,10 @@
       "oneOf": [
         {
           "enum": [
+            "sessionClosed",
+            "sessionArchived",
             "compactUnsupported",
-            "closeRefused",
-            "sessionEnded",
-            "sessionArchived"
+            "sessionEnded"
           ],
           "type": "string"
         },

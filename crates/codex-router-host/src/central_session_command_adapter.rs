@@ -21,21 +21,22 @@ impl CentralSessionCommandPort for HostSessionCommandAdapter {
             let registration = slot
                 .get()
                 .ok_or_else(|| CentralRefused("registration unavailable".into()))?;
-            registration
+            let ending = registration
                 .archive_session(&target, generation)
                 .await
-                .map(|ending| match ending {
-                    ProviderSessionEnding::Settled {
-                        settlement:
-                            StoredSessionSettlement::Ended {
-                                cause: StoredEndCause::EndedForGood {},
-                                ..
-                            },
-                        ..
-                    } => ArchiveOutcome::Archived,
-                    _ => ArchiveOutcome::EndedElsewhere,
-                })
-                .map_err(|_| CentralRefused("archive not settled".into()))
+                .map_err(|_| CentralRefused("archive not settled".into()))?;
+            self.supervisor.retirement_callback()(target).await;
+            Ok(match ending {
+                ProviderSessionEnding::Settled {
+                    settlement:
+                        StoredSessionSettlement::Ended {
+                            cause: StoredEndCause::EndedForGood {},
+                            ..
+                        },
+                    ..
+                } => ArchiveOutcome::Archived,
+                _ => ArchiveOutcome::EndedElsewhere,
+            })
         })
     }
 

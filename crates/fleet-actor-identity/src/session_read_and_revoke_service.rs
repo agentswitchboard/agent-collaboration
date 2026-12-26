@@ -69,7 +69,9 @@ where
             .await?;
         match receipt {
             SessionReceipt::Revoke(reply) => Ok(SessionCallOutcome::Answered(reply)),
-            SessionReceipt::Register(_)
+            SessionReceipt::Close(_)
+            | SessionReceipt::Reopen(_)
+            | SessionReceipt::Register(_)
             | SessionReceipt::SecretConfirmed
             | SessionReceipt::Reattach(_)
             | SessionReceipt::End(_) => {
@@ -319,7 +321,9 @@ where
         enrollment_cache: &mut BTreeMap<(String, String), Option<EngineTime>>,
     ) -> Result<RegisteredSessionRecord, StoreFailure> {
         let enrollment_ended_at = match &state {
-            SessionState::Active(session) | SessionState::Detached { session, .. } => {
+            SessionState::Active(session)
+            | SessionState::Closed { session, .. }
+            | SessionState::Detached { session, .. } => {
                 let machine_id = &session.attachment.machine_id;
                 let enrollment_id = &session.attachment.enrollment_id;
                 let key = (
@@ -358,7 +362,9 @@ where
         state: &SessionState,
     ) -> Result<Option<EngineTime>, StoreFailure> {
         match state {
-            SessionState::Active(session) | SessionState::Detached { session, .. } => {
+            SessionState::Active(session)
+            | SessionState::Closed { session, .. }
+            | SessionState::Detached { session, .. } => {
                 self.enrollment_ended_at(
                     &session.attachment.machine_id,
                     &session.attachment.enrollment_id,
@@ -382,7 +388,9 @@ where
 
 fn enrollment_key(state: &SessionState) -> Option<(MachineId, EnrollmentId)> {
     match state {
-        SessionState::Active(session) | SessionState::Detached { session, .. } => Some((
+        SessionState::Active(session)
+        | SessionState::Closed { session, .. }
+        | SessionState::Detached { session, .. } => Some((
             session.attachment.machine_id.clone(),
             session.attachment.enrollment_id.clone(),
         )),
@@ -407,6 +415,9 @@ fn recipient_standing_for_state(state: SessionState, allowed: bool) -> SessionRe
             session_id: session.launch.session_id,
         },
         SessionState::Ended { .. } => SessionRecipientStanding::Ended,
+        SessionState::Closed { session, .. } => SessionRecipientStanding::Closed {
+            session_id: session.launch.session_id,
+        },
         SessionState::Active(session) if allowed => SessionRecipientStanding::Live {
             session_id: session.launch.session_id,
         },

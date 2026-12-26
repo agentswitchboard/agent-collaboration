@@ -33,14 +33,29 @@ impl CommandAgentPort for AgentWithRunningTurn {
             switchboard_session_command_service::CompactOutcome::Unsupported,
         ))
     }
-    fn close_session<'a>(
+    fn save_control<'a>(
         &'a self,
-        _session: &'a SessionLogKey,
-        _sender: switchboard_session_command_service::CommandSender,
-    ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
+        _: &'a SessionLogKey,
+        _: switchboard_session_command_service::SessionControl,
+    ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
         Box::pin(std::future::ready(
-            switchboard_session_command_service::CloseOutcome::Refused,
+            switchboard_session_command_service::ControlOutcome::Lost,
         ))
+    }
+    fn check_saved_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        _: switchboard_session_command_service::SavedSessionCommand,
+    ) -> PortCall<
+        'call,
+        Result<
+            switchboard_session_command_service::SavedAdmission,
+            switchboard_session_payloads::CommandRefusalCode,
+        >,
+    > {
+        Box::pin(std::future::ready(Ok(
+            switchboard_session_command_service::SavedAdmission::Allowed,
+        )))
     }
 
     fn live_state<'call>(

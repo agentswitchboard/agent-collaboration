@@ -104,7 +104,14 @@ async fn reading_makes_every_unsettled_message_seen_and_leaves_the_others_alone(
         for (before, shown, becomes_seen) in [
             (DirectHandoff::Waiting, true, true),
             (DirectHandoff::NotKnown, true, true),
-            (DirectHandoff::NotSeen, true, true),
+            (DirectHandoff::NotSeen { reason: None }, true, true),
+            (
+                DirectHandoff::NotSeen {
+                    reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+                },
+                true,
+                true,
+            ),
             (recorded, true, false),
             (still_owed, true, false),
             (refused, false, false),
@@ -152,7 +159,7 @@ async fn reading_makes_every_unsettled_message_seen_and_leaves_the_others_alone(
             assert!(failures.is_empty(), "{failures:?}");
         }
     }
-    assert_eq!((read_as_seen, left_alone), (6, 6));
+    assert_eq!((read_as_seen, left_alone), (8, 6));
 }
 
 /// The inbox shows wakes too. A wake owes its session a turn, and reading its text must not

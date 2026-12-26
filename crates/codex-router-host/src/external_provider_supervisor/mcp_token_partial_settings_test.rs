@@ -272,7 +272,6 @@ async fn late_close_waiter_after_successor_restore_preserves_gen2_hop1_token_and
         op_close,
         target.clone(),
         true,
-        None,
     ));
     tokio::select! {
         biased;

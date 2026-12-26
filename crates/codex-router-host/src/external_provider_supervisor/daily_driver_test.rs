@@ -73,7 +73,7 @@ async fn archive_reopens_after_erasure_and_retries_without_a_second_end() {
     Box::pin(run_driver(DriverScenario::InterruptedArchive)).await
 }
 #[tokio::test]
-async fn refused_close_is_not_reported_as_closed() {
+async fn agent_close_refusal_does_not_undo_a_saved_close() {
     Box::pin(run_driver(DriverScenario::RefuseClose)).await
 }
 #[tokio::test]
@@ -412,16 +412,7 @@ async fn run_driver(scenario: DriverScenario) {
             drop(peer);
             let closed = close.await;
             if matches!(scenario, DriverScenario::RefuseClose) {
-                assert!(
-                    matches!(
-                        closed,
-                        Ending::Refused {
-                            reason: Reason::CloseRefused,
-                            ..
-                        }
-                    ),
-                    "{closed:?}"
-                );
+                assert!(matches!(closed, Ending::Closed { .. }), "{closed:?}");
                 assert!(directory.locate(&session_id).await.is_some());
                 supervisor.shutdown().await.unwrap();
                 let _ = mac.system.close().await;

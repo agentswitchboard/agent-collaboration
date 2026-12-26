@@ -142,16 +142,16 @@ async fn owner_door_uses_the_real_acp_connection_for_restore_prompt_and_close() 
         }
     ));
     snapshots
-        .wait_for(|snapshot| snapshot.projection.state == SessionState::Closed)
+        .wait_for(|snapshot| snapshot.projection.state == SessionState::Unloaded)
         .await
-        .expect("confirmed terminal projection");
+        .expect("confirmed run release");
     while !owner.publications_settled_for_test() {
         tokio::task::yield_now().await;
     }
     assert_eq!(owner.save_status_for_test().lost, 0);
     assert_eq!(
         hub.live_state(&board).await.expect("hub projection"),
-        SessionState::Closed
+        SessionState::Unloaded
     );
     let recorded: serde_json::Value =
         serde_json::from_slice(&std::fs::read(wire_receipt).expect("wire receipt"))

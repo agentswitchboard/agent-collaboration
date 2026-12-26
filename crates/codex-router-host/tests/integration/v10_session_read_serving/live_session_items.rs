@@ -102,7 +102,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         .expect("a baseline frame");
     let baseline_items = baseline["params"]["frame"]["items"]
         .as_array()
-        .expect("baseline items");
+        .unwrap_or_else(|| panic!("expected baseline items, got {baseline}"));
     let mut earlier: Vec<String> = baseline_items
         .iter()
         .filter_map(|item| item["id"].as_str().map(str::to_owned))

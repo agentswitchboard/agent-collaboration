@@ -13,7 +13,36 @@ impl SessionCommandService {
         let state = &mut *guard;
         let request_id = request.request_id.to_string();
         let digest = command_digest(&request);
-        if let Some(answer) = self.repeat(state, admitted, &request_id, &digest).await {
+        let previous = self.repeat(state, admitted, &request_id, &digest).await;
+        let archive = matches!(request.action, CommandAction::ArchiveSession);
+        if let Some(answer) = &previous
+            && !(archive && matches!(answer, CommandEnding::MayHaveHappened { .. }))
+        {
+            return answer.clone();
+        }
+        let command = saved_command(&request.action);
+        let desired = match self
+            .core
+            .agent
+            .check_saved_state(&admitted.log_key, command)
+            .await
+        {
+            Ok(desired) => desired,
+            Err(reason) => return previous.unwrap_or_else(|| unrecorded(reason)),
+        };
+        if matches!(request.action, CommandAction::ReopenSession)
+            && matches!(desired, crate::SavedAdmission::ReopeningClosed)
+            && !self.core.park_closed_queue(state, &admitted.log_key).await
+        {
+            return unrecorded(CommandRefusalCode::RecordingBehind);
+        }
+        if archive && desired == crate::SavedAdmission::CompletingArchive {
+            return self
+                .complete_saved_archive(state, admitted, &request, previous)
+                .await
+                .unwrap_or_else(|| unrecorded(CommandRefusalCode::SessionArchived));
+        }
+        if let Some(answer) = previous {
             return answer;
         }
         let is_prompt = matches!(
@@ -147,6 +176,7 @@ impl SessionCommandService {
             CommandAction::CompactSession => {
                 core.compact(state, admitted, &request_id, &digest).await
             }
+            CommandAction::ReopenSession => core.reopen(admitted, &request_id, &digest).await,
             CommandAction::CloseSession | CommandAction::ArchiveSession => {
                 core.close_or_archive(
                     state,
@@ -179,29 +209,24 @@ impl SessionCommandService {
 impl SessionCommandService {
     /// A lost End reply can leave a settled registration with unfinished local work.
     /// Finish it once, without reopening a session or sending another End.
-    pub(super) async fn archived_command(
+    async fn complete_saved_archive(
         &self,
         state: &mut OwnerState,
         admitted: &Admitted,
         request: &CommandRequest,
+        previous: Option<CommandEnding>,
     ) -> Option<CommandEnding> {
         let id = request.request_id.as_str();
         let digest = command_digest(request);
-        let previous = self.repeat(state, admitted, id, &digest).await;
-        // Only the local completion of an interrupted archive may write again.
-        if !matches!(request.action, CommandAction::ArchiveSession) {
-            return Some(previous.unwrap_or_else(|| unrecorded(CommandRefusalCode::SessionEnded)));
-        }
-        if !matches!(previous, None | Some(CommandEnding::MayHaveHappened { .. })) {
-            return previous;
-        }
         match self
             .core
             .writer
             .completed_archive(&admitted.head.session_log_id)
             .await
         {
-            Err(_) => return previous,
+            Err(_) => {
+                return previous.or_else(|| Some(unrecorded(CommandRefusalCode::RecordingBehind)));
+            }
             Ok(Some(_)) => {
                 return Some(
                     previous.unwrap_or_else(|| unrecorded(CommandRefusalCode::SessionEnded)),
@@ -232,5 +257,27 @@ impl SessionCommandService {
             return None;
         }
         Some(self.core.finish_archive(state, admitted, id, claim).await)
+    }
+}
+
+fn saved_command(action: &CommandAction) -> crate::SavedSessionCommand {
+    use crate::SavedSessionCommand as Saved;
+    match action {
+        CommandAction::AutoPrompt { .. }
+        | CommandAction::ExplicitStart { .. }
+        | CommandAction::RewindSession => Saved::Prompt,
+        CommandAction::ExplicitSteer { .. } => Saved::Steer,
+        CommandAction::QueuePrompt { .. }
+        | CommandAction::SendQueuedNow { .. }
+        | CommandAction::DeleteQueued { .. }
+        | CommandAction::PullBackQueued { .. } => Saved::Queue,
+        CommandAction::ResumeQueue => Saved::Resume,
+        CommandAction::RenameSession { .. } => Saved::Rename,
+        CommandAction::ForkSession { .. } => Saved::Fork,
+        CommandAction::InterruptTurn { .. } => Saved::Interrupt,
+        CommandAction::CompactSession => Saved::Compact,
+        CommandAction::CloseSession => Saved::Close,
+        CommandAction::ReopenSession => Saved::Reopen,
+        CommandAction::ArchiveSession => Saved::Archive,
     }
 }

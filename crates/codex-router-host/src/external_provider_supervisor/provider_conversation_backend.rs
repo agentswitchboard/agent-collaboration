@@ -12,6 +12,7 @@ use collaboration_protocol::{
     EndpointRef, OperationId, ProviderBindingIdentity, ProviderSessionInspectRequest,
     ProviderSettingsAcceptRequest, ProviderSettingsSetRequest,
 };
+use collaboration_protocol::{ConversationReopenRequest, ProviderOperationKind, SessionRef};
 use std::time::Duration;
 impl ProviderConversationBackend for ExternalProviderSupervisor {
     fn create(
@@ -68,7 +69,46 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationCloseRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        self.controller.close(request)
+        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
+            return self.controller.close(request);
+        };
+        let operation = request.operation_id.clone();
+        self.controller
+            .close_with_authority(request, move |target, actor| async move {
+                registrar
+                    .save_session_control(
+                        operation,
+                        &target,
+                        &actor,
+                        ProviderOperationKind::ConversationClose,
+                    )
+                    .await
+            })
+    }
+
+    fn live_binding(&self, target: &SessionRef) -> Option<ProviderBindingIdentity> {
+        self.controller.live_binding(target)
+    }
+
+    fn reopen(
+        &self,
+        request: ConversationReopenRequest,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
+            return self.controller.reopen(request);
+        };
+        let operation = request.operation_id.clone();
+        self.controller
+            .reopen_with_authority(request, move |target, actor| async move {
+                registrar
+                    .save_session_control(
+                        operation,
+                        &target,
+                        &actor,
+                        ProviderOperationKind::ConversationReopen,
+                    )
+                    .await
+            })
     }
 
     fn inspect_session(

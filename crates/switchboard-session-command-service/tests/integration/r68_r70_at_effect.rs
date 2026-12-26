@@ -545,7 +545,7 @@ async fn a_queued_prompt_whose_sender_is_withdrawn_once_its_claim_is_saved_is_ha
 mod stop_at_effect;
 
 #[tokio::test]
-async fn archive_waits_for_fork_restore_before_closing_the_same_session() {
+async fn archive_can_finish_while_a_cold_fork_waits_without_restoring_the_parent() {
     use crate::support::made_up_agent::CallHold;
     use switchboard_session_command_service::CommandAgentPort;
     let rig = Rig::open().await;
@@ -553,7 +553,7 @@ async fn archive_waits_for_fork_restore_before_closing_the_same_session() {
     let session = rig.add_session("fork-restore", Some(&shared)).await;
     rig.agent.set_loaded(false);
     let hold = Arc::new(CallHold::default());
-    *rig.agent.restore_hold.lock().expect("restore hold") = Some(hold.clone());
+    *rig.agent.fork_hold.lock().expect("fork hold") = Some(hold.clone());
     rig.agent.script_fork(ForkOutcome::Lost);
     let fork = submit_apart(
         &rig.service,
@@ -567,19 +567,8 @@ async fn archive_waits_for_fork_restore_before_closing_the_same_session() {
         driver(person(1), &shared),
         rig.command(&session, &archive_id, CommandAction::ArchiveSession),
     );
-    admitted_and_waiting(&rig, &session).await;
-    // The command cannot even flush a claim while the restore owns this session.
-    for _ in 0..8 {
-        assert!(
-            rig.writer
-                .receipt(&session.key, archive_id.as_str())
-                .await
-                .expect("receipt")
-                .is_none()
-        );
-        tokio::task::yield_now().await;
-    }
-    assert!(!archive.is_finished());
+    let archived = archive.await.expect("archive");
+    assert!(!rig.agent.calls().contains(&AgentCall::Restore));
     hold.release();
     assert!(matches!(
         fork.await.expect("fork"),
@@ -589,7 +578,7 @@ async fn archive_waits_for_fork_restore_before_closing_the_same_session() {
         }
     ));
     assert!(matches!(
-        archive.await.expect("archive"),
+        archived,
         CommandResponse::Answered {
             ending: CommandEnding::Archived { .. },
             ..

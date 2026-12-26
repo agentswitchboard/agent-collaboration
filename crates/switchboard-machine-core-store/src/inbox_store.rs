@@ -14,7 +14,8 @@ use workspace_model::{
 
 pub use inbox_handoff::{
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
-    HandoffReceiptState, InvalidNoticeAttemptId, NoticeAttemptId, NoticeRefusalReason,
+    HandoffReceiptState, InvalidNoticeAttemptId, NotSeenReason, NoticeAttemptId,
+    NoticeRefusalReason,
 };
 pub use inbox_wake_handoff::{WakeHandoff, WakeHandoffRow};
 
@@ -63,6 +64,7 @@ pub enum InboxDecision {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InboxRefusalReason {
+    SessionClosed,
     UnknownSession,
     AmbiguousSession,
 }

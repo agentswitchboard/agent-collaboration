@@ -54,6 +54,25 @@ impl From<Delivered> for QueuedDelivery {
 }
 
 impl CommandCore {
+    /// A close from another door has no command receipt here. Park once at the
+    /// saved-state gate, before a queued claim or a command-driven reopen.
+    pub(crate) async fn park_closed_queue(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+    ) -> bool {
+        state.authority_wait = None;
+        state.after_stop = AfterStop::Pause;
+        state.started_after_stop = None;
+        state.pause_owed = Some(QueuePauseReason::UserInterrupt);
+        self.writer.wait_for_recording(log_key);
+        if self.flush_owed_pause(state, log_key).await.is_err() {
+            return false;
+        }
+        self.writer.clear_recording_wait(log_key);
+        true
+    }
+
     /// Only an explicit release can reload a session. A failed restore must
     /// leave the original queue and versions untouched. Keep the snapshot until
     /// the release commits, including an outside stop not yet seen by the watcher.
@@ -523,6 +542,29 @@ impl CommandCore {
             if self.writer.recording_health(log_key).is_behind() {
                 return Err(RecordingBlocked);
             }
+            // A known closure forbids even a claim. If the provider record
+            // cannot be read, preserve the queued prompt's D47 hand-back
+            // and pause without ever handing the prompt to the agent.
+            let record_refusal = match self
+                .agent
+                .check_saved_state(log_key, crate::SavedSessionCommand::Queue)
+                .await
+            {
+                Ok(_) => None,
+                Err(CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived) => {
+                    if !self.park_closed_queue(state, log_key).await {
+                        return Err(RecordingBlocked);
+                    }
+                    return Ok(());
+                }
+                Err(CommandRefusalCode::RecordingBehind) => {
+                    Some(CommandRefusalCode::SessionStateChanged)
+                }
+                Err(CommandRefusalCode::HistoryNotRestored) => {
+                    Some(CommandRefusalCode::HistoryNotRestored)
+                }
+                Err(_) => return Ok(()),
+            };
             let live = self.agent.live_state(log_key).await;
             if let Some(snapshot) = &live
                 && let Some((ended, ending)) = &snapshot.last_ended
@@ -582,6 +624,7 @@ impl CommandCore {
                     prompt,
                     origin: DeliveryOrigin::Waiting {
                         authority,
+                        record_refusal,
                         order: entry.order,
                         version: entry.version,
                         retrying,

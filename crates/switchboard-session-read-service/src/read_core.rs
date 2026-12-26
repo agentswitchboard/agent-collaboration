@@ -156,7 +156,15 @@ impl ReadCore {
             .history(&address.session_id)
             .await
             .ok_or(Ended::Refused)?;
-        let head = match self.writer.head(&entry.log_key).await {
+        // A matching saved workspace never waits for the writer. A missing or mismatched
+        // head may precede the first binding, so decide from one fresh writer read then.
+        let head = match self
+            .writer
+            .head_after_first_save(&entry.log_key, |head| {
+                head.workspace_id == entry.workspace_id
+            })
+            .await
+        {
             Ok(Some(head)) => head,
             Ok(None) => return Err(Ended::Refused),
             Err(error) => return Err(Ended::BeforeLookup(unavailable_reason(error))),

@@ -211,77 +211,75 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         })
     }
 
-    fn close_session<'a>(
+    fn save_control<'a>(
         &'a self,
         session: &'a SessionLogKey,
-        sender: CommandSender,
-    ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
-        use collaboration_protocol::{
-            ConversationCloseRequest, ConversationOperationSettlement,
-            ConversationOperationWaitOutput, ConversationOperationWaitRequest, PositiveSeconds,
+        change: switchboard_session_command_service::SessionControl,
+    ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
+        Box::pin(self.apply_saved_control(session, change))
+    }
+
+    fn check_saved_state<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+        command: switchboard_session_command_service::SavedSessionCommand,
+    ) -> PortCall<
+        'call,
+        Result<switchboard_session_command_service::SavedAdmission, CommandRefusalCode>,
+    > {
+        use switchboard_session_command_service::{SavedAdmission, SavedSessionCommand as Action};
+        use switchboard_session_registration::SessionCloseReopenError as Failure;
+        use switchboard_session_store_contracts::{
+            SavedSessionCommand as Store, SessionCommandRefusal, SessionDesiredState,
         };
-        use switchboard_session_command_service::CloseOutcome;
+        let command = match command {
+            Action::Prompt => Store::Prompt,
+            Action::Steer => Store::Steer,
+            Action::Queue => Store::Queue,
+            Action::Resume => Store::Resume,
+            Action::Rename => Store::Rename,
+            Action::Interrupt => Store::Interrupt,
+            Action::Compact => Store::Compact,
+            Action::Fork => Store::Fork,
+            Action::Close => Store::Close,
+            Action::Reopen => Store::Reopen,
+            Action::Archive => Store::Archive,
+        };
         Box::pin(async move {
-            let (Some(target), Some(requested_by)) =
-                (provider_session(session), self.requested_by(&sender))
-            else {
-                return CloseOutcome::Refused;
+            let target = provider_session(session).ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            let slot = self.supervisor.registration_slot();
+            let state = if let Some(registrar) = slot.get() {
+                registrar
+                    .session_desired_state(&target)
+                    .await
+                    .map_err(|error| match error {
+                        Failure::SessionEnded => CommandRefusalCode::SessionEnded,
+                        Failure::NoSuchSession => CommandRefusalCode::HistoryNotRestored,
+                        _ => CommandRefusalCode::RecordingBehind,
+                    })?
+            } else {
+                self.store
+                    .session_record(&target)
+                    .await
+                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
+                    .map(|record| record.desired_state)
             };
-            let Ok(Some(record)) = self.store.session_record(&target).await else {
-                return CloseOutcome::Refused;
-            };
-            if !self.supervisor.has_binding(&target.endpoint) {
-                return CloseOutcome::Refused;
-            }
-            if self
-                .supervisor
-                .owner_session_snapshot(&target)
-                .is_none_or(|snapshot| {
-                    matches!(snapshot.lifecycle, SessionLifecycle::NotLoaded { .. })
+            let state = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            state
+                .authorize(command)
+                .map(|()| match (command, state) {
+                    (Store::Reopen, SessionDesiredState::Closed { .. }) => {
+                        SavedAdmission::ReopeningClosed
+                    }
+                    (Store::Archive, SessionDesiredState::Archived) => {
+                        SavedAdmission::CompletingArchive
+                    }
+                    _ => SavedAdmission::Allowed,
                 })
-            {
-                return CloseOutcome::AlreadyClosed;
-            }
-            let operation_id = OperationId::generate();
-            let request = ConversationCloseRequest {
-                operation_id: operation_id.clone(),
-                target: target.clone(),
-                generation: None,
-                requested_by,
-                approver: record.approver,
-            };
-            let (observed, mut evidence) = tokio::sync::oneshot::channel();
-            if let Err(error) = self.supervisor.close_observed(request, observed).await {
-                return if error.effect == collaboration_protocol::ProviderOperationEffect::None {
-                    CloseOutcome::Refused
-                } else {
-                    CloseOutcome::Lost
-                };
-            }
-            let Ok(timeout_seconds) = PositiveSeconds::try_from(30_u32) else {
-                return CloseOutcome::Lost;
-            };
-            match self
-                .supervisor
-                .wait(ConversationOperationWaitRequest {
-                    operation_id,
-                    timeout_seconds,
+                .map_err(|reason| match reason {
+                    SessionCommandRefusal::Closed => CommandRefusalCode::SessionClosed,
+                    SessionCommandRefusal::Archived => CommandRefusalCode::SessionArchived,
                 })
-                .await
-            {
-                Ok(reply) if matches!(reply.output,ConversationOperationWaitOutput::Available{settlement:ConversationOperationSettlement::Closed{target:ref closed,..}} if closed==&target) => {
-                    CloseOutcome::Closed
-                }
-                Err(_)
-                    if matches!(
-                        evidence.try_recv(),
-                        Ok(provider_session_machines::session_owner::CloseOutcome::RefusedLive)
-                    ) =>
-                {
-                    CloseOutcome::Refused
-                }
-                _ => CloseOutcome::Lost,
-            }
         })
     }
 
@@ -417,7 +415,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             };
             let record = match self.store.session_record(&target).await {
                 Ok(Some(record)) => record,
-                Ok(None) => return ForkOutcome::Unsupported,
+                Ok(None) => return ForkOutcome::Refused(CommandRefusalCode::ForkRefused),
                 Err(_) => return unavailable("parent record unreadable"),
             };
             let Some(record) = self.supervisor.bounded_fork_record(record) else {
@@ -470,3 +468,5 @@ impl CommandAgentPort for HostSessionCommandAdapter {
 
 #[path = "central_session_command_adapter.rs"]
 mod central;
+#[path = "saved_session_control.rs"]
+mod saved_session_control;

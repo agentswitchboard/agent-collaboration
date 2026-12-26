@@ -80,6 +80,12 @@ fn the_owner_can_return_unsent_input_but_never_uncertain_input() {
 fn only_a_failure_without_effect_can_be_handed_back() {
     for (kind, expected) in [
         (Kind::Busy, Taken::NotNow(Code::TurnRunning)),
+        (Kind::SessionClosed, Taken::NotNow(Code::SessionClosed)),
+        (Kind::SessionArchived, Taken::NotNow(Code::SessionArchived)),
+        (
+            Kind::NotAuthorized,
+            Taken::Refused(Code::PermissionWithdrawn),
+        ),
         (Kind::Unavailable, Taken::NotNow(Code::SessionStateChanged)),
         (
             Kind::StaleGeneration,

@@ -318,6 +318,7 @@ async fn startup_binds_the_registered_scope_to_the_first_durable_header() {
         let binding =
             ProviderSessionBinding::new("019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap());
         let record = ProviderSessionRecord {
+            desired_state: Default::default(),
             target: target.clone(),
             working_directory: root.path().display().to_string().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {

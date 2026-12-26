@@ -31,12 +31,14 @@ mod turn_end_watches;
 pub use command_core::{CommandLimits, CommandServiceParts};
 pub use command_ports::{
     AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, ArchiveOutcome, CentralRefused,
-    CentralSessionCommandPort, CloseOutcome, CommandAgentPort, CommandSender, CompactOutcome,
+    CentralSessionCommandPort, CommandAgentPort, CommandSender, CompactOutcome, ControlOutcome,
     ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome, PortCall, PromptUserMessage,
-    RestoreOutcome, StopOutcome, TurnEnding,
+    RestoreOutcome, SessionControl, StopOutcome, TurnEnding,
 };
 pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};
 pub use command_values::next_move;
 pub use content_digest::{command_digest, manifest_digest, sha256_hex};
 pub use turn_end_watches::{TurnEndRequests, TurnEndWatches, turn_end_channel};
+
+pub use command_ports::{SavedAdmission, SavedSessionCommand};

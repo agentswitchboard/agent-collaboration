@@ -140,7 +140,13 @@ impl CommandCore {
             },
         };
         let steer = matches!(delivery.prompt.verb, PromptVerb::Steer { .. });
-        let outcome = if steer {
+        let outcome = if let DeliveryOrigin::Waiting {
+            record_refusal: Some(reason),
+            ..
+        } = delivery.origin
+        {
+            PlacementOutcome::NotNow(reason)
+        } else if steer {
             self.agent
                 .steer_turn(&delivery.log_key, &turn_id, &agent_prompt)
                 .await

@@ -1,0 +1,323 @@
+//! A saved state survives a new command owner. The model does not call the production gate.
+use crate::support::{
+    authority_feed::{snapshot, sync},
+    command_rig::{Rig, TestSession, auto, driver, interrupt, person, queue, workspace},
+    made_up_agent::AgentCall,
+};
+use hegel::generators as gs;
+use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
+use switchboard_session_calls::{
+    CommandAction as Action, CommandEnding as Ending, CommandResponse, ReadContractVersion,
+};
+use switchboard_session_command_service::{ControlOutcome, ForkOutcome};
+use switchboard_session_log::WaitingState;
+use switchboard_session_payloads::CommandRefusalCode as Code;
+use switchboard_session_ports::test_support::fixture_feed_epoch;
+use workspace_ids::RequestId;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum State {
+    Open,
+    Closed,
+    Archived,
+}
+
+async fn issue(
+    rig: &Rig,
+    session: &TestSession,
+    action: Action,
+    version: ReadContractVersion,
+) -> Ending {
+    let mut request = rig.command(session, &rig.new_request_id(), action);
+    request.read_version = version;
+    rig.ending(&driver(person(1), &workspace(1)), request).await
+}
+
+async fn fork_once(rig: &Rig, session: &TestSession, version: ReadContractVersion) {
+    let caller = driver(person(1), &workspace(1));
+    let before = rig.agent.running();
+    let waits = rig.waiting(session).await;
+    let calls = rig.agent.call_count();
+    let forks = rig.agent.forks();
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: format!("copy-{forks}").parse().expect("child"),
+    });
+    let mut request = rig.command(
+        session,
+        &rig.new_request_id(),
+        Action::ForkSession { cut_item_id: None },
+    );
+    request.read_version = version;
+    let answer = rig.ending(&caller, request.clone()).await;
+    assert!(matches!(answer, Ending::Forked { .. }), "{answer:?}");
+    assert_eq!(rig.ending(&caller, request).await, answer);
+    assert_eq!(rig.agent.forks(), forks + 1);
+    assert_eq!(rig.agent.call_count(), calls + 1);
+    assert_eq!(rig.agent.running(), before);
+    assert_eq!(rig.waiting(session).await, waits);
+    let child = rig.central.registrations().pop().expect("registered");
+    assert_eq!(
+        rig.writer
+            .waiting_prompts(&child.child)
+            .await
+            .expect("queue")
+            .entry_count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn saved_controls_and_fork_across_read_versions() {
+    for version in [ReadContractVersion::V1, ReadContractVersion::V2] {
+        let rig = Rig::open().await;
+        let session = rig.add_session("parent", Some(&workspace(1))).await;
+        let caller = driver(person(1), &workspace(1));
+        rig.agent.enable_compact();
+        fork_once(&rig, &session, version).await;
+        assert!(matches!(
+            issue(&rig, &session, Action::CompactSession, version).await,
+            Ending::CompactionStarted { .. }
+        ));
+        let queued = rig.command(&session, &rig.new_request_id(), queue("original"));
+        assert!(matches!(
+            rig.ending(&caller, queued.clone()).await,
+            Ending::Queued { .. }
+        ));
+        assert!(matches!(
+            issue(&rig, &session, Action::CloseSession, version).await,
+            Ending::Closed { .. }
+        ));
+        for (reason, state) in [
+            (Code::SessionClosed, State::Closed),
+            (Code::SessionArchived, State::Archived),
+        ] {
+            fork_once(&rig, &session, version).await;
+            for action in [auto("blocked"), Action::CompactSession, Action::ResumeQueue] {
+                assert!(
+                    matches!(issue(&rig,&session,action,version).await, Ending::Refused{reason:actual,..} if actual==reason)
+                );
+            }
+            if state == State::Closed {
+                let mut request =
+                    rig.command(&session, &rig.new_request_id(), Action::ReopenSession);
+                request.read_version = ReadContractVersion::V1;
+                assert_eq!(
+                    rig.submit(&caller, request.clone()).await,
+                    CommandResponse::Refused
+                );
+                request.read_version = ReadContractVersion::V2;
+                let calls = rig.agent.calls();
+                let reply = rig.ending(&caller, request.clone()).await;
+                assert!(matches!(reply, Ending::Reopened { .. }));
+                assert_eq!(rig.ending(&caller, request).await, reply);
+                rig.service.dispatch_waiting(&session.key).await;
+                assert_eq!(rig.agent.calls(), calls);
+                assert_eq!(rig.agent.prompt_calls_for(&queued.request_id), 0);
+                assert!(
+                    matches!(rig.waiting(&session).await.as_slice(), [entry] if entry.state==WaitingState::Paused)
+                );
+                assert!(matches!(
+                    issue(&rig, &session, auto("next"), version).await,
+                    Ending::Started { .. }
+                ));
+                assert!(rig.agent.calls().contains(&AgentCall::Restore));
+                assert!(matches!(
+                    issue(&rig, &session, Action::ArchiveSession, version).await,
+                    Ending::Archived { .. }
+                ));
+                assert!(rig.waiting(&session).await.is_empty());
+            }
+        }
+        for action in [Action::ReopenSession, Action::CloseSession] {
+            assert!(matches!(
+                issue(&rig, &session, action, ReadContractVersion::V2).await,
+                Ending::Refused {
+                    reason: Code::SessionArchived,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Prompt,
+    Queue,
+    Close,
+    Reopen,
+    Archive,
+    Fork,
+    Compact,
+    Stop,
+    Lost,
+    Reconnect,
+    Restart,
+}
+
+async fn history(case: hegel::TestCase) {
+    let mut rig = Rig::open().await;
+    let session = rig.add_session("history", Some(&workspace(1))).await;
+    let sender = driver(person(1), &workspace(1));
+    let mut state = State::Open;
+    let mut accepted = Vec::<RequestId>::new();
+    let version = ReadContractVersion::V2;
+    rig.agent.enable_compact();
+    for _ in 0..14 {
+        let step = case.draw(gs::sampled_from(vec![
+            Step::Prompt,
+            Step::Queue,
+            Step::Close,
+            Step::Reopen,
+            Step::Archive,
+            Step::Fork,
+            Step::Compact,
+            Step::Stop,
+            Step::Lost,
+            Step::Reconnect,
+            Step::Restart,
+        ]));
+        let before = rig.agent.call_count();
+        match step {
+            Step::Fork => fork_once(&rig, &session, version).await,
+            Step::Restart => rig = Box::pin(rig.restart()).await,
+            Step::Reconnect => {
+                rig.feed.link_lost();
+                sync(&rig.feed, snapshot(fixture_feed_epoch()));
+                rig.service.dispatch_waiting(&session.key).await;
+            }
+            Step::Stop => {
+                if let Some(turn) = rig.agent.running() {
+                    assert_eq!(state, State::Open);
+                    assert!(matches!(
+                        issue(&rig, &session, interrupt(&turn), version).await,
+                        Ending::StopRequested { .. }
+                    ));
+                    rig.end_turn(&session).await;
+                }
+            }
+            _ => {
+                let action = match step {
+                    Step::Prompt => auto("direct"),
+                    Step::Queue => queue("kept"),
+                    Step::Compact => Action::CompactSession,
+                    Step::Archive => Action::ArchiveSession,
+                    Step::Close | Step::Lost => Action::CloseSession,
+                    Step::Reopen => Action::ReopenSession,
+                    _ => panic!("unexpected lifecycle command {step:?}"),
+                };
+                if matches!(step, Step::Lost) && state != State::Archived {
+                    *rig.agent.daily.close.lock().expect("script") = Some(ControlOutcome::Lost);
+                }
+                let request = rig.command(&session, &rig.new_request_id(), action);
+                let answer = rig.ending(&sender, request.clone()).await;
+                if state == State::Archived && !matches!(step, Step::Archive) {
+                    assert!(
+                        matches!(
+                            answer,
+                            Ending::Refused {
+                                reason: Code::SessionArchived,
+                                ..
+                            }
+                        ),
+                        "{answer:?}"
+                    );
+                } else if state == State::Closed
+                    && matches!(step, Step::Prompt | Step::Queue | Step::Compact)
+                {
+                    assert!(matches!(
+                        answer,
+                        Ending::Refused {
+                            reason: Code::SessionClosed,
+                            ..
+                        }
+                    ));
+                } else {
+                    match step {
+                        Step::Close => {
+                            assert!(matches!(answer, Ending::Closed { .. }));
+                            state = State::Closed;
+                        }
+                        Step::Lost => {
+                            assert!(matches!(answer, Ending::MayHaveHappened { .. }));
+                            assert_eq!(rig.ending(&sender, request.clone()).await, answer);
+                        }
+                        Step::Reopen => {
+                            assert!(matches!(answer, Ending::Reopened { .. }));
+                            state = State::Open;
+                        }
+                        Step::Archive if state != State::Archived => {
+                            assert!(matches!(answer, Ending::Archived { .. }));
+                            state = State::Archived;
+                        }
+                        Step::Queue => {
+                            assert!(matches!(
+                                answer,
+                                Ending::Queued { .. } | Ending::Started { .. }
+                            ));
+                            accepted.push(request.request_id);
+                        }
+                        Step::Prompt => assert!(matches!(
+                            answer,
+                            Ending::Started { .. } | Ending::Steered { .. }
+                        )),
+                        Step::Compact => assert!(matches!(
+                            answer,
+                            Ending::CompactionStarted { .. }
+                                | Ending::Refused {
+                                    reason: Code::TurnRunning,
+                                    ..
+                                }
+                        )),
+                        Step::Archive => assert!(matches!(
+                            answer,
+                            Ending::Refused {
+                                reason: Code::SessionEnded,
+                                ..
+                            }
+                        )),
+                        _ => panic!("unexpected lifecycle command {step:?}"),
+                    }
+                }
+            }
+        }
+        if state != State::Open && !matches!(step, Step::Fork) {
+            assert_eq!(
+                rig.agent.call_count(),
+                before,
+                "unexpected work in {state:?}"
+            );
+            assert!(rig.agent.running().is_none());
+        }
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting, rig.rebuilt(&session).await);
+        for id in &accepted {
+            let calls = rig.agent.prompt_calls_for(id);
+            let pending = waiting.iter().any(|e| e.request_id == *id);
+            let ended = rig
+                .writer
+                .receipt(&session.key, id.as_str())
+                .await
+                .expect("read")
+                .expect("receipt")
+                .refusal
+                == Some(Code::SessionArchived);
+            assert_eq!(
+                calls + usize::from(pending) + usize::from(ended),
+                1,
+                "prompt {id} after {step:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    hegel::Hegel::new(|case| runtime.block_on(Box::pin(history(case))))
+        .settings(hegel::Settings::new().test_cases(64))
+        .run();
+}

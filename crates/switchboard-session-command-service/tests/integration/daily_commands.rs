@@ -130,7 +130,7 @@ async fn close_and_failed_archive_keep_the_queue_until_central_confirms() {
         Action::RenameSession {
             title: "new".into(),
         },
-        Action::ForkSession { cut_item_id: None },
+        Action::ReopenSession,
     ] {
         assert!(matches!(
             rig.ending(
@@ -139,7 +139,7 @@ async fn close_and_failed_archive_keep_the_queue_until_central_confirms() {
             )
             .await,
             Ending::Refused {
-                reason: Reason::SessionEnded,
+                reason: Reason::SessionArchived,
                 ..
             }
         ));
@@ -190,6 +190,7 @@ async fn after_catch_up_settles_a_lost_end_retry_completes_only_local_work() {
             Ending::MayHaveHappened { .. }
         ));
         rig.directory.settle(&session.address.session_id);
+        rig.agent.refuse_new_work(Reason::SessionArchived);
         let request = if fresh {
             rig.command(&session, &rig.new_request_id(), Action::ArchiveSession)
         } else {

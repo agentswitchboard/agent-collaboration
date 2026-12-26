@@ -16,6 +16,9 @@ pub enum CommandStep {
     /// A stop's own claim save found the disk unwritable, before the stop is sent once (D46)
     /// and before the check at effect is made again.
     StopClaimSaveFailed,
+    /// The turn-end watch subscribed but has not yet checked that the log exists.
+    #[cfg(feature = "test-support")]
+    TurnEndSubscribed,
     /// Hold the command owner after an unsuccessful recording operation.
     #[cfg(feature = "test-support")]
     QueueRecordingFailed,

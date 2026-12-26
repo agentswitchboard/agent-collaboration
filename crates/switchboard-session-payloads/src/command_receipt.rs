@@ -185,6 +185,8 @@ wire_string_enum! {
         StateExpired,
         /// The session changed since the state the request named (R64).
         SessionStateChanged,
+        SessionClosed,
+        SessionArchived,
         /// A turn is running; steer or queue instead (R64).
         TurnRunning,
         /// No turn is running; send a new prompt (R65).
@@ -208,9 +210,7 @@ wire_string_enum! {
         /// The agent cannot fork (R76).
         ForkUnsupported,
         CompactUnsupported,
-        CloseRefused,
         SessionEnded,
-        SessionArchived,
         /// The Router could not create or keep the copy. A new request may succeed.
         ForkUnavailable,
         /// The agent or Central refused the new session.
@@ -245,7 +245,7 @@ impl CommandRefusalCode {
     pub const fn known_to_v1(self) -> bool {
         match self {
             Self::CompactUnsupported
-            | Self::CloseRefused
+            | Self::SessionClosed
             | Self::SessionEnded
             | Self::SessionArchived
             | Self::ForkUnavailable

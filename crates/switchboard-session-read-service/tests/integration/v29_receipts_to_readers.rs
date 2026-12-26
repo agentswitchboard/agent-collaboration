@@ -329,7 +329,7 @@ async fn v1_and_v2_follow_the_same_live_and_replayed_refusals_without_losing_pos
     };
     let cases = [
         (Reason::CompactUnsupported, "compactUnsupported"),
-        (Reason::CloseRefused, "closeRefused"),
+        (Reason::SessionClosed, "sessionClosed"),
         (Reason::SessionEnded, "sessionEnded"),
         (Reason::SessionArchived, "sessionArchived"),
         (Reason::ForkUnavailable, "forkUnavailable"),

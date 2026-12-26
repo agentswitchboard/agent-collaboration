@@ -108,6 +108,17 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq> WaitState<Responder, Connect
         }
     }
 
+    pub(super) fn reject_invalid_call(
+        &mut self,
+        key: &CallKey<Connection>,
+    ) -> Result<(), WaitError> {
+        if matches!(&self.central, CentralDuty::Raising(Call::InFlight(raise)) if raise == key) {
+            return self.select_raise_refusal(RaiseRefusal::InvalidCall);
+        }
+        // A superseding Stop retains its own authority and correlation.
+        self.settle_unanswered(key, false)
+    }
+
     pub(super) fn settle_unanswered(
         &mut self,
         key: &CallKey<Connection>,
@@ -225,7 +236,11 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq> WaitState<Responder, Connect
         self.claim_available(ProviderReply::LocalNegative(LocalNegative::RaiseRefused(
             refusal,
         )))?;
-        if refusal == RaiseRefusal::TooManyOutstanding && self.earlier_raise_may_be_admitted {
+        if matches!(
+            refusal,
+            RaiseRefusal::TooManyOutstanding | RaiseRefusal::InvalidCall
+        ) && self.earlier_raise_may_be_admitted
+        {
             self.owe_stop(self.stop_request(ProviderStopCause::HolderRefusedLocally)?);
         } else {
             self.central = CentralDuty::Refusing;

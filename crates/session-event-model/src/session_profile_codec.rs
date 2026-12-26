@@ -244,6 +244,7 @@ pub enum ProfileState {
     RequiresAction { kind: InteractionKind },
     AuthenticationRequired,
     Closed,
+    Archived,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -311,6 +312,7 @@ enum StateName {
     RequiresAction,
     AuthenticationRequired,
     Closed,
+    Archived,
 }
 
 impl Serialize for StateNotification {
@@ -322,6 +324,7 @@ impl Serialize for StateNotification {
             ProfileState::RequiresAction { kind } => (StateName::RequiresAction, Some(*kind)),
             ProfileState::AuthenticationRequired => (StateName::AuthenticationRequired, None),
             ProfileState::Closed => (StateName::Closed, None),
+            ProfileState::Archived => (StateName::Archived, None),
         };
         StateNotificationWire {
             session_id: self.session_id.clone(),
@@ -343,6 +346,7 @@ impl<'de> Deserialize<'de> for StateNotification {
             (StateName::RequiresAction, Some(kind)) => ProfileState::RequiresAction { kind },
             (StateName::AuthenticationRequired, None) => ProfileState::AuthenticationRequired,
             (StateName::Closed, None) => ProfileState::Closed,
+            (StateName::Archived, None) => ProfileState::Archived,
             _ => return Err(serde::de::Error::custom("invalid session state fields")),
         };
         Ok(Self {

@@ -113,7 +113,6 @@ impl AfterStop {
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
-    pub(crate) archived: bool,
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     pub(crate) after_stop: AfterStop,
@@ -215,7 +214,6 @@ pub(crate) struct CommandCore {
 #[derive(Clone)]
 pub(crate) struct Admitted {
     pub(crate) generation: workspace_ids::AttachmentGeneration,
-    pub(crate) archived: bool,
     pub(crate) log_key: SessionLogKey,
     pub(crate) head: SessionLogHead,
     pub(crate) fence: ReleaseFence,
@@ -317,16 +315,11 @@ impl CommandCore {
         if !self.writer.readiness().is_ready() {
             return Err(NotAdmitted::Unavailable(UnavailableReason::Recovering));
         }
-        let (entry, archived) = match self.directory.locate(&address.session_id).await {
-            Some(entry) => (entry, false),
-            None => (
-                self.directory
-                    .archived(&address.session_id)
-                    .await
-                    .ok_or(NotAdmitted::Refused)?,
-                true,
-            ),
-        };
+        let entry = self
+            .directory
+            .history(&address.session_id)
+            .await
+            .ok_or(NotAdmitted::Refused)?;
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
@@ -336,7 +329,7 @@ impl CommandCore {
                 ));
             }
         };
-        if archived && (entry.workspace_id.is_none() || entry.workspace_id != head.workspace_id) {
+        if entry.workspace_id != head.workspace_id {
             return Err(NotAdmitted::Refused);
         }
         let fence =
@@ -347,7 +340,6 @@ impl CommandCore {
         }
         Ok(Admitted {
             generation: entry.attachment_generation,
-            archived,
             log_key: entry.log_key,
             head,
             fence,

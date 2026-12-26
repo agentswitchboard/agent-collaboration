@@ -33,6 +33,7 @@ use switchboard_session_calls::{
     FollowFrame, FollowRequest, FollowStart, PageRequest, PageSelector, ReadContractVersion,
 };
 use switchboard_session_events::{DRAFT_SAVE_TICK, SESSION_LOG_FILE_NAME};
+use switchboard_session_read_service::ReadLimits;
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -222,14 +223,16 @@ async fn rows(db: &mut SqliteConnection, history: &str, item: &str) -> Vec<Draft
     .expect("rows")
 }
 
-// Rejoin to obtain openText without advancing the clock that also drives saves.
 async fn live_prefix(
     reader: &DirectReader,
+    clock: &ManualClock,
     request: &serde_json::Value,
     ticket: &str,
     prefix: &str,
 ) -> (String, String) {
+    let interval = ReadLimits::default().text_batch_interval;
     for _ in 0..512 {
+        let checkpoint = clock.wait_checkpoint();
         let mut follow = reader.open_follow(request, ticket).await.expect("follow");
         let first = follow
             .next_message()
@@ -252,11 +255,21 @@ async fn live_prefix(
         }) {
             continue;
         }
-        let next = follow
-            .next_message()
-            .await
-            .expect("open text")
-            .expect("live frame");
+        // Copied OpenText needs no timer, but new text waits for a batch tick.
+        // The journal can arm the same wait on arrival, so either signals a fresh copy is available.
+        let deadline = clock.monotonic_now().after(interval);
+        let next = tokio::select! {
+            biased;
+            message = follow.next_message() => message.expect("open text").expect("live frame"),
+            () = async {
+                while !clock.wait_registrations_since(checkpoint)
+                    .iter()
+                    .any(|wait| wait.deadline == deadline)
+                {
+                    tokio::task::yield_now().await;
+                }
+            } => continue,
+        };
         let frame = super::live_claude_haiku::checked_follow(&next["params"]["frame"]);
         if let FollowFrame::OpenText { item_id, text, .. } = frame
             && text.text() == prefix
@@ -318,7 +331,7 @@ async fn v34_host_draft_kill_child() {
         .read_line(&mut pid)
         .await
         .expect("agent pid");
-    let (history, item_id) = live_prefix(&reader, &request, &inputs.ticket, FIRST).await;
+    let (history, item_id) = live_prefix(&reader, &clock, &request, &inputs.ticket, FIRST).await;
     let mut db = read_log(&root).await;
     let before = head(&mut db, &history).await;
     let mut prefix = String::new();
@@ -332,7 +345,7 @@ async fn v34_host_draft_kill_child() {
         if !step.is_empty() {
             control.write_all(step.as_bytes()).await.expect("step");
             assert_eq!(
-                live_prefix(&reader, &request, &inputs.ticket, &prefix).await,
+                live_prefix(&reader, &clock, &request, &inputs.ticket, &prefix).await,
                 (history.clone(), item_id.clone())
             );
         }
@@ -371,7 +384,7 @@ async fn v34_host_draft_kill_child() {
     control.write_all(b"step3\n").await.expect("tail");
     prefix.push_str(TAIL);
     assert_eq!(
-        live_prefix(&reader, &request, &inputs.ticket, &prefix).await,
+        live_prefix(&reader, &clock, &request, &inputs.ticket, &prefix).await,
         (history.clone(), item_id.clone())
     );
     assert_eq!(rows(&mut db, &history, &item_id).await, expected);

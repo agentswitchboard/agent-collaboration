@@ -223,6 +223,7 @@ pub type SessionLogBodyDecoder = fn(&str) -> Result<String, SessionLogDecodeErro
 
 /// The format versions and encodings this Router reads. Production reads version 1 in plain
 /// JSON; a later Router adds encodings here without rewriting anything saved (R41).
+#[derive(Clone)]
 pub struct SessionLogCodec {
     extra_encodings: BTreeMap<&'static str, SessionLogBodyDecoder>,
 }

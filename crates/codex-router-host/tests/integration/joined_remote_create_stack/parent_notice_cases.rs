@@ -13,11 +13,6 @@
 
 use std::collections::BTreeSet;
 
-use collaboration_contracts::ProviderConversationBackend as _;
-use collaboration_protocol::{
-    ConversationCloseRequest, ConversationOperationWaitRequest, OperationId, PositiveSeconds,
-    ProviderIdentity, SessionId, SessionRef,
-};
 use serde_json::{Value, json};
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use workspace_ids::ApprovalRequestId;
@@ -25,7 +20,8 @@ use workspace_ids::ApprovalRequestId;
 use super::fixture::TwoMacRemoteCreateStack;
 use super::parent_approval_probes::redial_mac_a;
 use super::parent_approval_support::{
-    ChildHolder, central_rows, coordination, notices_answered, parent_proof, text,
+    ChildHolder, central_rows, close_parent_session, coordination, notices_answered, parent_proof,
+    text,
 };
 
 const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d161";
@@ -91,7 +87,7 @@ async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
             .notice_port
             .deliver_notice(proof.central_session_id.clone(), duplicate.clone())
             .await;
-        assert_eq!(answer, ApprovalNoticeDelivery::Received);
+        assert_eq!(answer, ApprovalNoticeDelivery::Kept);
     }
     first_turn.release().await;
     let batch = tap.next().await;
@@ -192,15 +188,19 @@ async fn a_duplicate_offered_while_the_batched_prompt_is_in_flight_wakes_the_par
     let batch = tap.next().await;
     assert!(batch.text.contains(kept.as_str()), "{}", batch.text);
     // Central offers the kept notice again while its batch is in flight.
-    let again = stack
+    let mut again = stack
         .mac_a
         .notice_port
-        .deliver_notice(proof.central_session_id.clone(), kept.clone())
-        .await;
-    assert_eq!(again, ApprovalNoticeDelivery::Received);
-    settling.release();
+        .deliver_notice(proof.central_session_id.clone(), kept.clone());
+    tokio::select! {
+        biased;
+        answer = &mut again => panic!("duplicate answered before batch settlement: {answer:?}"),
+        () = std::future::ready(()) => {}
+    }
     batch.release().await;
     assert_eq!(settling.until_held().await, vec![kept.clone()]);
+    settling.release();
+    assert_eq!(again.await, ApprovalNoticeDelivery::Received);
 
     // Assert: the run's next prompt is a later notice's own, never a second wake for the
     // duplicate, and nothing follows it.
@@ -244,32 +244,7 @@ async fn a_notice_for_an_unknown_or_closed_parent_is_not_here_and_prompts_nothin
     assert_eq!(unknown, ApprovalNoticeDelivery::NotHere);
 
     // Act: the parent's run is closed.
-    let caller = ProviderIdentity::Session(SessionRef {
-        endpoint: stack.mac_a.endpoint.clone(),
-        session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
-    });
-    let close = OperationId::try_from(CLOSE_OPERATION.to_owned()).unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .close(ConversationCloseRequest {
-            operation_id: close.clone(),
-            target: parent,
-            generation: None,
-            requested_by: caller.clone(),
-            approver: caller,
-        })
-        .await
-        .unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .wait(ConversationOperationWaitRequest {
-            operation_id: close,
-            timeout_seconds: PositiveSeconds::try_from(15).unwrap(),
-        })
-        .await
-        .unwrap();
+    close_parent_session(&stack, &parent, CLOSE_OPERATION).await;
 
     // Assert: its own Central session is not here either, and no provider was prompted.
     let closed = port.deliver_notice(parent_central, request).await;
@@ -334,19 +309,20 @@ async fn after_the_link_reconnects_central_offers_again_only_what_the_parent_has
     // Mac answered it.
     notices_answered(&stack, 3).await;
 
-    // Assert (R52, R9): the parent is told again only of the request it has not read.
-    let offered_again = tap.next().await;
+    // Central re-offers unread debt. This Router already handed it to the parent.
     assert!(
-        offered_again.text.contains(unread.as_str()),
-        "{}",
-        offered_again.text
+        tap.none_waiting().await,
+        "reconnect duplicated an accepted prompt"
     );
-    assert!(
-        !offered_again.text.contains(read.as_str()),
-        "{}",
-        offered_again.text
+    assert_eq!(
+        stack
+            .mac_a
+            .notice_port
+            .deliver_notice(parent_central, unread)
+            .await,
+        ApprovalNoticeDelivery::Received
     );
-    offered_again.release().await;
+    assert!(tap.none_waiting().await);
 
     drop(holder);
     stack.close().await;

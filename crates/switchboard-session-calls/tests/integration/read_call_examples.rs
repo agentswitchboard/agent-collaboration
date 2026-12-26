@@ -542,3 +542,33 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
 #[path = "read_call_invalid_examples.rs"]
 mod invalid_examples;
 pub(super) use invalid_examples::refusals;
+
+pub(super) fn saved_control_examples() -> [RootExamples; 2] {
+    use switchboard_session_calls::{
+        CommandAction, CommandEnding, CommandRequest, CommandResponse,
+    };
+    let request = CommandRequest {
+        address: address(),
+        read_version: ReadContractVersion::V2,
+        request_id: "01890f2e-7b4c-7cc0-98c4-000000000011".parse().unwrap(),
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: 1900000000000,
+        action: CommandAction::ReopenSession,
+    };
+    let response = CommandResponse::Answered {
+        address: request.address.clone(),
+        request_id: request.request_id.clone(),
+        ending: CommandEnding::Reopened { event_number: 42 },
+    };
+    [
+        RootExamples {
+            root: "CommandRequest",
+            examples: examples(vec![("reopenSession", request)]),
+        },
+        RootExamples {
+            root: "CommandResponse",
+            examples: examples(vec![("reopened", response)]),
+        },
+    ]
+}

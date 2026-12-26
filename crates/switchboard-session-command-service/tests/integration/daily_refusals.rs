@@ -3,53 +3,66 @@ use std::sync::Arc;
 use switchboard_session_calls::{
     CommandAction as Action, CommandEnding as Ending, RequestStanding, RequestStatusOutcome,
 };
-use switchboard_session_command_service::{CloseOutcome, CommandStep, CommandStepProbe};
+use switchboard_session_command_service::{CommandStep, CommandStepProbe, ControlOutcome};
 use switchboard_session_log::WaitingState;
 use switchboard_session_payloads::CommandRefusalCode as Reason;
 
 #[tokio::test]
 async fn close_restores_only_its_own_pause_and_keeps_an_unknown_close_paused() {
-    for action in [Action::CloseSession, Action::ArchiveSession] {
-        for (paused, outcome, expected) in [
-            (false, CloseOutcome::Refused, WaitingState::Queued),
-            (true, CloseOutcome::Refused, WaitingState::Paused),
-            (false, CloseOutcome::Lost, WaitingState::Paused),
-        ] {
-            let rig = Rig::open().await;
-            let sender = driver(person(1), &workspace(1));
-            let session = rig.add_session("close", Some(&workspace(1))).await;
-            rig.agent.begin_turn(turn("open"));
-            let queued = rig.command(&session, &rig.new_request_id(), queue("wait"));
+    let action = Action::CloseSession;
+    for (paused, outcome, expected) in [
+        (
+            false,
+            ControlOutcome::Refused(
+                switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+            ),
+            WaitingState::Queued,
+        ),
+        (
+            true,
+            ControlOutcome::Refused(
+                switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+            ),
+            WaitingState::Paused,
+        ),
+        (false, ControlOutcome::Lost, WaitingState::Paused),
+    ] {
+        let rig = Rig::open().await;
+        let sender = driver(person(1), &workspace(1));
+        let session = rig.add_session("close", Some(&workspace(1))).await;
+        rig.agent.begin_turn(turn("open"));
+        let queued = rig.command(&session, &rig.new_request_id(), queue("wait"));
+        assert!(matches!(
+            rig.ending(&sender, queued).await,
+            Ending::Queued { .. }
+        ));
+        if paused {
+            let close = rig.command(&session, &rig.new_request_id(), Action::CloseSession);
             assert!(matches!(
-                rig.ending(&sender, queued).await,
-                Ending::Queued { .. }
+                rig.ending(&sender, close).await,
+                Ending::Closed { .. }
             ));
-            if paused {
-                let close = rig.command(&session, &rig.new_request_id(), Action::CloseSession);
-                assert!(matches!(
-                    rig.ending(&sender, close).await,
-                    Ending::Closed { .. }
-                ));
-            }
-            *rig.agent.daily.close.lock().expect("close") = Some(outcome);
-            let request = rig.command(&session, &rig.new_request_id(), action.clone());
-            let answer = rig.ending(&sender, request.clone()).await;
-            match outcome {
-                CloseOutcome::Refused => assert!(matches!(
-                    answer,
-                    Ending::Refused {
-                        reason: Reason::CloseRefused,
-                        ..
-                    }
-                )),
-                _ => assert!(matches!(answer, Ending::MayHaveHappened { .. })),
-            }
-            assert_eq!(rig.ending(&sender, request).await, answer);
-            let waiting = rig.waiting(&session).await;
-            assert_eq!(waiting.len(), 1);
-            assert_eq!(waiting[0].state, expected);
-            assert_eq!(rig.rebuilt(&session).await, waiting);
         }
+        *rig.agent.daily.close.lock().expect("close") = Some(outcome);
+        let request = rig.command(&session, &rig.new_request_id(), action.clone());
+        let answer = rig.ending(&sender, request.clone()).await;
+        match outcome {
+            ControlOutcome::Refused(
+                switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+            ) => assert!(matches!(
+                answer,
+                Ending::Refused {
+                    reason: Reason::PermissionWithdrawn,
+                    ..
+                }
+            )),
+            _ => assert!(matches!(answer, Ending::MayHaveHappened { .. })),
+        }
+        assert_eq!(rig.ending(&sender, request).await, answer);
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].state, expected);
+        assert_eq!(rig.rebuilt(&session).await, waiting);
     }
 }
 
@@ -65,12 +78,14 @@ async fn refused_close_dispatches_a_waiting_prompt_when_the_turn_has_ended() {
         Ending::Queued { .. }
     ));
     rig.agent.end_turn();
-    *rig.agent.daily.close.lock().expect("close") = Some(CloseOutcome::Refused);
+    *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+        switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+    ));
     let close = rig.command(&session, &rig.new_request_id(), Action::CloseSession);
     assert!(matches!(
         rig.ending(&who, close).await,
         Ending::Refused {
-            reason: Reason::CloseRefused,
+            reason: Reason::PermissionWithdrawn,
             ..
         }
     ));
@@ -222,10 +237,15 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
             ..
         }
     ));
-    assert_eq!(
-        rig.outcome(&sender, &session, &rig.new_request_id()).await,
-        RequestStatusOutcome::CannotTellYet
-    );
+    let unknown = rig.new_request_id();
+    let retirement = rig.outcome(&sender, &session, &unknown).await;
+    assert!(matches!(
+        retirement,
+        RequestStatusOutcome::NotAdmitted { .. }
+    ));
+    assert_eq!(rig.outcome(&sender, &session, &unknown).await, retirement);
+    assert_eq!(rig.newest(&session).await, head + 1);
+    let head = rig.newest(&session).await;
     assert_eq!(rig.newest(&session).await, head);
     assert_eq!(rig.agent.call_count(), calls);
     let rig = rig.restart().await;

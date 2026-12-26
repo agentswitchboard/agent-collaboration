@@ -22,12 +22,36 @@ pub struct ApprovalWriteProbe(Arc<Mutex<ProbeState>>);
 
 #[derive(Debug, Default)]
 struct ProbeState {
+    lose_commit_reply: bool,
     next: Option<(Option<NonZeroUsize>, StoreFailure)>,
     trace: Option<Arc<Mutex<WriteTrace>>>,
     counts: Option<Arc<Mutex<(usize, usize)>>>,
 }
 
 impl ApprovalWriteProbe {
+    /// Drop the acknowledgement after commit and trace the next loan, which must
+    /// read the debt without writing another answer.
+    pub fn lose_next_commit_reply(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.lose_commit_reply = true;
+        state.trace = None;
+    }
+
+    pub fn take_commit_loss(&self) -> bool {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !std::mem::take(&mut state.lose_commit_reply) {
+            return false;
+        }
+        state.next = Some((None, StoreFailure::Unavailable));
+        true
+    }
+
     pub fn arm(&self, fail_after: Option<NonZeroUsize>) {
         self.arm_failure(fail_after, StoreFailure::Unavailable);
     }

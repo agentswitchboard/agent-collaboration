@@ -352,7 +352,7 @@ async fn after_a_stop_the_queue_parks_and_send_now_releases_only_the_named_entry
 
 #[tokio::test]
 async fn a_refused_close_restores_only_the_entry_released_from_a_paused_queue() {
-    use switchboard_session_command_service::CloseOutcome;
+    use switchboard_session_command_service::ControlOutcome;
     let rig = Rig::open().await;
     let sender = driver(person(1), &workspace(1));
     let session = running_session(&rig, "mixed").await;
@@ -399,12 +399,14 @@ async fn a_refused_close_restores_only_the_entry_released_from_a_paused_queue() 
         (second, WaitingState::Queued),
     ];
     assert_eq!(states(rig.waiting(&session).await), expected);
-    *rig.agent.daily.close.lock().expect("close") = Some(CloseOutcome::Refused);
+    *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+        switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+    ));
     let close = rig.command(&session, &rig.new_request_id(), CommandAction::CloseSession);
     assert!(matches!(
         rig.ending(&sender, close).await,
         CommandEnding::Refused {
-            reason: CommandRefusalCode::CloseRefused,
+            reason: CommandRefusalCode::PermissionWithdrawn,
             ..
         }
     ));

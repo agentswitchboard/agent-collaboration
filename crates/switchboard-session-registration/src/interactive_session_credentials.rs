@@ -21,10 +21,12 @@ use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::RegisterSessionRefusal;
 use router_clock::RuntimeClock;
 use switchboard_credentials_store::{
-    CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredSessionCredential,
+    CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialState,
+    StoredSessionCredential,
 };
 use switchboard_message_system::{CentralWorkPort, RegisteredWorkLink, WorkLinkEnrollment};
 use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::SessionDesiredState;
 use tokio::sync::Mutex;
 use workspace_ids::{CentralSessionId, MachineId, SessionApprovalId, WorkspaceId};
 
@@ -599,6 +601,43 @@ impl InteractiveSessionCredentials {
             .is_some())
     }
 
+    /// Return the saved state only for an admitted chat in the current enrollment.
+    /// A corrupt credential must not be confused with an absent session.
+    pub async fn session_desired_state_by_id(
+        &self,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<
+        Option<switchboard_session_store_contracts::SessionDesiredState>,
+        crate::RegistrationFailure,
+    > {
+        let Some(row) = self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_agent_session_id(session_id)
+            .await
+            .map_err(|_| crate::RegistrationFailure::Store)?
+        else {
+            return Ok(None);
+        };
+        let Some(enrollment) = self
+            .active_enrollment()
+            .await
+            .map_err(|_| crate::RegistrationFailure::Store)?
+        else {
+            return Ok(None);
+        };
+        if !credential_uses_enrollment(&row, &enrollment)
+            || !self
+                .is_interactive(&row)
+                .await
+                .map_err(|()| crate::RegistrationFailure::Store)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(credential_state(row.desired_state)))
+    }
+
     /// Return the admitted endpoint only for this machine and its active enrollment.
     pub async fn active_interactive_endpoint(
         &self,
@@ -717,7 +756,17 @@ impl InteractiveSessionCredentials {
     }
 }
 
-fn credential_uses_enrollment(
+pub(crate) fn credential_state(state: StoredCredentialState) -> SessionDesiredState {
+    match state {
+        StoredCredentialState::Open => SessionDesiredState::Open,
+        StoredCredentialState::Closed { closed_at_ms } => {
+            SessionDesiredState::Closed { closed_at_ms }
+        }
+        StoredCredentialState::Archived => SessionDesiredState::Archived,
+    }
+}
+
+pub(crate) fn credential_uses_enrollment(
     credential: &StoredSessionCredential,
     enrollment: &WorkLinkEnrollment,
 ) -> bool {
@@ -727,7 +776,7 @@ fn credential_uses_enrollment(
 }
 
 /// The Router address an interactive credential row was admitted under.
-fn stored_session_ref(credential: &StoredSessionCredential) -> Option<SessionRef> {
+pub(crate) fn stored_session_ref(credential: &StoredSessionCredential) -> Option<SessionRef> {
     Some(SessionRef {
         endpoint: collaboration_protocol::EndpointRef {
             service_id: credential.endpoint_service_id.clone().try_into().ok()?,

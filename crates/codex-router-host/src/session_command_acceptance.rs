@@ -85,6 +85,8 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
     use CommandRefusalCode as Code;
     use collaboration_protocol::ConversationOperationFailureKind as Kind;
     match kind {
+        Kind::SessionClosed => Taken::NotNow(Code::SessionClosed),
+        Kind::SessionArchived => Taken::NotNow(Code::SessionArchived),
         Kind::Busy => Taken::NotNow(Code::TurnRunning),
         Kind::NotFound | Kind::ProviderSessionNotFound => Taken::NotNow(Code::HistoryNotRestored),
         Kind::Overloaded
@@ -99,6 +101,7 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
         | Kind::DefaultNotAllowed
         | Kind::NoAllowedWorkspace
         | Kind::AuthenticationRequired
+        | Kind::NotAuthorized
         | Kind::PermissionRejected => Taken::Refused(Code::PermissionWithdrawn),
         Kind::Ambiguous
         | Kind::LegacySettingsSection

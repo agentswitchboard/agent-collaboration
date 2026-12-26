@@ -1,6 +1,6 @@
 //! Cooperative mail continuation owned by the native socket loop.
 use super::{
-    Runtime, ValidatedMachineConnection, WebSocket,
+    MachineWriter, Runtime, ValidatedMachineConnection,
     link_io::{LinkWrites, OfferStep, offer_windowed_delivery},
 };
 use central_link_protocol::SocketDirectMailOffers;
@@ -22,7 +22,7 @@ pub(super) struct PendingWelcomeDrains {
 }
 
 struct MailSocket<'a> {
-    socket: &'a mut WebSocket,
+    socket: &'a mut MachineWriter,
     writes: &'a LinkWrites<'a>,
     runtime: &'a Runtime,
     connection: &'a ValidatedMachineConnection,
@@ -125,7 +125,7 @@ impl PendingWelcomeDrains {
 
     pub(super) async fn start_deferred(
         &mut self,
-        socket: &mut WebSocket,
+        socket: &mut MachineWriter,
         writes: &LinkWrites<'_>,
         runtime: &Runtime,
         connection: &ValidatedMachineConnection,
@@ -157,7 +157,7 @@ impl PendingWelcomeDrains {
 
     pub(super) async fn start(
         &mut self,
-        socket: &mut WebSocket,
+        socket: &mut MachineWriter,
         writes: &LinkWrites<'_>,
         runtime: &Runtime,
         connection: &ValidatedMachineConnection,
@@ -205,7 +205,7 @@ impl PendingWelcomeDrains {
 
     pub(super) async fn step_one_page(
         &mut self,
-        socket: &mut WebSocket,
+        socket: &mut MachineWriter,
         writes: &LinkWrites<'_>,
         runtime: &Runtime,
         connection: &ValidatedMachineConnection,

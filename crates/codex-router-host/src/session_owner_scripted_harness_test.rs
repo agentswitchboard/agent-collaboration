@@ -167,14 +167,16 @@ async fn scripted_restore_replays_history_before_activation_through_the_producti
     );
     handle
         .snapshots()
-        .wait_for(|snapshot| snapshot.projection.state == SessionState::Closed)
+        .wait_for(|snapshot| snapshot.projection.state == SessionState::Unloaded)
         .await
-        .expect("published closed state");
+        .expect("published unloaded state");
     publications.close();
     publications.wait().await;
     assert_eq!(
-        hub.live_state(board).await.expect("closed hub projection"),
-        SessionState::Closed
+        hub.live_state(board)
+            .await
+            .expect("unloaded hub projection"),
+        SessionState::Unloaded
     );
 
     test.shutdown().await;

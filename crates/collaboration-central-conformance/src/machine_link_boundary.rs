@@ -18,10 +18,36 @@ use crate::{
 
 pub async fn expect_pong(socket: &mut WebSocket) -> Result<()> {
     send_pong_checkpoint(socket).await?;
-    // A following RFC control response bounds the application observation.
+    // The concurrent reader can answer RFC Ping ahead of queued text "pong", so accept each once in either order.
     send_transport_checkpoint(socket).await?;
-    read_pong_checkpoint(socket).await?;
-    read_transport_checkpoint(socket).await
+    let mut saw_application = false;
+    let mut saw_transport = false;
+    while !saw_application || !saw_transport {
+        let observed = read_fixture_frame(socket, "pong checkpoint")
+            .await?
+            .transpose()?;
+        match observed {
+            Some(Message::Text(text))
+                if !saw_application
+                    && central_link_protocol::decode_text(&text, FrameDirection::ToRouter)?
+                        == LinkFrame::Pong =>
+            {
+                saw_application = true;
+            }
+            Some(Message::Pong(marker))
+                if !saw_transport && marker.as_ref() == TRANSPORT_CHECKPOINT =>
+            {
+                saw_transport = true;
+            }
+            other => {
+                return Err(format!(
+                    "expected application Pong and transport Pong once each, got {other:?}"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check socket progress while the test holds the organization or store lock.

@@ -138,7 +138,7 @@ pub(super) fn script(setup: AcpFixtureScript, scenario: Scenario, path: &Path) -
     match scenario {
         Scenario::ForkAfterClose => fork(closing(setup)),
         Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => fork(setup),
-        Scenario::RevokedArchive => closing(setup),
+        Scenario::RevokedArchive => setup,
         Scenario::CloseDrain | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy => setup
             .expect_recorded_request("running", "session/prompt", parent.clone(), path)
             .wait_for_socket_signal(&socket)
@@ -247,10 +247,7 @@ impl Case<'_> {
         assert!(matches!(queued, Ending::Queued { .. }), "{queued:?}");
         drop(peer);
         let answer = self.send(Action::CloseSession).await;
-        assert!(
-            matches!(answer, Ending::MayHaveHappened { .. }),
-            "{answer:?}"
-        );
+        assert!(matches!(answer, Ending::Closed { .. }), "{answer:?}");
         let waiting = self.writer.waiting_prompts(self.key).await.unwrap().entries;
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].state, WaitingState::Paused);

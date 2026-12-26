@@ -5,6 +5,7 @@ fn record(endpoint: &str, agent_session_id: &str) -> TestResult<ProviderSessionR
     }))?;
     let authority: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     Ok(ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target,
         working_directory: "/fixture/project".to_owned().try_into()?,
@@ -404,9 +405,12 @@ async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResul
     );
     store.close().await?;
     let mut store = ProviderOperationStore::open(&path).await?;
+    let archived_record = store.session_record(&record.target).await?.ok_or("archived record")?;
+    assert_eq!(archived_record.desired_state,switchboard_session_store_contracts::SessionDesiredState::Archived);
+    assert_eq!(store.session_target(&id).await?,Some(record.target.clone()));
+    store.restrict_registered_reads(|_, _| false);
     assert!(store.session_record(&record.target).await?.is_none());
     assert!(store.session_target(&id).await?.is_none());
-    store.restrict_registered_reads(|_, _| false);
     assert!(store.archived_session(&id).await?.is_none());
     let expected = attachment.clone();
     store.restrict_registered_reads(move |_, actual| actual == &expected);

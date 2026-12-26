@@ -3035,6 +3035,7 @@ dependencies = [
  "fleet-store-sqlx",
  "futures-util",
  "hegeltest",
+ "reach-test-support",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6524,6 +6525,7 @@ name = "switchboard-approval-custody"
 version = "0.1.256"
 dependencies = [
  "approval-request-protocol",
+ "hegeltest",
  "router-clock",
  "serde_json",
  "state-machine-core",
@@ -6836,6 +6838,7 @@ dependencies = [
  "runtime-primitives",
  "state-machine-core",
  "switchboard-machine-core-store",
+ "switchboard-message-custody",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

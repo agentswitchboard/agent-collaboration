@@ -25,17 +25,36 @@ impl ExternalProviderSupervisor {
         registration: ProviderLaunchRegistration,
     ) -> ForkReply {
         let parent = record.target;
-        let Some(runtime) = self.inner.for_session(&parent) else {
-            tracing::warn!("cannot fork without a parent runtime");
+        let Some(entry) = self.inner.endpoints.get(&parent.endpoint) else {
             return ForkReply::NotAsked;
         };
+        let operation = OperationId::generate();
+        let (runtime, _lease) = if let Some(pool) = entry.pool() {
+            match pool
+                .fork_worker(
+                    self.inner.door_builder(entry),
+                    &parent,
+                    &operation,
+                    record.antigravity_account_id,
+                )
+                .await
+            {
+                Ok(worker) => worker,
+                Err(_) => return ForkReply::NotAsked,
+            }
+        } else if let Some(runtime) = entry.single() {
+            (runtime.clone(), None)
+        } else {
+            return ForkReply::NotAsked;
+        };
+        if runtime.retirement.is_cancelled() {
+            return ForkReply::NotAsked;
+        }
         let Some(tokens) = &self.inner.mcp_tokens else {
             tracing::warn!("cannot fork without token custody");
             return ForkReply::NotAsked;
         };
-        let Ok((auth, pending)) =
-            tokens.mint_for_create(parent.endpoint.clone(), OperationId::generate())
-        else {
+        let Ok((auth, pending)) = tokens.mint_for_create(parent.endpoint.clone(), operation) else {
             tracing::warn!("could not mint the fork credential");
             return ForkReply::NotAsked;
         };

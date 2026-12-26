@@ -110,12 +110,15 @@ async fn production_details_inspector_uses_actual_source_capability_and_loaded_s
                 Some(ManagedRestoreActions::LoadAndResume),
             ),
             (
-                "closed",
+                "unloaded",
                 true,
                 true,
                 false,
                 Some(ManagedRestoreActions::Load),
             ),
+            ("closed", true, true, false, None),
+            ("closed", true, true, true, None),
+            ("archived", true, true, true, None),
             (
                 "unloaded",
                 false,
@@ -149,6 +152,16 @@ async fn production_details_inspector_uses_actual_source_capability_and_loaded_s
             match expected {
                 Some(expected) => assert!(
                     matches!(actual,DetailsClientCapabilities::Managed {actions,..} if actions==expected),
+                    "{actual:?}"
+                ),
+                None if state == "closed" => assert!(
+                    matches!(&actual, DetailsClientCapabilities::Unavailable(reason)
+                        if reason.contains("closed") && reason.contains("Reopen")),
+                    "{actual:?}"
+                ),
+                None if state == "archived" => assert!(
+                    matches!(&actual, DetailsClientCapabilities::Unavailable(reason)
+                        if reason.contains("archived")),
                     "{actual:?}"
                 ),
                 None => assert!(

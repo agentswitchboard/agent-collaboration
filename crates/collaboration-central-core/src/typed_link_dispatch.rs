@@ -266,10 +266,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: crate::ValidatedMachineConnection,
     ) -> Option<LinkCallCompletion> {
+        self.recover_approval_round(connection, None, true)
+    }
+
+    pub fn recover_approval_round(
+        &self,
+        connection: crate::ValidatedMachineConnection,
+        run: Option<RouterRunId>,
+        notices: bool,
+    ) -> Option<LinkCallCompletion> {
+        if !notices {
+            return self.recover_approval_endings(connection, run?);
+        }
         let recovery = self
             .link_call_dispatcher
             .as_deref()?
-            .recover_approval_notices(connection);
+            .recover_approval_notices(connection, run);
         #[cfg(feature = "test-support")]
         {
             let pauses = self.execution.pause_points().clone();
@@ -399,6 +411,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &request,
             CentralCall::CheckSessionStartEligibility(_)
                 | CentralCall::RegisterFleetSession(_)
+                | CentralCall::CloseSession(_)
+                | CentralCall::ReopenSession(_)
+                | CentralCall::ListClosedMachineSessions(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
                 | CentralCall::ReattachSession(_)
@@ -436,6 +451,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &request,
             CentralCall::CheckSessionStartEligibility(_)
                 | CentralCall::RegisterFleetSession(_)
+                | CentralCall::CloseSession(_)
+                | CentralCall::ReopenSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::ReattachSession(_)
                 | CentralCall::UpdateSessionTitle(_)

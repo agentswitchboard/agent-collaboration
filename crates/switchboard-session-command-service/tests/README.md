@@ -14,6 +14,9 @@
   one readback and a stopped writer schedules no retry.
   The queue durability cases cover hand-back, damaged entries, recovery after
   recording stalls, and the effects of close, archive, compaction and fork.
+  `saved_lifecycle` checks close, explicit reopen and archive across the two
+  read versions. Generated histories track every accepted prompt and repeat
+  each fork against the same request id, including across state changes.
 - `e2e/`: V29, V31 and V39. The `session-command-child` binary runs the real owner on the real
   log file and aborts the process at a named `CommandStep`, one of its own cuts (before a
   submit, after the restart repair, before a queue change, after status questions, with a save

@@ -75,6 +75,7 @@ pub enum AdmittedPart {
 pub enum ReceiptAction {
     Compact,
     Close,
+    Reopen,
     Archive,
     Prompt {
         prompt: AdmittedPrompt,

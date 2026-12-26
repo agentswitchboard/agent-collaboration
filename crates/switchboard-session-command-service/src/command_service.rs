@@ -227,6 +227,11 @@ impl SessionCommandPort for SessionCommandService {
         principal: &VerifiedReadPrincipal,
         request: CommandRequest,
     ) -> CommandResponse {
+        if request.read_version == switchboard_session_calls::ReadContractVersion::V1
+            && matches!(request.action, CommandAction::ReopenSession)
+        {
+            return CommandResponse::Refused;
+        }
         // A fork shows the session's history; a pull-back hands its prompt back, whole body
         // included (R67, R79): both need read as well as drive (D43).
         let needed = match request.action {
@@ -243,17 +248,10 @@ impl SessionCommandPort for SessionCommandService {
             Err(response) => return *response,
         };
         let owner = self.core.owner(&admitted.log_key);
-        let mut state = owner.lock_owned().await;
+        let state = owner.lock_owned().await;
         let address = request.address.clone();
         let request_id = request.request_id.clone();
-        let ending = if admitted.archived || state.archived {
-            let Some(answer) = self.archived_command(&mut state, &admitted, &request).await else {
-                return CommandResponse::Refused;
-            };
-            answer
-        } else {
-            self.decide(state, &admitted, request).await
-        };
+        let ending = self.decide(state, &admitted, request).await;
         answered(&address, request_id, ending)
     }
 
@@ -275,11 +273,6 @@ impl SessionCommandPort for SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
-        if state.archived || admitted.archived {
-            return StageResponse::Command {
-                response: CommandResponse::Refused,
-            };
-        }
         let address = request.address.clone();
         let request_id = request.request_id.clone();
         let request_text = request_id.to_string();
@@ -297,6 +290,14 @@ impl SessionCommandPort for SessionCommandService {
             .purge_expired_stages(&mut state, &admitted.log_key);
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
+        }
+        if let Err(reason) = self
+            .core
+            .agent
+            .check_saved_state(&admitted.log_key, stage_command(&request.verb))
+            .await
+        {
+            return command(unrecorded(reason));
         }
         // R60: an open stage binds its request id to its sender and manifest. The same begin
         // again recovers it; any other is refused, and nothing is recorded before finalize.
@@ -345,19 +346,26 @@ impl SessionCommandPort for SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
-        if state.archived || admitted.archived {
-            return StageResponse::Command {
-                response: CommandResponse::Refused,
-            };
-        }
         let request_id = state
             .stages
             .get(request.stage_id.as_str())
-            .and_then(|stage| stage.request_id().parse().ok());
+            .and_then(|stage| stage.request_id().parse::<workspace_ids::RequestId>().ok());
         let expires_at_ms = state
             .stages
             .get(request.stage_id.as_str())
             .map(crate::command_values::Stage::expires_at_ms);
+        if let Some(request_id) = request_id.as_ref()
+            && let Some(stage) = state.stages.get(request.stage_id.as_str())
+            && let Err(reason) = self
+                .core
+                .agent
+                .check_saved_state(&admitted.log_key, stage_command(&stage.manifest.verb))
+                .await
+        {
+            return StageResponse::Command {
+                response: answered(&request.address, request_id.clone(), unrecorded(reason)),
+            };
+        }
         match (
             self.core.append_piece(
                 &mut state,
@@ -404,9 +412,6 @@ impl SessionCommandPort for SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
-        if state.archived || admitted.archived {
-            return CommandResponse::Refused;
-        }
         let Some(stage) = state.stages.get(request.stage_id.as_str()) else {
             return CommandResponse::Refused;
         };
@@ -415,6 +420,7 @@ impl SessionCommandPort for SessionCommandService {
         };
         let request_text = request_id.to_string();
         let digest = stage.digest();
+        let command_kind = stage_command(&stage.manifest.verb);
         // R69: the stage's own sequence and expiry are checked under the owner before the
         // stage is consumed, as an inline prompt's are.
         let sender_sequence = stage
@@ -442,6 +448,14 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             self.core.take_stage(&mut state, request.stage_id.as_str());
             return answered(&request.address, request_id, answer);
+        }
+        if let Err(reason) = self
+            .core
+            .agent
+            .check_saved_state(&admitted.log_key, command_kind)
+            .await
+        {
+            return answered(&request.address, request_id, unrecorded(reason));
         }
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             // Out of order keeps the stage, so the sender sends the missing prompt first and
@@ -487,11 +501,6 @@ impl SessionCommandPort for SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
-        if state.archived || admitted.archived {
-            return StageResponse::Command {
-                response: CommandResponse::Refused,
-            };
-        }
         if self
             .core
             .cancel_stage(&mut state, &admitted, &request.stage_id)
@@ -552,5 +561,14 @@ impl SessionCommandPort for SessionCommandService {
             .await
             .into_parts()
             .0
+    }
+}
+
+fn stage_command(verb: &switchboard_session_calls::StagedVerb) -> crate::SavedSessionCommand {
+    use switchboard_session_calls::StagedVerb;
+    match verb {
+        StagedVerb::Auto | StagedVerb::ExplicitStart { .. } => crate::SavedSessionCommand::Prompt,
+        StagedVerb::ExplicitSteer { .. } => crate::SavedSessionCommand::Steer,
+        StagedVerb::Queue => crate::SavedSessionCommand::Queue,
     }
 }

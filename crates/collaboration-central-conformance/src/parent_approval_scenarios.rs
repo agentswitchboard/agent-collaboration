@@ -163,6 +163,7 @@ impl ParentSetup {
             ApprovalNoticeReply::Received {},
         )
         .await?;
+        heartbeat(&mut socket).await?;
         Ok(Self {
             target,
             socket,
@@ -380,6 +381,8 @@ async fn seed_delegate_edge(
 
 #[path = "mac_call_ledger_scenarios.rs"]
 mod mac_call_ledger_scenarios;
+#[path = "missed_ending_offer_scenarios.rs"]
+pub mod missed_ending_offer_scenarios;
 pub use mac_call_ledger_scenarios::{
     LedgerFixture, MacDeliveryEvent, both_live_and_recovered_items_have_one_attempt,
     full_mac_call_ledger_recovers_on_committed_read, unsupported_mac_call_registers_no_wait,

@@ -89,6 +89,9 @@ pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
     pub(crate) machine_restore_failure:
         std::sync::Mutex<Option<(usize, central_storage::StoreFailure)>>,
     #[cfg(feature = "test-support")]
+    pub(crate) held_machine_restore_failure:
+        std::sync::Mutex<Option<(usize, central_storage::StoreFailure)>>,
+    #[cfg(feature = "test-support")]
     idle_renewal_send_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
     pub(crate) receipt_probe: std::sync::Mutex<crate::mail_receipt_outcome::ReceiptClaimProbe>,
@@ -142,6 +145,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             revocation_feed_wake_hold: Default::default(),
             #[cfg(feature = "test-support")]
             machine_restore_failure: Default::default(),
+            #[cfg(feature = "test-support")]
+            held_machine_restore_failure: Default::default(),
             #[cfg(feature = "test-support")]
             idle_renewal_send_failure: Default::default(),
             #[cfg(feature = "test-support")]
@@ -436,7 +441,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 result.map(Some).map_err(|reason| match reason {
                     SessionProofRefusal::NoSecret => RefusalReason::NoSessionSecret,
                     SessionProofRefusal::NoSuchSession => RefusalReason::NoSuchSession,
-                    SessionProofRefusal::SessionEnded => RefusalReason::SessionEnded,
+                    SessionProofRefusal::SessionClosed | SessionProofRefusal::SessionEnded => {
+                        RefusalReason::SessionEnded
+                    }
                     SessionProofRefusal::WrongSecret => RefusalReason::WrongSessionSecret,
                     SessionProofRefusal::WorkspaceNotAllowed => RefusalReason::WorkspaceNotAllowed,
                 })

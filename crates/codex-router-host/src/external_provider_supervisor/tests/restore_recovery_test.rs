@@ -28,6 +28,9 @@ mod writer_admission_tests;
 
 #[path = "restore_recovery/restore_readback_test.rs"]
 mod restore_readback_tests;
+#[cfg(unix)]
+#[path = "restore_recovery/restore_saved_mode_test.rs"]
+mod restore_saved_mode_tests;
 
 #[path = "restore_recovery/cancel_confirmation_test.rs"]
 mod cancel_confirmation_tests;
@@ -224,6 +227,7 @@ async fn host_close_without_a_wire_route_retires_the_exact_opening_as_not_enqueu
         host.owner_session_activity(&rig.target),
         crate::ProviderSessionActivity::NotLoaded
     );
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     assert_eq!(rig.wire_receipt()["closes"], serde_json::json!([]));
     host.shutdown().await.expect("stop Host");
@@ -314,6 +318,7 @@ async fn a_refused_close_cannot_revive_a_restore_retired_before_commit() {
     );
     assert_eq!(rig.wire_receipt()["prompts"], serde_json::json!([]));
 
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     let input = OperationId::generate();
     host.prompt(rig.prompt_request(input.clone(), "one new prompt"))

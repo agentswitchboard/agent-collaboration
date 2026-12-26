@@ -1,6 +1,7 @@
 //! Read-only provider inventory from Router's durable Session records.
 
 use crate::inventory_failures::{ProviderInventoryFailure, ProviderInventoryFailureKind};
+use crate::joined_session_event_hub::project_saved_state;
 use crate::response_budget::ResultByteBudget;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use collaboration_protocol::{
@@ -10,6 +11,7 @@ use collaboration_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use session_event_model::SessionState;
+use switchboard_session_store_contracts::SessionDesiredState;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +52,7 @@ fn state_tag(state: &SessionState) -> ProviderSessionState {
         SessionState::RequiresAction { .. } => ProviderSessionState::RequiresAction,
         SessionState::AuthenticationRequired => ProviderSessionState::AuthenticationRequired,
         SessionState::Closed => ProviderSessionState::Closed,
+        SessionState::Archived => ProviderSessionState::Archived,
     }
 }
 
@@ -58,7 +61,9 @@ fn view_matches(view: NativeSessionView, state: ProviderSessionState) -> bool {
         NativeSessionView::Stored => true,
         NativeSessionView::Loaded => !matches!(
             state,
-            ProviderSessionState::Unloaded | ProviderSessionState::Closed
+            ProviderSessionState::Unloaded
+                | ProviderSessionState::Closed
+                | ProviderSessionState::Archived
         ),
         NativeSessionView::Active => matches!(
             state,
@@ -167,7 +172,8 @@ impl ProviderSessionInventory {
         if !(1..=100).contains(&params.page_size) {
             return Err(invalid("Provider session page size must be 1..100"));
         }
-        let is_claude = String::from(params.endpoint.endpoint_id.clone()) == "claude-local";
+        let endpoint_id = String::from(params.endpoint.endpoint_id.clone());
+        let is_claude = endpoint_id == "claude-local";
         if !is_claude && !matches!(params.source, NativeSessionSource::All) {
             return Err(invalid("Provider sessions carry no source; use source all"));
         }
@@ -185,10 +191,11 @@ impl ProviderSessionInventory {
             Err(_) => return Err(failure(ProviderInventoryFailureKind::Unavailable)),
         };
         if !is_claude
-            && !description
-                .channels
-                .iter()
-                .any(|channel| matches!(channel, ChannelDescription::ExternalProvider { .. }))
+            && !description.channels.iter().any(|channel| {
+                matches!(channel, ChannelDescription::ExternalProvider { .. })
+                    || (endpoint_id == "codex-local"
+                        && matches!(channel, ChannelDescription::NativeCodex { .. }))
+            })
         {
             return Err(failure(ProviderInventoryFailureKind::UnsupportedCapability));
         }
@@ -309,21 +316,17 @@ impl ProviderSessionInventory {
             {
                 continue;
             }
-            let state = if let Some(hub) = self.live_hub.as_ref() {
-                let hub_session = match serde_json::to_value(&record.target)
-                    .ok()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                {
-                    Some(session) => session,
-                    None => return Err(failure(ProviderInventoryFailureKind::Unavailable)),
-                };
-                hub.live_state(&hub_session)
-                    .await
-                    .as_ref()
-                    .map_or(ProviderSessionState::Unloaded, state_tag)
+            let live = if record.desired_state == SessionDesiredState::Open
+                && let Some(hub) = self.live_hub.as_ref()
+            {
+                let session =
+                    collaboration_protocol::ProviderIdentity::session_to_board(&record.target)
+                        .map_err(|_| failure(ProviderInventoryFailureKind::Unavailable))?;
+                hub.live_state(&session).await
             } else {
-                ProviderSessionState::Unloaded
+                None
             };
+            let state = state_tag(&project_saved_state(record.desired_state, live));
             if !view_matches(params.view, state) {
                 continue;
             }

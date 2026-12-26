@@ -687,6 +687,15 @@ async fn check_invariants(schedule: &Schedule) {
 #[test]
 fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
     let reach = ReachTracker::default();
+    // Reach the explicit-start case from a fresh idle state before drawing schedules.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(run_schedule(
+            vec![DrawnStep::Single(Step::ExplicitStart)],
+            &reach,
+        ));
     race_campaign(&reach);
     let counts = reach.counts();
     eprintln!("V30 campaign reachability: {counts:?}");

@@ -106,6 +106,10 @@ async fn close_is_reloadable_and_archive_replays_across_host_restart() {
     let close = submit(&stack, &ticket, &parent, 3, Action::CloseSession).await;
     assert_eq!(close["kind"], "closed", "{close}");
     assert_eq!(count(&stack).await, before);
+    let blocked = submit(&stack, &ticket, &parent, 6, auto()).await;
+    assert_eq!(blocked["reason"], "sessionClosed", "{blocked}");
+    let reopened = submit(&stack, &ticket, &parent, 7, Action::ReopenSession).await;
+    assert_eq!(reopened["kind"], "reopened", "{reopened}");
     let placed = submit(&stack, &ticket, &parent, 4, auto()).await;
     assert_eq!(placed["kind"], "started", "{placed}");
     let archive = submit(&stack, &ticket, &parent, 5, Action::ArchiveSession).await;
@@ -146,8 +150,8 @@ async fn close_is_reloadable_and_archive_replays_across_host_restart() {
         .structured();
     assert_eq!(refused["ending"]["kind"], "refused", "{refused}");
     let before = agent_methods(&stack);
-    let denied = submit(&stack, &ticket, &parent, 6, auto()).await;
-    assert_eq!(denied["reason"], "sessionEnded", "{denied}");
+    let denied = submit(&stack, &ticket, &parent, 8, auto()).await;
+    assert_eq!(denied["reason"], "sessionArchived", "{denied}");
     assert_eq!(before, agent_methods(&stack));
     stack.stop().await;
 }

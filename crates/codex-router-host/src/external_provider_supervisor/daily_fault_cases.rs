@@ -28,7 +28,7 @@ async fn offline_before_register_waits_and_registers_once_on_reconnect() {
     Box::pin(run(Scenario::DroppedLink)).await;
 }
 #[tokio::test]
-async fn a_close_without_an_answer_is_uncertain_after_thirty_seconds() {
+async fn a_saved_close_stays_closed_when_the_agent_does_not_answer() {
     Box::pin(run(Scenario::HeldClose)).await;
 }
 #[tokio::test]
@@ -108,7 +108,7 @@ impl Case<'_> {
             peer=socket.accept()=>peer.unwrap(),
         };
         self.clock.advance(Duration::from_secs(30)).unwrap();
-        assert!(matches!(wait.await, Ending::MayHaveHappened { .. }));
+        assert!(matches!(wait.await, Ending::Closed { .. }));
         drop(peer);
     }
 
@@ -207,15 +207,15 @@ impl Case<'_> {
     async fn archive(&mut self, scenario: Scenario) {
         let slot = self.supervisor.registration_slot();
         let registrar = slot.get().unwrap();
-        let socket = UnixListener::bind(self.path.with_extension("sock")).unwrap();
         let request = (self.command)(Action::ArchiveSession);
         let id = request.address.session_id.clone();
         if matches!(scenario, Scenario::ArchiveOffline) {
+            let (arrived, release) = registrar.hold_before_archive_for_test();
             let (answer, ()) =
                 tokio::join!(submit(self.service, self.driver, request.clone()), async {
-                    let (peer, _) = socket.accept().await.unwrap();
+                    arrived.await.unwrap();
                     take_down(self.central, self.mac).await;
-                    drop(peer);
+                    release.send(()).unwrap();
                 });
             assert!(
                 matches!(answer, Ending::MayHaveHappened { .. }),
@@ -239,7 +239,7 @@ impl Case<'_> {
             let (delivered, _release) = registrar.hold_end_reply_for_test();
             tokio::select! {
                 result=submit(self.service,self.driver,request.clone())=>panic!("unexpected delivery: {result:?}"),
-                ()=async {drop(socket.accept().await.unwrap()); delivered.await.unwrap();}=>{}
+                result=delivered=>result.unwrap()
             }
             assert_eq!(
                 central_rows(self.central, "main-session").await[0][0],

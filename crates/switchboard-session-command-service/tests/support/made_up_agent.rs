@@ -65,6 +65,7 @@ impl AgentCall {
 }
 
 struct AgentScript {
+    saved_refusal: Option<CommandRefusalCode>,
     reachable: bool,
     loaded: bool,
     running: Option<TurnId>,
@@ -117,6 +118,7 @@ impl MadeUpAgent {
         Self {
             daily: Default::default(),
             script: Mutex::new(AgentScript {
+                saved_refusal: None,
                 reachable: true,
                 loaded: true,
                 running: None,
@@ -175,6 +177,10 @@ impl MadeUpAgent {
 
     pub fn set_loaded(&self, loaded: bool) {
         self.script().loaded = loaded;
+    }
+
+    pub fn refuse_new_work(&self, reason: CommandRefusalCode) {
+        self.script().saved_refusal = Some(reason);
     }
 
     pub fn set_placement(&self, placement: Placement) {
@@ -391,17 +397,52 @@ impl CommandAgentPort for MadeUpAgent {
             },
         )
     }
-    fn close_session<'a>(
+    fn save_control<'a>(
         &'a self,
         _: &'a SessionLogKey,
-        _: switchboard_session_command_service::CommandSender,
-    ) -> PortCall<'a, switchboard_session_command_service::CloseOutcome> {
-        if let Some(answer) = self.daily.close.lock().expect("close").take() {
+        change: switchboard_session_command_service::SessionControl,
+    ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
+        use switchboard_session_command_service::{ControlOutcome, SessionControl};
+        if let Some(answer) = self.daily.close.lock().expect("control").take() {
             return ready(answer);
         }
-        self.end_turn();
-        self.set_loaded(false);
-        ready(switchboard_session_command_service::CloseOutcome::Closed)
+        match change {
+            SessionControl::Close => {
+                self.end_turn();
+                self.set_loaded(false);
+                self.refuse_new_work(CommandRefusalCode::SessionClosed);
+            }
+            SessionControl::Reopen => self.script().saved_refusal = None,
+        }
+        ready(ControlOutcome::Saved)
+    }
+    fn check_saved_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+        command: switchboard_session_command_service::SavedSessionCommand,
+    ) -> PortCall<
+        'call,
+        Result<switchboard_session_command_service::SavedAdmission, CommandRefusalCode>,
+    > {
+        use switchboard_session_command_service::{SavedAdmission, SavedSessionCommand as Action};
+        let answer = match (self.script().saved_refusal, command) {
+            (Some(CommandRefusalCode::SessionClosed), Action::Reopen) => {
+                Ok(SavedAdmission::ReopeningClosed)
+            }
+            (Some(CommandRefusalCode::SessionArchived), Action::Archive) => {
+                Ok(SavedAdmission::CompletingArchive)
+            }
+            (None, _)
+            | (
+                Some(CommandRefusalCode::SessionClosed),
+                Action::Close | Action::Archive | Action::Fork,
+            )
+            | (Some(CommandRefusalCode::SessionArchived), Action::Fork) => {
+                Ok(SavedAdmission::Allowed)
+            }
+            (Some(reason), _) => Err(reason),
+        };
+        ready(answer)
     }
     fn live_state<'call>(
         &'call self,

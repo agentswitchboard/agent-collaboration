@@ -54,6 +54,21 @@ impl SessionStoreReadPort for ReadSchedule {
     ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
         Box::pin(async { Ok(None) })
     }
+    fn session_desired_state_by_id<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<SessionDesiredState>> {
+        Box::pin(async move {
+            self.answer(
+                0,
+                self.rows
+                    .iter()
+                    .find(|row| String::from(row.target.session_id.clone()) == id.as_str())
+                    .map(|row| row.desired_state),
+            )
+        })
+    }
+
     fn session_record<'a>(
         &'a self,
         target: &'a Target,
@@ -136,6 +151,7 @@ fn record(id: u32, endpoint: &str, ms: i64) -> ProviderSessionRecord {
     ProviderSessionRecord {
         target,
         working_directory: format!("/work/{id}").try_into().unwrap(),
+        desired_state: Default::default(),
         antigravity_account_id: None,
         requested_policy: ProviderRequestedPolicy {
             access: RouterAccess::WriteRestricted,
@@ -431,10 +447,32 @@ fn s2_attachment_fences_all_three_success_paths() {
     );
 }
 
+#[tokio::test]
+async fn a_store_miss_cannot_expose_a_session_first_published_during_the_read() {
+    let scene = Scene::new(0, Access::Visible, vec![], true);
+    let state = scene.joined.state(scene.session.clone()).await;
+    assert!(matches!(state, Err(SessionEventHubError::SessionNotFound)));
+    assert_eq!(
+        scene.joined.hub.live_state(&scene.session).await,
+        Some(SessionState::Running)
+    );
+    assert_eq!(
+        scene.joined.state(scene.session).await.unwrap(),
+        SessionState::Running
+    );
+}
+
 #[test]
 fn s3_state_rechecks_after_a_store_hit() {
     campaign(
-        &["cold", "absent", "live", "loaded during read", "denied"],
+        &[
+            "cold",
+            "absent",
+            "live",
+            "loaded during read",
+            "loaded during miss",
+            "denied",
+        ],
         |runtime, id, f, reach| {
             runtime.block_on(async {
                 let stored = f & 1 != 0;
@@ -461,7 +499,13 @@ fn s3_state_rechecks_after_a_store_hit() {
                 let state = scene.joined.state(scene.session).await;
                 let label = if denied || (!stored && !loaded) {
                     assert!(matches!(state, Err(SessionEventHubError::SessionNotFound)));
-                    if denied { "denied" } else { "absent" }
+                    if denied {
+                        "denied"
+                    } else if race {
+                        "loaded during miss"
+                    } else {
+                        "absent"
+                    }
                 } else if loaded || race {
                     assert_eq!(state.unwrap(), SessionState::Running);
                     if loaded { "live" } else { "loaded during read" }
@@ -528,6 +572,9 @@ fn s3_inventory_uses_one_snapshot_and_no_per_row_reads() {
         });
     });
 }
+
+#[path = "joined_session_saved_state_test.rs"]
+mod saved_state;
 
 #[path = "joined_session_access_test.rs"]
 mod access;

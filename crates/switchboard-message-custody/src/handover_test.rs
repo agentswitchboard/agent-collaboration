@@ -135,13 +135,14 @@ fn seen(completed_at: Timestamp) -> DirectHandoff {
     }
 }
 
-fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 20] {
+fn events(active: NoticeAttemptId, stale: NoticeAttemptId) -> [HandoffEvent; 21] {
     let before = at(CUTOFF - 1);
     let cutoff = at(CUTOFF);
     let after = at(CUTOFF + 1);
     let written = NoticeWriteOutcome::Written { taken_at: before };
     let missed = NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::RejectedBeforeTake);
     [
+        HandoffEvent::SessionClosed,
         HandoffEvent::EligibleAtMark {
             attempt: active,
             now: before,
@@ -225,7 +226,10 @@ fn the_declared_handover_table_matches_the_reducer() {
         DirectHandoff::Waiting,
         DirectHandoff::Writing { attempt: current },
         DirectHandoff::NotKnown,
-        DirectHandoff::NotSeen,
+        DirectHandoff::NotSeen { reason: None },
+        DirectHandoff::NotSeen {
+            reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+        },
         notice_refused(HandoffReceiptState::Owed),
         notice_refused(HandoffReceiptState::Recorded),
         seen(at(CUTOFF - 1)),
@@ -250,7 +254,13 @@ fn the_declared_handover_table_matches_the_reducer() {
 #[test]
 fn a_row_that_gets_no_further_notice_becomes_seen_only_when_its_session_reads_it() {
     // The session keeps the message for 60 days, so it may read it long after expiry.
-    for phase in [DirectHandoff::NotKnown, DirectHandoff::NotSeen] {
+    for phase in [
+        DirectHandoff::NotKnown,
+        DirectHandoff::NotSeen { reason: None },
+        DirectHandoff::NotSeen {
+            reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+        },
+    ] {
         let state = Handoff {
             expires_at: at(CUTOFF),
             phase,
@@ -279,6 +289,7 @@ enum ExpectedFailure {
 struct NoticeHistory {
     offered: Option<NoticeAttemptId>,
     expired_waiting: bool,
+    closed_waiting: bool,
     cannot_offer_again: bool,
     confirmed_at: Option<Timestamp>,
     refused: bool,
@@ -313,7 +324,12 @@ impl NoticeHistory {
             return DirectHandoff::NotKnown;
         }
         if self.expired_waiting {
-            return DirectHandoff::NotSeen;
+            return DirectHandoff::NotSeen { reason: None };
+        }
+        if self.closed_waiting {
+            return DirectHandoff::NotSeen {
+                reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+            };
         }
         self.offered
             .map_or(DirectHandoff::Waiting, |attempt| DirectHandoff::Writing {
@@ -323,10 +339,17 @@ impl NoticeHistory {
 
     fn apply(&mut self, event: HandoffEvent) -> Result<Vec<HandoffEffect>, ExpectedFailure> {
         let waiting = self.offered.is_none()
+            && !self.closed_waiting
             && !self.expired_waiting
             && !self.cannot_offer_again
             && !self.refused;
         match event {
+            HandoffEvent::SessionClosed => {
+                if !waiting {
+                    return Err(ExpectedFailure::Inapplicable);
+                }
+                self.closed_waiting = true;
+            }
             HandoffEvent::EligibleAtMark { attempt, now } => {
                 if !waiting {
                     return Err(ExpectedFailure::Inapplicable);
@@ -411,7 +434,10 @@ impl NoticeHistory {
 }
 
 /// What the generated histories have to reach, so that a new event cannot starve an old one.
-const REACHED: [(&str, &str); 14] = [
+const REACHED: [(&str, &str); 17] = [
+    ("Waiting", "SessionClosed"),
+    ("ClosedNotSeen", "EligibleAtMark"),
+    ("ClosedNotSeen", "ReadBySession"),
     ("Waiting", "EligibleAtMark"),
     ("Waiting", "Cutoff"),
     ("Waiting", "ReadBySession"),
@@ -455,12 +481,19 @@ fn run_notice_history(
     let stale = attempt(2);
     for _ in 0..case.draw(gs::integers::<u8>().min_value(8).max_value(45)) {
         let step = case.draw(gs::sampled_from(events(active, stale).to_vec()));
+        let closed = reference.closed_waiting && reference.confirmed_at.is_none();
         let expected = reference.apply(step);
         let pair = (
             state.state_tag(),
             state_machine_core::EventTag::event_tag(&step),
         );
-        *reached.lock().unwrap().entry(pair).or_default() += 1;
+        {
+            let mut counts = reached.lock().unwrap();
+            *counts.entry(pair).or_default() += 1;
+            if closed {
+                *counts.entry(("ClosedNotSeen", pair.1)).or_default() += 1;
+            }
+        }
         let actual = DirectHandoffMachine::transition(&state, step)
             .map(|(next, effects)| {
                 state = next;

@@ -217,6 +217,7 @@ impl Fixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 target: target(name),
                 // Antigravity records require a provider account. Keep it distinct from
                 // the initially empty account_profile_id that selection must fill.

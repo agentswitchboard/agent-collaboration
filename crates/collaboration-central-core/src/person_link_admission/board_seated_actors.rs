@@ -24,7 +24,8 @@ pub(crate) fn session_liveness(
 ) -> Result<PersonSessionLiveness, StoreFailure> {
     match standing {
         SessionRecipientStanding::Live { .. } => Ok(PersonSessionLiveness::Active),
-        SessionRecipientStanding::Detached { .. }
+        SessionRecipientStanding::Closed { .. }
+        | SessionRecipientStanding::Detached { .. }
         | SessionRecipientStanding::WorkspaceNotAllowed
         | SessionRecipientStanding::Ended => Ok(PersonSessionLiveness::Offline),
         SessionRecipientStanding::Missing => Err(corrupt("actor identity lost its bound session")),

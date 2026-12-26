@@ -208,11 +208,39 @@ pub enum CompactOutcome {
     Lost,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CloseOutcome {
-    Closed,
-    AlreadyClosed,
-    Refused,
+pub enum SessionControl {
+    Close,
+    Reopen,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlOutcome {
+    Saved,
+    Refused(CommandRefusalCode),
     Lost,
+}
+
+/// Operation the Host checks against the saved session before dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedSessionCommand {
+    Prompt,
+    Steer,
+    Queue,
+    Resume,
+    Rename,
+    Interrupt,
+    Compact,
+    Fork,
+    Close,
+    Reopen,
+    Archive,
+}
+
+/// Only these two successful checks require special work in the local log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedAdmission {
+    Allowed,
+    ReopeningClosed,
+    CompletingArchive,
 }
 
 /// The agent behind a session, as the command owner drives it.
@@ -223,11 +251,18 @@ pub trait CommandAgentPort: Send + Sync {
         _turn: &'a TurnId,
         _sender: CommandSender,
     ) -> PortCall<'a, CompactOutcome>;
-    fn close_session<'a>(
+    fn save_control<'a>(
         &'a self,
-        _session: &'a SessionLogKey,
-        _sender: CommandSender,
-    ) -> PortCall<'a, CloseOutcome>;
+        session: &'a SessionLogKey,
+        change: SessionControl,
+    ) -> PortCall<'a, ControlOutcome>;
+    /// Check the durable work gate without querying or restoring the harness.
+    fn check_saved_state<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+        command: SavedSessionCommand,
+    ) -> PortCall<'call, Result<SavedAdmission, CommandRefusalCode>>;
+
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(
         &'call self,

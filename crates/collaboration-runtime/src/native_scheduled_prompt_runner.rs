@@ -39,6 +39,24 @@ const NATIVE_PRE_START_BUDGET: Duration = Duration::from_secs(30);
 const LOADED_AT_READ_APPROVAL_GRACE: Duration = Duration::from_secs(60);
 const CALLBACK_REFUSAL_BUDGET: Duration = Duration::from_secs(5);
 
+async fn require_schedulable(
+    holder: &UnmaterializedThreadHolder,
+    thread: &str,
+    clock: &dyn RuntimeClock,
+    deadline: ClockInstant,
+) -> Result<(), Refusal> {
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    let Some(access) = holder.managed_access() else {
+        return Ok(());
+    };
+    match timeout_at(clock, deadline, access.require_open(thread)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(Kind::SessionClosed | Kind::SessionArchived)) => Err(Refusal::SessionBlocked),
+        Ok(Err(Kind::NotFound | Kind::ProviderSessionNotFound)) => Err(Refusal::SessionGone),
+        Ok(Err(_)) | Err(_) => Err(Refusal::SessionBusy),
+    }
+}
+
 pub struct NativeScheduledPromptRunner {
     backend: NativeControlBackend,
     holder: Arc<UnmaterializedThreadHolder>,
@@ -119,6 +137,7 @@ impl NativeScheduledPromptRunner {
             .map_err(|_| Refusal::SessionGone)?
             .to_string();
         PromptContent::text(instruction.to_owned()).map_err(|_| Refusal::SessionBlocked)?;
+        require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
         let _lease = ScheduledThreadLease::try_acquire(&self.active_threads, &thread)?;
         let admission = self
             .backend
@@ -135,6 +154,7 @@ impl NativeScheduledPromptRunner {
         }
         let attempt = Attempt {
             thread: &thread,
+            holder: &self.holder,
             schemas: &schemas,
             clock: self.clock.as_ref(),
             reporter,
@@ -179,6 +199,7 @@ impl NativeScheduledPromptRunner {
                     .map_err(|_| Refusal::SessionBusy)?;
                 let mut machine = Machine::new(Entry::PersistedOrLive);
                 machine.on_read_thread(attempt.read(&mut connection).await)?;
+                require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
                 let params = json!({"threadId":thread});
                 let resume = attempt
                     .request(&mut connection, Op::ResumeThread, params)
@@ -195,6 +216,7 @@ impl NativeScheduledPromptRunner {
 
 struct Attempt<'a> {
     thread: &'a str,
+    holder: &'a UnmaterializedThreadHolder,
     schemas: &'a NativePayloadSchemas,
     clock: &'a dyn RuntimeClock,
     reporter: &'a dyn ScheduledPromptOutcomes,
@@ -255,6 +277,12 @@ impl Attempt<'_> {
         mut machine: Machine,
         instruction: &str,
     ) -> Result<(), (Refusal, Held)> {
+        require_schedulable(self.holder, self.thread, self.clock, self.deadline)
+            .await
+            .map_err(|reason| match reason {
+                Refusal::SessionBlocked | Refusal::SessionGone => (reason, Held::Finish),
+                Refusal::SessionBusy => (reason, Held::Restore),
+            })?;
         let now = self.clock.utc_now();
         let seconds =
             u64::try_from(now.timestamp()).map_err(|_| (Refusal::SessionBusy, Held::Restore))?;

@@ -295,6 +295,7 @@ impl Rig {
         ));
         super::authority_feed::sync(&feed, super::authority_feed::snapshot(fixture_feed_epoch()));
         let run_id: RouterRunId = run.parse().expect("run");
+        *parts.central.agent.lock().expect("agent") = Arc::downgrade(&parts.agent);
         let service = SessionCommandService::with_shutdown(
             CommandServiceParts {
                 writer: Arc::clone(&writer),

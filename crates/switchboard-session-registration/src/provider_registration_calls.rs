@@ -367,6 +367,9 @@ impl ProviderSessionRegistration {
         expected: workspace_ids::AttachmentGeneration,
     ) -> Result<ProviderSessionEnding, RegistrationFailure> {
         use switchboard_session_store_contracts::ProviderRegistrationState;
+        #[cfg(any(test, feature = "test-support"))]
+        self.before_archive.reached().await;
+        let _lease = self.session_controls.explicit(target).await;
         let link = self
             .registered_link()
             .map_err(|_| RegistrationFailure::LinkChanged)?;

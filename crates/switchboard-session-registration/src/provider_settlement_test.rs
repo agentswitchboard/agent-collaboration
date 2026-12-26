@@ -90,4 +90,22 @@ async fn failed_credential_lookup_preserves_the_secret_until_the_generation_can_
         .unwrap();
     assert_eq!(archived.generation.get(), 7);
     assert_eq!(archived.target, target);
+    let mut store = registrar.store.lock().await;
+    let parent = store.session_record(&target).await.unwrap().unwrap();
+    assert_eq!(
+        parent.desired_state,
+        switchboard_session_store_contracts::SessionDesiredState::Archived
+    );
+    assert_eq!(parent.target, target);
+    drop(store);
+    let directory = registrar.saved_read_directory_for_test();
+    use switchboard_session_read_service::ReadSessionDirectory;
+    let id = "lead".parse().unwrap();
+    assert!(directory.locate(&id).await.is_none());
+    let entry = directory.history(&id).await.unwrap();
+    assert_eq!(entry.attachment_generation.get(), 7);
+    assert_eq!(
+        entry.workspace_id,
+        Some(fixture.attachment.workspace_id.clone())
+    );
 }

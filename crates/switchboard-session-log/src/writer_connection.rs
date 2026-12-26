@@ -5,7 +5,8 @@ use sqlx::{Connection, SqliteConnection};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct WriterConnection {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
+    closed: bool,
     open: Option<SqliteConnection>,
     #[cfg(feature = "test-support")]
     page_limit: Option<u32>,
@@ -18,6 +19,7 @@ impl WriterConnection {
     ) -> Result<Self, SessionLogStoreError> {
         Ok(Self {
             path: path.to_owned(),
+            closed: false,
             open: Some(schema::open_writer_connection(path, migrator).await?),
             #[cfg(feature = "test-support")]
             page_limit: None,
@@ -27,6 +29,9 @@ impl WriterConnection {
     /// Callers borrow the writer only between transactions. A dropped transaction
     /// can still have a rollback queued on SQLx's worker.
     pub(crate) async fn get(&mut self) -> Result<&mut SqliteConnection, SessionLogStoreError> {
+        if self.closed {
+            return Err(SessionLogStoreError::from_sqlx(sqlx::Error::PoolClosed));
+        }
         if let Some(connection) = self.open.as_mut()
             && connection.is_in_transaction()
         {
@@ -69,9 +74,9 @@ impl WriterConnection {
         Ok(())
     }
 
-    #[cfg(feature = "test-support")]
-    pub(crate) async fn close(self) -> Result<(), SessionLogStoreError> {
-        if let Some(connection) = self.open {
+    pub(crate) async fn close(&mut self) -> Result<(), SessionLogStoreError> {
+        self.closed = true;
+        if let Some(connection) = self.open.take() {
             connection
                 .close()
                 .await

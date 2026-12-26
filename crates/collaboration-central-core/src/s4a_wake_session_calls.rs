@@ -52,7 +52,7 @@ where
         .await?;
     let refused_recipient = matches!(&reply.result,
     workspace_model::s4a_wake_wire::WakeResult::Failed(error)
-        if matches!(error.code, WakeErrorCode::RecipientSessionMissing | WakeErrorCode::RecipientSessionEnded)
+        if matches!(error.code, WakeErrorCode::RecipientSessionClosed | WakeErrorCode::RecipientSessionMissing | WakeErrorCode::RecipientSessionEnded)
             || (error.code == WakeErrorCode::NotAuthorized && matches!(
                 error.class,
                 WakeErrorClass::InvalidRequest { field: WakeFieldName::Target }

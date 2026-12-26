@@ -99,6 +99,9 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::CheckSessionStartEligibility(_)
             | CentralCall::ReadMachineWorkspaces(_)
             | CentralCall::RegisterFleetSession(_)
+            | CentralCall::CloseSession(_)
+            | CentralCall::ReopenSession(_)
+            | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::UpdateSessionTitle(_)
@@ -267,7 +270,11 @@ pub trait CentralLinkDispatcher: Send + Sync {
         statements: Vec<central_storage::GuardedStatement>,
     ) -> Pin<Box<dyn Future<Output = Result<CommittedEnrollmentEnd, StoreFailure>> + Send + '_>>;
 
-    fn recover_approval_notices(&self, machine: ValidatedMachineConnection) -> LinkCallCompletion;
+    fn recover_approval_notices(
+        &self,
+        machine: ValidatedMachineConnection,
+        run: Option<workspace_ids::RouterRunId>,
+    ) -> LinkCallCompletion;
 
     fn approval_ending_is_owed<'call>(
         &'call self,

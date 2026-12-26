@@ -214,7 +214,7 @@ impl CommandCore {
             tokio::select! {
                 biased;
                 () = core.fork_stop.cancelled() => CommandEnding::MayHaveHappened { event_number: claim_number },
-                answer = core.run_claimed_fork(guard, &admitted, &request_id, cut.as_ref(), claim_number, live) => answer,
+                answer = core.run_claimed_fork(guard, &admitted, &request_id, cut.as_ref(), claim_number) => answer,
             }
         });
         // Dropping a JoinHandle only stops waiting. The tracker still owns the task.
@@ -233,45 +233,11 @@ impl CommandCore {
         request_id: &str,
         cut: Option<&ItemId>,
         claim_number: u64,
-        live: Option<crate::AgentLiveState>,
     ) -> CommandEnding {
         let may_have_happened = CommandEnding::MayHaveHappened {
             event_number: claim_number,
         };
-        if live
-            .as_ref()
-            .is_some_and(|state| state.capabilities.is_none())
-        {
-            if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
-                return self
-                    .end_claimed_before_effect(admitted, request_id, reason)
-                    .await;
-            }
-            let restored = self.agent.live_state(&admitted.log_key).await;
-            let Some(known) = restored.and_then(|state| state.capabilities) else {
-                tracing::warn!(
-                    request_id,
-                    "fork capabilities unknown after restoring the parent"
-                );
-                return self
-                    .end_claimed_before_effect(
-                        admitted,
-                        request_id,
-                        CommandRefusalCode::HistoryNotRestored,
-                    )
-                    .await;
-            };
-            if !known.fork {
-                return self
-                    .end_claimed_before_effect(
-                        admitted,
-                        request_id,
-                        CommandRefusalCode::ForkUnsupported,
-                    )
-                    .await;
-            }
-        }
-        // Recheck across the task handoff even when the parent needed no restore.
+        // Recheck after the task handoff. The fork uses the pinned worker, never a parent load.
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return self
                 .end_claimed_before_effect(

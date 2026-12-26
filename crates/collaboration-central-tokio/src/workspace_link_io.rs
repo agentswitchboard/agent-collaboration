@@ -4,7 +4,7 @@ use super::Runtime;
 use super::link_welcome::PendingWelcomeDrains;
 use axum::extract::{
     WebSocketUpgrade,
-    ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code},
+    ws::{CloseFrame, Message, Utf8Bytes, close_code},
 };
 use central_link_protocol::{
     CentralEgress, LINK_MAX_TEXT_BYTES, LinkFrame, LinkSizeRefusal, LiveOfferOutcome,
@@ -13,7 +13,10 @@ use central_link_protocol::{
 use collaboration_central_core::{
     MachineLinkRequestAuthority, PreparedMailOffer, ValidatedMachineConnection,
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, Sink, SinkExt};
+
+pub(super) trait LinkSink: Sink<Message, Error = axum::Error> + Unpin + Send {}
+impl<T: Sink<Message, Error = axum::Error> + Unpin + Send> LinkSink for T {}
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
     future::{Future, poll_fn},
@@ -37,7 +40,7 @@ pub(super) enum IncomingText {
 }
 
 pub(super) async fn receive_text(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     writes: &LinkWrites<'_>,
     incoming: Option<Result<Message, axum::Error>>,
 ) -> IncomingText {
@@ -65,7 +68,7 @@ pub(super) async fn receive_text(
 }
 
 async fn close_oversized_input(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     writes: &LinkWrites<'_>,
     refusal: LinkSizeRefusal,
 ) {
@@ -94,7 +97,7 @@ async fn close_oversized_input(
 }
 
 pub(super) async fn handle_heartbeat(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -126,7 +129,7 @@ pub(super) enum OfferStep {
 }
 
 pub(super) async fn resume_deferred_mail(
-    socket: &mut WebSocket,
+    socket: &mut super::MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -165,7 +168,7 @@ pub(super) async fn resume_deferred_mail(
 }
 
 pub(super) async fn offer_windowed_delivery(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -278,7 +281,7 @@ impl LinkWrites<'_> {
         });
     }
 
-    pub(super) async fn send(&self, socket: &mut WebSocket, frame: &LinkFrame) -> bool {
+    pub(super) async fn send(&self, socket: &mut impl LinkSink, frame: &LinkFrame) -> bool {
         let Ok(encoded) = encode_central_egress(frame) else {
             return false;
         };
@@ -287,7 +290,7 @@ impl LinkWrites<'_> {
 
     pub(super) async fn send_prepared_text(
         &self,
-        socket: &mut WebSocket,
+        socket: &mut impl LinkSink,
         encoded: CentralEgress,
     ) -> bool {
         let sent = self
@@ -315,7 +318,7 @@ impl LinkWrites<'_> {
         }
     }
 
-    pub(super) async fn close_if_authority_cancelled(&self, socket: &mut WebSocket) {
+    pub(super) async fn close_if_authority_cancelled(&self, socket: &mut impl LinkSink) {
         if let Some(cause) = self.authority_close.get() {
             self.close_authority(socket, *cause).await;
         }
@@ -324,9 +327,10 @@ impl LinkWrites<'_> {
     /// The correlated refusal and authority close share one terminal I/O budget.
     pub(super) async fn send_terminal_refusal_then_close(
         &self,
-        socket: &mut WebSocket,
+        socket: &mut impl LinkSink,
         refusal: Option<&LinkFrame>,
         cause: MachineLinkCloseCode,
+        reply_turns: Option<fleet_runtime::ReplyTurns>,
     ) {
         let deadline = self.clock.monotonic_now().after(AUTHORITY_CLOSE_BUDGET);
         if let Some(refusal) = refusal
@@ -338,12 +342,13 @@ impl LinkWrites<'_> {
                 _ = router_clock::timeout_at(self.clock, deadline, write_central_text(socket, encoded)) => {}
             }
         }
+        drop(reply_turns);
         self.close_authority_until(socket, cause, deadline).await;
     }
 
     pub(super) async fn close_authority(
         &self,
-        socket: &mut WebSocket,
+        socket: &mut impl LinkSink,
         cause: MachineLinkCloseCode,
     ) {
         let deadline = self.clock.monotonic_now().after(AUTHORITY_CLOSE_BUDGET);
@@ -352,7 +357,7 @@ impl LinkWrites<'_> {
 
     async fn close_authority_until(
         &self,
-        socket: &mut WebSocket,
+        socket: &mut impl LinkSink,
         cause: MachineLinkCloseCode,
         deadline: ClockInstant,
     ) {
@@ -367,7 +372,7 @@ impl LinkWrites<'_> {
         let _ = router_clock::timeout_at(self.clock, deadline, close).await;
     }
 
-    pub(super) async fn close(&self, socket: &mut WebSocket, code: u16, reason: &'static str) {
+    pub(super) async fn close(&self, socket: &mut impl LinkSink, code: u16, reason: &'static str) {
         if let Some(cause) = self.authority_close.get() {
             self.close_authority(socket, *cause).await;
         } else if self.replaced.is_cancelled() {
@@ -388,7 +393,7 @@ fn authority_close_frame(cause: MachineLinkCloseCode) -> Message {
 }
 
 pub(super) async fn send_authority_close(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     clock: &dyn RuntimeClock,
     cause: MachineLinkCloseCode,
 ) {
@@ -401,7 +406,7 @@ pub(super) async fn send_authority_close(
 }
 
 pub(super) fn close_link(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     stop: &CancellationToken,
     code: u16,
     reason: &'static str,
@@ -411,7 +416,7 @@ pub(super) fn close_link(
     }
 }
 
-fn attempt_close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+fn attempt_close(socket: &mut impl LinkSink, code: u16, reason: &'static str) {
     // Once polled on a writable socket the transport can deliver the typed reason.
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
@@ -422,7 +427,7 @@ fn attempt_close(socket: &mut WebSocket, code: u16, reason: &'static str) {
 }
 
 pub(super) async fn write_central_text(
-    socket: &mut WebSocket,
+    socket: &mut impl LinkSink,
     encoded: CentralEgress,
 ) -> Result<(), axum::Error> {
     let (text, substituted_bytes) = encoded.into_parts();

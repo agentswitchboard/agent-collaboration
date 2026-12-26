@@ -357,7 +357,7 @@ async fn dropped_close_waiter_keeps_the_wire_close_in_force() {
         matches!(
             event,
             SessionEvent::StateChanged {
-                state: session_event_model::SessionState::Closed
+                state: session_event_model::SessionState::Unloaded
             }
         )
     }) {

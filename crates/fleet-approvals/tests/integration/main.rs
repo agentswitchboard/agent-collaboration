@@ -120,4 +120,6 @@ mod person_membership_decoding;
 mod tampered_loan;
 
 #[cfg(test)]
+mod approval_renewal_budget;
+#[cfg(test)]
 mod parent_visibility_budget;

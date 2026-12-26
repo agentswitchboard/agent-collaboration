@@ -460,7 +460,11 @@ impl AcpSessionBinding {
         presence: Option<&crate::CodexSessionPresence>,
     ) {
         self.presence_lease = presence.map(|index| index.claim(session_id, retirement.clone()));
-        self.admission_retirement = Some(retirement);
+        self.admission_retirement = Some(
+            self.presence_lease
+                .as_ref()
+                .map_or(retirement, |lease| lease.claim.as_ref().clone()),
+        );
     }
     #[must_use]
     pub fn is_unmaterialized(&self) -> bool {

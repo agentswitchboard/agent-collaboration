@@ -38,6 +38,7 @@ wire_enum! {
     pub enum CommandAction {
         CompactSession,
         CloseSession,
+        ReopenSession,
         ArchiveSession,
         /// Start a turn if idle, steer the running turn if one runs (R74, daemon-gateway-tui
         /// D20). Never queued unless asked.

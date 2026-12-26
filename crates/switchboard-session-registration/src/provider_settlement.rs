@@ -97,6 +97,15 @@ impl ProviderSessionRegistration {
         self.after_credential_delete.hold()
     }
 
+    pub fn hold_before_archive_for_test(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.before_archive.hold()
+    }
+
     pub fn hold_end_reply_for_test(
         &self,
     ) -> (

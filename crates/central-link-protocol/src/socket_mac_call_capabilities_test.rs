@@ -51,7 +51,7 @@ fn saturation_waits_for_settled_inflight_and_is_observed_once() {
     let deferred = ending_item(MAX_SOCKET_MAC_CALL_ITEMS);
     assert_eq!(
         socket.begin(deferred.clone()),
-        Err(MacCallSkip::FirstSaturation)
+        Err(MacCallSkip::FirstSaturation { capacity: 96 })
     );
     assert_eq!(socket.begin(deferred.clone()), Err(MacCallSkip::Saturated));
     assert!(!socket.reclaim_settled(&ending_item(0)));
@@ -59,10 +59,183 @@ fn saturation_waits_for_settled_inflight_and_is_observed_once() {
     assert!(socket.finish(&ending_item(0)));
     assert_eq!(socket.begin(deferred.clone()), Ok(()));
     assert!(!socket.finish(&deferred));
-    assert_eq!(socket.begin(deferred), Err(MacCallSkip::AlreadyOffered));
+    assert_eq!(
+        socket.begin(deferred.clone()),
+        Err(MacCallSkip::AlreadyOffered)
+    );
+    assert_eq!(socket.begin_recovery(deferred.clone()), Ok(()));
+    assert_eq!(
+        socket.begin_recovery(deferred.clone()),
+        Err(MacCallSkip::AlreadyOffered)
+    );
+    assert!(!socket.finish_done(&deferred));
+    assert_eq!(
+        socket.begin_recovery(deferred),
+        Err(MacCallSkip::AlreadyOffered)
+    );
     assert_eq!(
         socket.begin(ending_item(MAX_SOCKET_MAC_CALL_ITEMS + 1)),
+        Ok(())
+    );
+    assert_eq!(
+        socket.begin(ending_item(MAX_SOCKET_MAC_CALL_ITEMS + 2)),
         Err(MacCallSkip::Saturated)
     );
     assert!(serde_json::to_vec(&socket).unwrap().len() < 12 * 1024);
 }
+
+fn notice_item(ordinal: usize) -> MacCallDeliveryKey {
+    MacCallDeliveryKey::Notice(
+        format!("019f0000-0000-7000-8001-{ordinal:012x}")
+            .parse()
+            .unwrap(),
+        "019f0000-0000-7000-8000-ffffffffffff".parse().unwrap(),
+    )
+}
+
+#[test]
+fn full_ledger_prefers_the_oldest_acknowledged_notice_to_a_missed_item() {
+    let mut socket = SocketMacCallState::default();
+    socket
+        .announce(MacCapabilities {
+            handled_calls: vec![MacCallKind::ApprovalNotice, MacCallKind::DeliverEnding]
+                .try_into()
+                .unwrap(),
+        })
+        .unwrap();
+    socket.begin(ending_item(0)).unwrap();
+    socket.begin(ending_item(1)).unwrap();
+    assert!(!socket.finish(&ending_item(1)));
+    for ordinal in 2..4 {
+        socket.begin(notice_item(ordinal)).unwrap();
+        assert!(!socket.finish_done(&notice_item(ordinal)));
+    }
+    for ordinal in 4..96 {
+        socket.begin(ending_item(ordinal)).unwrap();
+    }
+    assert!(serde_json::to_vec(&socket).unwrap().len() < 12 * 1024);
+    for (ordinal, evicted) in [
+        (96, notice_item(2)),
+        (97, notice_item(3)),
+        (98, ending_item(1)),
+    ] {
+        socket.begin(ending_item(ordinal)).unwrap();
+        assert!(!socket.items.iter().any(|(key, _)| key == &evicted));
+        assert_eq!(
+            socket.begin(ending_item(0)),
+            Err(MacCallSkip::AlreadyOffered)
+        );
+    }
+    assert_eq!(
+        socket.begin(ending_item(99)),
+        Err(MacCallSkip::FirstSaturation { capacity: 96 })
+    );
+    assert!(socket.finish(&ending_item(0)));
+    socket.begin(ending_item(99)).unwrap();
+}
+
+#[test]
+fn ninety_six_misses_leave_room_for_the_next_ending() {
+    let mut socket = SocketMacCallState::default();
+    socket
+        .announce(MacCapabilities {
+            handled_calls: vec![MacCallKind::DeliverEnding].try_into().unwrap(),
+        })
+        .unwrap();
+    for index in 0..96 {
+        socket.begin(ending_item(index)).unwrap();
+        assert!(!socket.finish(&ending_item(index)));
+    }
+    socket.begin(ending_item(96)).unwrap();
+    assert_eq!(socket.items[0].0, ending_item(1));
+    assert_eq!(socket.items.len(), 96);
+}
+
+#[test]
+fn version_0_1_254_finished_entries_are_recoverable_and_never_rewritten_as_finished() {
+    // Frozen serde writer from v0.1.254, socket_mac_call_capabilities.rs:12-20,
+    // 43-51. The key, announcement and saturation types are unchanged.
+    #[derive(Serialize)]
+    struct SavedSocket {
+        #[serde(rename = "a")]
+        announcement: Option<HandledMacCalls>,
+        #[serde(rename = "i")]
+        items: Vec<(MacCallDeliveryKey, SavedPhase)>,
+        #[serde(rename = "s")]
+        saturation: MacCallSaturation,
+    }
+    #[derive(Serialize)]
+    enum SavedPhase {
+        #[serde(rename = "i")]
+        InFlight,
+        #[serde(rename = "f")]
+        Finished,
+        #[serde(rename = "s")]
+        SettledInFlight,
+    }
+    let saved = serde_json::to_string(&SavedSocket {
+        announcement: Some(vec![MacCallKind::DeliverEnding].try_into().unwrap()),
+        items: vec![
+            (ending_item(1), SavedPhase::InFlight),
+            (ending_item(2), SavedPhase::Finished),
+            (ending_item(3), SavedPhase::SettledInFlight),
+        ],
+        saturation: MacCallSaturation::Unobserved,
+    })
+    .unwrap();
+    assert!(saved.contains(r#""f""#));
+    let mut socket: SocketMacCallState = serde_json::from_str(&saved).unwrap();
+    assert_eq!(
+        socket.items,
+        [
+            (ending_item(1), MacCallAttemptPhase::InFlight),
+            (ending_item(2), MacCallAttemptPhase::Missed),
+            (ending_item(3), MacCallAttemptPhase::SettledInFlight),
+        ]
+    );
+    let encoded = serde_json::to_string(&socket).unwrap();
+    assert!(!encoded.contains(r#""f""#));
+    assert!(encoded.contains(r#""m""#));
+    assert_eq!(socket.begin_recovery(ending_item(2)), Ok(()));
+    assert_eq!(
+        socket.begin_recovery(ending_item(1)),
+        Err(MacCallSkip::AlreadyOffered)
+    );
+    assert_eq!(
+        socket.pending_approvals(),
+        [ending_item(1), ending_item(2), ending_item(3)]
+    );
+    socket.reconcile_abandoned(&ending_item(1), true);
+    socket.reconcile_abandoned(&ending_item(3), false);
+    assert_eq!(socket.items.len(), 2);
+    assert_eq!(socket.pending_approvals(), [ending_item(2)]);
+    assert_eq!(socket.begin_recovery(ending_item(1)), Ok(()));
+    socket.reconcile_abandoned(&ending_item(1), false);
+    assert_eq!(socket.items.len(), 1);
+}
+
+#[test]
+fn finish_settled_removes_the_slot_and_resumes_a_saturated_ledger() {
+    let mut socket = SocketMacCallState::default();
+    socket
+        .announce(MacCapabilities {
+            handled_calls: HandledMacCalls::try_from(vec![MacCallKind::ApprovalNotice]).unwrap(),
+        })
+        .unwrap();
+    for index in 0..MAX_SOCKET_MAC_CALL_ITEMS {
+        assert_eq!(socket.begin(notice_item(index)), Ok(()));
+    }
+    assert_eq!(
+        socket.begin(notice_item(MAX_SOCKET_MAC_CALL_ITEMS)),
+        Err(MacCallSkip::FirstSaturation {
+            capacity: MAX_SOCKET_MAC_CALL_ITEMS,
+        })
+    );
+    assert!(socket.finish_settled(&notice_item(0)));
+    assert!(!socket.remembers(&notice_item(0)));
+    assert_eq!(socket.items.len(), MAX_SOCKET_MAC_CALL_ITEMS - 1);
+    assert_eq!(socket.begin(notice_item(MAX_SOCKET_MAC_CALL_ITEMS)), Ok(()));
+}
+
+#[path = "generated_socket_ledger_test.rs"]
+mod generated_socket_ledger_test;

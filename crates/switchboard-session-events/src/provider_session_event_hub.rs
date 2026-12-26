@@ -92,6 +92,10 @@ enum HubProjectionDiagnostic {
 }
 
 impl SessionHistory {
+    fn saved_inactive(&self) -> bool {
+        matches!(self.state, SessionState::Closed | SessionState::Archived)
+    }
+
     fn new(subscriber_capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(subscriber_capacity);
         Self {
@@ -172,7 +176,10 @@ impl SessionHistory {
                 };
             }
             SessionEvent::StateChanged { state } => {
-                if let SessionState::RequiresAction { pending } = state {
+                if matches!(state, SessionState::Closed | SessionState::Archived) {
+                    self.pending.clear();
+                    self.settings = None;
+                } else if let SessionState::RequiresAction { pending } = state {
                     let advertised: BTreeMap<String, PendingInteraction> = pending
                         .iter()
                         .map(|interaction| {
@@ -187,7 +194,10 @@ impl SessionHistory {
                     return Err(HubProjectionDiagnostic::PendingStateConflict);
                 }
                 self.state = state.clone();
-                if matches!(state, SessionState::Unloaded | SessionState::Closed) {
+                if matches!(
+                    state,
+                    SessionState::Unloaded | SessionState::Closed | SessionState::Archived
+                ) {
                     self.skill_view
                         .send_replace(session_event_model::SkillView::Unknown);
                 }
@@ -254,6 +264,9 @@ impl ProviderSessionEventHub {
             .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
             .clone();
         let history = history.lock().await;
+        if history.saved_inactive() {
+            return Err(SessionEventHubError::Unavailable);
+        }
         history.skill_view.send_if_modified(|current| {
             if *current == view {
                 false
@@ -331,20 +344,65 @@ impl ProviderSessionEventHub {
         }
     }
 
+    /// Publish the committed mirror's state after Close, Archive, or explicit Reopen.
+    pub async fn publish_saved_state(
+        &self,
+        target: &collaboration_protocol::SessionRef,
+        state: SessionState,
+    ) -> Result<(), SessionEventHubError> {
+        if !matches!(
+            state,
+            SessionState::Unloaded | SessionState::Closed | SessionState::Archived
+        ) {
+            return Err(SessionEventHubError::Unavailable);
+        }
+        let session = collaboration_protocol::ProviderIdentity::session_to_board(target)
+            .map_err(|_| SessionEventHubError::Unavailable)?;
+        if state == SessionState::Closed {
+            let inbox = self
+                .owner_inboxes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&session)
+                .cloned();
+            if let Some(inbox) = inbox {
+                // Neither the directory nor the history may be locked while
+                // the retiring turn is making its final reader offer.
+                inbox.wait_for_settlements().await;
+            }
+        }
+        let history = self.prepare_history(session.clone()).await;
+        let mut history = history.lock().await;
+        if history.saved_inactive() && history.state == state {
+            return Ok(());
+        }
+        if history.state == SessionState::Archived && state != SessionState::Archived {
+            return Err(SessionEventHubError::Unavailable);
+        }
+        self.publish_locked(&session, &mut history, SessionEvent::StateChanged { state })
+            .map(|_| ())
+    }
+
     /// Publishing and attach share the lock for this Session only.
     pub async fn publish(
         &self,
         session: SessionRef,
         event: SessionEvent,
     ) -> Result<HubEvent, SessionEventHubError> {
-        let history = self
-            .histories
-            .lock()
-            .await
-            .entry(session.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
-            .clone();
+        let history = self.prepare_history(session.clone()).await;
         let mut history = history.lock().await;
+        if history.saved_inactive() {
+            return Err(SessionEventHubError::Unavailable);
+        }
+        self.publish_locked(&session, &mut history, event)
+    }
+
+    fn publish_locked(
+        &self,
+        session: &SessionRef,
+        history: &mut SessionHistory,
+        event: SessionEvent,
+    ) -> Result<HubEvent, SessionEventHubError> {
         history
             .inventory_metadata
             .observe_activity_at(self.clock.utc_now().timestamp());
@@ -354,8 +412,8 @@ impl ProviderSessionEventHub {
             .ok_or(SessionEventHubError::Unavailable)?;
         let projected = history.project(&event);
         // The inventory keeps a title even from an event the projection rejects.
-        self.tell_title_change(&session, &mut history);
-        self.tell_usage(&session, &mut history);
+        self.tell_title_change(session, history);
+        self.tell_usage(session, history);
         if let Err(projection_failure) = projected {
             tracing::warn!(
                 ?session,
@@ -386,7 +444,7 @@ impl ProviderSessionEventHub {
         if matches!(
             &item.event,
             SessionEvent::StateChanged {
-                state: SessionState::Unloaded | SessionState::Closed
+                state: SessionState::Unloaded | SessionState::Closed | SessionState::Archived
             }
         ) || matches!(&item.event, SessionEvent::TurnEnded { .. })
             && history.state == SessionState::Unloaded
@@ -401,11 +459,35 @@ impl ProviderSessionEventHub {
             });
             let (sender, _) = broadcast::channel(self.subscriber_capacity);
             history.sender = sender;
+            // A lagged prompt reattaches in the new epoch. Carry only the
+            // last turn's actual result followed by Closed, never a live
+            // projection, prompt content or a synthesized cancellation.
+            let terminal = if history.state == SessionState::Closed {
+                history
+                    .events
+                    .values()
+                    .rev()
+                    .find_map(|entry| match &entry.event {
+                        SessionEvent::TurnEnded { .. } => Some(entry.event.clone()),
+                        _ => None,
+                    })
+            } else {
+                None
+            };
             history.events.clear();
             history.items.clear();
             history.typed.reset(replay_epoch, true);
             history.next_sequence = 1;
             history.replay_epoch = replay_epoch;
+            if let Some(terminal) = terminal {
+                for event in [terminal, item.event.clone()] {
+                    let sequence = history.next_sequence;
+                    history
+                        .events
+                        .insert(sequence, HubEvent { sequence, event });
+                    history.next_sequence += 1;
+                }
+            }
         }
         Ok(item)
     }
@@ -429,7 +511,7 @@ impl ProviderSessionEventHub {
         }
     }
 
-    /// Start a fresh agent history replay after provider loss or explicit close. Old subscribers
+    /// Start a fresh agent history replay after provider loss or explicit reopen. Old subscribers
     /// receive a control event and must attach again to the new epoch.
     pub async fn begin_history_replay(
         &self,
@@ -443,7 +525,7 @@ impl ProviderSessionEventHub {
             .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
             .clone();
         let mut history = history.lock().await;
-        if !matches!(history.state, SessionState::Unloaded | SessionState::Closed) {
+        if history.state != SessionState::Unloaded {
             return Err(SessionEventHubError::Unavailable);
         }
         history

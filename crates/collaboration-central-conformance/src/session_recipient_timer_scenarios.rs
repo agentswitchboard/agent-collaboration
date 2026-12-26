@@ -180,7 +180,96 @@ pub async fn check_live_timer_recipients(
     ));
     let baseline = read(effects()).await?.rows;
 
+    use central_link_protocol::session_lifecycle_rpc::{
+        CloseSessionRpc, ListClosedMachineSessionsRpc, ReopenSessionRpc,
+    };
+    use fleet_identity_protocol::{
+        AttachmentGeneration, CloseFleetSession, CloseFleetSessionReply, CloseSessionTarget,
+        ClosedMachineSessions, PresentedSessionSecret, ReopenFleetSession, ReopenFleetSessionReply,
+        ReopenSessionTarget, SessionCloseCaller,
+    };
+    let session_id = recipient.1.central_session_id.clone();
+    let close = |caller| CloseFleetSession {
+        caller,
+        target: CloseSessionTarget::CentralId {
+            session_id: session_id.clone(),
+            attachment_generation: AttachmentGeneration::INITIAL,
+        },
+    };
+    let reopen = |caller| ReopenFleetSession {
+        caller,
+        target: ReopenSessionTarget::CentralId {
+            session_id: session_id.clone(),
+            attachment_generation: AttachmentGeneration::INITIAL,
+        },
+    };
+    let peer = SessionCloseCaller::Session {
+        session_id: sender.1.central_session_id.clone(),
+        presented: PresentedSessionSecret::Secret {
+            secret: sender.1.secret.clone(),
+        },
+    };
+    let denied = call::<CloseSessionRpc>(socket, organization, close(peer.clone())).await?;
+    assert_eq!(
+        answer::<CloseSessionRpc>(denied, organization)?,
+        CloseFleetSessionReply::NotAuthorized {}
+    );
+    let owner = SessionCloseCaller::RouterOperator {};
+    let saved = call::<CloseSessionRpc>(socket, organization, close(owner.clone())).await?;
+    assert!(
+        matches!(answer::<CloseSessionRpc>(saved,organization)?,CloseFleetSessionReply::Closed {central_session_id,address,..} if central_session_id==session_id && address==recipient.0)
+    );
+    let denied = call::<ReopenSessionRpc>(socket, organization, reopen(peer)).await?;
+    assert_eq!(
+        answer::<ReopenSessionRpc>(denied, organization)?,
+        ReopenFleetSessionReply::NotAuthorized {}
+    );
+    let page = call::<ListClosedMachineSessionsRpc>(
+        socket,
+        organization,
+        ClosedMachineSessions {
+            after_closed_at: None,
+            after_session_id: None,
+            limit: Default::default(),
+        },
+    )
+    .await?;
+    let page = answer::<ListClosedMachineSessionsRpc>(page, organization)?;
+    assert!(
+        page.sessions
+            .iter()
+            .any(|entry| entry.central_session_id == session_id
+                && entry.agent_session_id == recipient.0.session_id)
+    );
+    let dm = crate::session_admission_scenarios::send_request(0xea81, &recipient.0, now)?;
+    assert_eq!(
+        write(socket, 0xea82, &sender.0, Some(&sender.1), &dm).await?,
+        CentralMailResult::Refused(CentralMailRefusal::RecipientSessionClosed {
+            target: recipient.0.clone()
+        })
+    );
+    let wake =
+        call::<WakeCommandRpc>(socket, organization, wake_call(0xea83_u32, &recipient.0)?).await?;
+    assert!(
+        matches!(answer::<WakeCommandRpc>(wake,organization)?.result, WakeResult::Failed(error) if error.code==WakeErrorCode::RecipientSessionClosed)
+    );
+    let refused =
+        typed_schedule(socket, organization, &sender.1, &recipient.0, due, 0xea84).await?;
+    assert!(
+        matches!(answer::<ScheduleCommandRpc>(refused,organization)?.result,ScheduleResult::Failed(error) if error.code==workspace_model::s4b_schedule_wire::ScheduleErrorCode::RecipientSessionClosed)
+    );
+    assert_eq!(read(effects()).await?.rows, baseline);
+    let restored = call::<ReopenSessionRpc>(socket, organization, reopen(owner.clone())).await?;
+    assert!(matches!(
+        answer::<ReopenSessionRpc>(restored, organization)?,
+        ReopenFleetSessionReply::Reopened { .. }
+    ));
     end(socket, organization, &recipient.1).await?;
+    let sealed = call::<ReopenSessionRpc>(socket, organization, reopen(owner)).await?;
+    assert!(matches!(
+        answer::<ReopenSessionRpc>(sealed, organization)?,
+        ReopenFleetSessionReply::SessionEnded { .. }
+    ));
     for (key, request) in [
         (0xe953, old_wake(0xe964_u32, &recipient.0)?),
         (0xe954, schedule(0xe965_u32, &recipient.0)?),

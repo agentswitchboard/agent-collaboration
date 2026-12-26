@@ -30,7 +30,23 @@ use super::{
     },
 };
 
-struct ReadOnlyMachineAuthority(std::path::PathBuf);
+pub(super) struct ReadOnlyApprovalStore {
+    database: std::path::PathBuf,
+    reads: std::sync::Mutex<Vec<Statement>>,
+}
+
+impl ReadOnlyApprovalStore {
+    pub(super) fn new(store: &NativeApprovalStoreFixture) -> Self {
+        Self {
+            database: store.database_path(),
+            reads: std::sync::Mutex::default(),
+        }
+    }
+
+    pub(super) fn into_reads(self) -> Vec<Statement> {
+        self.reads.into_inner().unwrap()
+    }
+}
 
 struct FixtureIds;
 
@@ -40,25 +56,26 @@ impl fleet_runtime_ports::IdSource for FixtureIds {
     }
 }
 
-impl CentralStore for ReadOnlyMachineAuthority {
+impl CentralStore for ReadOnlyApprovalStore {
     async fn run_batch(&self, _: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
-        panic!("restoring a machine attachment never writes")
+        panic!("a read-only approval lookup never writes")
     }
 
     async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
-        NativeApprovalStoreFixture::read_authority_statement(&self.0, statement).await
+        self.reads.lock().unwrap().push(statement.clone());
+        NativeApprovalStoreFixture::read_authority_statement(&self.database, statement).await
     }
 
     async fn read_timed_due_entries(&self, _: DueListQuery) -> Result<Vec<DueEntry>, StoreFailure> {
-        panic!("restoring a machine attachment never reads due work")
+        panic!("a read-only approval lookup never reads due work")
     }
 
     async fn engine_alarm_inputs(&self) -> Result<EngineAlarmTimes, StoreFailure> {
-        panic!("restoring a machine attachment never reads alarm inputs")
+        panic!("a read-only approval lookup never reads alarm inputs")
     }
 
     async fn published_alarm(&self) -> Result<Option<EngineTime>, StoreFailure> {
-        panic!("restoring a machine attachment never reads the published alarm")
+        panic!("a read-only approval lookup never reads the published alarm")
     }
 }
 
@@ -106,7 +123,7 @@ impl NativeSessionApprovalFixture {
             "effectiveExpiresAt": 86_400,
         }))
         .unwrap();
-        let authority = ReadOnlyMachineAuthority(store.database_path());
+        let authority = ReadOnlyApprovalStore::new(&store);
         let result =
             MachineLoginService::for_organization(&authority, &holder.organization_id, &FixtureIds)
                 .restore_link(&attach, DecisionTime { now_ms: 0 })

@@ -217,7 +217,16 @@ impl StoredSessionReadDirectory {
             .await
             .ok()?;
         let (workspace_id, generation) = match (registration, credential) {
-            (None, None) => (None, AttachmentGeneration::INITIAL),
+            // An ended-for-good record has no credential either. Only legacy rows
+            // are local; history resolves archived attachments at their saved generation.
+            (None, None)
+                if matches!(
+                    sessions.provider_registration_state(&target).await.ok()?,
+                    Some(switchboard_session_store_contracts::ProviderRegistrationState::Legacy)
+                ) =>
+            {
+                (None, AttachmentGeneration::INITIAL)
+            }
             (Some((registered, attachment, central)), Some(row))
                 if registered == target
                     && central == row.central_session_id

@@ -1,4 +1,4 @@
-// Generated from the published schemas of session-read-contract-v1-r5. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r7. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
@@ -32,6 +32,26 @@ export type BodyBlobId = string;
 export type BoundedText = ({ cut: true; fullBytes: DecimalCount; text: string } | { cut: false; text: string });
 
 /**
+ * The never-reused Central identity of one provider session incarnation.
+ */
+export type CentralSessionId = string;
+
+/**
+ * What the command asks the session to do.
+ */
+export type CommandAction = ({ kind: "compactSession" } | { kind: "closeSession" } | { kind: "reopenSession" } | { kind: "archiveSession" } | { kind: "autoPrompt"; parts: Array<PromptPart>; settings: PromptSettings } | { expectedIdleState: ExpectedIdleState; kind: "explicitStart"; parts: Array<PromptPart>; settings: PromptSettings } | { kind: "explicitSteer"; parts: Array<PromptPart>; targetTurnId: TurnId } | { kind: "queuePrompt"; parts: Array<PromptPart>; settings: PromptSettings } | { expectedVersion: number; kind: "sendQueuedNow"; targetRequestId: RequestId } | { expectedVersion: number; kind: "deleteQueued"; targetRequestId: RequestId } | { expectedVersion: number; kind: "pullBackQueued"; targetRequestId: RequestId } | { kind: "resumeQueue" } | { kind: "interruptTurn"; targetTurnId: TurnId } | { kind: "renameSession"; title: string } | { cutItemId?: (ItemId | null); kind: "forkSession" } | { kind: "rewindSession" });
+
+/**
+ * How a command was decided.
+ */
+export type CommandEnding = ({ eventNumber: number; kind: "compactionStarted"; turnId: TurnId } | { eventNumber: number; kind: "closed" } | { eventNumber: number; kind: "reopened" } | { eventNumber: number; kind: "archived" } | { eventNumber: number; kind: "received" } | { eventNumber: number; kind: "queued"; order: number; version: number } | { eventNumber: number; itemId: ItemId; kind: "started"; turnId: TurnId } | { eventNumber: number; itemId: ItemId; kind: "steered"; turnId: TurnId } | { eventNumber: number; kind: "mayHaveHappened" } | { eventNumber: number; kind: "stopRequested"; turnId: TurnId } | { kind: "stopRequestedRecordingUnavailable"; turnId: TurnId } | { change: QueueChange; eventNumber: number; kind: "queueChanged" } | { kind: "beingDelivered"; targetRequestId: RequestId } | { kind: "alreadyPlaced"; targetRequestId: RequestId } | { eventNumber: number; kind: "renamed"; title: string } | { child: ForkedSession; eventNumber: number; kind: "forked" } | { eventNumber?: (number | null); expectedSequence?: (number | null); kind: "refused"; next: CommandNextMove; reason: CommandRefusalCode });
+
+/**
+ * What the sender can do next after a refusal (R64, R65, R73).
+ */
+export type CommandNextMove = ("refreshAndResend" | "steerOrQueue" | "sendNewPrompt" | "queuePrompt" | "askAgainLater" | "sendInPieces" | "newRequestId" | "sendMissingFirst" | "nothing");
+
+/**
  * Where a command stands, as its newest receipt event says (R62).
  */
 export type CommandReceiptState = ("received" | "queued" | "paused" | "resumed" | "claimed" | "placed" | "seenAtAgent" | "ended" | "failedBeforeEffect" | "refused" | "cancelled" | "pulledBack" | "expired" | "retired");
@@ -47,12 +67,27 @@ export type CommandReceiptStatus = { refusal?: (CommandRefusalCode | null); stat
  * caller who may not drive or may not see the session is never one of these: it is the
  * one generic refusal and nothing is written (R70, D43).
  */
-export type CommandRefusalCode = (("compactUnsupported" | "closeRefused" | "sessionEnded" | "sessionArchived") | "requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "forkUnavailable" | "forkRefused" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
+export type CommandRefusalCode = (("sessionClosed" | "sessionArchived" | "compactUnsupported" | "sessionEnded") | "requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "forkUnavailable" | "forkRefused" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
+
+/**
+ * One command for one session, from one sender, under one request id.
+ */
+export type CommandRequest = { action: CommandAction; address: SessionReadAddress; displayAlias?: (string | null); expiresAtMs: number; readVersion: ReadContractVersion; requestId: RequestId; senderSequence?: (number | null) };
+
+/**
+ * The reply to a command.
+ */
+export type CommandResponse = ({ address: SessionReadAddress; ending: CommandEnding; kind: "answered"; requestId: RequestId } | { kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
 
 /**
  * A nonnegative integer represented on the wire by its exact decimal digits.
  */
 export type DecimalCount = string;
+
+/**
+ * The idle state the sender saw, which an explicit start names (R64, A21).
+ */
+export type ExpectedIdleState = { historyId: HistoryId; issuedAtMs: number; lastEventNumber: number; lastTurnId?: (TurnId | null) };
 
 export type FileChange = { change: FileChangeKind; diff?: (FileDiff | null); path: BoundedText };
 
@@ -83,6 +118,11 @@ export type FollowRequest = { address: SessionReadAddress; maxBytes: number; rea
  * Where a follow begins.
  */
 export type FollowStart = ({ asOf: IssuedPosition; historyId: HistoryId; kind: "afterPage" } | { kind: "afterPosition"; position: SessionPosition } | { asOf?: (IssuedPosition | null); kind: "baselineAsOf" });
+
+/**
+ * The session a fork made: Router-made ids, the same workspace and Mac (R76, D44).
+ */
+export type ForkedSession = { centralSessionId: CentralSessionId; historyId: HistoryId; sessionId: SessionId };
 
 /**
  * The positive frame number assigned by the Router within one watch call.
@@ -260,6 +300,26 @@ export type PlanEntry = { priority?: (PlanEntryPriority | null); state: PlanEntr
 export type PlanEntryPriority = ("high" | "medium" | "low");
 
 export type PlanEntryState = ("pending" | "inProgress" | "completed");
+
+/**
+ * One part of a prompt, in order.
+ */
+export type PromptPart = { kind: "text"; text: string };
+
+/**
+ * The settings chosen for a prompt, where the request named them (R80).
+ */
+export type PromptSettings = { mode?: (string | null); model?: (string | null) };
+
+/**
+ * One part of a pulled-back prompt, in order, as it was admitted (R67, R78).
+ */
+export type PulledBackPart = ({ kind: "text"; text: string } | { bodyRef: LargeBodyRef; kind: "byReference"; preview: string });
+
+/**
+ * What a queue change did.
+ */
+export type QueueChange = ({ kind: "deleted" } | { kind: "pulledBack"; parts: Array<PulledBackPart> } | { kind: "released" } | { kind: "resumed" });
 
 export type RawInput = ({ kind: "notReported" } | { kind: "value"; value: unknown } | { bytes: DecimalCount; kind: "tooLarge" });
 

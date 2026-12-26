@@ -211,13 +211,24 @@ async fn released_registrations_keep_their_state_without_inventing_an_archive_ge
 
     for (id, expected) in expected_states()? {
         let target = target(id)?;
-        let readable = matches!(expected, State::Legacy | State::Registered { .. });
+        let desired = if id == "finished" {
+            switchboard_session_store_contracts::SessionDesiredState::Archived
+        } else {
+            switchboard_session_store_contracts::SessionDesiredState::Open
+        };
+        assert_eq!(
+            store.session_desired_state_by_id(&id.parse()?).await?,
+            Some(desired)
+        );
+        let readable =
+            matches!(expected, State::Legacy | State::Registered { .. }) || id == "finished";
         assert_eq!(
             store.provider_registration_state(&target).await?,
             Some(expected),
             "{id}"
         );
         let record = ProviderSessionRecord {
+            desired_state: desired,
             target: target.clone(),
             antigravity_account_id: None,
             working_directory: "/fixture/project".to_owned().try_into()?,

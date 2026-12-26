@@ -293,7 +293,7 @@ async fn missing_event_counts_towards_the_cap_and_the_session_still_opens() {
 
 #[tokio::test]
 async fn refused_close_releases_only_the_two_readable_prompts() {
-    use switchboard_session_command_service::CloseOutcome;
+    use switchboard_session_command_service::ControlOutcome;
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("refused-close", Some(&shared)).await;
@@ -302,11 +302,13 @@ async fn refused_close_releases_only_the_two_readable_prompts() {
     let bad = enqueue(&rig, &session, "bad").await;
     let last = enqueue(&rig, &session, "last").await;
     damage(&rig, &bad, Damage::Body).await;
-    *rig.agent.daily.close.lock().expect("close") = Some(CloseOutcome::Refused);
+    *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+        switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+    ));
     assert!(matches!(
         issue(&rig, &session, CommandAction::CloseSession).await,
         CommandEnding::Refused {
-            reason: CommandRefusalCode::CloseRefused,
+            reason: CommandRefusalCode::PermissionWithdrawn,
             ..
         }
     ));

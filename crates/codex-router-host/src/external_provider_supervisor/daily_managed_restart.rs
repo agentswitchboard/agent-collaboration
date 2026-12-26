@@ -17,7 +17,7 @@ use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_ports::SessionCommandPort;
 
 #[tokio::test]
-async fn managed_claude_after_restart_restores_the_parent_and_loads_the_fork_on_its_account() {
+async fn managed_claude_after_restart_forks_without_loading_the_parent() {
     Box::pin(run(Scenario::ManagedFork)).await
 }
 #[tokio::test]
@@ -32,9 +32,7 @@ fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProv
     let modes = json!({"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]});
     let start=AcpFixtureScript::new()
         .expect_request("init","initialize",json!({}))
-        .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"fork":{},"close":{},"additionalDirectories":{}}}}))
-        .expect_recorded_request("load","session/load",json!({"sessionId":"main-session"}),path)
-        .respond("load",json!({"modes":modes}));
+        .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"fork":{},"close":{},"additionalDirectories":{}}}}));
     let (script, target) = if matches!(scenario, DriverScenario::Case(Scenario::ManagedFork)) {
         (
             start
@@ -55,7 +53,17 @@ fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProv
             "child-session",
         )
     } else {
-        (start, "main-session")
+        (
+            start
+                .expect_recorded_request(
+                    "load",
+                    "session/load",
+                    json!({"sessionId":"main-session"}),
+                    path,
+                )
+                .respond("load", json!({"modes":modes})),
+            "main-session",
+        )
     };
     script
         .expect_recorded_request(
@@ -295,8 +303,12 @@ impl Case<'_> {
             } => panic!("managed worker received an unexpected frame"),
         }
         let frames = super::daily_driver_fixture::frames(self.path);
-        assert_eq!(frames[1]["method"], "session/load");
-        if matches!(scenario, Scenario::ManagedCompact) {
+        if matches!(scenario, Scenario::ManagedFork) {
+            assert_eq!(frames[1]["method"], "session/fork");
+            assert!(!frames.iter().any(|frame| frame["method"] == "session/load"
+                && frame["params"]["sessionId"] == "main-session"));
+        } else {
+            assert_eq!(frames[1]["method"], "session/load");
             assert_eq!(
                 frames.last().unwrap()["params"]["prompt"][0]["text"],
                 "/compact"

@@ -30,4 +30,10 @@ pub trait CentralStore: Send + Sync + 'static {
     fn published_alarm(
         &self,
     ) -> impl Future<Output = Result<Option<crate::EngineTime>, StoreFailure>> + Send;
+    /// Whether a failed write left the host waiting for something else than
+    /// `published_alarm`. Only a new publication makes that alarm count again.
+    /// A platform that fires its stored alarm by itself never waits otherwise.
+    fn alarm_waits_for_publication(&self) -> bool {
+        false
+    }
 }

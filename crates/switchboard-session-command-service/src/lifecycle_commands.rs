@@ -1,6 +1,6 @@
 //! Non-message commands. Only a confirmed effect earns a terminal receipt.
 use crate::command_core::{Admitted, AfterStop, CommandCore, EffectCheck, OwnerState};
-use crate::command_ports::{CloseOutcome, CommandSender, CompactOutcome};
+use crate::command_ports::{CommandSender, CompactOutcome, ControlOutcome, SessionControl};
 use crate::command_steps::CommandStep;
 use crate::command_values::{QueueTrigger, command, unrecorded};
 use switchboard_session_calls::CommandEnding;
@@ -173,6 +173,40 @@ impl CommandCore {
         }
     }
 
+    pub(crate) async fn reopen(
+        &self,
+        admitted: &Admitted,
+        id: &str,
+        digest: &Sha256Hex,
+    ) -> CommandEnding {
+        let claim = match self
+            .claim_action(admitted, id, digest, ReceiptAction::Reopen, None)
+            .await
+        {
+            Ok(number) => number,
+            Err(answer) => return answer,
+        };
+        let unknown = CommandEnding::MayHaveHappened {
+            event_number: claim,
+        };
+        match self
+            .agent
+            .save_control(&admitted.log_key, SessionControl::Reopen)
+            .await
+        {
+            ControlOutcome::Saved => self
+                .finish_action(admitted, id)
+                .await
+                .map_or(unknown, |event_number| CommandEnding::Reopened {
+                    event_number,
+                }),
+            ControlOutcome::Lost => unknown,
+            ControlOutcome::Refused(reason) => {
+                self.end_claimed_before_effect(admitted, id, reason).await
+            }
+        }
+    }
+
     pub(crate) async fn close_or_archive(
         &self,
         state: &mut OwnerState,
@@ -226,11 +260,14 @@ impl CommandCore {
         let started_after_stop = state.started_after_stop.take();
         let refused = if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             Some(Reason::PermissionWithdrawn)
+        } else if archive {
+            // End owns the permanent transition, including from an already closed state.
+            None
         } else {
-            match self.agent.close_session(key, admitted.sender()).await {
-                CloseOutcome::Lost => return unknown,
-                CloseOutcome::Refused => Some(Reason::CloseRefused),
-                CloseOutcome::Closed | CloseOutcome::AlreadyClosed => None,
+            match self.agent.save_control(key, SessionControl::Close).await {
+                ControlOutcome::Lost => return unknown,
+                ControlOutcome::Refused(reason) => Some(reason),
+                ControlOutcome::Saved => None,
             }
         };
         if let Some(reason) = refused {
@@ -300,7 +337,7 @@ impl CommandCore {
             event_number: claim,
         };
         let key = &admitted.log_key;
-        state.archived = true;
+        state.authority_wait = None;
         let Ok(entries) = self.writer.waiting_prompts(key).await else {
             return unknown;
         };

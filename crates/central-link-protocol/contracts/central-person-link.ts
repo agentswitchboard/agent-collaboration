@@ -664,7 +664,7 @@ export type PersonBoardThreadSummary_Serialize = {
 };
 
 /**  `unknownSession` also answers a session whose home is another workspace. */
-export type PersonDirectNudgeRefusalReason = { kind: "notPermitted" } | { kind: "unknownSession" } | { kind: "machineNotAllowed" } | { kind: "requestIdReused" };
+export type PersonDirectNudgeRefusalReason = { kind: "sessionClosed" } | { kind: "notPermitted" } | { kind: "unknownSession" } | { kind: "machineNotAllowed" } | { kind: "requestIdReused" };
 
 export type PersonDirectNudgeReply = { result: "delivered"; messageId: MessageId } | { result: "refused"; reason: PersonDirectNudgeRefusalReason };
 

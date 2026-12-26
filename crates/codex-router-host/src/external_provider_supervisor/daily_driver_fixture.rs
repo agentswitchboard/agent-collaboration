@@ -53,11 +53,12 @@ pub(super) fn script(
                 discard.wait_for_socket_signal(&path.with_extension("sock"))
             } else { discard }.respond_error("discard",-32602)
         },
-        DriverScenario::Archive|DriverScenario::InterruptedArchive|DriverScenario::RefuseClose|Case(Scenario::HeldClose|Scenario::ArchiveOffline|Scenario::LostEnd)=>{
+        DriverScenario::Archive|DriverScenario::InterruptedArchive|DriverScenario::RefuseClose|Case(Scenario::HeldClose)=>{
             let close=setup.expect_recorded_request("close","session/close",json!({"sessionId":"main-session"}),path)
                 .wait_for_socket_signal(&path.with_extension("sock"));
             if matches!(scenario,DriverScenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}
         },
+        Case(Scenario::ArchiveOffline|Scenario::LostEnd)=>setup,
         Case(scenario @ (Scenario::ForkAfterClose | Scenario::ForkAfterDisconnect | Scenario::CloseDrain | Scenario::FinalSaveDropped | Scenario::FinalSaveDeadline | Scenario::RevokedArchive | Scenario::CompactRefusal | Scenario::FreshCompactWhileBusy | Scenario::NativeFork)) => super::settlement::script(setup,scenario,path),
         Case(scenario @ (Scenario::CompactFailure | Scenario::PromptTrace)) => super::compaction::script(setup, scenario, path),
     };

@@ -65,11 +65,11 @@ async fn a_reload_keeps_agent_named_ids_and_renames_the_rest() {
     stand.commit(load_activation()).await;
     let before = stand.typed().await;
 
-    // Act: close, then load the same history again.
+    // Act: release the run, then load the same history again.
     stand
         .commit(vec![HubPublicationFact::Event(
             SessionEvent::StateChanged {
-                state: SessionState::Closed,
+                state: SessionState::Unloaded,
             },
         )])
         .await;

@@ -30,15 +30,33 @@ impl ProviderSessionRegistration {
         &self,
         record: &switchboard_session_store_contracts::ProviderSessionRecord,
     ) -> Result<super::ProviderLaunchRegistration, RegistrationFailure> {
-        let Some(ProviderRegistrationState::Registered { attachment, .. }) = self
+        use switchboard_session_store_contracts::{
+            ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
+        };
+        let attachment = match self
             .store
             .lock()
             .await
             .provider_registration_state(&record.target)
             .await
             .map_err(|_| RegistrationFailure::Store)?
-        else {
-            return Err(RegistrationFailure::Authority);
+        {
+            Some(
+                ProviderRegistrationState::Registered { attachment, .. }
+                | ProviderRegistrationState::Ended {
+                    attachment,
+                    ending:
+                        ProviderSessionEnding::Settled {
+                            settlement:
+                                StoredSessionSettlement::Ended {
+                                    cause: StoredEndCause::EndedForGood {},
+                                    ..
+                                },
+                            ..
+                        },
+                },
+            ) => attachment,
+            _ => return Err(RegistrationFailure::Authority),
         };
         let link = self
             .registered_link()
@@ -71,6 +89,7 @@ impl ProviderSessionRegistration {
         };
         let (_, prepared) = self.prepare_start(admitted).await?;
         let mut child = record.clone();
+        child.desired_state = switchboard_session_store_contracts::SessionDesiredState::Open;
         let mut opening = prepared.with_record(move |target, now| {
             child.target = target;
             child.updated_at_ms = now;

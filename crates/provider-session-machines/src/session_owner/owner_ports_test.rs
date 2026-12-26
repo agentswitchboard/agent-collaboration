@@ -43,7 +43,7 @@ fn t7_router_only_close_sends_no_remote_close() {
     assert!(!effects.contains(&OwnerEffect::Wire(SessionWireRequest::Close(closing))));
     assert_eq!(
         state.snapshot().projection.state,
-        session_event_model::SessionState::Closed
+        session_event_model::SessionState::Unloaded
     );
     assert_eq!(
         state.snapshot().lifecycle,

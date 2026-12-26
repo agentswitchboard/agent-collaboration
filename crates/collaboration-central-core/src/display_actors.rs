@@ -202,7 +202,9 @@ fn agent_views(actors: Vec<(ActorIdentityId, DisplayActor)>) -> Vec<ActorView> {
                     SessionRecipientStanding::Live { .. }
                     | SessionRecipientStanding::Detached { .. }
                     | SessionRecipientStanding::WorkspaceNotAllowed => SessionActorLiveness::Active,
-                    SessionRecipientStanding::Ended => SessionActorLiveness::Ended,
+                    SessionRecipientStanding::Closed { .. } | SessionRecipientStanding::Ended => {
+                        SessionActorLiveness::Ended
+                    }
                     SessionRecipientStanding::Missing => continue,
                 };
                 sessions.push(ActorView {

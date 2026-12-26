@@ -158,6 +158,9 @@ fn ended(
         ReceiptAction::Close => CommandEnding::Closed {
             event_number: number,
         },
+        ReceiptAction::Reopen => CommandEnding::Reopened {
+            event_number: number,
+        },
         ReceiptAction::Archive => CommandEnding::Archived {
             event_number: number,
         },

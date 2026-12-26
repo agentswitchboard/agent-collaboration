@@ -20,9 +20,9 @@ use schemars::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use switchboard_session_calls::{
-    FollowEnd, FollowFrame, FollowRequest, InspectRequest, InspectResponse, LoadResponse,
-    PageRequest, PageResponse, SearchRequest, SearchResponse, WaitingApprovalsRequest,
-    WaitingApprovalsResponse,
+    CommandRequest, CommandResponse, FollowEnd, FollowFrame, FollowRequest, InspectRequest,
+    InspectResponse, LoadResponse, PageRequest, PageResponse, SearchRequest, SearchResponse,
+    WaitingApprovalsRequest, WaitingApprovalsResponse,
 };
 
 use super::read_call_examples::{
@@ -31,10 +31,10 @@ use super::read_call_examples::{
 };
 
 /// Must equal the manifest revision the payloads crate publishes.
-const REVISION: &str = "session-read-contract-v1-r5";
+const REVISION: &str = "session-read-contract-v1-r7";
 
 /// The read-call roots this crate publishes, in manifest order.
-const CALL_ROOTS: [&str; 12] = [
+const CALL_ROOTS: [&str; 14] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -47,6 +47,8 @@ const CALL_ROOTS: [&str; 12] = [
     "WaitingApprovalsRequest",
     "WaitingApprovalsResponse",
     "LoadResponse",
+    "CommandRequest",
+    "CommandResponse",
 ];
 
 fn contract_directory() -> PathBuf {
@@ -90,6 +92,8 @@ fn root_schema(root: &str) -> Value {
         "SearchResponse" => schema_for::<SearchResponse>(),
         "WaitingApprovalsRequest" => schema_for::<WaitingApprovalsRequest>(),
         "WaitingApprovalsResponse" => schema_for::<WaitingApprovalsResponse>(),
+        "CommandRequest" => schema_for::<CommandRequest>(),
+        "CommandResponse" => schema_for::<CommandResponse>(),
         "LoadResponse" => schema_for::<LoadResponse>(),
         other => panic!("{other} is not a published read-call root"),
     }
@@ -122,6 +126,8 @@ fn read_back(root: &str, value: &Value) -> Value {
         "SearchResponse" => round_trip::<SearchResponse>(value),
         "WaitingApprovalsRequest" => round_trip::<WaitingApprovalsRequest>(value),
         "WaitingApprovalsResponse" => round_trip::<WaitingApprovalsResponse>(value),
+        "CommandRequest" => round_trip::<CommandRequest>(value),
+        "CommandResponse" => round_trip::<CommandResponse>(value),
         "LoadResponse" => round_trip::<LoadResponse>(value),
         other => panic!("{other} is not a published read-call root"),
     }
@@ -159,6 +165,7 @@ fn all_examples() -> Vec<RootExamples> {
     roots.extend(follow_examples());
     roots.extend(search_examples());
     roots.extend(waiting_and_load_examples());
+    roots.extend(super::read_call_examples::saved_control_examples());
     roots
 }
 

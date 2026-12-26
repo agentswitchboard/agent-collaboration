@@ -32,7 +32,7 @@ impl StateTag for Handoff {
             DirectHandoff::Waiting => "Waiting",
             DirectHandoff::Writing { .. } => "Writing",
             DirectHandoff::NotKnown => "NotKnown",
-            DirectHandoff::NotSeen => "NotSeen",
+            DirectHandoff::NotSeen { .. } => "NotSeen",
             DirectHandoff::NoticeRefused { .. } => "NoticeRefused",
             DirectHandoff::Seen { .. } => "Seen",
         }
@@ -48,7 +48,7 @@ impl StateTag for Handoff {
             }
             DirectHandoff::Waiting
             | DirectHandoff::Writing { .. }
-            | DirectHandoff::NotSeen
+            | DirectHandoff::NotSeen { .. }
             | DirectHandoff::NotKnown => false,
         }
     }
@@ -84,6 +84,7 @@ pub enum NoticeUncertainty {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HandoffEvent {
+    SessionClosed,
     EligibleAtMark {
         attempt: NoticeAttemptId,
         now: Timestamp,
@@ -110,6 +111,7 @@ pub enum HandoffEvent {
 impl EventTag for HandoffEvent {
     fn event_tag(&self) -> &'static str {
         match self {
+            Self::SessionClosed => "SessionClosed",
             Self::EligibleAtMark { .. } => "EligibleAtMark",
             Self::Cutoff { .. } => "Cutoff",
             Self::WriteFinished { .. } => "WriteFinished",
@@ -168,19 +170,26 @@ impl StateMachine for DirectHandoffMachine {
     fn transition(state: &Handoff, event: HandoffEvent) -> StateMachineResult<Self> {
         use DirectHandoff::{NotKnown, NotSeen, NoticeRefused, Seen, Waiting, Writing};
         use HandoffEvent::{
-            Cutoff, EligibleAtMark, ReadBySession, ReceiptAnswered, RecoverWriting, WriteFinished,
+            Cutoff, EligibleAtMark, ReadBySession, ReceiptAnswered, RecoverWriting, SessionClosed,
+            WriteFinished,
         };
         use HandoffReceiptState::{Owed, Recorded, Rejected};
 
         let (phase, effects) = match (state.phase, event) {
+            (Waiting, SessionClosed) => (
+                NotSeen {
+                    reason: Some(switchboard_machine_core_store::NotSeenReason::SessionClosed),
+                },
+                vec![],
+            ),
             (Waiting, EligibleAtMark { attempt, now }) if now < state.expires_at => {
                 (Writing { attempt }, vec![HandoffEffect::OfferClaimedNotice])
             }
-            (Waiting, EligibleAtMark { .. }) => (NotSeen, vec![]),
+            (Waiting, EligibleAtMark { .. }) => (NotSeen { reason: None }, vec![]),
             (Waiting | Writing { .. }, Cutoff { now }) if now < state.expires_at => {
                 return Err(TransitionError::Domain(HandoffRefusal::CutoffNotReached));
             }
-            (Waiting, Cutoff { .. }) => (NotSeen, vec![]),
+            (Waiting, Cutoff { .. }) => (NotSeen { reason: None }, vec![]),
             // A take may already have happened. The cutoff closes admission,
             // but does not replace evidence from the outstanding attempt.
             (Writing { .. }, Cutoff { .. }) => (state.phase, vec![]),
@@ -223,14 +232,14 @@ impl StateMachine for DirectHandoffMachine {
                         (Waiting, vec![])
                     }
                     NoticeWriteOutcome::DefinitelyNotWritten(_)
-                    | NoticeWriteOutcome::SteerNotInjected => (NotSeen, vec![]),
+                    | NoticeWriteOutcome::SteerNotInjected => (NotSeen { reason: None }, vec![]),
                     NoticeWriteOutcome::NotKnown(_) => (NotKnown, vec![]),
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
             // "inbox to session sent is seen" (owner, messages/D11): the text itself
             // reached the session, so no notice is owed and expiry does not matter.
-            (Waiting | NotKnown | NotSeen, ReadBySession { now }) => seen(now),
+            (Waiting | NotKnown | NotSeen { .. }, ReadBySession { now }) => seen(now),
             (
                 Seen {
                     completed_at,
@@ -258,17 +267,21 @@ impl StateMachine for DirectHandoffMachine {
                 vec![],
             ),
             (
-                Waiting | NotKnown | NotSeen | NoticeRefused { .. } | Seen { .. },
+                Waiting | NotKnown | NotSeen { .. } | NoticeRefused { .. } | Seen { .. },
                 WriteFinished { .. },
             ) => {
                 return Err(TransitionError::Stale);
             }
             // An outstanding attempt keeps its own evidence, and a settled row its answer.
-            (Writing { .. } | NoticeRefused { .. } | Seen { .. }, ReadBySession { .. })
+            (
+                Writing { .. } | NotKnown | NotSeen { .. } | NoticeRefused { .. } | Seen { .. },
+                SessionClosed,
+            )
+            | (Writing { .. } | NoticeRefused { .. } | Seen { .. }, ReadBySession { .. })
             | (Waiting, RecoverWriting)
             | (Writing { .. }, EligibleAtMark { .. })
             | (NotKnown, EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting)
-            | (Waiting | Writing { .. } | NotKnown | NotSeen, ReceiptAnswered { .. })
+            | (Waiting | Writing { .. } | NotKnown | NotSeen { .. }, ReceiptAnswered { .. })
             | (
                 Seen {
                     receipt: Recorded | Rejected { .. },
@@ -281,7 +294,7 @@ impl StateMachine for DirectHandoffMachine {
                 ReceiptAnswered { .. },
             )
             | (
-                NotSeen | NoticeRefused { .. } | Seen { .. },
+                NotSeen { .. } | NoticeRefused { .. } | Seen { .. },
                 EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting,
             ) => {
                 return Err(TransitionError::NotAllowed {
@@ -295,6 +308,7 @@ impl StateMachine for DirectHandoffMachine {
 
     fn transitions() -> &'static [Transition] {
         const TRANSITIONS: &[Transition] = &[
+            edge("Waiting", "SessionClosed", "NotSeen", false),
             edge("Waiting", "EligibleAtMark", "Writing", false),
             edge("Waiting", "EligibleAtMark", "NotSeen", false),
             edge("Waiting", "Cutoff", "NotSeen", false),

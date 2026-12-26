@@ -93,23 +93,18 @@ async fn a_definite_fork_refusal_is_replayed_without_another_agent_call() {
 }
 
 #[tokio::test]
-async fn still_unknown_after_restore_records_history_not_restored() {
+async fn cold_fork_uses_worker_capabilities_without_a_restore() {
     let rig = Rig::open().await;
     rig.agent.set_loaded(false);
     rig.agent
         .daily
         .unknown_capabilities
         .store(true, Ordering::SeqCst);
-    assert_saved_refusal(
-        &rig,
-        Reason::HistoryNotRestored,
-        CommandNextMove::Nothing,
-        0,
-    )
-    .await;
+    rig.agent.script_fork(ForkOutcome::Unsupported);
+    assert_saved_refusal(&rig, Reason::ForkUnsupported, CommandNextMove::Nothing, 1).await;
     assert_eq!(
         rig.agent.calls(),
-        vec![crate::support::made_up_agent::AgentCall::Restore]
+        vec![crate::support::made_up_agent::AgentCall::Fork { cut: None }]
     );
 }
 
