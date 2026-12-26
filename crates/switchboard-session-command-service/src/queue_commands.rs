@@ -523,11 +523,19 @@ impl CommandCore {
             if self.writer.recording_health(log_key).is_behind() {
                 return Err(RecordingBlocked);
             }
-            match self.agent.check_saved_state(log_key).await {
-                Ok(()) => {}
-                Err(CommandRefusalCode::RecordingBehind) => return Err(RecordingBlocked),
+            // A known closure forbids even a claim. If the provider record
+            // cannot be read, preserve the queued prompt's D47 hand-back
+            // and pause without ever handing the prompt to the agent.
+            let record_refusal = match self.agent.check_saved_state(log_key).await {
+                Ok(()) => None,
+                Err(CommandRefusalCode::RecordingBehind) => {
+                    Some(CommandRefusalCode::SessionStateChanged)
+                }
+                Err(CommandRefusalCode::HistoryNotRestored) => {
+                    Some(CommandRefusalCode::HistoryNotRestored)
+                }
                 Err(_) => return Ok(()),
-            }
+            };
             let live = self.agent.live_state(log_key).await;
             if let Some(snapshot) = &live
                 && let Some((ended, ending)) = &snapshot.last_ended
@@ -587,6 +595,7 @@ impl CommandCore {
                     prompt,
                     origin: DeliveryOrigin::Waiting {
                         authority,
+                        record_refusal,
                         order: entry.order,
                         version: entry.version,
                         retrying,
