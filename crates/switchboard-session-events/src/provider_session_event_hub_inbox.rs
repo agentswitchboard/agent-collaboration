@@ -25,7 +25,10 @@ use std::{
 };
 use switchboard_session_log::{SessionLogHistoryId, StoredSessionLogEvent};
 use tokio::sync::{Notify, oneshot, watch};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,6 +161,7 @@ pub struct HubSessionInbox {
 type StageQueueSlot = Arc<Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>;
 
 struct InboxInner {
+    settlements: TaskTracker,
     saves: Arc<crate::SessionSaves>,
     state: Mutex<InboxState>,
     ready: Notify,
@@ -185,6 +189,7 @@ struct InboxState {
 }
 
 struct PublicationOffer {
+    _settlement: Option<TaskTrackerToken>,
     publication: HubPublication,
     reply: oneshot::Sender<Result<HubPublicationStamp, HubPublicationRefusal>>,
 }
@@ -226,8 +231,13 @@ impl ProviderSessionEventHub {
                     .as_ref()
                     .map(|inbox| Arc::clone(&inbox.inner.stage_queue))
                     .unwrap_or_default();
+                // A closed tracker can still take new tokens. Its waiters
+                // wake whenever the last outstanding terminal is delivered.
+                let settlements = TaskTracker::new();
+                settlements.close();
                 let inbox = HubSessionInbox {
                     inner: Arc::new(InboxInner {
+                        settlements,
                         saves: previous.map(|inbox| inbox.saves()).unwrap_or_else(|| {
                             crate::SessionSaves::new(
                                 self.clock.clone(),
@@ -258,6 +268,27 @@ impl ProviderSessionEventHub {
 }
 
 impl HubSessionInbox {
+    pub(crate) fn track_settlement(
+        &self,
+        facts: &[HubPublicationFact],
+    ) -> Option<TaskTrackerToken> {
+        facts
+            .iter()
+            .any(|fact| {
+                matches!(
+                    fact,
+                    HubPublicationFact::Event(
+                        SessionEvent::TurnEnded { .. } | SessionEvent::InteractionResolved { .. }
+                    ) | HubPublicationFact::PreviousTurnEnded { .. }
+                )
+            })
+            .then(|| self.inner.settlements.token())
+    }
+
+    pub(super) async fn wait_for_settlements(&self) {
+        self.inner.settlements.wait().await;
+    }
+
     pub(crate) fn saves(&self) -> Arc<crate::SessionSaves> {
         self.inner.saves.clone()
     }
@@ -394,9 +425,17 @@ impl HubSessionInbox {
             return Err((HubPublicationRefusal::Full, publication));
         }
         let (reply, result) = oneshot::channel();
-        state
-            .pending
-            .push_back(PublicationOffer { publication, reply });
+        // Take over before the publisher releases its place. Applying or
+        // discarding the offer releases this token, independent of the reader.
+        let settlement = match &publication {
+            HubPublication::Commit { facts, .. } => self.track_settlement(facts),
+            _ => None,
+        };
+        state.pending.push_back(PublicationOffer {
+            _settlement: settlement,
+            publication,
+            reply,
+        });
         self.inner.ready.notify_one();
         Ok(result)
     }

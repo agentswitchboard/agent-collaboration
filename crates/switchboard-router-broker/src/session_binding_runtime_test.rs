@@ -536,6 +536,7 @@ async fn record_launch(
 ) {
     let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).unwrap();
     let record = ProviderSessionRecord {
+        desired_state: Default::default(),
         target: target.clone(),
         working_directory: "/fixture/project".to_owned().try_into().unwrap(),
         requested_policy: ProviderRequestedPolicy {

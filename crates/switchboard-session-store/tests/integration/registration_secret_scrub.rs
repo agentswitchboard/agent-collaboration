@@ -17,7 +17,7 @@ async fn upgrading_legacy_wal_provider_database_rescues_and_physically_scrubs_se
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let path = root.path().join("provider-operations.sqlite");
 
-    // Create a pre-drop WAL database by running all migrations EXCEPT the final drop-secret migration.
+    // Create a pre-drop WAL database from the shipped migrations before the secret column was removed.
     let mut legacy = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(&path)
@@ -25,72 +25,15 @@ async fn upgrading_legacy_wal_provider_database_rescues_and_physically_scrubs_se
             .journal_mode(SqliteJournalMode::Wal),
     )
     .await?;
-    sqlx::query(
-        "CREATE TABLE provider_operations (
-            operation_id TEXT PRIMARY KEY NOT NULL,
-            operation_kind TEXT NOT NULL,
-            binding_json TEXT NOT NULL,
-            target_service_id TEXT,
-            target_endpoint_id TEXT,
-            target_session_id TEXT,
-            stage TEXT NOT NULL,
-            effect TEXT NOT NULL,
-            reconciliation_state TEXT NOT NULL,
-            admitted_at_ms INTEGER NOT NULL,
-            dispatched_at_ms INTEGER,
-            terminal_at_ms INTEGER,
-            updated_at_ms INTEGER NOT NULL,
-            terminal_stop_reason TEXT
-         )",
+    sqlx::migrate::Migrator::with_migrations(
+        sqlx::migrate!("./migrations")
+            .iter()
+            .filter(|migration| migration.version < 202612040001)
+            .cloned()
+            .collect(),
     )
-    .execute(&mut legacy)
+    .run(&mut legacy)
     .await?;
-    sqlx::query(
-        "CREATE TABLE provider_session_records (
-            target_service_id TEXT NOT NULL,
-            target_endpoint_id TEXT NOT NULL,
-            target_session_id TEXT NOT NULL,
-            working_directory TEXT NOT NULL,
-            requested_policy_json TEXT NOT NULL,
-            created_by_json TEXT NOT NULL,
-            approver_json TEXT NOT NULL,
-            updated_at_ms INTEGER NOT NULL,
-            resume_inputs_json TEXT,
-            registration_phase TEXT,
-            registration_attachment_json TEXT,
-            registration_launch_json TEXT,
-            central_session_id TEXT,
-            central_secret_sealed BLOB,
-            registration_ending_json TEXT,
-            PRIMARY KEY (target_service_id, target_endpoint_id, target_session_id)
-         )",
-    )
-    .execute(&mut legacy)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE _sqlx_migrations (
-            version BIGINT PRIMARY KEY,
-            description TEXT NOT NULL,
-            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            success BOOLEAN NOT NULL,
-            checksum BLOB NOT NULL,
-            execution_time BIGINT NOT NULL
-         )",
-    )
-    .execute(&mut legacy)
-    .await?;
-    let migrator = sqlx::migrate!("./migrations");
-    for migration in migrator.iter().filter(|m| m.version < 202612040001) {
-        sqlx::query(
-            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
-             VALUES (?, ?, 1, ?, 1)",
-        )
-        .bind(migration.version)
-        .bind(migration.description.as_ref())
-        .bind(migration.checksum.as_ref())
-        .execute(&mut legacy)
-        .await?;
-    }
 
     let central_id = "019abcde-f001-7a23-8b45-6789abcdef99";
     let marker_secret = b"LEGACY-SESSION-CIPHERTEXT-MARKER-5544332211".to_vec();

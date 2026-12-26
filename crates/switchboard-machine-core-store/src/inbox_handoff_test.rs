@@ -141,6 +141,22 @@ async fn inbox_page_is_recent_ordered_limited_and_notice_selection_only_returns_
         .await
         .unwrap();
     let target = &waiting.target;
+    let for_close = store
+        .waiting_direct_handoffs_for(target)
+        .await
+        .unwrap()
+        .expect_clean();
+    assert_eq!(
+        for_close
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>(),
+        [
+            expired.message_id.clone(),
+            waiting.message_id.clone(),
+            queued.message_id.clone()
+        ]
+    );
     let page = store
         .direct_inbox_messages(target, 2)
         .await
@@ -284,7 +300,7 @@ async fn inbox_page_keeps_messages_that_no_notice_reached_in_time() {
             .unwrap();
     }
     for (row, next) in [
-        (&not_seen, DirectHandoff::NotSeen),
+        (&not_seen, DirectHandoff::NotSeen { reason: None }),
         (
             &writing_past_expiry,
             DirectHandoff::Writing { attempt: attempt() },

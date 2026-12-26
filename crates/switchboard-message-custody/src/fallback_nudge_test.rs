@@ -214,3 +214,62 @@ async fn the_handover_runner_reports_a_wait_once_until_the_reason_changes() {
         assert_eq!(batch.reports()[0].reason, reason);
     }
 }
+
+#[tokio::test]
+async fn closed_waiting_notices_leave_the_minute_loop_even_after_an_interrupted_close() {
+    use crate::recipient_sessions::SessionId;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use switchboard_machine_core_store::NotSeenReason;
+
+    #[derive(Default)]
+    struct ClosedRecipient(AtomicUsize);
+    impl RecipientSessionDirectory for ClosedRecipient {
+        fn query_recipient_session<'a>(
+            &'a self,
+            _: &'a SessionId,
+        ) -> NoticeFuture<'a, RecipientSessionAnswer> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(RecipientSessionAnswer::SessionClosed))
+        }
+    }
+    let (_root, clock, target, record, store) = waiting_message().await;
+    let directory = Arc::new(ClosedRecipient::default());
+    let inbox = Arc::new(tokio::sync::Mutex::new(RecipientInbox::new(
+        store,
+        target.machine_id.clone(),
+        directory.clone(),
+        clock.clone(),
+    )));
+    let stop = CustodyStop::new();
+    let (tx, mut nudges) = tokio::sync::mpsc::channel(1);
+    let mut runner = HandoverRunner::new(
+        Arc::new(Closed(NoticeDeferred::NotOpen, tx)),
+        inbox.clone(),
+        clock.clone(),
+        Arc::new(NoticeAuthority::new()),
+        stop.0.subscribe(),
+        SharedOutcomeDigest::default(),
+    );
+    for _ in 0..3 {
+        clock.advance(std::time::Duration::from_secs(60)).unwrap();
+        runner
+            .visit_mark(
+                SyncTime::from_unix_millis(clock.now().unix_millis() + 60_000),
+                &mut |error| panic!("{error:?}"),
+            )
+            .await;
+        let mut locked = inbox.lock().await;
+        assert!(locked.waiting_notice_handoffs().await.unwrap().is_empty());
+        let rows = locked.direct_handoffs().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].message_id, record.message_id);
+        assert_eq!(
+            rows[0].handoff,
+            DirectHandoff::NotSeen {
+                reason: Some(NotSeenReason::SessionClosed)
+            }
+        );
+    }
+    assert_eq!(directory.0.load(Ordering::SeqCst), 1);
+    assert!(nudges.try_recv().is_err());
+}

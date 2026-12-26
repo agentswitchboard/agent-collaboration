@@ -161,6 +161,63 @@ async fn an_older_baseline_replays_the_correction_and_finish_without_stale_open_
 }
 
 #[tokio::test]
+async fn an_item_opened_during_the_join_sends_its_first_text_on_the_batch_tick() {
+    use router_clock::RuntimeClock as _;
+    use switchboard_session_read_service::ReadLimits;
+
+    let rig = Rig::open().await;
+    let session = rig.add_session("batch", None, true).await;
+    let held = rig.gate.follow_join_hold().hold().await;
+    let task = joining(
+        &rig,
+        &session,
+        FollowStart::BaselineAsOf { as_of: None },
+        1 << 20,
+    )
+    .await;
+    open_item(&rig, &session).await;
+    append(&rig, &session, 0, "first ");
+    append(&rig, &session, 6, "interval");
+    drop(held);
+
+    let mut stream = task.await.expect("joined");
+    let FollowFrame::Baseline { as_of, items, .. } = next(&mut stream).await else {
+        panic!("expected the saved baseline");
+    };
+    assert_eq!(as_of.get(), 1);
+    assert_eq!(items, [reply("reply", 2, "")]);
+
+    // Wait for the pump to arm its timer before advancing the only clock.
+    let interval = ReadLimits::default().text_batch_interval;
+    let deadline = rig.clock.monotonic_now().after(interval);
+    for _ in 0..100_000 {
+        if rig.clock.has_not_due_check_now(deadline) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(rig.clock.has_not_due_check_now(deadline));
+    assert!(next_within_turns(&mut stream, 512).await.is_none());
+    rig.clock.advance(interval).expect("one batch tick");
+    let FollowFrame::TextAddition {
+        item_id,
+        part_id,
+        part_revision,
+        from_byte,
+        text,
+        ..
+    } = next(&mut stream).await
+    else {
+        panic!("expected batched text from the subscription");
+    };
+    assert_eq!((item_id.as_str(), part_id.as_str()), ("reply", "text"));
+    assert_eq!((part_revision, from_byte), (1, 0));
+    assert_eq!(text, "first interval");
+    rig.save(&session, finished("reply", 2, "final")).await;
+    event(&mut stream, 2, "final").await;
+}
+
+#[tokio::test]
 async fn an_item_opened_during_a_held_read_keeps_more_than_one_broadcast_ring_of_text() {
     let rig = Rig::open().await;
     let session = rig.add_session("busy", None, true).await;

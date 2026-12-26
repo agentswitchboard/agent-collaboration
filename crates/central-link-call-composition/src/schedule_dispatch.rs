@@ -165,6 +165,7 @@ where
                                             central_session_id: Some(session_id),
                                         }
                                     }
+                                    SessionRecipientStanding::Closed {..} => collaboration_central_core::AdmittedScheduleRecipient::Closed,
                                     SessionRecipientStanding::Missing
                                     | SessionRecipientStanding::Ended
                                     | SessionRecipientStanding::Detached { .. }

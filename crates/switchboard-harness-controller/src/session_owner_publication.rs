@@ -227,12 +227,11 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
                 },
             }
         }
-        PublicationFact::Live(SessionPublication::Closed(_)) => SessionEvent::StateChanged {
-            state: SessionState::Closed,
-        },
-        PublicationFact::Live(SessionPublication::Unloaded(_)) => SessionEvent::StateChanged {
-            state: SessionState::Unloaded,
-        },
+        PublicationFact::Live(SessionPublication::Closed(_) | SessionPublication::Unloaded(_)) => {
+            SessionEvent::StateChanged {
+                state: SessionState::Unloaded,
+            }
+        }
         PublicationFact::Live(SessionPublication::TurnStarted { turn, input, .. }) => {
             SessionEvent::TurnStarted {
                 turn_id: turn.0.to_string(),

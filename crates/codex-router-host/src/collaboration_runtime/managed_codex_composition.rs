@@ -70,6 +70,30 @@ impl CodexSessionAccess for CodexAccess {
         self.lifecycle.refuse_unproven(operation)
     }
 
+    fn require_open<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), collaboration_protocol::ConversationOperationFailureKind>,
+    > {
+        Box::pin(async move {
+            use collaboration_protocol::ConversationOperationFailureKind as Kind;
+            use switchboard_session_registration::SessionCloseReopenError as Error;
+            let target = SessionRef {
+                endpoint: self.endpoint.clone(),
+                session_id: session_id
+                    .to_owned()
+                    .try_into()
+                    .map_err(|_| Kind::InvalidRequest)?,
+            };
+            self.lifecycle
+                .require_open_session(&target)
+                .await
+                .map_err(Error::operation_kind)
+        })
+    }
+
     fn restore<'a>(
         &'a self,
         session_id: &'a str,
@@ -80,6 +104,10 @@ impl CodexSessionAccess for CodexAccess {
                 session_id: session_id.to_owned().try_into().map_err(io::Error::other)?,
             };
             self.lifecycle
+                .require_open_session(&target)
+                .await
+                .map_err(io::Error::other)?;
+            self.lifecycle
                 .ensure_bearer_if_registered(&target)
                 .await
                 .map_err(|failure| io::Error::other(failure.message()))
@@ -87,19 +115,33 @@ impl CodexSessionAccess for CodexAccess {
     }
 }
 
+pub(super) fn codex_release(
+    holder: &Arc<UnmaterializedThreadHolder>,
+) -> impl Fn(&SessionRef) + Send + Sync + 'static {
+    let holder = Arc::downgrade(holder);
+    move |target| {
+        if String::from(target.endpoint.endpoint_id.clone()) == "codex-local"
+            && let Some(holder) = holder.upgrade()
+        {
+            holder
+                .session_presence()
+                .release_session(&target.session_id);
+            holder.evict_codex(target);
+        }
+    }
+}
+
 pub(super) fn codex_retirement(
     holder: &Arc<UnmaterializedThreadHolder>,
     tokens: &Arc<SessionMcpTokenRegistry>,
 ) -> impl Fn(&SessionRef) + Send + Sync + 'static {
-    let holder = Arc::downgrade(holder);
+    let release = codex_release(holder);
     let tokens = Arc::downgrade(tokens);
     move |target| {
         if let Some(tokens) = tokens.upgrade() {
             tokens.revoke_session(target);
         }
-        if let Some(holder) = holder.upgrade() {
-            holder.evict_codex(target);
-        }
+        release(target);
     }
 }
 

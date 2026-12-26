@@ -111,22 +111,25 @@ impl HostSupervisor {
         &self,
         status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
     ) {
-        self.start_registration_with_codex(status, |_| {}).await;
+        self.start_registration_with_codex(status, |_| {}, |_| {})
+            .await;
     }
 
     pub(crate) async fn start_registration_with_codex(
         &self,
         status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
         close_codex: impl Fn(&SessionRef) + Send + Sync + 'static,
+        release_codex: impl Fn(&SessionRef) + Send + Sync + 'static,
     ) {
         let Some(registrar) = self.services.central_start_admission.get().cloned() else {
             return;
         };
         self.start_session_title_producer(&registrar);
         let retire = self.controller.retirement_callback();
+        let close_reversible = self.controller.reversible_close_callback();
         let stopped = self.services.central_registration_stop.clone();
         let started = registrar
-            .start_reconciliation(
+            .start_reconciliation_with_closes(
                 status,
                 stopped,
                 &self.services.operation_tasks,
@@ -140,6 +143,11 @@ impl HostSupervisor {
                     close_codex(&target);
                     retire(target)
                 },
+                move |target| {
+                    release_codex(&target);
+                    close_reversible(target)
+                },
+                self.controller.reopen_callback(),
             )
             .await;
         if started.is_err() {

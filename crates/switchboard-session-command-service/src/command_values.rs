@@ -65,6 +65,7 @@ pub(crate) enum DeliveryOrigin<'a> {
     Immediate(&'a CommandReceipt, &'a ReleaseFence),
     Waiting {
         authority: &'a switchboard_session_log::QueuedAuthority,
+        record_refusal: Option<CommandRefusalCode>,
         order: u32,
         version: u32,
         /// This entry was handed back in this pass and is tried once more.
@@ -203,6 +204,8 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
             CommandNextMove::RefreshAndResend
         }
         CommandRefusalCode::QueueFull
+        | CommandRefusalCode::SessionClosed
+        | CommandRefusalCode::SessionArchived
         | CommandRefusalCode::PermissionWithdrawn
         | CommandRefusalCode::ForkUnsupported
         | CommandRefusalCode::RewindUnsupported

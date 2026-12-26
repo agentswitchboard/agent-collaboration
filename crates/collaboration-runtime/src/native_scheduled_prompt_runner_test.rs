@@ -245,6 +245,93 @@ impl Fixture {
     }
 }
 
+struct ScheduledAccess(
+    std::sync::Mutex<Result<(), collaboration_protocol::ConversationOperationFailureKind>>,
+);
+
+impl codex_acp_adapter::CodexSessionAccess for ScheduledAccess {
+    fn refuse_unproven(
+        &self,
+        _: collaboration_protocol::OperationId,
+    ) -> collaboration_protocol::ConversationOperationFailure {
+        panic!("a scheduled prompt must not create a session")
+    }
+    fn require_open<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> BoxFuture<'a, Result<(), collaboration_protocol::ConversationOperationFailureKind>> {
+        assert_eq!(session, THREAD);
+        Box::pin(std::future::ready(*self.0.lock().unwrap()))
+    }
+    fn restore<'a>(&'a self, session: &'a str) -> BoxFuture<'a, std::io::Result<()>> {
+        assert_eq!(session, THREAD);
+        assert!(
+            self.0.lock().unwrap().is_ok(),
+            "a closed session must not restore a bearer"
+        );
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+#[tokio::test]
+async fn a_saved_closure_blocks_before_native_connect_and_again_before_turn_start() {
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    let mut fixture = Fixture::new();
+    let access = Arc::new(ScheduledAccess(Mutex::new(Ok(()))));
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(access.clone()),
+    );
+    let blocked = Outcome::StartFailed {
+        reason: SessionBlocked,
+    };
+    for reason in [Kind::SessionClosed, Kind::SessionArchived] {
+        *access.0.lock().unwrap() = Err(reason);
+        let reports = Reports::default();
+        let run = fixture.runner.try_execute(THREAD, TEXT, &reports);
+        tokio::select! {
+            result=run => assert_eq!(result,ScheduledPromptTierOutcome::Handled),
+            _=fixture.listener.accept()=>panic!("a closed schedule opened the native connection"),
+        }
+        reports.check(0, std::slice::from_ref(&blocked));
+    }
+    *access.0.lock().unwrap() = Ok(());
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let resume = server.resume("idle").await;
+    *access.0.lock().unwrap() = Err(Kind::SessionClosed);
+    server.reply(&resume, thread("idle")).await;
+    assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
+    fixture.check(task, 0, &[blocked]).await;
+}
+
+#[tokio::test]
+async fn a_close_while_reading_a_sleeping_thread_prevents_resume() {
+    let mut fixture = Fixture::new();
+    let access = Arc::new(ScheduledAccess(Mutex::new(Ok(()))));
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(access.clone()),
+    );
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let read = server.read().await;
+    *access.0.lock().unwrap() =
+        Err(collaboration_protocol::ConversationOperationFailureKind::SessionClosed);
+    server.reply(&read, thread("notLoaded")).await;
+    assert!(
+        !matches!(server.0.next().await, Some(Ok(Message::Text(_)))),
+        "the closed thread received a resume"
+    );
+    fixture
+        .check(
+            task,
+            0,
+            &[Outcome::StartFailed {
+                reason: SessionBlocked,
+            }],
+        )
+        .await;
+}
+
 #[tokio::test]
 async fn invalid_inputs_are_refused_before_admission() {
     let f = Fixture::new();

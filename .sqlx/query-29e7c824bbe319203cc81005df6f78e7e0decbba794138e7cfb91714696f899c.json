@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT desired_state, closed_at_ms, registration_phase\nFROM provider_session_records\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "desired_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "desired_state"
+          }
+        }
+      },
+      {
+        "name": "closed_at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "closed_at_ms"
+          }
+        }
+      },
+      {
+        "name": "registration_phase",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_phase"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "29e7c824bbe319203cc81005df6f78e7e0decbba794138e7cfb91714696f899c"
+}

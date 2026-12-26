@@ -36,17 +36,17 @@ pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 const MAX_CONCURRENT_POLICY_RESOLVES: usize = 2;
 
 /// Default Claude keep-warm cadence when Central is unreachable before first
-/// confirmation: Central's compiled 55m / 4h.
+/// confirmation: Central's compiled 55m / 3h.
 pub const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(55 * 60),
-    keep_warm_for: Duration::from_secs(4 * 3600),
+    keep_warm_for: Duration::from_secs(3 * 3600),
 };
 
 /// Default Antigravity keep-warm cadence when Central is unreachable before
-/// first confirmation: Central's compiled 25m / 4h.
+/// first confirmation: Central's compiled 25m / 3h.
 pub const ANTIGRAVITY_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(25 * 60),
-    keep_warm_for: Duration::from_secs(4 * 3600),
+    keep_warm_for: Duration::from_secs(3 * 3600),
 };
 
 mod invalidated_scopes;
@@ -343,7 +343,7 @@ impl ProviderCacheWarmRuntime {
                 }
             }
             SessionEvent::StateChanged {
-                state: SessionState::Closed | SessionState::Unloaded,
+                state: SessionState::Closed | SessionState::Archived | SessionState::Unloaded,
             } => inner.unload_run(session_id, run),
             SessionEvent::ItemStarted { .. }
             | SessionEvent::ItemUpdated { .. }

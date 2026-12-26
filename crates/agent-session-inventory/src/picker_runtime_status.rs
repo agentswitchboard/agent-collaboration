@@ -174,6 +174,8 @@ pub enum PickerRuntimeStatus {
     #[default]
     Unknown,
     NotLoaded,
+    Closed,
+    Archived,
     Blocked,
     Active,
     Idle,
@@ -184,7 +186,9 @@ pub enum PickerRuntimeStatus {
 impl PickerRuntimeStatus {
     pub const fn from_provider(state: ProviderSessionState) -> Self {
         match state {
-            ProviderSessionState::Unloaded | ProviderSessionState::Closed => Self::NotLoaded,
+            ProviderSessionState::Unloaded => Self::NotLoaded,
+            ProviderSessionState::Closed => Self::Closed,
+            ProviderSessionState::Archived => Self::Archived,
             ProviderSessionState::Idle => Self::Idle,
             ProviderSessionState::Running => Self::Active,
             ProviderSessionState::RequiresAction | ProviderSessionState::AuthenticationRequired => {
@@ -216,6 +220,8 @@ impl PickerRuntimeStatus {
         match self {
             Self::Unknown => "Unknown",
             Self::NotLoaded => "Not loaded",
+            Self::Closed => "Closed",
+            Self::Archived => "Archived",
             Self::Blocked => "Blocked",
             Self::Active => "Active",
             Self::Idle => "Idle",
@@ -228,6 +234,8 @@ impl PickerRuntimeStatus {
         match self {
             Self::Unknown => "?",
             Self::NotLoaded => "◌",
+            Self::Closed => "×",
+            Self::Archived => "▣",
             Self::Blocked => "◆",
             Self::Active => "●",
             Self::Idle => "○",
@@ -238,46 +246,5 @@ impl PickerRuntimeStatus {
 }
 
 #[cfg(test)]
-mod tests {
-    use collaboration_client::protocol::{NativeActiveFlag, NativeThreadStatus};
-
-    use super::PickerRuntimeStatus;
-
-    #[test]
-    fn native_active_waiting_flags_are_blocked() {
-        for flag in [
-            NativeActiveFlag::WaitingOnApproval,
-            NativeActiveFlag::WaitingOnUserInput,
-        ] {
-            assert_eq!(
-                PickerRuntimeStatus::from_native(&NativeThreadStatus::Active {
-                    active_flags: vec![flag],
-                }),
-                PickerRuntimeStatus::Blocked
-            );
-        }
-    }
-
-    #[test]
-    fn native_statuses_keep_unknown_separate_from_idle() {
-        assert_eq!(PickerRuntimeStatus::default(), PickerRuntimeStatus::Unknown);
-        assert_eq!(
-            PickerRuntimeStatus::from_native(&NativeThreadStatus::Active {
-                active_flags: Vec::new(),
-            }),
-            PickerRuntimeStatus::Active
-        );
-        assert_eq!(
-            PickerRuntimeStatus::from_native(&NativeThreadStatus::Idle),
-            PickerRuntimeStatus::Idle
-        );
-        assert_eq!(
-            PickerRuntimeStatus::from_native(&NativeThreadStatus::NotLoaded),
-            PickerRuntimeStatus::NotLoaded
-        );
-        assert_eq!(
-            PickerRuntimeStatus::from_native(&NativeThreadStatus::SystemError),
-            PickerRuntimeStatus::SystemError
-        );
-    }
-}
+#[path = "picker_runtime_status_test.rs"]
+mod tests;

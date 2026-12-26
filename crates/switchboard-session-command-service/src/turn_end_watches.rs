@@ -191,6 +191,18 @@ async fn watch_recording(
     }
 }
 
+async fn has_log_for_watch(
+    writer: &SessionLogWriter,
+    session: &SessionLogKey,
+    shutdown: &CancellationToken,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = shutdown.cancelled() => false,
+        head = writer.head_after_first_save(session, |_| true) => matches!(head, Ok(Some(_))),
+    }
+}
+
 async fn watch_turn_ends(
     session: SessionLogKey,
     service: SessionCommandService,
@@ -205,7 +217,7 @@ async fn watch_turn_ends(
         service.core.step(crate::CommandStep::TurnEndSubscribed);
     }
     if let Ok(mut changes) = subscription
-        && let Ok(Some(_)) = writer.saved_head(&session).await
+        && has_log_for_watch(&writer, &session, &shutdown).await
     {
         loop {
             let change = tokio::select! {
@@ -235,3 +247,7 @@ async fn watch_turn_ends(
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&session);
 }
+
+#[cfg(test)]
+#[path = "turn_end_watches_test.rs"]
+mod tests;

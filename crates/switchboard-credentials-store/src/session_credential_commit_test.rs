@@ -6,6 +6,7 @@ enum CredentialWrite {
     Save,
     ReplaceRecovery,
     UpsertAuthorized,
+    Close,
     DeleteByCentralId,
     DeleteByAgentId,
 }
@@ -26,6 +27,16 @@ impl CredentialWrite {
             Self::UpsertAuthorized => {
                 store
                     .upsert_authorized_session_credential(write, 20)
+                    .await?;
+            }
+            Self::Close => {
+                store
+                    .set_session_desired_state(
+                        write.central_session_id(),
+                        1,
+                        crate::StoredCredentialState::Closed { closed_at_ms: 20 },
+                        20,
+                    )
                     .await?;
             }
             Self::DeleteByCentralId => {
@@ -65,6 +76,7 @@ async fn credential_writes_signal_on_failed_commit_but_not_failed_statement() {
         CredentialWrite::Save,
         CredentialWrite::ReplaceRecovery,
         CredentialWrite::UpsertAuthorized,
+        CredentialWrite::Close,
         CredentialWrite::DeleteByCentralId,
         CredentialWrite::DeleteByAgentId,
     ] {
@@ -186,3 +198,6 @@ async fn failure_counting_changes_before_commit_does_not_signal() {
     assert!(matches!(result, Err(sqlx::Error::RowNotFound)));
     assert!(!observed.has_changed().unwrap());
 }
+
+#[path = "credential_state_cost_test.rs"]
+mod credential_state_cost;

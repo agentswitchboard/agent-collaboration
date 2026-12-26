@@ -426,14 +426,19 @@ impl SessionOwnerDoor {
                 .await
                 .provider_registration_state(target)
                 .await;
-            if matches!(
-                registration,
-                Ok(Some(
-                    switchboard_session_store_contracts::ProviderRegistrationState::Ended { .. }
-                ))
-            ) && let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target)
-            {
-                let _retired = self.hub.retire_attachment_history(&session).await;
+            use switchboard_session_store_contracts::{
+                ProviderRegistrationState, ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
+            };
+            if let Ok(Some(ProviderRegistrationState::Ended { ending, .. })) = registration {
+                if matches!(ending, ProviderSessionEnding::Settled {
+                    settlement: StoredSessionSettlement::Ended { cause: StoredEndCause::EndedForGood {}, .. }, ..
+                }) {
+                    if let Err(error) = self.hub.publish_saved_state(target, session_event_model::SessionState::Archived).await {
+                        tracing::warn!(?error, "could not publish archived session");
+                    }
+                } else if let Ok(session) = collaboration_protocol::ProviderIdentity::session_to_board(target) {
+                    let _retired = self.hub.retire_attachment_history(&session).await;
+                }
             }
         }
     }

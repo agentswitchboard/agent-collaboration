@@ -8,9 +8,9 @@ use collaboration_protocol::{
     ConversationCloseRequest, ConversationOperationReconcileRequest,
     ConversationOperationShowRequest, ConversationOperationSnapshot,
     ConversationOperationSubmission, ConversationOperationWaitRequest,
-    ConversationOperationWaitResult, ConversationResumeRequest, OperationId,
-    ProviderSessionInspectRequest, ProviderSessionInspectResult, ProviderSettingsAcceptRequest,
-    ProviderSettingsResult, ProviderSettingsSetRequest,
+    ConversationOperationWaitResult, ConversationReopenRequest, ConversationResumeRequest,
+    OperationId, ProviderSessionInspectRequest, ProviderSessionInspectResult,
+    ProviderSettingsAcceptRequest, ProviderSettingsResult, ProviderSettingsSetRequest,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
@@ -55,6 +55,14 @@ impl CollaborationClient {
         request: ConversationCloseRequest,
     ) -> Result<ConversationOperationSubmission, ClientError> {
         self.submit_provider_operation("conversation_close", request.operation_id.clone(), request)
+            .await
+    }
+
+    pub async fn reopen_provider_conversation(
+        &self,
+        request: ConversationReopenRequest,
+    ) -> Result<ConversationOperationSubmission, ClientError> {
+        self.submit_provider_operation("conversation_reopen", request.operation_id.clone(), request)
             .await
     }
 
