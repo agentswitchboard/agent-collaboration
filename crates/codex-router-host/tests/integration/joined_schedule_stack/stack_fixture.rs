@@ -598,7 +598,7 @@ impl JoinedScheduleStack {
                 tokio::task::yield_now().await;
             }
         }
-        closing.await.unwrap();
+        assert_eq!(closing.await.unwrap(), CloseReport::Closed);
         (central, state)
     }
 

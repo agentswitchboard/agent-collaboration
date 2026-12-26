@@ -8,8 +8,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use central_link_protocol::schedule_rpc::ScheduleRunOutcome;
+use switchboard_coordination_ports::schedule_tools::{ScheduleRunId, StartAttempt};
 
-use crate::schedule_run_reporter::ReportKey;
+/// One attempt of one scheduled run.
+pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
 
 /// One run's outcomes, and how many of them, counted from the first, are where they belong.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

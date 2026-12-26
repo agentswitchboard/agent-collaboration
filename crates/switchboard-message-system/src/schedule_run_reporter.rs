@@ -29,11 +29,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::central_work_port::call_on_own_lane;
 use crate::schedule_attempt_book::ScheduleAttemptStorePort;
-use crate::schedule_kept_outcomes::KeptRun;
+use crate::schedule_kept_outcomes::{KeptRun, ReportKey};
 use crate::schedule_run_port::{ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter};
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
-
-pub(crate) type ReportKey = (ScheduleRunId, StartAttempt);
 
 /// An outcome as the run's observer heard it.
 pub(crate) type HeardOutcome = (ReportKey, ScheduleRunOutcome);
@@ -52,6 +50,9 @@ pub(crate) struct ReceivedCall {
 
 pub(crate) trait MacCallSource {
     fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>>;
+
+    /// Refuses every call that was not taken yet, and every later one.
+    fn refuse_the_rest(&mut self);
 }
 
 impl MacCallSource for MacCallHandle {
@@ -71,6 +72,10 @@ impl MacCallSource for MacCallHandle {
                     }),
                 })
         })
+    }
+
+    fn refuse_the_rest(&mut self) {
+        self.close_permanently();
     }
 }
 
@@ -211,6 +216,30 @@ pub(crate) async fn tell_kept_run(
             return;
         }
         told(index + 1);
+    }
+}
+
+/// Tells Central a kept run until it has answered for every outcome. What it did not take is
+/// offered again after `pause`.
+pub(crate) async fn tell_until_known(
+    reporter: &dyn OutboundDelivery,
+    clock: &dyn RuntimeClock,
+    mut run: KeptRun,
+    pause: Duration,
+    mut told: impl FnMut(usize),
+) {
+    loop {
+        let mut reached = run.told;
+        tell_kept_run(reporter, &run, |count| {
+            reached = count;
+            told(count);
+        })
+        .await;
+        run.told = reached;
+        if run.told >= run.outcomes.len() {
+            return;
+        }
+        clock.sleep_until(clock.monotonic_now().after(pause)).await;
     }
 }
 

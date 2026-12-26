@@ -316,6 +316,7 @@ impl MessageUnit {
         let admission_approved_shutdown = driver_shutdown.clone();
         let mut unit_stop_requested = notice_shutdown.clone();
         let demux_shutdown = driver_shutdown.clone();
+        let demux_stopping = notice_shutdown.clone();
         let approval_central_calls = central_calls.clone();
         let notice_central_calls = central_calls.clone();
         let schedule_central_calls = central_calls.clone();
@@ -394,6 +395,7 @@ impl MessageUnit {
                     schedules: schedule_feeder,
                     remote_create: remote_create_feeder,
                 },
+                demux_stopping,
                 demux_shutdown,
             )
         });

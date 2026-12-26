@@ -7,7 +7,7 @@
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 
-use super::unsaved::{DiskState, LINK_UP, Mac, hour_long};
+use super::unsaved::{DiskState, LINK_UP, Mac, UNIT_IS_CUT_OFF, hour_long};
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -17,6 +17,8 @@ enum Move {
     Disk(DiskState),
     /// The link takes this many reports and is gone then.
     Link(usize),
+    /// Central takes this long for each answer from now on.
+    CentralAnswersIn(Duration),
     Pass(u64),
 }
 
@@ -37,19 +39,24 @@ fn draw_disk(case: &hegel::TestCase) -> DiskState {
 }
 
 fn draw_move(case: &hegel::TestCase) -> Move {
-    match case.draw(gs::integers::<u8>().max_value(9)) {
+    match case.draw(gs::integers::<u8>().max_value(10)) {
         0..=2 => Move::Offer,
         3..=4 => Move::EndOldestTurn,
         5..=6 => Move::Disk(draw_disk(case)),
         7..=8 => Move::Link([0, 1, 2, LINK_UP][case.draw(gs::integers::<usize>().max_value(3))]),
+        9 => Move::CentralAnswersIn(Duration::from_millis(
+            case.draw(gs::integers::<u64>().max_value(1_200)),
+        )),
         _ => Move::Pass(case.draw(gs::integers::<u64>().min_value(1).max_value(7))),
     }
 }
 
-async fn run_history(moves: Vec<Move>, works: WorksAtTheStop, reach: &mut ReachTracker) {
+/// `settled` says of each move whether everything it set off is over before the next one, or
+/// before the stop, begins.
+async fn run_history(moves: Vec<(Move, bool)>, works: WorksAtTheStop, reach: &mut ReachTracker) {
     let mac = Mac::running().await;
     let mut starts = Vec::new();
-    for step in &moves {
+    for (step, settled) in &moves {
         match *step {
             Move::Offer => {
                 let start = hour_long(u16::try_from(starts.len() + 1).unwrap());
@@ -59,9 +66,12 @@ async fn run_history(moves: Vec<Move>, works: WorksAtTheStop, reach: &mut ReachT
             Move::EndOldestTurn => mac.session.finish.notify_one(),
             Move::Disk(state) => mac.disk.is(state),
             Move::Link(reports) => mac.link_takes(reports),
+            Move::CentralAnswersIn(time) => mac.central.answers_in(time),
             Move::Pass(seconds) => mac.pass_seconds(seconds).await,
         }
-        mac.settle().await;
+        if *settled {
+            mac.settle().await;
+        }
     }
     match works {
         WorksAtTheStop::Disk => {
@@ -70,13 +80,14 @@ async fn run_history(moves: Vec<Move>, works: WorksAtTheStop, reach: &mut ReachT
         }
         WorksAtTheStop::Link => mac.link_takes(LINK_UP),
     }
-    let reported = mac.session.reported.lock().unwrap().clone();
+    let session = mac.session.clone();
     let stopped = mac.stop().await;
+    let reported = session.reported.lock().unwrap().clone();
 
     assert!(
-        stopped.seconds < 5,
-        "{} seconds: {moves:?}",
-        stopped.seconds
+        stopped.took < UNIT_IS_CUT_OFF,
+        "{:?}: {moves:?}",
+        stopped.took
     );
     for start in &starts {
         let known = stopped.central.knows(start);
@@ -104,6 +115,9 @@ async fn run_history(moves: Vec<Move>, works: WorksAtTheStop, reach: &mut ReachT
             reach.mark("Central knows the start, the disk has the end");
         }
     }
+    if moves.last().is_some_and(|(_, settled)| !settled) {
+        reach.mark("stopped in the middle of something");
+    }
     reach.mark(match works {
         WorksAtTheStop::Disk => "stopped with the disk",
         WorksAtTheStop::Link => "stopped with the link",
@@ -117,12 +131,15 @@ fn no_outcome_is_lost_in_any_order() {
         "known and still to report",
         "saved for the next Router",
         "Central knows the start, the disk has the end",
+        "stopped in the middle of something",
         "stopped with the disk",
         "stopped with the link",
     ]);
     hegel::Hegel::new(|case| {
         let length = case.draw(gs::integers::<usize>().min_value(1).max_value(20));
-        let moves = (0..length).map(|_| draw_move(&case)).collect();
+        let moves = (0..length)
+            .map(|_| (draw_move(&case), case.draw(gs::booleans())))
+            .collect();
         let works = if case.draw(gs::booleans()) {
             WorksAtTheStop::Disk
         } else {

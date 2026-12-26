@@ -24,6 +24,10 @@ impl MacCallSource for ChannelCalls {
     fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>> {
         Box::pin(self.0.recv())
     }
+
+    fn refuse_the_rest(&mut self) {
+        self.0.close();
+    }
 }
 
 struct DiscardDelivery;

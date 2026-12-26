@@ -21,6 +21,10 @@ impl MacCallSource for ChannelCalls {
     fn next_call(&mut self) -> BoxFuture<'_, Option<ReceivedCall>> {
         Box::pin(self.0.recv())
     }
+
+    fn refuse_the_rest(&mut self) {
+        self.0.close();
+    }
 }
 
 /// Sessions that accept their turn at once and finish it when told to, oldest turn first.
@@ -199,11 +203,20 @@ pub(super) struct Central {
     pub(super) takes: AtomicUsize,
     /// A report on the wire waits here while the test holds the only permit.
     pub(super) wire: tokio::sync::Semaphore,
+    clock: Arc<ManualClock>,
+    /// How long Central takes for each answer.
+    answers_in: std::sync::Mutex<Duration>,
+    /// Reports that were sent, answered or not.
+    asked: AtomicUsize,
     /// What Central answered for, in order.
     pub(super) knows: std::sync::Mutex<Vec<(ScheduleRunId, ScheduleRunOutcome)>>,
 }
 
 impl Central {
+    pub(super) fn answers_in(&self, time: Duration) {
+        *self.answers_in.lock().unwrap() = time;
+    }
+
     pub(super) fn knows(&self, start: &StartScheduleRun) -> Vec<ScheduleRunOutcome> {
         let mut known = Vec::new();
         for (run_id, outcome) in self.knows.lock().unwrap().iter() {
@@ -225,6 +238,12 @@ impl OutboundDelivery for Link {
     fn deliver(&self, outcome: ScheduleRunOutcome) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             let _on_the_wire = self.central.wire.acquire().await;
+            self.central.asked.fetch_add(1, Ordering::SeqCst);
+            let time = *self.central.answers_in.lock().unwrap();
+            if !time.is_zero() {
+                let answer = self.central.clock.monotonic_now().after(time);
+                self.central.clock.sleep_until(answer).await;
+            }
             let taken = self
                 .central
                 .takes
@@ -245,6 +264,8 @@ impl OutboundDelivery for Link {
 }
 
 pub(super) const LINK_UP: usize = 1_000_000;
+/// The driver's part of `STOP_BUDGETS`: the link unit is aborted then.
+pub(super) const UNIT_IS_CUT_OFF: Duration = Duration::from_secs(5);
 
 /// One Mac's schedule driver with a disk, a Central and a clock the test controls.
 pub(super) struct Mac {
@@ -262,7 +283,7 @@ pub(super) struct Mac {
 pub(super) struct Stopped {
     disk: Arc<UnsteadyDisk>,
     pub(super) central: Arc<Central>,
-    pub(super) seconds: u64,
+    pub(super) took: Duration,
     _directory: tempfile::TempDir,
 }
 
@@ -295,6 +316,9 @@ impl Mac {
         let central = Arc::new(Central {
             takes: LINK_UP.into(),
             wire: tokio::sync::Semaphore::new(tokio::sync::Semaphore::MAX_PERMITS),
+            clock: clock.clone(),
+            answers_in: Default::default(),
+            asked: 0.into(),
             knows: Default::default(),
         });
         let (calls, incoming) = mpsc::unbounded_channel();
@@ -370,22 +394,23 @@ impl Mac {
     }
 
     pub(super) async fn stop(self) -> Stopped {
+        const STEP: Duration = Duration::from_millis(100);
         self.stop.send_replace(true);
-        let mut seconds = 0;
+        let mut took = Duration::ZERO;
         loop {
             self.settle().await;
             if self.driver.is_finished() {
                 break;
             }
-            assert!(seconds < 60, "the stop must end by itself");
-            self.clock.advance(Duration::from_secs(1)).unwrap();
-            seconds += 1;
+            assert!(took.as_secs() < 60, "the stop must end by itself");
+            self.clock.advance(STEP).unwrap();
+            took += STEP;
         }
         self.driver.await.unwrap();
         Stopped {
             disk: self.disk,
             central: self.central,
-            seconds,
+            took,
             _directory: self._directory,
         }
     }
@@ -557,6 +582,49 @@ async fn a_stop_tells_central_what_a_dead_disk_does_not_take() {
 }
 
 #[tokio::test]
+async fn a_stop_lets_a_slow_central_finish_its_answers() {
+    for disk in [DiskState::Dead, DiskState::Locked] {
+        // Arrange: a whole run that nobody has, and a Central that needs 1.2 seconds each time.
+        let mac = Mac::running().await;
+        let start = hour_long(1);
+        mac.link_takes(0);
+        mac.disk.is(disk);
+        mac.offer(&start).await;
+        mac.session.finish.notify_one();
+        mac.settle().await;
+        mac.central.answers_in(Duration::from_millis(1_200));
+        mac.link_takes(LINK_UP);
+
+        // Act
+        let stopped = mac.stop().await;
+
+        // Assert
+        assert_eq!(stopped.central.knows(&start), whole_run(&start), "{disk:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_end_nobody_takes_is_offered_again_at_a_pace() {
+    // Arrange: Central takes the start and nothing more, and the disk takes nothing.
+    let mac = Mac::running().await;
+    let start = hour_long(1);
+    mac.disk.is(DiskState::Dead);
+    mac.link_takes(1);
+    mac.offer(&start).await;
+    mac.session.finish.notify_one();
+    mac.settle().await;
+    let asked = mac.central.asked.load(Ordering::SeqCst);
+
+    // Act: nothing changes for a minute.
+    mac.pass_seconds(60).await;
+
+    // Assert: at most one offer for each round of five seconds.
+    let again = mac.central.asked.load(Ordering::SeqCst) - asked;
+    assert!((1..=13).contains(&again), "{again} offers in a minute");
+    mac.stop().await;
+}
+
+#[tokio::test]
 async fn a_stop_waits_a_moment_for_the_disk_to_take_an_unsaved_end() {
     // Arrange: a finished turn whose end the disk refuses, with no link to Central.
     let mac = Mac::running().await;
@@ -604,7 +672,7 @@ async fn a_stop_with_forty_runs_on_a_locked_disk_still_tells_central_in_time() {
     let stopped = mac.stop().await;
 
     // Assert: inside the five seconds after which the link unit is cut off.
-    assert!(stopped.seconds < 5, "{} seconds", stopped.seconds);
+    assert!(stopped.took < UNIT_IS_CUT_OFF, "{:?}", stopped.took);
     for start in &starts {
         assert_eq!(stopped.central.knows(start), whole_run(start));
     }
@@ -632,7 +700,11 @@ async fn a_run_that_neither_the_disk_nor_central_took_is_named_in_the_log_in_tim
         let stopped = mac.stop().await;
 
         // Assert
-        assert!(stopped.seconds < 5, "{disk:?}: {} seconds", stopped.seconds);
+        assert!(
+            stopped.took < UNIT_IS_CUT_OFF,
+            "{disk:?}: {:?}",
+            stopped.took
+        );
         assert_eq!(*named.0.lock().unwrap(), [lost.run_id.as_str()], "{disk:?}");
     }
 }

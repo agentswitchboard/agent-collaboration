@@ -9,7 +9,8 @@ use central_link_protocol::{
 };
 #[cfg(test)]
 use futures_util::future::BoxFuture;
-use router_clock::{ClockInstant, RuntimeClock, timeout_at};
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use router_clock::{RuntimeClock, timeout_at};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
@@ -32,11 +33,11 @@ use tokio::{
 use workspace_model::s4b_schedule_wire::StartFailureReason;
 
 use crate::schedule_attempt_book::{ScheduleAttemptStorePort, StartAdmission, lock_budget_for};
-use crate::schedule_kept_outcomes::KeptOutcomes;
+use crate::schedule_kept_outcomes::{KeptOutcomes, KeptRun, ReportKey};
 use crate::schedule_run_port::ScheduleRunExecutionPort;
 use crate::schedule_run_reporter::{
-    HeardOutcome, MacCallSource, OutboundDelivery, ReceivedCall, ReportKey, ReportTaskDone,
-    Reporter, deliver_for_key, observe_attempt, save_runs, tell_kept_run, validate_start,
+    HeardOutcome, MacCallSource, OutboundDelivery, ReceivedCall, ReportTaskDone, Reporter,
+    deliver_for_key, observe_attempt, save_runs, tell_until_known, validate_start,
 };
 
 /// How many reports are on their way to Central at once. The others wait for the next round;
@@ -46,8 +47,8 @@ const REPORT_RESUME_BACKOFF: Duration = Duration::from_secs(5);
 /// How long a stop keeps bringing outcomes to the disk or to Central. The whole link unit has five
 /// seconds to stop (`STOP_BUDGETS.driver`) and is cut off then; the link itself needs the rest.
 const STOP_BUDGET: Duration = Duration::from_secs(4);
-/// One round of a stop asks the disk, then Central for at most this long, then the disk again.
-const STOP_ROUND: Duration = Duration::from_secs(1);
+/// How long a stop waits before it asks the disk again, or Central about the same run.
+const STOP_RETRY: Duration = Duration::from_secs(1);
 
 pub(crate) async fn run_schedule_calls(
     calls: MacCallHandle,
@@ -98,6 +99,7 @@ async fn run_schedule_calls_with_reporter(
         tokio::select! {
             biased;
             () = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {
+                calls.refuse_the_rest();
                 driver.finish_on_stop(&make_reporter).await;
                 return;
             }
@@ -284,7 +286,10 @@ impl AttemptDriver {
             self.save_again = true;
             return;
         }
-        let runs = self.kept.unsaved();
+        self.spawn_save_of(self.kept.unsaved());
+    }
+
+    fn spawn_save_of(&mut self, runs: Vec<(ReportKey, KeptRun)>) {
         if runs.is_empty() {
             return;
         }
@@ -360,6 +365,7 @@ impl AttemptDriver {
         }
     }
 
+    /// Asks the disk and Central side by side, so neither has to wait for the other.
     async fn bring_everything_to_safety(
         &mut self,
         make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
@@ -375,60 +381,62 @@ impl AttemptDriver {
                 self.keep_unstarted_claim(key);
             }
         }
-        self.save_tasks.abort_all();
         self.resume_scan_tasks.abort_all();
         self.prune_tasks.abort_all();
         self.report_tasks.abort_all();
-        while let Some(joined) = self.admit_tasks.join_next().await {
-            let Ok(admitted) = joined else { continue };
-            (admitted.reply)(Err(LinkCallRefusal::CentralFault));
-            if matches!(admitted.admission, Ok(StartAdmission::Execute)) {
-                self.keep_unstarted_claim((admitted.start.run_id, admitted.start.attempt));
-            }
-        }
-        loop {
-            let runs = self.kept.unsafe_runs();
-            if runs.is_empty() {
-                return;
-            }
-            for (key, count) in
-                save_runs(self.attempt_store.as_ref(), self.clock.as_ref(), runs).await
-            {
-                self.kept.saved(&key, count);
-            }
-            let round_ends = self.clock.monotonic_now().after(STOP_ROUND);
-            self.tell_the_unsafe_until(round_ends, make_reporter).await;
-            if self.kept.unsafe_runs().is_empty() {
-                return;
-            }
-            self.clock.sleep_until(round_ends).await;
-        }
-    }
-
-    /// Tells Central, for all runs at once, what the disk did not take. Whatever Central answered
-    /// by `round_ends` counts, the rest is asked again in the next round.
-    async fn tell_the_unsafe_until(
-        &mut self,
-        round_ends: ClockInstant,
-        make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
-    ) {
-        let (answered, mut answers) = mpsc::unbounded_channel();
         let clock = self.clock.clone();
-        let telling = futures_util::future::join_all(self.kept.unsafe_runs().into_iter().map(
-            |(key, run)| {
-                let reporter = make_reporter(key.0.clone(), key.1);
-                let answered = answered.clone();
-                async move {
-                    tell_kept_run(reporter.as_ref(), &run, |count| {
+        let (answered, mut answers) = mpsc::unbounded_channel();
+        let tell = |key: ReportKey, run: KeptRun| {
+            let reporter = make_reporter(key.0.clone(), key.1);
+            let clock = clock.clone();
+            let answered = answered.clone();
+            async move {
+                tell_until_known(
+                    reporter.as_ref(),
+                    clock.as_ref(),
+                    run,
+                    STOP_RETRY,
+                    |count| {
                         let _ = answered.send((key.clone(), count));
-                    })
-                    .await;
+                    },
+                )
+                .await;
+            }
+        };
+        let mut telling: FuturesUnordered<_> = self
+            .kept
+            .unsafe_runs()
+            .into_iter()
+            .map(|(key, run)| tell(key, run))
+            .collect();
+        let mut next_save = clock.monotonic_now();
+        while !(self.admit_tasks.is_empty() && self.kept.unsafe_runs().is_empty()) {
+            tokio::select! {
+                biased;
+                Some((key, count)) = answers.recv() => self.kept.told(&key, count),
+                Some(joined) = self.admit_tasks.join_next(), if !self.admit_tasks.is_empty() => {
+                    let Ok(admitted) = joined else { continue };
+                    (admitted.reply)(Err(LinkCallRefusal::CentralFault));
+                    if matches!(admitted.admission, Ok(StartAdmission::Execute)) {
+                        let key = (admitted.start.run_id, admitted.start.attempt);
+                        self.keep_unstarted_claim(key.clone());
+                        next_save = clock.monotonic_now();
+                        if let Some(run) = self.kept.untold(&key).cloned() {
+                            telling.push(tell(key, run));
+                        }
+                    }
                 }
-            },
-        ));
-        let _ = timeout_at(clock.as_ref(), round_ends, telling).await;
-        while let Ok((key, count)) = answers.try_recv() {
-            self.kept.told(&key, count);
+                Some(joined) = self.save_tasks.join_next(), if !self.save_tasks.is_empty() => {
+                    for (key, count) in joined.unwrap_or_default() {
+                        self.kept.saved(&key, count);
+                    }
+                }
+                () = clock.sleep_until(next_save), if self.save_tasks.is_empty() => {
+                    next_save = clock.monotonic_now().after(STOP_RETRY);
+                    self.spawn_save_of(self.kept.unsafe_runs());
+                }
+                Some(()) = telling.next(), if !telling.is_empty() => {}
+            }
         }
     }
 
