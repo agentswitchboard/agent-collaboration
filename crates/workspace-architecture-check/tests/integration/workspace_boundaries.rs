@@ -857,6 +857,10 @@ fn proxy_boundary_rejects_direct_and_transitive_normal_and_build_edges() {
 }
 
 #[cfg(test)]
+#[path = "private_folders.rs"]
+mod private_folders;
+
+#[cfg(test)]
 #[path = "claude_account_boundaries.rs"]
 mod claude_account_boundaries;
 

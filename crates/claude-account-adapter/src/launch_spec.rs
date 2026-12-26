@@ -104,6 +104,32 @@ pub(crate) fn base_environment(
     env
 }
 
+/// The environment of a Claude program in an empty folder without an account, started only
+/// to learn what it can do. It sees neither the user's home nor any credential.
+pub fn signed_out_environment(
+    folder: &Path,
+    configured: &[(String, String)],
+    ambient: &[(String, String)],
+) -> Result<Vec<(String, String)>, Error> {
+    let folder = folder.to_str().ok_or(Error::InvalidProfileDirectory {
+        reason: "folder is not UTF-8",
+    })?;
+    let mut environment: BTreeMap<_, _> = ambient
+        .iter()
+        .filter(|(name, _)| SIGNED_OUT_AMBIENT.contains(&name.as_str()))
+        .chain(configured)
+        .filter(|(name, _)| !STRIPPED_LAUNCH_ENV.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    for name in ["HOME", CLAUDE_CONFIG_DIR_ENV] {
+        environment.insert(name.to_owned(), folder.to_owned());
+    }
+    Ok(environment.into_iter().collect())
+}
+
+/// What a program needs from the Host to run at all.
+const SIGNED_OUT_AMBIENT: [&str; 5] = ["PATH", "LANG", "LC_ALL", "TMPDIR", "USER"];
+
 /// What a Claude child needs. Deliberately not `Serialize`; `Debug` names variables only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClaudeLaunchSpec {

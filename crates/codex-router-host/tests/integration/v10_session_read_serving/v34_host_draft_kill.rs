@@ -296,6 +296,7 @@ async fn v34_host_draft_kill_child() {
         human_id: OWNER.to_owned().try_into().expect("owner"),
     };
     let target = create_on(
+        "claude-local",
         &supervisor,
         &inputs.session,
         &root,

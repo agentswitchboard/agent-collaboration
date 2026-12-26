@@ -1,7 +1,12 @@
-use crate::ExternalProviderLaunchBinding;
-use crate::provider_startup_composition::{ExternalProviderStartup, compose_provider_startup};
+use super::*;
+use crate::{
+    external_provider_supervisor::ManagedWorkerStarter as _, managed_worker_start::ManagedWorkers,
+};
+use collaboration_protocol::{
+    CodexGeneration, EndpointRef, ProviderBindingId, ProviderBindingIdentity, ProviderKind,
+    ProviderRuntimeIdentity, ProviderTransport,
+};
 use collaboration_runtime::new_service_uuid;
-use std::sync::Arc;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 
@@ -18,8 +23,8 @@ async fn an_antigravity_cli_probe_cannot_override_an_acp_authentication_refusal(
 async fn check_api_key_worker(refuse: bool) {
     use std::os::unix::fs::PermissionsExt;
     use switchboard_account_contracts::{
-        AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-        HarnessAuthMethod, PrincipalSlotId, ProfileAdminStatus,
+        AccountHarnessKind, AccountProfile, AccountProfileStorePort, HarnessAuthMethod,
+        PrincipalSlotId, ProfileAdminStatus,
     };
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -85,64 +90,74 @@ async fn check_api_key_worker(refuse: bool) {
         .await
         .unwrap();
 
-    let mut binding =
-        ExternalProviderLaunchBinding::antigravity(executable, vec!["acp".into()]).unwrap();
-    binding.launch.environment.extend([
+    let endpoint = EndpointRef {
+        service_id: identity.clone(),
+        endpoint_id: "antigravity-local".to_owned().try_into().unwrap(),
+    };
+    let mut launch =
+        crate::ExternalProviderLaunchBinding::antigravity(executable, vec!["acp".into()])
+            .unwrap()
+            .launch;
+    launch.environment.extend([
         ("GEMINI_API_KEY".into(), "configured-key".into()),
         ("GOOGLE_API_KEY".into(), "configured-key".into()),
     ]);
-    let log = switchboard_session_events::SessionLogWriter::open_running_for_test(
-        &root.join(switchboard_session_events::SESSION_LOG_FILE_NAME),
-        clock.clone(),
-    )
-    .await
-    .unwrap();
-    let startup = compose_provider_startup(
-        vec![ExternalProviderStartup::Launch(binding)],
-        Some(accounts.clone()),
-        Some(profile.owner_person_id),
-        log,
-        Some(store),
-        &identity,
-        &identity,
-        &[],
-        None,
-        Arc::new(collaboration_service::SessionMcpTokenRegistry::new()),
-        clock,
-    )
-    .await
-    .unwrap();
-
-    let availability = &startup.endpoints.first().unwrap().availability;
-    assert!(!format!("{availability:?}").contains("fixture-api-key"));
+    let workers = ManagedWorkers {
+        accounts: accounts.clone(),
+        program: AntigravityProgram {
+            accounts: accounts.clone(),
+            owner: profile.owner_person_id.clone(),
+        },
+        template: WorkerTemplate {
+            provider: ProviderKind::Antigravity,
+            launch,
+            servers: Vec::new(),
+            hub: Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+                clock.clone(),
+                crate::provider_test_support::registration_scope(store),
+            )),
+            hub_endpoint: serde_json::from_value(serde_json::to_value(&endpoint).unwrap()).unwrap(),
+            clock,
+            endpoint_id: "antigravity-local".to_owned(),
+        },
+    };
+    let binding = ProviderBindingIdentity {
+        endpoint,
+        binding_id: ProviderBindingId::try_from("api-key-worker".to_owned()).unwrap(),
+        runtime: ProviderRuntimeIdentity {
+            provider: ProviderKind::Antigravity,
+            runtime_name: "agy".to_owned().try_into().unwrap(),
+            runtime_version: None,
+        },
+        transport: ProviderTransport::StdioAcp,
+        generation: CodexGeneration {
+            service_epoch: identity,
+            generation: 1.try_into().unwrap(),
+        },
+        capabilities: vec![collaboration_protocol::ProviderCapability {
+            name: collaboration_protocol::ProviderCapabilityName::Prompt,
+            status: collaboration_protocol::ProviderCapabilityStatus::Supported,
+            evidence: collaboration_protocol::ProviderCapabilityEvidence::Advertised,
+        }]
+        .try_into()
+        .unwrap(),
+    };
+    let started = workers
+        .start_worker(profile.profile_id, binding, Default::default())
+        .await;
     assert_eq!(
         std::fs::read_to_string(receipt).unwrap(),
         "authenticated request received"
     );
     let state = accounts.antigravity_door_state(profile.profile_id).unwrap();
+    use switchboard_account_machines::RuntimeState;
     if refuse {
-        assert!(matches!(
-            availability,
-            collaboration_protocol::EndpointAvailability::Unavailable { .. }
-        ));
-        assert!(matches!(
-            state,
-            Some(switchboard_account_machines::RuntimeState::Unhealthy { .. })
-        ));
+        let refusal = format!("{:?}", started.err().unwrap());
+        assert!(!refusal.contains("fixture-api-key"), "{refusal}");
+        assert!(matches!(state, Some(RuntimeState::Unhealthy { .. })));
     } else {
-        assert!(
-            matches!(
-                availability,
-                collaboration_protocol::EndpointAvailability::Available { .. }
-            ),
-            "{availability:?}"
-        );
-        assert!(matches!(
-            state,
-            Some(switchboard_account_machines::RuntimeState::Ready { .. })
-        ));
-    }
-    if let Some(host) = startup.supervisor {
-        host.shutdown().await.unwrap();
+        let (binding, epoch) = started.map_err(|error| format!("{error:?}")).unwrap();
+        assert_eq!(state, Some(RuntimeState::Ready { epoch }));
+        binding.stop_for_test().await;
     }
 }

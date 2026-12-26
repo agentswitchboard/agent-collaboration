@@ -1,8 +1,9 @@
 use super::{
     ExternalProviderBinding, HostServices, HostSupervisor, PrepareProviderScratch,
-    account_doors::ManagedDoors,
+    account_doors::ManagedDoors, managed_doors::ManagedEndpointBoot,
 };
 use collaboration_contracts::SessionTokenAtCreation;
+use collaboration_protocol::ProviderBindingIdentity;
 use collaboration_service::SessionMcpTokenRegistry;
 use std::{
     collections::HashMap,
@@ -10,7 +11,7 @@ use std::{
 };
 use switchboard_harness_controller::external_provider_supervisor::{
     account_doors::{EndpointDoorPoolPort, PoolBoot},
-    supervisor_builder::ExternalProviderSupervisorBuilder,
+    supervisor_builder::{ExternalProviderSupervisorBuilder, ManagedEndpoint},
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
@@ -39,8 +40,30 @@ impl HostSupervisor {
         Ok(supervisor)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn new_with_mcp_tokens(
         bindings: Vec<ExternalProviderBinding>,
+        store: Arc<Mutex<ProviderOperationStore>>,
+        hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
+        prepare_scratch: Option<PrepareProviderScratch>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+        mcp_tokens: Arc<SessionMcpTokenRegistry>,
+    ) -> Result<Self, &'static str> {
+        Self::new_with_managed_endpoints(
+            bindings,
+            Vec::new(),
+            store,
+            hub,
+            prepare_scratch,
+            clock,
+            mcp_tokens,
+        )
+    }
+
+    /// `managed` endpoints have no connection yet: their workers start on demand.
+    pub(crate) fn new_with_managed_endpoints(
+        bindings: Vec<ExternalProviderBinding>,
+        managed: Vec<(ProviderBindingIdentity, ManagedEndpointBoot)>,
         store: Arc<Mutex<ProviderOperationStore>>,
         hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
         prepare_scratch: Option<PrepareProviderScratch>,
@@ -50,6 +73,7 @@ impl HostSupervisor {
         let session_token_at_creation: Arc<dyn SessionTokenAtCreation> = mcp_tokens.clone();
         Self::build(
             bindings,
+            managed,
             store,
             hub,
             prepare_scratch,
@@ -72,6 +96,7 @@ impl HostSupervisor {
     ) -> Result<Self, &'static str> {
         let supervisor = Self::build(
             bindings,
+            Vec::new(),
             store,
             hub,
             prepare_scratch,
@@ -83,8 +108,13 @@ impl HostSupervisor {
         Ok(supervisor)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The supervisor takes the Host's stores, clock and token custody."
+    )]
     fn build(
         bindings: Vec<ExternalProviderBinding>,
+        managed: Vec<(ProviderBindingIdentity, ManagedEndpointBoot)>,
         store: Arc<Mutex<ProviderOperationStore>>,
         hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
         prepare_scratch: Option<PrepareProviderScratch>,
@@ -109,27 +139,24 @@ impl HostSupervisor {
         let approvals = super::harness_connection::ApprovalInstaller::default();
         let mut connections = Vec::new();
         for binding in bindings {
-            let boot = if binding.profile.is_some() || binding.claude.is_some() {
+            let boot = if binding.profile.is_some() {
                 let slot: Arc<OnceLock<Arc<ManagedDoors>>> = pools
                     .entry(binding.identity.endpoint.clone())
                     .or_insert_with(Arc::default)
                     .clone();
                 let profile = binding.profile.clone();
-                let claude = binding.claude.clone();
                 let install = approvals.clone();
                 let store = store.clone();
                 Some(Box::new(move |door| {
+                    let profile = profile
+                        .as_ref()
+                        .ok_or("external provider endpoint binding must be unique")?;
                     if let Some(existing) = slot.get() {
-                        existing.install_boot(
-                            door,
-                            profile
-                                .as_ref()
-                                .ok_or("external provider endpoint binding must be unique")?,
-                        )?;
+                        existing.install_boot(door, profile)?;
                         return Ok(existing.clone() as Arc<dyn EndpointDoorPoolPort>);
                     }
                     let managed =
-                        Arc::new(ManagedDoors::new(door, profile, claude, install, store)?);
+                        Arc::new(ManagedDoors::older_pool(door, profile, install, store)?);
                     slot.set(managed.clone())
                         .map_err(|_| "endpoint pool already installed")?;
                     Ok(managed as Arc<dyn EndpointDoorPoolPort>)
@@ -138,6 +165,21 @@ impl HostSupervisor {
                 None
             };
             connections.push(binding.into_controller(approvals.clone(), boot));
+        }
+        let mut managed_endpoints = Vec::new();
+        for (identity, boot) in managed {
+            let doors = Arc::new(ManagedDoors::managed(
+                boot,
+                approvals.clone(),
+                store.clone(),
+            ));
+            let slot: &Arc<OnceLock<_>> = pools.entry(identity.endpoint.clone()).or_default();
+            slot.set(doors.clone())
+                .map_err(|_| "endpoint pool already installed")?;
+            managed_endpoints.push(ManagedEndpoint {
+                identity,
+                pool: doors as Arc<dyn EndpointDoorPoolPort>,
+            });
         }
         let inner = Arc::new(HostServices {
             central_start_admission: Arc::default(),
@@ -155,6 +197,7 @@ impl HostSupervisor {
         });
         let (controller, intake) = ExternalProviderSupervisorBuilder {
             bindings: connections,
+            managed: managed_endpoints,
             store,
             owner_hub: owner_hub.clone(),
             clock,

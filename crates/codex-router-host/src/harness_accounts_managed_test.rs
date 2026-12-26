@@ -39,15 +39,6 @@ impl<const ANTIGRAVITY: bool> ManagedHarness for Doors<ANTIGRAVITY> {
     fn active_sessions(&self) -> Result<Vec<SessionRef>, HarnessAccountsError> {
         Ok(locked(&self.live).keys().cloned().collect())
     }
-    fn attach_created(
-        &self,
-        session: &SessionRef,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), HarnessAccountsError> {
-        locked(&self.live).insert(session.clone(), (id, epoch));
-        Ok(())
-    }
     fn check_live(
         &self,
         session: &SessionRef,
@@ -252,11 +243,8 @@ async fn a_session_stays_with_the_account_chosen_for_it<const ANTIGRAVITY: bool>
     let session = rig.session("one").await;
     let (chosen, pending) = rig.calls.select_for_create(None).await.unwrap();
     let other = if chosen == id(3) { id(4) } else { id(3) };
-    let load = rig
-        .calls
-        .pin_created(&session, DoorEpoch::initial(), pending)
-        .await
-        .unwrap();
+    let load = rig.calls.pin_created(&session, pending).await.unwrap();
+    locked(&rig.doors.live).insert(session.clone(), (chosen, DoorEpoch::initial()));
     rig.admitted(&session, chosen).await.unwrap();
     let elsewhere = rig.admitted(&session, other).await.unwrap_err();
     assert!(elsewhere.contains(harness.display_name()), "{elsewhere}");

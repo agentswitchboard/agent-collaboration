@@ -56,7 +56,16 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What ends the wait for a program to become ready, besides the program itself.
+#[derive(Clone, Debug)]
+pub enum StartWait {
+    AtMost(Duration),
+    /// No limit: a slow program is not a broken one. Once the token is cancelled the
+    /// program is stopped, and the start ends when it is gone.
+    UntilStopped(CancellationToken),
+}
 /// ACP JSON-RPC frames are capped at 64 MiB to allow large tool results while
 /// keeping each provider connection's transport memory bounded.
 pub(crate) const MAX_ACP_FRAME_BYTES: usize = 64 * 1024 * 1024;

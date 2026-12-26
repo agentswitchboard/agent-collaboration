@@ -136,6 +136,7 @@ async fn asleep_session_close_refusal_replay_and_reopen_do_not_start_a_harness()
     ));
     let retirement = CancellationToken::new();
     let (supervisor, _) = ExternalProviderSupervisorBuilder {
+        managed: Vec::new(),
         bindings: vec![ExternalProviderBinding::new(
             fixture.binding.clone(),
             Arc::new(UnusedProvider),

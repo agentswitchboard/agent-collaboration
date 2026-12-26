@@ -4,7 +4,6 @@ use crate::{
     test_fixtures::{api_key_profile, manual_clock, person, personal, private_root},
 };
 use std::path::Path;
-use switchboard_account_contracts::EpochBoundAppServerLiveness;
 use switchboard_credential_custody::{CustodyStoreId, MemorySecretCustodyBackend};
 
 /// Launches never probe the CLI; a probe here would be a wiring mistake.
@@ -51,236 +50,111 @@ fn session(name: &str) -> SessionRef {
     }
 }
 
+/// Only its owner's request gets a worker, and only the confirmed worker's epoch serves.
 #[tokio::test]
-async fn a_prepared_launch_dispatches_only_after_its_worker_confirms() {
+async fn a_worker_serves_a_session_only_after_it_confirms() {
     let (_dir, _clock, coordinator) = coordinator();
     let profile = personal(1, 1);
-    let one = session("one");
-    assert!(matches!(
-        coordinator
-            .prepare_launch(&profile, &person(2), &one, LaunchMode::Create)
-            .await,
-        Err(Error::OwnerMismatch)
-    ));
-    assert_eq!(coordinator.door_state(profile.profile_id).unwrap(), None);
+    let id = profile.profile_id;
+    let mut codex = profile.clone();
+    codex.harness = AccountHarnessKind::Codex;
+    for (profile, requester, refusal) in [
+        (&profile, person(2), "another person"),
+        (&codex, person(1), "another harness"),
+    ] {
+        let refused = coordinator.prepare_worker_launch(profile, &requester).await;
+        assert!(refused.is_err(), "{refusal}");
+        assert_eq!(coordinator.door_state(id).unwrap(), None, "{refusal}");
+    }
     let spec = coordinator
-        .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
+        .prepare_worker_launch(&profile, &person(1))
         .await
         .unwrap();
+    assert_eq!(spec.mode, LaunchMode::Create);
     assert!(matches!(
-        coordinator.door_state(profile.profile_id).unwrap(),
+        coordinator.door_state(id).unwrap(),
         Some(RuntimeState::Starting { .. })
     ));
+    let one = session("one");
+    let fences = coordinator.fences();
+    assert!(fences.begin_load(&one, id, spec.epoch).is_err());
+    coordinator.confirm_worker_ready(&spec).unwrap();
+    assert!(matches!(
+        coordinator.door_state(id).unwrap(),
+        Some(RuntimeState::Ready { .. })
+    ));
+    // The worker holds no session yet.
     assert!(
         coordinator
-            .validate_prompt_dispatch(&one, profile.profile_id, spec.epoch)
+            .validate_prompt_dispatch(&one, id, spec.epoch)
             .is_err()
     );
-    assert!(
-        coordinator
-            .validate_warm_dispatch(&one, profile.profile_id)
-            .is_err()
-    );
-    let handle = coordinator.confirm_launch(&one, &spec).unwrap();
-    assert!(handle.is_alive());
+    assert!(coordinator.validate_warm_dispatch(&one, id).is_err());
+    place(&coordinator, &one, id, spec.epoch);
     coordinator
-        .validate_prompt_dispatch(&one, profile.profile_id, spec.epoch)
+        .validate_prompt_dispatch(&one, id, spec.epoch)
         .unwrap();
-    coordinator
-        .validate_warm_dispatch(&one, profile.profile_id)
-        .unwrap();
+    coordinator.validate_warm_dispatch(&one, id).unwrap();
 }
 
 #[tokio::test]
-async fn a_failed_worker_start_fences_the_session_and_backs_off_the_door() {
+async fn a_failed_worker_start_backs_off_the_door_and_never_confirms() {
     let (_dir, clock, coordinator) = coordinator();
     let profile = personal(1, 1);
-    let one = session("one");
+    let id = profile.profile_id;
     let spec = coordinator
-        .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
+        .prepare_worker_launch(&profile, &person(1))
         .await
         .unwrap();
-    coordinator.fail_launch(&one, &spec).unwrap();
-    assert!(coordinator.confirm_launch(&one, &spec).is_err());
-    assert!(
-        coordinator
-            .validate_prompt_dispatch(&one, profile.profile_id, spec.epoch)
-            .is_err()
-    );
-    let cooling = coordinator.door_availability(profile.profile_id).unwrap();
+    coordinator.on_door_crashed(id, spec.epoch).unwrap();
+    assert!(coordinator.confirm_worker_ready(&spec).is_err());
+    let cooling = coordinator.door_availability(id).unwrap();
     assert!(!cooling.serves_new_sessions);
     assert!(cooling.cooldown_until_ms.is_some());
-    let restore = LaunchMode::RestorePinned {
-        session: one.clone(),
-    };
     assert!(
         coordinator
-            .prepare_launch(&profile, &person(1), &one, restore.clone())
+            .prepare_worker_launch(&profile, &person(1))
             .await
             .is_err()
     );
     clock.advance(Duration::from_secs(1)).unwrap();
     assert!(
         coordinator
-            .door_availability(profile.profile_id)
+            .door_availability(id)
             .unwrap()
             .serves_new_sessions
     );
     let next = coordinator
-        .prepare_launch(&profile, &person(1), &one, restore)
+        .prepare_worker_launch(&profile, &person(1))
         .await
         .unwrap();
     assert!(next.epoch > spec.epoch);
-    coordinator.confirm_launch(&one, &next).unwrap();
-    coordinator
-        .validate_prompt_dispatch(&one, profile.profile_id, next.epoch)
-        .unwrap();
+    coordinator.confirm_worker_ready(&next).unwrap();
 }
 
-/// A missing key must not leave the door half-started or the session waiting.
+/// A missing key must not leave the door half-started.
 #[tokio::test]
 async fn an_unbuildable_specification_releases_the_door_it_started() {
     let (_dir, _clock, coordinator) = coordinator();
     let profile = api_key_profile(2);
-    let one = session("one");
     assert!(matches!(
         coordinator
-            .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
+            .prepare_worker_launch(&profile, &person(1))
             .await,
         Err(Error::MissingCredential)
     ));
     assert!(matches!(
         coordinator.door_state(profile.profile_id).unwrap(),
-        Some(RuntimeState::Unhealthy { .. })
-    ));
-    let create_again = coordinator
-        .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
-        .await;
-    assert!(matches!(
-        create_again,
-        Err(Error::PinnedSessionFenced { .. })
-    ));
-}
-
-#[tokio::test]
-async fn a_runtime_rejection_becomes_health_observed_now() {
-    let (_dir, clock, coordinator) = coordinator();
-    let health = coordinator
-        .runtime_rate_limit_health(br#"{"status":"rejected","rateLimitType":"five_hour"}"#)
-        .unwrap();
-    assert_eq!(health.observed_at_ms, clock.utc_now().timestamp_millis());
-    assert_eq!(health.ordinary_usage_allowed, Some(false));
-}
-
-#[tokio::test]
-async fn the_boot_door_runs_the_owners_profile_and_readies_only_on_confirmation() {
-    let (_dir, _clock, coordinator) = coordinator();
-    let mut disabled = personal(1, 1);
-    disabled.admin_status = switchboard_account_contracts::ProfileAdminStatus::Disabled;
-    let someone_else = personal(2, 2);
-    let mut later = personal(3, 1);
-    later.created_at_ms = 5;
-    let owned = personal(4, 1);
-    let profiles = [
-        disabled,
-        someone_else,
-        later,
-        owned.clone(),
-        api_key_profile(5),
-    ];
-    let spec = coordinator
-        .prepare_startup_launch(&profiles, &person(1))
-        .await
-        .unwrap();
-    assert_eq!(
-        spec.profile_id, owned.profile_id,
-        "earliest owned profile first"
-    );
-    assert_eq!(spec.mode, LaunchMode::Create);
-    assert!(matches!(
-        coordinator.door_state(owned.profile_id).unwrap(),
-        Some(RuntimeState::Starting { .. })
-    ));
-    for skipped in [&profiles[0], &profiles[1], &profiles[2], &profiles[4]] {
-        assert_eq!(coordinator.door_state(skipped.profile_id).unwrap(), None);
-    }
-    coordinator.confirm_startup_launch(&spec).unwrap();
-    assert!(matches!(
-        coordinator.door_state(owned.profile_id).unwrap(),
-        Some(RuntimeState::Ready { .. })
-    ));
-    // The boot door binds no session: nothing dispatches until a session confirms.
-    assert!(
-        coordinator
-            .validate_prompt_dispatch(&session("one"), owned.profile_id, spec.epoch)
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn no_profile_for_the_owner_refuses_the_boot_door() {
-    let (_dir, _clock, coordinator) = coordinator();
-    let profiles = [personal(2, 2)];
-    assert!(matches!(
-        coordinator
-            .prepare_startup_launch(&profiles, &person(1))
-            .await,
-        Err(Error::NoEligibleProfile)
-    ));
-    assert!(matches!(
-        coordinator.prepare_startup_launch(&[], &person(1)).await,
-        Err(Error::NoEligibleProfile)
-    ));
-    assert_eq!(
-        coordinator.door_state(profiles[0].profile_id).unwrap(),
-        None
-    );
-}
-
-/// A missing key backs off the boot door.
-#[tokio::test]
-async fn an_unbuildable_boot_profile_fails_its_door_and_refuses() {
-    let (_dir, _clock, coordinator) = coordinator();
-    let profile = api_key_profile(5);
-    assert!(matches!(
-        coordinator
-            .prepare_startup_launch(std::slice::from_ref(&profile), &person(1))
-            .await,
-        Err(Error::MissingCredential)
-    ));
-    assert!(matches!(
-        coordinator.door_state(profile.profile_id).unwrap(),
-        Some(RuntimeState::Unhealthy { .. })
-    ));
-}
-
-#[tokio::test]
-async fn a_boot_door_that_failed_cannot_be_confirmed() {
-    let (_dir, _clock, coordinator) = coordinator();
-    let owned = personal(4, 1);
-    let spec = coordinator
-        .prepare_startup_launch(std::slice::from_ref(&owned), &person(1))
-        .await
-        .unwrap();
-    coordinator
-        .on_door_crashed(spec.profile_id, spec.epoch)
-        .unwrap();
-    assert!(coordinator.confirm_startup_launch(&spec).is_err());
-    assert!(matches!(
-        coordinator.door_state(owned.profile_id).unwrap(),
         Some(RuntimeState::Unhealthy { .. })
     ));
 }
 
 type Observed = (AccountProfileId, ProfileQuotaHealth, QuotaUpdateKind, bool);
 
-/// The controller as the coordinator sees it: one selectable profile, and every
-/// quota observation recorded.
+/// The controller as the coordinator sees it: its stored profiles, and every quota
+/// observation recorded.
 struct ScriptedPool {
-    harness: AccountHarnessKind,
-    requester: PersonId,
     profile: AccountProfile,
-    /// Further profiles the store knows but never selects.
     others: Vec<AccountProfile>,
     observed: std::sync::Mutex<Vec<Observed>>,
     reports: std::sync::Mutex<Vec<Reported>>,
@@ -296,10 +170,8 @@ type Reported = (
 );
 
 impl ScriptedPool {
-    fn new(harness: AccountHarnessKind, profile: AccountProfile) -> Self {
+    fn new(profile: AccountProfile) -> Self {
         Self {
-            harness,
-            requester: person(1),
             profile,
             others: Vec::new(),
             observed: std::sync::Mutex::default(),
@@ -318,43 +190,6 @@ impl ScriptedPool {
     }
     fn observed(&self) -> Vec<Observed> {
         self.observed.lock().unwrap().clone()
-    }
-}
-
-impl ClaudeSessionPool for ScriptedPool {
-    type Guard = ();
-    type Error = Error;
-    fn harness(&self) -> AccountHarnessKind {
-        self.harness
-    }
-    fn requester(&self) -> &PersonId {
-        &self.requester
-    }
-    async fn select_new(
-        &self,
-        _: &SessionRef,
-        _: Option<AccountProfileId>,
-    ) -> Result<(AccountProfileId, ()), Error> {
-        Ok((self.profile.profile_id, ()))
-    }
-    async fn acquire_pin(&self, _: &SessionRef) -> Result<(AccountProfileId, ()), Error> {
-        Ok((self.profile.profile_id, ()))
-    }
-    async fn load_profile(&self, id: AccountProfileId) -> Result<Option<AccountProfile>, Error> {
-        Ok(self.stored(id))
-    }
-    async fn observe_quota(
-        &self,
-        id: AccountProfileId,
-        health: ProfileQuotaHealth,
-        kind: QuotaUpdateKind,
-        is_load_bearing: bool,
-    ) -> Result<(), Error> {
-        self.observed
-            .lock()
-            .unwrap()
-            .push((id, health, kind, is_load_bearing));
-        Ok(())
     }
 }
 
@@ -385,49 +220,13 @@ impl ClaudeQuotaSink for ScriptedPool {
     }
 }
 
-#[tokio::test]
-async fn the_pool_path_prepares_create_and_restore_for_claude_profiles_only() {
-    let (_dir, _clock, coordinator) = coordinator();
-    let profile = personal(1, 1);
-    let one = session("one");
-    let wrong_scope = ScriptedPool::new(AccountHarnessKind::Codex, profile.clone());
-    assert!(matches!(
-        coordinator.select_and_pin(&wrong_scope, &one, None).await,
-        Err(Error::WrongHarness)
-    ));
-    assert_eq!(coordinator.door_state(profile.profile_id).unwrap(), None);
-    let mut codex_profile = profile.clone();
-    codex_profile.harness = AccountHarnessKind::Codex;
-    let stray = ScriptedPool::new(AccountHarnessKind::Claude, codex_profile);
-    assert!(matches!(
-        coordinator.select_and_pin(&stray, &one, None).await,
-        Err(Error::WrongHarness)
-    ));
-    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
-    let (id, spec, ()) = coordinator.select_and_pin(&pool, &one, None).await.unwrap();
-    assert_eq!(
-        (id, spec.mode.clone()),
-        (profile.profile_id, LaunchMode::Create)
-    );
-    coordinator.confirm_launch(&one, &spec).unwrap();
-    coordinator.on_door_crashed(id, spec.epoch).unwrap();
-    _clock.advance(Duration::from_secs(1)).unwrap();
-    let (_, restored, ()) = coordinator.restore_pinned(&pool, &one).await.unwrap();
-    assert_eq!(
-        restored.mode,
-        LaunchMode::RestorePinned {
-            session: one.clone()
-        }
-    );
-}
-
 /// Runtime reports reach the controller as sparse, load-bearing observations; a
 /// usage report without a rate-limit status reaches it not at all.
 #[tokio::test]
 async fn runtime_reports_become_sparse_load_bearing_observations() {
     let (_dir, clock, coordinator) = coordinator();
     let profile = personal(1, 1);
-    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let pool = ScriptedPool::new(profile.clone());
     let id = profile.profile_id;
     let reporter = session("reporter");
     coordinator
@@ -445,10 +244,11 @@ async fn runtime_reports_become_sparse_load_bearing_observations() {
         .await
         .unwrap();
     coordinator
-        .record_rate_limit_response(
+        .observe_usage_update(
             &pool,
             id,
-            br#"{"status":"rejected","rateLimitType":"five_hour"}"#,
+            &reporter,
+            r#"{"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"five_hour"}}}"#,
         )
         .await
         .unwrap();
@@ -482,14 +282,15 @@ async fn runtime_reports_become_sparse_load_bearing_observations() {
 async fn a_live_rejection_names_its_pool_its_model_limit_and_every_session_it_reaches() {
     let (_dir, _clock, coordinator) = coordinator();
     let profile = personal(1, 1);
-    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
+    let pool = ScriptedPool::new(profile.clone());
     let id = profile.profile_id;
-    let worker = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
-    coordinator.confirm_startup_launch(&worker).unwrap();
-    let (held, reporter) = (session("held"), session("reporter"));
-    coordinator
-        .attach_created_session(&held, id, worker.epoch)
+    let worker = coordinator
+        .prepare_worker_launch(&profile, &person(1))
+        .await
         .unwrap();
+    coordinator.confirm_worker_ready(&worker).unwrap();
+    let (held, reporter) = (session("held"), session("reporter"));
+    place(&coordinator, &held, id, worker.epoch);
     coordinator
         .validate_prompt_dispatch(&held, id, worker.epoch)
         .unwrap();
@@ -524,11 +325,13 @@ async fn a_live_rejection_names_its_pool_its_model_limit_and_every_session_it_re
 async fn pinned_sessions_dispatch_only_while_live_on_their_own_worker() {
     let (_dir, clock, coordinator) = coordinator();
     let profile = personal(1, 1);
-    let pool = ScriptedPool::new(AccountHarnessKind::Claude, profile.clone());
     let id = profile.profile_id;
     let fences = coordinator.fences();
-    let worker = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
-    coordinator.confirm_startup_launch(&worker).unwrap();
+    let worker = coordinator
+        .prepare_worker_launch(&profile, &person(1))
+        .await
+        .unwrap();
+    coordinator.confirm_worker_ready(&worker).unwrap();
     let cold = session("cold");
     let admitted = |epoch| {
         coordinator
@@ -545,8 +348,11 @@ async fn pinned_sessions_dispatch_only_while_live_on_their_own_worker() {
     assert!(!admitted(worker.epoch));
     assert!(fences.begin_load(&cold, id, worker.epoch).is_err());
     clock.advance(Duration::from_secs(60)).unwrap();
-    let next = coordinator.prepare_worker_launch(&pool, id).await.unwrap();
-    coordinator.confirm_startup_launch(&next).unwrap();
+    let next = coordinator
+        .prepare_worker_launch(&profile, &person(1))
+        .await
+        .unwrap();
+    coordinator.confirm_worker_ready(&next).unwrap();
     fences.begin_load(&cold, id, next.epoch).unwrap();
     fences.fail_load(&cold, id, next.epoch);
     assert!(fences.confirm_load(&cold, id, next.epoch).is_err());
@@ -572,27 +378,26 @@ async fn a_rejection_reaches_every_session_of_its_pool_and_none_outside_it() {
         .seal_api_key(&second, &key)
         .await
         .unwrap();
-    let mut pool = ScriptedPool::new(AccountHarnessKind::Claude, first.clone());
+    let mut pool = ScriptedPool::new(first.clone());
     pool.others = vec![second.clone(), foreign.clone()];
-    let mut foreign_pool = ScriptedPool::new(AccountHarnessKind::Claude, foreign.clone());
-    foreign_pool.requester = person(2);
     let elsewhere = SessionRef {
         machine_id: String::from(crate::test_fixtures::id(8)).parse().unwrap(),
         ..session("elsewhere")
     };
     let (on_first, on_second) = (session("z-first"), session("a-second"));
-    for (pool, profile, sessions) in [
-        (&pool, &first, vec![on_first.clone(), elsewhere]),
-        (&pool, &second, vec![on_second.clone()]),
-        (&foreign_pool, &foreign, vec![session("foreign")]),
+    for (profile, sessions) in [
+        (&first, vec![on_first.clone(), elsewhere]),
+        (&second, vec![on_second.clone()]),
+        (&foreign, vec![session("foreign")]),
     ] {
         let id = profile.profile_id;
-        let worker = coordinator.prepare_worker_launch(pool, id).await.unwrap();
-        coordinator.confirm_startup_launch(&worker).unwrap();
+        let worker = coordinator
+            .prepare_worker_launch(profile, &profile.owner_person_id)
+            .await
+            .unwrap();
+        coordinator.confirm_worker_ready(&worker).unwrap();
         for held in sessions {
-            coordinator
-                .attach_created_session(&held, id, worker.epoch)
-                .unwrap();
+            place(&coordinator, &held, id, worker.epoch);
         }
     }
     coordinator
@@ -608,4 +413,16 @@ async fn a_rejection_reaches_every_session_of_its_pool_and_none_outside_it() {
     assert_eq!(observed_id, second.profile_id);
     assert_eq!(scope.owner_person_id, second.owner_person_id);
     assert_eq!(affected, [on_second, on_first]);
+}
+
+/// A session on a worker, placed as the managed pool does it.
+fn place(
+    coordinator: &ClaudeSessionCoordinator<impl ClaudeCliPort>,
+    session: &SessionRef,
+    id: AccountProfileId,
+    epoch: DoorEpoch,
+) {
+    let fences = coordinator.fences();
+    fences.begin_load(session, id, epoch).unwrap();
+    fences.confirm_load(session, id, epoch).unwrap();
 }

@@ -111,16 +111,20 @@ async fn older_claude_sessions_keep_their_home_and_history_beside_a_new_account(
         read_pin(&on.home, &managed).await,
         Some(String::from(profile.profile_id))
     );
-    assert_eq!(launches(&on.root).len(), 2);
+    assert_eq!(launches(&on.root).len(), 3);
     load(&on, &target).await.unwrap();
     older_turn(&on, &target, 2).await;
     prompt_and_wait(&on, &managed, &profile).await;
     let seen = launches(&on.root);
-    assert_eq!(seen.len(), 3);
-    assert_eq!(seen[0], seen[2]);
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0], seen[3]);
     assert_eq!(seen[0]["proxy"], true);
-    assert_eq!(seen[1]["managed"], true);
-    assert_eq!(seen[1]["proxyAbsent"], true);
+    // The program that told its capabilities, and the account's worker.
+    for managed in &seen[1..3] {
+        assert_eq!(managed["managed"], true);
+        assert_eq!(managed["proxyAbsent"], true);
+    }
+    assert_ne!(seen[1]["home"], seen[2]["home"]);
     let home = on.stop().await;
     assert_eq!(read_pin(&home, &target).await, None);
     assert_eq!(
@@ -152,7 +156,7 @@ async fn older_claude_missing_token_does_not_disable_managed_creates() {
     let (managed, _) = create_claude_session(&on).await;
     assert!(read_pin(&on.home, &managed).await.is_some());
     assert_eq!(read_pin(&on.home, &target).await, None);
-    assert_eq!(launches(&on.root).len(), 2);
+    assert_eq!(launches(&on.root).len(), 3);
     on.stop().await;
 }
 

@@ -48,6 +48,10 @@ pub trait SessionRegistrationPort: Send {
     ) -> BoxFuture<'_, Result<(), RegistrationFailure>>;
 }
 
+/// Called when the agent has named a new session and before its row is stored anywhere,
+/// so that nobody can see the row of a session that has no place on a worker.
+pub type PlaceCreatedSession = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 pub type ProviderLaunchRegistration = Box<dyn SessionRegistrationPort>;
 pub trait ReservationHandle: Send + Sync {
     fn id(&self) -> uuid::Uuid;

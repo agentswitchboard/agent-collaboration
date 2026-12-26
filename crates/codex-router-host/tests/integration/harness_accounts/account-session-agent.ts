@@ -3,6 +3,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout } from "node:timers/promises";
 
 const geminiFolder = process.argv.indexOf("--gemini-dir");
 const folder = process.env.CLAUDE_CONFIG_DIR ??
@@ -32,10 +33,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   const answer = (result: unknown): void => send({ jsonrpc: "2.0", id, result });
   const refuse = (code: number, message: string): void =>
     send({ jsonrpc: "2.0", id, error: { code, message } });
-  if (method === "initialize" && existsSync(join(folder, "hold-start"))) {
-    // Never answered: the program runs and is not ready.
-    writeFileSync(join(folder, "start-held"), "");
-  } else if (method === "initialize") {
+  if (method === "initialize") {
+    // The program runs and is not ready until the test removes this file.
+    const held = join(folder, "hold-start");
+    if (existsSync(held)) writeFileSync(join(folder, "start-held"), "");
+    while (existsSync(held)) await setTimeout(10);
     answer({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: "sessions", version: "1" } });
   } else if (method === "session/new" && existsSync(join(folder, "hold-create"))) {
     // Never answered: the test ends this process while the create waits.

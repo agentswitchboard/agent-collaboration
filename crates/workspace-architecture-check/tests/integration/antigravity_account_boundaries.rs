@@ -181,7 +181,7 @@ fn only_the_antigravity_adapter_creates_managed_antigravity_homes() {
         root.join("crates/antigravity-account-adapter/src/profile_directory.rs"),
     )
     .unwrap();
-    assert!(owner.contains("DirBuilder") && owner.contains("0o700") && owner.contains("NOFOLLOW"));
+    super::private_folders::assert_uses_the_shared_private_folders(&owner);
     let launch =
         fs::read_to_string(root.join("crates/antigravity-account-adapter/src/launch_spec.rs"))
             .unwrap();

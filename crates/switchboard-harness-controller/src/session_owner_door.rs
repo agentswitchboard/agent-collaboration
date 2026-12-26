@@ -430,6 +430,22 @@ impl SessionOwnerDoor {
         }
     }
 
+    /// A session of this worker with a running turn or a message in its queue, if any.
+    pub fn busy_session(&self) -> Option<String> {
+        use provider_session_machines::ProviderSessionActivity;
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(_, owner)| {
+                let snapshots = owner.snapshots();
+                let snapshot = snapshots.borrow();
+                snapshot.activity() == ProviderSessionActivity::Running
+                    || !snapshot.queue.is_empty()
+            })
+            .map(|(target, _)| String::from(target.session_id.clone()))
+    }
+
     pub fn existing(&self, target: &SessionRef) -> Option<Arc<SessionOwnerAddress>> {
         self.sessions
             .lock()

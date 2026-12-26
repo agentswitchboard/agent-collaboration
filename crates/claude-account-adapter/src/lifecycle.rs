@@ -3,7 +3,7 @@ use crate::{ClaudeAdapterError as Error, ClaudeLaunchSpec, ClaudeProfileHome};
 use router_clock::RuntimeClock;
 use state_machine_core::{StateMachine, TransitionError};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -165,6 +165,17 @@ impl SessionLoadFences for ClaudeLifecycleFences {
             let _ = owner.on_door_crashed(profile_id, epoch);
         }
     }
+    fn worker_stopped(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // Refused only when this epoch already ended.
+            let _ = owner.stop_door(profile_id, epoch);
+        }
+    }
+    fn set_signing_in(&self, profile_id: AccountProfileId, signing_in: bool) {
+        if let Ok(mut owner) = self.0.lock() {
+            owner.set_signing_in(profile_id, signing_in);
+        }
+    }
 }
 
 pub struct ClaudeDoorLifecycleOwner {
@@ -172,6 +183,7 @@ pub struct ClaudeDoorLifecycleOwner {
     crash_backoff_ms: i64,
     doors: BTreeMap<AccountProfileId, Door>,
     sessions: BTreeMap<SessionRef, SessionPin>,
+    signing_in: BTreeSet<AccountProfileId>,
 }
 
 fn fenced(session: &SessionRef, profile_id: AccountProfileId) -> Error {
@@ -191,6 +203,7 @@ impl ClaudeDoorLifecycleOwner {
                 .max(1),
             doors: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            signing_in: BTreeSet::new(),
         }
     }
 
@@ -253,6 +266,15 @@ impl ClaudeDoorLifecycleOwner {
         Ok(())
     }
 
+    /// An account that signs in serves no new session. Its running worker is not judged.
+    pub fn set_signing_in(&mut self, profile_id: AccountProfileId, signing_in: bool) {
+        if signing_in {
+            self.signing_in.insert(profile_id);
+        } else {
+            self.signing_in.remove(&profile_id);
+        }
+    }
+
     pub fn begin_stop(
         &mut self,
         profile_id: AccountProfileId,
@@ -306,6 +328,12 @@ impl ClaudeDoorLifecycleOwner {
     /// What selection may assume about this profile's door now. A profile with no
     /// door yet starts one on demand.
     pub fn door_availability(&self, profile_id: AccountProfileId) -> DoorAvailability {
+        if self.signing_in.contains(&profile_id) {
+            return DoorAvailability {
+                serves_new_sessions: false,
+                cooldown_until_ms: None,
+            };
+        }
         self.doors
             .get(&profile_id)
             .map_or_else(RuntimeState::initial, |door| door.state)

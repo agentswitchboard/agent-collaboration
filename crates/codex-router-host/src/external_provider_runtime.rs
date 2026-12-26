@@ -8,9 +8,9 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 
-use acp_client_runtime::AgentSessionClient;
 #[cfg(test)]
 pub(crate) use acp_client_runtime::ProviderPromptDispatchObservation;
+use acp_client_runtime::{AgentSessionClient, INITIALIZE_TIMEOUT, StartWait};
 #[cfg(test)]
 use collaboration_protocol::{OperationId, SessionRef};
 use collaboration_protocol::{ProviderBindingIdentity, ProviderPromptStopReason};
@@ -354,6 +354,33 @@ impl ExternalProviderRuntime {
         behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Result<Self, ExternalProviderRuntimeError> {
+        Self::initialize_with_hub_and_wait(
+            launch,
+            model_picker,
+            StartWait::AtMost(INITIALIZE_TIMEOUT),
+            mcp_servers,
+            _hub,
+            _endpoint,
+            behavior,
+            clock,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One provider's launch, connection inputs and what ends its start."
+    )]
+    pub(crate) async fn initialize_with_hub_and_wait(
+        launch: ExternalProviderLaunch,
+        model_picker: acp_client_runtime::ProviderModelPicker,
+        start_wait: StartWait,
+        mcp_servers: Vec<acp_client_runtime::McpHttpServer>,
+        _hub: Arc<ProviderSessionEventHub>,
+        _endpoint: SessionEndpointRef,
+        behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> Result<Self, ExternalProviderRuntimeError> {
         let owner_ingress = Arc::new(SessionOwnerIngress::default());
         let request_policy = Arc::new(HostRequestPolicy(owner_ingress.clone()));
         let hub = Arc::downgrade(&_hub);
@@ -372,9 +399,10 @@ impl ExternalProviderRuntime {
                     );
                 }
             });
-        let client = AgentSessionClient::initialize_with_mcp_http(
+        let client = AgentSessionClient::initialize_with_mcp_http_and_wait(
             launch,
             model_picker,
+            start_wait,
             mcp_servers,
             request_policy,
             Arc::new(sink),

@@ -1,9 +1,8 @@
-//! Antigravity sessions through the shared controller: sticky pins, strict same-provider
-//! failover, exhaustion with time left, crash fencing, cold restore, cross-person
-//! refusal and five-harness dispatch.
+//! Antigravity sessions through the real worker pool: sticky pins, strict same-provider
+//! failover, exhaustion with time left, and five-harness dispatch.
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
-use antigravity_account_adapter::{AntigravityAdapterError, parse_agy_usage_json};
+use antigravity_account_adapter::parse_agy_usage_json;
 use codex_router_host::{HarnessAccountsError, HostAccountAdapterRegistry};
 use std::os::unix::fs::MetadataExt;
 
@@ -34,7 +33,8 @@ fn agy_exhausted() -> ProfileQuotaHealth {
 async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() {
     let f = antigravity_fixture().await;
     let hooks = Arc::new(Events::default());
-    let runtime = f.runtime(hooks.clone()).await;
+    let runtime = Arc::new(f.runtime(hooks.clone()).await);
+    let pool = f.pool(&runtime);
     let ctrl = runtime.controller();
     let store = ctrl.store();
     store.save_profile(&f.profile(3)).await.unwrap();
@@ -54,11 +54,9 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
     ];
     let [one, two, three] = &sessions;
     let req = f.request(&sessions);
-    let (a, spec, first) = runtime
-        .select_and_pin_antigravity_session(&req, one, None)
-        .await
-        .unwrap();
-    runtime.confirm_antigravity_launch(one, &spec).unwrap();
+    let first = pool.create(one).await.unwrap();
+    let a = first.profile;
+    let spec = first.launch.antigravity().unwrap();
     assert!(a == key(3) || a == key(4));
     let b = if a == key(3) { key(4) } else { key(3) };
     assert_eq!(spec.mode, LaunchMode::Create);
@@ -102,29 +100,18 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
     )
     .await
     .unwrap();
-    runtime.on_antigravity_door_crashed(a, spec.epoch).unwrap();
-    drop(first);
+    pool.program_exits(&first);
     f.clock.advance(Duration::from_secs(1)).unwrap();
-    // Quota blocks warm turns. An ordinary restore retains the pin and reports exhaustion.
+    // Quota blocks warm turns. An ordinary load retains the pin and reports exhaustion.
     assert!(matches!(
         runtime.acquire_cache_warm_pin(&req, one).await,
         Err(HarnessAccountsError::Controller(ControllerError::Pinned(error)))
             if error.profile_id == a && error.reason == ProfileIneligibilityReason::OrdinaryUsageDisallowed
     ));
     assert_eq!(f.pins.pinned_profile(one).await.unwrap(), Some(a));
-    let (restored, restart, _restored) = runtime
-        .restore_pinned_antigravity_session(&req, one)
-        .await
-        .unwrap();
-    assert_eq!(restored, a);
-    assert!(restart.epoch > spec.epoch);
-    assert_eq!(
-        restart.mode,
-        LaunchMode::RestorePinned {
-            session: one.clone()
-        }
-    );
-    runtime.confirm_antigravity_launch(one, &restart).unwrap();
+    let restart = pool.load(one).await.unwrap();
+    assert_eq!(restart.profile, a);
+    assert!(restart.launch.epoch() > spec.epoch);
     assert!(matches!(
         hooks.0.lock().unwrap().last(),
         Some(AccountRouterHookEvent::SessionPinnedAccountExhausted {
@@ -135,14 +122,9 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
         }) if *profile_id == a && session == one
     ));
     assert_eq!(f.pins.pinned_profile(one).await.unwrap(), Some(a));
-    let (second, second_spec, _second) = runtime
-        .select_and_pin_antigravity_session(&req, two, Some(a))
-        .await
-        .unwrap();
-    runtime
-        .confirm_antigravity_launch(two, &second_spec)
-        .unwrap();
-    assert_eq!(second, b);
+    let second = pool.create(two).await.unwrap();
+    assert_eq!(second.profile, b);
+    let second_spec = second.launch.antigravity().unwrap();
     assert_ne!(second_spec.profile_home, spec.profile_home);
     ctrl.observe_quota(
         &req,
@@ -153,331 +135,21 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
     )
     .await
     .unwrap();
-    let refused = runtime
-        .select_and_pin_antigravity_session(&req, three, None)
-        .await;
-    assert!(
-        matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::Exhausted(_)))
-    );
+    assert!(pool.create(three).await.is_err());
     assert_eq!(f.pins.pinned_profile(three).await.unwrap(), None);
     let events = hooks.0.lock().unwrap().clone();
     assert!(events.iter().any(|event| matches!(event,
         AccountRouterHookEvent::AccountFailoverTriggered { from_profile_id, to_profile_id, harness, .. }
             if *from_profile_id == a && *to_profile_id == b
                 && *harness == AccountHarnessKind::Antigravity)));
+    assert!(!events.iter().any(|event| matches!(event,
+        AccountRouterHookEvent::AccountFailoverTriggered { to_profile_id, .. }
+            if *to_profile_id == key(5) || *to_profile_id == key(6))));
     assert!(events.iter().any(|event| matches!(event,
         AccountRouterHookEvent::AllAccountsExhausted { scope, earliest_reset_at_ms, time_until_earliest_reset_ms, .. }
             if scope.harness == AccountHarnessKind::Antigravity
                 && *earliest_reset_at_ms == Some(200_100)
                 && *time_until_earliest_reset_ms == Some(199_000))));
-    assert!(!events.iter().any(|event| matches!(event,
-        AccountRouterHookEvent::AccountFailoverTriggered { to_profile_id, .. }
-            if *to_profile_id == key(5) || *to_profile_id == key(6))));
-}
-
-#[tokio::test]
-async fn an_antigravity_crash_fences_prompts_until_the_pinned_profile_restores() {
-    let f = antigravity_fixture().await;
-    let runtime = f.runtime(Arc::new(Events::default())).await;
-    runtime
-        .controller()
-        .store()
-        .save_profile(&f.profile(3))
-        .await
-        .unwrap();
-    let session = f.record("crash", None).await;
-    let sessions = [session.clone()];
-    let req = f.request(&sessions);
-    let (a, spec, guard) = runtime
-        .select_and_pin_antigravity_session(&req, &session, None)
-        .await
-        .unwrap();
-    assert!(
-        runtime
-            .validate_antigravity_prompt_dispatch(&session, a, spec.epoch)
-            .is_err()
-    );
-    runtime.confirm_antigravity_launch(&session, &spec).unwrap();
-    runtime
-        .validate_antigravity_prompt_dispatch(&session, a, spec.epoch)
-        .unwrap();
-    drop(
-        runtime
-            .acquire_cache_warm_pin(&req, &session)
-            .await
-            .unwrap(),
-    );
-    runtime.on_antigravity_door_crashed(a, spec.epoch).unwrap();
-    drop(guard);
-    assert!(
-        runtime
-            .validate_antigravity_prompt_dispatch(&session, a, spec.epoch)
-            .is_err()
-    );
-    assert!(
-        runtime
-            .acquire_cache_warm_pin(&req, &session)
-            .await
-            .is_err()
-    );
-    // The crash backoff runs on the injected clock.
-    assert!(
-        runtime
-            .restore_pinned_antigravity_session(&req, &session)
-            .await
-            .is_err()
-    );
-    f.clock.advance(Duration::from_secs(2)).unwrap();
-    let (restored, next, _guard) = runtime
-        .restore_pinned_antigravity_session(&req, &session)
-        .await
-        .unwrap();
-    runtime.confirm_antigravity_launch(&session, &next).unwrap();
-    assert_eq!(restored, a);
-    assert_eq!(
-        next.mode,
-        LaunchMode::RestorePinned {
-            session: session.clone()
-        }
-    );
-    assert_eq!(next.profile_home, spec.profile_home);
-    assert!(next.epoch > spec.epoch);
-    runtime
-        .validate_antigravity_prompt_dispatch(&session, a, next.epoch)
-        .unwrap();
-    for (id, epoch) in [(a, spec.epoch), (key(4), next.epoch)] {
-        assert!(
-            runtime
-                .validate_antigravity_prompt_dispatch(&session, id, epoch)
-                .is_err()
-        );
-    }
-    drop(
-        runtime
-            .acquire_cache_warm_pin(&req, &session)
-            .await
-            .unwrap(),
-    );
-}
-
-#[tokio::test]
-async fn a_cold_host_restores_the_durable_antigravity_pin_and_never_reselects() {
-    let f = antigravity_fixture().await;
-    let session = f.record("cold", None).await;
-    let sessions = [session.clone()];
-    let req = f.request(&sessions);
-    let first = {
-        let runtime = f.runtime(Arc::new(Events::default())).await;
-        runtime
-            .controller()
-            .store()
-            .save_profile(&f.profile(3))
-            .await
-            .unwrap();
-        let (_, spec, _guard) = runtime
-            .select_and_pin_antigravity_session(&req, &session, None)
-            .await
-            .unwrap();
-        runtime.confirm_antigravity_launch(&session, &spec).unwrap();
-        spec
-    };
-    let runtime = f.runtime(Arc::new(Events::default())).await;
-    runtime
-        .controller()
-        .store()
-        .save_profile(&f.profile(4))
-        .await
-        .unwrap();
-    let (id, spec, guard) = runtime
-        .restore_pinned_antigravity_session(&req, &session)
-        .await
-        .unwrap();
-    runtime.confirm_antigravity_launch(&session, &spec).unwrap();
-    drop(guard);
-    assert_eq!(id, key(3));
-    assert_eq!(spec.profile_home, first.profile_home);
-    assert_eq!(
-        spec.mode,
-        LaunchMode::RestorePinned {
-            session: session.clone()
-        }
-    );
-    runtime
-        .controller()
-        .set_admin_status(key(3), ProfileAdminStatus::Disabled)
-        .await
-        .unwrap();
-    drop(runtime);
-    let cold = f.runtime(Arc::new(Events::default())).await;
-    assert_eq!(cold.antigravity_door_state(id).unwrap(), None);
-    assert!(matches!(
-        cold.restore_pinned_antigravity_session(&req, &session).await,
-        Err(HarnessAccountsError::Controller(ControllerError::Pinned(error)))
-            if error.profile_id == id && error.reason == ProfileIneligibilityReason::Disabled
-    ));
-    assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(key(3)));
-}
-
-#[tokio::test]
-async fn personal_antigravity_profiles_refuse_other_people_on_create_and_restore() {
-    let f = antigravity_fixture().await;
-    let runtime = f.runtime(Arc::new(Events::default())).await;
-    runtime
-        .controller()
-        .store()
-        .save_profile(&f.profile(3))
-        .await
-        .unwrap();
-    let session = f.record("owned", None).await;
-    let sessions = [session.clone()];
-    let (a, spec, guard) = runtime
-        .select_and_pin_antigravity_session(&f.request(&sessions), &session, None)
-        .await
-        .unwrap();
-    runtime.confirm_antigravity_launch(&session, &spec).unwrap();
-    assert_eq!(a, key(3));
-    let intruder_session = f.record("intruder-create", None).await;
-    let intruder: PersonId = String::from(key(9)).parse().unwrap();
-    let foreign_scope = ExhaustionScope {
-        owner_person_id: intruder.clone(),
-        ..f.scope.clone()
-    };
-    for scope in [&foreign_scope, &f.scope] {
-        let req = PoolRequest {
-            scope,
-            requester: &intruder,
-            limit_id: None,
-            active_sessions: &sessions,
-        };
-        assert_eq!(
-            f.pins.pinned_profile(&intruder_session).await.unwrap(),
-            None
-        );
-        let refused = runtime
-            .select_and_pin_antigravity_session(&req, &intruder_session, None)
-            .await;
-        if scope == &foreign_scope {
-            // The intruder's own pool contains no profiles.
-            assert!(
-                matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::NoneAvailable(_)))
-            );
-        } else {
-            assert!(matches!(
-                refused,
-                Err(HarnessAccountsError::Controller(
-                    ControllerError::OutsideScope
-                ))
-            ));
-        }
-        assert_eq!(
-            f.pins.pinned_profile(&intruder_session).await.unwrap(),
-            None
-        );
-    }
-    let sibling = f.record("owner-create", None).await;
-    let (selected, sibling_spec, sibling_guard) = runtime
-        .select_and_pin_antigravity_session(&f.request(&sessions), &sibling, None)
-        .await
-        .unwrap();
-    assert_eq!(selected, a);
-    runtime
-        .confirm_antigravity_launch(&sibling, &sibling_spec)
-        .unwrap();
-    assert_eq!(f.pins.pinned_profile(&sibling).await.unwrap(), Some(a));
-    // A Claude-scoped request never reaches the Antigravity door.
-    let mut claude_scope = f.scope.clone();
-    claude_scope.harness = AccountHarnessKind::Claude;
-    let req = PoolRequest {
-        scope: &claude_scope,
-        requester: &f.owner,
-        limit_id: None,
-        active_sessions: &sessions,
-    };
-    assert!(matches!(
-        runtime
-            .select_and_pin_antigravity_session(&req, &session, None)
-            .await,
-        Err(HarnessAccountsError::AntigravityAdapter(
-            AntigravityAdapterError::WrongHarness
-        ))
-    ));
-    drop((guard, sibling_guard));
-    drop(runtime);
-    let cold = f.runtime(Arc::new(Events::default())).await;
-    for scope in [&foreign_scope, &f.scope] {
-        let req = PoolRequest {
-            scope,
-            requester: &intruder,
-            limit_id: None,
-            active_sessions: &sessions,
-        };
-        assert_eq!(cold.antigravity_door_state(a).unwrap(), None);
-        assert!(matches!(
-            cold.restore_pinned_antigravity_session(&req, &session)
-                .await,
-            Err(HarnessAccountsError::Controller(
-                ControllerError::OutsideScope
-            ))
-        ));
-        assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(a));
-    }
-    let (restored, restored_spec, _guard) = cold
-        .restore_pinned_antigravity_session(&f.request(&sessions), &session)
-        .await
-        .unwrap();
-    assert_eq!(restored, a);
-    assert_eq!(
-        restored_spec.mode,
-        LaunchMode::RestorePinned {
-            session: session.clone()
-        }
-    );
-    cold.confirm_antigravity_launch(&session, &restored_spec)
-        .unwrap();
-    cold.validate_antigravity_prompt_dispatch(&session, a, restored_spec.epoch)
-        .unwrap();
-    assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(a));
-}
-
-#[tokio::test]
-async fn the_warm_gate_follows_the_antigravity_door_fence() {
-    use codex_router_host::WarmAccountPinGate;
-    let f = antigravity_fixture().await;
-    let runtime = f.runtime(Arc::new(Events::default())).await;
-    let session = f.record("warm", None).await;
-    let target = f
-        .store
-        .lock()
-        .await
-        .session_target(&session.session_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let ctrl = runtime.controller();
-    ctrl.store().save_profile(&f.profile(3)).await.unwrap();
-    assert!(runtime.acquire_warm_pin(&target).await.unwrap().is_none());
-    let (id, spec, active) = runtime
-        .select_and_pin_antigravity_session(&f.request(&[]), &session, None)
-        .await
-        .unwrap();
-    runtime.confirm_antigravity_launch(&session, &spec).unwrap();
-    let before = ctrl.load_snapshot_for(id).unwrap();
-    drop(runtime.acquire_warm_pin(&target).await.unwrap().unwrap());
-    assert_eq!(ctrl.load_snapshot_for(id).unwrap(), before);
-    runtime.on_antigravity_door_crashed(id, spec.epoch).unwrap();
-    drop(active);
-    assert!(runtime.acquire_warm_pin(&target).await.is_err());
-    f.clock.advance(Duration::from_secs(2)).unwrap();
-    let sessions = [session.clone()];
-    let (_, restored, _restored) = runtime
-        .restore_pinned_antigravity_session(&f.request(&sessions), &session)
-        .await
-        .unwrap();
-    runtime
-        .confirm_antigravity_launch(&session, &restored)
-        .unwrap();
-    drop(runtime.acquire_warm_pin(&target).await.unwrap().unwrap());
-    assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(id));
 }
 
 #[tokio::test]

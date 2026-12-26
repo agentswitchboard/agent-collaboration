@@ -1,6 +1,6 @@
 use super::ManagedDoorSaves;
-use super::claude_managed_doors::{ClaudeManagedTopology, ClaudeSpawner};
 use super::harness_connection::{AccountDoorStarter, ApprovalInstaller, ProfileLaunch};
+use super::managed_doors::{ManagedEndpointBoot, ManagedEndpointTopology, ManagedSpawner};
 use super::{
     ConnectionShutdown, ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, OperationId, ProviderOperationEffect, RuntimeBinding,
@@ -14,7 +14,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use switchboard_account_contracts::{AccountHarnessKind, AccountProfileId};
+use switchboard_account_contracts::{AccountHarnessKind, AccountProfileId, PinnedModelLimit};
 use switchboard_account_controller::WorkerPoolError;
 use switchboard_harness_controller::external_provider_supervisor::account_doors::{
     self as ports, CreateSeat, Door, DoorBuilder, DoorProfile, DoorResult, EndpointAttachments,
@@ -38,59 +38,66 @@ enum EndpointTopology {
         join_failed: Arc<AtomicBool>,
         exit_watchers: TaskTracker,
     },
-    ClaudeManaged(Arc<ClaudeManagedTopology>),
+    Managed(Arc<ManagedEndpointTopology>),
 }
 
 impl ManagedDoors {
-    pub(super) fn new(
+    /// An endpoint of managed accounts. It has no worker until a session needs one.
+    pub(super) fn managed(
+        boot: ManagedEndpointBoot,
+        approvals: ApprovalInstaller,
+        store: Arc<dyn super::SessionStore>,
+    ) -> Self {
+        let saves = Arc::new(ManagedDoorSaves::default());
+        Self {
+            topology: EndpointTopology::Managed(ManagedEndpointTopology::new(
+                boot,
+                approvals.clone(),
+                store.clone(),
+                saves.clone(),
+            )),
+            saves,
+            approvals,
+            store,
+        }
+    }
+
+    /// The Antigravity pool from before managed accounts, with its first program.
+    pub(super) fn older_pool(
         door: Door,
-        launch: Option<ProfileLaunch>,
-        claude: Option<super::ClaudeManagedBoot>,
+        profile: &ProfileLaunch,
         approvals: ApprovalInstaller,
         store: Arc<dyn super::SessionStore>,
     ) -> Result<Self, &'static str> {
         let saves = Arc::new(ManagedDoorSaves::default());
-        let topology = if let Some(profile) = &launch {
-            let join_failed = Arc::new(AtomicBool::new(false));
-            let failed = join_failed.clone();
-            let saves = saves.clone();
-            let table = Arc::new(DoorTable::new(
-                profile.pool.clone(),
-                EndpointAttachments::default(),
-                apply_attachments_to_door,
-                move |door| {
-                    let failed = failed.clone();
-                    let saves = saves.clone();
-                    async move {
-                        saves.retire(door, &failed).await;
-                    }
-                },
-            ));
-            EndpointTopology::MultiAccount {
+        let join_failed = Arc::new(AtomicBool::new(false));
+        let failed = join_failed.clone();
+        let retiring = saves.clone();
+        let table = Arc::new(DoorTable::new(
+            profile.pool.clone(),
+            EndpointAttachments::default(),
+            apply_attachments_to_door,
+            move |door| {
+                let failed = failed.clone();
+                let saves = retiring.clone();
+                async move {
+                    saves.retire(door, &failed).await;
+                }
+            },
+        ));
+        let pool = Self {
+            topology: EndpointTopology::MultiAccount {
                 pool: profile.pool.clone(),
                 starter: profile.starter.clone(),
                 table,
                 join_failed,
                 exit_watchers: TaskTracker::new(),
-            }
-        } else if let Some(boot) = &claude {
-            EndpointTopology::ClaudeManaged(ClaudeManagedTopology::new(
-                boot,
-                door.clone(),
-                saves.clone(),
-            ))
-        } else {
-            return Err("expected a managed endpoint");
-        };
-        let pool = Self {
-            topology,
+            },
             saves,
             approvals,
             store,
         };
-        if let Some(profile) = launch {
-            pool.install_boot(door, &profile)?;
-        }
+        pool.install_boot(door, profile)?;
         Ok(pool)
     }
     pub(super) fn install_boot(
@@ -126,33 +133,33 @@ impl ManagedDoors {
     }
     pub(super) fn pool(&self) -> Option<&Arc<AntigravityAccountPool>> {
         match &self.topology {
-            EndpointTopology::ClaudeManaged(_) => None,
+            EndpointTopology::Managed(_) => None,
             EndpointTopology::MultiAccount { pool, .. } => Some(pool),
         }
     }
     pub(super) fn table(&self) -> Option<&Arc<DoorTable>> {
         match &self.topology {
-            EndpointTopology::ClaudeManaged(_) => None,
+            EndpointTopology::Managed(_) => None,
             EndpointTopology::MultiAccount { table, .. } => Some(table),
         }
     }
-    /// The managed Claude topology, when this endpoint runs sessions under accounts.
-    pub(super) fn claude(&self) -> Option<&Arc<ClaudeManagedTopology>> {
+    /// The managed topology, when this endpoint runs sessions under accounts.
+    pub(super) fn managed_topology(&self) -> Option<&Arc<ManagedEndpointTopology>> {
         match &self.topology {
-            EndpointTopology::ClaudeManaged(topology) => Some(topology),
+            EndpointTopology::Managed(topology) => Some(topology),
             EndpointTopology::MultiAccount { .. } => None,
         }
     }
     pub(super) fn is_active(&self) -> bool {
         match &self.topology {
             EndpointTopology::MultiAccount { pool, .. } => !pool.is_endpoint_retired(),
-            EndpointTopology::ClaudeManaged(topology) => topology.pool.is_open(),
+            EndpointTopology::Managed(topology) => topology.pool.is_open(),
         }
     }
     pub(super) fn live_doors(&self) -> Vec<Arc<RuntimeBinding>> {
         let mut doors = match &self.topology {
             EndpointTopology::MultiAccount { table, .. } => table.live_doors(),
-            EndpointTopology::ClaudeManaged(topology) => {
+            EndpointTopology::Managed(topology) => {
                 let doors = topology.pool.live_doors();
                 doors
                     .into_iter()
@@ -167,21 +174,19 @@ impl ManagedDoors {
     pub(super) fn install_attachment(&self, record: impl FnOnce(&mut EndpointAttachments)) {
         match &self.topology {
             EndpointTopology::MultiAccount { table, .. } => table.install_attachment(record),
-            EndpointTopology::ClaudeManaged(topology) => {
-                topology.pool.install_attachment(|hooks| {
-                    record(hooks);
-                    topology.older.install(hooks);
-                })
-            }
+            EndpointTopology::Managed(topology) => topology.pool.install_attachment(|hooks| {
+                record(hooks);
+                topology.older.install(hooks);
+            }),
         }
     }
     fn with_hooks<T>(&self, read: impl FnOnce(&EndpointAttachments) -> T) -> T {
         match &self.topology {
             EndpointTopology::MultiAccount { table, .. } => table.with_hooks(read),
-            EndpointTopology::ClaudeManaged(topology) => topology.pool.with_attachments(read),
+            EndpointTopology::Managed(topology) => topology.pool.with_attachments(read),
         }
     }
-    async fn finish_agent_work(&self) -> ConnectionShutdown {
+    pub(super) async fn finish_agent_work(&self) -> ConnectionShutdown {
         self.saves.begin_endpoint_stop();
         match &self.topology {
             EndpointTopology::MultiAccount {
@@ -199,13 +204,21 @@ impl ManagedDoors {
                     super::ConnectionShutdown::Stopped
                 }
             }
-            EndpointTopology::ClaudeManaged(topology) => topology.finish_agent_work().await,
+            // Boxed, because the older sessions of an endpoint have endpoints of their own.
+            EndpointTopology::Managed(topology) => Box::pin(topology.finish_agent_work()).await,
+        }
+    }
+
+    pub(super) async fn finish_saves(&self, stop_now: &CancellationToken) {
+        self.saves.finish_saves(stop_now).await;
+        if let Some(topology) = self.managed_topology() {
+            Box::pin(topology.older.finish_saves(stop_now)).await;
         }
     }
 
     async fn ensure_session_pin(&self, target: &SessionRef) -> Result<Option<Uuid>, PoolError> {
         let Some(pool) = self.pool() else {
-            return Ok(None);
+            return Ok(self.pin(target));
         };
         let session = String::from(target.session_id.clone());
         if let Ok(id) = pool.pin(&session) {
@@ -249,7 +262,11 @@ fn watch_door_exit(
 }
 
 impl ManagedDoors {
+    /// The older pool's account of a session. A managed account is not one of these.
     fn pin(&self, target: &SessionRef) -> Option<Uuid> {
+        if let Some(managed) = self.managed_topology() {
+            return managed.older.pool_account(target);
+        }
         self.pool()?
             .pin(&String::from(target.session_id.clone()))
             .ok()
@@ -310,7 +327,7 @@ impl EndpointDoorPoolPort for ManagedDoors {
         self.live_doors()
     }
     fn for_session(&self, target: &SessionRef) -> Option<Door> {
-        if let Some(pool) = self.claude() {
+        if let Some(pool) = self.managed_topology() {
             return pool.door_for(target);
         }
         self.table()?.get(self.pin(target)?)
@@ -328,7 +345,7 @@ impl EndpointDoorPoolPort for ManagedDoors {
         Box::pin(self.finish_agent_work())
     }
     fn finish_saves<'a>(&'a self, stop_now: &'a CancellationToken) -> BoxFuture<'a, ()> {
-        Box::pin(self.saves.finish_saves(stop_now))
+        Box::pin(self.finish_saves(stop_now))
     }
     fn select<'a>(
         &'a self,
@@ -355,9 +372,9 @@ impl EndpointDoorPoolPort for ManagedDoors {
                 })
             } else {
                 let topology = self
-                    .claude()
+                    .managed_topology()
                     .ok_or_else(|| super::unavailable_failure(operation.clone(), None))?;
-                let spawner = Arc::new(ClaudeSpawner {
+                let spawner = Arc::new(ManagedSpawner {
                     builder,
                     topology: topology.clone(),
                     approvals: self.approvals.clone(),
@@ -387,7 +404,7 @@ impl EndpointDoorPoolPort for ManagedDoors {
                     start: Box::pin(async move {
                         let (door, ticket) = chosen.on_worker().await.map_err(refusal)?;
                         let ticket: Box<dyn ports::CreateSeatTicket> =
-                            Box::new(super::claude_create_settlement::ManagedCreate {
+                            Box::new(super::managed_create_settlement::ManagedCreate {
                                 store: self.store.clone(),
                                 topology: topology.clone(),
                                 ticket,
@@ -403,7 +420,7 @@ impl EndpointDoorPoolPort for ManagedDoors {
         target: &'a SessionRef,
     ) -> BoxFuture<'a, Option<(Door, Option<ports::DispatchLease>)>> {
         Box::pin(async move {
-            if let Some(claude) = self.claude() {
+            if let Some(claude) = self.managed_topology() {
                 return claude.door_for(target).map(|door| (door, None));
             }
             let id = self.pin(target)?;
@@ -437,13 +454,9 @@ impl EndpointDoorPoolPort for ManagedDoors {
         op: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<()>> {
         Box::pin(async move {
-            if let Some(pool) = self.claude() {
+            if let Some(pool) = self.managed_topology() {
                 return pool.door_for(target).map(|_| ()).ok_or_else(|| {
-                    claude_failure(
-                        &WorkerPoolError::NotLoaded(AccountHarnessKind::Claude),
-                        op,
-                        target,
-                    )
+                    managed_failure(&WorkerPoolError::NotLoaded(pool.harness()), op, target)
                 });
             }
             self.ensure_session_pin(target)
@@ -459,17 +472,12 @@ impl EndpointDoorPoolPort for ManagedDoors {
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<Option<ports::DispatchLease>>> {
         Box::pin(async move {
-            if let Some(claude) = self.claude() {
-                if let Some(admission) = claude
-                    .older
-                    .dispatch(&String::from(target.session_id.clone()))
-                {
-                    return admission
-                        .map(|()| None)
-                        .map_err(|error| older_failure(error.to_string(), operation, target));
+            if let Some(managed) = self.managed_topology() {
+                if managed.older.holds(target) {
+                    return managed.older.dispatch(builder, target, operation).await;
                 }
-                let refusal = |error| claude_failure(&error, operation, target);
-                let session = claude.session(target).map_err(refusal)?;
+                let refusal = |error| managed_failure(&error, operation, target);
+                let session = managed.session(target).map_err(refusal)?;
                 let model = if let Some(owner) = self
                     .for_session(target)
                     .and_then(|d| d.owners.existing(target))
@@ -481,15 +489,21 @@ impl EndpointDoorPoolPort for ManagedDoors {
                 } else {
                     None
                 };
-                claude
+                // Only Claude names a separate limit for some models.
+                let limit = match managed.harness() {
+                    AccountHarnessKind::Claude => {
+                        claude_account_adapter::live_model_limit(model.as_deref())
+                    }
+                    _ => PinnedModelLimit::AnyBucket,
+                };
+                let work = managed
                     .pool
-                    .admit_dispatch(
-                        &session,
-                        claude_account_adapter::live_model_limit(model.as_deref()),
-                    )
+                    .admit_dispatch(&session, limit)
                     .await
                     .map_err(refusal)?;
-                return Ok(None);
+                return Ok(Some(
+                    Box::new(ManagedWork { _lease: work }) as ports::DispatchLease
+                ));
             }
             let refusal = |error| pool_failure(error, operation, Some(target.clone()));
             let Some(id) = self.ensure_session_pin(target).await.map_err(refusal)? else {
@@ -531,7 +545,7 @@ impl EndpointDoorPoolPort for ManagedDoors {
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<(Option<ports::DispatchLease>, Option<ports::LoadTicket>)>> {
         Box::pin(async move {
-            let Some(topology) = self.claude() else {
+            let Some(topology) = self.managed_topology() else {
                 return Ok((self.dispatch(builder, target, operation).await?, None));
             };
             use switchboard_session_store_contracts::SavedSessionPath;
@@ -548,22 +562,13 @@ impl EndpointDoorPoolPort for ManagedDoors {
                         ConversationOperationFailureKind::NotFound,
                         ConversationOperationFailureStage::Validation,
                         ProviderOperationEffect::None,
-                        "Unknown Claude session",
+                        &format!("Unknown {} session", topology.harness().display_name()),
                         operation.clone(),
                         Some(target.clone()),
                     ));
                 }
                 Some(SavedSessionPath::BeforeAccounts) => {
-                    return topology
-                        .older
-                        .load(
-                            &String::from(target.session_id.clone()),
-                            &builder,
-                            self.approvals.clone(),
-                        )
-                        .await
-                        .map(|ticket| (None, ticket))
-                        .map_err(|error| older_failure(error.to_string(), operation, target));
+                    return topology.older.load(builder, target, operation).await;
                 }
                 // The account pool enforces its durable pin and account eligibility.
                 Some(SavedSessionPath::Account(recorded)) => {
@@ -572,9 +577,9 @@ impl EndpointDoorPoolPort for ManagedDoors {
                     })?
                 }
             };
-            let refusal = |error| claude_failure(&error, operation, target);
+            let refusal = |error| managed_failure(&error, operation, target);
             let session = topology.session(target).map_err(refusal)?;
-            let spawner = Arc::new(ClaudeSpawner {
+            let spawner = Arc::new(ManagedSpawner {
                 builder,
                 topology: topology.clone(),
                 approvals: self.approvals.clone(),
@@ -604,13 +609,11 @@ impl EndpointDoorPoolPort for ManagedDoors {
         })
     }
     fn on_session_closed(&self, target: &SessionRef) {
-        if let Some(claude) = self.claude()
-            && !claude
-                .older
-                .close_session(&String::from(target.session_id.clone()))
-            && let Ok(session) = claude.session(target)
+        if let Some(managed) = self.managed_topology()
+            && !managed.older.close_session(target)
+            && let Ok(session) = managed.session(target)
         {
-            claude.pool.close_session(&session);
+            managed.pool.close_session(&session);
         }
     }
 }
@@ -618,6 +621,11 @@ pub(crate) struct Lease {
     pub(crate) _lease: DispatchLease,
 }
 impl ports::DispatchLeaseHandle for Lease {}
+/// A turn on a managed account. Its worker keeps its login until the turn is over.
+struct ManagedWork {
+    _lease: switchboard_account_controller::WorkLease,
+}
+impl ports::DispatchLeaseHandle for ManagedWork {}
 impl DoorProfile for ProfileLaunch {
     fn unavailable(
         &self,
@@ -670,8 +678,9 @@ impl DoorProfile for ProfileLaunch {
             .map_err(|e| pool_failure(e, operation, Some(target.clone())))
     }
 }
-fn older_failure(
-    reason: String,
+/// A session's older path refused, for its own reason.
+pub(super) fn unavailable(
+    reason: &dyn std::fmt::Display,
     operation: &OperationId,
     target: &SessionRef,
 ) -> ConversationOperationFailure {
@@ -679,13 +688,13 @@ fn older_failure(
         ConversationOperationFailureKind::Unavailable,
         ConversationOperationFailureStage::Validation,
         ProviderOperationEffect::None,
-        &reason,
+        &reason.to_string(),
         operation.clone(),
         Some(target.clone()),
     )
 }
 
-fn claude_failure(
+fn managed_failure(
     error: &WorkerPoolError,
     operation: &OperationId,
     target: &SessionRef,

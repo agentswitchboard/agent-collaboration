@@ -11,9 +11,12 @@ use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
 use router_clock::RuntimeClock;
 use uuid::Uuid;
 
-use crate::external_provider_supervisor::{AccountDoorStarter, ProfileLaunch, StartedAccountDoor};
+use crate::external_provider_supervisor::{
+    AccountDoorStarter, OlderAccountOpener, ProfileLaunch, StartedAccountDoor,
+};
 use codex_router_antigravity_pool::DoorEpoch;
 use std::{future::Future, path::PathBuf, pin::Pin};
+use switchboard_account_controller::StartAttemptError;
 
 struct NativeAccountStarter {
     pool: Arc<AntigravityAccountPool>,
@@ -111,15 +114,15 @@ enum BootProfile {
     RetiredAtBoot { boot_revision: i64 },
 }
 
-pub(crate) async fn start_profiles(
+/// Every enrolled account of the pool from before managed accounts, and what starts one
+/// account's program. Nothing runs yet.
+async fn open_accounts(
     binding: &ExternalProviderLaunchBinding,
-    store: &Mutex<ProviderOperationStore>,
-    endpoint: &EndpointRef,
     servers: Vec<acp_client_runtime::McpHttpServer>,
     hub: Arc<ProviderSessionEventHub>,
     hub_endpoint: message_board::SessionEndpointRef,
     clock: Arc<dyn RuntimeClock>,
-) -> Result<Vec<(ExternalProviderRuntime, ProfileLaunch)>, PoolError> {
+) -> Result<(Arc<AntigravityAccountPool>, Arc<NativeAccountStarter>), PoolError> {
     let root = binding
         .antigravity_root
         .clone()
@@ -138,6 +141,78 @@ pub(crate) async fn start_profiles(
         probes
     };
     let pool = AntigravityAccountPool::open(root.clone(), clock.clone(), probes).await?;
+    let starter = Arc::new(NativeAccountStarter {
+        pool: pool.clone(),
+        cli,
+        root,
+        servers,
+        hub,
+        endpoint: hub_endpoint,
+        clock,
+        #[cfg(any(test, feature = "test-support"))]
+        fixture_arguments: (binding.fixture_principal.is_some()
+            && binding.launch.arguments != ["acp"])
+        .then(|| binding.launch.arguments.clone()),
+    });
+    Ok((pool, starter))
+}
+
+/// Opens one account of that pool in an instance of its own and starts its program. Used
+/// for sessions from before managed accounts, when one of them is opened.
+pub(super) fn older_account_opener(
+    binding: &ExternalProviderLaunchBinding,
+    template: &crate::managed_worker_start::WorkerTemplate,
+) -> OlderAccountOpener {
+    let (binding, template) = (binding.clone(), template.clone());
+    Arc::new(move |id| {
+        let (binding, template) = (binding.clone(), template.clone());
+        Box::pin(async move {
+            // The older pool answers "unavailable" for what may pass and for what will not.
+            // An account it does not have, or that needs a sign-in, will not.
+            let start = |error: PoolError| match error {
+                PoolError::Authentication(_) | PoolError::Reauthenticating(_) => {
+                    StartAttemptError::Refused(error.to_string())
+                }
+                error => StartAttemptError::Failed(error.to_string()),
+            };
+            let (pool, starter) = open_accounts(
+                &binding,
+                template.servers,
+                template.hub,
+                template.hub_endpoint,
+                template.clock,
+            )
+            .await
+            .map_err(start)?;
+            if pool.account(id).is_err() {
+                return Err(StartAttemptError::Refused(
+                    "the older Antigravity account of this session is no longer on this Mac"
+                        .to_owned(),
+                ));
+            }
+            let revision = pool.dispatch_lease(id).await.map_err(start)?.revision;
+            let runtime = starter.launch_profile(id).await.map_err(start)?;
+            let launch = ProfileLaunch {
+                pool,
+                id,
+                revision,
+                starter,
+            };
+            Ok((runtime, launch))
+        })
+    })
+}
+
+pub(crate) async fn start_profiles(
+    binding: &ExternalProviderLaunchBinding,
+    store: &Mutex<ProviderOperationStore>,
+    endpoint: &EndpointRef,
+    servers: Vec<acp_client_runtime::McpHttpServer>,
+    hub: Arc<ProviderSessionEventHub>,
+    hub_endpoint: message_board::SessionEndpointRef,
+    clock: Arc<dyn RuntimeClock>,
+) -> Result<Vec<(ExternalProviderRuntime, ProfileLaunch)>, PoolError> {
+    let (pool, starter) = open_accounts(binding, servers, hub, hub_endpoint, clock).await?;
     let sessions = store
         .lock()
         .await
@@ -154,19 +229,6 @@ pub(crate) async fn start_profiles(
         };
         pool.record_pin(String::from(session.target.session_id), account_id)?;
     }
-    let starter = Arc::new(NativeAccountStarter {
-        pool: pool.clone(),
-        cli,
-        root,
-        servers,
-        hub,
-        endpoint: hub_endpoint,
-        clock,
-        #[cfg(any(test, feature = "test-support"))]
-        fixture_arguments: (binding.fixture_principal.is_some()
-            && binding.launch.arguments != ["acp"])
-        .then(|| binding.launch.arguments.clone()),
-    });
     let mut started = Vec::new();
     for account in pool.accounts() {
         let id = account.account_id.uuid();

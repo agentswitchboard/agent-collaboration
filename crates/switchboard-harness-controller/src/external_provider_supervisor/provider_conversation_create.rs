@@ -107,6 +107,19 @@ impl ExternalProviderSupervisor {
             let deadline = backend.admission_deadline();
             let sign_ins = runtime.begin_login_use();
             let reservation = reserved.as_ref().map(Arc::downgrade);
+            let place_created = match (&reservation, &seat) {
+                (Some(held), _) => {
+                    let held = held.clone();
+                    Some(Arc::new(move |session: &str| {
+                        held.upgrade()
+                            .is_some_and(|held| held.record_pin(session.to_owned()))
+                            .then_some(())
+                            .ok_or_else(|| "Antigravity account pin collision".to_owned())
+                    }) as crate::session_authority::PlaceCreatedSession)
+                }
+                (None, Some(seat)) => Some(seat.place_created()),
+                (None, None) => None,
+            };
             let account = reserved.as_ref().map(|held| held.id());
             // A create on one account never holds up the owner's other accounts.
             let mode = super::provider_admission_policy::AdmissionMode {
@@ -235,7 +248,7 @@ impl ExternalProviderSupervisor {
                             configured_roots,
                             registration,
                             mcp_token_custody,
-                            reservation.clone(),
+                            place_created,
                         ).await;
                         if let Err(OwnerCreateFailure::RegistrationBeforeLaunch(ref reason)) = result {
                             return ProviderOperationCompletion::Failure(failure(

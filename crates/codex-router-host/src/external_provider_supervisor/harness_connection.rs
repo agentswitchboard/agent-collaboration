@@ -78,7 +78,6 @@ impl ExternalProviderBinding {
 pub struct ExternalProviderBinding {
     login_refusal: Option<core::account_doors::LoginRefusal>,
     pub(crate) profile: Option<ProfileLaunch>,
-    pub(crate) claude: Option<super::ClaudeManagedBoot>,
     pub(super) identity: ProviderBindingIdentity,
     pub(super) connection: Arc<dyn HostConnection>,
     pub(super) retirement: CancellationToken,
@@ -102,7 +101,6 @@ impl ExternalProviderBinding {
         Self {
             profile: None,
             login_refusal: None,
-            claude: None,
             identity,
             connection,
             retirement,
@@ -112,6 +110,10 @@ impl ExternalProviderBinding {
             #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
             work_observer,
         }
+    }
+    #[cfg(test)]
+    pub(crate) async fn stop_for_test(&self) {
+        self.connection.shutdown().await;
     }
 }
 

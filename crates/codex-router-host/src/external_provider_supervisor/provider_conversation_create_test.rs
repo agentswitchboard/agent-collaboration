@@ -139,19 +139,15 @@ async fn check_managed_catalog(scenario: Scenario) {
         .expect("managed Switchboard supervisor");
     assert!(
         host.pool_for_test(&endpoint)
-            .is_some_and(|entry| entry.claude().is_some()),
+            .is_some_and(|entry| entry.managed_topology().is_some()),
         "managed Switchboard startup: {:?}",
         startup.endpoints[0].availability
     );
-    if scenario == Scenario::Created {
-        let door = host
-            .pool_for_test(&endpoint)
-            .unwrap()
-            .live_doors()
-            .pop()
-            .unwrap();
-        check_workspace_plugins(&root, &door.owners, &host.services.fixture_store, &endpoint).await;
-    }
+    let pool = host.pool_for_test(&endpoint).unwrap();
+    assert!(
+        pool.live_doors().is_empty(),
+        "no session needs a worker yet"
+    );
     let operation_id = OperationId::generate();
     let mut requester = crate::external_provider_supervisor::tests::requester();
     requester.endpoint.service_id = identity;
@@ -206,6 +202,11 @@ async fn check_managed_catalog(scenario: Scenario) {
         resume.send(()).unwrap();
     }
     let result = waiting.await;
+    if scenario == Scenario::Created {
+        let endpoint = &startup.endpoints[0].endpoint;
+        let door = pool.live_doors().pop().unwrap();
+        check_workspace_plugins(&root, &door.owners, &host.services.fixture_store, endpoint).await;
+    }
     let recorded = host
         .controller
         .test_state()
@@ -224,6 +225,17 @@ async fn check_managed_catalog(scenario: Scenario) {
             session_id: "fixture-session-1".to_owned().try_into().unwrap(),
         };
         check_older_session_stop(host, &store, &target, &clock).await;
+    }
+    if scenario == Scenario::PinRefused {
+        let created = SessionRef {
+            endpoint: startup.endpoints[0].endpoint.clone(),
+            session_id: "fixture-session-1".to_owned().try_into().unwrap(),
+        };
+        let placed = host.controller.test_state().for_session(&created);
+        assert!(
+            placed.is_none(),
+            "a failed create left its session on the worker"
+        );
     }
     host.shutdown().await.unwrap();
     if scenario == Scenario::PinRefused {
@@ -416,7 +428,6 @@ async fn check_older_session_stop(
     created: &SessionRef,
     clock: &router_clock::ManualClock,
 ) {
-    use switchboard_harness_controller::external_provider_supervisor::account_doors::EndpointDoorPoolPort;
     let pool = host.pool_for_test(&created.endpoint).unwrap();
     let mut prior = store
         .lock()
@@ -483,7 +494,12 @@ async fn check_older_session_stop(
         .for_session(&prior.target)
         .unwrap();
     assert!(!Arc::ptr_eq(&first, &replacement));
-    pool.claude().unwrap().older.repeat_exit_for_test(&first);
+    pool.managed_topology()
+        .unwrap()
+        .older
+        .claude_worker_for_test()
+        .unwrap()
+        .repeat_exit_for_test(&first);
     assert!(Arc::ptr_eq(
         &replacement,
         &host

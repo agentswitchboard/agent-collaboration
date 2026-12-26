@@ -45,11 +45,7 @@ async fn one_create_does_not_hold_up_the_others(row_is_readable: bool) {
     )
     .await;
     assert!(boot.available);
-    let folder = boot
-        .root
-        .join("accounts/claude")
-        .join(String::from(first.profile_id))
-        .join("config");
+    let folder = account_folder(&boot, &first);
     std::fs::write(folder.join("hold-create"), []).unwrap();
     set_status(&boot, &second, ProfileAdminStatus::Disabled).await;
     let request = claude_create_request(&boot, human()).await;

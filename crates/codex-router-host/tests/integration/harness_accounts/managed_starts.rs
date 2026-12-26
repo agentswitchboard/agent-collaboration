@@ -5,10 +5,9 @@ use super::claude_session_life::{pair, set_status, starts};
 use super::claude_startup::*;
 use super::*;
 use router_clock::RuntimeClock;
-use std::os::unix::fs::DirBuilderExt;
 
-/// A Host whose boot worker runs under the first profile, and the folder of the second,
-/// which is the only one open. No program ran under it yet.
+/// A Host with two accounts, and the folder of the second, which is the only one open. No
+/// program ran under it yet.
 async fn second_account_only() -> (Boot, AccountProfile, PathBuf) {
     let (first, second) = pair();
     let boot = boot(
@@ -19,16 +18,7 @@ async fn second_account_only() -> (Boot, AccountProfile, PathBuf) {
     )
     .await;
     set_status(&boot, &first, ProfileAdminStatus::Disabled).await;
-    let folder = boot
-        .root
-        .join("accounts/claude")
-        .join(String::from(second.profile_id))
-        .join("config");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)
-        .unwrap();
+    let folder = account_folder(&boot, &second);
     (boot, second, folder)
 }
 
@@ -88,14 +78,15 @@ async fn a_create_reads_the_reason_of_a_claude_program_that_crashes_five_times()
     boot.stop().await;
 }
 
-/// The Host stops while a program runs that never says it is ready. The stop does not
-/// wait for it, and the program ends with its handshake.
-#[tokio::test]
-async fn a_claude_program_that_is_still_starting_does_not_hold_up_the_stop() {
-    let (boot, second, folder) = second_account_only().await;
+/// A create whose program runs and has not answered its handshake yet, one hour long.
+async fn a_start_held_for_an_hour(
+    boot: &Boot,
+    second: &AccountProfile,
+    folder: &std::path::Path,
+) -> (tokio::task::JoinHandle<bool>, String) {
     std::fs::write(folder.join("hold-start"), []).unwrap();
     let client = boot.client.clone();
-    let request = claude_create_request(&boot, human()).await;
+    let request = claude_create_request(boot, human()).await;
     let creating = tokio::spawn(async move {
         crate::provider_conversation_submission::create_provider_conversation(&client, request)
             .await
@@ -105,17 +96,40 @@ async fn a_claude_program_that_is_still_starting_does_not_hold_up_the_stop() {
         folder.join("start-held").is_file()
     })
     .await;
-    let [pid] = starts(&boot, &second).try_into().unwrap();
-    let home = boot.stop().await;
+    boot.clock.advance(Duration::from_secs(3600)).unwrap();
+    // A whole request to the same Host gives an answer to the create time to arrive.
+    boot.client.list_endpoints().await.unwrap();
+    assert!(!creating.is_finished());
+    let [pid] = starts(boot, second).try_into().unwrap();
+    (creating, pid)
+}
+
+/// A managed program may take as long as it needs to become ready (D204).
+#[tokio::test]
+async fn a_claude_program_that_answers_after_an_hour_starts_once_and_serves() {
+    let (boot, second, folder) = second_account_only().await;
+    let (creating, _) = a_start_held_for_an_hour(&boot, &second, &folder).await;
+    std::fs::remove_file(folder.join("hold-start")).unwrap();
+    assert!(creating.await.unwrap());
+    assert_eq!(starts(&boot, &second).len(), 1);
+    let target = try_create_target(&boot, human()).await.unwrap();
+    assert_eq!(starts(&boot, &second).len(), 1);
+    prompt_and_wait(&boot, &target, &second).await;
+    boot.stop().await;
+}
+
+/// The Host stops during that hour: the stop does not wait for the program, it ends it.
+#[tokio::test]
+async fn a_stop_ends_a_claude_program_that_is_still_starting() {
+    let (boot, second, folder) = second_account_only().await;
+    let (creating, pid) = a_start_held_for_an_hour(&boot, &second, &folder).await;
+    boot.stop().await;
     assert!(!creating.await.unwrap());
-    home.clock.advance(Duration::from_secs(15)).unwrap();
-    wait_for_account_state("the held program to be gone", async || {
-        !std::process::Command::new("/bin/kill")
-            .args(["-0", &pid])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    })
-    .await;
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the program outlived the Host");
 }

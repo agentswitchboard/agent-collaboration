@@ -6,7 +6,6 @@ use std::{
 };
 
 use collaboration_contracts::SessionTokenAtCreation;
-#[cfg(any(test, feature = "test-support"))]
 use collaboration_protocol::ProviderBindingIdentity;
 use collaboration_protocol::{
     ConversationOperationFailure, ConversationOperationFailureKind,
@@ -327,8 +326,15 @@ impl ExternalProviderSupervisor {
     }
 }
 
+/// An endpoint whose workers run under managed accounts, and start on demand.
+pub struct ManagedEndpoint {
+    pub identity: ProviderBindingIdentity,
+    pub pool: Arc<dyn super::account_doors::EndpointDoorPoolPort>,
+}
+
 pub struct ExternalProviderSupervisorBuilder {
     pub bindings: Vec<ExternalProviderBinding>,
+    pub managed: Vec<ManagedEndpoint>,
     pub store: Arc<dyn super::SessionStore>,
     pub owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
     pub prepare_scratch: Option<PrepareProviderScratch>,
@@ -352,6 +358,7 @@ impl ExternalProviderSupervisorBuilder {
     > {
         let Self {
             bindings,
+            managed,
             store,
             owner_hub,
             prepare_scratch,
@@ -389,63 +396,12 @@ impl ExternalProviderSupervisorBuilder {
             if endpoints.contains_key(&endpoint) && binding.boot.is_none() {
                 return Err("external provider endpoint binding must be unique");
             }
-            let permit = uncertainty.slot(&endpoint);
-            permit.identity.get_or_init(|| binding.identity.clone());
-            let operations = Arc::downgrade(&live_operations);
-            let dispatch_operations = operations.clone();
-            let repair_operations = operations.clone();
-            let wake_retention = Arc::clone(&on_custody_end);
-            let permit_for_release = Arc::downgrade(&permit);
-            let on_custody_end: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                wake_retention();
-                if let Some(permit) = permit_for_release.upgrade() {
-                    permit.eligibility_changed();
-                }
-            });
-            let generation = binding.identity.generation.clone();
-            let repair_generation = generation.clone();
-            permit.lane_custody.get_or_init(|| {
-                Arc::new(move |target, operation| {
-                    operations
-                        .upgrade()?
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .begin_lane_write(
-                            operation,
-                            &generation,
-                            target,
-                            Arc::clone(&on_custody_end),
-                        )
-                })
-            });
-            permit.late_prompt_repair.get_or_init(|| {
-                Arc::new(move |target, operation, identity| {
-                    repair_operations
-                        .upgrade()?
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .operations
-                        .get(operation)?
-                        .authorize_late_prompt_repair(&repair_generation, target, identity)
-                })
-            });
-            let dispatch_binding = binding.identity.clone();
-            permit.live_dispatch_blocker.get_or_init(|| {
-                use provider_admission_policy::{AdmissionClass, AdmissionMode, AdmissionRequest};
-                Arc::new(move |operation, target, ended_turn| {
-                    let index = dispatch_operations.upgrade()?;
-                    let index = index
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let request = AdmissionRequest {
-                        operation,
-                        kind: ProviderOperationKind::ConversationPrompt,
-                        target: Some(target),
-                        mode: AdmissionMode::deferred(AdmissionClass::Independent),
-                    };
-                    index.lane_mark_conflict(&dispatch_binding, request, ended_turn)
-                })
-            });
+            let permit = connect_permit(
+                &uncertainty,
+                &binding.identity,
+                &live_operations,
+                &on_custody_end,
+            );
             let sequence = endpoints
                 .get(&endpoint)
                 .map(|entry| entry.owner_sequence())
@@ -474,6 +430,14 @@ impl ExternalProviderSupervisorBuilder {
                         runtime, sequence, boot,
                     )?);
                 }
+            }
+        }
+        for ManagedEndpoint { identity, pool } in managed {
+            connect_permit(&uncertainty, &identity, &live_operations, &on_custody_end);
+            let endpoint = identity.endpoint.clone();
+            let entry = super::account_doors::EndpointEntry::managed(identity, pool);
+            if endpoints.insert(endpoint, entry).is_some() {
+                return Err("external provider endpoint binding must be unique");
             }
         }
         let supervisor = ExternalProviderSupervisor {
@@ -526,4 +490,66 @@ impl ExternalProviderSupervisorBuilder {
             super::controller_ports::StartIntake(supervisor),
         ))
     }
+}
+
+/// Connect an endpoint's uncertainty cell to the live operations of this runtime.
+fn connect_permit(
+    uncertainty: &UncertaintyCells,
+    identity: &ProviderBindingIdentity,
+    live_operations: &Arc<StdMutex<LiveOperations>>,
+    on_custody_end: &Arc<dyn Fn() + Send + Sync>,
+) -> Arc<crate::binding_dispatch_permit::BindingUncertainty> {
+    let permit = uncertainty.slot(&identity.endpoint);
+    permit.identity.get_or_init(|| identity.clone());
+    let operations = Arc::downgrade(live_operations);
+    let dispatch_operations = operations.clone();
+    let repair_operations = operations.clone();
+    let wake_retention = Arc::clone(on_custody_end);
+    let permit_for_release = Arc::downgrade(&permit);
+    let on_custody_end: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        wake_retention();
+        if let Some(permit) = permit_for_release.upgrade() {
+            permit.eligibility_changed();
+        }
+    });
+    let generation = identity.generation.clone();
+    let repair_generation = generation.clone();
+    permit.lane_custody.get_or_init(|| {
+        Arc::new(move |target, operation| {
+            operations
+                .upgrade()?
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .begin_lane_write(operation, &generation, target, Arc::clone(&on_custody_end))
+        })
+    });
+    permit.late_prompt_repair.get_or_init(|| {
+        Arc::new(move |target, operation, identity| {
+            repair_operations
+                .upgrade()?
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .operations
+                .get(operation)?
+                .authorize_late_prompt_repair(&repair_generation, target, identity)
+        })
+    });
+    let dispatch_binding = identity.clone();
+    permit.live_dispatch_blocker.get_or_init(|| {
+        use provider_admission_policy::{AdmissionClass, AdmissionMode, AdmissionRequest};
+        Arc::new(move |operation, target, ended_turn| {
+            let index = dispatch_operations.upgrade()?;
+            let index = index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let request = AdmissionRequest {
+                operation,
+                kind: ProviderOperationKind::ConversationPrompt,
+                target: Some(target),
+                mode: AdmissionMode::deferred(AdmissionClass::Independent),
+            };
+            index.lane_mark_conflict(&dispatch_binding, request, ended_turn)
+        })
+    });
+    permit
 }

@@ -19,7 +19,7 @@ fn configured_environment() -> Vec<(String, String)> {
 }
 
 async fn personal_spec(f: &Fixture) -> AntigravityLaunchSpec {
-    let runtime = f.runtime(Arc::new(Events::default())).await;
+    let runtime = f.accounts().await;
     runtime
         .controller()
         .store()
@@ -27,12 +27,9 @@ async fn personal_spec(f: &Fixture) -> AntigravityLaunchSpec {
         .await
         .unwrap();
     let session = f.record("launch", None).await;
-    let sessions = [session.clone()];
-    runtime
-        .select_and_pin_antigravity_session(&f.request(&sessions), &session, None)
-        .await
-        .unwrap()
-        .1
+    let program = f.pool(&runtime).create(&session).await.unwrap();
+    let spec = program.launch.antigravity().unwrap();
+    spec.clone()
 }
 
 async fn antigravity_fixture() -> Fixture {

@@ -147,7 +147,7 @@ fn only_the_claude_adapter_creates_claude_configuration_directories() {
     let owner =
         fs::read_to_string(root.join("crates/claude-account-adapter/src/profile_directory.rs"))
             .unwrap();
-    assert!(owner.contains("DirBuilder") && owner.contains("0o700"));
+    super::private_folders::assert_uses_the_shared_private_folders(&owner);
     let launch =
         fs::read_to_string(root.join("crates/claude-account-adapter/src/launch_spec.rs")).unwrap();
     assert!(launch.contains("\"CLAUDE_CONFIG_DIR\""));

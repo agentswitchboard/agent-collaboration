@@ -11,7 +11,7 @@ use router_clock::RuntimeClock;
 
 type Target = collaboration_protocol::SessionRef;
 
-/// Two profiles of one owner; the first is the one the boot worker runs under.
+/// Two profiles of one owner.
 pub(super) fn pair() -> (AccountProfile, AccountProfile) {
     let first = claude_profile(3, owner());
     let mut second = claude_profile(4, owner());
@@ -55,16 +55,7 @@ pub(super) async fn create_on(
 
 /// The process ids of every worker ever started under `profile`.
 pub(super) fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
-    let starts = boot
-        .root
-        .join("accounts/claude")
-        .join(String::from(profile.profile_id))
-        .join("config/starts");
-    std::fs::read_to_string(starts)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    written_under(boot, profile, "starts")
 }
 
 pub(super) async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
@@ -270,10 +261,9 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
         assert!(turns_under(&live, &first).is_empty());
         let home = live.stop().await;
 
-        // The next run boots on the other profile: the first is still closed.
         let cold = boot_in(home, true, &[], Some(owner()), Agent::RejectsUsage).await;
         assert!(cold.available);
-        assert_eq!(starts(&cold, &second).len(), 1);
+        assert_eq!(starts(&cold, &second).len(), 0, "no session needs it");
         assert!(!try_prompt(&cold, &target).await, "{closed:?}");
         let refused = load(&cold, &target).await.unwrap_err();
         assert!(refused.contains(reason), "{refused}");
@@ -467,13 +457,8 @@ async fn managed_claude_same_worker_can_lose_its_login_again_after_a_save() {
         }
     }
     assert_eq!(logged(&log, "account hook: AccountSignedIn").len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(live.root.join("launches"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    // The program that told its capabilities, and the one worker.
+    assert_eq!(super::older_sessions::launches(&live.root).len(), 2);
     live.stop().await;
 }
 
@@ -507,13 +492,8 @@ async fn managed_claude_late_refusal_cannot_invalidate_the_new_login() {
     );
     prompt_and_wait(&live, &target, &profile).await;
     assert!(logged(&log, "account hook:").is_empty());
-    assert_eq!(
-        std::fs::read_to_string(live.root.join("launches"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    // The program that told its capabilities, and the one worker.
+    assert_eq!(super::older_sessions::launches(&live.root).len(), 2);
     live.stop().await;
 }
 
@@ -541,7 +521,7 @@ async fn managed_claude_recovery_preserves_logins_on_a_fresh_database_and_after_
     let database = home.root.join(HARNESS_ACCOUNTS_DATABASE);
     assert!(!database.exists());
     let empty = boot_in(home, true, &[], Some(owner()), Agent::Starts).await;
-    assert!(!empty.available);
+    assert!(empty.available);
     let home = empty.stop().await;
     assert!(database.is_file());
     for (dir, label) in roots.iter().zip(["claude-3", "claude-4"]) {
@@ -575,63 +555,4 @@ async fn managed_claude_recovery_preserves_logins_on_a_fresh_database_and_after_
         );
     }
     saved.stop().await;
-}
-
-/// A create waits for the worker it has to start past the Router's own ten seconds, and a
-/// worker that never answers ends it at the handshake's fifteen, with that start's error.
-#[tokio::test]
-async fn a_create_waits_for_its_new_worker_until_the_handshake_ends() {
-    let (first, second) = pair();
-    let boot = boot(
-        true,
-        &[first.clone(), second.clone()],
-        Some(owner()),
-        Agent::RejectsUsage,
-    )
-    .await;
-    set_status(&boot, &first, ProfileAdminStatus::Disabled).await;
-    let started = boot.root.join("silent-worker-started");
-    // It never answers the handshake. The shell keeps its output open, and ends with `cat` when
-    // the Host closes its input.
-    std::fs::write(
-        boot.root.join("claude-agent-acp"),
-        format!("#!/bin/sh\n: > '{}'\ncat > /dev/null\n", started.display()),
-    )
-    .unwrap();
-
-    let request = claude_create_request(&boot, human()).await;
-    let answered = std::cell::Cell::new(false);
-    let (refused, waited_past_ten_seconds) = tokio::join!(
-        async {
-            let answer = crate::provider_conversation_submission::create_provider_conversation(
-                &boot.client,
-                request,
-            )
-            .await;
-            answered.set(true);
-            answer
-        },
-        async {
-            wait_for_account_state("the second profile's worker to start", async || {
-                started.exists()
-            })
-            .await;
-            boot.clock.advance(Duration::from_secs(10)).unwrap();
-            // A whole request to the same Host gives a refusal at ten seconds time to arrive.
-            boot.client.list_endpoints().await.unwrap();
-            let still_waiting = !answered.get();
-            boot.clock.advance(Duration::from_secs(5)).unwrap();
-            still_waiting
-        }
-    );
-
-    let refusal = format!("{:?}", refused.unwrap_err());
-    assert!(
-        refusal.contains("provider ACP initialization timed out"),
-        "{refusal}"
-    );
-    assert!(waited_past_ten_seconds, "{refusal}");
-    assert_eq!(active(&boot, &second), 0);
-    assert!(turns_under(&boot, &second).is_empty());
-    boot.runtime.shutdown().await.unwrap();
 }

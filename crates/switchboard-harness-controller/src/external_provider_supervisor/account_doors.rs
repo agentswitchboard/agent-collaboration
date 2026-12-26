@@ -55,6 +55,9 @@ pub enum EndpointPromptFence {
 }
 
 pub trait CreateSeatTicket: Send {
+    /// Places the session on its worker, closed to prompts until this ticket settles.
+    /// A ticket dropped unsettled takes the session off again.
+    fn place_created(&self) -> crate::session_authority::PlaceCreatedSession;
     fn settle_created_session(
         self: Box<Self>,
         operation: OperationId,
@@ -237,6 +240,19 @@ impl EndpointEntry {
             owner_sequence,
             topology,
         })
+    }
+    /// An endpoint of managed accounts. It has no program of its own: each account's
+    /// worker starts when a session needs it.
+    pub(super) fn managed(
+        identity: ProviderBindingIdentity,
+        pool: Arc<dyn EndpointDoorPoolPort>,
+    ) -> Self {
+        Self {
+            identity,
+            requested_modes: Arc::default(),
+            owner_sequence: Arc::default(),
+            topology: EndpointTopology::Managed(pool),
+        }
     }
     pub(super) fn install_boot(
         &self,

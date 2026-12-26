@@ -4,7 +4,7 @@
 use super::Duration;
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, AgentSessionClient, Arc, ExternalProviderLaunch,
-    ExternalProviderRuntimeError, INITIALIZE_TIMEOUT, SessionEventSink,
+    ExternalProviderRuntimeError, INITIALIZE_TIMEOUT, SessionEventSink, StartWait,
 };
 
 pub(super) fn provider_protocol_admission(
@@ -51,7 +51,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         Self::initialize_with_timeout_and_mcp_servers(
             launch,
             model_picker,
-            INITIALIZE_TIMEOUT,
+            StartWait::AtMost(INITIALIZE_TIMEOUT),
             crate::mcp_http_server::RouterMcpServers::default(),
             request_policy,
             event_sink,
@@ -87,7 +87,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         Self::initialize_with_timeout_and_mcp_servers(
             launch,
             crate::ProviderModelPicker::Standard,
-            INITIALIZE_TIMEOUT,
+            StartWait::AtMost(INITIALIZE_TIMEOUT),
             crate::mcp_http_server::RouterMcpServers::default(),
             request_policy,
             event_sink,
@@ -110,7 +110,35 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         Self::initialize_with_timeout_and_mcp_servers(
             launch,
             model_picker,
-            INITIALIZE_TIMEOUT,
+            StartWait::AtMost(INITIALIZE_TIMEOUT),
+            crate::mcp_http_server::RouterMcpServers::new(mcp_servers),
+            request_policy,
+            event_sink,
+            behavior,
+            clock,
+        )
+        .await
+    }
+
+    /// The same connection, with what ends the wait for the program given by the caller.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The connection's inputs, passed through to the transport initializer."
+    )]
+    pub async fn initialize_with_mcp_http_and_wait(
+        launch: ExternalProviderLaunch,
+        model_picker: crate::ProviderModelPicker,
+        start_wait: StartWait,
+        mcp_servers: Vec<crate::McpHttpServer>,
+        request_policy: Arc<AcpRequestPolicy<P>>,
+        event_sink: Arc<dyn SessionEventSink>,
+        behavior: Arc<dyn crate::ProviderBehavior>,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> Result<Self, ExternalProviderRuntimeError> {
+        Self::initialize_with_timeout_and_mcp_servers(
+            launch,
+            model_picker,
+            start_wait,
             crate::mcp_http_server::RouterMcpServers::new(mcp_servers),
             request_policy,
             event_sink,
@@ -132,7 +160,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         Self::initialize_with_timeout_and_mcp_servers(
             launch,
             crate::ProviderModelPicker::Standard,
-            initialize_timeout,
+            StartWait::AtMost(initialize_timeout),
             crate::mcp_http_server::RouterMcpServers::default(),
             request_policy,
             event_sink,
@@ -161,7 +189,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             super::provider_transport::ProviderTransport::in_process(connection, agent),
             crate::ProviderPersistenceTarget::Unspecified,
             crate::ProviderModelPicker::Standard,
-            INITIALIZE_TIMEOUT,
+            StartWait::AtMost(INITIALIZE_TIMEOUT),
             crate::mcp_http_server::RouterMcpServers::default(),
             request_policy,
             event_sink,

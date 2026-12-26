@@ -25,13 +25,6 @@ pub(crate) trait ManagedHarness: Send + Sync + 'static {
     fn model_limit(model: Option<&str>) -> Option<&'static str>;
     /// Every session a worker of this harness holds or is starting, on any account.
     fn active_sessions(&self) -> Result<Vec<SessionRef>, HarnessAccountsError>;
-    /// A session just created on the account's worker is live there.
-    fn attach_created(
-        &self,
-        session: &SessionRef,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), HarnessAccountsError>;
     /// Refused unless the session is live on exactly this worker.
     fn check_live(
         &self,
@@ -160,23 +153,19 @@ where
         Ok(shortest)
     }
 
-    /// Pin a session just created on the chosen account's worker at `epoch`: durably
-    /// first, then live. The guard is its active load.
+    /// Durably pin a session just created on the chosen account's worker, where the pool
+    /// has placed it. The guard is its active load.
     pub(crate) async fn pin_created(
         &self,
         session: &SessionRef,
-        epoch: DoorEpoch,
         pending: PendingSessionReservation,
     ) -> Result<ReservationGuard, HarnessAccountsError> {
         let owner = self.request(None)?;
-        let id = pending.profile_id();
-        let guard = self
+        Ok(self
             .accounts
             .controller()
             .pin_created_session(&owner.of_pool(), session, pending)
-            .await?;
-        self.harness.attach_created(session, id, epoch)?;
-        Ok(guard)
+            .await?)
     }
 
     /// The account a session is pinned to, checked by the controller as one that may
@@ -258,7 +247,6 @@ where
     fn pin_created<'a>(
         &'a self,
         session: &'a SessionRef,
-        epoch: DoorEpoch,
         pending: PendingSessionReservation,
     ) -> WorkerPoolFuture<'a, ReservationGuard> {
         Box::pin(async move {
@@ -266,9 +254,7 @@ where
             if let Some(gate) = self.accounts.wait_for_unplaced_commands.get() {
                 gate.notified().await;
             }
-            self.pin_created(session, epoch, pending)
-                .await
-                .map_err(refused)
+            self.pin_created(session, pending).await.map_err(refused)
         })
     }
     fn create_settled(&self, session: &SessionRef) {

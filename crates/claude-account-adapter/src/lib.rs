@@ -33,6 +33,7 @@ pub use launch_spec::{
     ANTHROPIC_API_KEY_ENV, ANTHROPIC_AUTH_TOKEN_ENV, ANTHROPIC_BASE_URL_ENV,
     CLAUDE_CODE_OAUTH_TOKEN_ENV, CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST_ENV, CLAUDE_CONFIG_DIR_ENV,
     ClaudeLaunchAuth, ClaudeLaunchSpec, STRIPPED_LAUNCH_ENV, assert_no_bare_flag,
+    signed_out_environment,
 };
 pub use lifecycle::{
     ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, ClaudeLifecycleFences, LaunchPurpose,
@@ -45,8 +46,7 @@ pub use runtime_rate_limit::{
     parse_claude_rate_limit_info, parse_claude_usage_update_rate_limit,
 };
 pub use session_coordinator::{
-    ClaudeQuotaReport, ClaudeQuotaSink, ClaudeSessionCoordinator, ClaudeSessionPool,
-    PreparedClaudeSession, claude_owner_scope,
+    ClaudeQuotaReport, ClaudeQuotaSink, ClaudeSessionCoordinator, claude_owner_scope,
 };
 pub use setup_token::{SETUP_TOKEN_KIND, SETUP_TOKEN_SCHEMA_REVISION};
 /// Door states returned by `ClaudeSessionCoordinator::door_state`.

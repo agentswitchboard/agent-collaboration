@@ -15,8 +15,8 @@ async fn a_live_rejection_notifies_the_pinned_delegates_parent_once_with_its_res
     let mut f = Fixture::new().await;
     f.scope.harness = AccountHarnessKind::Claude;
     let observed = Arc::new(Observations::default());
-    let runtime = f
-        .runtime(ExhaustionDispatch::new(
+    let runtime = Arc::new(
+        f.runtime(ExhaustionDispatch::new(
             f.scope.machine_id.clone(),
             Routes {
                 pins: f.pins.clone(),
@@ -24,7 +24,9 @@ async fn a_live_rejection_notifies_the_pinned_delegates_parent_once_with_its_res
                 remote: MessageUnitExhaustionDelivery::new(observed.clone(), observed.clone()),
             },
         ))
-        .await;
+        .await,
+    );
+    let pool = f.pool(&runtime);
     runtime
         .controller()
         .store()
@@ -32,13 +34,8 @@ async fn a_live_rejection_notifies_the_pinned_delegates_parent_once_with_its_res
         .await
         .unwrap();
     let delegate = f.record("delegate", Some("parent")).await;
-    let request = f.request(std::slice::from_ref(&delegate));
-    let (id, spec, _guard) = runtime
-        .select_and_pin_claude_session(&request, &delegate, None)
-        .await
-        .unwrap();
+    let id = pool.create(&delegate).await.unwrap().profile;
     assert_eq!(id, key(3));
-    runtime.confirm_claude_launch(&delegate, &spec).unwrap();
     // The same rejection twice in one episode: one notice.
     for _ in 0..2 {
         runtime
@@ -116,8 +113,8 @@ async fn the_last_profile_to_run_out_notifies_the_parents_of_every_delegate_in_t
     let mut f = Fixture::new().await;
     f.scope.harness = AccountHarnessKind::Claude;
     let observed = Arc::new(Observations::default());
-    let runtime = f
-        .runtime(ExhaustionDispatch::new(
+    let runtime = Arc::new(
+        f.runtime(ExhaustionDispatch::new(
             f.scope.machine_id.clone(),
             Routes {
                 pins: f.pins.clone(),
@@ -125,7 +122,9 @@ async fn the_last_profile_to_run_out_notifies_the_parents_of_every_delegate_in_t
                 remote: MessageUnitExhaustionDelivery::new(observed.clone(), observed.clone()),
             },
         ))
-        .await;
+        .await,
+    );
+    let pool = f.pool(&runtime);
     let controller = runtime.controller();
     let mut delegates = Vec::new();
     for (profile, name, parent) in [
@@ -139,13 +138,8 @@ async fn the_last_profile_to_run_out_notifies_the_parents_of_every_delegate_in_t
             .await
             .unwrap();
         let delegate = f.record(name, Some(parent)).await;
-        let request = f.request(std::slice::from_ref(&delegate));
-        let (id, spec, _guard) = runtime
-            .select_and_pin_claude_session(&request, &delegate, None)
-            .await
-            .unwrap();
+        let id = pool.create(&delegate).await.unwrap().profile;
         assert_eq!(id, key(profile));
-        runtime.confirm_claude_launch(&delegate, &spec).unwrap();
         controller
             .set_admin_status(id, ProfileAdminStatus::Disabled)
             .await

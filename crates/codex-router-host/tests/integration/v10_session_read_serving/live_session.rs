@@ -50,6 +50,7 @@ pub(super) async fn create_live_session_with_model(
     model: Option<String>,
 ) -> SessionRef {
     create_on(
+        "claude-local",
         &stack.supervisor(),
         &stack.session,
         stack.work_directory(),
@@ -61,6 +62,7 @@ pub(super) async fn create_live_session_with_model(
 }
 
 pub(super) async fn create_on(
+    endpoint_id: &str,
     supervisor: &codex_router_host::ExternalProviderSupervisor,
     session: &SessionRef,
     directory: &std::path::Path,
@@ -72,7 +74,7 @@ pub(super) async fn create_on(
         operation_id: operation(operation_id),
         endpoint: EndpointRef {
             service_id: session.endpoint.service_id.clone(),
-            endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
+            endpoint_id: endpoint_id.to_owned().try_into().expect("endpoint"),
         },
         generation: None,
         working_directory: ProviderWorkingDirectory::try_from(directory.display().to_string())

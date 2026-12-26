@@ -7,17 +7,22 @@ use router_clock::{ClockInstant, RuntimeClock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// The model list is extra: a program that does not send it serves without it.
+const MODELS_WAIT: Duration = Duration::from_secs(2);
+
 pub(super) async fn read_connection_models(
     connection: &ConnectionTo<Agent>,
     behavior: &dyn ProviderBehavior,
     clock: &dyn RuntimeClock,
-    deadline: ClockInstant,
+    deadline: Option<ClockInstant>,
     shutdown: &CancellationToken,
 ) -> ModelReasoningMetadata {
     let ModelMetadataSource::ConnectionRequest { method } = behavior.model_metadata_source() else {
         return ModelReasoningMetadata::Unknown(ModelReasoningUnknown::UnsupportedSource);
     };
-    let remaining = deadline.saturating_duration_since(clock.monotonic_now());
+    let remaining = deadline.map_or(MODELS_WAIT, |deadline| {
+        deadline.saturating_duration_since(clock.monotonic_now())
+    });
     if remaining.is_zero() {
         return ModelReasoningMetadata::Unknown(ModelReasoningUnknown::Unavailable);
     }
@@ -27,7 +32,7 @@ pub(super) async fn read_connection_models(
     tokio::select! {
         biased;
         () = shutdown.cancelled() => ModelReasoningMetadata::Unknown(ModelReasoningUnknown::Unavailable),
-        result = router_clock::timeout(clock, remaining.min(Duration::from_secs(2)), connection.send_request(request).block_task()) => match result {
+        result = router_clock::timeout(clock, remaining.min(MODELS_WAIT), connection.send_request(request).block_task()) => match result {
             Ok(Ok(value)) => behavior.decode_model_metadata(&value),
             _ => ModelReasoningMetadata::Unknown(ModelReasoningUnknown::Unavailable),
         },

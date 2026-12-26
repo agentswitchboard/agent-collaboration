@@ -1,6 +1,6 @@
-//! Settles a managed Claude create onto its account, and answers the create
+//! Settles a managed create onto its account, and answers the create
 //! operation when that fails.
-use super::{ProviderOperationCompletion, claude_managed_doors::ClaudeCreate, failure};
+use super::{ProviderOperationCompletion, failure, managed_doors::ManagedCreateTicket};
 use collaboration_protocol::{
     ConversationOperationFailureKind, ConversationOperationFailureStage, OperationId,
     ProviderOperationEffect, SessionRef,
@@ -9,12 +9,27 @@ use switchboard_session_store_contracts::ProviderSessionRecord;
 
 pub(super) struct ManagedCreate {
     pub(super) store: std::sync::Arc<dyn super::SessionStore>,
-    pub(super) topology: std::sync::Arc<super::claude_managed_doors::ClaudeManagedTopology>,
-    pub(super) ticket: ClaudeCreate,
+    pub(super) topology: std::sync::Arc<super::managed_doors::ManagedEndpointTopology>,
+    pub(super) ticket: ManagedCreateTicket,
 }
 impl switchboard_harness_controller::external_provider_supervisor::account_doors::CreateSeatTicket
     for ManagedCreate
 {
+    fn place_created(
+        &self,
+    ) -> switchboard_harness_controller::session_authority::PlaceCreatedSession {
+        let (topology, placement) = (self.topology.clone(), self.ticket.placement());
+        std::sync::Arc::new(move |name| {
+            let session = topology
+                .session_named(name)
+                .map_err(|error| error.to_string())?;
+            placement
+                .upgrade()
+                .ok_or_else(|| "the create ended before its session was named".to_owned())?
+                .place(&session)
+                .map_err(|error| error.to_string())
+        })
+    }
     fn settle_created_session(
         self: Box<Self>,
         operation: OperationId,
@@ -23,19 +38,16 @@ impl switchboard_harness_controller::external_provider_supervisor::account_doors
     ) -> futures_util::future::BoxFuture<'static, ProviderOperationCompletion> {
         Box::pin(async move {
             let Some(record) = created_record(&completion) else {
-                if let Some(session) =
-                    given_up(&completion).and_then(|target| self.topology.session(target).ok())
-                {
-                    self.ticket.abandon(&session);
-                }
+                // Dropped with its ticket, the session the agent named loses its place again.
                 return completion;
             };
             let target = record.target.clone();
+            let harness = self.topology.harness().display_name();
             match pin(*self, registered, &record).await {
                 Ok(()) => completion,
                 Err(reason) => {
-                    tracing::warn!(%reason, "a created Claude session could not be placed on its account");
-                    unpinned(completion, operation, &target, &reason)
+                    tracing::warn!(%reason, harness, "a created session could not be placed on its account");
+                    unpinned(completion, operation, &target, harness, &reason)
                 }
             }
         })
@@ -64,18 +76,6 @@ fn created_record(completion: &ProviderOperationCompletion) -> Option<ProviderSe
     }
 }
 
-/// The session a failed create named and did not keep.
-fn given_up(completion: &ProviderOperationCompletion) -> Option<&SessionRef> {
-    match completion {
-        ProviderOperationCompletion::Failure(failure)
-        | ProviderOperationCompletion::PromptStartFailed { failure, .. } => failure.target.as_ref(),
-        ProviderOperationCompletion::Success { .. }
-        | ProviderOperationCompletion::DispatchMarkNotWritten(_)
-        | ProviderOperationCompletion::FailureWithSession { .. }
-        | ProviderOperationCompletion::Owned { .. } => None,
-    }
-}
-
 async fn pin(
     inner: ManagedCreate,
     registered: bool,
@@ -84,6 +84,7 @@ async fn pin(
     // A Central-registered create already wrote its record; any other is written
     // now so the pin has a row, and the operation's settlement writes it again.
     if !registered {
+        // The session has its place already, and its account is in this first insert.
         let mut store = inner.store.lock().await;
         store
             .record_session(record)
@@ -106,6 +107,7 @@ fn unpinned(
     completion: ProviderOperationCompletion,
     operation: OperationId,
     target: &SessionRef,
+    harness: &str,
     reason: &str,
 ) -> ProviderOperationCompletion {
     match completion {
@@ -120,7 +122,7 @@ fn unpinned(
                     ConversationOperationFailureStage::Settlement,
                     ProviderOperationEffect::Applied,
                     &format!(
-                        "the session was created but could not be placed on its Claude account: {reason}"
+                        "the session was created but could not be placed on its {harness} account: {reason}"
                     ),
                     operation,
                     Some(target.clone()),
@@ -135,7 +137,3 @@ fn unpinned(
         | ProviderOperationCompletion::Owned { .. }) => other,
     }
 }
-
-#[cfg(test)]
-#[path = "claude_create_settlement_test.rs"]
-mod tests;

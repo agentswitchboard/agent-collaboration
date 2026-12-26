@@ -1,8 +1,6 @@
-//! Claude under managed accounts at startup: the boot worker's launch environment,
-//! and the endpoint's usage feed that carries every session's rate-limit reports to
+//! The managed Claude endpoint's usage feed, which carries every session's rate-limit reports to
 //! its pinned profile's health.
 use crate::HarnessAccountsRuntime;
-use claude_account_adapter::ClaudeLaunchSpec;
 use std::{future::Future, sync::Arc};
 use switchboard_session_events::{ProviderSessionEventHub, SessionUsageObserver};
 use tokio::{
@@ -11,28 +9,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{MachineId, PersonId, SessionRef};
-
-/// Put the boot Claude launch under one of the owner's managed profiles: the
-/// profile's cleared, allowlisted environment replaces the ambient one before the
-/// launch is qualified. Its door stays Starting until the worker initializes.
-pub(crate) async fn start_claude_under_account(
-    accounts: &HarnessAccountsRuntime,
-    owner: Option<&PersonId>,
-    launch: &mut crate::ExternalProviderLaunch,
-) -> Result<ClaudeLaunchSpec, String> {
-    let owner = owner.ok_or("this Mac's enrollment names no owner")?;
-    let spec = accounts
-        .prepare_claude_startup_launch(owner)
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Err(error) = crate::apply_claude_launch_spec(launch, &spec) {
-        if let Err(failed) = accounts.fail_claude_door_start(spec.profile_id, spec.epoch) {
-            tracing::warn!(%failed, "the Claude account door could not record its failed start");
-        }
-        return Err(error.to_string());
-    }
-    Ok(spec)
-}
 
 /// Passes the Claude endpoint's usage reports on without waiting: the hub calls
 /// it while a session history is locked.

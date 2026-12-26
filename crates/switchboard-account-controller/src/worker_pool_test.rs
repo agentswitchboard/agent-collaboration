@@ -26,6 +26,8 @@ fn session(name: &str) -> SessionRef {
 struct Door {
     live: Arc<AtomicBool>,
     attached: Arc<Mutex<Vec<u32>>>,
+    /// The session with work on this worker.
+    busy: Arc<Mutex<Option<String>>>,
     while_attaching: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 impl Door {
@@ -46,6 +48,9 @@ impl WorkerDoor for Door {
     type Attachments = Vec<u32>;
     fn is_live(&self) -> bool {
         self.live.load(Ordering::SeqCst)
+    }
+    fn busy_session(&self) -> Option<String> {
+        self.busy.lock().unwrap().clone()
     }
     fn apply_attachments(&self, attachments: &Vec<u32>) {
         if let Some(hook) = &self.while_attaching {
@@ -93,16 +98,10 @@ impl ManagedAccounts for Accounts {
     fn pin_created<'a>(
         &'a self,
         session: &'a SessionRef,
-        epoch: DoorEpoch,
         (id, load): Self::Pending,
     ) -> WorkerPoolFuture<'a, Load> {
         self.pins.lock().unwrap().insert(session.clone(), id);
-        let attached =
-            self.lifecycle
-                .lock()
-                .unwrap()
-                .attach_pinned_session(session.clone(), id, epoch);
-        Box::pin(std::future::ready(attached.map(|()| load).map_err(refused)))
+        Box::pin(std::future::ready(Ok(load)))
     }
     fn create_settled(&self, session: &SessionRef) {
         self.settled.lock().unwrap().push(session.clone());
@@ -182,6 +181,7 @@ impl WorkerSpawner<Door> for Spawner {
                 .map_err(refused)?;
             let door = Door {
                 attached: Arc::default(),
+                busy: Arc::default(),
                 live: Arc::new(AtomicBool::new(true)),
                 ..self.template.lock().unwrap().clone()
             };
@@ -644,7 +644,17 @@ async fn every_create_that_named_a_session_says_when_it_is_over() {
     let closed = session("closed");
     let rig_two = Rig::new();
     let (_, ticket) = rig_two.begin_create().await.unwrap();
-    ticket.abandon(&closed);
+    // The create failed after the agent named its session.
+    ticket
+        .placement()
+        .upgrade()
+        .unwrap()
+        .place(&closed)
+        .unwrap();
+    assert!(rig_two.pool.door_for(&closed).is_some());
+    drop(ticket);
+    assert!(rig_two.pool.door_for(&closed).is_none());
+    assert!(rig_two.active().is_empty());
 
     assert_eq!(*rig.accounts.settled.lock().unwrap(), [placed, refused]);
     assert_eq!(*rig_two.accounts.settled.lock().unwrap(), [closed]);
@@ -803,4 +813,153 @@ async fn closing_the_pool_ends_a_pause_between_starts() {
         Err(WorkerPoolError::ShuttingDown(_))
     ));
     assert_eq!(*rig.spawner.asked.borrow(), 1);
+}
+
+/// From the moment the agent names a session until its create settles, it has a place on
+/// its worker and takes no prompt: a message in between starts no second load.
+#[tokio::test]
+async fn a_created_session_is_placed_before_it_settles() {
+    let rig = Rig::new();
+    let named = session("named");
+    let (_, ticket) = rig.begin_create().await.unwrap();
+    ticket.placement().upgrade().unwrap().place(&named).unwrap();
+    assert!(rig.pool.door_for(&named).is_some());
+    assert!(matches!(
+        rig.pool
+            .admit_dispatch(&named, PinnedModelLimit::AnyBucket)
+            .await,
+        Err(WorkerPoolError::LoadInProgress(_))
+    ));
+    assert!(matches!(
+        rig.begin_load(&named).await,
+        Err(WorkerPoolError::LoadInProgress(_))
+    ));
+    assert!(rig.accounts.settled.lock().unwrap().is_empty());
+    ticket.settle(&named).await.unwrap();
+    rig.pool
+        .admit_dispatch(&named, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
+    assert_eq!(rig.load(), 1);
+    assert_eq!(*rig.accounts.settled.lock().unwrap(), [named]);
+}
+
+/// Stops doors, and counts the signals each got.
+#[derive(Default)]
+struct Stopper(Mutex<Vec<Door>>);
+impl WorkerStopper<Door> for Stopper {
+    fn stop(&self, door: Door) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        door.kill();
+        self.0.lock().unwrap().push(door);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Poll a sign-in until it looks again in half a second.
+async fn sign_in_waits(rig: &Rig, sign_in: Pin<&mut impl Future<Output: std::fmt::Debug>>) {
+    let look = rig.clock.monotonic_now() + Duration::from_millis(500);
+    tokio::select! {
+        biased;
+        ended = sign_in => panic!("the sign-in did not wait: {ended:?}"),
+        () = rig.clock.not_due_check_now(look) => {}
+    }
+}
+
+/// A turn that runs for a day is finished, then the worker gets one signal, although two
+/// sign-ins wait. Meanwhile the account takes no new work and another one does.
+#[tokio::test]
+async fn signing_in_again_waits_for_a_day_long_turn_and_stops_the_worker_once() {
+    let rig = Rig::new();
+    let working = rig.create(1, "working").await;
+    let elsewhere = rig.create(2, "elsewhere").await;
+    let turn = rig
+        .pool
+        .admit_dispatch(&working, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
+    *rig.boot.busy.lock().unwrap() = Some("working".to_owned());
+    let stopper = Stopper::default();
+    let told = Mutex::new(Vec::new());
+    let waiting = |session: &str| told.lock().unwrap().push(session.to_owned());
+    let started = Mutex::new(Vec::new());
+    let mut first = Box::pin(rig.pool.change_login(profile(1), &stopper, waiting, async {
+        assert!(
+            !rig.boot.is_live(),
+            "no worker exists while the login changes"
+        );
+        started.lock().unwrap().push(1);
+    }));
+    let mut second = Box::pin(rig.pool.change_login(profile(1), &stopper, waiting, async {
+        started.lock().unwrap().push(2);
+    }));
+    sign_in_waits(&rig, first.as_mut()).await;
+    assert!(futures_poll(second.as_mut()).is_pending());
+
+    let refused = rig
+        .pool
+        .admit_dispatch(&working, PinnedModelLimit::AnyBucket)
+        .await;
+    assert!(matches!(refused, Err(WorkerPoolError::SigningIn(_))));
+    *rig.accounts.next.lock().unwrap() = profile(1);
+    assert!(matches!(
+        rig.begin_create().await.map(|_| ()),
+        Err(WorkerPoolError::SigningIn(_))
+    ));
+    assert!(matches!(
+        rig.pool
+            .running_worker(profile(1), rig.spawner.clone())
+            .await
+            .map(|_| ()),
+        Err(WorkerPoolError::SigningIn(_))
+    ));
+    rig.pool
+        .admit_dispatch(&elsewhere, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
+
+    rig.clock.advance(DAY).unwrap();
+    sign_in_waits(&rig, first.as_mut()).await;
+    assert!(rig.boot.is_live() && started.lock().unwrap().is_empty());
+    // The turn ended, but its operation still holds the account.
+    *rig.boot.busy.lock().unwrap() = None;
+    rig.clock.advance(Duration::from_millis(500)).unwrap();
+    sign_in_waits(&rig, first.as_mut()).await;
+    drop(turn);
+    rig.clock.advance(Duration::from_millis(500)).unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
+    assert_eq!(*started.lock().unwrap(), [1, 2]);
+    assert_eq!(stopper.0.lock().unwrap().len(), 1);
+    assert_eq!(*told.lock().unwrap(), ["working"]);
+
+    // The next use starts a new worker at once: a planned stop is no crash.
+    assert!(rig.pool.door_for(&working).is_none());
+    let ticket = rig.begin_load(&working).await.unwrap().unwrap();
+    ticket.confirm().unwrap();
+    assert!(!Arc::ptr_eq(
+        &rig.pool.door_for(&working).unwrap().live,
+        &rig.boot.live
+    ));
+    assert!(rig.pool.door_for(&elsewhere).is_some());
+}
+
+/// A create in progress ends first, and a cancelled sign-in leaves the account as it was.
+#[tokio::test]
+async fn a_sign_in_waits_for_a_create_and_a_cancelled_one_changes_nothing() {
+    let rig = Rig::new();
+    let named = session("named");
+    let (_, ticket) = rig.begin_create().await.unwrap();
+    let stopper = Stopper::default();
+    let mut sign_in = Box::pin(rig.pool.change_login(profile(1), &stopper, |_| {}, async {
+        panic!("a cancelled sign-in changed the login")
+    }));
+    sign_in_waits(&rig, sign_in.as_mut()).await;
+    ticket.settle(&named).await.unwrap();
+    drop(sign_in);
+    assert!(rig.boot.is_live());
+    rig.pool
+        .admit_dispatch(&named, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
+    assert!(stopper.0.lock().unwrap().is_empty());
 }

@@ -43,6 +43,8 @@ mod concurrent_histories;
 mod crash_stages;
 #[path = "antigravity_launch_cases.rs"]
 mod launch_cases;
+#[path = "antigravity_older_sessions.rs"]
+mod older_sessions;
 #[path = "antigravity_pool_histories.rs"]
 mod pool_histories;
 #[path = "antigravity_runtime_retirement.rs"]
@@ -136,31 +138,42 @@ impl Rig {
             .await
             .unwrap()
     }
-    async fn start(&self) -> Running {
+    fn launch(&self) -> ExternalProviderStartup {
         let path = self.path();
         let mut binding =
             ExternalProviderLaunchBinding::antigravity(path.join("agy"), vec!["acp".into()])
                 .unwrap();
         binding.antigravity_root = Some(path.to_owned());
+        ExternalProviderStartup::Launch(binding)
+    }
+    fn inputs(&self) -> CollaborationRuntimeInputs {
+        let path = self.path();
+        CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
+            directory: path.to_owned(),
+            codex_home: path.to_owned(),
+            backend_socket: path.join("unused.sock"),
+            mcp_bind: ([127, 0, 0, 1], 0).into(),
+            native_schema: None,
+            peer_registry_directory: None,
+            remote_control_server_name: None,
+            owner_human_id: None,
+        }
+    }
+    async fn start(&self) -> Running {
         let host = Box::pin(
             CollaborationRuntime::runtime_test_start_with_provider_clock(
-                CollaborationRuntimeInputs {
-                    mcp_stdio_bridge: None,
-                    directory: path.to_owned(),
-                    codex_home: path.to_owned(),
-                    backend_socket: path.join("unused.sock"),
-                    mcp_bind: ([127, 0, 0, 1], 0).into(),
-                    native_schema: None,
-                    peer_registry_directory: None,
-                    remote_control_server_name: None,
-                    owner_human_id: None,
-                },
-                vec![ExternalProviderStartup::Launch(binding)],
+                self.inputs(),
+                vec![self.launch()],
                 self.clock.clone(),
             ),
         )
         .await
         .unwrap();
+        self.connect(host).await
+    }
+    async fn connect(&self, host: CollaborationRuntime) -> Running {
+        let path = self.path();
         let client = CollaborationClient::connect(path, "profile-test", "1")
             .await
             .unwrap();

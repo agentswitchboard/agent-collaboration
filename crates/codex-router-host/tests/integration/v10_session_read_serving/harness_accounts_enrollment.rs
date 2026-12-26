@@ -146,7 +146,7 @@ async fn published(
     }
 }
 
-async fn owner_call(
+pub(super) async fn owner_call(
     central: &MachineLinkFixture,
     body: serde_json::Value,
 ) -> MachineOnboardingReply {
@@ -157,6 +157,28 @@ async fn owner_call(
     MachineOnboardingRpc::take_reply(owner_rpc(central, request).await)
         .expect("onboarding answer")
         .body
+}
+
+/// The key this Mac published for sealed answers.
+pub(super) async fn machine_handoff_key(
+    central: &MachineLinkFixture,
+    machine: &workspace_ids::MachineId,
+) -> String {
+    let organization = central.host.central(&central.organization_id).await;
+    let rows = organization
+        .expect("organization")
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT ml_dsa_65_public_key_b64 FROM machine_handoff_keys WHERE machine_id=?",
+            args: vec![SqlValue::Text(machine.as_str().into())],
+        })
+        .await
+        .expect("read key");
+    let Some(SqlValue::Text(key)) = rows.rows.first().and_then(|row| row.first()) else {
+        panic!("missing key")
+    };
+    key.clone()
 }
 
 async fn owner_rpc(

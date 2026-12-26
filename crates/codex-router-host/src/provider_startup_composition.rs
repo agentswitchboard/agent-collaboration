@@ -1,14 +1,13 @@
 //! Isolated provider admission and endpoint publication for one Host start.
-#[path = "antigravity_account_startup.rs"]
-mod antigravity_account_startup;
+mod antigravity_executable;
 #[path = "antigravity_startup.rs"]
 mod antigravity_startup;
 mod endpoint_description;
 mod launch_inputs;
+mod managed_endpoint_startup;
 use crate::built_in_provider_profile::built_in_provider_profile;
 use crate::external_provider_supervisor::ProfileLaunch;
 use crate::{ExternalProviderLaunchBinding, ExternalProviderRuntime, ExternalProviderSupervisor};
-use antigravity_account_startup::{PendingAntigravityDoor, RetiringAntigravityDoor};
 #[cfg(test)]
 pub(crate) use antigravity_startup::start_profiles as start_fixture_profiles;
 use collaboration_protocol::{
@@ -25,6 +24,9 @@ pub use launch_inputs::ExternalProviderStartup;
 pub(crate) use launch_inputs::resolve_account_cli_paths;
 #[cfg(test)]
 use launch_inputs::resolve_account_executable;
+use managed_endpoint_startup::{
+    ManagedEndpointInputs, open_managed_endpoint, published_capabilities,
+};
 use std::{io, sync::Arc};
 use switchboard_session_events::ProviderSessionEventHub;
 use switchboard_session_store::ProviderOperationStore;
@@ -33,12 +35,10 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use {collaboration_protocol::ObservationTimestamp, std::path::Path};
 
-/// What retires with a provider process: the signal that it has gone, and the
-/// account door each managed harness started it under.
+/// What retires with a provider: the signal that it has gone, and the managed
+/// Claude endpoint's usage feed.
 pub(crate) struct ProviderRetirement {
     signal: CancellationToken,
-    antigravity_door: Option<RetiringAntigravityDoor>,
-    /// The managed Claude endpoint's usage feed.
     claude_usage: Option<crate::claude_account_startup::ClaudeUsageFeed>,
 }
 
@@ -86,6 +86,7 @@ pub(crate) async fn compose_provider_startup(
     let mut retirements = Vec::new();
     let mut cache_warm_endpoints = Vec::new();
     let mut work_roots = Vec::new();
+    let mut managed = Vec::new();
     for provider in configured {
         match provider {
             ExternalProviderStartup::Unavailable {
@@ -127,101 +128,11 @@ pub(crate) async fn compose_provider_startup(
                     )?);
                     continue;
                 }
-                let older_launch = (binding.provider == ProviderKind::ClaudeCode
-                    && harness_accounts.is_some())
-                .then(|| {
-                    crate::claude_provider_launch_environment::take_older_session_launch(
-                        &mut launch,
-                    )
-                });
-                // Every further managed Claude worker starts from this same launch,
-                // before any account configuration is applied to it.
-                let claude_template_launch = launch.clone();
-                // Keep the user's environment, with sign-in and configuration
-                // supplied by the owner's selected Claude profile.
-                let claude_account = if binding.provider == ProviderKind::ClaudeCode
-                    && let Some(accounts) = &harness_accounts
-                {
-                    match crate::claude_account_startup::start_claude_under_account(
-                        accounts,
-                        account_owner.as_ref(),
-                        &mut launch,
-                    )
-                    .await
-                    {
-                        Ok(spec) => Some((accounts, spec)),
-                        Err(reason) => {
-                            endpoints.push(unavailable_endpoint(
-                                service_id,
-                                binding.provider,
-                                text(&format!("No usable managed Claude account: {reason}"))?,
-                                text("Sign in to an isolated Claude profile owned by this Mac's enrolled owner, then restart the Host")?,
-                                clock.as_ref(),
-                            )?);
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
                 let profile = built_in_provider_profile(binding.provider);
                 launch.persistence_target = profile.persistence_target;
                 let endpoint = EndpointRef {
                     service_id: service_id.clone(),
                     endpoint_id: binding.endpoint_id.clone(),
-                };
-                let mut pending_door = None;
-                let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
-                {
-                    ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
-                    ProviderKind::Antigravity => {
-                        if let Some(accounts) = &harness_accounts {
-                            match PendingAntigravityDoor::prepare(
-                                accounts.clone(),
-                                account_owner.as_ref(),
-                                &mut launch,
-                            )
-                            .await
-                            {
-                                Ok((door, behavior)) => {
-                                    pending_door = Some(door);
-                                    Arc::new(behavior)
-                                }
-                                Err(reason) => {
-                                    endpoints.push(unavailable_endpoint(
-                                        service_id, binding.provider, text(reason)?,
-                                        text("Check the configured Antigravity executable and sign in to a managed profile, then restart the Host")?,
-                                        clock.as_ref(),
-                                    )?);
-                                    continue;
-                                }
-                            }
-                        } else {
-                            Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default())
-                        }
-                    }
-                    ProviderKind::ClaudeCode => {
-                        let prepared =
-                            acp_provider_adapters::prepare_claude_launch(launch, |budget| {
-                                clock.sleep_for(budget)
-                            })
-                            .await;
-                        match &prepared.qualification {
-                            Ok(identity) => tracing::info!(
-                                node = %identity.node.display(), node_version = %identity.node_version,
-                                library = %identity.library.display(), sdk = %identity.sdk.display(),
-                                "qualified Claude ACP metadata launch"
-                            ),
-                            Err(reason) => tracing::debug!(
-                                ?reason,
-                                "Claude skill metadata launch is unqualified"
-                            ),
-                        }
-                        launch = prepared.launch;
-                        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                            prepared.skill_source,
-                        ))
-                    }
                 };
                 let hub_endpoint = message_board::SessionEndpointRef {
                     service_id: message_board::ServiceId::try_from(String::from(
@@ -233,10 +144,6 @@ pub(crate) async fn compose_provider_startup(
                     ))
                     .map_err(io::Error::other)?,
                 };
-                let auto_realization =
-                    crate::provider_operation_settlement::provider_auto_realization(
-                        behavior.auto_permission_mode().realization,
-                    );
                 let servers: Vec<acp_client_runtime::McpHttpServer> = mcp_servers
                     .iter()
                     .cloned()
@@ -249,30 +156,77 @@ pub(crate) async fn compose_provider_startup(
                     hub.as_ref()
                         .ok_or_else(|| io::Error::other("provider session hub unavailable"))?,
                 );
-                let claude_template = older_launch.map(|older| {
-                    let mut launch = claude_template_launch.clone();
-                    launch.persistence_target = profile.persistence_target;
-                    let template = crate::claude_managed_workers::ClaudeWorkerTemplate {
-                        launch,
-                        servers: servers.clone(),
-                        hub: event_hub.clone(),
-                        hub_endpoint: hub_endpoint.clone(),
+                if let Some(accounts) = &harness_accounts
+                    && binding.provider != ProviderKind::Cursor
+                {
+                    let inputs = ManagedEndpointInputs {
+                        binding: &binding,
+                        accounts,
+                        owner: account_owner.as_ref(),
+                        servers,
+                        hub: event_hub,
+                        hub_endpoint,
                         clock: clock.clone(),
-                        endpoint_id: String::from(binding.endpoint_id.clone()),
                     };
-                    (
-                        template,
-                        older.map(|mut launch| {
-                            launch.persistence_target = profile.persistence_target;
-                            launch
-                        }),
-                    )
-                });
+                    let opened = match open_managed_endpoint(inputs).await {
+                        Ok(opened) => opened,
+                        Err(refusal) => {
+                            endpoints.push(unavailable_endpoint(
+                                service_id,
+                                binding.provider,
+                                text(&refusal.reason)?,
+                                text(refusal.fix)?,
+                                clock.as_ref(),
+                            )?);
+                            continue;
+                        }
+                    };
+                    let (identity, description) = describe_endpoint(
+                        &binding,
+                        endpoint,
+                        service_epoch,
+                        &opened.admission,
+                        opened.auto_realization,
+                        clock.as_ref(),
+                    )?;
+                    publish_settings(
+                        &binding,
+                        &description,
+                        &mut cache_warm_endpoints,
+                        &mut work_roots,
+                    );
+                    retirements.push((
+                        ProviderRetirement {
+                            // The endpoint outlives each of its workers.
+                            signal: opened.boot.retired.clone(),
+                            claude_usage: opened.usage,
+                        },
+                        description.clone(),
+                    ));
+                    endpoints.push(description);
+                    managed.push((identity, opened.boot));
+                    continue;
+                }
+                let behavior: Arc<dyn acp_client_runtime::ProviderBehavior> = match binding.provider
+                {
+                    ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
+                    ProviderKind::Antigravity => {
+                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default())
+                    }
+                    ProviderKind::ClaudeCode => {
+                        let (prepared, behavior) =
+                            crate::claude_managed_workers::qualified(launch, clock.as_ref()).await;
+                        launch = prepared;
+                        behavior
+                    }
+                };
+                let auto_realization =
+                    crate::provider_operation_settlement::provider_auto_realization(
+                        behavior.auto_permission_mode().realization,
+                    );
                 let mut accounts = Vec::new();
                 let mut first = None;
-                let runtime = if binding.provider == ProviderKind::Antigravity
-                    && harness_accounts.is_none()
-                {
+                let runtime = if binding.provider == ProviderKind::Antigravity {
                     let operations = store
                         .as_ref()
                         .ok_or_else(|| io::Error::other("provider store unavailable"))?;
@@ -310,175 +264,39 @@ pub(crate) async fn compose_provider_startup(
                     )
                     .await
                 };
-                let antigravity_door = if let Some(door) = pending_door {
-                    match &runtime {
-                        Ok(worker) if !worker.retirement().is_cancelled() => match door.confirm() {
-                            Ok(ready) => Some(ready),
-                            Err(error) => {
-                                tracing::warn!(%error,"Antigravity account startup confirmation failed");
-                                endpoints.push(unavailable_endpoint(
-                                    service_id,
-                                    binding.provider,
-                                    text("Antigravity worker confirmation failed")?,
-                                    text("Restart the Host")?,
-                                    clock.as_ref(),
-                                )?);
-                                continue;
-                            }
-                        },
-                        Ok(_) | Err(_) => {
-                            drop(door);
-                            endpoints.push(unavailable_endpoint(
-                                service_id,
-                                binding.provider,
-                                text("Managed Antigravity worker failed to initialize")?,
-                                text(profile.install_fix)?,
-                                clock.as_ref(),
-                            )?);
-                            continue;
-                        }
-                    }
-                } else {
-                    None
-                };
-                let mut claude_managed = None;
-                // The account door becomes ready only once its worker initialized.
-                if let Some((accounts, spec)) = &claude_account {
-                    let ready = match &runtime {
-                        Ok(_) => accounts
-                            .confirm_claude_startup_door_ready(spec)
-                            .map_err(|error| error.to_string()),
-                        Err(error) => Err(error.to_string()),
-                    };
-                    if let Err(reason) = ready {
-                        if let Err(error) =
-                            accounts.fail_claude_door_start(spec.profile_id, spec.epoch)
-                        {
-                            tracing::warn!(%error, "the Claude account door could not record its failed start");
-                        }
-                        if runtime.is_ok() {
-                            endpoints.push(unavailable_endpoint(
-                                service_id,
-                                binding.provider,
-                                text(&format!(
-                                    "Claude account door did not become ready: {reason}"
-                                ))?,
-                                text("Restart the Host")?,
-                                clock.as_ref(),
-                            )?);
-                            continue;
-                        }
-                    } else if let (Some(owner), Some((template, older))) =
-                        (account_owner.clone(), claude_template)
-                    {
-                        claude_managed =
-                            Some(crate::claude_managed_workers::managed_claude_endpoint(
-                                accounts, owner, spec, template, older,
-                            ));
-                    }
-                }
                 match runtime {
                     Ok(runtime) => {
                         runtime
                             .set_endpoint_id(String::from(binding.endpoint_id.clone()))
                             .await;
-                        let generation_number = generation_number(binding.provider)?;
-                        let runtime_name = runtime
-                            .admission()
-                            .runtime_name
-                            .clone()
-                            .unwrap_or_else(|| profile.fallback_runtime_name.to_owned());
-                        let runtime_identity = ProviderRuntimeIdentity {
-                            provider: binding.provider,
-                            runtime_name: text(&runtime_name)?,
-                            runtime_version: runtime
-                                .admission()
-                                .runtime_version
-                                .clone()
-                                .map(NonEmptyText::try_from)
-                                .transpose()
-                                .map_err(io::Error::other)?,
-                        };
-                        let capabilities = provider_capabilities(
-                            runtime.admission().supports_load,
-                            collaboration_mcp_route(
-                                runtime.admission().supports_mcp_http,
-                                binding.mcp_stdio_bridge.is_some(),
-                            ),
-                        )?;
-                        let binding_id =
-                            ProviderBindingId::try_from(String::from(new_service_uuid()?))
-                                .map_err(io::Error::other)?;
-                        let generation = CodexGeneration {
-                            service_epoch: service_epoch.clone(),
-                            generation: generation_number,
-                        };
-                        let identity = ProviderBindingIdentity {
-                            endpoint: endpoint.clone(),
-                            binding_id: binding_id.clone(),
-                            runtime: runtime_identity.clone(),
-                            transport: ProviderTransport::StdioAcp,
-                            generation,
-                            capabilities: capabilities.clone(),
-                        };
-                        let description = EndpointDescription {
+                        let (identity, description) = describe_endpoint(
+                            &binding,
                             endpoint,
-                            label: binding.label,
-                            availability: EndpointAvailability::Available {
-                                observed_at: observed_at(clock.as_ref())?,
-                            },
-                            channels: vec![ChannelDescription::ExternalProvider {
-                                transport: ProviderTransport::StdioAcp,
-                                binding_id,
-                                binding_generation: generation_number,
-                                runtime: runtime_identity,
-                                capabilities,
-                                auto_realization: Some(auto_realization),
-                            }],
-                        };
-                        // Every provider has a keep-warm harness; whether it warms
-                        // is Central's policy, or its local setting without Central.
-                        cache_warm_endpoints.push((
-                            binding.provider,
-                            description.endpoint.clone(),
-                            binding.cache_warm,
-                        ));
-                        work_roots.push((
-                            description.endpoint.clone(),
-                            crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
-                                roots: binding.work_roots.clone(),
-                            },
-                        ));
+                            service_epoch,
+                            runtime.admission(),
+                            auto_realization,
+                            clock.as_ref(),
+                        )?;
+                        publish_settings(
+                            &binding,
+                            &description,
+                            &mut cache_warm_endpoints,
+                            &mut work_roots,
+                        );
                         let retirement = first.as_ref().map_or_else(
                             || runtime.retirement(),
                             ProfileLaunch::endpoint_retirement,
                         );
-                        let (claude_usage, claude_boot) = claude_managed.take().unzip();
-                        // A managed Claude endpoint outlives each of its workers.
-                        let retirement = claude_boot.as_ref().map_or(
-                            retirement,
-                            |boot: &crate::external_provider_supervisor::ClaudeManagedBoot| {
-                                boot.retired.clone()
-                            },
-                        );
                         let mut primary = runtime.into_binding(identity.clone());
-                        if let Some((runtime, spec)) = &claude_account {
-                            primary.bind_account_login(runtime, spec.profile_id, spec.epoch);
-                        }
-                        if let Some(door) = &antigravity_door {
-                            door.bind_login(&mut primary);
-                        }
                         retirements.push((
                             ProviderRetirement {
                                 signal: retirement,
-                                antigravity_door,
-                                claude_usage: claude_usage.flatten(),
+                                claude_usage: None,
                             },
                             description.clone(),
                         ));
                         endpoints.push(description);
                         primary.profile = first;
-                        primary.claude = claude_boot;
                         bindings.push(primary);
                         for (runtime, profile) in accounts {
                             let mut entry = runtime.into_binding(identity.clone());
@@ -501,8 +319,9 @@ pub(crate) async fn compose_provider_startup(
     }
     let supervisor = match store {
         Some(store) if !endpoints.is_empty() => Some(Arc::new(
-            ExternalProviderSupervisor::new_with_mcp_tokens(
+            ExternalProviderSupervisor::new_with_managed_endpoints(
                 bindings,
+                managed,
                 store,
                 hub.clone(),
                 scratch_root.map(|root| {
@@ -529,6 +348,86 @@ pub(crate) async fn compose_provider_startup(
     })
 }
 
+type WorkRoots = Vec<(
+    EndpointRef,
+    crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+)>;
+
+/// The endpoint's identity in this Host run, and what clients see of it.
+fn describe_endpoint(
+    binding: &ExternalProviderLaunchBinding,
+    endpoint: EndpointRef,
+    service_epoch: &UuidIdentity,
+    admission: &acp_client_runtime::ExternalProviderAdmission,
+    auto_realization: collaboration_protocol::ProviderAutoRealization,
+    clock: &dyn router_clock::RuntimeClock,
+) -> io::Result<(ProviderBindingIdentity, EndpointDescription)> {
+    let profile = built_in_provider_profile(binding.provider);
+    let generation_number = generation_number(binding.provider)?;
+    let runtime_name = admission.runtime_name.as_deref();
+    let runtime = ProviderRuntimeIdentity {
+        provider: binding.provider,
+        runtime_name: text(runtime_name.unwrap_or(profile.fallback_runtime_name))?,
+        runtime_version: admission
+            .runtime_version
+            .clone()
+            .map(NonEmptyText::try_from)
+            .transpose()
+            .map_err(io::Error::other)?,
+    };
+    let capabilities = published_capabilities(admission, binding.mcp_stdio_bridge.is_some())?;
+    let binding_id =
+        ProviderBindingId::try_from(String::from(new_service_uuid()?)).map_err(io::Error::other)?;
+    let identity = ProviderBindingIdentity {
+        endpoint: endpoint.clone(),
+        binding_id: binding_id.clone(),
+        runtime: runtime.clone(),
+        transport: ProviderTransport::StdioAcp,
+        generation: CodexGeneration {
+            service_epoch: service_epoch.clone(),
+            generation: generation_number,
+        },
+        capabilities: capabilities.clone(),
+    };
+    let description = EndpointDescription {
+        endpoint,
+        label: binding.label.clone(),
+        availability: EndpointAvailability::Available {
+            observed_at: observed_at(clock)?,
+        },
+        channels: vec![ChannelDescription::ExternalProvider {
+            transport: ProviderTransport::StdioAcp,
+            binding_id,
+            binding_generation: generation_number,
+            runtime,
+            capabilities,
+            auto_realization: Some(auto_realization),
+        }],
+    };
+    Ok((identity, description))
+}
+
+fn publish_settings(
+    binding: &ExternalProviderLaunchBinding,
+    description: &EndpointDescription,
+    cache_warm_endpoints: &mut Vec<(ProviderKind, EndpointRef, Option<crate::CacheWarmSetting>)>,
+    work_roots: &mut WorkRoots,
+) {
+    // Every provider has a keep-warm harness; whether it warms
+    // is Central's policy, or its local setting without Central.
+    cache_warm_endpoints.push((
+        binding.provider,
+        description.endpoint.clone(),
+        binding.cache_warm,
+    ));
+    work_roots.push((
+        description.endpoint.clone(),
+        crate::provider_session_setup::session_work_roots::ProviderWorkRoots {
+            roots: binding.work_roots.clone(),
+        },
+    ));
+}
+
 pub(crate) async fn publish_provider_retirement(
     retirement: ProviderRetirement,
     mut description: EndpointDescription,
@@ -537,7 +436,6 @@ pub(crate) async fn publish_provider_retirement(
 ) -> io::Result<()> {
     let ProviderRetirement {
         signal,
-        antigravity_door,
         claude_usage,
     } = retirement;
     signal.cancelled().await;
@@ -545,7 +443,6 @@ pub(crate) async fn publish_provider_retirement(
     if let Some(usage) = claude_usage {
         usage.stop().await;
     }
-    drop(antigravity_door);
     description.availability = EndpointAvailability::Unavailable {
         observed_at: observed_at(clock.as_ref())?,
         reason: text("provider process retired")?,

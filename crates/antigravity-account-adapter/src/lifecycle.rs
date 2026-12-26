@@ -5,15 +5,16 @@ use crate::{
 };
 use state_machine_core::{StateMachine, TransitionError};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode,
+    AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode, SessionFenceError,
+    SessionLoadFences,
 };
 use switchboard_account_machines::{
     DoorAvailability, ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
@@ -123,11 +124,70 @@ impl SessionPin {
     }
 }
 
+/// The lifecycle as the managed pool reaches it, behind the lock it shares with launches.
+pub struct AntigravityLifecycleFences(pub Arc<Mutex<AntigravityDoorLifecycleOwner>>);
+
+impl SessionLoadFences for AntigravityLifecycleFences {
+    fn begin_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), SessionFenceError> {
+        self.0
+            .lock()
+            .map_err(|_| SessionFenceError::Unavailable)?
+            .begin_load(session, profile_id, epoch)
+            .map_err(Into::into)
+    }
+    fn confirm_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), SessionFenceError> {
+        self.0
+            .lock()
+            .map_err(|_| SessionFenceError::Unavailable)?
+            .confirm_load(session, profile_id, epoch)
+            .map_err(Into::into)
+    }
+    fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // A worker that exited meanwhile already fenced the session.
+            let _ = owner.fail_session(session, profile_id, epoch);
+        }
+    }
+    fn close_session(&self, session: &SessionRef) {
+        if let Ok(mut owner) = self.0.lock() {
+            owner.close_session(session);
+        }
+    }
+    fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // Refused only when this epoch already ended.
+            let _ = owner.on_door_crashed(profile_id, epoch);
+        }
+    }
+    fn worker_stopped(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // Refused only when this epoch already ended.
+            let _ = owner.stop_door(profile_id, epoch);
+        }
+    }
+    fn set_signing_in(&self, profile_id: AccountProfileId, signing_in: bool) {
+        if let Ok(mut owner) = self.0.lock() {
+            owner.set_signing_in(profile_id, signing_in);
+        }
+    }
+}
+
 pub struct AntigravityDoorLifecycleOwner {
     clock: Arc<dyn AntigravityClock>,
     crash_backoff_ms: i64,
     doors: BTreeMap<AccountProfileId, Door>,
     sessions: BTreeMap<SessionRef, SessionPin>,
+    signing_in: BTreeSet<AccountProfileId>,
 }
 
 fn fenced(session: &SessionRef, profile_id: AccountProfileId) -> Error {
@@ -147,6 +207,7 @@ impl AntigravityDoorLifecycleOwner {
                 .max(1),
             doors: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            signing_in: BTreeSet::new(),
         }
     }
 
@@ -219,6 +280,15 @@ impl AntigravityDoorLifecycleOwner {
         Ok(())
     }
 
+    /// An account that signs in serves no new session. Its running worker is not judged.
+    pub fn set_signing_in(&mut self, profile_id: AccountProfileId, signing_in: bool) {
+        if signing_in {
+            self.signing_in.insert(profile_id);
+        } else {
+            self.signing_in.remove(&profile_id);
+        }
+    }
+
     pub fn begin_stop(
         &mut self,
         profile_id: AccountProfileId,
@@ -262,6 +332,12 @@ impl AntigravityDoorLifecycleOwner {
     /// What selection may assume about this profile's door now. A profile with no
     /// door yet starts one on demand.
     pub fn door_availability(&self, profile_id: AccountProfileId) -> DoorAvailability {
+        if self.signing_in.contains(&profile_id) {
+            return DoorAvailability {
+                serves_new_sessions: false,
+                cooldown_until_ms: None,
+            };
+        }
         self.doors
             .get(&profile_id)
             .map_or_else(RuntimeState::initial, |door| door.state)
@@ -456,6 +532,48 @@ impl AntigravityDoorLifecycleOwner {
             SessionPin::NeedsRestorePinned { profile_id },
         );
         Ok(())
+    }
+
+    /// Place a session about to be loaded on its pinned profile's ready worker: one
+    /// unknown after a cold Host start, or fenced by a crash. It cannot dispatch
+    /// until `confirm_load`.
+    pub fn begin_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        let home = self.ready_home(profile_id, epoch)?.clone();
+        let mode = LaunchMode::RestorePinned {
+            session: session.clone(),
+        };
+        self.prepare_session_door(&home, session, &mode).map(|_| ())
+    }
+
+    /// The worker loaded the session: it dispatches on this epoch from now on.
+    pub fn confirm_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.ready_home(profile_id, epoch)?;
+        let loading = SessionPin::Starting {
+            profile_id,
+            epoch,
+            purpose: LaunchPurpose::Restore,
+        };
+        if self.sessions.get(session) != Some(&loading) {
+            return Err(fenced(session, profile_id));
+        }
+        self.sessions
+            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
+        Ok(())
+    }
+
+    /// The session ended: nothing about it is remembered here.
+    pub fn close_session(&mut self, session: &SessionRef) {
+        self.sessions.remove(session);
     }
 
     /// Every session any worker holds or is starting, in a stable order.

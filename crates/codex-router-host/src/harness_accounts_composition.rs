@@ -218,6 +218,11 @@ pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     adapter: Arc<Adapter>,
     pub(crate) lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
     pub(crate) claude: Arc<ClaudeCoordinator>,
+    /// Each harness's endpoint, which stops an account's worker before its login changes.
+    pub(crate) claude_login_changes: crate::managed_login_change::LoginChangeSlot,
+    pub(crate) antigravity_login_changes: crate::managed_login_change::LoginChangeSlot,
+    /// The Router's own folder, where a program without an account gets an empty home.
+    pub(crate) root: PathBuf,
     pub(crate) antigravity: Arc<AntigravityCoordinator>,
 }
 
@@ -362,6 +367,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             #[cfg(feature = "runtime-test-support")]
             wait_for_unplaced_commands: std::sync::OnceLock::new(),
             creation_settled: std::sync::OnceLock::new(),
+            claude_login_changes: Default::default(),
+            antigravity_login_changes: Default::default(),
+            root: root.to_owned(),
             link_custody: custody,
             account_link: std::sync::OnceLock::new(),
             grok,

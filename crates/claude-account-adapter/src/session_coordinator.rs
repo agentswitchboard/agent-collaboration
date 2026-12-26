@@ -1,10 +1,8 @@
-//! One Claude session launch from start to finish: the profile's home, its door
-//! epoch, the launch specification, and then the worker's confirmation or failure.
-//! The Host only forwards these calls; it never sequences them itself.
+//! The Claude accounts' doors: a worker's launch under its account and its confirmation or
+//! failure, and which sessions may dispatch on it. The Host only forwards these calls.
 use crate::{
     ClaudeAccountAdapter, ClaudeAdapterError as Error, ClaudeCliPort, ClaudeDoorLifecycleOwner,
-    ClaudeEpochLivenessHandle, ClaudeLaunchSpec, parse_claude_rate_limit_info,
-    parse_claude_usage_update_rate_limit,
+    ClaudeLaunchSpec, parse_claude_usage_update_rate_limit,
 };
 use router_clock::RuntimeClock;
 use std::{
@@ -14,39 +12,10 @@ use std::{
 };
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, DoorEpoch, ExhaustionScope, LaunchMode,
-    PersonId, ProfileAdminStatus, ProfileQuotaHealth, QuotaUpdateKind,
+    PersonId, ProfileQuotaHealth, QuotaUpdateKind,
 };
 use switchboard_account_machines::{DoorAvailability, RuntimeState};
 use workspace_ids::{MachineId, SessionRef};
-
-/// The account controller's operations for one request: one requester, one harness
-/// scope. The coordinator sequences them; it never opens a store of its own.
-pub trait ClaudeSessionPool: Sync {
-    type Guard: Send;
-    type Error: From<Error> + Send;
-    fn harness(&self) -> AccountHarnessKind;
-    fn requester(&self) -> &PersonId;
-    fn select_new(
-        &self,
-        session: &SessionRef,
-        previous: Option<AccountProfileId>,
-    ) -> impl Future<Output = Result<(AccountProfileId, Self::Guard), Self::Error>> + Send;
-    fn acquire_pin(
-        &self,
-        session: &SessionRef,
-    ) -> impl Future<Output = Result<(AccountProfileId, Self::Guard), Self::Error>> + Send;
-    fn load_profile(
-        &self,
-        id: AccountProfileId,
-    ) -> impl Future<Output = Result<Option<AccountProfile>, Self::Error>> + Send;
-    fn observe_quota(
-        &self,
-        id: AccountProfileId,
-        health: ProfileQuotaHealth,
-        kind: QuotaUpdateKind,
-        is_load_bearing: bool,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-}
 
 /// One profile's observed quota with what it reaches: the pool whose exhaustion it
 /// can cause, the model limit it names, and the sessions an exhaustion notice goes to.
@@ -74,9 +43,6 @@ pub trait ClaudeQuotaSink: Sync {
         report: ClaudeQuotaReport<'_>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
-
-/// A pinned profile with its prepared, not yet confirmed, launch specification.
-pub type PreparedClaudeSession<G> = (AccountProfileId, ClaudeLaunchSpec, G);
 
 pub struct ClaudeSessionCoordinator<C> {
     adapter: ClaudeAccountAdapter<C>,
@@ -116,110 +82,31 @@ where
         self.lifecycle.lock().map_err(|_| Error::DoorUnavailable)
     }
 
-    /// Phase one: the profile's door and the session's specification, with the
-    /// session waiting on its epoch. The specification authorizes nothing until
-    /// `confirm_launch` succeeds. If the specification cannot be built, the
-    /// waiting session is failed at once so no door stays half-started.
-    pub async fn prepare_launch(
-        &self,
-        profile: &AccountProfile,
-        requester: &PersonId,
-        session: &SessionRef,
-        mode: LaunchMode,
-    ) -> Result<ClaudeLaunchSpec, Error> {
-        let home = self
-            .adapter
-            .prepare_for_requester(profile, requester)
-            .await?;
-        let epoch = self
-            .lifecycle()?
-            .prepare_session_door(&home, session, &mode)?;
-        match self
-            .adapter
-            .launch_for_prepared_home(profile, &home, epoch, mode)
-            .await
-        {
-            Ok(spec) => Ok(spec),
-            Err(error) => {
-                self.lifecycle()?
-                    .fail_door_start(session, profile.profile_id, epoch)?;
-                Err(error)
-            }
-        }
-    }
-
-    /// Try the owner's enabled profiles in creation order. A failed start enters
-    /// backoff before the next attempt. The first successful door still needs
-    /// confirmation from the worker.
-    pub async fn prepare_startup_launch(
-        &self,
-        profiles: &[AccountProfile],
-        owner: &PersonId,
-    ) -> Result<ClaudeLaunchSpec, Error> {
-        let mut candidates: Vec<&AccountProfile> = profiles
-            .iter()
-            .filter(|profile| startup_candidate(profile, owner))
-            .collect();
-        candidates.sort_by_key(|profile| (profile.created_at_ms, profile.profile_id));
-        let mut refusal = Error::NoEligibleProfile;
-        for profile in candidates {
-            match self.prepare_profile_worker(profile, owner).await {
-                Ok(spec) => return Ok(spec),
-                Err(error) => refusal = error,
-            }
-        }
-        Err(refusal)
-    }
-
-    /// A worker for one profile before any session exists in it: a starting or
-    /// ready door for its home is reused, otherwise a new epoch starts. A
-    /// specification that cannot be built fails the door at once.
-    async fn prepare_profile_worker(
+    /// The worker an account needs when none is running for it. It has no session yet, and
+    /// its door waits in Starting until `confirm_worker_ready`. When its specification
+    /// cannot be built, the door fails at once.
+    pub async fn prepare_worker_launch(
         &self,
         profile: &AccountProfile,
         requester: &PersonId,
     ) -> Result<ClaudeLaunchSpec, Error> {
+        if !managed_claude(profile) {
+            return Err(Error::WrongHarness);
+        }
         let home = self
             .adapter
             .prepare_for_requester(profile, requester)
             .await?;
         let epoch = self.lifecycle()?.prepare_startup_door(&home)?;
-        match self
+        let launch = self
             .adapter
             .launch_for_prepared_home(profile, &home, epoch, LaunchMode::Create)
-            .await
-        {
-            Ok(spec) => Ok(spec),
-            Err(error) => {
-                self.lifecycle()?
-                    .on_door_crashed(profile.profile_id, epoch)?;
-                Err(error)
-            }
+            .await;
+        if launch.is_err() {
+            self.lifecycle()?
+                .on_door_crashed(profile.profile_id, epoch)?;
         }
-    }
-
-    /// The worker a selected or pinned profile needs when none is running for it.
-    /// Its door waits in Starting until `confirm_startup_launch`.
-    pub async fn prepare_worker_launch<P: ClaudeSessionPool>(
-        &self,
-        pool: &P,
-        id: AccountProfileId,
-    ) -> Result<ClaudeLaunchSpec, P::Error> {
-        let profile = Self::managed_profile(pool, id).await?;
-        Ok(self
-            .prepare_profile_worker(&profile, pool.requester())
-            .await?)
-    }
-
-    /// A session just created on `id`'s worker is live there, and stays with that account.
-    pub fn attach_created_session(
-        &self,
-        session: &SessionRef,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        self.lifecycle()?
-            .attach_pinned_session(session.clone(), id, epoch)
+        launch
     }
 
     /// Every session a Claude worker holds or is starting, across profiles: who an
@@ -228,24 +115,9 @@ where
         Ok(self.lifecycle()?.active_sessions())
     }
 
-    /// A boot or on-demand worker initialized under this specification.
-    pub fn confirm_startup_launch(&self, spec: &ClaudeLaunchSpec) -> Result<(), Error> {
+    /// The worker initialized under this specification.
+    pub fn confirm_worker_ready(&self, spec: &ClaudeLaunchSpec) -> Result<(), Error> {
         self.lifecycle()?.confirm_startup_door(spec)
-    }
-
-    /// Phase two, after the worker started and holds the session.
-    pub fn confirm_launch(
-        &self,
-        session: &SessionRef,
-        spec: &ClaudeLaunchSpec,
-    ) -> Result<ClaudeEpochLivenessHandle, Error> {
-        self.lifecycle()?.confirm_door_ready(session, spec)
-    }
-
-    /// Phase two, after the worker or the session inside it failed to start.
-    pub fn fail_launch(&self, session: &SessionRef, spec: &ClaudeLaunchSpec) -> Result<(), Error> {
-        self.lifecycle()?
-            .fail_door_start(session, spec.profile_id, spec.epoch)
     }
 
     pub fn on_door_crashed(&self, id: AccountProfileId, epoch: DoorEpoch) -> Result<(), Error> {
@@ -277,85 +149,6 @@ where
 
     pub fn door_state(&self, id: AccountProfileId) -> Result<Option<RuntimeState>, Error> {
         Ok(self.lifecycle()?.door_state(id))
-    }
-
-    /// Pin a new session through the pool, then prepare its launch. The session
-    /// dispatches only after `confirm_launch`.
-    pub async fn select_and_pin<P: ClaudeSessionPool>(
-        &self,
-        pool: &P,
-        session: &SessionRef,
-        previous: Option<AccountProfileId>,
-    ) -> Result<PreparedClaudeSession<P::Guard>, P::Error> {
-        if pool.harness() != AccountHarnessKind::Claude {
-            return Err(Error::WrongHarness.into());
-        }
-        let (id, guard) = pool.select_new(session, previous).await?;
-        let spec = self
-            .prepare_pinned(pool, id, session, LaunchMode::Create)
-            .await?;
-        Ok((id, spec, guard))
-    }
-
-    /// Restore only onto the session's durable pin. An unusable pin is refused,
-    /// never re-selected.
-    pub async fn restore_pinned<P: ClaudeSessionPool>(
-        &self,
-        pool: &P,
-        session: &SessionRef,
-    ) -> Result<PreparedClaudeSession<P::Guard>, P::Error> {
-        if pool.harness() != AccountHarnessKind::Claude {
-            return Err(Error::WrongHarness.into());
-        }
-        let (id, guard) = pool.acquire_pin(session).await?;
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        let spec = self.prepare_pinned(pool, id, session, mode).await?;
-        Ok((id, spec, guard))
-    }
-
-    async fn managed_profile<P: ClaudeSessionPool>(
-        pool: &P,
-        id: AccountProfileId,
-    ) -> Result<AccountProfile, P::Error> {
-        let profile = pool
-            .load_profile(id)
-            .await?
-            .filter(managed_claude)
-            .ok_or(Error::WrongHarness)?;
-        if &profile.owner_person_id != pool.requester() {
-            return Err(Error::OwnerMismatch.into());
-        }
-        Ok(profile)
-    }
-
-    async fn prepare_pinned<P: ClaudeSessionPool>(
-        &self,
-        pool: &P,
-        id: AccountProfileId,
-        session: &SessionRef,
-        mode: LaunchMode,
-    ) -> Result<ClaudeLaunchSpec, P::Error> {
-        let profile = Self::managed_profile(pool, id).await?;
-        Ok(self
-            .prepare_launch(&profile, pool.requester(), session, mode)
-            .await?)
-    }
-
-    /// One runtime rate-limit status for a profile. A rejection blocks the profile at
-    /// once, so the next selection fails over; sent as a sparse, load-bearing update,
-    /// an allowed status never clears a block by itself. The controller's refresh
-    /// request is not acted on: the Claude CLI has no authoritative usage read.
-    pub async fn record_rate_limit_response<P: ClaudeSessionPool>(
-        &self,
-        pool: &P,
-        id: AccountProfileId,
-        payload: &[u8],
-    ) -> Result<(), P::Error> {
-        let health = self.runtime_rate_limit_health(payload)?;
-        pool.observe_quota(id, health, QuotaUpdateKind::SparseIncremental, true)
-            .await
     }
 
     /// The reporter and every active session on this machine whose profile draws on
@@ -424,11 +217,6 @@ where
         })
         .await
     }
-
-    /// The health a runtime rate-limit status implies, observed now.
-    pub fn runtime_rate_limit_health(&self, payload: &[u8]) -> Result<ProfileQuotaHealth, Error> {
-        parse_claude_rate_limit_info(payload, self.clock.utc_now().timestamp_millis())
-    }
 }
 
 /// All of this person's Claude profiles on one machine share a pool.
@@ -459,12 +247,6 @@ fn rejected_model_limit(health: &ProfileQuotaHealth) -> Option<&'static str> {
         .values()
         .filter(|bucket| bucket.exhausted())
         .find_map(|bucket| crate::claude_model_limit_named(&bucket.limit_id))
-}
-
-fn startup_candidate(profile: &AccountProfile, owner: &PersonId) -> bool {
-    profile.harness == AccountHarnessKind::Claude
-        && profile.admin_status == ProfileAdminStatus::Enabled
-        && &profile.owner_person_id == owner
 }
 
 #[cfg(test)]

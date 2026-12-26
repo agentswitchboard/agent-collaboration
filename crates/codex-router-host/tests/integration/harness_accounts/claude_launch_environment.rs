@@ -63,13 +63,10 @@ async fn personal_spec(f: &Fixture) -> ClaudeLaunchSpec {
         .save_profile(&f.profile(3))
         .await
         .unwrap();
-    let session = f.record("launch", None).await;
-    let sessions = [session.clone()];
     runtime
-        .select_and_pin_claude_session(&f.request(&sessions), &session, None)
+        .prepare_claude_worker_launch(&f.owner, key(3))
         .await
         .unwrap()
-        .1
 }
 
 #[tokio::test]

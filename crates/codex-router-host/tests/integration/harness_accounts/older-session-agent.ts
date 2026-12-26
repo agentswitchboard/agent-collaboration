@@ -8,8 +8,11 @@ import { createInterface } from "node:readline";
 const entry = process.argv[1];
 if (!entry) throw new Error("fixture path unavailable");
 const root = dirname(entry);
-const managed = Boolean(process.env.CLAUDE_CONFIG_DIR);
-const home = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME ?? "", ".claude");
+const geminiFolder = process.argv.indexOf("--gemini-dir");
+const account = process.env.CLAUDE_CONFIG_DIR ??
+  (geminiFolder < 0 ? undefined : process.argv[geminiFolder + 1]);
+const managed = Boolean(account);
+const home = account ?? join(process.env.HOME ?? "", ".claude");
 if (!home.startsWith(root + "/")) throw new Error("home outside fixture");
 const history = join(home, "history");
 const sessionId = managed ? "managed-history" : "older-history";
@@ -17,6 +20,7 @@ const proxy = process.env.ANTHROPIC_BASE_URL === "http://127.0.0.1:9/anthropic" 
   process.env.ANTHROPIC_AUTH_TOKEN === "proxy-canary";
 const proxyAbsent = !process.env.ANTHROPIC_BASE_URL && !process.env.ANTHROPIC_AUTH_TOKEN;
 appendFileSync(join(root, "launches"), JSON.stringify({ home, managed, proxy, proxyAbsent }) + "\n");
+writeFileSync(join(root, "last-program"), String(process.pid));
 mkdirSync(home, { recursive: true });
 const settings = { configOptions: [{
   id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
@@ -66,6 +70,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!managed && existsSync(join(root, "exit-on-prompt"))) {
       writeFileSync(join(root, "exited"), "");
       process.exit(1);
+    }
+    if (existsSync(join(root, "hold-turn"))) {
+      writeFileSync(join(root, "turn-held"), "");
+      while (existsSync(join(root, "hold-turn"))) await setImmediate();
     }
     appendFileSync(history, params.sessionId + "\n");
     appendFileSync(join(home, "turns"), params.sessionId + "\n");

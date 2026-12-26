@@ -1,9 +1,13 @@
 //! Host composition and provider-specific adapters for the neutral controller.
 mod account_doors;
-mod claude_create_settlement;
-mod claude_managed_doors;
-pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter, WorkerStartFuture};
+mod managed_create_settlement;
+mod managed_doors;
 pub(crate) use core::ManagedDoorSaves;
+pub(crate) use managed_doors::{
+    ManagedEndpointBoot, ManagedWorkerStarter, WorkerStartFuture,
+    older_antigravity_sessions::OlderAccountOpener, older_session_worker::OlderStart,
+    older_sessions::OlderSessionsBoot,
+};
 pub(crate) mod harness_connection;
 pub use core::{
     ConnectionShutdown, HarnessConnection, PromptBusyPolicy, PromptRefusal, PromptSelectionRefusal,

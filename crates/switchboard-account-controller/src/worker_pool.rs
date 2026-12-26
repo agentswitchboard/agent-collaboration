@@ -12,7 +12,7 @@
 use crate::worker_start_retries::{PAUSE_AFTER_EXIT, StartAttemptError, start_with_retries};
 use router_clock::{ClockInstant, RuntimeClock};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -43,6 +43,8 @@ pub enum WorkerPoolError {
     LoadAbandoned(AccountHarnessKind),
     #[error("the {} endpoint is shutting down", .0.display_name())]
     ShuttingDown(AccountHarnessKind),
+    #[error("this {} account is signing in; send it again in a moment", .0.display_name())]
+    SigningIn(AccountHarnessKind),
     /// The program failed to start, five times in a row.
     #[error(
         "{} could not start: {reason}. Check the {} program and the account, then try again.",
@@ -69,12 +71,11 @@ pub trait ManagedAccounts: Send + Sync {
         &'a self,
         model: Option<&'a str>,
     ) -> WorkerPoolFuture<'a, (AccountProfileId, Self::Pending)>;
-    /// Durably pin a session just created on the selected profile's worker at
-    /// `epoch`, and make it live there.
+    /// Durably pin a session just created on the selected profile's worker. The pool
+    /// has already placed it there.
     fn pin_created<'a>(
         &'a self,
         session: &'a SessionRef,
-        epoch: DoorEpoch,
         pending: Self::Pending,
     ) -> WorkerPoolFuture<'a, Self::Guard>;
     /// The create that named this session is over: its durable pin and worker placement are now
@@ -101,6 +102,8 @@ pub trait WorkerDoor: Clone + Send + Sync + 'static {
     /// What the endpoint attaches to every worker it has or will have.
     type Attachments: Default + Send;
     fn is_live(&self) -> bool;
+    /// A session on this worker with a running turn or a queued message, if any.
+    fn busy_session(&self) -> Option<String>;
     /// Bring the worker up to `attachments`. Repeating it adds only what is new.
     fn apply_attachments(&self, attachments: &Self::Attachments);
 }
@@ -129,6 +132,13 @@ pub trait WorkerSpawner<D>: Send + Sync {
     fn discard(&self, door: D);
 }
 
+/// Work the pool admitted on one account: a create, a load or a turn. The account's
+/// worker is not stopped for a new login while any is held.
+#[derive(Clone, Debug)]
+pub struct WorkLease {
+    _held: Arc<()>,
+}
+
 struct Worker<D> {
     door: D,
     epoch: DoorEpoch,
@@ -141,7 +151,14 @@ struct PlacedSession<G> {
     /// The load still running for it, if any: the worker may serve the session, but
     /// prompts may not reach it, and only that load's ticket settles it.
     loading: Option<u64>,
-    _load: G,
+    /// Absent while a create still holds it as its reservation.
+    _load: Option<G>,
+}
+
+/// How a load ended. A create also hands over the load it held as its reservation.
+enum LoadSettled<G> {
+    Loaded(Option<G>),
+    NotLoaded,
 }
 
 type StartOutcome<D> = Result<(D, DoorEpoch), WorkerPoolError>;
@@ -154,6 +171,10 @@ struct PoolState<D: WorkerDoor, G> {
     starts: BTreeMap<AccountProfileId, watch::Receiver<Option<StartOutcome<D>>>>,
     /// When the program of a profile whose worker stopped may be started again.
     restart_at: BTreeMap<AccountProfileId, ClockInstant>,
+    /// One token per account, cloned into every lease on it.
+    leases: BTreeMap<AccountProfileId, Arc<()>>,
+    /// Accounts whose login is being changed: they take no new work.
+    signing_in: BTreeSet<AccountProfileId>,
     /// Numbers each load, so a ticket outliving its session's place settles nothing.
     last_load_attempt: u64,
     closed: bool,
@@ -164,6 +185,26 @@ impl<D: WorkerDoor, G> PoolState<D, G> {
         self.workers
             .get(&profile)
             .filter(|worker| worker.door.is_live())
+    }
+    fn place_loading(
+        &mut self,
+        session: &SessionRef,
+        profile: AccountProfileId,
+        epoch: DoorEpoch,
+        load: Option<G>,
+    ) -> u64 {
+        self.last_load_attempt += 1;
+        let attempt = self.last_load_attempt;
+        self.sessions.insert(
+            session.clone(),
+            PlacedSession {
+                profile,
+                epoch,
+                loading: Some(attempt),
+                _load: load,
+            },
+        );
+        attempt
     }
     fn serves(&self, profile: AccountProfileId, epoch: DoorEpoch) -> bool {
         self.live_worker(profile)
@@ -179,6 +220,8 @@ pub struct ManagedWorkerPool<D: WorkerDoor, P: Send + 'static, G: Send + 'static
     state: Mutex<PoolState<D, G>>,
     /// Turns true once, when the pool closes, and ends every pause between starts.
     closing: watch::Sender<bool>,
+    /// One change of login at a time for each account.
+    sign_ins: Mutex<BTreeMap<AccountProfileId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P, G> {
@@ -200,15 +243,18 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
                 attachments: D::Attachments::default(),
                 starts: BTreeMap::new(),
                 restart_at: BTreeMap::new(),
+                leases: BTreeMap::new(),
+                signing_in: BTreeSet::new(),
                 last_load_attempt: 0,
                 closed: false,
             }),
             closing: watch::channel(false).0,
+            sign_ins: Mutex::default(),
         }
     }
 
-    /// Hold a worker the endpoint started before it had a pool, already confirmed.
-    pub fn adopt_started(&self, profile: AccountProfileId, started: StartedWorker<D>) {
+    #[cfg(test)]
+    fn adopt_started(&self, profile: AccountProfileId, started: StartedWorker<D>) {
         let StartedWorker { door, epoch } = started;
         let mut state = self.state();
         door.apply_attachments(&state.attachments);
@@ -281,6 +327,9 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
             if state.closed {
                 return Err(WorkerPoolError::ShuttingDown(self.harness));
             }
+            if state.signing_in.contains(&profile) {
+                return Err(WorkerPoolError::SigningIn(self.harness));
+            }
             if let Some(worker) = state.live_worker(profile) {
                 return Ok((worker.door.clone(), worker.epoch));
             }
@@ -331,11 +380,13 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         spawner: Arc<dyn WorkerSpawner<D>>,
     ) -> Result<CreateOnAccount<D, P, G>, WorkerPoolError> {
         let (profile, pending) = self.accounts.select_for_create(model).await?;
+        let work = self.lease(&mut self.state(), profile)?;
         Ok(CreateOnAccount {
             pool: self.clone(),
             profile,
             pending,
             spawner,
+            work,
         })
     }
 
@@ -358,6 +409,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
             return live.await.map(|()| None);
         }
         let (profile, load) = self.accounts.acquire_pinned(session).await?;
+        let work = self.lease(&mut self.state(), profile)?;
         let (_, epoch) = self.worker_for(profile, spawner).await?;
         let mut state = self.state();
         if !state.serves(profile, epoch) {
@@ -367,18 +419,9 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         self.fences
             .begin_load(session, profile, epoch)
             .map_err(|error| WorkerPoolError::Fence(self.harness, error))?;
-        state.last_load_attempt += 1;
-        let attempt = state.last_load_attempt;
-        state.sessions.insert(
-            session.clone(),
-            PlacedSession {
-                profile,
-                epoch,
-                loading: Some(attempt),
-                _load: load,
-            },
-        );
+        let attempt = state.place_loading(session, profile, epoch, Some(load));
         Ok(Some(LoadTicket {
+            _work: work,
             pool: self.clone(),
             session: session.clone(),
             profile,
@@ -410,13 +453,17 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         &self,
         session: &SessionRef,
         model: PinnedModelLimit<'static>,
-    ) -> Result<(), WorkerPoolError> {
+    ) -> Result<WorkLease, WorkerPoolError> {
         let (profile, epoch) = self
             .placement(session)?
             .ok_or(WorkerPoolError::NotLoaded(self.harness))?;
+        // Leased before the account is asked, so a change of login either sees this work
+        // or refuses it.
+        let work = self.lease(&mut self.state(), profile)?;
         self.accounts
             .admit_dispatch(session, profile, epoch, model)
-            .await
+            .await?;
+        Ok(work)
     }
 
     /// The session ended: it leaves its worker, its active load ends, and a later
@@ -468,36 +515,29 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         }
     }
 
-    fn place_created(
+    /// Take one unit of work on the account, unless it is signing in.
+    fn lease(
         &self,
-        session: SessionRef,
+        state: &mut PoolState<D, G>,
         profile: AccountProfileId,
-        epoch: DoorEpoch,
-        load: G,
-    ) -> Result<(), WorkerPoolError> {
-        let mut state = self.state();
-        if !state.serves(profile, epoch) {
-            return Err(WorkerPoolError::WorkerExited(self.harness));
+    ) -> Result<WorkLease, WorkerPoolError> {
+        if state.signing_in.contains(&profile) {
+            return Err(WorkerPoolError::SigningIn(self.harness));
         }
-        state.sessions.insert(
-            session,
-            PlacedSession {
-                profile,
-                epoch,
-                loading: None,
-                _load: load,
-            },
-        );
-        Ok(())
+        Ok(WorkLease {
+            _held: state.leases.entry(profile).or_default().clone(),
+        })
     }
 
+    /// Open the session to prompts, or take it off its worker again. A create brings its
+    /// load only now, because until then it held it as its reservation.
     fn settle_load(
         &self,
         session: &SessionRef,
         profile: AccountProfileId,
         epoch: DoorEpoch,
         attempt: u64,
-        loaded: bool,
+        settled: LoadSettled<G>,
     ) -> Result<(), WorkerPoolError> {
         let mut state = self.state();
         let Some(placed) = state.sessions.get_mut(session).filter(|placed| {
@@ -505,11 +545,14 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         }) else {
             return Err(WorkerPoolError::LoadAbandoned(self.harness));
         };
-        if loaded {
+        if let LoadSettled::Loaded(created) = settled {
             self.fences
                 .confirm_load(session, profile, epoch)
                 .map_err(|error| WorkerPoolError::Fence(self.harness, error))?;
             placed.loading = None;
+            if created.is_some() {
+                placed._load = created;
+            }
         } else {
             self.fences.fail_load(session, profile, epoch);
             state.sessions.remove(session);
@@ -615,70 +658,10 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for WorkerStart<D
     }
 }
 
-/// A create whose account is chosen. Dropped, it releases the reservation.
-pub struct CreateOnAccount<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
-    pool: Arc<ManagedWorkerPool<D, P, G>>,
-    profile: AccountProfileId,
-    pending: P,
-    spawner: Arc<dyn WorkerSpawner<D>>,
-}
-
-impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> CreateOnAccount<D, P, G> {
-    pub fn profile(&self) -> AccountProfileId {
-        self.profile
-    }
-
-    /// The account's worker, once it runs. Giving up here releases the reservation and
-    /// leaves the start running.
-    pub async fn on_worker(self) -> Result<(D, CreateTicket<D, P, G>), WorkerPoolError> {
-        let (door, epoch) = self.pool.worker_for(self.profile, self.spawner).await?;
-        Ok((
-            door,
-            CreateTicket {
-                pool: self.pool,
-                profile: self.profile,
-                epoch,
-                pending: self.pending,
-            },
-        ))
-    }
-}
-
-/// A create running on the worker selected for it. Dropped unsettled, it releases
-/// the reservation.
-pub struct CreateTicket<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
-    pool: Arc<ManagedWorkerPool<D, P, G>>,
-    profile: AccountProfileId,
-    epoch: DoorEpoch,
-    pending: P,
-}
-
-impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> CreateTicket<D, P, G> {
-    /// The harness named the session: pin it durably and keep its load while it lives.
-    pub async fn settle(self, session: &SessionRef) -> Result<(), WorkerPoolError> {
-        let accounts = &self.pool.accounts;
-        let placed = match accounts
-            .pin_created(session, self.epoch, self.pending)
-            .await
-        {
-            Ok(load) => self
-                .pool
-                .place_created(session.clone(), self.profile, self.epoch, load),
-            Err(error) => Err(error),
-        };
-        accounts.create_settled(session);
-        placed
-    }
-
-    /// The harness named the session, and the create failed without keeping it.
-    pub fn abandon(self, session: &SessionRef) {
-        self.pool.accounts.create_settled(session);
-    }
-}
-
 /// A load in progress. Dropped unconfirmed, the session loses its place and its
 /// load, and can be loaded again.
 pub struct LoadTicket<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
+    _work: WorkLease,
     pool: Arc<ManagedWorkerPool<D, P, G>>,
     session: SessionRef,
     profile: AccountProfileId,
@@ -690,9 +673,13 @@ pub struct LoadTicket<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
 impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> LoadTicket<D, P, G> {
     /// The worker holds the session: it takes prompts from now on.
     pub fn confirm(mut self) -> Result<(), WorkerPoolError> {
-        let confirmed =
-            self.pool
-                .settle_load(&self.session, self.profile, self.epoch, self.attempt, true);
+        let confirmed = self.pool.settle_load(
+            &self.session,
+            self.profile,
+            self.epoch,
+            self.attempt,
+            LoadSettled::Loaded(None),
+        );
         self.settled = confirmed.is_ok();
         confirmed
     }
@@ -702,12 +689,23 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for LoadTicket<D,
     fn drop(&mut self) {
         if !self.settled {
             // Nothing to give back when the session already lost this place.
-            let _ =
-                self.pool
-                    .settle_load(&self.session, self.profile, self.epoch, self.attempt, false);
+            let _ = self.pool.settle_load(
+                &self.session,
+                self.profile,
+                self.epoch,
+                self.attempt,
+                LoadSettled::NotLoaded,
+            );
         }
     }
 }
+
+#[path = "worker_pool_create.rs"]
+mod create;
+pub use create::{CreateOnAccount, CreatePlacement, CreateTicket};
+#[path = "worker_pool_sign_in.rs"]
+mod sign_in;
+pub use sign_in::WorkerStopper;
 
 #[cfg(test)]
 #[path = "worker_pool_test.rs"]

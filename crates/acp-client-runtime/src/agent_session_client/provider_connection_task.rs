@@ -4,8 +4,8 @@ use super::{AtomicU64, ExternalProviderApprovalRefusalWarning};
 
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
-    CancellationToken, Client, Duration, ExternalProviderLaunch, ExternalProviderRuntimeError,
-    HashMap, Lines, MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
+    CancellationToken, Client, ExternalProviderLaunch, ExternalProviderRuntimeError, HashMap,
+    Lines, MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
     ProviderAuthStatusHandler, ProviderCommand, ProviderCursorCreatePlanHandler,
     ProviderCursorQuestionHandler, ProviderCursorTodoHandler, ProviderFormElicitationHandler,
     ProviderFrameObservation, ProviderRequestFallback, ProviderRequestSessionGuard,
@@ -20,7 +20,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
     pub(super) async fn initialize_with_timeout_and_mcp_servers(
         launch: ExternalProviderLaunch,
         model_picker: crate::ProviderModelPicker,
-        initialize_timeout: Duration,
+        start_wait: super::StartWait,
         configured_mcp_servers: crate::mcp_http_server::RouterMcpServers,
         request_policy: Arc<AcpRequestPolicy<P>>,
         event_sink: Arc<dyn SessionEventSink>,
@@ -32,7 +32,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             transport,
             launch.persistence_target,
             model_picker,
-            initialize_timeout,
+            start_wait,
             configured_mcp_servers,
             request_policy,
             event_sink,
@@ -51,14 +51,17 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         transport: super::provider_transport::ProviderTransport,
         persistence_target: crate::ProviderPersistenceTarget,
         model_picker: crate::ProviderModelPicker,
-        initialize_timeout: Duration,
+        start_wait: super::StartWait,
         configured_mcp_servers: crate::mcp_http_server::RouterMcpServers,
         request_policy: Arc<AcpRequestPolicy<P>>,
         event_sink: Arc<dyn SessionEventSink>,
         behavior: Arc<dyn crate::ProviderBehavior>,
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Result<Self, ExternalProviderRuntimeError> {
-        let initialize_deadline = clock.monotonic_now().after(initialize_timeout);
+        let (initialize_deadline, stopping) = match start_wait {
+            super::StartWait::AtMost(limit) => (Some(clock.monotonic_now().after(limit)), None),
+            super::StartWait::UntilStopped(stopping) => (None, Some(stopping)),
+        };
         let super::provider_transport::ProviderTransport {
             writer,
             reader,
@@ -383,7 +386,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                             foreground_retirement.cancel();
                             return Ok(());
                         }
-                        response = router_clock::timeout_at(
+                        response = within_deadline(
                             clock.as_ref(),
                             initialize_deadline,
                             initialize_provider_connection(
@@ -521,29 +524,38 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             }
         });
 
-        let (admission, base_capabilities) =
-            match router_clock::timeout_at(client_clock.as_ref(), initialize_deadline, ready_rx)
-                .await
-            {
-                Ok(Ok(Ok(admission))) => admission,
-                Ok(Ok(Err(error))) => {
-                    shutdown.cancel();
-                    let _result = task.await;
-                    return Err(error);
-                }
-                Ok(Err(_)) => {
-                    shutdown.cancel();
-                    let _result = task.await;
-                    return Err(ExternalProviderRuntimeError::Initialize(
-                        "provider connection closed before initialization".to_owned(),
-                    ));
-                }
-                Err(_) => {
-                    shutdown.cancel();
-                    let _result = task.await;
-                    return Err(ExternalProviderRuntimeError::InitializeTimeout);
-                }
-            };
+        let ready = within_deadline(client_clock.as_ref(), initialize_deadline, ready_rx);
+        let started = tokio::select! {
+            biased;
+            () = stopped(stopping) => {
+                shutdown.cancel();
+                let _result = task.await;
+                return Err(ExternalProviderRuntimeError::Initialize(
+                    "the start was stopped before the program was ready".to_owned(),
+                ));
+            }
+            started = ready => started,
+        };
+        let (admission, base_capabilities) = match started {
+            Ok(Ok(Ok(admission))) => admission,
+            Ok(Ok(Err(error))) => {
+                shutdown.cancel();
+                let _result = task.await;
+                return Err(error);
+            }
+            Ok(Err(_)) => {
+                shutdown.cancel();
+                let _result = task.await;
+                return Err(ExternalProviderRuntimeError::Initialize(
+                    "provider connection closed before initialization".to_owned(),
+                ));
+            }
+            Err(_) => {
+                shutdown.cancel();
+                let _result = task.await;
+                return Err(ExternalProviderRuntimeError::InitializeTimeout);
+            }
+        };
         Ok(Self {
             admission,
             base_capabilities,
@@ -579,5 +591,24 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             #[cfg(any(test, feature = "test-observation"))]
             test_tool_calls,
         })
+    }
+}
+
+async fn within_deadline<T: Future>(
+    clock: &dyn router_clock::RuntimeClock,
+    deadline: Option<router_clock::ClockInstant>,
+    work: T,
+) -> Result<T::Output, router_clock::WaitElapsed> {
+    match deadline {
+        Some(deadline) => router_clock::timeout_at(clock, deadline, work).await,
+        None => Ok(work.await),
+    }
+}
+
+/// Only an unlimited start can be stopped from outside.
+async fn stopped(stopping: Option<CancellationToken>) {
+    match stopping {
+        Some(stopping) => stopping.cancelled().await,
+        None => std::future::pending().await,
     }
 }

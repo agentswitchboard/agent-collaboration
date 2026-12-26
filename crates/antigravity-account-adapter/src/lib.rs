@@ -23,7 +23,7 @@ mod quota;
 mod rfc3339;
 mod session_coordinator;
 mod skill_frontmatter;
-pub use session_coordinator::{AntigravitySessionCoordinator, AntigravitySessionPool};
+pub use session_coordinator::AntigravitySessionCoordinator;
 pub use switchboard_account_machines::RuntimeState;
 #[cfg(test)]
 mod test_fixtures;
@@ -39,9 +39,11 @@ pub use clock::{AntigravityClock, ClockSleep};
 pub use error::AntigravityAdapterError;
 pub use launch_spec::{
     AGY_FORCE_FILE_TOKEN_STORAGE_ENV, AntigravityLaunchSpec, GEMINI_API_KEY_ENV,
-    STRIPPED_LAUNCH_ENV,
+    STRIPPED_LAUNCH_ENV, SignedOutLaunch, signed_out_launch,
 };
-pub use lifecycle::{AntigravityDoorLifecycleOwner, AntigravityEpochLivenessHandle};
+pub use lifecycle::{
+    AntigravityDoorLifecycleOwner, AntigravityEpochLivenessHandle, AntigravityLifecycleFences,
+};
 pub use profile_directory::{
     AntigravityDirectoryLockGuard, AntigravityHomeManager, AntigravityProfileHome,
 };

@@ -32,4 +32,8 @@ pub trait SessionLoadFences: Send + Sync {
     fn close_session(&self, session: &SessionRef);
     /// The worker's epoch dies with backoff, and every session on it needs a load.
     fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch);
+    /// The pool stopped the worker itself. The same as an exit, without the backoff.
+    fn worker_stopped(&self, profile_id: AccountProfileId, epoch: DoorEpoch);
+    /// While an account signs in, no new session is created on it.
+    fn set_signing_in(&self, profile_id: AccountProfileId, signing_in: bool);
 }

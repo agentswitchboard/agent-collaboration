@@ -353,6 +353,41 @@ impl ProfileSignIn for Ports {
     }
 }
 
+/// Runs `change` while no worker uses the account's login. The sign-in may be cancelled
+/// for as long as it waits for running work. Once `change` runs, it ends itself.
+async fn while_no_worker_runs<T: Send>(
+    runtime: &HarnessAccountsRuntime,
+    profile: &AccountProfile,
+    stop: &CancellationToken,
+    change: impl Future<Output = Result<T, Failure>> + Send,
+) -> Result<T, Failure> {
+    let slot = match profile.harness {
+        Kind::Claude => &runtime.claude_login_changes,
+        Kind::Antigravity => &runtime.antigravity_login_changes,
+        // A Codex account has no worker of its own yet.
+        Kind::Codex | Kind::Cursor | Kind::GrokBuild => return change.await,
+    };
+    let changing = CancellationToken::new();
+    let changed = slot.change(profile.profile_id, async {
+        changing.cancel();
+        change.await
+    });
+    let cancelled = async {
+        stop.cancelled().await;
+        if changing.is_cancelled() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = cancelled => Err(Failure::Rejected),
+        changed = changed => changed.map_err(|error| {
+            tracing::warn!(%error, "the login of an account was not changed");
+            Failure::Rejected
+        })?,
+    }
+}
+
 impl SignInSession for Session {
     fn cancel(self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
@@ -389,14 +424,14 @@ impl SignInSession for Session {
                     .map(|s| s.expose_secret())
                     .ok_or(Failure::Rejected)
             };
-            let mut restore = None;
             let work = async {
+                let mut restore = None;
                 match login {
                     Login::Device(child) => {
                         return child
                             .finish_until(stop.cancelled())
                             .await
-                            .map(|probe| (probe, None))
+                            .map(|probe| (probe, None, None))
                             .map_err(|_| Failure::Rejected);
                     }
                     Login::Claude(child) => child
@@ -421,7 +456,7 @@ impl SignInSession for Session {
                                 .await
                                 .map_err(codex)?;
                             return CodexHomeManager::confirm_api_key_sign_in(profile)
-                                .map(|probe| (probe, Some(guard)))
+                                .map(|probe| (probe, Some(guard), None))
                                 .map_err(|_| Failure::Unconfirmed);
                         }
                         let token = HarnessToken::copy_from(code()?).ok_or(Failure::Rejected)?;
@@ -466,9 +501,10 @@ impl SignInSession for Session {
                         _ => Err(Failure::UnsupportedHarness),
                     }
                 };
-                tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result.map(|probe|(probe,None))}
+                tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result.map(|probe|(probe,None,restore))}
             };
-            let (probe, guard) = work.await?;
+            let (probe, guard, restore) =
+                Box::pin(while_no_worker_runs(runtime, profile, &stop, work)).await?;
             match probe {
                 AuthProbeResult::Authenticated { local_digest, .. } => Ok(SignInResult {
                     principal: local_digest,

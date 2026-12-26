@@ -4,8 +4,8 @@
     reason = "Fixture setup and port assertions abort on unexpected errors."
 )]
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, HarnessAccountsRuntime, HarnessDefaultHomes,
-    ProviderSessionAccountPinStore,
+    AccountPoolForTest, CollaborationRuntime, CollaborationRuntimeInputs, HarnessAccountsRuntime,
+    HarnessDefaultHomes, LaunchForTest, ProgramForTest, ProviderSessionAccountPinStore,
 };
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
 use router_clock::ManualClock;
@@ -22,6 +22,7 @@ mod antigravity_provider_binding;
 mod antigravity_session_life;
 mod claude_accounts;
 mod claude_launch_environment;
+mod claude_live_exhaustion;
 mod claude_provider_binding;
 mod claude_session_life;
 mod claude_startup;
@@ -32,6 +33,7 @@ mod cursor_startup;
 mod delivery;
 mod five_harness_conformance;
 mod legacy_failure_modes;
+mod managed_account_sessions;
 mod managed_profiles;
 mod managed_starts;
 mod older_sessions;
@@ -43,6 +45,20 @@ async fn wait_for_account_state(description: &str, mut reached: impl AsyncFnMut(
     while !reached().await {
         tokio::task::yield_now().await;
     }
+}
+
+/// A load or create that waits out the one second pause after a crash.
+async fn after_the_crash_pause<T>(clock: &ManualClock, work: impl Future<Output = T>) -> T {
+    use router_clock::RuntimeClock as _;
+    let pause_ends = clock.monotonic_now() + Duration::from_secs(1);
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        _ = &mut work => panic!("it did not wait for the pause"),
+        () = clock.not_due_check_now(pause_ends) => {}
+    }
+    clock.advance(Duration::from_secs(1)).unwrap();
+    work.await
 }
 
 fn key(value: u8) -> AccountProfileId {
@@ -222,6 +238,23 @@ impl Fixture {
         )
         .await
         .unwrap()
+    }
+    async fn accounts(&self) -> Arc<HarnessAccountsRuntime<Registry, Arc<Events>>> {
+        Arc::new(self.runtime(Arc::new(Events::default())).await)
+    }
+    /// The owner's accounts of the fixture's own harness, as their endpoint holds them.
+    fn pool<R: AccountAdapterRegistry + 'static, H: AccountRouterHookPort + 'static>(
+        &self,
+        runtime: &Arc<HarnessAccountsRuntime<R, H>>,
+    ) -> AccountPoolForTest {
+        self.pool_of(runtime, &self.owner)
+    }
+    fn pool_of<R: AccountAdapterRegistry + 'static, H: AccountRouterHookPort + 'static>(
+        &self,
+        runtime: &Arc<HarnessAccountsRuntime<R, H>>,
+        person: &PersonId,
+    ) -> AccountPoolForTest {
+        AccountPoolForTest::new(runtime, self.scope.harness, person, self.clock.clone())
     }
     /// A session on the endpoint of the fixture's own harness.
     async fn record(&self, name: &str, parent: Option<&str>) -> SessionRef {

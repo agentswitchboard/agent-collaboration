@@ -5,7 +5,7 @@ mod create_reply;
 
 use super::SessionOwnerDoor;
 use super::recovery::{CallsStopGuard, run_supervised_attempt};
-use crate::session_authority::ReservationHandle;
+use crate::session_authority::PlaceCreatedSession;
 use crate::session_authority::{ProviderLaunchRegistration, RegistrationFailure};
 use crate::session_mcp_token_port::PendingCreateTokenGuard;
 use crate::session_owner_task::{
@@ -69,7 +69,7 @@ pub enum OwnerCreateFailure {
 }
 
 struct ProvisionalCreate {
-    reservation: Option<std::sync::Weak<dyn ReservationHandle>>,
+    place_created: Option<PlaceCreatedSession>,
     door: std::sync::Weak<SessionOwnerDoor>,
     endpoint: EndpointRef,
     operation: OperationId,
@@ -127,7 +127,7 @@ impl SessionOwnerDoor {
         work_roots: ProviderWorkRoots,
         registration: Option<ProviderLaunchRegistration>,
         mcp_token_custody: Option<PendingCreateTokenGuard>,
-        reservation: Option<std::sync::Weak<dyn ReservationHandle>>,
+        place_created: Option<PlaceCreatedSession>,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         // A create can adopt its session after retirement starts. Count it before
         // checking retirement so the save wait cannot miss its last publications.
@@ -156,7 +156,7 @@ impl SessionOwnerDoor {
         let (adoption, mut adopted) = oneshot::channel();
         let ports = ProvisionalCreate {
             adoption: Some(adoption),
-            reservation,
+            place_created,
             door: Arc::downgrade(self),
             endpoint,
             operation,
@@ -258,7 +258,7 @@ impl ProvisionalCreate {
             })
             .transpose()?;
         let reply = Box::new(CreateOpeningReply {
-            reservation: self.reservation.take(),
+            place_created: self.place_created.take(),
             operation,
             completion,
             prepared: self.prepared.clone(),

@@ -1,6 +1,10 @@
 //! Managed Antigravity through Host startup, native probes and ACP initialization.
 pub(super) use super::claude_startup::owner;
-use super::{claude_startup::HostHome, *};
+use super::{
+    antigravity_session_life::try_create,
+    claude_startup::{Boot, HostHome},
+    *,
+};
 use antigravity_account_adapter::RuntimeState;
 use codex_router_host::{ExternalProviderLaunchBinding, ExternalProviderStartup};
 use collaboration_client::CollaborationClient;
@@ -11,29 +15,10 @@ use switchboard_account_store::AccountStore;
 /// Which fixture agent the wrapper starts.
 #[derive(Clone, Copy)]
 pub(super) enum Agent {
-    Starts,
     /// Serves sessions and keeps them in the account folder.
     KeepsSessions,
     FailsToInitialize,
     Missing,
-}
-
-pub(super) struct Boot {
-    home: HostHome,
-    pub(super) root: PathBuf,
-    pub(super) client: CollaborationClient,
-    pub(super) runtime: CollaborationRuntime,
-    pub(super) available: bool,
-    /// The environment the launched child saw, if a child was launched.
-    child_environment: Option<Vec<(String, String)>>,
-}
-
-impl Boot {
-    /// Stop this run of the Host, keeping its directories for the next one.
-    pub(super) async fn stop(self) -> HostHome {
-        self.runtime.shutdown().await.unwrap();
-        self.home
-    }
 }
 
 pub(super) fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
@@ -53,11 +38,14 @@ pub(super) fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
     }
 }
 
+/// What `agy usage --json` tells about an account that nobody used yet.
+const UNUSED_ACCOUNT: &str =
+    r#"{"groups":[{"buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":1}]}]}"#;
+
 /// Record both the CLI probe and worker inputs before running the fixture agent.
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let mode = match agent {
-        Agent::Starts => Some("startup"),
         Agent::FailsToInitialize => Some("failure"),
         Agent::KeepsSessions => None,
         Agent::Missing => return root.join("absent-agy"),
@@ -88,10 +76,15 @@ if [ "$1 $2" = "login --status" ]; then
     echo "Signed in as synthetic-user (Google OAuth)"
     exit 0
 fi
+if [ "$1 $2" = "usage --json" ]; then
+    echo '{usage}'
+    exit 0
+fi
 printf '%s\n' "$0" "$@" > '{root}/arguments'
 {record}
 exec '{fixture}' "$@"
 "#,
+            usage = UNUSED_ACCOUNT,
             root = root.display(),
             fixture = fixture.display()
         ),
@@ -129,7 +122,7 @@ pub(super) async fn boot_in(
     host_owner: Option<PersonId>,
     agent: Agent,
 ) -> Boot {
-    let root = home.root.clone();
+    let (root, clock) = (home.root.clone(), home.clock.clone());
     let service = &home.service;
     if !profiles.is_empty() {
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
@@ -172,7 +165,7 @@ pub(super) async fn boot_in(
                 message_board::HumanId::try_from(person.as_str().to_owned()).unwrap()
             }),
         },
-        home.clock.clone(),
+        clock.clone(),
         accounts.then(|| root.clone()),
         vec![ExternalProviderStartup::Launch(binding)],
     )
@@ -196,6 +189,7 @@ pub(super) async fn boot_in(
     Boot {
         home,
         root,
+        clock,
         client,
         runtime,
         available,
@@ -274,11 +268,21 @@ async fn ambient_launch_child() {
         true,
         std::slice::from_ref(&profile),
         Some(owner()),
-        Agent::Starts,
+        Agent::KeepsSessions,
     )
     .await;
     assert!(boot.available);
-    let child = boot.child_environment.as_deref().unwrap();
+    // The program that told its capabilities ran in an empty home of its own, now deleted.
+    let signed_out = boot.child_environment.as_deref().unwrap();
+    let empty_home = boot.root.join("capability-home-antigravity");
+    assert_eq!(value(signed_out, "HOME"), empty_home.to_str());
+    for (name, _) in CANARIES {
+        assert!(value(signed_out, name).is_none(), "{name} leaked");
+    }
+    assert!(!empty_home.exists());
+    try_create(&boot).await.unwrap();
+    let child = recorded_environment(&boot.root.join("child-env")).unwrap();
+    let child = child.as_slice();
     let probe_environment = recorded_environment(&boot.root.join("probe-env")).unwrap();
     for environment in [child, probe_environment.as_slice()] {
         for (name, _) in CANARIES {
@@ -346,21 +350,22 @@ async fn ambient_launch_child() {
 }
 
 #[tokio::test]
-async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
+async fn retiring_a_worker_invalidates_its_confirmed_epoch() {
     let profile = antigravity_profile(3, owner());
     let boot = boot(
         true,
         std::slice::from_ref(&profile),
         Some(owner()),
-        Agent::Starts,
+        Agent::KeepsSessions,
     )
     .await;
     assert!(boot.available);
+    try_create(&boot).await.unwrap();
     let accounts = boot.runtime.harness_accounts().unwrap();
     let Some(RuntimeState::Ready { epoch }) =
         accounts.antigravity_door_state(profile.profile_id).unwrap()
     else {
-        panic!("the boot worker never confirmed its epoch");
+        panic!("the worker never confirmed its epoch");
     };
     let client =
         CollaborationClient::connect(boot.home.service.path(), "antigravity-retirement", "1")
@@ -396,7 +401,7 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
 }
 
 #[tokio::test]
-async fn a_worker_that_fails_to_initialize_backs_its_account_door_off() {
+async fn a_program_that_fails_to_initialize_leaves_the_endpoint_closed_and_no_account_touched() {
     let profile = antigravity_profile(3, owner());
     let boot = boot(
         true,
@@ -409,15 +414,15 @@ async fn a_worker_that_fails_to_initialize_backs_its_account_door_off() {
     let environment = boot.child_environment.as_deref().unwrap();
     assert_eq!(value(environment, "GEMINI_API_KEY"), None);
     let accounts = boot.runtime.harness_accounts().unwrap();
-    assert!(matches!(
-        accounts.antigravity_door_state(profile.profile_id).unwrap(),
-        Some(antigravity_account_adapter::RuntimeState::Unhealthy { .. })
-    ));
+    let state = accounts.antigravity_door_state(profile.profile_id).unwrap();
+    assert_eq!(state, None);
     boot.runtime.shutdown().await.unwrap();
 }
 
+/// The endpoint opens for the account that is signed in later. Without an owner there is
+/// nobody whose account it could be.
 #[tokio::test]
-async fn without_a_usable_owner_profile_antigravity_is_unavailable_and_never_launched() {
+async fn without_a_usable_account_antigravity_opens_and_runs_no_worker() {
     let someone_else: PersonId = String::from(key(9)).parse().unwrap();
     let cases: [(&str, Vec<AccountProfile>, Option<PersonId>); 3] = [
         ("missing", Vec::new(), Some(owner())),
@@ -429,12 +434,17 @@ async fn without_a_usable_owner_profile_antigravity_is_unavailable_and_never_lau
         ("no owner", vec![antigravity_profile(3, owner())], None),
     ];
     for (case, profiles, host_owner) in cases {
-        let boot = boot(true, &profiles, host_owner, Agent::Starts).await;
-        assert!(!boot.available, "{case}");
-        assert!(
-            boot.child_environment.is_none(),
-            "{case}: a child was launched"
-        );
+        let owned = host_owner.is_some();
+        let boot = boot(true, &profiles, host_owner, Agent::KeepsSessions).await;
+        assert_eq!(boot.available, owned, "{case}");
+        assert_eq!(boot.child_environment.is_some(), owned, "{case}");
+        if owned {
+            let refused = try_create(&boot).await.unwrap_err();
+            assert!(
+                refused.contains("No account can be used now"),
+                "{case}: {refused}"
+            );
+        }
         let accounts = boot.runtime.harness_accounts().unwrap();
         for profile in &profiles {
             assert_eq!(
@@ -468,36 +478,4 @@ async fn a_missing_relative_executable_never_falls_back_to_legacy() {
         None
     );
     boot.runtime.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_codex_endpoint_cannot_take_an_antigravity_pin() {
-    let mut f = Fixture::new().await;
-    f.scope.harness = AccountHarnessKind::Antigravity;
-    let runtime = f.runtime(Arc::new(Events::default())).await;
-    runtime
-        .controller()
-        .store()
-        .save_profile(&f.profile(3))
-        .await
-        .unwrap();
-    let session = f.record_on("codex-local", "wrong-endpoint", None).await;
-    let sessions = [session.clone()];
-    let request = f.request(&sessions);
-    for result in [
-        runtime
-            .select_and_pin_antigravity_session(&request, &session, None)
-            .await,
-        runtime
-            .restore_pinned_antigravity_session(&request, &session)
-            .await,
-    ] {
-        assert!(matches!(
-            result,
-            Err(codex_router_host::HarnessAccountsError::Controller(
-                ControllerError::Port(AdapterPortError::NotSupported)
-            ))
-        ));
-    }
-    assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), None);
 }

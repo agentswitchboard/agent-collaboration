@@ -220,27 +220,6 @@ impl Journey {
         }
     }
 
-    async fn key(&self) -> String {
-        let organization = self
-            .central
-            .host
-            .central(&self.central.organization_id)
-            .await
-            .expect("organization");
-        let rows = organization
-            .runtime()
-            .statement_host()
-            .read(Statement {
-                sql: "SELECT ml_dsa_65_public_key_b64 FROM machine_handoff_keys WHERE machine_id=?",
-                args: vec![SqlValue::Text(self.machine.as_str().into())],
-            })
-            .await
-            .expect("read key");
-        let Some(SqlValue::Text(key)) = rows.rows.first().and_then(|row| row.first()) else {
-            panic!("missing key")
-        };
-        key.clone()
-    }
     async fn complete(&self, harness: &str, method: &str, serial: u32) {
         let label = format!("fixture-{serial}");
         let (id, challenge) = self.challenge(harness, method, &label, serial).await;
@@ -269,7 +248,7 @@ impl Journey {
             Challenge::LocalCliInstruction { .. } => panic!("local hint escaped"),
         };
         let envelope = switchboard_harness_account_link::test_support::answer(
-            &self.key().await,
+            &machine_handoff_key(&self.central, &self.machine).await,
             &challenge,
             secret,
         )

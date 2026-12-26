@@ -14,40 +14,6 @@ fn refused_as_wrong_provider<T>(result: Result<T, HarnessAccountsError>) -> bool
 }
 
 #[tokio::test]
-async fn a_claude_profile_never_pins_onto_a_codex_session() {
-    let mut f = Fixture::new().await;
-    f.scope.harness = AccountHarnessKind::Claude;
-    let runtime = f.runtime(Arc::new(Events::default())).await;
-    runtime
-        .controller()
-        .store()
-        .save_profile(&f.profile(3))
-        .await
-        .unwrap();
-    let codex_session = f.record_on("codex-local", "codex-one", None).await;
-    let sessions = [codex_session.clone()];
-    let req = f.request(&sessions);
-    assert!(refused_as_wrong_provider(
-        runtime
-            .select_and_pin_claude_session(&req, &codex_session, None)
-            .await
-    ));
-    assert!(refused_as_wrong_provider(
-        runtime
-            .restore_pinned_claude_session(&req, &codex_session)
-            .await
-    ));
-    assert_eq!(f.pins.pinned_profile(&codex_session).await.unwrap(), None);
-    let claude_session = f.record("claude-one", None).await;
-    let sessions = [claude_session.clone()];
-    let (id, _, _guard) = runtime
-        .select_and_pin_claude_session(&f.request(&sessions), &claude_session, None)
-        .await
-        .unwrap();
-    assert_eq!(id, key(3));
-}
-
-#[tokio::test]
 async fn a_codex_profile_never_pins_onto_a_claude_session_and_a_stray_pin_is_not_honoured() {
     let f = Fixture::new().await;
     let runtime = f.runtime(Arc::new(Events::default())).await;
@@ -113,20 +79,23 @@ async fn a_failed_claude_door_start_backs_the_profile_out_of_selection_until_its
     let mut f = Fixture::new().await;
     f.scope.harness = AccountHarnessKind::Claude;
     let captured = Arc::new(std::sync::Mutex::new(None));
-    let runtime = HarnessAccountsRuntime::compose(
-        &f.root,
-        &f.default_homes(),
-        f.clock.clone(),
-        f.pins.clone(),
-        Arc::new(Events::default()),
-        |adapters| {
-            let registry = HostAccountAdapterRegistry::new(adapters);
-            *captured.lock().unwrap() = Some(registry.clone());
-            SignedInDoors(registry)
-        },
-    )
-    .await
-    .unwrap();
+    let runtime = Arc::new(
+        HarnessAccountsRuntime::compose(
+            &f.root,
+            &f.default_homes(),
+            f.clock.clone(),
+            f.pins.clone(),
+            Arc::new(Events::default()),
+            |adapters| {
+                let registry = HostAccountAdapterRegistry::new(adapters);
+                *captured.lock().unwrap() = Some(registry.clone());
+                SignedInDoors(registry)
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let pool = f.pool(&runtime);
     let registry = captured.lock().unwrap().clone().unwrap();
     // The signed-in registry double admits the profile. Missing sealed material
     // must fail launch and put the actual door into backoff.
@@ -147,24 +116,16 @@ async fn a_failed_claude_door_start_backs_the_profile_out_of_selection_until_its
         f.record("first", None).await,
         f.record("second", None).await,
     ];
-    let req = f.request(&sessions);
-    assert!(matches!(
-        runtime
-            .select_and_pin_claude_session(&req, &sessions[0], None)
-            .await,
-        Err(HarnessAccountsError::ClaudeAdapter(
-            claude_account_adapter::ClaudeAdapterError::MissingCredential
-        ))
-    ));
+    let missing = claude_account_adapter::ClaudeAdapterError::MissingCredential.to_string();
+    let refused = pool.create(&sessions[0]).await.err().unwrap().to_string();
+    assert!(refused.contains(&missing), "{refused}");
     let cooling = registry.runtime_status(&profile).await.unwrap();
     assert!(!cooling.runtime_alive);
     assert_eq!(cooling.cooldown_until_ms, Some(1_100));
-    assert!(matches!(
-        runtime
-            .select_and_pin_claude_session(&req, &sessions[1], None)
-            .await,
-        Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::NoneAvailable(_))
-    ));
+    // The next create waits for the backoff to end, and is not refused for it.
+    let next = after_the_crash_pause(&f.clock, pool.create(&sessions[1])).await;
+    let next = next.err().unwrap().to_string();
+    assert!(next.contains(&missing), "{next}");
     assert_eq!(f.pins.pinned_profile(&sessions[1]).await.unwrap(), None);
     f.clock.advance(Duration::from_secs(1)).unwrap();
     let recovered = registry.runtime_status(&profile).await.unwrap();

@@ -104,6 +104,38 @@ pub(crate) fn build_launch_spec(
     })
 }
 
+/// The arguments and environment of an `agy acp` in an empty folder without an account,
+/// started only to learn what it can do. It sees neither the user's home nor a credential.
+pub fn signed_out_launch(
+    folder: &Path,
+    configured: &[(String, String)],
+    ambient: &[(String, String)],
+) -> Result<SignedOutLaunch, Error> {
+    let arguments = acp_arguments(&folder.join("gemini"))?;
+    let home = folder.to_str().ok_or(Error::InvalidProfileDirectory {
+        reason: "folder is not UTF-8",
+    })?;
+    let ambient = ambient
+        .iter()
+        .filter(|(name, _)| SIGNED_OUT_AMBIENT.contains(&name.as_str()));
+    let mut environment = provider_environment(ambient.chain(configured).cloned());
+    environment.insert("HOME".to_owned(), home.to_owned());
+    environment.insert(AGY_FORCE_FILE_TOKEN_STORAGE_ENV.to_owned(), "1".to_owned());
+    Ok(SignedOutLaunch {
+        arguments,
+        environment: environment.into_iter().collect(),
+    })
+}
+
+/// What a program needs from the Host to run at all.
+const SIGNED_OUT_AMBIENT: [&str; 5] = ["PATH", "LANG", "LC_ALL", "TMPDIR", "USER"];
+
+#[derive(Debug)]
+pub struct SignedOutLaunch {
+    pub arguments: Vec<String>,
+    pub environment: Vec<(String, String)>,
+}
+
 impl AntigravityLaunchSpec {
     /// Owned by the ACP behavior until the worker connection closes.
     pub fn acp_api_key(&self) -> Option<zeroize::Zeroizing<String>> {

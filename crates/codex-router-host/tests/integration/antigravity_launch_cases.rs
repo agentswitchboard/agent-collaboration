@@ -109,7 +109,7 @@ async fn start_isolated_host(path: &Path) -> (CollaborationRuntime, Collaboratio
     (host, client)
 }
 
-async fn insert_unpinned_session(rig: &Rig, pinned: &SessionRef) -> SessionRef {
+pub(super) async fn insert_unpinned_session(rig: &Rig, pinned: &SessionRef) -> SessionRef {
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new().filename(rig.path().join("provider-operations.sqlite")),
     )

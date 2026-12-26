@@ -1,4 +1,6 @@
-use switchboard_account_contracts::{AccountProfileId, AdapterPortError, DoorEpoch};
+use switchboard_account_contracts::{
+    AccountProfileId, AdapterPortError, DoorEpoch, SessionFenceError,
+};
 use switchboard_credential_custody::CustodyError;
 use workspace_ids::SessionRef;
 
@@ -57,6 +59,34 @@ pub enum AntigravityAdapterError {
     WorkspaceSync(#[from] switchboard_workspace_extensions::skill_projection::SkillProjectionError),
     #[error("Antigravity profile filesystem operation failed")]
     Io(#[from] std::io::Error),
+}
+
+impl From<AntigravityAdapterError> for SessionFenceError {
+    fn from(error: AntigravityAdapterError) -> Self {
+        use AntigravityAdapterError as E;
+        match error {
+            E::StaleDoorEpoch { .. } => Self::StaleEpoch,
+            E::PinnedSessionFenced { .. } | E::PinnedProfileMismatch { .. } => Self::Fenced,
+            E::Busy(_)
+            | E::WrongHarness
+            | E::GeminiDirectoryOverlap
+            | E::InvalidProfileDirectory { .. }
+            | E::DirectoryLockBusy
+            | E::OwnerMismatch
+            | E::AuthMethodMismatch
+            | E::MissingApiKey
+            | E::InvalidProbeOutput { .. }
+            | E::MalformedUsage { .. }
+            | E::InvalidTimestamp
+            | E::CliUnavailable
+            | E::CliTimedOut
+            | E::Custody(_)
+            | E::NoEligibleProfile
+            | E::DoorUnavailable
+            | E::WorkspaceSync(_)
+            | E::Io(_) => Self::Unavailable,
+        }
+    }
 }
 
 impl From<AntigravityAdapterError> for AdapterPortError {

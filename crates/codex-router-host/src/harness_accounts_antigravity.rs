@@ -2,71 +2,16 @@
 use crate::{
     HarnessAccountsError, HarnessAccountsRuntime,
     harness_accounts_antigravity_compose::AntigravityCoordinator,
-    harness_accounts_error::selection_refusal, harness_accounts_managed::ManagedHarness,
-    harness_accounts_startup::harness_launch_ambient,
+    harness_accounts_managed::ManagedHarness, harness_accounts_startup::harness_launch_ambient,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
-use antigravity_account_adapter::{
-    AntigravityAdapterError, AntigravityEpochLivenessHandle, AntigravityLaunchSpec,
-    AntigravitySessionPool, RuntimeState,
-};
+use antigravity_account_adapter::{AntigravityAdapterError, AntigravityLaunchSpec, RuntimeState};
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookPort, DoorEpoch, PersonId,
+    AccountHarnessKind, AccountProfileId, AccountProfileStorePort, AccountRouterHookPort,
+    DoorEpoch, PersonId,
 };
-use switchboard_account_controller::{AccountAdapterRegistry, PoolRequest, ReservationGuard};
+use switchboard_account_controller::AccountAdapterRegistry;
 use workspace_ids::SessionRef;
-
-type AntigravityLaunch = (AccountProfileId, AntigravityLaunchSpec, ReservationGuard);
-
-struct SessionPool<'a, R, H> {
-    runtime: &'a HarnessAccountsRuntime<R, H>,
-    request: &'a PoolRequest<'a>,
-}
-impl<'a, R, H> SessionPool<'a, R, H> {
-    fn scoped(runtime: &'a HarnessAccountsRuntime<R, H>, request: &'a PoolRequest<'a>) -> Self {
-        Self { runtime, request }
-    }
-}
-impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> AntigravitySessionPool
-    for SessionPool<'_, R, H>
-{
-    type Guard = ReservationGuard;
-    type Error = HarnessAccountsError;
-    fn harness(&self) -> AccountHarnessKind {
-        self.request.scope.harness
-    }
-    fn requester(&self) -> &PersonId {
-        self.request.requester
-    }
-    async fn select_new(
-        &self,
-        session: &SessionRef,
-        previous: Option<AccountProfileId>,
-    ) -> Result<(AccountProfileId, Self::Guard), Self::Error> {
-        self.runtime
-            .controller()
-            .select_and_pin_new_session(self.request, session, previous, true)
-            .await
-            .map_err(|err| selection_refusal(self.request, err))
-    }
-    async fn acquire_pin(
-        &self,
-        session: &SessionRef,
-    ) -> Result<(AccountProfileId, Self::Guard), Self::Error> {
-        Ok(self
-            .runtime
-            .controller()
-            .acquire_pinned_session(self.request, session, true)
-            .await?)
-    }
-    async fn load_profile(
-        &self,
-        id: AccountProfileId,
-    ) -> Result<Option<AccountProfile>, Self::Error> {
-        Ok(self.runtime.controller().store().load_profile(id).await?)
-    }
-}
 
 impl ManagedHarness for AntigravityCoordinator {
     const KIND: AccountHarnessKind = AccountHarnessKind::Antigravity;
@@ -76,14 +21,6 @@ impl ManagedHarness for AntigravityCoordinator {
     }
     fn active_sessions(&self) -> Result<Vec<SessionRef>, HarnessAccountsError> {
         Ok(self.active_sessions()?)
-    }
-    fn attach_created(
-        &self,
-        session: &SessionRef,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), HarnessAccountsError> {
-        Ok(self.attach_created_session(session, id, epoch)?)
     }
     fn check_live(
         &self,
@@ -102,73 +39,34 @@ impl ManagedHarness for AntigravityCoordinator {
 }
 
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime<R, H> {
-    pub async fn select_and_pin_antigravity_session(
-        &self,
-        request: &PoolRequest<'_>,
-        session: &SessionRef,
-        previous: Option<AccountProfileId>,
-    ) -> Result<AntigravityLaunch, HarnessAccountsError> {
-        self.antigravity
-            .select_and_pin(&SessionPool::scoped(self, request), session, previous)
-            .await
-    }
-
-    pub async fn restore_pinned_antigravity_session(
-        &self,
-        request: &PoolRequest<'_>,
-        session: &SessionRef,
-    ) -> Result<AntigravityLaunch, HarnessAccountsError> {
-        self.antigravity
-            .restore_pinned(&SessionPool::scoped(self, request), session)
-            .await
-    }
-
-    pub fn confirm_antigravity_launch(
-        &self,
-        session: &SessionRef,
-        spec: &AntigravityLaunchSpec,
-    ) -> Result<AntigravityEpochLivenessHandle, AntigravityAdapterError> {
-        let live = self.antigravity.confirm_launch(session, spec)?;
-        self.controller().door_ready(spec.profile_id, spec.epoch);
-        Ok(live)
-    }
-    pub fn fail_antigravity_launch(
-        &self,
-        session: &SessionRef,
-        spec: &AntigravityLaunchSpec,
-    ) -> Result<(), AntigravityAdapterError> {
-        self.antigravity.fail_launch(session, spec)
-    }
-
-    pub(crate) async fn prepare_antigravity_startup_door(
+    /// The worker `id` needs when none is running for it.
+    pub(crate) async fn prepare_antigravity_worker_launch(
         &self,
         owner: &PersonId,
-        executable: std::path::PathBuf,
+        id: AccountProfileId,
     ) -> Result<AntigravityLaunchSpec, HarnessAccountsError> {
-        self.antigravity
-            .adapter()
-            .bind_provider_executable(executable)?;
-        let profiles = self
+        let profile = self
             .controller()
             .store()
-            .list_profiles(AccountHarnessKind::Antigravity)
-            .await?;
+            .load_profile(id)
+            .await?
+            .ok_or(AntigravityAdapterError::NoEligibleProfile)?;
         Ok(self
             .antigravity
-            .prepare_startup_door(&profiles, owner)
+            .prepare_worker_launch(&profile, owner)
             .await?)
     }
 
-    pub(crate) fn confirm_antigravity_startup_door_ready(
+    pub(crate) fn confirm_antigravity_worker_ready(
         &self,
         spec: &AntigravityLaunchSpec,
     ) -> Result<(), AntigravityAdapterError> {
-        self.antigravity.confirm_startup_door_ready(spec)?;
+        self.antigravity.confirm_worker_ready(spec)?;
         self.controller().door_ready(spec.profile_id, spec.epoch);
         Ok(())
     }
 
-    pub(crate) fn fail_antigravity_door_start(
+    pub(crate) fn record_antigravity_worker_start_failure(
         &self,
         id: AccountProfileId,
         epoch: DoorEpoch,
@@ -181,14 +79,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     ) -> Result<Option<RuntimeState>, AntigravityAdapterError> {
         self.antigravity.door_state(id)
     }
-    pub fn on_antigravity_door_crashed(
-        &self,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), AntigravityAdapterError> {
-        self.antigravity.on_door_crashed(id, epoch)
-    }
-
     pub fn validate_antigravity_prompt_dispatch(
         &self,
         session: &SessionRef,

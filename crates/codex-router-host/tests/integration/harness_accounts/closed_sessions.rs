@@ -9,7 +9,7 @@ use collaboration_protocol::{OperationId, SessionRef as Target};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_store_contracts::{SessionCommandRefusal, SessionDesiredState};
 
-async fn save_state(boot: &Boot, target: &Target, state: SessionDesiredState) {
+pub(super) async fn save_state(boot: &Boot, target: &Target, state: SessionDesiredState) {
     let mut store = ProviderOperationStore::open(&database(&boot.home))
         .await
         .unwrap();
@@ -46,7 +46,11 @@ fn database(home: &HostHome) -> PathBuf {
 
 /// Load and prompt through the client, and the door that deliveries, schedules and compact
 /// take without a load operation.
-async fn refused_everywhere(boot: &Boot, target: &Target, reason: SessionCommandRefusal) {
+pub(super) async fn refused_everywhere(
+    boot: &Boot,
+    target: &Target,
+    reason: SessionCommandRefusal,
+) {
     let reason = reason.to_string();
     for (path, answer) in [
         ("load", load(boot, target).await),
@@ -128,7 +132,6 @@ async fn a_closed_session_starts_no_worker_after_a_restart_and_opens_on_its_own_
         .unwrap();
     let home = live.stop().await;
 
-    // This run boots on the other account, so the first has no worker of its own yet.
     let cold = boot_in(
         home,
         true,

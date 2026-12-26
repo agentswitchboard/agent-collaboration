@@ -301,6 +301,8 @@ mod account_exhaustion_notice_bridge;
 pub use account_exhaustion_notice_bridge::{
     AccountExhaustionNoticeBridge, MessageUnitExhaustionDelivery,
 };
+mod antigravity_managed_workers;
+mod capability_home;
 mod claude_account_startup;
 mod claude_managed_workers;
 mod claude_workspace_plugins;
@@ -313,6 +315,10 @@ mod harness_accounts_error;
 mod harness_accounts_managed;
 mod harness_accounts_startup;
 mod harness_default_homes;
+#[cfg(feature = "runtime-test-support")]
+mod managed_account_pool_test_support;
+mod managed_login_change;
+mod managed_worker_start;
 pub use harness_accounts_error::HarnessAccountsError;
 pub use harness_default_homes::HarnessDefaultHomes;
 mod harness_accounts_grok;
@@ -322,5 +328,7 @@ pub use harness_accounts_composition::{
     HarnessAccountsRuntime, HarnessCliPaths, HostAccountAdapterRegistry, HostAccountAdapters,
 };
 
+#[cfg(feature = "runtime-test-support")]
+pub use managed_account_pool_test_support::{AccountPoolForTest, LaunchForTest, ProgramForTest};
 #[cfg(feature = "runtime-test-support")]
 pub use provider_cache_warm::WarmAccountPinGate;

@@ -18,6 +18,7 @@ use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::{SessionCommandRefusal, SessionDesiredState};
 
 struct Accounts {
+    harness: AccountHarnessKind,
     stack: V10Stack,
     client: Option<CollaborationClient>,
 }
@@ -27,7 +28,7 @@ fn account_id() -> AccountProfileId {
 }
 
 impl Accounts {
-    async fn new() -> Self {
+    async fn new(harness: AccountHarnessKind) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("clock")));
         let central = central_with_ticket_key(clock.clone()).await;
         let root = tempfile::Builder::new()
@@ -48,18 +49,35 @@ impl Accounts {
         )
         .await;
         Self {
+            harness,
             stack,
             client: None,
         }
     }
 
-    /// The Claude program of the older-session journeys, and the sign-in it is asked for.
+    /// A create on the endpoint of this Host's harness, as the operator makes it.
+    async fn create(&self, operation: &str) -> SessionRef {
+        super::super::live_session::create_on(
+            self.harness.canonical_endpoint_id(),
+            &self.stack.supervisor(),
+            &self.stack.session,
+            self.stack.work_directory(),
+            self.stack.owner(),
+            operation,
+            None,
+        )
+        .await
+    }
+
+    /// The Claude program of the older-session journeys, and the sign-in it is asked for. A
+    /// new sign-in is the person of the file `person`, and notes whether a worker ran then.
     fn launch(&self) -> (codex_router_host::ExternalProviderStartup, PathBuf) {
         let root = &self.stack.router_root;
         let claude = root.join("claude");
         fs::write(
             &claude,
-            "#!/bin/sh\necho '{\"loggedIn\":true,\"authMethod\":\"claudeai\",\"apiProvider\":\"firstParty\",\"orgId\":\"fixture\"}'\n",
+            include_str!("claude-sign-in-program.sh")
+                .replace("@ROOT@", &root.display().to_string()),
         )
         .expect("status fixture");
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).expect("private program");
@@ -73,6 +91,29 @@ impl Accounts {
             &format!(r#"{plan}, {{ value: "auto", name: "Auto" }}"#),
         );
         fs::write(&program, source).expect("ACP fixture");
+        if self.harness == AccountHarnessKind::Antigravity {
+            // The adapter gives the program its whole command line.
+            let agy = root.join("agy");
+            let node = node_test_fixture::node_executable().expect("node");
+            fs::write(
+                &agy,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = login ]; then echo 'Signed in as synthetic-user (Google OAuth)'; exit; fi\nif [ \"$1\" = usage ]; then echo '{}'; exit; fi\nexec '{}' '{}' \"$@\"\n",
+                    r#"{"groups":[{"buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":1}]}]}"#,
+                    node.display(),
+                    program.display()
+                ),
+            )
+            .expect("Antigravity program");
+            fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).expect("private program");
+            let binding =
+                codex_router_host::ExternalProviderLaunchBinding::antigravity(agy.clone(), vec![])
+                    .expect("Antigravity binding");
+            return (
+                codex_router_host::ExternalProviderStartup::Launch(binding),
+                agy,
+            );
+        }
         let mut binding = codex_router_host::ExternalProviderLaunchBinding::claude(
             node_test_fixture::node_executable().expect("node"),
             vec![program.display().to_string()],
@@ -105,9 +146,13 @@ impl Accounts {
             ticket_ready,
         );
         if accounts {
-            save_account(&stack.router_root).await;
-            let fixture =
-                fixture.with_account_executables(cli, stack.router_root.join("unused-agy"));
+            save_account(&stack.router_root, self.harness).await;
+            let unused = stack.router_root.join("unused");
+            let fixture = if self.harness == AccountHarnessKind::Antigravity {
+                fixture.with_account_executables(unused, cli)
+            } else {
+                fixture.with_account_executables(cli, unused)
+            };
             let runtime = CollaborationRuntime::start_authenticated_account_providers_fixture(
                 CollaborationRuntimeInputs {
                     mcp_stdio_bridge: None,
@@ -296,7 +341,7 @@ impl Accounts {
     }
 }
 
-async fn save_account(root: &Path) {
+async fn save_account(root: &Path, harness: AccountHarnessKind) {
     let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
         .await
         .expect("account store");
@@ -304,7 +349,7 @@ async fn save_account(root: &Path) {
         .save_profile(&AccountProfile {
             profile_id: account_id(),
             label: "reopen".to_owned().try_into().expect("label"),
-            harness: AccountHarnessKind::Claude,
+            harness,
             owner_person_id: OWNER.parse().expect("owner"),
             auth_method: HarnessAuthMethod::OAuth,
             local_principal_digest: None,
@@ -320,19 +365,17 @@ async fn save_account(root: &Path) {
     store.close().await.expect("close store");
 }
 
-#[tokio::test]
-async fn an_account_session_closes_and_opens_again_on_its_own_account() {
-    let mut host = Accounts::new().await;
+async fn an_account_session_closes_and_opens_again(harness: AccountHarnessKind) {
+    let mut host = Accounts::new(harness).await;
     host.start(true).await;
-    let operation = "019f0000-0000-7000-8000-00000000df11";
-    let target = super::super::live_session::create_live_session(&host.stack, operation).await;
+    let target = host.create("019f0000-0000-7000-8000-00000000df11").await;
     host.prompt(&target).await.expect("a turn to load again");
     let account = Some(account_id().as_uuid());
     assert_eq!(
         host.row(&target).await,
         (SessionDesiredState::Open, account)
     );
-    assert_eq!((host.load_on_account(), host.programs()), (1, (1, true)));
+    assert_eq!((host.load_on_account(), host.programs()), (1, (2, true)));
 
     host.close(&target).await;
     assert_eq!(host.load_on_account(), 0);
@@ -341,9 +384,9 @@ async fn an_account_session_closes_and_opens_again_on_its_own_account() {
 
     host.reopen(&target).await;
     // Open again is not loaded: it counts from its load on.
-    assert_eq!((host.load_on_account(), host.programs()), (0, (1, true)));
+    assert_eq!((host.load_on_account(), host.programs()), (0, (2, true)));
     host.load(&target).await.expect("loads again");
-    assert_eq!((host.load_on_account(), host.programs()), (1, (1, true)));
+    assert_eq!((host.load_on_account(), host.programs()), (1, (2, true)));
     assert_eq!(
         host.row(&target).await,
         (SessionDesiredState::Open, account)
@@ -354,11 +397,19 @@ async fn an_account_session_closes_and_opens_again_on_its_own_account() {
 }
 
 #[tokio::test]
+async fn a_claude_session_closes_and_opens_again_on_its_own_account() {
+    an_account_session_closes_and_opens_again(AccountHarnessKind::Claude).await;
+}
+#[tokio::test]
+async fn an_antigravity_session_closes_and_opens_again_on_its_own_account() {
+    an_account_session_closes_and_opens_again(AccountHarnessKind::Antigravity).await;
+}
+
+#[tokio::test]
 async fn an_older_session_closes_and_opens_again_in_its_old_home() {
-    let mut host = Accounts::new().await;
+    let mut host = Accounts::new(AccountHarnessKind::Claude).await;
     host.start(false).await;
-    let operation = "019f0000-0000-7000-8000-00000000df12";
-    let target = super::super::live_session::create_live_session(&host.stack, operation).await;
+    let target = host.create("019f0000-0000-7000-8000-00000000df12").await;
     host.prompt(&target).await.expect("a turn to load again");
     host.stop().await;
 
@@ -378,3 +429,6 @@ async fn an_older_session_closes_and_opens_again_in_its_old_home() {
     host.stop().await;
     host.stack.central.close().await.expect("stop Central");
 }
+
+#[path = "harness_accounts_sign_in_again.rs"]
+mod sign_in_again;
