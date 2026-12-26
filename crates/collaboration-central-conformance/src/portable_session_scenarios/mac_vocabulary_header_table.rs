@@ -14,9 +14,7 @@ use crate::{
 
 /// Verifies the full header-parsing table on the real host:
 /// missing, 0, 1, higher, too long, `+1`, with a space, rubbish, twice.
-pub async fn run_mac_vocabulary_header_table(
-    fixture: &impl PortableSessionFixture,
-) -> Result<()> {
+pub async fn run_mac_vocabulary_header_table(fixture: &impl PortableSessionFixture) -> Result<()> {
     let org = fixture.organization_id()?;
     let workspace = fixture.workspace_id()?;
     let new_mac = fixture.machine_a()?;
@@ -67,7 +65,8 @@ pub async fn run_mac_vocabulary_header_table(
             .connect_machine_with_headers(&peer_mac.bearer, headers)
             .await?;
         let key = 0xf420 + u32::try_from(index)? * 2;
-        let reply = send_direct_mail(&mut socket, &sender, &target.address, label, now, key).await?;
+        let reply =
+            send_direct_mail(&mut socket, &sender, &target.address, label, now, key).await?;
         let expected = if *expects_v1 {
             CentralMailResult::Refused(CentralMailRefusal::RecipientSessionClosed {
                 target: target.address.clone(),

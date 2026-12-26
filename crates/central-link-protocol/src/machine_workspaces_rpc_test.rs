@@ -32,10 +32,12 @@ fn full_machine_reply_fits_with_framing_and_round_trips_all_ids() {
             correlation_id: "019ac19f-aa00-7000-8000-00000000a123".parse().unwrap(),
             result: Box::new(TypedCallResult::Answered { reply }),
         });
-        let (encoded, oversized) =
-            encode_central_egress(&frame, crate::EgressReader::Mac(crate::MacVocabulary::CURRENT))
-                .unwrap()
-                .into_parts();
+        let (encoded, oversized) = encode_central_egress(
+            &frame,
+            crate::EgressReader::Mac(crate::MacVocabulary::CURRENT),
+        )
+        .unwrap()
+        .into_parts();
         assert_eq!(oversized, None);
         assert!(encoded.len() <= 1_048_562);
         println!("{count} machine choices in {} bytes", encoded.len());

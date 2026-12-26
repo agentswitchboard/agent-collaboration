@@ -144,10 +144,7 @@ pub(super) enum MacCentralCallReply {
     ),
     #[serde(rename = "registerFleetSession")]
     RegisterFleetSession(
-        Envelope<
-            <RegisterFleetSessionRpc as Rpc>::Target,
-            <RegisterFleetSessionRpc as Rpc>::Reply,
-        >,
+        Envelope<<RegisterFleetSessionRpc as Rpc>::Target, <RegisterFleetSessionRpc as Rpc>::Reply>,
     ),
     #[serde(rename = "closeSession")]
     CloseSession(Envelope<<CloseSessionRpc as Rpc>::Target, <CloseSessionRpc as Rpc>::Reply>),
@@ -216,7 +213,10 @@ pub(super) enum MacCentralCallReply {
     ),
 }
 
-#[expect(dead_code, reason = "schema projection for production MacCall variants")]
+#[expect(
+    dead_code,
+    reason = "schema projection for production MacCall variants"
+)]
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "call", content = "envelope", deny_unknown_fields)]
 pub(super) enum MacProductionCall {
@@ -246,7 +246,10 @@ pub(super) enum MacProductionCall {
 
 /// Compile-time exhaustiveness guard: adding a `ToRouter` `DataFrame` variant or
 /// field fails compilation here until `MacToRouterFrame` is updated too.
-#[expect(dead_code, reason = "compile-time exhaustiveness guard for MacToRouterFrame")]
+#[expect(
+    dead_code,
+    reason = "compile-time exhaustiveness guard for MacToRouterFrame"
+)]
 fn project_data_frame_exhaustive(frame: DataFrame) -> Option<MacToRouterFrame> {
     match frame {
         DataFrame::Welcome {
@@ -424,7 +427,9 @@ fn project_mac_call_exhaustive(call: MacCall) -> Option<MacProductionCall> {
         MacCall::ApprovalNotice(e) => Some(MacProductionCall::ApprovalNotice(e)),
         MacCall::StartScheduleRun(e) => Some(MacProductionCall::StartScheduleRun(e)),
         MacCall::CreateSession(e) => Some(MacProductionCall::CreateSession(e)),
-        MacCall::SessionAdmissionApproved(e) => Some(MacProductionCall::SessionAdmissionApproved(e)),
+        MacCall::SessionAdmissionApproved(e) => {
+            Some(MacProductionCall::SessionAdmissionApproved(e))
+        }
         #[cfg(any(test, feature = "test-support"))]
         MacCall::MacProbe(_) => None,
     }

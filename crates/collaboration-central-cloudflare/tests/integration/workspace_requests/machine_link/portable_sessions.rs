@@ -217,7 +217,10 @@ impl PortableSessionFixture for WorkerdPortableFixture {
         let current = central_link_protocol::MacVocabulary::CURRENT.header_value();
         self.connect_machine_with_headers(
             bearer,
-            &[(central_link_protocol::MAC_VOCABULARY_HEADER, current.as_str())],
+            &[(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                current.as_str(),
+            )],
         )
         .await
     }
@@ -235,12 +238,7 @@ impl PortableSessionFixture for WorkerdPortableFixture {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let mut socket = request
-            .upgrade()
-            .send()
-            .await?
-            .into_websocket()
-            .await?;
+        let mut socket = request.upgrade().send().await?.into_websocket().await?;
         if !matches!(
             receive_frame(&mut socket).await?,
             LinkFrame::Data(DataFrame::Welcome { .. })

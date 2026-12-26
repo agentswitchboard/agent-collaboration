@@ -241,11 +241,7 @@ impl CentralObject {
                             .reached_central(fleet_runtime::PausePoint::BeforeLinkReplyWrite)
                             .await;
                         self.send_reply_and_close_if_lapsed(
-                            &socket,
-                            vocabulary,
-                            &request,
-                            *reply,
-                            None,
+                            &socket, vocabulary, &request, *reply, None,
                         )?;
                         self.after_write(runtime, after);
                         Ok(())

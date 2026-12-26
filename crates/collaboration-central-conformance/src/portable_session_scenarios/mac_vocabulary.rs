@@ -80,12 +80,18 @@ impl OldMacReader {
     }
 
     pub async fn send(&mut self, frame: LinkFrame) -> Result<()> {
-        let socket = self.socket.as_mut().ok_or("old Mac socket already dropped")?;
+        let socket = self
+            .socket
+            .as_mut()
+            .ok_or("old Mac socket already dropped")?;
         send_machine_frame(socket, frame).await
     }
 
     pub async fn receive(&mut self) -> Result<LinkFrame> {
-        let socket = self.socket.as_mut().ok_or("old Mac socket already dropped")?;
+        let socket = self
+            .socket
+            .as_mut()
+            .ok_or("old Mac socket already dropped")?;
         let message = read_fixture_frame(socket, "old Mac link frame")
             .await?
             .ok_or("old Mac socket ended before receiving a frame")??;
@@ -324,9 +330,11 @@ impl OldMacReader {
                     let WorkspaceResult::Done(WorkspaceAnswer::MessageStatus { status }) =
                         reply.result
                     else {
-                        return Err(
-                            format!("expected MessageStatus answer, got {:?}", reply.result).into(),
-                        );
+                        return Err(format!(
+                            "expected MessageStatus answer, got {:?}",
+                            reply.result
+                        )
+                        .into());
                     };
                     return Ok(status);
                 }

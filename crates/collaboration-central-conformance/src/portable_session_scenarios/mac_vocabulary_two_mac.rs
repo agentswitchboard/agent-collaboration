@@ -26,14 +26,14 @@ use workspace_model::{
 };
 
 use super::{
+    super::{
+        BoundSession, MACHINE_B, PortableSessionFixture, call_central, queue_direct_mail_id,
+        receive_delivery, register_ordinary, send_direct_mail, send_receipt, utc, uuid_key,
+    },
     OldMacReader,
     helpers::{
         close_session, create_schedule_on_new, create_schedule_on_old, query_new_message_status,
         receive_new_delivery_outcome, renew_new_socket, schedule_create_call, wake_send_call,
-    },
-    super::{
-        BoundSession, MACHINE_B, PortableSessionFixture, call_central, queue_direct_mail_id,
-        receive_delivery, register_ordinary, send_direct_mail, send_receipt, utc, uuid_key,
     },
 };
 use crate::ConformanceResult as Result;
@@ -117,12 +117,24 @@ where
 
     // Create one schedule per sender while the target is still open so closing
     // it causes both to record Missed(SessionClosed) at the next 5-minute mark.
-    let sched_old =
-        create_schedule_on_old(&mut old_reader, &org, &old_sender, &target.address, due, 0xf330)
-            .await?;
-    let sched_new =
-        create_schedule_on_new(&mut new_socket, &org, &new_sender, &target.address, due, 0xf332)
-            .await?;
+    let sched_old = create_schedule_on_old(
+        &mut old_reader,
+        &org,
+        &old_sender,
+        &target.address,
+        due,
+        0xf330,
+    )
+    .await?;
+    let sched_new = create_schedule_on_new(
+        &mut new_socket,
+        &org,
+        &new_sender,
+        &target.address,
+        due,
+        0xf332,
+    )
+    .await?;
 
     // Close the target session on the new Mac and refuse both in-flight messages as SessionClosed.
     close_session(&mut new_socket, &org, &target, 0xf336).await?;

@@ -28,8 +28,8 @@ fn oversized_workspace_page_gets_a_small_fault_with_the_same_correlation() {
     let original = encode_text(&frame, FrameDirection::ToRouter).unwrap();
     assert!(original.len() > LINK_MAX_EGRESS_TEXT_BYTES);
 
-    let checked = encode_central_egress(&frame, EgressReader::Mac(crate::MacVocabulary::CURRENT))
-        .unwrap();
+    let checked =
+        encode_central_egress(&frame, EgressReader::Mac(crate::MacVocabulary::CURRENT)).unwrap();
     let (text, original_bytes) = checked.into_parts();
     assert_eq!(original_bytes, Some(original.len()));
     assert!(text.len() < 1024);

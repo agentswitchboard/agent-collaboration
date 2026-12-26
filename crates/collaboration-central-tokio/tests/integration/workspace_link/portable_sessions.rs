@@ -197,7 +197,10 @@ impl PortableSessionFixture for TokioPortableFixture {
         let current = central_link_protocol::MacVocabulary::CURRENT.header_value();
         self.connect_machine_with_headers(
             bearer,
-            &[(central_link_protocol::MAC_VOCABULARY_HEADER, current.as_str())],
+            &[(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                current.as_str(),
+            )],
         )
         .await
     }

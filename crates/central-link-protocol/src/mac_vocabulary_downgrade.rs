@@ -335,9 +335,7 @@ fn downgrade_central_call_result_v0(
 fn downgrade_wake_result_v0(result: &WakeResult) -> Option<WakeResult> {
     match result {
         WakeResult::Failed(error) => downgrade_wake_error_v0(error).map(WakeResult::Failed),
-        WakeResult::Answered(answer) => {
-            downgrade_wake_answer_v0(answer).map(WakeResult::Answered)
-        }
+        WakeResult::Answered(answer) => downgrade_wake_answer_v0(answer).map(WakeResult::Answered),
     }
 }
 
@@ -364,9 +362,7 @@ fn downgrade_wake_answer_v0(answer: &WakeAnswer) -> Option<WakeAnswer> {
     }
 }
 
-fn downgrade_wake_operation_status_v0(
-    status: &WakeOperationStatus,
-) -> Option<WakeOperationStatus> {
+fn downgrade_wake_operation_status_v0(status: &WakeOperationStatus) -> Option<WakeOperationStatus> {
     match status {
         WakeOperationStatus::Failed { error } => {
             downgrade_wake_error_v0(error).map(|error| WakeOperationStatus::Failed {
@@ -477,9 +473,11 @@ fn downgrade_schedule_answer_v0(answer: &ScheduleAnswer) -> Option<ScheduleAnswe
             runs,
             next_after_run_id,
         } => {
-            let needs_downgrade = runs
-                .iter()
-                .any(|run| run.missed_reason().and_then(downgrade_missed_reason_v0).is_some());
+            let needs_downgrade = runs.iter().any(|run| {
+                run.missed_reason()
+                    .and_then(downgrade_missed_reason_v0)
+                    .is_some()
+            });
             if !needs_downgrade {
                 return None;
             }

@@ -7,9 +7,8 @@ use axum::extract::{
     ws::{CloseFrame, Message, Utf8Bytes, close_code},
 };
 use central_link_protocol::{
-    CentralEgress, EgressReader, LINK_MAX_TEXT_BYTES, LinkFrame, LinkSizeRefusal,
-    LiveOfferOutcome, MacVocabulary, MachineLinkCloseCode, SocketDirectMailOffers,
-    encode_central_egress,
+    CentralEgress, EgressReader, LINK_MAX_TEXT_BYTES, LinkFrame, LinkSizeRefusal, LiveOfferOutcome,
+    MacVocabulary, MachineLinkCloseCode, SocketDirectMailOffers, encode_central_egress,
 };
 use collaboration_central_core::{
     MachineLinkRequestAuthority, PreparedMailOffer, ValidatedMachineConnection,

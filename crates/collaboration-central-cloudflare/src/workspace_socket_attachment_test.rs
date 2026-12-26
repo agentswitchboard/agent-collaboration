@@ -100,7 +100,10 @@ fn v0_1_257_socket_attachment_without_vocabulary_reads_as_v0_and_v0_omits_field(
         "ticketFeeds": []
     });
     let restored: SocketAttachment = serde_json::from_value(legacy_json).unwrap();
-    assert_eq!(restored.mac_vocabulary, central_link_protocol::MacVocabulary::V0);
+    assert_eq!(
+        restored.mac_vocabulary,
+        central_link_protocol::MacVocabulary::V0
+    );
     let encoded = serde_json::to_value(&restored).unwrap();
     assert!(
         encoded.get("macVocabulary").is_none(),

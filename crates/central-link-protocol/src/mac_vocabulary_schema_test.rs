@@ -67,8 +67,7 @@ fn mac_vocabulary_snapshot_matches_current_code() {
         )
     });
     assert_eq!(
-        rendered,
-        expected,
+        rendered, expected,
         "Mac ToRouter wire schema changed without updating MacVocabulary::CURRENT ({current}). \
          If you added a word or field that Central can send to a Mac: \
          1) increment MacVocabulary::CURRENT in crates/central-link-protocol/src/mac_vocabulary.rs, \

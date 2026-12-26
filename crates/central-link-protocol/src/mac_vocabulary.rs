@@ -26,7 +26,16 @@ pub const MAC_VOCABULARY_HEADER: &str = "x-switchboard-mac-vocabulary";
 /// snapshot under `snapshots/mac-vocabulary-<N>.json`, and add downgrade rules
 /// in `mac_vocabulary_downgrade.rs` for every older number.
 #[derive(
-    Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
     schemars::JsonSchema,
 )]
 #[serde(transparent)]
@@ -104,7 +113,10 @@ pub enum EgressReader {
     Person,
 }
 
-pub(crate) fn adapt_for_reader<'a>(frame: &'a LinkFrame, reader: EgressReader) -> Cow<'a, LinkFrame> {
+pub(crate) fn adapt_for_reader<'a>(
+    frame: &'a LinkFrame,
+    reader: EgressReader,
+) -> Cow<'a, LinkFrame> {
     match reader {
         EgressReader::Person => Cow::Borrowed(frame),
         EgressReader::Mac(vocabulary) if vocabulary >= MacVocabulary::CURRENT => {

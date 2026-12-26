@@ -24,8 +24,8 @@ use workspace_model::{
 };
 
 use super::{
-    OldMacReader,
     super::{BoundSession, call_central, send_machine_frame, uuid_key},
+    OldMacReader,
 };
 use crate::{ConformanceResult as Result, approval_link_scenarios::receive_frame};
 
@@ -226,9 +226,11 @@ pub(super) async fn query_new_message_status(
                 };
                 let WorkspaceResult::Done(WorkspaceAnswer::MessageStatus { status }) = reply.result
                 else {
-                    return Err(
-                        format!("expected MessageStatus on new Mac, got {:?}", reply.result).into(),
-                    );
+                    return Err(format!(
+                        "expected MessageStatus on new Mac, got {:?}",
+                        reply.result
+                    )
+                    .into());
                 };
                 return Ok(status);
             }
