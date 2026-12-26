@@ -68,10 +68,11 @@ pub enum CreateSeat<'a> {
         reservation: Arc<dyn ReservationHandle>,
         start: BoxFuture<'a, DoorResult<Door>>,
     },
+    /// The account is chosen. Its worker may still have to start, for as long as its
+    /// program needs.
     Selected {
-        door: Door,
         profile: switchboard_session_store_contracts::RecordedAccountProfileId,
-        ticket: Box<dyn CreateSeatTicket>,
+        start: BoxFuture<'a, DoorResult<(Door, Box<dyn CreateSeatTicket>)>>,
     },
 }
 

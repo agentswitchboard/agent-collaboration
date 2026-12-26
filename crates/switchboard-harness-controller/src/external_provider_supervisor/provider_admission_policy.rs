@@ -35,6 +35,8 @@ impl AdmissionClass {
 
 #[derive(Clone, Copy)]
 pub struct AdmissionMode {
+    /// The account a create runs on. It is the create's scope: only a create on the
+    /// same account waits for it.
     pub(crate) account: Option<uuid::Uuid>,
     pub(crate) mark: DispatchMark,
     pub(crate) class: AdmissionClass,

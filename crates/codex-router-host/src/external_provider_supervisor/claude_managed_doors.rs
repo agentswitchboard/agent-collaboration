@@ -1,21 +1,22 @@
-//! Wires a managed Claude endpoint to its `ClaudeManagedPool`: how a worker door is
+//! Wires a managed Claude endpoint to its `ManagedWorkerPool`: how a worker door is
 //! composed, attached, watched and stopped. The pool decides everything else.
 #[path = "older_session_worker.rs"]
 mod older_session_worker;
 use super::{ConnectionShutdown, ExternalProviderBinding, ManagedDoorSaves, RuntimeBinding};
-use claude_account_adapter::{
-    ClaudeCreateTicket, ClaudeManagedAccounts, ClaudeManagedPool, ClaudePoolError,
-    ClaudePoolFuture, ClaudeSessionFences, ClaudeWorkerDoor, ClaudeWorkerSpawner,
-    StartedClaudeWorker,
-};
 use collaboration_protocol::{ProviderBindingIdentity, SessionRef};
 use older_session_worker::OlderSessionWorker;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
-use switchboard_account_controller::{PendingSessionReservation as Pending, ReservationGuard};
+use switchboard_account_contracts::{
+    AccountHarnessKind, AccountProfileId, DoorEpoch, SessionLoadFences,
+};
+use switchboard_account_controller::{
+    CreateTicket, ManagedAccounts, ManagedWorkerPool, PendingSessionReservation as Pending,
+    ReservationGuard, SpawnFuture, StartAttemptError, StartedWorker, WorkerDoor, WorkerPoolError,
+    WorkerSpawner,
+};
 use switchboard_harness_controller::external_provider_supervisor::account_doors::{
     DoorBuilder, EndpointAttachments, apply_attachments_to_door,
 };
@@ -26,7 +27,7 @@ use tokio_util::{
 
 #[derive(Clone)]
 pub(crate) struct ClaudeDoor(pub(super) Arc<RuntimeBinding>, pub(super) AccountProfileId);
-impl ClaudeWorkerDoor for ClaudeDoor {
+impl WorkerDoor for ClaudeDoor {
     type Attachments = EndpointAttachments;
     fn is_live(&self) -> bool {
         !self.0.retirement.is_cancelled()
@@ -35,7 +36,13 @@ impl ClaudeWorkerDoor for ClaudeDoor {
         apply_attachments_to_door(attachments, &self.0);
     }
 }
-pub(super) type ClaudeCreate = ClaudeCreateTicket<ClaudeDoor, Pending, ReservationGuard>;
+pub(super) type ClaudeCreate = CreateTicket<ClaudeDoor, Pending, ReservationGuard>;
+
+/// One attempt to start an account's worker, confirmed ready on its epoch.
+pub(crate) type WorkerStartFuture<'a> = futures_util::future::BoxFuture<
+    'a,
+    Result<(ExternalProviderBinding, DoorEpoch), StartAttemptError<WorkerPoolError>>,
+>;
 
 /// Starts a Claude process for one profile and confirms it ready on its epoch.
 pub(crate) trait ClaudeWorkerStarter: Send + Sync {
@@ -43,7 +50,7 @@ pub(crate) trait ClaudeWorkerStarter: Send + Sync {
         &self,
         profile: AccountProfileId,
         identity: ProviderBindingIdentity,
-    ) -> ClaudePoolFuture<'_, (ExternalProviderBinding, DoorEpoch)>;
+    ) -> WorkerStartFuture<'_>;
 }
 
 /// The endpoint's boot worker, already confirmed, and what the rest are run with.
@@ -51,9 +58,8 @@ pub(crate) trait ClaudeWorkerStarter: Send + Sync {
 pub(crate) struct ClaudeManagedBoot {
     pub(crate) older: Result<older_session_worker::OlderStart, String>,
     pub(crate) clock: Arc<dyn router_clock::RuntimeClock>,
-    pub(crate) accounts:
-        Arc<dyn ClaudeManagedAccounts<Pending = Pending, Guard = ReservationGuard>>,
-    pub(crate) fences: Arc<dyn ClaudeSessionFences>,
+    pub(crate) accounts: Arc<dyn ManagedAccounts<Pending = Pending, Guard = ReservationGuard>>,
+    pub(crate) fences: Arc<dyn SessionLoadFences>,
     pub(crate) plugins: crate::claude_workspace_plugins::ClaudeWorkspacePlugins,
     pub(crate) starter: Arc<dyn ClaudeWorkerStarter>,
     pub(crate) machine: workspace_ids::MachineId,
@@ -64,11 +70,14 @@ pub(crate) struct ClaudeManagedBoot {
 }
 
 pub(super) struct ClaudeManagedTopology {
-    pub(super) pool: Arc<ClaudeManagedPool<ClaudeDoor, Pending, ReservationGuard>>,
+    pub(super) pool: Arc<ManagedWorkerPool<ClaudeDoor, Pending, ReservationGuard>>,
     pub(super) older: Arc<OlderSessionWorker>,
     boot: ClaudeManagedBoot,
     /// One task per worker: reports its exit, then stops what is left of it.
     exits: TaskTracker,
+    /// Cancelled when the endpoint stops, so that a start that is running does not hold
+    /// up the stop. Its program ends with its own handshake or with the Host.
+    stopping: CancellationToken,
     saves: Arc<ManagedDoorSaves>,
     join_failed: Arc<AtomicBool>,
     /// An endpoint let go of without a shutdown still says it is gone.
@@ -84,10 +93,17 @@ impl ClaudeManagedTopology {
         door.owners
             .install_workspace_plugins(Arc::new(boot.plugins.clone()));
         let retirement = door.retirement.clone();
-        let worker = StartedClaudeWorker {
+        let worker = StartedWorker {
             door: ClaudeDoor(door, boot.profile),
             epoch: boot.epoch,
         };
+        let pool = Arc::new(ManagedWorkerPool::new(
+            AccountHarnessKind::Claude,
+            boot.clock.clone(),
+            boot.accounts.clone(),
+            boot.fences.clone(),
+        ));
+        pool.adopt_started(boot.profile, worker);
         let join_failed = Arc::new(AtomicBool::new(false));
         let topology = Arc::new(Self {
             older: OlderSessionWorker::new(
@@ -96,12 +112,8 @@ impl ClaudeManagedTopology {
                 saves.clone(),
                 join_failed.clone(),
             ),
-            pool: Arc::new(ClaudeManagedPool::new(
-                boot.accounts.clone(),
-                boot.fences.clone(),
-                boot.profile,
-                worker,
-            )),
+            pool,
+            stopping: CancellationToken::new(),
             boot: boot.clone(),
             exits: TaskTracker::new(),
             saves,
@@ -114,12 +126,12 @@ impl ClaudeManagedTopology {
     pub(super) fn session(
         &self,
         target: &SessionRef,
-    ) -> Result<workspace_ids::SessionRef, ClaudePoolError> {
+    ) -> Result<workspace_ids::SessionRef, WorkerPoolError> {
         Ok(workspace_ids::SessionRef {
             machine_id: self.boot.machine.clone(),
             session_id: String::from(target.session_id.clone())
                 .parse()
-                .map_err(|_| ClaudePoolError::NotLoaded)?,
+                .map_err(|_| WorkerPoolError::NotLoaded(AccountHarnessKind::Claude))?,
         })
     }
     pub(super) fn door_for(&self, target: &SessionRef) -> Option<Arc<RuntimeBinding>> {
@@ -152,6 +164,8 @@ impl ClaudeManagedTopology {
         for ClaudeDoor(door, _) in self.pool.close() {
             door.retirement.cancel();
         }
+        self.stopping.cancel();
+        self.pool.finish_starts().await;
         self.older.shutdown().await;
         self.exits.close();
         self.exits.wait().await;
@@ -164,20 +178,24 @@ impl ClaudeManagedTopology {
 }
 
 /// Starts workers with the supervisor's stores and the endpoint's shared identity.
-pub(super) struct ClaudeSpawner<'a> {
-    pub(super) builder: &'a DoorBuilder,
+pub(super) struct ClaudeSpawner {
+    pub(super) builder: DoorBuilder,
     pub(super) approvals: super::harness_connection::ApprovalInstaller,
-    pub(super) topology: &'a Arc<ClaudeManagedTopology>,
+    pub(super) topology: Arc<ClaudeManagedTopology>,
 }
-impl ClaudeWorkerSpawner<ClaudeDoor> for ClaudeSpawner<'_> {
-    fn spawn_worker(
-        &self,
-        profile: AccountProfileId,
-    ) -> ClaudePoolFuture<'_, StartedClaudeWorker<ClaudeDoor>> {
+impl WorkerSpawner<ClaudeDoor> for ClaudeSpawner {
+    fn spawn_worker(&self, profile: AccountProfileId) -> SpawnFuture<'_, ClaudeDoor> {
         Box::pin(async move {
             let identity = self.builder.identity.clone();
-            let starter = &self.topology.boot.starter;
-            let (binding, epoch) = starter.start_worker(profile, identity).await?;
+            let starting = self.topology.boot.starter.start_worker(profile, identity);
+            let (binding, epoch) = tokio::select! {
+                biased;
+                () = self.topology.stopping.cancelled() => {
+                    let stopped = WorkerPoolError::ShuttingDown(AccountHarnessKind::Claude);
+                    return Err(StartAttemptError::Refused(stopped));
+                }
+                started = starting => started?,
+            };
             let door = self
                 .builder
                 .build(binding.into_controller(self.approvals.clone(), None));
@@ -186,7 +204,7 @@ impl ClaudeWorkerSpawner<ClaudeDoor> for ClaudeSpawner<'_> {
                 .install_workspace_plugins(Arc::new(self.topology.boot.plugins.clone()));
             self.topology.watch(door.retirement.clone(), profile, epoch);
             let door = ClaudeDoor(door, profile);
-            Ok(StartedClaudeWorker { door, epoch })
+            Ok(StartedWorker { door, epoch })
         })
     }
     fn discard(&self, door: ClaudeDoor) {

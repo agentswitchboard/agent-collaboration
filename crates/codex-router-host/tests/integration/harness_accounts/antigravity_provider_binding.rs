@@ -1,5 +1,6 @@
 //! Managed Antigravity through Host startup, native probes and ACP initialization.
-use super::*;
+pub(super) use super::claude_startup::owner;
+use super::{claude_startup::HostHome, *};
 use antigravity_account_adapter::RuntimeState;
 use codex_router_host::{ExternalProviderLaunchBinding, ExternalProviderStartup};
 use collaboration_client::CollaborationClient;
@@ -9,27 +10,33 @@ use switchboard_account_store::AccountStore;
 
 /// Which fixture agent the wrapper starts.
 #[derive(Clone, Copy)]
-enum Agent {
+pub(super) enum Agent {
     Starts,
+    /// Serves sessions and keeps them in the account folder.
+    KeepsSessions,
     FailsToInitialize,
     Missing,
 }
 
-struct Boot {
-    _root: tempfile::TempDir,
-    service: tempfile::TempDir,
-    root: PathBuf,
-    runtime: CollaborationRuntime,
-    available: bool,
+pub(super) struct Boot {
+    home: HostHome,
+    pub(super) root: PathBuf,
+    pub(super) client: CollaborationClient,
+    pub(super) runtime: CollaborationRuntime,
+    pub(super) available: bool,
     /// The environment the launched child saw, if a child was launched.
     child_environment: Option<Vec<(String, String)>>,
 }
 
-fn owner() -> PersonId {
-    String::from(key(2)).parse().unwrap()
+impl Boot {
+    /// Stop this run of the Host, keeping its directories for the next one.
+    pub(super) async fn stop(self) -> HostHome {
+        self.runtime.shutdown().await.unwrap();
+        self.home
+    }
 }
 
-fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
+pub(super) fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
     AccountProfile {
         profile_id: key(seed),
         label: ProfileLabel::try_from(format!("antigravity-{seed}")).unwrap(),
@@ -50,16 +57,21 @@ fn antigravity_profile(seed: u8, owner: PersonId) -> AccountProfile {
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let mode = match agent {
-        Agent::Starts => "startup",
-        Agent::FailsToInitialize => "failure",
+        Agent::Starts => Some("startup"),
+        Agent::FailsToInitialize => Some("failure"),
+        Agent::KeepsSessions => None,
         Agent::Missing => return root.join("absent-agy"),
     };
-    node_test_fixture::write_node_fixture(
-        &fixture,
-        "host-composition-agent.ts",
-        &serde_json::json!({ "mode": mode }),
-    )
-    .unwrap();
+    if let Some(mode) = mode {
+        node_test_fixture::write_node_fixture(
+            &fixture,
+            "host-composition-agent.ts",
+            &serde_json::json!({ "mode": mode }),
+        )
+        .unwrap();
+    } else {
+        super::claude_startup::account_session_agent(&fixture);
+    }
     let wrapper = root.join("agy");
     let mut names = CANARIES.map(|(name, _)| name).to_vec();
     names.extend(RETAINED.map(|(name, _)| name));
@@ -78,7 +90,7 @@ if [ "$1 $2" = "login --status" ]; then
 fi
 printf '%s\n' "$0" "$@" > '{root}/arguments'
 {record}
-exec '{fixture}'
+exec '{fixture}' "$@"
 "#,
             root = root.display(),
             fixture = fixture.display()
@@ -101,15 +113,24 @@ async fn antigravity_availability(client: &CollaborationClient) -> EndpointAvail
         .availability
 }
 
-async fn boot(
+pub(super) async fn boot(
     accounts: bool,
     profiles: &[AccountProfile],
     host_owner: Option<PersonId>,
     agent: Agent,
 ) -> Boot {
-    let (root_dir, _) = isolated();
-    let root = root_dir.path().canonicalize().unwrap();
-    let (service, _) = isolated();
+    boot_in(HostHome::new(), accounts, profiles, host_owner, agent).await
+}
+
+pub(super) async fn boot_in(
+    home: HostHome,
+    accounts: bool,
+    profiles: &[AccountProfile],
+    host_owner: Option<PersonId>,
+    agent: Agent,
+) -> Boot {
+    let root = home.root.clone();
+    let service = &home.service;
     if !profiles.is_empty() {
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
             .await
@@ -120,7 +141,7 @@ async fn boot(
         store.close().await.unwrap();
     }
     let source = root.join(".gemini");
-    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir_all(&source).unwrap();
     std::fs::write(source.join("GEMINI.md"), "fixture instructions").unwrap();
     let path = recording_agent(&root, agent);
     let mut binding = ExternalProviderLaunchBinding::antigravity(
@@ -151,7 +172,7 @@ async fn boot(
                 message_board::HumanId::try_from(person.as_str().to_owned()).unwrap()
             }),
         },
-        clock(),
+        home.clock.clone(),
         accounts.then(|| root.clone()),
         vec![ExternalProviderStartup::Launch(binding)],
     )
@@ -173,9 +194,9 @@ async fn boot(
     );
     let child_environment = recorded_environment(&root.join("child-env"));
     Boot {
-        _root: root_dir,
-        service,
+        home,
         root,
+        client,
         runtime,
         available,
         child_environment,
@@ -341,9 +362,10 @@ async fn retiring_the_boot_worker_invalidates_its_confirmed_epoch() {
     else {
         panic!("the boot worker never confirmed its epoch");
     };
-    let client = CollaborationClient::connect(boot.service.path(), "antigravity-retirement", "1")
-        .await
-        .unwrap();
+    let client =
+        CollaborationClient::connect(boot.home.service.path(), "antigravity-retirement", "1")
+            .await
+            .unwrap();
 
     // Stop the worker while the Host can still publish retirement and report door state.
     boot.runtime

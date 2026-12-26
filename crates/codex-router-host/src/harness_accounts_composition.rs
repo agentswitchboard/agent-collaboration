@@ -40,9 +40,9 @@ use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
 use tokio::sync::Mutex;
 use workspace_ids::SessionRef;
 
-type ClaudeCoordinator = ClaudeSessionCoordinator<NativeClaudeCli>;
+pub(crate) type ClaudeCoordinator = ClaudeSessionCoordinator<NativeClaudeCli>;
 type Adapter = CodexAccountAdapter<UnixSocketCodexConnector>;
-type Hooks = Arc<StartupNoticeBridge>;
+pub(crate) type Hooks = Arc<StartupNoticeBridge>;
 
 /// The account runtime is composed before the providers start, but its notices go
 /// through delivery routes built after them. Until the bridge is attached, a

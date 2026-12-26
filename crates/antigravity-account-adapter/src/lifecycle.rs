@@ -458,6 +458,15 @@ impl AntigravityDoorLifecycleOwner {
         Ok(())
     }
 
+    /// Every session any worker holds or is starting, in a stable order.
+    pub fn active_sessions(&self) -> Vec<SessionRef> {
+        self.sessions
+            .iter()
+            .filter(|(_, pin)| matches!(pin, SessionPin::Live { .. } | SessionPin::Starting { .. }))
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
     pub fn attach_pinned_session(
         &mut self,
         session: SessionRef,

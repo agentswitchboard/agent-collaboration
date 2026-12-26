@@ -3,7 +3,8 @@
 //! the quota semantics of runtime reports; this file only adapts the controller.
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{
-    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_error::selection_refusal,
+    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_composition::ClaudeCoordinator,
+    harness_accounts_error::selection_refusal, harness_accounts_managed::ManagedHarness,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
 use claude_account_adapter::{
@@ -13,12 +14,10 @@ use claude_account_adapter::{
 };
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-    AccountRouterHookPort, DoorEpoch, ExhaustionScope, PersonId, ProfileQuotaHealth,
-    QuotaUpdateKind, SessionPinStorePort,
+    AccountRouterHookPort, DoorEpoch, PersonId, ProfileQuotaHealth, QuotaUpdateKind,
+    SessionPinStorePort,
 };
-use switchboard_account_controller::{
-    AccountAdapterRegistry, PendingSessionReservation, PoolRequest, ReservationGuard,
-};
+use switchboard_account_controller::{AccountAdapterRegistry, PoolRequest, ReservationGuard};
 use workspace_ids::SessionRef;
 
 type ClaudeLaunch = PreparedClaudeSession<ReservationGuard>;
@@ -31,7 +30,6 @@ struct SessionPool<'a, R, H> {
 impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
     for SessionPool<'_, R, H>
 {
-    type Pending = PendingSessionReservation;
     type Guard = ReservationGuard;
     type Error = HarnessAccountsError;
     fn harness(&self) -> AccountHarnessKind {
@@ -80,25 +78,37 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeSessionPool
             .await?;
         Ok(())
     }
-    async fn select_for_create(
-        &self,
-    ) -> Result<(AccountProfileId, PendingSessionReservation), HarnessAccountsError> {
-        let controller = self.runtime.controller();
-        let selected = controller.select_for_new_session(self.request).await;
-        let pending = selected.map_err(|err| selection_refusal(self.request, err))?;
-        Ok((pending.profile_id(), pending))
+}
+
+impl ManagedHarness for ClaudeCoordinator {
+    const KIND: AccountHarnessKind = AccountHarnessKind::Claude;
+    fn model_limit(model: Option<&str>) -> Option<&'static str> {
+        model.and_then(claude_model_limit_id)
     }
-    async fn pin_created(
+    fn active_sessions(&self) -> Result<Vec<SessionRef>, HarnessAccountsError> {
+        Ok(self.active_sessions()?)
+    }
+    fn attach_created(
         &self,
         session: &SessionRef,
-        pending: PendingSessionReservation,
-    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
-        let id = pending.profile_id();
-        let controller = self.runtime.controller();
-        let guard = controller
-            .pin_created_session(self.request, session, pending)
-            .await?;
-        Ok((id, guard))
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), HarnessAccountsError> {
+        Ok(self.attach_created_session(session, id, epoch)?)
+    }
+    fn check_live(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), HarnessAccountsError> {
+        Ok(self.validate_prompt_dispatch(session, id, epoch)?)
+    }
+    fn crash_pause_ends_at_ms(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<i64>, HarnessAccountsError> {
+        Ok(self.door_availability(id)?.cooldown_until_ms)
     }
 }
 
@@ -136,25 +146,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> ClaudeQuotaSink for Us
             )
             .await?;
         Ok(())
-    }
-}
-
-/// The owner's request for a new Claude session: their own Claude profiles on
-/// this machine, the requested model's limit, and every Claude session live now.
-struct OwnerCreate<'a> {
-    scope: ExhaustionScope,
-    owner: &'a PersonId,
-    limit_id: Option<&'static str>,
-    active: Vec<SessionRef>,
-}
-impl OwnerCreate<'_> {
-    fn request(&self) -> PoolRequest<'_> {
-        PoolRequest {
-            scope: &self.scope,
-            requester: self.owner,
-            limit_id: self.limit_id,
-            active_sessions: &self.active,
-        }
     }
 }
 
@@ -272,110 +263,20 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .await
     }
 
-    fn owner_create<'a>(
-        &self,
-        owner: &'a PersonId,
-        model: Option<&str>,
-    ) -> Result<OwnerCreate<'a>, HarnessAccountsError> {
-        Ok(OwnerCreate {
-            scope: claude_owner_scope(self.pins.machine.clone(), owner),
-            owner,
-            limit_id: model.and_then(claude_model_limit_id),
-            active: self.claude.active_sessions()?,
-        })
-    }
-
-    /// The profile a new Claude session for `owner` will be created under.
-    pub async fn select_claude_profile_for_create(
-        &self,
-        owner: &PersonId,
-        model: Option<&str>,
-    ) -> Result<(AccountProfileId, PendingSessionReservation), HarnessAccountsError> {
-        let create = self.owner_create(owner, model)?;
-        let request = create.request();
-        self.claude
-            .select_for_create(&SessionPool::scoped(self, &request))
-            .await
-    }
-
     /// The worker `id` needs when none is running for it.
     pub async fn prepare_claude_worker_launch(
         &self,
         owner: &PersonId,
         id: AccountProfileId,
     ) -> Result<ClaudeLaunchSpec, HarnessAccountsError> {
-        let create = self.owner_create(owner, None)?;
-        let request = create.request();
+        let request = PoolRequest {
+            scope: &claude_owner_scope(self.pins.machine.clone(), owner),
+            requester: owner,
+            limit_id: None,
+            active_sessions: &[],
+        };
         self.claude
             .prepare_worker_launch(&SessionPool::scoped(self, &request), id)
-            .await
-    }
-
-    /// Pin a session just created on the selected profile's worker at `epoch`.
-    pub async fn pin_created_claude_session(
-        &self,
-        owner: &PersonId,
-        session: &SessionRef,
-        epoch: DoorEpoch,
-        pending: PendingSessionReservation,
-    ) -> Result<ReservationGuard, HarnessAccountsError> {
-        let create = self.owner_create(owner, None)?;
-        let request = create.request();
-        self.claude
-            .pin_created_session(
-                &SessionPool::scoped(self, &request),
-                session,
-                epoch,
-                pending,
-            )
-            .await
-    }
-
-    /// The profile a session is pinned to, checked by the controller as one that may
-    /// still serve it, with the load the session will hold.
-    pub async fn acquire_pinned_claude_session(
-        &self,
-        owner: &PersonId,
-        session: &SessionRef,
-    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
-        let create = self.owner_create(owner, None)?;
-        let request = create.request();
-        SessionPool::scoped(self, &request)
-            .acquire_pin(session)
-            .await
-    }
-
-    /// Admit work for a session live on `id`'s worker at `epoch`.
-    pub async fn admit_claude_pinned_dispatch(
-        &self,
-        owner: &PersonId,
-        session: &SessionRef,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-        model: switchboard_account_contracts::PinnedModelLimit<'static>,
-    ) -> Result<(), HarnessAccountsError> {
-        let mut create = self.owner_create(owner, None)?;
-        if let switchboard_account_contracts::PinnedModelLimit::Bucket(limit) = model {
-            create.limit_id = Some(limit);
-        }
-        let request = create.request();
-        let pinned = self
-            .controller()
-            .check_live_session_turn_policy(&request, session, model)
-            .await
-            .map_err(|err| selection_refusal(&request, err))?;
-        if pinned != id {
-            return Err(
-                claude_account_adapter::ClaudeAdapterError::PinnedProfileMismatch {
-                    session: session.clone(),
-                    pinned,
-                    requested: id,
-                }
-                .into(),
-            );
-        }
-        self.claude
-            .admit_pinned_dispatch(&SessionPool::scoped(self, &request), session, id, epoch)
             .await
     }
 

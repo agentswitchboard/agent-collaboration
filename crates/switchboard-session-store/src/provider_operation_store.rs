@@ -432,14 +432,16 @@ impl ProviderOperationStore {
 #[path = "provider_operation_transitions.rs"]
 mod transitions;
 
+/// Only a create on the older Antigravity account pool stores this id. A create on a
+/// managed account stores none, and its session row names the account.
 fn validate_create_pin(
     binding: &ConversationBindingIdentity,
     kind: ProviderOperationKind,
     pin: Option<uuid::Uuid>,
 ) -> Result<(), ProviderOperationStoreError> {
-    let required = kind == ProviderOperationKind::ConversationCreate
+    let may_be_pinned = kind == ProviderOperationKind::ConversationCreate
         && matches!(binding, ConversationBindingIdentity::ExternalProvider{binding} if binding.runtime.provider==collaboration_protocol::ProviderKind::Antigravity);
-    if required != pin.is_some() || pin.is_some_and(|id| !valid_pin(id)) {
+    if pin.is_some_and(|id| !may_be_pinned || !valid_pin(id)) {
         return Err(ProviderOperationStoreError::InvalidRecord);
     }
     Ok(())

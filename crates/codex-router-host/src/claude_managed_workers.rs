@@ -1,24 +1,23 @@
-//! The managed Claude endpoint's account port: a worker per profile, each started
-//! from the endpoint's own launch under that profile's isolated configuration,
-//! and every create, pin and dispatch forwarded to the account runtime.
+//! The managed Claude endpoint's workers: one per profile, each started from the
+//! endpoint's own launch under that profile's isolated configuration.
 use crate::{
-    ExternalProviderRuntime, HarnessAccountsRuntime,
+    ExternalProviderRuntime, HarnessAccountsError, HarnessAccountsRuntime,
     built_in_provider_profile::built_in_provider_profile,
     claude_account_startup::ClaudeUsageFeed,
     external_provider_supervisor::{
-        ClaudeManagedBoot, ClaudeWorkerStarter, ExternalProviderBinding,
+        ClaudeManagedBoot, ClaudeWorkerStarter, ExternalProviderBinding, WorkerStartFuture,
     },
+    harness_accounts_managed::ManagedHarnessAccounts,
 };
-use claude_account_adapter::{
-    ClaudeLaunchSpec, ClaudeManagedAccounts, ClaudePoolError, ClaudePoolFuture,
-};
+use acp_client_runtime::ExternalProviderRuntimeError;
+use claude_account_adapter::{ClaudeAdapterError, ClaudeLaunchSpec};
 use collaboration_protocol::{ProviderBindingIdentity, ProviderKind};
 use std::sync::Arc;
 use switchboard_account_contracts::{AccountProfileId, DoorEpoch};
-use switchboard_account_controller::{PendingSessionReservation, ReservationGuard};
+use switchboard_account_controller::{StartAttemptError, WorkerPoolError};
 use switchboard_session_events::ProviderSessionEventHub;
 use tokio_util::sync::CancellationToken;
-use workspace_ids::{PersonId, SessionRef};
+use workspace_ids::PersonId;
 
 /// What every worker of the endpoint shares: the launch before any account
 /// configuration, and the endpoint's MCP servers, event hub and clock.
@@ -36,7 +35,7 @@ impl ClaudeWorkerTemplate {
     async fn initialize(
         &self,
         launch: crate::ExternalProviderLaunch,
-    ) -> Result<ExternalProviderRuntime, String> {
+    ) -> Result<ExternalProviderRuntime, ExternalProviderRuntimeError> {
         let clock = self.clock.clone();
         let prepared =
             acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
@@ -52,8 +51,7 @@ impl ClaudeWorkerTemplate {
             )),
             self.clock.clone(),
         )
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
         runtime.set_endpoint_id(self.endpoint_id.clone()).await;
         Ok(runtime)
     }
@@ -79,29 +77,34 @@ impl ClaudeManagedWorkers {
         &self,
         profile: AccountProfileId,
         identity: ProviderBindingIdentity,
-    ) -> Result<(ExternalProviderBinding, DoorEpoch), ClaudePoolError> {
+    ) -> Result<(ExternalProviderBinding, DoorEpoch), StartAttemptError<WorkerPoolError>> {
         let spec = self
             .accounts
             .prepare_claude_worker_launch(&self.owner, profile)
             .await
-            .map_err(refused)?;
+            .map_err(refused_or_failed)?;
         let mut launch = self.template.launch.clone();
         if let Err(error) = crate::apply_claude_launch_spec(&mut launch, &spec) {
             self.fail_start(&spec);
-            return Err(error.into());
+            return Err(refused(error));
         }
         let runtime = match self.template.initialize(launch).await {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.fail_start(&spec);
-                return Err(refused(error));
+                // The ACP client ends a handshake after its own fifteen seconds. That
+                // program was slow, not broken, and five more tries would not be quicker.
+                return Err(match error {
+                    ExternalProviderRuntimeError::InitializeTimeout => refused(error),
+                    error => start_failure(error).map_refusal(WorkerPoolError::Accounts),
+                });
             }
         };
         if let Err(error) = self.accounts.confirm_claude_startup_door_ready(&spec) {
             self.fail_start(&spec);
             let _stopped =
                 crate::external_provider_supervisor::HarnessConnection::shutdown(&runtime).await;
-            return Err(error.into());
+            return Err(refused(error));
         }
         let mut binding = runtime.into_binding(identity);
         binding.bind_account_login(&self.accounts, spec.profile_id, spec.epoch);
@@ -109,8 +112,36 @@ impl ClaudeManagedWorkers {
     }
 }
 
-fn refused(error: impl std::fmt::Display) -> ClaudePoolError {
-    ClaudePoolError::Accounts(error.to_string())
+fn refused(error: impl std::fmt::Display) -> StartAttemptError<WorkerPoolError> {
+    StartAttemptError::Refused(WorkerPoolError::Accounts(error.to_string()))
+}
+
+/// A program that cannot be run at all is missing, and trying again would not change
+/// that. Any other failure may pass.
+fn start_failure(error: ExternalProviderRuntimeError) -> StartAttemptError<String> {
+    if matches!(error, ExternalProviderRuntimeError::Launch(_)) {
+        StartAttemptError::Refused(error.to_string())
+    } else {
+        StartAttemptError::Failed(error.to_string())
+    }
+}
+
+/// Checking the account needs its program and its folder, which can fail for a moment.
+/// Every other answer is about the account, and stays the same.
+fn refused_or_failed(error: HarnessAccountsError) -> StartAttemptError<WorkerPoolError> {
+    if matches!(
+        error,
+        HarnessAccountsError::ClaudeAdapter(
+            ClaudeAdapterError::CliTimedOut
+                | ClaudeAdapterError::DirectoryLockBusy
+                | ClaudeAdapterError::DoorUnavailable
+                | ClaudeAdapterError::Io(_)
+        )
+    ) {
+        StartAttemptError::Failed(error.to_string())
+    } else {
+        refused(error)
+    }
 }
 
 impl ClaudeWorkerStarter for ClaudeManagedWorkers {
@@ -118,72 +149,8 @@ impl ClaudeWorkerStarter for ClaudeManagedWorkers {
         &self,
         profile: AccountProfileId,
         identity: ProviderBindingIdentity,
-    ) -> ClaudePoolFuture<'_, (ExternalProviderBinding, DoorEpoch)> {
+    ) -> WorkerStartFuture<'_> {
         Box::pin(self.start(profile, identity))
-    }
-}
-
-impl ClaudeManagedAccounts for ClaudeManagedWorkers {
-    type Pending = PendingSessionReservation;
-    type Guard = ReservationGuard;
-
-    fn select_for_create<'a>(
-        &'a self,
-        model: Option<&'a str>,
-    ) -> ClaudePoolFuture<'a, (AccountProfileId, PendingSessionReservation)> {
-        Box::pin(async move {
-            self.accounts
-                .select_claude_profile_for_create(&self.owner, model)
-                .await
-                .map_err(refused)
-        })
-    }
-    fn pin_created<'a>(
-        &'a self,
-        session: &'a SessionRef,
-        epoch: DoorEpoch,
-        pending: PendingSessionReservation,
-    ) -> ClaudePoolFuture<'a, ReservationGuard> {
-        Box::pin(async move {
-            #[cfg(feature = "runtime-test-support")]
-            if let Some(gate) = self.accounts.wait_for_unplaced_commands.get() {
-                gate.notified().await;
-            }
-            self.accounts
-                .pin_created_claude_session(&self.owner, session, epoch, pending)
-                .await
-                .map_err(refused)
-        })
-    }
-    fn create_settled(&self, session: &SessionRef) {
-        if let Some(notify) = self.accounts.creation_settled.get() {
-            notify(session);
-        }
-    }
-    fn acquire_pinned<'a>(
-        &'a self,
-        session: &'a SessionRef,
-    ) -> ClaudePoolFuture<'a, (AccountProfileId, ReservationGuard)> {
-        Box::pin(async move {
-            self.accounts
-                .acquire_pinned_claude_session(&self.owner, session)
-                .await
-                .map_err(refused)
-        })
-    }
-    fn admit_dispatch<'a>(
-        &'a self,
-        session: &'a SessionRef,
-        profile: AccountProfileId,
-        epoch: DoorEpoch,
-        model: switchboard_account_contracts::PinnedModelLimit<'static>,
-    ) -> ClaudePoolFuture<'a, ()> {
-        Box::pin(async move {
-            self.accounts
-                .admit_claude_pinned_dispatch(&self.owner, session, profile, epoch, model)
-                .await
-                .map_err(refused)
-        })
     }
 }
 
@@ -209,6 +176,12 @@ pub(crate) fn managed_claude_endpoint(
             ..template.clone()
         })
     });
+    let calls = Arc::new(ManagedHarnessAccounts::new(
+        accounts.clone(),
+        accounts.claude.clone(),
+        owner.clone(),
+        template.clock.clone(),
+    ));
     let workers = Arc::new(ClaudeManagedWorkers {
         accounts: accounts.clone(),
         owner,
@@ -220,20 +193,21 @@ pub(crate) fn managed_claude_endpoint(
             let start = Arc::new(
                 move |identity| -> futures_util::future::BoxFuture<
                     'static,
-                    Result<ExternalProviderBinding, String>,
+                    Result<ExternalProviderBinding, StartAttemptError<String>>,
                 > {
                     let template = template.clone();
                     Box::pin(async move {
                         Ok(template
                             .initialize(template.launch.clone())
-                            .await?
+                            .await
+                            .map_err(start_failure)?
                             .into_binding(identity))
                     })
                 },
             );
             start as _
         }),
-        accounts: workers.clone(),
+        accounts: calls,
         fences: accounts.claude.fences(),
         plugins: crate::claude_workspace_plugins::ClaudeWorkspacePlugins {
             coordinator: accounts.claude.clone(),

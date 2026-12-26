@@ -11,7 +11,8 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode,
+    AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode, SessionFenceError,
+    SessionLoadFences,
 };
 use switchboard_account_machines::{
     DoorAvailability, ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState,
@@ -119,61 +120,47 @@ impl SessionPin {
     }
 }
 
-/// What the managed pool changes in the lifecycle, each inside its own lock.
-pub trait ClaudeSessionFences: Send + Sync {
-    fn begin_load(
-        &self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error>;
-    fn confirm_load(
-        &self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error>;
-    /// The load failed: the session can only be loaded again.
-    fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch);
-    fn close_session(&self, session: &SessionRef);
-    /// The worker's epoch dies with backoff, and every session on it needs a load.
-    fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch);
-}
+/// The lifecycle as the managed pool reaches it, behind the lock it shares with launches.
+pub struct ClaudeLifecycleFences(pub Arc<Mutex<ClaudeDoorLifecycleOwner>>);
 
-impl ClaudeSessionFences for Mutex<ClaudeDoorLifecycleOwner> {
+impl SessionLoadFences for ClaudeLifecycleFences {
     fn begin_load(
         &self,
         session: &SessionRef,
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        self.lock()
-            .map_err(|_| Error::DoorUnavailable)?
+    ) -> Result<(), SessionFenceError> {
+        self.0
+            .lock()
+            .map_err(|_| SessionFenceError::Unavailable)?
             .begin_load(session, profile_id, epoch)
+            .map_err(Into::into)
     }
     fn confirm_load(
         &self,
         session: &SessionRef,
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        self.lock()
-            .map_err(|_| Error::DoorUnavailable)?
+    ) -> Result<(), SessionFenceError> {
+        self.0
+            .lock()
+            .map_err(|_| SessionFenceError::Unavailable)?
             .confirm_load(session, profile_id, epoch)
+            .map_err(Into::into)
     }
     fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch) {
-        if let Ok(mut owner) = self.lock() {
+        if let Ok(mut owner) = self.0.lock() {
             // A worker that exited meanwhile already fenced the session.
             let _ = owner.fail_door_start(session, profile_id, epoch);
         }
     }
     fn close_session(&self, session: &SessionRef) {
-        if let Ok(mut owner) = self.lock() {
+        if let Ok(mut owner) = self.0.lock() {
             owner.close_session(session);
         }
     }
     fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
-        if let Ok(mut owner) = self.lock() {
+        if let Ok(mut owner) = self.0.lock() {
             // Refused only when this epoch already ended.
             let _ = owner.on_door_crashed(profile_id, epoch);
         }

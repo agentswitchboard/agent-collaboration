@@ -307,7 +307,7 @@ async fn antigravity_session_upserts_preserve_the_original_account_pin() -> Test
     rejected.antigravity_account_id = None;
     assert!(matches!(
         store.record_session(&rejected).await,
-        Err(ProviderOperationStoreError::InvalidRecord)
+        Err(ProviderOperationStoreError::SessionIdCollision)
     ));
     store.close().await?;
     let mut store = ProviderOperationStore::open(&path).await?;

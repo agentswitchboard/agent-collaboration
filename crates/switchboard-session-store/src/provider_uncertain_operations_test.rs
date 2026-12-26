@@ -5,7 +5,7 @@ use serde_json::json;
 use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 #[tokio::test]
-async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_valid() {
+async fn a_create_without_the_older_pool_id_works_and_only_recovery_after_a_restart_skips_it() {
     let root = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
         .await
@@ -29,29 +29,22 @@ async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_va
     let first = admission("019abcde-f001-7a23-8b45-6789abcdef22");
     let second = admission("019abcde-f001-7a23-8b45-6789abcdef23");
     let pin = "019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap();
-    assert!(matches!(
-        store.admit(first.clone()).await,
-        Err(ProviderOperationStoreError::InvalidRecord)
-    ));
-    for row in [&first, &second] {
+    for (row, pin) in [(&first, None), (&second, Some(pin))] {
         store
-            .admit_with_target(row.clone(), None, Some(2), Some(pin), || true)
+            .admit_with_target(row.clone(), None, Some(2), pin, || true)
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE provider_operations SET antigravity_account_id=NULL WHERE operation_id=?")
-        .bind(first.operation_id.as_str())
-        .execute(&mut store.connection)
-        .await
-        .unwrap();
-    assert!(matches!(
-        store.inspect(&first.operation_id).await,
-        Err(ProviderOperationStoreError::InvalidRecord)
-    ));
-    assert!(matches!(
-        store.mark_may_have_dispatched(&first.operation_id, 3).await,
-        Err(ProviderOperationStoreError::InvalidRecord)
-    ));
+    let unpinned = store.inspect(&first.operation_id).await.unwrap().unwrap();
+    assert_eq!(unpinned.antigravity_account_id, None);
+    assert_eq!(
+        store
+            .mark_may_have_dispatched(&first.operation_id, 3)
+            .await
+            .unwrap()
+            .stage,
+        ProviderOperationStage::MayHaveDispatched
+    );
 
     let scan = store
         .stored_uncertain_operations_scan(&binding)

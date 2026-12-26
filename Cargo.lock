@@ -441,7 +441,6 @@ dependencies = [
 name = "antigravity-account-adapter"
 version = "0.1.257"
 dependencies = [
- "fs2",
  "hegeltest",
  "reach-test-support",
  "router-clock",
@@ -1199,7 +1198,6 @@ name = "claude-account-adapter"
 version = "0.1.257"
 dependencies = [
  "chrono",
- "fs2",
  "hegeltest",
  "reach-test-support",
  "router-clock",
@@ -1259,13 +1257,11 @@ dependencies = [
  "claude-account-adapter",
  "codex-native-integration",
  "cursor-account-adapter",
- "fs2",
  "futures-util",
  "grok-account-adapter",
  "hegeltest",
  "reach-test-support",
  "router-clock",
- "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6503,6 +6499,7 @@ name = "switchboard-account-controller"
 version = "0.1.257"
 dependencies = [
  "chrono",
+ "claude-account-adapter",
  "futures-util",
  "hegeltest",
  "reach-test-support",
@@ -6534,7 +6531,10 @@ version = "0.1.257"
 dependencies = [
  "hegeltest",
  "router-clock",
+ "rustix",
  "switchboard-account-contracts",
+ "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]

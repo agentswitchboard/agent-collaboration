@@ -25,7 +25,8 @@ pub fn claude_model_limit_id(model: &str) -> Option<&'static str> {
         .map(|(limit, _)| *limit)
 }
 
-pub(crate) fn live_model_limit(
+/// The limit that must have room for work of a live session with this model.
+pub fn live_model_limit(
     model: Option<&str>,
 ) -> switchboard_account_contracts::PinnedModelLimit<'static> {
     use switchboard_account_contracts::PinnedModelLimit;

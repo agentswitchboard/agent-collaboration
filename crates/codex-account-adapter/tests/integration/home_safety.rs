@@ -325,3 +325,71 @@ async fn check_wait_notice(label: &str, expected: &str) {
         .await
         .unwrap();
 }
+
+/// "Private files": the login file and the lock are no link, have one name and mode 0600.
+#[test]
+fn a_linked_shared_or_readable_login_file_or_lock_is_refused() {
+    for file in ["profile.lock", "auth.json"] {
+        for damage in ["linked", "shared", "readable by others"] {
+            let (_guard, root) = super::fixture_root();
+            let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+            let profile = profile(1);
+            let account = homes.prepare_profile_home(&profile).unwrap().root_dir;
+            let path = account.join(file);
+            if path.exists() {
+                fs::remove_file(&path).unwrap();
+            }
+            let other = root.join("other");
+            fs::write(&other, "kept").unwrap();
+            fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+            match damage {
+                "linked" => symlink(&other, &path).unwrap(),
+                "shared" => fs::hard_link(&other, &path).unwrap(),
+                _ => {
+                    fs::write(&path, "").unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+                }
+            }
+            assert!(
+                matches!(
+                    homes.prepare_profile_home(&profile),
+                    Err(Error::InvalidProfileDirectory { .. })
+                ),
+                "{file} {damage}"
+            );
+            assert_eq!(fs::read_to_string(&other).unwrap(), "kept");
+        }
+    }
+}
+
+/// "Private files": a folder that only groups others may have any mode, and one replaced
+/// by a link is refused before anything is written behind the link.
+#[test]
+fn a_grouping_folder_may_have_any_mode_and_is_never_a_link() {
+    for name in ["harness-profiles"] {
+        let (_guard, root) = super::fixture_root();
+        let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+        let profile = profile(1);
+        homes.prepare_profile_home(&profile).unwrap();
+        let grouping = root.join(name);
+        for mode in [0o755, 0o750, 0o2700] {
+            fs::set_permissions(&grouping, fs::Permissions::from_mode(mode)).unwrap();
+            homes
+                .prepare_profile_home(&profile)
+                .unwrap_or_else(|error| panic!("{name} {mode:o}: {error}"));
+        }
+        fs::rename(&grouping, root.join("moved")).unwrap();
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&elsewhere, &grouping).unwrap();
+        assert!(
+            matches!(
+                homes.prepare_profile_home(&profile),
+                Err(Error::InvalidProfileDirectory { .. })
+            ),
+            "{name}"
+        );
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{name}");
+    }
+}

@@ -310,6 +310,7 @@ mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;
 mod harness_accounts_error;
+mod harness_accounts_managed;
 mod harness_accounts_startup;
 mod harness_default_homes;
 pub use harness_accounts_error::HarnessAccountsError;

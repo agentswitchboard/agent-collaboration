@@ -1,14 +1,12 @@
 //! ACP settings hygiene and stale Router MCP cache pruning inside a managed profile.
 use crate::{
-    AntigravityAdapterError as Error, AntigravityHomeManager,
-    profile_directory::{effective_uid, existing, open_directory},
+    AntigravityAdapterError as Error, AntigravityHomeManager, profile_directory::existing,
 };
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{ErrorKind, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
 };
 use switchboard_account_contracts::AccountProfile;
@@ -140,10 +138,8 @@ impl AntigravityHomeManager {
         if existing(&mcp)?.is_none() {
             return Ok(0);
         }
-        let meta = open_directory(&mcp)?.metadata()?;
-        if meta.uid() != effective_uid() {
-            return Err(invalid("MCP cache directory is not owned by this user"));
-        }
+        switchboard_credential_custody::open_owned_directory(&mcp)
+            .map_err(|_| invalid("MCP cache directory is not a folder of this user"))?;
         let mut pruned = 0;
         for entry in fs::read_dir(&mcp)? {
             let entry = entry?;

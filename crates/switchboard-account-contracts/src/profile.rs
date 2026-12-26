@@ -106,6 +106,17 @@ pub enum AccountHarnessKind {
 }
 
 impl AccountHarnessKind {
+    /// The name a person reads.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::Antigravity => "Antigravity",
+            Self::GrokBuild => "Grok",
+            Self::Cursor => "Cursor",
+        }
+    }
+
     pub const fn canonical_endpoint_id(self) -> &'static str {
         match self {
             Self::Codex => "codex-local",

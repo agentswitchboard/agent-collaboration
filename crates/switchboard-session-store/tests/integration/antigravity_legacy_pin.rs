@@ -9,7 +9,7 @@ use switchboard_session_store_contracts::ProviderSessionRecord;
     clippy::panic_in_result_fn,
     reason = "Fixture setup propagates errors, while assertions identify which pin contract failed."
 )]
-async fn listing_skips_both_legacy_and_corrupt_unpinned_antigravity_sessions()
+async fn a_session_without_the_older_pool_id_is_read_directly_and_skipped_by_the_listing()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("provider-operations.sqlite");
@@ -58,14 +58,11 @@ async fn listing_skips_both_legacy_and_corrupt_unpinned_antigravity_sessions()
 
     let endpoint = &legacy.target.endpoint;
     assert_eq!(store.list_sessions(endpoint).await?, vec![pinned.clone()]);
-    assert!(matches!(
-        store.session_record(&legacy.target).await,
-        Err(ProviderOperationStoreError::InvalidRecord)
-    ));
-    assert!(matches!(
-        store.record_session(&legacy).await,
-        Err(ProviderOperationStoreError::InvalidRecord)
-    ));
+    assert_eq!(
+        store.session_record(&legacy.target).await?,
+        Some(legacy.clone())
+    );
+    store.record_session(&legacy).await?;
 
     sqlx::query("UPDATE provider_session_records SET updated_at_ms=-1 WHERE target_session_id=?")
         .bind(legacy_id)

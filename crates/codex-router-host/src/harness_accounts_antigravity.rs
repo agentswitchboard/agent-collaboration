@@ -1,6 +1,8 @@
 //! Connect the shared controller to the Antigravity coordinator and ACP launch.
 use crate::{
-    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_error::selection_refusal,
+    HarnessAccountsError, HarnessAccountsRuntime,
+    harness_accounts_antigravity_compose::AntigravityCoordinator,
+    harness_accounts_error::selection_refusal, harness_accounts_managed::ManagedHarness,
     harness_accounts_startup::harness_launch_ambient,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
@@ -63,6 +65,39 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> AntigravitySessionPool
         id: AccountProfileId,
     ) -> Result<Option<AccountProfile>, Self::Error> {
         Ok(self.runtime.controller().store().load_profile(id).await?)
+    }
+}
+
+impl ManagedHarness for AntigravityCoordinator {
+    const KIND: AccountHarnessKind = AccountHarnessKind::Antigravity;
+    /// Antigravity reports one weekly limit per model group, not one per model.
+    fn model_limit(_: Option<&str>) -> Option<&'static str> {
+        None
+    }
+    fn active_sessions(&self) -> Result<Vec<SessionRef>, HarnessAccountsError> {
+        Ok(self.active_sessions()?)
+    }
+    fn attach_created(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), HarnessAccountsError> {
+        Ok(self.attach_created_session(session, id, epoch)?)
+    }
+    fn check_live(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), HarnessAccountsError> {
+        Ok(self.validate_prompt_dispatch(session, id, epoch)?)
+    }
+    fn crash_pause_ends_at_ms(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<Option<i64>, HarnessAccountsError> {
+        Ok(self.door_availability(id)?.cooldown_until_ms)
     }
 }
 

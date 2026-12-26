@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_fixtures::{oauth_profile, private_root};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn manager() -> (tempfile::TempDir, AntigravityHomeManager) {

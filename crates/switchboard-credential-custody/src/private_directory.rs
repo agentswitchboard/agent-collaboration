@@ -14,33 +14,132 @@ use std::{
 use zeroize::Zeroizing;
 
 const LOCK: &str = ".custody.lock";
+const FOLDER_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 pub fn ensure_private_directory(path: &Path) -> Result<(), CustodyError> {
     PrivateDirectory::open(path, 0, DataKeyCreation::MayCreate).map(drop)
 }
 
-/// Open a single child of an already verified profile directory without following links.
-pub fn ensure_private_child(parent: &File, name: &str) -> Result<File, CustodyError> {
+/// Whether a missing folder may be created on the way to an account's own folder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MissingFolder {
+    Create,
+    Refuse,
+}
+
+fn open_folder_no_follow(path: &Path) -> Result<File, CustodyError> {
+    fs::open(path, FOLDER_FLAGS, Mode::empty())
+        .map(File::from)
+        .map_err(|_| CustodyError::UnsafeStorage)
+}
+
+fn verify_owned_folder(folder: &File) -> Result<std::fs::Metadata, CustodyError> {
+    let meta = folder.metadata().map_err(storage_error)?;
+    if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(CustodyError::UnsafeStorage);
+    }
+    Ok(meta)
+}
+
+fn verify_private_folder(folder: &File) -> Result<(), CustodyError> {
+    if verify_owned_folder(folder)?.mode() & 0o7777 != 0o700 {
+        return Err(CustodyError::UnsafeStorage);
+    }
+    Ok(())
+}
+
+/// Open a folder this user alone may read, write and list. It is not a link.
+pub fn open_private_directory(path: &Path) -> Result<File, CustodyError> {
+    let folder = open_folder_no_follow(path)?;
+    verify_private_folder(&folder)?;
+    Ok(folder)
+}
+
+/// Open a real folder of this user, whatever its mode.
+pub fn open_owned_directory(path: &Path) -> Result<File, CustodyError> {
+    let folder = open_folder_no_follow(path)?;
+    verify_owned_folder(&folder)?;
+    Ok(folder)
+}
+
+/// Open the Router's own folder: a real folder of this user that nobody else can write.
+pub fn open_router_directory(path: &Path) -> Result<File, CustodyError> {
+    let folder = open_folder_no_follow(path)?;
+    if verify_owned_folder(&folder)?.mode() & 0o022 != 0 {
+        return Err(CustodyError::UnsafeStorage);
+    }
+    Ok(folder)
+}
+
+fn open_child(parent: &File, name: &str, missing: MissingFolder) -> Result<File, CustodyError> {
     if Path::new(name).file_name() != Some(name.as_ref()) || name.contains('/') {
         return Err(CustodyError::UnsafeStorage);
     }
-    match fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
-        Ok(()) | Err(Errno::EXIST) => {}
-        Err(_) => return Err(CustodyError::UnsafeStorage),
+    if missing == MissingFolder::Create {
+        match fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(_) => return Err(CustodyError::UnsafeStorage),
+        }
     }
-    let fd = fs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| CustodyError::UnsafeStorage)?;
-    let child = PrivateDirectory {
-        directory: File::from(fd),
-        opened_at_ms: 0,
+    fs::openat(parent, name, FOLDER_FLAGS, Mode::empty())
+        .map(File::from)
+        .map_err(|_| CustodyError::UnsafeStorage)
+}
+
+/// Open a child that only groups other folders. It must be a real folder of this user,
+/// and its mode does not matter: everything private below it is checked by itself.
+pub fn open_grouping_child(
+    parent: &File,
+    name: &str,
+    missing: MissingFolder,
+) -> Result<File, CustodyError> {
+    let child = open_child(parent, name, missing)?;
+    verify_owned_folder(&child)?;
+    Ok(child)
+}
+
+/// Open a single private child of an already verified folder without following links.
+pub fn open_private_child(
+    parent: &File,
+    name: &str,
+    missing: MissingFolder,
+) -> Result<File, CustodyError> {
+    let child = open_child(parent, name, missing)?;
+    verify_private_folder(&child)?;
+    Ok(child)
+}
+
+/// Open a single child of an already verified profile directory without following links.
+pub fn ensure_private_child(parent: &File, name: &str) -> Result<File, CustodyError> {
+    open_private_child(parent, name, MissingFolder::Create)
+}
+
+/// Open a login file an agent program keeps in its account's folder: no link, one name,
+/// mode 0600, this user. `None` when there is no such file.
+pub fn open_private_file(folder: &File, name: &str) -> Result<Option<File>, CustodyError> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = match fs::openat(folder, name, flags, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(CustodyError::UnsafeStorage),
     };
-    child.verify_root()?;
-    Ok(child.directory)
+    verify_private_file(&file)?;
+    Ok(Some(file))
+}
+
+fn verify_private_file(file: &File) -> Result<(), CustodyError> {
+    let meta = file.metadata().map_err(storage_error)?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o7777 != 0o600
+        || meta.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Err(CustodyError::UnsafeStorage);
+    }
+    Ok(())
 }
 
 pub(crate) struct PrivateDirectory {
@@ -69,12 +168,7 @@ impl PrivateDirectory {
                 Err(e) => return Err(storage_error(e)),
             }
         }
-        let fd = fs::open(
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| {
+        let fd = fs::open(path, FOLDER_FLAGS, Mode::empty()).map_err(|e| {
             if e == Errno::NOENT {
                 CustodyError::KeyMissing
             } else {
@@ -90,14 +184,7 @@ impl PrivateDirectory {
     }
 
     fn verify_root(&self) -> Result<(), CustodyError> {
-        let meta = self.directory.metadata().map_err(storage_error)?;
-        if !meta.is_dir()
-            || meta.mode() & 0o7777 != 0o700
-            || meta.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(CustodyError::UnsafeStorage);
-        }
-        Ok(())
+        verify_private_folder(&self.directory)
     }
 
     // Open a new description per call. Sharing one description would let
@@ -128,9 +215,9 @@ impl PrivateDirectory {
             }
         })?;
         let file = File::from(fd);
-        Self::verify_file(&file)?;
+        verify_private_file(&file)?;
         fs::flock(&file, fs::FlockOperation::LockExclusive).map_err(storage_error)?;
-        Self::verify_file(&file)?;
+        verify_private_file(&file)?;
         Ok(file)
     }
 
@@ -193,26 +280,7 @@ impl PrivateDirectory {
 
     fn checked_file(&self, name: &str) -> Result<Option<File>, CustodyError> {
         self.verify_root()?;
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let file = match fs::openat(&self.directory, name, flags, Mode::empty()) {
-            Ok(fd) => File::from(fd),
-            Err(Errno::NOENT) => return Ok(None),
-            Err(_) => return Err(CustodyError::UnsafeStorage),
-        };
-        Self::verify_file(&file)?;
-        Ok(Some(file))
-    }
-
-    fn verify_file(file: &File) -> Result<(), CustodyError> {
-        let meta = file.metadata().map_err(storage_error)?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o7777 != 0o600
-            || meta.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(CustodyError::UnsafeStorage);
-        }
-        Ok(())
+        open_private_file(&self.directory, name)
     }
 
     pub(crate) fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CustodyError> {
@@ -250,10 +318,10 @@ impl PrivateDirectory {
             .map_err(storage_error)?;
         let mut file = File::from(fd);
         let result = (|| {
-            Self::verify_file(&file)?;
+            verify_private_file(&file)?;
             file.write_all(bytes).map_err(storage_error)?;
             file.sync_all().map_err(storage_error)?;
-            Self::verify_file(&file)?;
+            verify_private_file(&file)?;
             if self.checked_file(name)?.is_some() && !replace {
                 return Ok(WriteOutcome::AlreadyPresent);
             }
@@ -281,3 +349,7 @@ impl PrivateDirectory {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "private_directory_test.rs"]
+mod tests;

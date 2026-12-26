@@ -12,7 +12,7 @@ use router_clock::RuntimeClock;
 type Target = collaboration_protocol::SessionRef;
 
 /// Two profiles of one owner; the first is the one the boot worker runs under.
-fn pair() -> (AccountProfile, AccountProfile) {
+pub(super) fn pair() -> (AccountProfile, AccountProfile) {
     let first = claude_profile(3, owner());
     let mut second = claude_profile(4, owner());
     second.created_at_ms = 2;
@@ -26,7 +26,7 @@ pub(super) fn active(boot: &Boot, profile: &AccountProfile) -> u32 {
     load.unwrap().active_sessions
 }
 
-async fn set_status(boot: &Boot, profile: &AccountProfile, status: ProfileAdminStatus) {
+pub(super) async fn set_status(boot: &Boot, profile: &AccountProfile, status: ProfileAdminStatus) {
     let accounts = boot.runtime.harness_accounts().unwrap();
     accounts
         .controller()
@@ -36,7 +36,7 @@ async fn set_status(boot: &Boot, profile: &AccountProfile, status: ProfileAdminS
 }
 
 /// Create on `profile` by closing `other` while the create selects.
-async fn create_on(
+pub(super) async fn create_on(
     boot: &Boot,
     profile: &AccountProfile,
     other: &AccountProfile,

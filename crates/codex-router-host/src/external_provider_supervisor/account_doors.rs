@@ -6,7 +6,6 @@ use super::{
     ConversationOperationFailureStage, OperationId, ProviderOperationEffect, RuntimeBinding,
     SessionRef, failure,
 };
-use claude_account_adapter::ClaudePoolError;
 use codex_router_antigravity_pool::{
     AccountSlotTable, AntigravityAccountPool, DispatchLease, DoorEpoch, ModelFamily, PoolError,
 };
@@ -15,7 +14,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use switchboard_account_contracts::AccountProfileId;
+use switchboard_account_contracts::{AccountHarnessKind, AccountProfileId};
+use switchboard_account_controller::WorkerPoolError;
 use switchboard_harness_controller::external_provider_supervisor::account_doors::{
     self as ports, CreateSeat, Door, DoorBuilder, DoorProfile, DoorResult, EndpointAttachments,
     EndpointDoorPoolPort, EndpointPromptFence, apply_attachments_to_door,
@@ -357,38 +357,42 @@ impl EndpointDoorPoolPort for ManagedDoors {
                 let topology = self
                     .claude()
                     .ok_or_else(|| super::unavailable_failure(operation.clone(), None))?;
-                let spawner = ClaudeSpawner {
-                    builder: &builder,
-                    topology,
+                let spawner = Arc::new(ClaudeSpawner {
+                    builder,
+                    topology: topology.clone(),
                     approvals: self.approvals.clone(),
+                });
+                let refusal = |error: WorkerPoolError| {
+                    failure(
+                        ConversationOperationFailureKind::Unavailable,
+                        ConversationOperationFailureStage::Validation,
+                        ProviderOperationEffect::None,
+                        &error.to_string(),
+                        operation.clone(),
+                        None,
+                    )
                 };
-                let (door, ticket) =
-                    topology
-                        .pool
-                        .begin_create(model, &spawner)
-                        .await
-                        .map_err(|error| {
-                            failure(
-                                ConversationOperationFailureKind::Unavailable,
-                                ConversationOperationFailureStage::Validation,
-                                ProviderOperationEffect::None,
-                                &error.to_string(),
-                                operation.clone(),
-                                None,
-                            )
-                        })?;
-                let profile = door
-                    .1
+                let chosen = topology
+                    .pool
+                    .begin_create(model, spawner)
+                    .await
+                    .map_err(refusal)?;
+                let profile = chosen
+                    .profile()
                     .as_uuid()
                     .try_into()
                     .map_err(|_| super::unavailable_failure(operation.clone(), None))?;
                 Ok(CreateSeat::Selected {
-                    door: door.0,
                     profile,
-                    ticket: Box::new(super::claude_create_settlement::ManagedCreate {
-                        store: self.store.clone(),
-                        topology: topology.clone(),
-                        ticket,
+                    start: Box::pin(async move {
+                        let (door, ticket) = chosen.on_worker().await.map_err(refusal)?;
+                        let ticket: Box<dyn ports::CreateSeatTicket> =
+                            Box::new(super::claude_create_settlement::ManagedCreate {
+                                store: self.store.clone(),
+                                topology: topology.clone(),
+                                ticket,
+                            });
+                        Ok((door.0, ticket))
                     }),
                 })
             }
@@ -434,10 +438,13 @@ impl EndpointDoorPoolPort for ManagedDoors {
     ) -> BoxFuture<'a, DoorResult<()>> {
         Box::pin(async move {
             if let Some(pool) = self.claude() {
-                return pool
-                    .door_for(target)
-                    .map(|_| ())
-                    .ok_or_else(|| claude_failure(&ClaudePoolError::NotLoaded, op, target));
+                return pool.door_for(target).map(|_| ()).ok_or_else(|| {
+                    claude_failure(
+                        &WorkerPoolError::NotLoaded(AccountHarnessKind::Claude),
+                        op,
+                        target,
+                    )
+                });
             }
             self.ensure_session_pin(target)
                 .await
@@ -476,7 +483,10 @@ impl EndpointDoorPoolPort for ManagedDoors {
                 };
                 claude
                     .pool
-                    .admit_dispatch(&session, model.as_deref())
+                    .admit_dispatch(
+                        &session,
+                        claude_account_adapter::live_model_limit(model.as_deref()),
+                    )
                     .await
                     .map_err(refusal)?;
                 return Ok(None);
@@ -564,14 +574,14 @@ impl EndpointDoorPoolPort for ManagedDoors {
             };
             let refusal = |error| claude_failure(&error, operation, target);
             let session = topology.session(target).map_err(refusal)?;
-            let spawner = ClaudeSpawner {
-                builder: &builder,
-                topology,
+            let spawner = Arc::new(ClaudeSpawner {
+                builder,
+                topology: topology.clone(),
                 approvals: self.approvals.clone(),
-            };
+            });
             let ticket = topology
                 .pool
-                .begin_load(&session, &spawner)
+                .begin_load(&session, spawner)
                 .await
                 .map_err(refusal)?;
             if !topology
@@ -676,7 +686,7 @@ fn older_failure(
 }
 
 fn claude_failure(
-    error: &ClaudePoolError,
+    error: &WorkerPoolError,
     operation: &OperationId,
     target: &SessionRef,
 ) -> ConversationOperationFailure {

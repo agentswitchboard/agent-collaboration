@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+mod lock_file;
+pub use lock_file::{ProfileLockFileError, try_lock_profile_folder};
+
 use std::{
     collections::BTreeMap,
     fs::File,

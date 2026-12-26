@@ -12,6 +12,7 @@ mod profile;
 mod projection;
 mod quota;
 mod status;
+mod worker_fences;
 mod workspace_manifest;
 
 pub use hooks::*;
@@ -23,4 +24,5 @@ pub use profile::*;
 pub use projection::*;
 pub use quota::*;
 pub use status::*;
+pub use worker_fences::*;
 pub use workspace_manifest::WorkspacePluginManifest;

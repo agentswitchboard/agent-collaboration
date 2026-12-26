@@ -19,6 +19,8 @@ pub(super) enum Agent {
     RejectsUsage,
     HoldsUsageReport,
     History,
+    /// Keeps its sessions in the account folder, and can hold a create.
+    KeepsSessions,
 }
 
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
@@ -85,11 +87,23 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
     }
 }
 
+/// An agent of either harness that keeps its sessions in its account's own folder.
+pub(super) fn account_session_agent(path: &Path) -> PathBuf {
+    let node = node_test_fixture::node_executable().unwrap();
+    let program = include_str!("account-session-agent.ts");
+    // Node runs a file as TypeScript by its name.
+    let program_path = path.with_extension("ts");
+    std::fs::write(&program_path, format!("#!{}\n{program}", node.display())).unwrap();
+    std::fs::set_permissions(&program_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    program_path
+}
+
 /// Record the managed launch inputs, then become the fixture agent.
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let (program, configuration) = match agent {
         Agent::History => return super::older_sessions::recording_agent(root),
+        Agent::KeepsSessions => return account_session_agent(&root.join("claude-agent-acp")),
         Agent::Starts => (
             "host-composition-agent.ts",
             serde_json::json!({ "mode": "startup" }),
@@ -435,21 +449,30 @@ pub(super) async fn claude_create_request(
     boot: &Boot,
     creator: collaboration_protocol::ProviderIdentity,
 ) -> collaboration_protocol::ConversationCreateRequest {
-    let endpoint = boot
-        .client
+    create_request_on(&boot.client, &boot.root, "claude-local", creator).await
+}
+
+/// An ordinary create in `root` on the endpoint with this id.
+pub(super) async fn create_request_on(
+    client: &collaboration_client::CollaborationClient,
+    root: &Path,
+    endpoint_id: &str,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> collaboration_protocol::ConversationCreateRequest {
+    let endpoint = client
         .list_endpoints()
         .await
         .unwrap()
         .endpoints
         .into_iter()
-        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == "claude-local")
+        .find(|endpoint| String::from(endpoint.endpoint.endpoint_id.clone()) == endpoint_id)
         .unwrap()
         .endpoint;
     collaboration_protocol::ConversationCreateRequest {
         operation_id: collaboration_protocol::OperationId::generate(),
         endpoint,
         generation: None,
-        working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
+        working_directory: root.to_str().unwrap().to_owned().try_into().unwrap(),
         created_by: creator,
         approver: human(),
         requested_policy: ProviderRequestedPolicy {

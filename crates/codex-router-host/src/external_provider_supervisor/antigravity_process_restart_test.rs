@@ -159,6 +159,12 @@ impl SupervisorRig {
                 settlement: ConversationOperationSettlement::Loaded { .. }
             }
         ));
+        assert_eq!(self.prompt_to_the_end(target).await, "fixture");
+    }
+
+    /// The answer names the account whose agent ran the turn.
+    async fn prompt_to_the_end(&self, target: SessionRef) -> String {
+        let caller = crate::external_provider_supervisor::tests::requester();
         let prompt = OperationId::generate();
         self.supervisor
             .prompt(ConversationPromptRequest {
@@ -188,7 +194,7 @@ impl SupervisorRig {
             panic!("pinned prompt must complete")
         };
         assert_eq!(returned, target);
-        assert_eq!(String::from(response), "fixture");
+        String::from(response)
     }
 }
 

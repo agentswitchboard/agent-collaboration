@@ -35,6 +35,8 @@ const HOST_ADMISSION_BUDGET: Duration = Duration::from_secs(10);
 struct AdmissionWrite {
     operation: ProviderOperationAdmission,
     target: Option<SessionRef>,
+    /// The account id of the older Antigravity pool, the only one an operation row stores.
+    antigravity_account_id: Option<uuid::Uuid>,
     deadline: ClockInstant,
     live: Arc<LiveOperation>,
 }
@@ -330,7 +332,7 @@ impl ExternalProviderSupervisor {
                 // Take binding outcomes before the live index, as the store lane does.
                 // All store reads finish before these guards. Reconcile may take the
                 // index under the store guard and releases the store before outcomes.
-                let outcomes = context
+                let mut outcomes = context
                     .cell
                     .as_ref()
                     .and_then(|cell| cell.outcomes.get())
@@ -400,6 +402,11 @@ impl ExternalProviderSupervisor {
                         unknown,
                         context.unconfirmed_cancel.as_deref(),
                     );
+                    if let (Ok(Reservation::Acquired), Some(outcomes), Some(account)) =
+                        (&reservation, &mut outcomes, request.mode.account)
+                    {
+                        outcomes.keep_create_account(request.operation.clone(), account);
+                    }
                     if let (Some(ended), Some(target), Err(blockers)) =
                         (last_ended_turn, request.target, &reservation)
                         && blockers.unknown.is_empty()
@@ -554,7 +561,8 @@ impl ExternalProviderSupervisor {
         mut mode: AdmissionMode,
         reservation: Option<Arc<dyn crate::session_authority::ReservationHandle>>,
     ) -> Result<PreparedOperation, ConversationOperationFailure> {
-        mode.account = reservation.as_ref().map(|held| held.id());
+        let antigravity_account_id = reservation.as_ref().map(|held| held.id());
+        mode.account = antigravity_account_id.or(mode.account);
         let admitted_at_ms = self.inner.now_ms();
         let failure_target = known_target.cloned();
         let lookup = async {
@@ -627,6 +635,7 @@ impl ExternalProviderSupervisor {
                 admitted_at_ms,
             },
             target: failure_target,
+            antigravity_account_id,
             deadline,
             live,
         };

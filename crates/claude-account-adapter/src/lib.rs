@@ -14,7 +14,6 @@ pub use cli_port::ClaudeBrowserLogin;
 mod error;
 mod launch_spec;
 mod lifecycle;
-mod managed_pool;
 mod profile_compiler;
 mod profile_directory;
 mod quota;
@@ -36,18 +35,14 @@ pub use launch_spec::{
     ClaudeLaunchAuth, ClaudeLaunchSpec, STRIPPED_LAUNCH_ENV, assert_no_bare_flag,
 };
 pub use lifecycle::{
-    ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, ClaudeSessionFences, LaunchPurpose,
-};
-pub use managed_pool::{
-    ClaudeCreateTicket, ClaudeLoadTicket, ClaudeManagedAccounts, ClaudeManagedPool,
-    ClaudePoolError, ClaudePoolFuture, ClaudeWorkerDoor, ClaudeWorkerSpawner, StartedClaudeWorker,
+    ClaudeDoorLifecycleOwner, ClaudeEpochLivenessHandle, ClaudeLifecycleFences, LaunchPurpose,
 };
 pub use profile_directory::{ClaudeDirectoryLockGuard, ClaudeHomeManager, ClaudeProfileHome};
 pub use quota::{ClaudeRateLimitRejection, parse_claude_usage_json, rate_limit_health};
 pub(crate) use runtime_rate_limit::claude_model_limit_named;
 pub use runtime_rate_limit::{
-    CLAUDE_RATE_LIMIT_META_KEY, claude_model_limit_id, parse_claude_rate_limit_info,
-    parse_claude_usage_update_rate_limit,
+    CLAUDE_RATE_LIMIT_META_KEY, claude_model_limit_id, live_model_limit,
+    parse_claude_rate_limit_info, parse_claude_usage_update_rate_limit,
 };
 pub use session_coordinator::{
     ClaudeQuotaReport, ClaudeQuotaSink, ClaudeSessionCoordinator, ClaudeSessionPool,

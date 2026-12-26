@@ -42,7 +42,11 @@ pub use keychain_backend::*;
 pub use keychain_custody_store::open_platform_keychain_custody_for_production;
 pub use onboarding_handoff::*;
 #[cfg(unix)]
-pub use private_directory::{ensure_private_child, ensure_private_directory};
+pub use private_directory::{
+    MissingFolder, ensure_private_child, ensure_private_directory, open_grouping_child,
+    open_owned_directory, open_private_child, open_private_directory, open_private_file,
+    open_router_directory,
+};
 pub use sealed_envelope::encode_lp_fields;
 #[cfg(unix)]
 pub use sealed_file::*;

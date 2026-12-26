@@ -1,18 +1,23 @@
 use crate::CodexAdapterError as Error;
-use fs2::FileExt;
-use rustix::fs::{Mode, OFlags, open};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Metadata},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Component, Path, PathBuf},
 };
 use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError, HarnessAuthMethod,
 };
+use switchboard_account_profile_lock::{ProfileLockFileError, try_lock_profile_folder};
+use switchboard_credential_custody::{
+    CustodyError, MissingFolder, ensure_private_directory, open_grouping_child,
+    open_owned_directory, open_private_child, open_private_directory, open_private_file,
+};
 use switchboard_workspace_extensions::skill_projection::ProfileSync;
+
+const GROUPING_FOLDER: &str = "harness-profiles";
+const LOGIN_FILE: &str = "auth.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileHomeSpec {
@@ -92,20 +97,12 @@ fn existing(path: &Path) -> Result<Option<Metadata>, Error> {
     }
 }
 
-fn check_directory(meta: &Metadata) -> Result<(), Error> {
-    if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 {
-        return Err(invalid("expected private 0700 directory"));
-    }
-    Ok(())
+fn not_private(_: CustodyError) -> Error {
+    invalid("expected private 0700 directory")
 }
 
-fn ensure_directory(path: &Path) -> Result<(), Error> {
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(path)
-        && e.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(e.into());
-    }
-    check_directory_path(path)
+fn not_grouping(_: CustodyError) -> Error {
+    invalid("expected a folder of this user that is not a link")
 }
 
 fn reject_parent_traversal(path: &Path) -> Result<(), Error> {
@@ -115,46 +112,39 @@ fn reject_parent_traversal(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-// Validate the owned components from the outside in. Above the state root,
-// platform aliases such as /var and /tmp are part of the configured location.
-fn check_directory_path(path: &Path) -> Result<(), Error> {
-    check_directory(&fs::symlink_metadata(path)?)
-}
-
-pub(crate) fn check_auth_path(path: &Path) -> Result<(), Error> {
+/// Open the folder that holds this login file. Above the state root, platform aliases
+/// such as /var and /tmp are part of the configured location. Below it every folder is
+/// opened from the one above it, so none of them can be a link.
+pub(crate) fn open_auth_folder(path: &Path) -> Result<File, Error> {
     reject_parent_traversal(path)?;
-    let Some(home) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
+    let home = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Some(profiles) = home.parent().filter(|p| p.ends_with(GROUPING_FOLDER)) else {
+        return open_owned_directory(home).map_err(|_| invalid("redirected auth directory"));
     };
-    if let Some(profiles) = home.parent().filter(|p| p.ends_with("harness-profiles")) {
-        let state_root = profiles
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| invalid("missing state root"))?;
-        check_directory_path(state_root)?;
-        check_directory_path(profiles)?;
-        check_directory_path(home)?;
-    } else if !fs::symlink_metadata(home)?.is_dir() {
-        return Err(invalid("redirected auth directory"));
-    }
-    Ok(())
+    let state_root = profiles
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| invalid("missing state root"))?;
+    let account = home
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("unnamed account folder"))?;
+    let root = open_private_directory(state_root).map_err(not_private)?;
+    let profiles =
+        open_grouping_child(&root, GROUPING_FOLDER, MissingFolder::Refuse).map_err(not_grouping)?;
+    open_private_child(&profiles, account, MissingFolder::Refuse).map_err(not_private)
 }
 
-fn open_lock_file(path: &Path) -> Result<File, Error> {
-    if let Some(meta) = existing(path)?
-        && (!meta.is_file() || meta.nlink() != 1)
-    {
-        return Err(invalid("unsafe lock file"));
+fn lock_account_folder(folder: &File) -> Result<DirectoryLockGuard, Error> {
+    match try_lock_profile_folder(folder) {
+        Ok(file) => Ok(DirectoryLockGuard { _file: file }),
+        Err(ProfileLockFileError::Busy) => Err(Error::DirectoryLockBusy),
+        Err(ProfileLockFileError::Unsafe) => Err(invalid("unsafe lock file")),
+        Err(ProfileLockFileError::Io(error)) => Err(error.into()),
     }
-    let flags =
-        OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDWR | OFlags::NONBLOCK | OFlags::CREATE;
-    let file =
-        File::from(open(path, flags, Mode::RUSR | Mode::WUSR).map_err(std::io::Error::from)?);
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o7777 != 0o600 {
-        return Err(invalid("unsafe lock file"));
-    }
-    Ok(file)
 }
 
 impl CodexHomeManager {
@@ -177,7 +167,7 @@ impl CodexHomeManager {
         if self.state_root.starts_with(&self.default_codex_home) {
             return Err(invalid("state overlaps default home"));
         }
-        ensure_directory(&self.state_root)
+        ensure_private_directory(&self.state_root).map_err(not_private)
     }
 
     fn paths(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
@@ -202,7 +192,13 @@ impl CodexHomeManager {
         })
     }
 
-    fn verify_managed_paths(&self, spec: &ProfileHomeSpec, create: bool) -> Result<(), Error> {
+    /// Create or verify every owned folder, each opened from the one above it. Answers the
+    /// account's own folder.
+    fn verify_managed_paths(
+        &self,
+        spec: &ProfileHomeSpec,
+        missing: MissingFolder,
+    ) -> Result<File, Error> {
         self.private_root()?;
         for dir in [
             self.state_root.join("harness-profiles"),
@@ -212,25 +208,16 @@ impl CodexHomeManager {
                 return Err(invalid("managed area overlaps default home"));
             }
         }
-        for dir in [
-            self.state_root.join("harness-profiles"),
-            self.state_root.join("s"),
-            spec.root_dir.clone(),
-        ] {
-            if create {
-                ensure_directory(&dir)?;
-            } else {
-                check_directory_path(&dir)?;
-            }
-        }
+        let root = open_private_directory(&self.state_root).map_err(not_private)?;
+        let profiles =
+            open_grouping_child(&root, GROUPING_FOLDER, missing).map_err(not_grouping)?;
+        open_private_child(&root, "s", missing).map_err(not_private)?;
+        let account = open_private_child(&profiles, &String::from(spec.profile_id), missing)
+            .map_err(not_private)?;
         // Codex owns the subtree (including package symlinks). We only consume auth.json.
-        if let Some(meta) = existing(&spec.root_dir.join("auth.json"))?
-            && (!meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o7777 != 0o600)
-        {
-            return Err(invalid("unsafe auth file"));
-        }
+        open_private_file(&account, LOGIN_FILE).map_err(|_| invalid("unsafe auth file"))?;
         // Codex owns the socket entry and can leave a symlink after exit.
-        Ok(())
+        Ok(account)
     }
 
     /// Keep the same lock through a login ceremony, including profile compilation.
@@ -254,8 +241,7 @@ impl CodexHomeManager {
                 profile,
                 switchboard_account_contracts::WaitEnd::UntilFree,
                 || async {
-                    self.verify_managed_paths(&spec, false)?;
-                    Self::acquire_lock(&spec)
+                    lock_account_folder(&self.verify_managed_paths(&spec, MissingFolder::Refuse)?)
                 },
                 |error| matches!(error, Error::DirectoryLockBusy),
                 |delay| clock.sleep_for(delay),
@@ -300,8 +286,7 @@ impl CodexHomeManager {
         profile: &AccountProfile,
     ) -> Result<(ProfileSync<ProfileHomeSpec>, DirectoryLockGuard), Error> {
         let home = self.paths(profile)?;
-        self.verify_managed_paths(&home, true)?;
-        let guard = Self::acquire_lock(&home)?;
+        let guard = lock_account_folder(&self.verify_managed_paths(&home, MissingFolder::Create)?)?;
         let workspaces = crate::profile_compiler::sync_profile_files(
             &self.state_root,
             &self.default_codex_home,
@@ -335,8 +320,8 @@ impl CodexHomeManager {
 
     pub fn remove_profile_home(&self, profile: &AccountProfile) -> Result<(), Error> {
         let spec = self.paths(profile)?;
-        self.verify_managed_paths(&spec, false)?;
-        let _guard = Self::acquire_lock(&spec)?;
+        let _guard =
+            lock_account_folder(&self.verify_managed_paths(&spec, MissingFolder::Refuse)?)?;
         if existing(&spec.socket_path)?.is_some() {
             fs::remove_file(spec.socket_path)?;
         }
@@ -344,14 +329,6 @@ impl CodexHomeManager {
         Ok(())
     }
 
-    fn acquire_lock(home: &ProfileHomeSpec) -> Result<DirectoryLockGuard, Error> {
-        let file = open_lock_file(&home.root_dir.join("profile.lock"))?;
-        match file.try_lock_exclusive() {
-            Ok(()) => Ok(DirectoryLockGuard { _file: file }),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(Error::DirectoryLockBusy),
-            Err(e) => Err(e.into()),
-        }
-    }
     pub async fn discard_new_profile(
         &self,
         profile: &AccountProfile,
@@ -422,8 +399,7 @@ impl AccountDirectoryLockPort for CodexHomeManager {
         let homes = self.clone();
         let home = self.paths(profile)?;
         tokio::task::spawn_blocking(move || {
-            homes.verify_managed_paths(&home, true)?;
-            Self::acquire_lock(&home)
+            lock_account_folder(&homes.verify_managed_paths(&home, MissingFolder::Create)?)
         })
         .await
         .map_err(|_| AdapterPortError::Unavailable)?

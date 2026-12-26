@@ -115,6 +115,10 @@ pub struct BindingOutcomes {
     unknown: UnknownOutcomes<OperationId, OperationScope<SessionRef>>,
     recoverable: BTreeMap<OperationId, (SessionRef, UnknownRecovery)>,
     pending_dispatches: BTreeMap<OperationId, (SessionRef, Uuid)>,
+    /// The account of every create this runtime admitted, kept until the runtime ends.
+    /// It limits the create to its account whatever its stored row says later, also
+    /// when that row cannot be read or the create is reconciled a second time.
+    create_accounts: BTreeMap<OperationId, Uuid>,
 }
 
 /// Blocks intersecting decisions until an exact mark or undo has been projected.
@@ -185,6 +189,10 @@ impl BindingOutcomes {
         })
     }
 
+    pub(crate) fn keep_create_account(&mut self, operation: OperationId, account: Uuid) {
+        self.create_accounts.insert(operation, account);
+    }
+
     fn record_reconciled(&mut self, operation: OperationId) {
         self.recoverable.remove(&operation);
         self.apply(UncertaintyEvent::Reconciled { operation });
@@ -195,7 +203,12 @@ impl BindingOutcomes {
         row: &ProviderOperationRecord,
         recovery: Option<UnknownRecovery>,
     ) {
-        let scope = OperationScope::for_target(row.target.as_ref(), row.antigravity_account_id);
+        let account = self
+            .create_accounts
+            .get(&row.operation_id)
+            .copied()
+            .or(row.antigravity_account_id);
+        let scope = OperationScope::for_target(row.target.as_ref(), account);
         let outcome = if row.effect != ProviderOperationEffect::Unknown {
             DurableOutcome::Known
         } else if row.stage == ProviderOperationStage::Terminal
@@ -236,7 +249,7 @@ impl BindingOutcomes {
         self.record_scoped_unknown(
             row.operation_id.clone(),
             row.target.clone(),
-            row.antigravity_account_id,
+            account,
             recovery,
         );
     }
@@ -262,6 +275,7 @@ impl BindingOutcomes {
             self.recoverable
                 .insert(operation.clone(), (target.clone(), recovery));
         }
+        let account = self.create_accounts.get(&operation).copied().or(account);
         self.apply(UncertaintyEvent::BecameUnknown {
             operation,
             target: OperationScope::for_target(target, account).uncertainty_key(),

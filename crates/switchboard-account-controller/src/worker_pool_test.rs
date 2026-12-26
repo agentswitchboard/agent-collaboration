@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ClaudeDoorLifecycleOwner, ClaudeProfileHome, test_fixtures::manual_clock};
+use claude_account_adapter::{ClaudeDoorLifecycleOwner, ClaudeLifecycleFences, ClaudeProfileHome};
 use std::{
     path::PathBuf,
     sync::{
@@ -9,10 +9,10 @@ use std::{
     time::Duration,
 };
 
-const BACKOFF: Duration = Duration::from_millis(50);
+const BACKOFF: Duration = PAUSE_AFTER_EXIT;
 
 fn profile(seed: u8) -> AccountProfileId {
-    crate::test_fixtures::id(seed)
+    AccountProfileId::new_v7(1, [seed; 10])
 }
 fn session(name: &str) -> SessionRef {
     SessionRef {
@@ -42,7 +42,7 @@ impl Door {
         self.attached.lock().unwrap().clone()
     }
 }
-impl ClaudeWorkerDoor for Door {
+impl WorkerDoor for Door {
     type Attachments = Vec<u32>;
     fn is_live(&self) -> bool {
         self.live.load(Ordering::SeqCst)
@@ -80,13 +80,13 @@ struct Accounts {
     load: Arc<AtomicUsize>,
     settled: Mutex<Vec<SessionRef>>,
 }
-impl ClaudeManagedAccounts for Accounts {
+impl ManagedAccounts for Accounts {
     type Pending = (AccountProfileId, Load);
     type Guard = Load;
     fn select_for_create<'a>(
         &'a self,
         _: Option<&'a str>,
-    ) -> ClaudePoolFuture<'a, (AccountProfileId, Self::Pending)> {
+    ) -> WorkerPoolFuture<'a, (AccountProfileId, Self::Pending)> {
         let id = *self.next.lock().unwrap();
         Box::pin(std::future::ready(Ok((id, (id, Load::new(&self.load))))))
     }
@@ -95,16 +95,14 @@ impl ClaudeManagedAccounts for Accounts {
         session: &'a SessionRef,
         epoch: DoorEpoch,
         (id, load): Self::Pending,
-    ) -> ClaudePoolFuture<'a, Load> {
+    ) -> WorkerPoolFuture<'a, Load> {
         self.pins.lock().unwrap().insert(session.clone(), id);
         let attached =
             self.lifecycle
                 .lock()
                 .unwrap()
                 .attach_pinned_session(session.clone(), id, epoch);
-        Box::pin(std::future::ready(
-            attached.map(|()| load).map_err(Into::into),
-        ))
+        Box::pin(std::future::ready(attached.map(|()| load).map_err(refused)))
     }
     fn create_settled(&self, session: &SessionRef) {
         self.settled.lock().unwrap().push(session.clone());
@@ -112,14 +110,14 @@ impl ClaudeManagedAccounts for Accounts {
     fn acquire_pinned<'a>(
         &'a self,
         session: &'a SessionRef,
-    ) -> ClaudePoolFuture<'a, (AccountProfileId, Load)> {
+    ) -> WorkerPoolFuture<'a, (AccountProfileId, Load)> {
         let pin = self.pins.lock().unwrap().get(session).copied();
         let answer = match pin {
             Some(id) if !self.closed.lock().unwrap().contains(&id) => {
                 Ok((id, Load::new(&self.load)))
             }
-            Some(_) => Err(ClaudePoolError::Accounts("closed".into())),
-            None => Err(ClaudePoolError::Accounts("no pin".into())),
+            Some(_) => Err(WorkerPoolError::Accounts("closed".into())),
+            None => Err(WorkerPoolError::Accounts("no pin".into())),
         };
         Box::pin(std::future::ready(answer))
     }
@@ -129,13 +127,13 @@ impl ClaudeManagedAccounts for Accounts {
         id: AccountProfileId,
         epoch: DoorEpoch,
         _model: switchboard_account_contracts::PinnedModelLimit<'static>,
-    ) -> ClaudePoolFuture<'a, ()> {
+    ) -> WorkerPoolFuture<'a, ()> {
         let live = self
             .lifecycle
             .lock()
             .unwrap()
             .validate_prompt_dispatch(session, id, epoch);
-        Box::pin(std::future::ready(live.map_err(Into::into)))
+        Box::pin(std::future::ready(live.map_err(refused)))
     }
 }
 
@@ -143,35 +141,68 @@ impl ClaudeManagedAccounts for Accounts {
 struct Spawner {
     lifecycle: Arc<Mutex<ClaudeDoorLifecycleOwner>>,
     /// Starts asked for, finished or not.
-    asked: AtomicUsize,
+    asked: watch::Sender<usize>,
     started: Mutex<Vec<(AccountProfileId, Door)>>,
     discarded: AtomicUsize,
     template: Mutex<Door>,
+    /// What the next starts do. Empty: they succeed.
+    plan: Mutex<std::collections::VecDeque<Plan>>,
 }
-impl ClaudeWorkerSpawner<Door> for Spawner {
-    fn spawn_worker(
-        &self,
-        id: AccountProfileId,
-    ) -> ClaudePoolFuture<'_, StartedClaudeWorker<Door>> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
+enum Plan {
+    Fails(&'static str),
+    Refuses,
+    StartsWhen(Arc<tokio::sync::Notify>),
+}
+impl WorkerSpawner<Door> for Spawner {
+    fn spawn_worker(&self, id: AccountProfileId) -> SpawnFuture<'_, Door> {
+        self.asked.send_modify(|asked| *asked += 1);
         Box::pin(async move {
+            let planned = self.plan.lock().unwrap().pop_front();
+            match planned {
+                Some(Plan::Fails(reason)) => {
+                    return Err(StartAttemptError::Failed(reason.to_owned()));
+                }
+                Some(Plan::Refuses) => {
+                    let refusal = WorkerPoolError::Accounts("sign in again".to_owned());
+                    return Err(StartAttemptError::Refused(refusal));
+                }
+                Some(Plan::StartsWhen(released)) => released.notified().await,
+                None => {}
+            }
+            let refused = |error| StartAttemptError::Refused(refused(error));
             let epoch = {
                 let mut owner = self.lifecycle.lock().unwrap();
-                owner.prepare_startup_door(&home(id))?
+                owner.prepare_startup_door(&home(id)).map_err(refused)?
             };
             tokio::task::yield_now().await;
-            self.lifecycle.lock().unwrap().mark_ready(id, epoch)?;
+            self.lifecycle
+                .lock()
+                .unwrap()
+                .mark_ready(id, epoch)
+                .map_err(refused)?;
             let door = Door {
                 attached: Arc::default(),
                 live: Arc::new(AtomicBool::new(true)),
                 ..self.template.lock().unwrap().clone()
             };
             self.started.lock().unwrap().push((id, door.clone()));
-            Ok(StartedClaudeWorker { door, epoch })
+            Ok(StartedWorker { door, epoch })
         })
     }
     fn discard(&self, _: Door) {
         self.discarded.fetch_add(1, Ordering::SeqCst);
+    }
+}
+fn refused(error: claude_account_adapter::ClaudeAdapterError) -> WorkerPoolError {
+    WorkerPoolError::Accounts(error.to_string())
+}
+impl Spawner {
+    fn plans(&self, next: impl IntoIterator<Item = Plan>) {
+        self.plan.lock().unwrap().extend(next);
+    }
+    async fn asked_at_least(&self, starts: usize) {
+        let mut asked = self.asked.subscribe();
+        asked.wait_for(|asked| *asked >= starts).await.unwrap();
     }
 }
 fn home(id: AccountProfileId) -> ClaudeProfileHome {
@@ -185,7 +216,8 @@ fn home(id: AccountProfileId) -> ClaudeProfileHome {
     }
 }
 
-type Pool = ClaudeManagedPool<Door, (AccountProfileId, Load), Load>;
+type Create = CreateTicket<Door, (AccountProfileId, Load), Load>;
+type Pool = ManagedWorkerPool<Door, (AccountProfileId, Load), Load>;
 struct Rig {
     pool: Arc<Pool>,
     accounts: Arc<Accounts>,
@@ -197,7 +229,9 @@ struct Rig {
 impl Rig {
     /// A pool whose boot worker runs under profile 1.
     fn new() -> Self {
-        let clock = manual_clock();
+        let clock = Arc::new(router_clock::ManualClock::new(
+            "2026-12-23T12:00:00Z".parse().unwrap(),
+        ));
         let mut owner = ClaudeDoorLifecycleOwner::new(clock.clone(), BACKOFF);
         let boot_epoch = owner.start_door(&home(profile(1))).unwrap();
         owner.mark_ready(profile(1), boot_epoch).unwrap();
@@ -211,23 +245,29 @@ impl Rig {
             settled: Mutex::default(),
         });
         let boot = Door::running();
+        let pool = Arc::new(Pool::new(
+            AccountHarnessKind::Claude,
+            clock.clone(),
+            accounts.clone(),
+            Arc::new(ClaudeLifecycleFences(lifecycle.clone())),
+        ));
+        pool.adopt_started(
+            profile(1),
+            StartedWorker {
+                door: boot.clone(),
+                epoch: boot_epoch,
+            },
+        );
         Self {
-            pool: Arc::new(Pool::new(
-                accounts.clone(),
-                lifecycle.clone(),
-                profile(1),
-                StartedClaudeWorker {
-                    door: boot.clone(),
-                    epoch: boot_epoch,
-                },
-            )),
+            pool,
             accounts,
             spawner: Arc::new(Spawner {
                 lifecycle,
-                asked: AtomicUsize::new(0),
+                asked: watch::Sender::new(0),
                 started: Mutex::default(),
                 discarded: AtomicUsize::new(0),
                 template: Mutex::default(),
+                plan: Mutex::default(),
             }),
             clock,
             boot,
@@ -237,26 +277,30 @@ impl Rig {
     fn load(&self) -> usize {
         self.accounts.load.load(Ordering::SeqCst)
     }
+    /// Wait until the running start pauses for `delay` before its next attempt.
+    async fn start_pauses_for(&self, delay: Duration) {
+        let until = self.clock.monotonic_now() + delay;
+        self.clock.not_due_check_now(until).await;
+    }
     fn active(&self) -> Vec<SessionRef> {
         self.accounts.lifecycle.lock().unwrap().active_sessions()
     }
     async fn create(&self, on: u8, name: &str) -> SessionRef {
         *self.accounts.next.lock().unwrap() = profile(on);
         let session = session(name);
-        let (_, ticket) = self
-            .pool
-            .begin_create(None, self.spawner.as_ref())
-            .await
-            .unwrap();
+        let (_, ticket) = self.begin_create().await.unwrap();
         ticket.settle(&session).await.unwrap();
         session
+    }
+    async fn begin_create(&self) -> Result<(Door, Create), WorkerPoolError> {
+        let chosen = self.pool.begin_create(None, self.spawner.clone()).await?;
+        chosen.on_worker().await
     }
     async fn begin_load(
         &self,
         session: &SessionRef,
-    ) -> Result<Option<ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>>, ClaudePoolError>
-    {
-        self.pool.begin_load(session, self.spawner.as_ref()).await
+    ) -> Result<Option<LoadTicket<Door, (AccountProfileId, Load), Load>>, WorkerPoolError> {
+        self.pool.begin_load(session, self.spawner.clone()).await
     }
 }
 
@@ -275,21 +319,22 @@ async fn a_created_session_holds_its_load_until_it_closes_and_leaves_the_active_
         &rig.pool.door_for(&two).unwrap().live,
         &rig.boot.live
     ));
-    rig.pool.admit_dispatch(&one, None).await.unwrap();
+    rig.pool
+        .admit_dispatch(&one, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
     rig.pool.close_session(&one);
     assert_eq!(rig.load(), 1);
     assert_eq!(rig.active(), [two]);
     assert!(rig.pool.door_for(&one).is_none());
     assert!(matches!(
-        rig.pool.admit_dispatch(&one, None).await,
-        Err(ClaudePoolError::NotLoaded)
+        rig.pool
+            .admit_dispatch(&one, PinnedModelLimit::AnyBucket)
+            .await,
+        Err(WorkerPoolError::NotLoaded(_))
     ));
     // A create that never settles gives its reservation back.
-    let unsettled = rig
-        .pool
-        .begin_create(None, rig.spawner.as_ref())
-        .await
-        .unwrap();
+    let unsettled = rig.begin_create().await.unwrap();
     assert_eq!(rig.load(), 2);
     drop(unsettled);
     assert_eq!(rig.load(), 1);
@@ -315,20 +360,30 @@ async fn a_crash_releases_its_sessions_and_only_a_confirmed_load_brings_one_back
     assert_eq!(rig.load(), 1);
     assert_eq!(rig.active(), std::slice::from_ref(&elsewhere));
     assert!(rig.pool.is_open());
-    rig.pool.admit_dispatch(&elsewhere, None).await.unwrap();
+    rig.pool
+        .admit_dispatch(&elsewhere, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
 
-    // Inside the crash backoff the profile's worker does not restart.
-    assert!(rig.begin_load(&crashed).await.is_err());
-    assert_eq!(rig.load(), 1);
-    rig.clock.advance(BACKOFF).unwrap();
-
-    let failed = rig.begin_load(&crashed).await.unwrap().unwrap();
+    // Inside the crash backoff the profile's worker does not restart: the load waits.
+    let mut waiting = Box::pin(rig.begin_load(&crashed));
+    assert!(futures_poll(waiting.as_mut()).is_pending());
+    rig.start_pauses_for(PAUSE_AFTER_EXIT).await;
+    assert!(futures_poll(waiting.as_mut()).is_pending());
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+    rig.clock.advance(PAUSE_AFTER_EXIT).unwrap();
+    let failed = waiting.await.unwrap().unwrap();
     assert_eq!(rig.load(), 2);
     assert!(rig.pool.door_for(&crashed).is_some());
-    assert!(rig.pool.admit_dispatch(&crashed, None).await.is_err());
+    assert!(
+        rig.pool
+            .admit_dispatch(&crashed, PinnedModelLimit::AnyBucket)
+            .await
+            .is_err()
+    );
     assert!(matches!(
         rig.begin_load(&crashed).await,
-        Err(ClaudePoolError::LoadInProgress)
+        Err(WorkerPoolError::LoadInProgress(_))
     ));
     drop(failed);
     assert_eq!(rig.load(), 1);
@@ -336,7 +391,10 @@ async fn a_crash_releases_its_sessions_and_only_a_confirmed_load_brings_one_back
 
     let ticket = rig.begin_load(&crashed).await.unwrap().unwrap();
     ticket.confirm().unwrap();
-    rig.pool.admit_dispatch(&crashed, None).await.unwrap();
+    rig.pool
+        .admit_dispatch(&crashed, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
     assert_eq!(rig.load(), 2);
     assert!(rig.begin_load(&crashed).await.unwrap().is_none());
     let starts = rig.spawner.started.lock().unwrap();
@@ -360,7 +418,7 @@ async fn a_load_whose_worker_exits_cannot_be_confirmed() {
     assert_eq!(rig.load(), 0);
     assert!(matches!(
         ticket.confirm(),
-        Err(ClaudePoolError::LoadAbandoned)
+        Err(WorkerPoolError::LoadAbandoned(_))
     ));
     assert_eq!(rig.load(), 0);
 }
@@ -371,8 +429,8 @@ async fn reloaded_under_a_stale_ticket(
     rig: &Rig,
 ) -> (
     SessionRef,
-    ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>,
-    ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>,
+    LoadTicket<Door, (AccountProfileId, Load), Load>,
+    LoadTicket<Door, (AccountProfileId, Load), Load>,
 ) {
     let cold = session("cold");
     rig.accounts
@@ -396,16 +454,21 @@ async fn reloaded_under_a_stale_ticket(
 async fn only_its_own_ticket_opens(
     rig: &Rig,
     cold: &SessionRef,
-    current: ClaudeLoadTicket<Door, (AccountProfileId, Load), Load>,
+    current: LoadTicket<Door, (AccountProfileId, Load), Load>,
 ) {
     assert_eq!(rig.load(), 1);
     assert!(rig.pool.door_for(cold).is_some());
     assert!(matches!(
-        rig.pool.admit_dispatch(cold, None).await,
-        Err(ClaudePoolError::LoadInProgress)
+        rig.pool
+            .admit_dispatch(cold, PinnedModelLimit::AnyBucket)
+            .await,
+        Err(WorkerPoolError::LoadInProgress(_))
     ));
     current.confirm().unwrap();
-    rig.pool.admit_dispatch(cold, None).await.unwrap();
+    rig.pool
+        .admit_dispatch(cold, PinnedModelLimit::AnyBucket)
+        .await
+        .unwrap();
     assert_eq!(rig.load(), 1);
 }
 
@@ -415,7 +478,7 @@ async fn confirming_a_stale_load_does_not_open_its_successor() {
     let (cold, stale, current) = reloaded_under_a_stale_ticket(&rig).await;
     assert!(matches!(
         stale.confirm(),
-        Err(ClaudePoolError::LoadAbandoned)
+        Err(WorkerPoolError::LoadAbandoned(_))
     ));
     only_its_own_ticket_opens(&rig, &cold, current).await;
 }
@@ -434,20 +497,21 @@ async fn dropping_a_stale_load_does_not_take_its_successors_place() {
 async fn a_start_that_waited_through_the_close_launches_nothing() {
     let rig = Rig::new();
     *rig.accounts.next.lock().unwrap() = profile(2);
-    let mut first = Box::pin(rig.pool.begin_create(None, rig.spawner.as_ref()));
-    let mut second = Box::pin(rig.pool.begin_create(None, rig.spawner.as_ref()));
+    let mut first = Box::pin(rig.begin_create());
+    let mut second = Box::pin(rig.begin_create());
     assert!(futures_poll(first.as_mut()).is_pending());
     assert!(futures_poll(second.as_mut()).is_pending());
-    assert_eq!(rig.spawner.asked.load(Ordering::SeqCst), 1);
+    rig.spawner.asked_at_least(1).await;
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
     assert_eq!(rig.load(), 2);
     rig.pool.close();
     for start in [first, second] {
         assert!(matches!(
             start.await.map(|_| ()),
-            Err(ClaudePoolError::ShuttingDown)
+            Err(WorkerPoolError::ShuttingDown(_))
         ));
     }
-    assert_eq!(rig.spawner.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
     assert_eq!(rig.spawner.discarded.load(Ordering::SeqCst), 1);
     assert_eq!(rig.load(), 0);
 }
@@ -472,10 +536,7 @@ async fn a_closed_profile_never_gets_a_worker_for_its_pinned_session() {
 async fn overlapping_creates_on_one_profile_share_one_worker() {
     let rig = Rig::new();
     *rig.accounts.next.lock().unwrap() = profile(2);
-    let (one, two) = tokio::join!(
-        rig.pool.begin_create(None, rig.spawner.as_ref()),
-        rig.pool.begin_create(None, rig.spawner.as_ref()),
-    );
+    let (one, two) = tokio::join!(rig.begin_create(), rig.begin_create(),);
     let ((one, _first), (two, _second)) = (one.unwrap(), two.unwrap());
     assert!(Arc::ptr_eq(&one.live, &two.live));
     assert_eq!(rig.spawner.started.lock().unwrap().len(), 1);
@@ -488,13 +549,14 @@ async fn a_closed_pool_starts_nothing_and_releases_every_session_as_its_workers_
     rig.create(2, "two").await;
     // This start is in flight when the pool closes: its worker is handed back.
     *rig.accounts.next.lock().unwrap() = profile(3);
-    let mut starting = Box::pin(rig.pool.begin_create(None, rig.spawner.as_ref()));
+    let mut starting = Box::pin(rig.begin_create());
     assert!(futures_poll(starting.as_mut()).is_pending());
+    rig.spawner.asked_at_least(2).await;
     let doors = rig.pool.close();
     assert_eq!(doors.len(), 2);
     assert!(matches!(
         starting.await.map(|_| ()),
-        Err(ClaudePoolError::ShuttingDown)
+        Err(WorkerPoolError::ShuttingDown(_))
     ));
     assert_eq!(rig.spawner.discarded.load(Ordering::SeqCst), 1);
     assert!(!rig.pool.is_open());
@@ -574,25 +636,171 @@ async fn every_create_that_named_a_session_says_when_it_is_over() {
     let placed = rig.create(1, "placed").await;
 
     let refused = session("refused");
-    let (_, ticket) = rig
-        .pool
-        .begin_create(None, rig.spawner.as_ref())
-        .await
-        .unwrap();
+    let (_, ticket) = rig.begin_create().await.unwrap();
     // The worker went while the session was created, so the pin finds no place.
     rig.pool.on_worker_exited(profile(1), rig.boot_epoch);
     assert!(ticket.settle(&refused).await.is_err());
 
     let closed = session("closed");
     let rig_two = Rig::new();
-    let (_, ticket) = rig_two
-        .pool
-        .begin_create(None, rig_two.spawner.as_ref())
-        .await
-        .unwrap();
+    let (_, ticket) = rig_two.begin_create().await.unwrap();
     ticket.abandon(&closed);
 
     assert_eq!(*rig.accounts.settled.lock().unwrap(), [placed, refused]);
     assert_eq!(*rig_two.accounts.settled.lock().unwrap(), [closed]);
     assert_eq!(rig_two.load(), 0);
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[tokio::test]
+async fn an_empty_pool_starts_a_worker_when_a_session_or_a_check_needs_one() {
+    let rig = Rig::new();
+    rig.pool.on_worker_exited(profile(1), rig.boot_epoch);
+    assert!(rig.pool.is_open());
+    assert!(rig.pool.live_doors().is_empty());
+    let checked = rig
+        .pool
+        .running_worker(profile(2), rig.spawner.clone())
+        .await
+        .unwrap();
+    rig.create(2, "one").await;
+    assert_eq!(rig.pool.live_doors().len(), 1);
+    assert!(Arc::ptr_eq(&rig.pool.live_doors()[0].live, &checked.live));
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+}
+
+/// The account is known before its worker runs, so choosing never waits for a start.
+#[tokio::test]
+async fn a_create_knows_its_account_before_the_worker_runs() {
+    let rig = Rig::new();
+    let released = Arc::new(tokio::sync::Notify::new());
+    rig.spawner.plans([Plan::StartsWhen(released.clone())]);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let chosen = rig
+        .pool
+        .begin_create(None, rig.spawner.clone())
+        .await
+        .unwrap();
+    assert_eq!(chosen.profile(), profile(2));
+    assert_eq!(*rig.spawner.asked.borrow(), 0);
+    let mut starting = Box::pin(chosen.on_worker());
+    assert!(futures_poll(starting.as_mut()).is_pending());
+    released.notify_one();
+    starting.await.unwrap();
+}
+
+/// A worker that needs a day is slow, not broken: one start, no second program, and the
+/// create that waited gets it.
+#[tokio::test]
+async fn a_start_that_needs_a_day_is_waited_for() {
+    let rig = Rig::new();
+    let released = Arc::new(tokio::sync::Notify::new());
+    rig.spawner.plans([Plan::StartsWhen(released.clone())]);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut create = Box::pin(rig.begin_create());
+    assert!(futures_poll(create.as_mut()).is_pending());
+    rig.spawner.asked_at_least(1).await;
+    rig.clock.advance(DAY).unwrap();
+    assert!(futures_poll(create.as_mut()).is_pending());
+    released.notify_one();
+    create.await.unwrap();
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+}
+
+/// Giving up ends the wait at once. The start goes on, and the next caller joins it.
+#[tokio::test]
+async fn a_caller_that_gives_up_leaves_the_start_to_the_next_one() {
+    let rig = Rig::new();
+    let released = Arc::new(tokio::sync::Notify::new());
+    rig.spawner.plans([Plan::StartsWhen(released.clone())]);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut given_up = Box::pin(rig.begin_create());
+    assert!(futures_poll(given_up.as_mut()).is_pending());
+    rig.spawner.asked_at_least(1).await;
+    assert_eq!(rig.load(), 1);
+    drop(given_up);
+    assert_eq!(rig.load(), 0, "the reservation is released at once");
+    let mut next = Box::pin(rig.begin_create());
+    assert!(futures_poll(next.as_mut()).is_pending());
+    released.notify_one();
+    next.await.unwrap();
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+}
+
+#[tokio::test]
+async fn a_worker_that_fails_four_times_and_then_starts_serves_the_waiting_create() {
+    let rig = Rig::new();
+    rig.spawner
+        .plans([1, 2, 3, 4].map(|_| Plan::Fails("no such model")));
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut create = Box::pin(rig.begin_create());
+    assert!(futures_poll(create.as_mut()).is_pending());
+    for seconds in [1, 2, 4, 8] {
+        rig.start_pauses_for(Duration::from_secs(seconds)).await;
+        assert!(futures_poll(create.as_mut()).is_pending());
+        rig.clock.advance(Duration::from_secs(seconds)).unwrap();
+    }
+    create.await.unwrap();
+    assert_eq!(*rig.spawner.asked.borrow(), 5);
+}
+
+/// The fifth failure answers everyone who waits with the program's own reason. The next
+/// call tries again, and nothing tries by itself.
+#[tokio::test]
+async fn five_failed_starts_answer_with_the_programs_reason() {
+    let rig = Rig::new();
+    rig.spawner
+        .plans([1, 2, 3, 4, 5].map(|_| Plan::Fails("no such model")));
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut first = Box::pin(rig.begin_create());
+    let mut second = Box::pin(rig.begin_create());
+    assert!(futures_poll(first.as_mut()).is_pending());
+    assert!(futures_poll(second.as_mut()).is_pending());
+    for seconds in [1, 2, 4, 8] {
+        rig.start_pauses_for(Duration::from_secs(seconds)).await;
+        rig.clock.advance(Duration::from_secs(seconds)).unwrap();
+    }
+    for create in [first, second] {
+        let message = create.await.err().unwrap().to_string();
+        assert!(
+            message.contains("Claude could not start: no such model"),
+            "{message}"
+        );
+        assert!(message.contains("try again"), "{message}");
+    }
+    assert_eq!(rig.load(), 0);
+    rig.clock.advance(DAY).unwrap();
+    assert_eq!(*rig.spawner.asked.borrow(), 5);
+    rig.begin_create().await.unwrap();
+    assert_eq!(*rig.spawner.asked.borrow(), 6);
+}
+
+/// An account that needs a sign-in, or a missing program, is not tried five times.
+#[tokio::test]
+async fn a_refused_start_answers_at_once() {
+    let rig = Rig::new();
+    rig.spawner.plans([Plan::Refuses]);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let message = rig.begin_create().await.err().unwrap().to_string();
+    assert_eq!(message, "sign in again");
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
+}
+
+/// Closing ends the pause between two starts, and `finish_starts` waits for that end.
+#[tokio::test]
+async fn closing_the_pool_ends_a_pause_between_starts() {
+    let rig = Rig::new();
+    rig.spawner.plans([Plan::Fails("no such model")]);
+    *rig.accounts.next.lock().unwrap() = profile(2);
+    let mut create = Box::pin(rig.begin_create());
+    assert!(futures_poll(create.as_mut()).is_pending());
+    rig.start_pauses_for(Duration::from_secs(1)).await;
+    rig.pool.close();
+    rig.pool.finish_starts().await;
+    assert!(matches!(
+        create.await.map(|_| ()),
+        Err(WorkerPoolError::ShuttingDown(_))
+    ));
+    assert_eq!(*rig.spawner.asked.borrow(), 1);
 }

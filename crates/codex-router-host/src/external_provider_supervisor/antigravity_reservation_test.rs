@@ -10,10 +10,13 @@ use codex_router_state::{
 };
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
-    ConversationOperationFailureStage, OperationId, ProviderKind, ProviderOperationEffect,
-    ProviderOperationKind,
+    ConversationOperationFailureStage, ConversationOperationReconcileRequest,
+    ConversationOperationSettlement, ConversationOperationWaitOutput, OperationId, ProviderKind,
+    ProviderOperationEffect, ProviderOperationKind,
 };
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{fs, path::Path, sync::Arc};
+use tokio::{io::AsyncReadExt, net::UnixListener};
 
 async fn two_accounts(root: &Path) -> SupervisorRig {
     let registry = AsyncSqliteStateStore::open(&provider_proxy_database_path(root))
@@ -175,4 +178,106 @@ async fn same_id_loser_returns_only_its_reservation() {
     assert_eq!(rig.pool.active_reservations(), 0);
     assert_eq!(creates(root.path()), 1);
     host.shutdown().await.unwrap();
+}
+
+async fn create_to_the_end(rig: &SupervisorRig, root: &Path) -> collaboration_protocol::SessionRef {
+    let id = OperationId::generate();
+    rig.supervisor
+        .create(rig.request(id.clone(), root))
+        .await
+        .unwrap();
+    let output = rig.supervisor.wait(wait(id)).await.unwrap().output;
+    let ConversationOperationWaitOutput::Available {
+        settlement: ConversationOperationSettlement::Created { target, .. },
+    } = output
+    else {
+        panic!("the other account's create must succeed: {output:?}")
+    };
+    target
+}
+
+/// One create waits, then ends with an unknown outcome. The other account's creates
+/// and prompts go on, also when the last write failed and the row cannot be read.
+async fn one_create_does_not_hold_up_the_others(row_is_readable: bool) {
+    let root = prepare_root();
+    let path = root.path();
+    let rig = two_accounts(path).await;
+    let host = &rig.supervisor;
+    let sockets = ["first", "second"]
+        .map(|name| UnixListener::bind(path.join(name).join("before.sock")).unwrap());
+    let id = OperationId::generate();
+    host.create(rig.request(id.clone(), path)).await.unwrap();
+    let (name, mut socket) = tokio::select! {
+        held = sockets[0].accept() => ("first", held.unwrap().0),
+        held = sockets[1].accept() => ("second", held.unwrap().0),
+    };
+    let other_name = if name == "first" { "second" } else { "first" };
+    assert_eq!(socket.read_u8().await.unwrap(), b'R');
+    for account in ["first", "second"] {
+        fs::remove_file(path.join(account).join("before.sock")).unwrap();
+    }
+    assert_eq!(rig.pool.active_reservations(), 1);
+
+    let other = create_to_the_end(&rig, path).await;
+    assert_eq!(rig.prompt_to_the_end(other.clone()).await, other_name);
+
+    let mut database = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path.join("provider.sqlite"))
+            .busy_timeout(std::time::Duration::from_secs(5)),
+    )
+    .await
+    .unwrap();
+    let binding: String =
+        sqlx::query_scalar("SELECT binding_json FROM provider_operations WHERE operation_id=?")
+            .bind(id.as_str())
+            .fetch_one(&mut database)
+            .await
+            .unwrap();
+    let mut store_binding = async |value: &str| {
+        sqlx::query("UPDATE provider_operations SET binding_json=? WHERE operation_id=?")
+            .bind(value)
+            .bind(id.as_str())
+            .execute(&mut database)
+            .await
+            .unwrap();
+    };
+    if !row_is_readable {
+        store_binding("{}").await;
+    }
+    let pid = fs::read_to_string(path.join(name).join("starts")).unwrap();
+    let killed = std::process::Command::new("/bin/kill")
+        .args(["-KILL", pid.lines().last().unwrap()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let _uncertain = host.wait(wait(id.clone())).await;
+    assert_eq!(rig.prompt_to_the_end(other.clone()).await, other_name);
+    create_to_the_end(&rig, path).await;
+
+    store_binding(&binding).await;
+    for _ in 0..2 {
+        host.reconcile(ConversationOperationReconcileRequest {
+            operation_id: id.clone(),
+        })
+        .await
+        .unwrap();
+        create_to_the_end(&rig, path).await;
+        assert_eq!(rig.prompt_to_the_end(other.clone()).await, other_name);
+    }
+    host.shutdown().await.unwrap();
+
+    let next = SupervisorRig::open(path, rig.binding.clone()).await;
+    create_to_the_end(&next, path).await;
+    next.supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_waiting_or_uncertain_antigravity_create_concerns_its_own_account_only() {
+    one_create_does_not_hold_up_the_others(true).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_uncertain_antigravity_create_concerns_its_own_account_only() {
+    one_create_does_not_hold_up_the_others(false).await;
 }

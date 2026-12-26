@@ -4,11 +4,17 @@ use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAc
 use serde_json::json;
 
 #[test]
-fn only_antigravity_requires_an_account_pin_and_all_records_require_nonnegative_time() {
+fn only_antigravity_may_hold_the_older_pool_id_and_all_records_require_nonnegative_time() {
     let mut record = session_record("antigravity-local", "session").unwrap();
     assert!(record.is_legacy_unpinned_antigravity());
-    assert!(record.validate_common().is_ok());
-    assert_eq!(record.validate(), Err(InvalidRecord));
+    // A session on a managed account names it in `account_profile_id` alone.
+    record.account_profile_id = Some(
+        "019abcde-f001-7a23-8b45-6789abcdef22"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(record.validate(), Ok(()));
     record.antigravity_account_id = Some(uuid::Uuid::nil());
     assert_eq!(record.validate_common(), Err(InvalidRecord));
     record.antigravity_account_id = Some("019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap());

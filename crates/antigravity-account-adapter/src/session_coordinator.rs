@@ -288,6 +288,22 @@ where
         self.lifecycle()?.on_door_crashed(id, epoch)
     }
 
+    /// A session just created on `id`'s worker is live there, and stays with that account.
+    pub fn attach_created_session(
+        &self,
+        session: &SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.lifecycle()?
+            .attach_pinned_session(session.clone(), id, epoch)
+    }
+
+    /// Every session an Antigravity worker holds or is starting, on any account.
+    pub fn active_sessions(&self) -> Result<Vec<SessionRef>, Error> {
+        Ok(self.lifecycle()?.active_sessions())
+    }
+
     pub fn validate_prompt_dispatch(
         &self,
         session: &SessionRef,

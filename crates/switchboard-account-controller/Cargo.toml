@@ -20,6 +20,7 @@ switchboard-account-machines.workspace = true
 router-clock.workspace = true
 
 [dev-dependencies]
+claude-account-adapter.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 reach-test-support.workspace = true

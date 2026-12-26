@@ -1,16 +1,19 @@
 //! The only owner of managed Antigravity Gemini directory creation, verification and locking.
 use crate::AntigravityAdapterError as Error;
-use fs2::FileExt;
-use rustix::fs::{Mode, OFlags, open};
 use std::{
     fs::{self, File, Metadata},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt, symlink},
+    os::unix::fs::symlink,
     path::{Component, Path, PathBuf},
 };
 use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError, HarnessAuthMethod,
+};
+use switchboard_account_profile_lock::{ProfileLockFileError, try_lock_profile_folder};
+use switchboard_credential_custody::{
+    MissingFolder, ensure_private_directory, open_grouping_child, open_private_child,
+    open_private_file, open_router_directory,
 };
 
 const ACCOUNTS: &str = "accounts";
@@ -18,7 +21,8 @@ const ANTIGRAVITY: &str = "antigravity";
 const GEMINI: &str = "gemini";
 const APP_DATA: &str = "app-data";
 const PROBE_HOME: &str = ".probe-home";
-const PROFILE_LOCK: &str = "profile.lock";
+const LOGIN_FILE: &str = "antigravity-oauth-token";
+const NOT_PRIVATE: &str = "expected a private 0700 directory owned by this user";
 const SKILLS: &str = "skills";
 const PLUGINS: &str = "plugins";
 
@@ -41,7 +45,7 @@ impl AntigravityProfileHome {
     /// ACP. Status and quota locate the same state through HOME instead.
     pub(crate) fn ensure_probe_links(&self) -> Result<(), Error> {
         let probe_home = self.probe_home();
-        ensure_private_directory(&probe_home)?;
+        ensure_private_directory(&probe_home).map_err(|_| invalid(NOT_PRIVATE))?;
         ensure_probe_link(&self.gemini_dir.join("antigravity-cli"), &self.app_data_dir)?;
         ensure_probe_link(&probe_home.join(".gemini"), &self.gemini_dir)
     }
@@ -97,59 +101,16 @@ pub(crate) fn existing(path: &Path) -> Result<Option<Metadata>, Error> {
     }
 }
 
-pub(crate) fn effective_uid() -> u32 {
-    rustix::process::geteuid().as_raw()
-}
-
-/// Inspect the directory through a no-follow descriptor, so the checked object is the opened one.
-pub(crate) fn open_directory(path: &Path) -> Result<File, Error> {
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| invalid("expected a directory that is not a link"))?;
-    Ok(File::from(fd))
-}
-
-fn check_private(meta: &Metadata) -> Result<(), Error> {
-    if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 || meta.uid() != effective_uid() {
-        return Err(invalid(
-            "expected a private 0700 directory owned by this user",
-        ));
-    }
-    Ok(())
-}
-
-fn ensure_private_directory(path: &Path) -> Result<(), Error> {
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(path)
-        && e.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(e.into());
-    }
-    check_private(&open_directory(path)?.metadata()?)
-}
-
 fn overlaps(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
 /// Only inspect metadata. The official CLI owns the contents and refreshes the file.
-fn check_oauth_token(app_data_dir: &Path, method: HarnessAuthMethod) -> Result<(), Error> {
-    let path = app_data_dir.join("antigravity-oauth-token");
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match open(&path, flags, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(_) => return Err(invalid("cannot open OAuth token file")),
-    };
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.mode() & 0o7777 != 0o600
-        || meta.nlink() != 1
-        || meta.uid() != effective_uid()
-    {
-        return Err(invalid("unsafe OAuth token file"));
+fn check_oauth_token(app_data: &File, method: HarnessAuthMethod) -> Result<(), Error> {
+    let login =
+        open_private_file(app_data, LOGIN_FILE).map_err(|_| invalid("unsafe OAuth token file"))?;
+    if login.is_none() {
+        return Ok(());
     }
     if method != HarnessAuthMethod::OAuth {
         return Err(Error::AuthMethodMismatch);
@@ -218,38 +179,34 @@ impl AntigravityHomeManager {
         })
     }
 
-    fn check_router_root(&self) -> Result<(), Error> {
-        let meta = open_directory(&self.router_root)?.metadata()?;
-        if meta.uid() != effective_uid() || meta.mode() & 0o022 != 0 {
-            return Err(invalid(
-                "router root must be owned by this user and not shared",
-            ));
+    /// Create or verify every owned directory from `accounts` down to `app-data`, each
+    /// opened from the one above it. Answers the account's own folder.
+    fn open_chain(&self, profile: &AccountProfile) -> Result<File, Error> {
+        self.profile_root(profile)?;
+        self.check_default_overlap()?;
+        let mut folder = open_router_directory(&self.router_root)
+            .map_err(|_| invalid("router root must be owned by this user and not shared"))?;
+        for name in [ACCOUNTS, ANTIGRAVITY] {
+            folder = open_grouping_child(&folder, name, MissingFolder::Create)
+                .map_err(|_| invalid("expected a folder of this user that is not a link"))?;
         }
-        Ok(())
+        let private = |parent: &File, name: &str| {
+            open_private_child(parent, name, MissingFolder::Create)
+                .map_err(|_| invalid(NOT_PRIVATE))
+        };
+        let home = private(&folder, &String::from(profile.profile_id))?;
+        let app_data = private(&private(&home, GEMINI)?, APP_DATA)?;
+        self.check_default_overlap()?;
+        check_oauth_token(&app_data, profile.auth_method)?;
+        Ok(home)
     }
 
-    /// Create or verify every owned directory from `accounts` down to `app-data`.
     pub(crate) fn prepare_chain(
         &self,
         profile: &AccountProfile,
     ) -> Result<AntigravityProfileHome, Error> {
-        self.check_default_overlap()?;
-        let home = self.home_paths(profile)?;
-        self.check_router_root()?;
-        let accounts = self.router_root.join(ACCOUNTS);
-        let managed = self.managed_root();
-        for dir in [
-            &accounts,
-            &managed,
-            &home.home,
-            &home.gemini_dir,
-            &home.app_data_dir,
-        ] {
-            ensure_private_directory(dir)?;
-        }
-        self.check_default_overlap()?;
-        check_oauth_token(&home.app_data_dir, profile.auth_method)?;
-        Ok(home)
+        self.open_chain(profile)?;
+        self.home_paths(profile)
     }
 
     /// The lock sits beside `gemini`, outside both the Host lock and the CLI's own tree.
@@ -257,30 +214,11 @@ impl AntigravityHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<AntigravityDirectoryLockGuard, Error> {
-        self.prepare_chain(profile)?;
-        let path = self.profile_root(profile)?.join(PROFILE_LOCK);
-        if let Some(meta) = existing(&path)?
-            && (!meta.is_file() || meta.nlink() != 1)
-        {
-            return Err(invalid("unsafe profile lock"));
-        }
-        let flags =
-            OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDWR | OFlags::NONBLOCK | OFlags::CREATE;
-        let fd = open(&path, flags, Mode::RUSR | Mode::WUSR)
-            .map_err(|_| invalid("unsafe profile lock"))?;
-        let file = File::from(fd);
-        let meta = file.metadata()?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o7777 != 0o600
-            || meta.uid() != effective_uid()
-        {
-            return Err(invalid("unsafe profile lock"));
-        }
-        match file.try_lock_exclusive() {
-            Ok(()) => Ok(AntigravityDirectoryLockGuard { _file: file }),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(Error::DirectoryLockBusy),
-            Err(e) => Err(e.into()),
+        match try_lock_profile_folder(&self.open_chain(profile)?) {
+            Ok(file) => Ok(AntigravityDirectoryLockGuard { _file: file }),
+            Err(ProfileLockFileError::Busy) => Err(Error::DirectoryLockBusy),
+            Err(ProfileLockFileError::Unsafe) => Err(invalid("unsafe profile lock")),
+            Err(ProfileLockFileError::Io(error)) => Err(error.into()),
         }
     }
     pub(crate) fn remove_profile_home(

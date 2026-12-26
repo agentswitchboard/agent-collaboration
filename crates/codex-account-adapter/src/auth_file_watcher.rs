@@ -1,18 +1,11 @@
 use crate::{
-    CodexAdapterError as Error, CodexRpcTransport, profile_directory::check_auth_path,
+    CodexAdapterError as Error, CodexRpcTransport, profile_directory::open_auth_folder,
     transport::request_typed, wire::encode_account_read_params,
 };
-use rustix::fs::{Mode, OFlags, open};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
-use std::{
-    fmt,
-    fs::{File, Metadata},
-    io::Read,
-    os::unix::fs::MetadataExt,
-    path::Path,
-};
+use std::{fmt, fs::Metadata, io::Read, path::Path};
 use vendor_protocol::codex::Account;
 use zeroize::Zeroizing;
 
@@ -58,21 +51,15 @@ fn failed(reason: &'static str) -> Error {
 }
 
 fn read_private_auth(path: &Path) -> Result<(Zeroizing<Vec<u8>>, Metadata), Error> {
-    check_auth_path(path)?;
-    let file = File::from(
-        open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| failed("cannot open auth file"))?,
-    );
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| failed("cannot open auth file"))?;
+    let file = switchboard_credential_custody::open_private_file(&open_auth_folder(path)?, name)
+        .map_err(|_| failed("invalid auth file"))?
+        .ok_or_else(|| failed("cannot open auth file"))?;
     let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.mode() & 0o7777 != 0o600
-        || meta.len() > 1_048_576
-    {
+    if meta.len() > 1_048_576 {
         return Err(failed("invalid auth file"));
     }
     // Allocate the full bound up front so growth cannot discard an unwiped allocation.

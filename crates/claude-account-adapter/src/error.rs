@@ -1,5 +1,5 @@
 use switchboard_account_contracts::{
-    AccountProfileId, AdapterPortError, DoorEpoch, ProfileAdminStatus,
+    AccountProfileId, AdapterPortError, DoorEpoch, ProfileAdminStatus, SessionFenceError,
 };
 use switchboard_credential_custody::CustodyError;
 use workspace_ids::SessionRef;
@@ -85,6 +85,35 @@ impl From<ClaudeAdapterError> for AdapterPortError {
             | E::StaleDoorEpoch { .. }
             | E::PinnedSessionFenced { .. }
             | E::PinnedProfileMismatch { .. }
+            | E::DoorUnavailable
+            | E::ProfileClosed { .. }
+            | E::NoEligibleProfile
+            | E::Io(_) => Self::Unavailable,
+        }
+    }
+}
+
+impl From<ClaudeAdapterError> for SessionFenceError {
+    fn from(error: ClaudeAdapterError) -> Self {
+        use ClaudeAdapterError as E;
+        match error {
+            E::StaleDoorEpoch { .. } => Self::StaleEpoch,
+            E::PinnedSessionFenced { .. } | E::PinnedProfileMismatch { .. } => Self::Fenced,
+            E::Busy(_)
+            | E::WrongHarness
+            | E::DefaultHomeProtected
+            | E::InvalidProfileDirectory { .. }
+            | E::DirectoryLockBusy
+            | E::OwnerMismatch
+            | E::AuthMethodMismatch
+            | E::MalformedAuthStatus { .. }
+            | E::MalformedUsage { .. }
+            | E::ConfigDirectoryMismatch
+            | E::CliUnavailable
+            | E::CliTimedOut
+            | E::Custody(_)
+            | E::MissingCredential
+            | E::BareFlagForbidden
             | E::DoorUnavailable
             | E::ProfileClosed { .. }
             | E::NoEligibleProfile

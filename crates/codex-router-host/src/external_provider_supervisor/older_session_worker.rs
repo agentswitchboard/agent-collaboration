@@ -7,8 +7,8 @@ use router_clock::{ClockInstant, RuntimeClock};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::AtomicBool},
-    time::Duration,
 };
+use switchboard_account_controller::{PAUSE_AFTER_EXIT, StartAttemptError, start_with_retries};
 use switchboard_harness_controller::external_provider_supervisor::account_doors::{
     Door, DoorBuilder, EndpointAttachments, LoadTicket, apply_attachments_to_door,
 };
@@ -17,15 +17,12 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(crate) type OlderStart = Arc<
     dyn Fn(
             ProviderBindingIdentity,
-        )
-            -> futures_util::future::BoxFuture<'static, Result<ExternalProviderBinding, String>>
-        + Send
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            Result<ExternalProviderBinding, StartAttemptError<String>>,
+        > + Send
         + Sync,
 >;
-
-/// Four pauses (1, 2, 4, 8 s) give a passing fault 15 seconds plus the starts
-/// themselves, while bounding the number of failures a waiting caller sees.
-const START_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::external_provider_supervisor) enum OpenError {
@@ -68,7 +65,7 @@ impl State {
         {
             self.sessions.clear();
             self.door = None;
-            self.restart_at = Some(clock.monotonic_now() + Duration::from_secs(1));
+            self.restart_at = Some(clock.monotonic_now() + PAUSE_AFTER_EXIT);
         }
     }
 }
@@ -160,27 +157,34 @@ impl OlderSessionWorker {
             .map_err(|reason| OpenError::StartFailed {
                 reason: reason.clone(),
             })?;
-        let mut attempt = 1;
-        loop {
-            if self.closed.is_cancelled() {
-                return Err(OpenError::Closed);
-            }
-            match start(builder.identity.clone()).await {
-                Ok(binding) => return Ok(builder.build(binding.into_controller(approvals, None))),
-                Err(reason) if attempt == START_ATTEMPTS => {
-                    return Err(OpenError::StartFailed {
-                        reason: format!(
-                            "Claude could not start for this older session: {reason}. Check the Claude program and its configuration, then open the session again."
-                        ),
-                    });
+        let failed = |reason: String| OpenError::StartFailed {
+            reason: format!(
+                "Claude could not start for this older session: {reason}. Check the Claude program and its configuration, then open the session again."
+            ),
+        };
+        start_with_retries(
+            || async {
+                if self.closed.is_cancelled() {
+                    return Err(StartAttemptError::Refused(OpenError::Closed));
                 }
-                Err(_) => {
-                    let delay = Duration::from_secs(1 << (attempt - 1));
-                    self.pause(self.clock.monotonic_now() + delay).await?;
-                    attempt += 1;
-                }
-            }
-        }
+                let binding =
+                    start(builder.identity.clone())
+                        .await
+                        .map_err(|error| match error {
+                            StartAttemptError::Refused(reason) => {
+                                StartAttemptError::Refused(failed(reason))
+                            }
+                            StartAttemptError::Failed(reason) => StartAttemptError::Failed(reason),
+                        })?;
+                Ok(builder.build(binding.into_controller(approvals.clone(), None)))
+            },
+            |delay| self.pause(self.clock.monotonic_now() + delay),
+        )
+        .await
+        .map_err(|error| match error {
+            StartAttemptError::Refused(error) => error,
+            StartAttemptError::Failed(reason) => failed(reason),
+        })
     }
 
     async fn ensure_started(

@@ -85,7 +85,7 @@ async fn history(stage: u8, index: usize, target_recorded: bool) {
             account_profile_id: None,
             desired_state: Default::default(),
             target: target.clone(),
-            antigravity_account_id: None,
+            antigravity_account_id: Some(uuid::Uuid::nil()),
             working_directory: "/fixture/project".to_owned().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,

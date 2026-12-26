@@ -10,10 +10,13 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+rustix.workspace = true
 switchboard-account-contracts.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

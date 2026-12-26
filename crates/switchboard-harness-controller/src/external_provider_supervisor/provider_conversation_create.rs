@@ -93,7 +93,10 @@ impl ExternalProviderSupervisor {
                     super::account_doors::CreateSeat::Reserved { reservation, start } => {
                         (start.await?, Some(reservation), None, None)
                     }
-                    super::account_doors::CreateSeat::Selected { door, profile, ticket } => (door, None, Some(ticket), Some(profile)),
+                    super::account_doors::CreateSeat::Selected { profile, start } => {
+                        let (door, ticket) = start.await?;
+                        (door, None, Some(ticket), Some(profile))
+                    }
                 }
             } else {
                 let door = entry.single().cloned().ok_or_else(|| {
@@ -105,6 +108,11 @@ impl ExternalProviderSupervisor {
             let sign_ins = runtime.begin_login_use();
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());
+            // A create on one account never holds up the owner's other accounts.
+            let mode = super::provider_admission_policy::AdmissionMode {
+                account: account_profile_id.as_ref().map(|profile| profile.as_uuid()),
+                ..super::provider_admission_policy::AdmissionMode::HANDOFF
+            };
             // Registration and every outcome of this create must agree at the first insert.
             let created_record = move |target, cwd, policy, creator, approver, resume, now| {
                 let mut record = provider_session_record(account, target, cwd, policy, creator, approver, resume, now);
@@ -118,7 +126,7 @@ impl ExternalProviderSupervisor {
                     ProviderOperationKind::ConversationCreate,
                     binding.clone(),
                     None,
-                    super::provider_admission_policy::AdmissionMode::HANDOFF,
+                    mode,
                     reserved,
                 )
                 .await?;

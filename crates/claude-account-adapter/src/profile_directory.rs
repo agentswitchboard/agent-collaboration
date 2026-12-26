@@ -1,16 +1,18 @@
 //! The only owner of Claude `CLAUDE_CONFIG_DIR` creation, verification and locking.
 use crate::{ClaudeAdapterError as Error, profile_compiler::sync_personal_files};
-use fs2::FileExt;
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{Mode, OFlags};
 use std::{
-    fs::{self, File, Metadata},
-    io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    fs::{self, File},
     path::{Component, Path, PathBuf},
 };
 use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
     AdapterPortError,
+};
+use switchboard_account_profile_lock::{ProfileLockFileError, try_lock_profile_folder};
+use switchboard_credential_custody::{
+    CustodyError, MissingFolder, open_grouping_child, open_private_child, open_private_file,
+    open_router_directory,
 };
 use switchboard_workspace_extensions::skill_projection::{ProfileSync, project_workspaces};
 use unicode_normalization::UnicodeNormalization;
@@ -19,8 +21,9 @@ use workspace_ids::WorkspaceId;
 const ACCOUNTS: &str = "accounts";
 const CLAUDE: &str = "claude";
 const CONFIG: &str = "config";
+const NOT_PRIVATE: &str = "expected a private 0700 directory owned by this user";
 const UNSAVED: &str = "sign-in-unsaved";
-const PROFILE_LOCK: &str = "profile.lock";
+const LOGIN_FILE: &str = ".credentials.json";
 const SKILLS: &str = "skills";
 const PLUGINS: &str = "plugins";
 
@@ -63,65 +66,21 @@ fn reject_parent_traversal(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn existing(path: &Path) -> Result<Option<Metadata>, Error> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn effective_uid() -> u32 {
-    rustix::process::geteuid().as_raw()
-}
-
-/// Inspect the directory through a no-follow descriptor, so the checked object is the opened one.
-fn open_directory(path: &Path) -> Result<Metadata, Error> {
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| invalid("expected a directory that is not a link"))?;
-    Ok(File::from(fd).metadata()?)
-}
-
-fn check_private(meta: &Metadata) -> Result<(), Error> {
-    if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 || meta.uid() != effective_uid() {
-        return Err(invalid(
-            "expected a private 0700 directory owned by this user",
-        ));
-    }
-    Ok(())
-}
-
-fn ensure_private_directory(path: &Path) -> Result<(), Error> {
-    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(path)
-        && e.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(e.into());
-    }
-    check_private(&open_directory(path)?)
-}
-
 /// A missing file is normal for Keychain login. Never modify Claude's own login.
-fn check_login_file(config_dir: &Path) -> Result<(), Error> {
-    let path = config_dir.join(".credentials.json");
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let fd = match open(&path, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(_) => return Err(invalid("unsafe Claude credentials file")),
-    };
-    let meta = File::from(fd).metadata()?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.mode() & 0o7777 != 0o600
-        || meta.uid() != effective_uid()
-    {
-        return Err(invalid("unsafe Claude credentials file"));
+fn check_login_file(config: &File) -> Result<(), Error> {
+    open_private_file(config, LOGIN_FILE)
+        .map(drop)
+        .map_err(|_| invalid("unsafe Claude credentials file"))
+}
+
+/// The lock sits beside `config`, in the account's own folder.
+fn lock_account_folder(folder: &File) -> Result<ClaudeDirectoryLockGuard, Error> {
+    match try_lock_profile_folder(folder) {
+        Ok(file) => Ok(ClaudeDirectoryLockGuard { _file: file }),
+        Err(ProfileLockFileError::Busy) => Err(Error::DirectoryLockBusy),
+        Err(ProfileLockFileError::Unsafe) => Err(invalid("unsafe profile lock")),
+        Err(ProfileLockFileError::Io(error)) => Err(error.into()),
     }
-    Ok(())
 }
 
 fn overlaps(left: &Path, right: &Path) -> bool {
@@ -204,30 +163,45 @@ impl ClaudeHomeManager {
         })
     }
 
-    fn check_router_root(&self) -> Result<(), Error> {
-        let meta = open_directory(&self.router_root)?;
-        if meta.uid() != effective_uid() || meta.mode() & 0o022 != 0 {
-            return Err(invalid(
-                "router root must be owned by this user and not shared",
-            ));
+    /// Open the folder of every managed Claude account. `None` when `accounts` or
+    /// `claude` does not exist and may not be created.
+    fn open_managed_root(&self, missing: MissingFolder) -> Result<Option<File>, Error> {
+        self.check_default_overlap()?;
+        let mut folder = open_router_directory(&self.router_root)
+            .map_err(|_| invalid("router root must be owned by this user and not shared"))?;
+        let mut path = self.router_root.clone();
+        for name in [ACCOUNTS, CLAUDE] {
+            path.push(name);
+            if missing == MissingFolder::Refuse && fs::symlink_metadata(&path).is_err() {
+                return Ok(None);
+            }
+            folder = open_grouping_child(&folder, name, missing)
+                .map_err(|_| invalid("expected a folder of this user that is not a link"))?;
         }
-        Ok(())
+        Ok(Some(folder))
     }
 
-    /// Create or verify every owned directory from `accounts` down to `config`.
-    fn prepare_chain(&self, profile: &AccountProfile) -> Result<ClaudeProfileHome, Error> {
+    fn open_account_folder(
+        &self,
+        id: AccountProfileId,
+        missing: MissingFolder,
+    ) -> Result<File, Error> {
+        let managed = self
+            .open_managed_root(missing)?
+            .ok_or_else(|| invalid("unsafe profile directory"))?;
+        open_private_child(&managed, &String::from(id), missing).map_err(|_| invalid(NOT_PRIVATE))
+    }
+
+    /// Create or verify every owned directory from `accounts` down to `config`, each
+    /// opened from the one above it. Answers the account's own folder.
+    fn prepare_chain(&self, profile: &AccountProfile) -> Result<File, Error> {
+        self.profile_root(profile)?;
+        let folder = self.open_account_folder(profile.profile_id, MissingFolder::Create)?;
+        let config = open_private_child(&folder, CONFIG, MissingFolder::Create)
+            .map_err(|_| invalid(NOT_PRIVATE))?;
         self.check_default_overlap()?;
-        let home = self.home_paths(profile)?;
-        self.check_router_root()?;
-        let accounts = self.router_root.join(ACCOUNTS);
-        let managed = self.managed_root();
-        let profile_root = self.profile_root(profile)?;
-        for dir in [&accounts, &managed, &profile_root, &home.config_dir] {
-            ensure_private_directory(dir)?;
-        }
-        self.check_default_overlap()?;
-        check_login_file(&home.config_dir)?;
-        Ok(home)
+        check_login_file(&config)?;
+        Ok(folder)
     }
 
     pub fn prepare_profile_home(
@@ -275,41 +249,12 @@ impl ClaudeHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<ClaudeDirectoryLockGuard, Error> {
-        self.prepare_chain(profile)?;
-        self.lock_root(&self.profile_root(profile)?)
-    }
-
-    fn marker_directory(&self, id: AccountProfileId) -> Result<File, Error> {
-        self.check_default_overlap()?;
-        self.check_router_root()?;
-        let mut dir = File::from(
-            open(
-                &self.router_root,
-                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
-                Mode::empty(),
-            )
-            .map_err(|_| invalid("unsafe Router root"))?,
-        );
-        let name = String::from(id);
-        for child in [ACCOUNTS, CLAUDE, name.as_str()] {
-            dir = File::from(
-                rustix::fs::openat(
-                    &dir,
-                    child,
-                    OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
-                    Mode::empty(),
-                )
-                .map_err(|_| invalid("unsafe profile directory"))?,
-            );
-            check_private(&dir.metadata()?)?;
-        }
-        Ok(dir)
+        lock_account_folder(&self.prepare_chain(profile)?)
     }
 
     /// Create the evidence before launching a new login. Never replace an existing entry.
     pub fn mark_unsaved_sign_in(&self, profile: &AccountProfile) -> Result<(), Error> {
-        self.prepare_chain(profile)?;
-        let dir = self.marker_directory(profile.profile_id)?;
+        let dir = self.prepare_chain(profile)?;
         let marker = File::from(
             rustix::fs::openat(
                 &dir,
@@ -325,22 +270,15 @@ impl ClaudeHomeManager {
     }
 
     fn has_marker(dir: &File) -> Result<bool, Error> {
-        let stat = match rustix::fs::statat(dir, UNSAVED, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            Err(rustix::io::Errno::NOENT) => return Ok(false),
-            Err(_) => return Err(invalid("cannot inspect sign-in marker")),
-        };
-        Ok(
-            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
-                && stat.st_mode & 0o7777 == 0o600
-                && stat.st_nlink == 1
-                && stat.st_size == 0
-                && stat.st_uid == effective_uid(),
-        )
+        match open_private_file(dir, UNSAVED) {
+            Ok(Some(file)) => Ok(file.metadata()?.len() == 0),
+            Ok(None) | Err(CustodyError::UnsafeStorage) => Ok(false),
+            Err(_) => Err(invalid("cannot inspect sign-in marker")),
+        }
     }
 
     pub fn clear_unsaved_sign_in(&self, id: AccountProfileId) -> Result<(), Error> {
-        let dir = self.marker_directory(id)?;
+        let dir = self.open_account_folder(id, MissingFolder::Refuse)?;
         if !Self::has_marker(&dir)? {
             return Err(invalid("sign-in marker missing or invalid"));
         }
@@ -351,13 +289,8 @@ impl ClaudeHomeManager {
     }
 
     pub(crate) fn recovery_candidates(&self) -> Result<Vec<AccountProfileId>, Error> {
-        self.check_default_overlap()?;
-        self.check_router_root()?;
-        for path in [self.router_root.join(ACCOUNTS), self.managed_root()] {
-            if existing(&path)?.is_none() {
-                return Ok(Vec::new());
-            }
-            check_private(&open_directory(&path)?)?;
+        if self.open_managed_root(MissingFolder::Refuse)?.is_none() {
+            return Ok(Vec::new());
         }
         let mut ids = Vec::new();
         for item in fs::read_dir(self.managed_root())? {
@@ -365,7 +298,7 @@ impl ClaudeHomeManager {
             if entry.file_type()?.is_dir()
                 && let Ok(name) = entry.file_name().into_string()
                 && let Ok(id) = AccountProfileId::try_from(name)
-                && Self::has_marker(&self.marker_directory(id)?)?
+                && Self::has_marker(&self.open_account_folder(id, MissingFolder::Refuse)?)?
             {
                 ids.push(id);
             }
@@ -377,14 +310,13 @@ impl ClaudeHomeManager {
         &self,
         id: AccountProfileId,
     ) -> Result<(ClaudeProfileHome, ClaudeDirectoryLockGuard), Error> {
-        let root = self.managed_root().join(String::from(id));
-        let config_dir = root.join(CONFIG);
-        for path in [&root, &config_dir] {
-            check_private(&open_directory(path)?)?;
-        }
-        check_login_file(&config_dir)?;
-        let lock = self.lock_root(&root)?;
-        if !Self::has_marker(&self.marker_directory(id)?)? {
+        let config_dir = self.managed_root().join(String::from(id)).join(CONFIG);
+        let folder = self.open_account_folder(id, MissingFolder::Refuse)?;
+        let config = open_private_child(&folder, CONFIG, MissingFolder::Refuse)
+            .map_err(|_| invalid(NOT_PRIVATE))?;
+        check_login_file(&config)?;
+        let lock = lock_account_folder(&folder)?;
+        if !Self::has_marker(&folder)? {
             return Err(invalid("sign-in marker no longer present"));
         }
         Ok((
@@ -402,38 +334,11 @@ impl ClaudeHomeManager {
         home: &ClaudeProfileHome,
         _guard: &ClaudeDirectoryLockGuard,
     ) -> Result<(), Error> {
-        let root = self.managed_root().join(String::from(home.profile_id));
-        check_private(&open_directory(&root)?)?;
-        fs::remove_dir_all(root)?;
+        self.open_account_folder(home.profile_id, MissingFolder::Refuse)?;
+        fs::remove_dir_all(self.managed_root().join(String::from(home.profile_id)))?;
         Ok(())
     }
 
-    fn lock_root(&self, root: &Path) -> Result<ClaudeDirectoryLockGuard, Error> {
-        let path = root.join(PROFILE_LOCK);
-        if let Some(meta) = existing(&path)?
-            && (!meta.is_file() || meta.nlink() != 1)
-        {
-            return Err(invalid("unsafe profile lock"));
-        }
-        let flags =
-            OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDWR | OFlags::NONBLOCK | OFlags::CREATE;
-        let fd = open(&path, flags, Mode::RUSR | Mode::WUSR)
-            .map_err(|_| invalid("unsafe profile lock"))?;
-        let file = File::from(fd);
-        let meta = file.metadata()?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o7777 != 0o600
-            || meta.uid() != effective_uid()
-        {
-            return Err(invalid("unsafe profile lock"));
-        }
-        match file.try_lock_exclusive() {
-            Ok(()) => Ok(ClaudeDirectoryLockGuard { _file: file }),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(Error::DirectoryLockBusy),
-            Err(e) => Err(e.into()),
-        }
-    }
     pub(crate) fn remove_profile_home(
         &self,
         profile: &AccountProfile,

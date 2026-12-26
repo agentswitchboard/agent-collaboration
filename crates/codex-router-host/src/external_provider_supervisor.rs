@@ -2,7 +2,7 @@
 mod account_doors;
 mod claude_create_settlement;
 mod claude_managed_doors;
-pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter};
+pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter, WorkerStartFuture};
 pub(crate) use core::ManagedDoorSaves;
 pub(crate) mod harness_connection;
 pub use core::{

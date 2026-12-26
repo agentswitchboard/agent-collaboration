@@ -15,6 +15,13 @@ pub use switchboard_account_machines::{PrincipalHealth, SelectionError};
 pub use controller::{AccountController, ControllerError};
 pub use pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus};
 pub use session_reservation::{PendingSessionReservation, ReservationGuard};
+mod worker_pool;
+pub use worker_pool::{
+    CreateOnAccount, CreateTicket, LoadTicket, ManagedAccounts, ManagedWorkerPool, SpawnFuture,
+    StartedWorker, WorkerDoor, WorkerPoolError, WorkerPoolFuture, WorkerSpawner,
+};
+mod worker_start_retries;
+pub use worker_start_retries::{PAUSE_AFTER_EXIT, StartAttemptError, start_with_retries};
 
 #[cfg(test)]
 mod controller_test;

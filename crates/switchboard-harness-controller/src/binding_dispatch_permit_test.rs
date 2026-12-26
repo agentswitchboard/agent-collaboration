@@ -126,3 +126,127 @@ fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
         assert!(same_session.contains(&unrelated));
     }
 }
+
+/// A create on a managed account stores no account in its row. Whatever happens to
+/// that row, the create concerns its own account only, and a reconciled one stays
+/// released however often it is reconciled again.
+#[test]
+fn an_uncertain_create_concerns_its_own_account_until_the_runtime_ends() {
+    let labels = [
+        "outcome unknown",
+        "row unreadable",
+        "reconciled",
+        "reconciled again",
+        "outcome known",
+        "row names the older pool's account",
+    ];
+    let mut reach = std::collections::BTreeSet::new();
+    hegel::Hegel::new(|case| {
+        let account = Uuid::now_v7();
+        let create = OperationId::generate();
+        let of_older_pool = case.draw(gs::booleans());
+        if of_older_pool {
+            reach.insert("row names the older pool's account");
+        }
+        let cell = BindingUncertainty::default();
+        assert!(
+            cell.outcomes
+                .set(Mutex::new(BindingOutcomes::default()))
+                .is_ok()
+        );
+        let outcomes = cell.outcomes.get().unwrap();
+        lock(outcomes).keep_create_account(create.clone(), account);
+        let session: SessionRef = serde_json::from_value(serde_json::json!({
+            "endpoint": {
+                "serviceId": "0ff962c5-7fa3-4c18-a5ca-1bbe8db09e89",
+                "endpointId": "antigravity-local"
+            },
+            "sessionId": "another-session"
+        }))
+        .unwrap();
+        let mut row = ProviderOperationRecord {
+            antigravity_account_id: of_older_pool.then_some(account),
+            operation_id: create.clone(),
+            operation_kind: ProviderOperationKind::ConversationCreate,
+            binding: ConversationBindingIdentity::ExternalProvider {
+                binding: serde_json::from_value(serde_json::json!({
+                    "endpoint": session.endpoint,
+                    "bindingId": "fixture",
+                    "runtime": {
+                        "provider": "antigravity",
+                        "runtimeName": "fixture",
+                        "runtimeVersion": null
+                    },
+                    "transport": "stdioAcp",
+                    "generation": {
+                        "serviceEpoch": "1ff962c5-7fa3-4c18-a5ca-1bbe8db09e80",
+                        "generation": 1
+                    },
+                    "capabilities": [{
+                        "name": "create",
+                        "status": "supported",
+                        "evidence": "advertised"
+                    }]
+                }))
+                .unwrap(),
+            },
+            target: None,
+            stage: ProviderOperationStage::MayHaveDispatched,
+            effect: ProviderOperationEffect::Unknown,
+            reconciliation_state: ProviderReconciliationState::Unresolved,
+            admitted_at_ms: 0,
+            dispatched_at_ms: None,
+            terminal_at_ms: None,
+            terminal_stop_reason: None,
+            updated_at_ms: 0,
+        };
+        let mut released = false;
+        for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(12)) {
+            let (observed, held) = match case.draw(gs::integers::<u8>().max_value(3)) {
+                0 => {
+                    reach.insert("outcome unknown");
+                    row.stage = ProviderOperationStage::Terminal;
+                    row.reconciliation_state = ProviderReconciliationState::Unresolved;
+                    row.effect = ProviderOperationEffect::Unknown;
+                    (Ok(Some(row.clone())), true)
+                }
+                1 => {
+                    reach.insert("row unreadable");
+                    (Err(SessionStoreError::InvalidRecord), true)
+                }
+                2 => {
+                    reach.insert(if released {
+                        "reconciled again"
+                    } else {
+                        "reconciled"
+                    });
+                    row.stage = ProviderOperationStage::Terminal;
+                    row.reconciliation_state = ProviderReconciliationState::NotReconcilable;
+                    row.effect = ProviderOperationEffect::Unknown;
+                    (Ok(Some(row.clone())), false)
+                }
+                _ => {
+                    reach.insert("outcome known");
+                    row.stage = ProviderOperationStage::Terminal;
+                    row.reconciliation_state = ProviderReconciliationState::Confirmed;
+                    row.effect = ProviderOperationEffect::None;
+                    (Ok(Some(row.clone())), false)
+                }
+            };
+            released = !held;
+            cell.preserve_residual(&create, None, observed);
+            let outcomes = lock(outcomes);
+            let blocks = |target, account| {
+                !outcomes
+                    .scoped_blockers(target, account, false, false)
+                    .is_empty()
+            };
+            assert_eq!(blocks(None, Some(account)), held);
+            assert!(!blocks(None, Some(Uuid::now_v7())));
+            assert!(!blocks(Some(&session), None));
+        }
+    })
+    .settings(hegel::Settings::new().seed(Some(2_912_202)))
+    .run();
+    assert_eq!(reach, labels.into());
+}

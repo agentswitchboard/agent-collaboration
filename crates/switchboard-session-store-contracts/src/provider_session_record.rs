@@ -114,9 +114,11 @@ impl ProviderSessionRecord {
 
     pub fn validate(&self) -> Result<(), SessionStoreError> {
         self.validate_common()?;
-        let needs_account_pin = String::from(self.target.endpoint.endpoint_id.clone())
+        // Only the older Antigravity account pool pins with this id. A session on a
+        // managed account is pinned by `account_profile_id` alone.
+        let of_antigravity = String::from(self.target.endpoint.endpoint_id.clone())
             == ProviderKind::Antigravity.canonical_endpoint_id();
-        if needs_account_pin != self.antigravity_account_id.is_some() {
+        if self.antigravity_account_id.is_some() && !of_antigravity {
             return Err(SessionStoreError::InvalidRecord);
         }
         Ok(())
