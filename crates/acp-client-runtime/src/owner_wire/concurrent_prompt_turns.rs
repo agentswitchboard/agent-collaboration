@@ -51,6 +51,8 @@ pub(super) struct SteerTicket {
 pub(super) enum SteerRpcEnd {
     /// The agent replied, with a prompt result or an error.
     Replied(Result<serde_json::Value, Error>),
+    /// The agent took nothing in: it waits for the answer to one of its asks.
+    WaitsForAnswer,
     /// The connection ended before a usable reply.
     ConnectionLost,
 }
@@ -95,15 +97,26 @@ enum SteerConfirmation {
 struct SteerSettlement {
     authorization: DispatchAuthorization,
     completion: ReservedWorkReply,
-    outcome: WireOutcome<()>,
+    outcome: SteerOutcome,
+}
+
+/// What became of one steer.
+enum SteerOutcome {
+    Wire(WireOutcome<()>),
+    /// Not taken for now; a later one can be.
+    WaitsForAnswer,
 }
 
 impl SteerSettlement {
     fn send(self) {
+        let authorization = self.authorization;
         self.completion
-            .send(WorkReply::Dispatch(DispatchResult::SteerFinished {
-                authorization: self.authorization,
-                outcome: self.outcome,
+            .send(WorkReply::Dispatch(match self.outcome {
+                SteerOutcome::Wire(outcome) => DispatchResult::SteerFinished {
+                    authorization,
+                    outcome,
+                },
+                SteerOutcome::WaitsForAnswer => DispatchResult::SteerWaitsForAnswer(authorization),
             }));
     }
 }
@@ -124,7 +137,7 @@ impl TurnRpcs {
                     } => Some(SteerSettlement {
                         authorization,
                         completion,
-                        outcome: WireOutcome::Confirmed(()),
+                        outcome: SteerOutcome::Wire(WireOutcome::Confirmed(())),
                     }),
                     SteerConfirmation::Confirmed => None,
                 },
@@ -144,7 +157,7 @@ fn abandon_awaiting(steers: BTreeMap<u64, SteerConfirmation>) -> Vec<SteerSettle
             } => Some(SteerSettlement {
                 authorization,
                 completion,
-                outcome: WireOutcome::Unknown,
+                outcome: SteerOutcome::Wire(WireOutcome::Unknown),
             }),
             SteerConfirmation::Confirmed => None,
         })
@@ -290,17 +303,22 @@ impl ConcurrentPromptTurns {
                     .and_then(|turn| match turn.primary {
                         PrimaryRpc::Settled(settled) => {
                             let SettledPrimary { terminal, reader } = *settled;
-                            let SteerRpcEnd::Replied(reply) = end else {
-                                return None;
-                            };
-                            let terminal = match reply {
-                                Ok(reply) => terminal.with_wire_result(Ok(reply)),
+                            let terminal = match end {
+                                SteerRpcEnd::ConnectionLost => return None,
+                                SteerRpcEnd::Replied(Ok(reply)) => {
+                                    terminal.with_wire_result(Ok(reply))
+                                }
                                 // A refused steer took nothing in: the prompt's reply stands.
-                                Err(error) if super::owner_output::definite_refusal(&error) => {
+                                SteerRpcEnd::WaitsForAnswer => terminal,
+                                SteerRpcEnd::Replied(Err(error))
+                                    if super::owner_output::definite_refusal(&error) =>
+                                {
                                     terminal
                                 }
                                 // The RPC carrying the turn failed: the turn ends with it.
-                                Err(error) => terminal.with_wire_result(Err(error)),
+                                SteerRpcEnd::Replied(Err(error)) => {
+                                    terminal.with_wire_result(Err(error))
+                                }
                             };
                             Some(ReleasedTerminal::Route { terminal, reader })
                         }
@@ -324,22 +342,25 @@ fn hands_over(end: &SteerRpcEnd) -> bool {
             crate::provider_prompt_result_codec::decode_prompt_result(reply)
                 .is_ok_and(|stop_reason| stop_reason != StopReason::Cancelled)
         }
-        SteerRpcEnd::Replied(Err(_)) | SteerRpcEnd::ConnectionLost => false,
+        SteerRpcEnd::Replied(Err(_))
+        | SteerRpcEnd::WaitsForAnswer
+        | SteerRpcEnd::ConnectionLost => false,
     }
 }
 
 /// A steer settled by its own reply: a prompt answered with an ordinary stop
 /// reason took the steer in, a definite refusal took nothing, anything else
 /// (a cancelled turn, another error, a lost connection) is unknown.
-fn own_reply_outcome(end: &SteerRpcEnd) -> WireOutcome<()> {
-    match end {
+fn own_reply_outcome(end: &SteerRpcEnd) -> SteerOutcome {
+    SteerOutcome::Wire(match end {
+        SteerRpcEnd::WaitsForAnswer => return SteerOutcome::WaitsForAnswer,
         SteerRpcEnd::Replied(Ok(_)) if hands_over(end) => WireOutcome::Confirmed(()),
         SteerRpcEnd::Replied(Ok(_)) => WireOutcome::Unknown,
         SteerRpcEnd::Replied(Err(error)) if super::owner_output::definite_refusal(error) => {
             WireOutcome::Refused
         }
         SteerRpcEnd::Replied(Err(_)) | SteerRpcEnd::ConnectionLost => WireOutcome::Unknown,
-    }
+    })
 }
 
 #[cfg(test)]

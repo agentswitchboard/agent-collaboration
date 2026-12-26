@@ -165,3 +165,17 @@ fn cursor_refuses_unaddressable_and_multi_text_selections() {
     }
     assert_eq!(CursorAcpBehavior.compact(), Err(ProviderError::Unsupported));
 }
+
+#[test]
+fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
+    use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};
+    let behavior = CursorAcpBehavior;
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.no_answer_carrier(ask)),
+        [
+            NoAnswerCarrier::Cancelled,
+            NoAnswerCarrier::CancelledThenMessage
+        ],
+    );
+}

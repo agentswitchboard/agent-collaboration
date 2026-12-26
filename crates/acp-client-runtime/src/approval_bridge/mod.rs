@@ -5,6 +5,7 @@ mod handover;
 mod translate_form;
 mod translate_permission;
 mod translate_question;
+mod unanswered_ask;
 
 pub use attachment::{AcpApprovalCustodyAttachment, ConnectionApprovalScope};
 pub(crate) use attachment::{AdmitTranslatedAskError, AdmittedAskScope};
@@ -16,6 +17,11 @@ pub use translate_permission::{
 pub use translate_question::{
     CursorAskQuestionWire, CursorQuestionReplyTable, encode_cursor_question_reply,
     translate_cursor_question_request,
+};
+pub(crate) use unanswered_ask::OpenAsk;
+pub use unanswered_ask::{
+    AskingRun, NoAnswerCarriers, NoAnswerReason, OpenAskCount, UnansweredAsk, UnansweredAskSink,
+    correction_message, no_answer_reason,
 };
 
 /// Hard translation fault when an incoming reply cannot be mapped losslessly back to ACP.
@@ -38,6 +44,10 @@ pub enum ReplyTranslationFault {
 #[cfg(test)]
 #[path = "translate_test.rs"]
 mod translate_tests;
+
+#[cfg(test)]
+#[path = "unanswered_ask_test.rs"]
+mod unanswered_ask_tests;
 
 #[cfg(test)]
 #[path = "cancel_race_test.rs"]

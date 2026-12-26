@@ -25,10 +25,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     CursorQuestionReplyTable, FormReplyTable, PermissionReplyTable, ReplyTranslationFault,
-    encode_cursor_question_reply, encode_form_reply, encode_permission_reply,
+    encode_cursor_question_reply, encode_form_reply, encode_permission_reply, no_answer_reason,
+    unanswered_ask::{OpenAsk, OpenAskCounts},
 };
 use crate::{
-    approval_response_barrier::PermissionResponseGuard,
+    UnansweredAskKind, approval_response_barrier::PermissionResponseGuard,
     provider_callback_claims::ProviderCallbackClaims,
 };
 
@@ -49,23 +50,31 @@ pub enum PendingAgentResponder {
 }
 
 impl PendingAgentResponder {
+    pub(crate) const fn ask_kind(&self) -> UnansweredAskKind {
+        match self {
+            Self::Permission { .. } => UnansweredAskKind::Permission,
+            Self::CursorQuestion { .. } | Self::Form { .. } => UnansweredAskKind::Question,
+        }
+    }
+
     fn respond_with(
         self,
         reply: ReplyKind,
+        error: Option<agent_client_protocol::Error>,
     ) -> Result<Result<(), agent_client_protocol::Error>, Box<(Self, ReplyTranslationFault)>> {
         match self {
             Self::Permission { responder, table } => match encode_permission_reply(&table, reply) {
-                Ok(wire) => Ok(responder.respond(wire)),
+                Ok(wire) => Ok(responder.respond_with_result(error.map_or(Ok(wire), Err))),
                 Err(fault) => Err(Box::new((Self::Permission { responder, table }, fault))),
             },
             Self::CursorQuestion { responder, table } => {
                 match encode_cursor_question_reply(&table, reply) {
-                    Ok(wire) => Ok(responder.respond(wire)),
+                    Ok(wire) => Ok(responder.respond_with_result(error.map_or(Ok(wire), Err))),
                     Err(fault) => Err(Box::new((Self::CursorQuestion { responder, table }, fault))),
                 }
             }
             Self::Form { responder, table } => match encode_form_reply(&table, reply) {
-                Ok(wire) => Ok(responder.respond(wire)),
+                Ok(wire) => Ok(responder.respond_with_result(error.map_or(Ok(wire), Err))),
                 Err(fault) => Err(Box::new((Self::Form { responder, table }, fault))),
             },
         }
@@ -117,12 +126,15 @@ struct LiveWaitSlot {
     response_guard: Option<PermissionResponseGuard>,
     watcher_cancel: CancellationToken,
     claim: WaitClaimHandle,
+    /// What the agent still waits for; taken once it no longer does.
+    open_ask: Option<OpenAsk>,
     revoked: bool,
 }
 
 #[derive(Default)]
 struct HarnessState {
     slots: HashMap<WaitingRequestId, LiveWaitSlot>,
+    open_asks: OpenAskCounts,
 }
 
 /// Shared ACP harness hand-over table implementing `ApprovalHarnessPort` across connections.
@@ -157,10 +169,12 @@ impl AcpApprovalHarness {
         responder: PendingAgentResponder,
         response_guard: Option<PermissionResponseGuard>,
         claim: WaitClaimHandle,
+        ask: OpenAsk,
     ) -> CancellationToken {
         let mut state = self.lock();
         let watcher_cancel = CancellationToken::new();
         let connection_id = turn_key.connection_id;
+        let opened = state.open_asks.opened(&ask);
         state.slots.insert(
             waiting_request,
             LiveWaitSlot {
@@ -170,9 +184,12 @@ impl AcpApprovalHarness {
                 response_guard,
                 watcher_cancel: watcher_cancel.clone(),
                 claim,
+                open_ask: Some(ask),
                 revoked: false,
             },
         );
+        drop(state);
+        opened.send();
         watcher_cancel
     }
 
@@ -221,9 +238,10 @@ impl AcpApprovalHarness {
 
     /// Releases response guards and returns all active wait IDs on `connection_id`.
     pub(crate) fn close_connection(&self, connection_id: u64) -> Vec<WaitingRequestId> {
-        let (active_waits, guards) = {
+        let (active_waits, guards, asks) = {
             let mut state = self.lock();
             let mut guards = Vec::new();
+            let mut asks = Vec::new();
             let active_waits: Vec<_> = state
                 .slots
                 .iter_mut()
@@ -232,13 +250,15 @@ impl AcpApprovalHarness {
                     if let Some(guard) = slot.response_guard.take() {
                         guards.push(guard);
                     }
+                    asks.extend(slot.open_ask.take());
                     slot.watcher_cancel.cancel();
                     (!slot.revoked).then(|| id.clone())
                 })
                 .collect();
-            (active_waits, guards)
+            (active_waits, guards, asks)
         };
         drop(guards);
+        self.close_asks(asks);
         active_waits
     }
 
@@ -246,6 +266,14 @@ impl AcpApprovalHarness {
     #[must_use]
     pub(crate) fn slot_count(&self) -> usize {
         self.lock().slots.len()
+    }
+
+    /// The agent no longer waits for `ask`: counts it out and tells its endpoint.
+    fn close_asks(&self, asks: impl IntoIterator<Item = OpenAsk>) {
+        for ask in asks {
+            let closed = self.lock().open_asks.closed(&ask);
+            closed.send();
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, HarnessState> {
@@ -271,7 +299,14 @@ impl ApprovalHarnessPort for AcpApprovalHarness {
         slot.watcher_cancel.cancel();
         let response_guard = slot.response_guard.take();
 
-        let handover = match slot.responder.respond_with(reply.into_kind()) {
+        let reply = reply.into_kind();
+        let ask = slot.open_ask.take();
+        let no_answer = no_answer_reason(&reply);
+        let error = ask
+            .as_ref()
+            .zip(no_answer)
+            .and_then(|(ask, reason)| ask.error_for(reason));
+        let handover = match slot.responder.respond_with(reply, error) {
             Ok(Ok(())) => ReplyHandoverKind::HandedToConnection,
             Ok(Err(_)) => ReplyHandoverKind::NotHandedOver,
             Err(boxed) => {
@@ -284,27 +319,34 @@ impl ApprovalHarnessPort for AcpApprovalHarness {
         };
         // Release the stopped-turn count immediately once hand-over completes.
         drop(response_guard);
+        if let (Some(ask), Some(reason), ReplyHandoverKind::HandedToConnection) =
+            (&ask, no_answer, handover)
+        {
+            ask.answered_without(reason);
+        }
+        self.close_asks(ask);
         self.values
             .reply_submission_outcome(ReplySubmissionKind::Handover(handover))
     }
 
     fn revoke_wait_binding(&self, revocation: WaitBindingRevocation) {
-        let guard = {
+        let (guard, ask) = {
             let mut state = self.lock();
-            state
-                .slots
-                .get_mut(revocation.waiting_request())
-                .and_then(|slot| {
+            match state.slots.get_mut(revocation.waiting_request()) {
+                Some(slot) => {
                     slot.revoked = true;
                     slot.watcher_cancel.cancel();
-                    slot.response_guard.take()
-                })
+                    (slot.response_guard.take(), slot.open_ask.take())
+                }
+                None => (None, None),
+            }
         };
         drop(guard);
+        self.close_asks(ask);
     }
 
     fn release_unstarted_wait(&self, release: UnstartedWaitRelease) -> WaitReleaseOutcome {
-        let Some(slot) = self.lock().slots.remove(release.waiting_request()) else {
+        let Some(mut slot) = self.lock().slots.remove(release.waiting_request()) else {
             return self
                 .values
                 .wait_release_outcome(WaitReleaseKind::AlreadyGone);
@@ -315,6 +357,7 @@ impl ApprovalHarnessPort for AcpApprovalHarness {
         // outbound transport so live siblings in the same batch complete without blocking.
         slot.claim.retire_or_suppress();
         drop(slot.responder);
+        self.close_asks(slot.open_ask.take());
         self.values
             .wait_release_outcome(WaitReleaseKind::ReleasedWithoutReply)
     }

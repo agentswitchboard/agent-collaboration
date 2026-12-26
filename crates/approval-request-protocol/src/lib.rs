@@ -43,10 +43,11 @@ pub use approval_request_views::{
     RequestStateView, RequestView, StandingEnding,
 };
 pub use approval_values::{
-    ApprovalWindow, CentralTime, DESCRIPTION_MAX_CHARACTERS, Description, InvalidApprovalOrdinal,
-    InvalidApprovalText, InvalidApprovalWindow, InvalidQuestionNumber, LABEL_MAX_CHARACTERS, Label,
-    MAX_OFFERED_OPTIONS, MAX_QUESTION_FIELDS, MAX_QUESTION_NUMBER_LENGTH, OfferedOptionId,
-    QuestionFieldId, QuestionNumber, SUBJECT_MAX_CHARACTERS, Subject, TITLE_MAX_CHARACTERS, Title,
+    APPROVAL_WINDOW_HOURS, ApprovalWindow, CentralTime, DESCRIPTION_MAX_CHARACTERS, Description,
+    InvalidApprovalOrdinal, InvalidApprovalText, InvalidApprovalWindow, InvalidQuestionNumber,
+    LABEL_MAX_CHARACTERS, Label, MAX_OFFERED_OPTIONS, MAX_QUESTION_FIELDS,
+    MAX_QUESTION_NUMBER_LENGTH, OfferedOptionId, QuestionFieldId, QuestionNumber,
+    SUBJECT_MAX_CHARACTERS, Subject, TITLE_MAX_CHARACTERS, Title,
 };
 #[doc(hidden)]
 pub use approval_wire_codec::decode_named_map;

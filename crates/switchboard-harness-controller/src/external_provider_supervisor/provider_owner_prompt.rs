@@ -570,7 +570,26 @@ pub fn retained_prompt(
                 RevokeReason::NamedSteerRunReplaced => {
                     ConversationOperationFailureKind::StaleGeneration
                 }
-                _ => ConversationOperationFailureKind::Unavailable,
+                RevokeReason::EarlierOutcomeUnknown { .. }
+                | RevokeReason::RestoreDidNotActivate
+                | RevokeReason::NotLoaded
+                | RevokeReason::QueueCancelled
+                | RevokeReason::QueueClosed
+                | RevokeReason::QueueConnectionLost
+                | RevokeReason::DeliveryEvidenceUnavailable
+                | RevokeReason::RunReplaced
+                | RevokeReason::Cancelled
+                | RevokeReason::Closed
+                | RevokeReason::EnqueueExpired
+                | RevokeReason::RecordingBehind(_)
+                | RevokeReason::ConnectionLost
+                | RevokeReason::TurnEnded
+                | RevokeReason::NamedSteerTurnChanged { .. }
+                | RevokeReason::ProviderSteerRefused
+                | RevokeReason::ProviderSteerNeedsPrompt
+                | RevokeReason::ProviderWaitsForAnswer => {
+                    ConversationOperationFailureKind::Unavailable
+                }
             },
             ConversationOperationFailureStage::Dispatch,
             ProviderOperationEffect::None,

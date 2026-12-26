@@ -5,7 +5,8 @@ use super::ExternalProviderApprovalRefusalWarning;
 use super::{ActiveApprovalContext, ExternalProviderApprovalRefusalReason};
 use crate::{
     AcpRequestPayloads, AcpRequestPolicy, ApprovalPortOutcome, OwnerApprovalBindings,
-    ProviderPersistenceTarget, map_permission_options, reviewed_approval_fields,
+    ProviderPersistenceTarget, approval_bridge::NoAnswerReason, map_permission_options,
+    reviewed_approval_fields,
 };
 use agent_client_protocol::schema::v1::{
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
@@ -38,6 +39,7 @@ pub(crate) type MalformedApprovalObserver<P> = Arc<
 >;
 
 pub(super) struct PermissionDispatchState<P: AcpRequestPayloads> {
+    pub(super) no_answer_carriers: crate::approval_bridge::NoAnswerCarriers,
     pub(super) request_policy: Arc<AcpRequestPolicy<P>>,
     pub(super) approval_bindings: OwnerApprovalBindings<P>,
     pub(super) callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
@@ -371,6 +373,20 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
             }
             return queued;
         }
+        let ask = crate::approval_bridge::OpenAsk::new(
+            crate::approval_bridge::AskingRun {
+                provider_session_id: request.session_id.0.to_string(),
+                incarnation: context.incarnation,
+                generation: context.generation,
+            },
+            crate::UnansweredAskKind::Permission,
+            &reviewed_approval_fields(&request.tool_call).title,
+            state.no_answer_carriers,
+            state
+                .approval_bindings
+                .approval_custody()
+                .and_then(|custody| custody.unanswered_ask_sink()),
+        );
         let outcome = handle_contextual_permission_request(
             context,
             request,
@@ -384,15 +400,26 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
             .frame_observation
             .before_permission_reply(responder.id(), request_cancellation)
             .await;
-        let selected = matches!(outcome, RequestPermissionOutcome::Selected(_));
-        let response = RequestPermissionResponse::new(outcome);
+        let selected = matches!(outcome, Ok(RequestPermissionOutcome::Selected(_)));
+        let no_answer = outcome.as_ref().err().copied();
+        let response = match outcome {
+            Ok(outcome) => Ok(RequestPermissionResponse::new(outcome)),
+            Err(reason) => ask.error_for(reason).map_or_else(
+                || {
+                    Ok(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ))
+                },
+                Err,
+            ),
+        };
         let declined = RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
         let (open, write_outcome, queued) =
             response_guard.commit(|disposition| match disposition {
                 crate::approval_response_barrier::ResponseCommitDisposition::Open => (
                     true,
                     ReplyWriteOutcome::Enqueued,
-                    responder.respond(response),
+                    responder.respond_with_result(response),
                 ),
                 crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => (
                     false,
@@ -408,6 +435,12 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                 }
             });
         drop(response_guard);
+        if open
+            && queued.is_ok()
+            && let Some(reason) = no_answer
+        {
+            ask.answered_without(reason);
+        }
         #[cfg(any(test, feature = "test-observation"))]
         state.permission_outcome.store(
             if open && selected { 2 } else { 1 },
@@ -471,13 +504,14 @@ fn warn_custody_fallthrough(provider_session_id: &str, fallthrough: &CustodyFall
     );
 }
 
+/// The outcome to answer with, or why nobody could be asked for one.
 async fn handle_contextual_permission_request<P: AcpRequestPayloads>(
     context: ActiveApprovalContext<P>,
     request: RequestPermissionRequest,
     request_id: String,
     request_cancellation: agent_client_protocol::RequestCancellation,
     state: &PermissionDispatchState<P>,
-) -> RequestPermissionOutcome {
+) -> Result<RequestPermissionOutcome, NoAnswerReason> {
     let provider_session_id = request.session_id.0.to_string();
     let reviewed = reviewed_approval_fields(&request.tool_call);
     let options = match map_permission_options(request.options, state.persistence_target) {
@@ -510,7 +544,7 @@ async fn handle_contextual_permission_request<P: AcpRequestPayloads>(
                     .await;
                 }
             }
-            return RequestPermissionOutcome::Cancelled;
+            return Err(NoAnswerReason::NotAsked);
         }
     };
     let canonical_request = ApprovalRequest {
@@ -529,10 +563,10 @@ async fn handle_contextual_permission_request<P: AcpRequestPayloads>(
         )
         .await;
     match outcome {
-        ApprovalPortOutcome::Selected { option_id, .. } => {
-            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id))
-        }
-        ApprovalPortOutcome::Cancelled => RequestPermissionOutcome::Cancelled,
+        ApprovalPortOutcome::Selected { option_id, .. } => Ok(RequestPermissionOutcome::Selected(
+            SelectedPermissionOutcome::new(option_id),
+        )),
+        ApprovalPortOutcome::Cancelled => Ok(RequestPermissionOutcome::Cancelled),
         ApprovalPortOutcome::Unavailable => {
             record_permission_refusal(
                 state,
@@ -541,7 +575,7 @@ async fn handle_contextual_permission_request<P: AcpRequestPayloads>(
                 ExternalProviderApprovalRefusalReason::ApprovalBrokerUnavailable,
             )
             .await;
-            RequestPermissionOutcome::Cancelled
+            Err(NoAnswerReason::NotAsked)
         }
     }
 }

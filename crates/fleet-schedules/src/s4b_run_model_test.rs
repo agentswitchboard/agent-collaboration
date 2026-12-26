@@ -156,3 +156,92 @@ fn every_start_failure_is_also_a_missed_reason() {
         ]
     );
 }
+
+/// The run of the 10:00 mark, recorded at `recorded` and stored in `state`.
+fn stored_late(recorded: &str, retry_count: u8, state: Value) -> Value {
+    let mut run = stored(&run_of(&five_minutely(), ScheduleRunState::Due {}));
+    run["createdAt"] = json!(recorded);
+    run["updatedAt"] = json!("2026-12-02T18:00:00Z");
+    run["retryCount"] = json!(retry_count);
+    run["state"] = state;
+    run
+}
+
+fn retrying(retries_used: u8, next_retry_at: &str) -> Value {
+    json!({"kind": "retrying", "retriesUsed": retries_used, "nextRetryAt": next_retry_at,
+           "lastReason": "macOffline"})
+}
+
+#[test]
+fn a_run_recorded_late_keeps_its_retries_at_the_marks_after_it_was_recorded() {
+    let recorded = "2026-12-02T14:02:00Z";
+    for (retries, next, decodes) in [
+        (1, "2026-12-02T14:05:00Z", true),
+        (2, "2026-12-02T14:10:00Z", true),
+        (3, "2026-12-02T14:15:00Z", true),
+        (1, "2026-12-02T14:10:00Z", false),
+        (3, "2026-12-02T14:20:00Z", false),
+        (1, "2026-12-02T14:00:00Z", false),
+        // Counted from the 10:00 mark, but before the run existed.
+        (1, "2026-12-02T10:05:00Z", false),
+    ] {
+        // Act
+        let decoded = serde_json::from_value::<ScheduleRunRecord>(stored_late(
+            recorded,
+            retries,
+            retrying(retries, next),
+        ));
+
+        // Assert
+        assert_eq!(decoded.is_ok(), decodes, "retry {retries} at {next}");
+    }
+}
+
+#[test]
+fn a_run_recorded_late_is_not_unconfirmed_before_its_own_fifteen_minutes_are_over() {
+    for (expired, decodes) in [
+        ("2026-12-02T14:15:50Z", false),
+        ("2026-12-02T14:15:50.001Z", true),
+    ] {
+        // Act
+        let decoded = serde_json::from_value::<ScheduleRunRecord>(stored_late(
+            "2026-12-02T14:02:00Z",
+            0,
+            json!({"kind": "startUnconfirmed", "expiredAt": expired}),
+        ));
+
+        // Assert
+        assert_eq!(decoded.is_ok(), decodes, "{expired}");
+    }
+}
+
+#[test]
+fn rows_an_earlier_release_stored_for_a_run_recorded_late_still_decode() {
+    // Arrange: recorded seven minutes late, when the tries still counted from the 10:00 mark.
+    let recorded = "2026-12-02T10:07:00Z";
+    let rows = [
+        (2, retrying(2, "2026-12-02T10:10:00Z")),
+        (3, retrying(3, "2026-12-02T10:15:00Z")),
+        (
+            0,
+            json!({"kind": "startUnconfirmed", "expiredAt": "2026-12-02T10:15:50.001Z"}),
+        ),
+        (
+            0,
+            json!({"kind": "missed", "missedAt": "2026-12-02T10:16:00Z",
+                   "reason": "retryWindowExpired"}),
+        ),
+    ];
+
+    for (retries, state) in rows {
+        // Act
+        let decoded = serde_json::from_value::<ScheduleRunRecord>(stored_late(
+            recorded,
+            retries,
+            state.clone(),
+        ));
+
+        // Assert
+        assert!(decoded.is_ok(), "{state}: {decoded:?}");
+    }
+}

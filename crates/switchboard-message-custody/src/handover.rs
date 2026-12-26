@@ -59,7 +59,8 @@ pub enum NoticeWriteOutcome {
     Written {
         taken_at: Timestamp,
     },
-    /// The provider requires a new prompt and did not accept the steer.
+    /// The provider took nothing in and may take a later notice: it requires a new
+    /// prompt, or waits for the answer to one of its own asks.
     SteerNotInjected,
     /// The provider explicitly refused the steer.
     SteerRefused,

@@ -166,6 +166,9 @@ pub enum DispatchResult {
     },
     SteerInvalidReply(DispatchAuthorization),
     SteerNeedsPrompt(DispatchAuthorization),
+    /// The agent took nothing in: it waits for the answer to one of its own asks.
+    /// The same steer can be taken once that has its answer.
+    SteerWaitsForAnswer(DispatchAuthorization),
     SteerStartedNewTurn {
         authorization: DispatchAuthorization,
         turn: TurnId,
