@@ -221,6 +221,8 @@ impl Fixture {
     }
 }
 
+#[path = "discovery_damage_test.rs"]
+mod discovery_damage;
 #[path = "owed_reports_test.rs"]
 mod owed_reports;
 #[path = "publisher_journey_test.rs"]

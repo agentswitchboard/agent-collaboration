@@ -118,6 +118,18 @@ fn text(text: &str, file: &str, found: &mut Startups) -> Result<(), PluginError>
     Ok(())
 }
 
+/// Whether Claude lists a skill as a command. It leaves one out only for
+/// `user-invocable: false`. A mark in a form that is not read here hides nothing.
+pub fn claude_lists_skill(entry_document: &str) -> bool {
+    let marks = front_matter(entry_document)
+        .and_then(|front| values_of_key(front, "user-invocable").ok())
+        .unwrap_or_default();
+    !marks.last().is_some_and(|mark| {
+        mark.as_str()
+            .is_some_and(|mark| mark.eq_ignore_ascii_case("false"))
+    })
+}
+
 /// Claude's pattern is `^---\s*\n([\s\S]*?)---\s*\n?`. It ends at the first `---`, also
 /// inside a line. The first line that starts with `---` can only give more text.
 fn front_matter(text: &str) -> Option<&str> {

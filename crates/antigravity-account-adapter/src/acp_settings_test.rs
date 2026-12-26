@@ -148,3 +148,71 @@ fn only_router_cache_directories_are_pruned() {
     assert!(homes.prune_stale_router_mcp_cache_dirs(&profile).is_err());
     assert!(outside.join("keep").exists());
 }
+
+#[test]
+fn an_empty_mcp_file_on_either_side_means_no_servers() {
+    let (dir, homes) = manager();
+    let profile = oauth_profile(1, 1);
+    let config = homes.sync_profile(&profile).unwrap().home.gemini_dir;
+    let copy = config.join("config/mcp_config.json");
+    let user = dir.path().join(".gemini/config");
+    fs::create_dir_all(&user).unwrap();
+    let source = user.join("mcp_config.json");
+    let servers = br#"{"mcpServers":{"one":{"command":"x"}}}"#;
+    let read = || serde_json::from_slice::<Value>(&fs::read(&copy).unwrap()).unwrap();
+    for empty in [&b""[..], b" \n\t "] {
+        // `agy` left the profile's file empty; the owner has none, then one with a server.
+        fs::write(&copy, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert!(!copy.exists());
+        fs::write(&copy, empty).unwrap();
+        fs::write(&source, servers).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({"mcpServers": {"one": {"command": "x"}}}));
+        // The owner's file is empty: the server goes.
+        fs::write(&source, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({}));
+        fs::write(&copy, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({}));
+        assert_eq!(fs::read(&source).unwrap(), empty);
+        fs::remove_file(&source).unwrap();
+    }
+    fs::write(&source, b"null").unwrap();
+    assert!(homes.sync_profile(&profile).is_err());
+}
+
+#[test]
+fn empty_settings_never_erase_a_deny_rule() {
+    let (dir, homes) = manager();
+    let profile = oauth_profile(1, 1);
+    let copy = homes
+        .sync_profile(&profile)
+        .unwrap()
+        .home
+        .app_data_dir
+        .join("settings.json");
+    let user = dir.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&user).unwrap();
+    let source = user.join("settings.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&copy).unwrap()).unwrap();
+    let denied = json!({"permissions": {"deny": ["x"], "allow": ["read_url(*)"]}});
+    for empty in [&b""[..], b" \n\t "] {
+        fs::write(&source, br#"{"permissions":{"deny":["x"]}}"#).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), denied);
+        fs::write(&source, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), denied);
+        // Both are empty: only the Router's own rule is left to write.
+        fs::write(&copy, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({"permissions": {"allow": ["read_url(*)"]}}));
+        // The profile's file alone is empty: the owner's rule comes back.
+        fs::write(&copy, empty).unwrap();
+        fs::write(&source, br#"{"permissions":{"deny":["x"]}}"#).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), denied);
+    }
+}

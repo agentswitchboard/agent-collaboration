@@ -8,6 +8,7 @@ use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
 
 use super::{
     BindingDriver, Control, Interrupted, SocketAttemptTiming, delivery_stall_deadline,
+    endings::ConnectionEnd,
     mac_calls::{ReplyWindow, ReplyWrite},
     sleep_if_due,
 };
@@ -144,6 +145,7 @@ where
                     continue;
                 }
                 Some(ClientAction::Reconnect { .. }) => {
+                    self.connection_ends.ended(ConnectionEnd::NoAnswer);
                     self.close(attempt, None);
                     return Ok(());
                 }
@@ -230,6 +232,9 @@ where
                     }
                 }
                 SocketInput::Frame(Some(Ok(Message::Close(frame))), _) => {
+                    self.connection_ends.ended(ConnectionEnd::ClosedByCentral(
+                        frame.as_ref().map(|frame| frame.code),
+                    ));
                     let code = frame
                         .and_then(|frame| MachineLinkCloseCode::from_code(u16::from(frame.code)));
                     log::trace!("Central link received a close classified as {code:?}");
@@ -259,12 +264,14 @@ where
                         .complete_receive(received, socket, control, admitted_lane, timing.writes)
                         .await?
                     {
+                        self.connection_ends.ended(ConnectionEnd::ExchangeFailed);
                         self.close(attempt, None);
                         return Ok(());
                     }
                 }
                 SocketInput::Frame(Some(Ok(Message::Ping(_) | Message::Pong(_))), _) => {}
                 SocketInput::Frame(Some(Ok(_)) | Some(Err(_)) | None, _) => {
+                    self.connection_ends.ended(ConnectionEnd::TransportLost);
                     self.close(attempt, None);
                     return Ok(());
                 }

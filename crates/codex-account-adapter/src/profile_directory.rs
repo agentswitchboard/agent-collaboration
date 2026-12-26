@@ -34,6 +34,11 @@ impl ProfileHomeSpec {
             .map(std::path::absolute)
             .transpose()?;
         let mut roots = vec![root];
+        // Codex reads this one through the profile's link to it.
+        let personal = std::path::absolute(default_codex_home.join("skills"))?;
+        if personal.is_dir() {
+            roots.push(personal);
+        }
         if let Some(ambient) = ambient {
             let shared = ambient.join(".agents/skills");
             if shared.is_dir() {

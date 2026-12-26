@@ -1,5 +1,97 @@
 use super::*;
-use switchboard_account_contracts::{DoorEpoch, ProfilePrincipalStateTag};
+use switchboard_account_contracts::{
+    AccountHealthStateTag, DoorEpoch, ProfilePrincipalStateTag, ProfileRuntimeStateTag,
+};
+
+#[tokio::test]
+async fn a_new_account_shows_signed_in_at_once_and_is_usable_only_after_its_check() {
+    for harness in [Harness::Codex, Harness::Claude, Harness::Antigravity] {
+        let ports = Ports::default();
+        let (person, mut own) = scope(1);
+        own.harness = harness;
+        let request = personal_pool(&person, &own);
+        let id = add(&ports, &own, 3).await;
+        let ctrl = controller(&ports, 0);
+        let shown = async || {
+            let snapshot = ctrl
+                .pool_status_snapshot(&own, &person, None)
+                .await
+                .unwrap();
+            let account = &snapshot.profiles[0];
+            (
+                account.principal_state_tag.clone(),
+                account.health_state_tag,
+                account.runtime_state_tag,
+                account.ineligibility_reason,
+                snapshot.pool.usable_count,
+            )
+        };
+        assert_eq!(shown().await.0, ProfilePrincipalStateTag::Unavailable);
+
+        let profile = ports.load_profile(id).await.unwrap().unwrap();
+        ctrl.sign_in_saved(&profile).await;
+        assert_eq!(
+            shown().await,
+            (
+                ProfilePrincipalStateTag::Authenticated,
+                AccountHealthStateTag::Unknown,
+                ProfileRuntimeStateTag::Stopped,
+                Some(Reason::QuotaUnavailable),
+                0
+            )
+        );
+        assert_eq!(ports.0.probes.load(Ordering::Relaxed), 0);
+
+        // The first check has the last word, whatever the sign-in said.
+        ports
+            .0
+            .runtime_override
+            .lock()
+            .unwrap()
+            .insert(id, (PrincipalHealth::SignedOut, true, None));
+        assert!(ctrl.select_for_new_session(&request).await.is_err());
+        assert_eq!(shown().await.0, ProfilePrincipalStateTag::SignedOut);
+        ports.0.runtime_override.lock().unwrap().clear();
+        assert!(ctrl.select_for_new_session(&request).await.is_ok());
+        let (login, _, runtime, reason, usable) = shown().await;
+        assert_eq!(
+            (login, runtime, reason, usable),
+            (
+                ProfilePrincipalStateTag::Authenticated,
+                ProfileRuntimeStateTag::Ready,
+                None,
+                1
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_does_not_replace_the_first_check_of_a_live_turn() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let request = personal_pool(&person, &own);
+    let id = add(&ports, &own, 1).await;
+    let target = session(&own, "one");
+    ports.pin_if_absent(&target, id).await.unwrap();
+    let ctrl = controller(&ports, 0);
+    let profile = ports.load_profile(id).await.unwrap().unwrap();
+    ctrl.sign_in_saved(&profile).await;
+    ports
+        .0
+        .runtime_override
+        .lock()
+        .unwrap()
+        .insert(id, (PrincipalHealth::SignedOut, true, None));
+    let refused = ctrl
+        .check_live_session_turn_policy(
+            &request,
+            &target,
+            switchboard_account_contracts::PinnedModelLimit::WindowsOnly,
+        )
+        .await;
+    assert!(refused.is_err());
+}
 
 #[tokio::test]
 async fn concurrent_login_refusals_survive_ten_good_probes_until_one_saved_sign_in() {

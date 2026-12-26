@@ -107,6 +107,7 @@ impl HeartbeatFixture {
                 registration: RunRegistration::new(1, client.mint_router_run().unwrap()),
                 client,
                 lease_retry_at: None,
+                connection_ends: Default::default(),
             },
             attempt,
         )

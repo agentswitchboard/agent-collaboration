@@ -13,6 +13,7 @@ mod program_name;
 mod yaml_key;
 
 use crate::{PluginError, PluginName, PluginProgram};
+pub use claude_skills::claude_lists_skill;
 use declared_files::DeclaredFiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

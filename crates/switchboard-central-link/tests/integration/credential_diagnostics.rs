@@ -22,6 +22,7 @@ static LOG_CAPTURE: LogCapture = LogCapture {
     work_invalid_replies: AtomicUsize::new(0),
     work_reply_secret_exposed: AtomicBool::new(false),
     dependency_targets: Mutex::new(BTreeSet::new()),
+    warnings: Mutex::new(Vec::new()),
 };
 
 struct LogCapture {
@@ -32,6 +33,7 @@ struct LogCapture {
     work_invalid_replies: AtomicUsize,
     work_reply_secret_exposed: AtomicBool,
     dependency_targets: Mutex<BTreeSet<(String, log::Level)>>,
+    warnings: Mutex<Vec<String>>,
 }
 
 impl log::Log for LogCapture {
@@ -52,6 +54,9 @@ impl log::Log for LogCapture {
             );
             self.driver_exposed_marker
                 .fetch_or(contains_marker, Ordering::Relaxed);
+            if record.level() == log::Level::Warn {
+                self.warnings.lock().unwrap().push(message.clone());
+            }
             if message == "Central run registration reply did not match the pending attempt" {
                 self.registration_mismatches.fetch_add(1, Ordering::Relaxed);
             }
@@ -80,6 +85,11 @@ impl log::Log for LogCapture {
 
 pub(super) fn registration_mismatches() -> usize {
     LOG_CAPTURE.registration_mismatches.load(Ordering::Relaxed)
+}
+
+/// The link's warnings so far, in order.
+pub(super) fn warnings() -> Vec<String> {
+    LOG_CAPTURE.warnings.lock().unwrap().clone()
 }
 
 pub(super) fn work_wrong_kinds() -> usize {

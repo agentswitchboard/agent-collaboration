@@ -1,4 +1,22 @@
-use super::{front_matter, injected_commands};
+use super::{claude_lists_skill, front_matter, injected_commands};
+
+#[test]
+fn only_the_mark_false_takes_a_skill_out_of_claudes_list() {
+    for (front, listed) in [
+        ("user-invocable: false", false),
+        ("name: x\nuser-invocable: False # c\nlast: y", false),
+        ("user-invocable: true", true),
+        ("name: x", true),
+        ("description: \"say user-invocable: false\"", true),
+        ("metadata:\n  user-invocable: false", true),
+        // Not a form that is read here.
+        ("user-invocable: *mark", true),
+    ] {
+        let text = format!("---\n{front}\n---\nbody");
+        assert_eq!(claude_lists_skill(&text), listed, "{front}");
+    }
+    assert!(claude_lists_skill("user-invocable: false"));
+}
 
 #[test]
 fn front_matter_ends_where_claude_can_end_it() {

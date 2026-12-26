@@ -72,16 +72,20 @@ impl<
         let mut revision = self.snapshot_revision.lock().await;
         let rows = self.store.list_profiles(scope.harness).await?;
         let now = self.now();
-        let cold = CachedRuntime {
+        let unchecked = |principal, runtime_alive| CachedRuntime {
             observed_at_ms: now,
             status: RuntimeStatus {
-                principal: PrincipalHealth::Unavailable,
-                runtime_alive: false,
+                principal,
+                runtime_alive,
                 cooldown_until_ms: None,
             },
-            quota_unavailable: false,
+            quota_unavailable: runtime_alive,
             run_rate: BTreeMap::new(),
         };
+        let cold = unchecked(PrincipalHealth::Unavailable, false);
+        // The saved sign-in proves the login. Nothing says that its program is unhealthy, so
+        // the reason named for this account is its unknown quota. Selection makes the check.
+        let signed_in = unchecked(PrincipalHealth::Authenticated, true);
         let health = self
             .health
             .lock()
@@ -99,12 +103,19 @@ impl<
             let principal_slot_id = profile.principal_slot_id;
             let cached = runtime.get(&id);
             let observed = health.get(&id);
-            let mut candidate = cached
-                .unwrap_or(&cold)
-                .candidate(profile, observed.and_then(|h| h.quota.clone()));
+            let known = cached.unwrap_or(if self.sign_in_count(id) > 0 {
+                &signed_in
+            } else {
+                &cold
+            });
+            let mut candidate = known.candidate(profile, observed.and_then(|h| h.quota.clone()));
             self.apply_login_refusal(&mut candidate)?;
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
-            let ineligibility_reason = request.health(&candidate, now).err();
+            // An account without a check is never shown as usable, even with a known quota.
+            let ineligibility_reason = request
+                .health(&candidate, now)
+                .err()
+                .or(cached.is_none().then_some(Reason::QuotaUnavailable));
             if let Some(reason) = ineligibility_reason {
                 reasons.push(ProfileStatusReason {
                     profile_id: id,

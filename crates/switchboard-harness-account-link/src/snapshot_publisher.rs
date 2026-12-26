@@ -79,7 +79,7 @@ impl Service {
     }
 
     async fn snapshot(
-        &self,
+        self: &Arc<Self>,
         link: &AccountRegistration,
         kind: AccountHarnessKind,
         refresh: bool,
@@ -198,7 +198,7 @@ impl Service {
     }
 
     async fn publish_cached(
-        &self,
+        self: &Arc<Self>,
         link: &AccountRegistration,
         publisher: &mut Publisher,
         trigger: Trigger,

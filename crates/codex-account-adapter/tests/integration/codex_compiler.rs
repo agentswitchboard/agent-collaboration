@@ -320,3 +320,63 @@ fn marketplace_links_never_share_account_managed_plugin_caches() {
         originals
     );
 }
+
+/// Codex 0.179.0 follows a linked folder, skips hidden ones below a root, and knows a skill by
+/// its real path (`ext/skills/src/loader`). So one link gives the account what the default home
+/// shows, once each.
+#[test]
+fn the_persons_codex_skills_are_linked_and_only_read() {
+    let (_guard, root) = fixture_root();
+    let user = std::path::absolute(root.join("user/.codex")).unwrap();
+    let homes = CodexHomeManager::new(root.join("state"), user.clone());
+    let account = profile(1);
+    let own = homes.prepare_profile_home(&account).unwrap().skills_root();
+    let link = own.join("switchboard.default-home");
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        homes.profile_skill_read_only_roots(&account).unwrap(),
+        [std::path::absolute(&own).unwrap()]
+    );
+
+    let skills = user.join("skills");
+    let shared = user.parent().unwrap().join(".agents/skills");
+    for path in [
+        skills.join("mine/SKILL.md"),
+        skills.join("both/SKILL.md"),
+        skills.join(".system/bundled/SKILL.md"),
+        shared.join("both/SKILL.md"),
+        own.join(".system/bundled/SKILL.md"),
+        own.join("installed-here/SKILL.md"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, path.to_str().unwrap()).unwrap();
+    }
+    let before = snapshot(&skills.join("mine/SKILL.md"));
+    homes.sync_profile(&account).unwrap();
+    let inode = fs::symlink_metadata(&link).unwrap().ino();
+    homes.sync_profile(&account).unwrap();
+    assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), inode);
+    assert_eq!(fs::read_link(&link).unwrap(), skills);
+    // The real path is the one of the default home.
+    assert_eq!(
+        link.join("mine/SKILL.md").canonicalize().unwrap(),
+        skills.join("mine/SKILL.md").canonicalize().unwrap()
+    );
+    assert_eq!(
+        homes.profile_skill_read_only_roots(&account).unwrap(),
+        [
+            std::path::absolute(&own).unwrap(),
+            skills.clone(),
+            std::path::absolute(&shared).unwrap()
+        ]
+    );
+    assert!(own.join("installed-here/SKILL.md").exists());
+    assert_eq!(snapshot(&skills.join("mine/SKILL.md")), before);
+
+    homes.remove_profile_home(&account).unwrap();
+    assert_eq!(snapshot(&skills.join("mine/SKILL.md")), before);
+    homes.prepare_profile_home(&account).unwrap();
+    fs::remove_dir_all(&skills).unwrap();
+    homes.sync_profile(&account).unwrap();
+    assert!(fs::symlink_metadata(&link).is_err());
+}

@@ -47,6 +47,7 @@ mod lease_boundaries;
 mod mac_calls;
 mod mac_capabilities;
 mod queued_commands;
+mod refusing_central;
 mod registered_commands;
 mod renewal_endings;
 mod run_registration;

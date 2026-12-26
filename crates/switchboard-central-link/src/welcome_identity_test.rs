@@ -49,6 +49,7 @@ fn dialing_driver(
         registration: RunRegistration::new(1, client.mint_router_run().unwrap()),
         client,
         lease_retry_at: None,
+        connection_ends: Default::default(),
     };
     assert!(driver.apply(LinkInput::BindingAvailable(1)).is_some());
     assert!(

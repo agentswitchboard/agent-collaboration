@@ -7,6 +7,12 @@ use switchboard_workspace_extensions::skill_projection::{
 
 use profile_config::BUNDLED_MARKETPLACE;
 
+/// Codex has no setting for one more skill folder, but it follows a linked one. It knows a
+/// skill by its real path, so the person's skills are the same ones as in the default home,
+/// also for their on and off settings. It skips hidden folders: `.system`, the bundled
+/// skills, comes only from the profile, where Codex installs it.
+const PERSONAL_SKILLS: &str = "skills/switchboard.default-home";
+
 pub(crate) fn sync_profile_files(
     router_root: &Path,
     user: &Path,
@@ -27,6 +33,7 @@ pub(crate) fn sync_profile_files(
     write_if_changed(&profile.join("config.toml"), config.as_bytes(), 0o644)?;
     let skills = profile.join("skills");
     fs::create_dir_all(&skills)?;
+    link_if_present(&user.join("skills"), &profile.join(PERSONAL_SKILLS))?;
     project_workspaces(router_root, |workspace| {
         sync_codex_skills(&skills, &workspace)
     })

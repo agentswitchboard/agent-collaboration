@@ -241,7 +241,7 @@ fn injected_clock_drives_exact_pings_pong_recovery_and_two_missed_answers() {
 }
 
 #[test]
-fn reconnect_backoff_caps_at_thirty_and_welcome_resets_it() {
+fn reconnect_backoff_caps_at_thirty_and_only_an_answered_heartbeat_resets_it() {
     let (mut client, clock) = fixture();
     for seconds in [1, 2, 4, 8, 16, 30, 30] {
         let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
@@ -282,15 +282,52 @@ fn reconnect_backoff_caps_at_thirty_and_welcome_resets_it() {
     );
     clock.advance(Duration::from_secs(29)).unwrap();
 
-    let ready_attempt = connect(&mut client);
-    client.closed(&ready_attempt).unwrap();
-    clock.advance(Duration::from_millis(999)).unwrap();
-    assert_eq!(client.poll_time(), None);
-    clock.advance(Duration::from_millis(1)).unwrap();
-    assert!(matches!(
-        client.poll_time(),
-        Some(ClientAction::Connect { .. })
-    ));
+    let pause = |client: &LinkClient| {
+        client
+            .next_deadline()
+            .unwrap()
+            .saturating_duration_since(clock.monotonic_now())
+    };
+    let thirty = Duration::from_secs(30);
+    // Registered, but no heartbeat of ours was answered: neither before the first one
+    // nor by a pong that nobody asked for.
+    let registered = connect(&mut client);
+    client.receive(&registered, LinkFrame::Pong).unwrap();
+    client.closed(&registered).unwrap();
+    assert_eq!(pause(&client), thirty);
+    clock.advance(thirty).unwrap();
+    let unanswered = connect(&mut client);
+    clock.advance(Duration::from_secs(20)).unwrap();
+    assert_eq!(client.poll_time(), Some(ClientAction::SendPing));
+    report_ping(&mut client, &unanswered, &clock);
+    client.closed(&unanswered).unwrap();
+    assert_eq!(pause(&client), thirty);
+    clock.advance(thirty).unwrap();
+
+    // The answer may come while the second heartbeat is being written.
+    for second_write in [false, true] {
+        let healthy = connect(&mut client);
+        clock.advance(Duration::from_secs(20)).unwrap();
+        assert_eq!(client.poll_time(), Some(ClientAction::SendPing));
+        report_ping(&mut client, &healthy, &clock);
+        if second_write {
+            clock.advance(Duration::from_secs(20)).unwrap();
+            assert_eq!(client.poll_time(), Some(ClientAction::SendPing));
+        }
+        client.receive(&healthy, LinkFrame::Pong).unwrap();
+        client.closed(&healthy).unwrap();
+        assert_eq!(pause(&client), Duration::from_secs(1));
+        // Grow it again, so that the next round shows its own reset.
+        for _ in 0..3 {
+            clock.advance(pause(&client)).unwrap();
+            let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
+                panic!("connect")
+            };
+            client.closed(&attempt).unwrap();
+        }
+        assert_eq!(pause(&client), Duration::from_secs(8));
+        clock.advance(Duration::from_secs(8)).unwrap();
+    }
 }
 
 #[test]

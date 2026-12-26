@@ -49,4 +49,6 @@ pub use plugin_verification::{VerifiedFolder, VerifiedPlugins, verified_plugins}
 pub use prepared_plugins::{PreparationRequest, PreparedPlugin, PreparedPlugins, PreparedState};
 pub use published_record::MacRun;
 pub use replaced_results::{ReplacedResultsCleanup, remove_replaced_results};
-pub use startup_declarations::{DeclaredStartup, StartedAction, StartupKind, StartupRules};
+pub use startup_declarations::{
+    DeclaredStartup, StartedAction, StartupKind, StartupRules, claude_lists_skill,
+};

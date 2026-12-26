@@ -403,7 +403,10 @@ where
                     SocketReceive::Close
                 }
             }
-            ClientEvent::Pong => SocketReceive::Continue,
+            ClientEvent::Pong => {
+                self.connection_ends.heartbeat_answered();
+                SocketReceive::Continue
+            }
             ClientEvent::CentralCallReply {
                 correlation_id,
                 result,

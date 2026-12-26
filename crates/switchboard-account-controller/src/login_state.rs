@@ -94,6 +94,8 @@ impl<
         };
         // A verified save is evidence for the principal, not for liveness
         // or quota. Preserve the last observations of those independent facts.
+        // An account without an observation is shown as signed in through `sign_ins`;
+        // an entry here would let a turn go out without the first check.
         if let Some(cached) = self
             .runtime
             .lock()

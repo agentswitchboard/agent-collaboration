@@ -37,18 +37,38 @@ pub fn is_router_mcp_cache_name(name: &OsStr) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn read_config(path: &Path) -> Result<Option<Value>, Error> {
+enum ConfigFile {
+    Missing,
+    /// `agy` itself leaves an empty `mcp_config.json` where there was none.
+    Empty,
+    Object(Value),
+}
+
+impl ConfigFile {
+    fn content(self) -> Option<Value> {
+        match self {
+            Self::Missing => None,
+            Self::Empty => Some(json!({})),
+            Self::Object(value) => Some(value),
+        }
+    }
+}
+
+fn read_config(path: &Path) -> Result<ConfigFile, Error> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(ConfigFile::Missing),
         Err(error) => return Err(error.into()),
     };
+    if bytes.trim_ascii().is_empty() {
+        return Ok(ConfigFile::Empty);
+    }
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|_| invalid("invalid Gemini JSON configuration"))?;
     if !value.is_object() {
         return Err(invalid("Gemini configuration must be a JSON object"));
     }
-    Ok(Some(value))
+    Ok(ConfigFile::Object(value))
 }
 
 fn grant_outbound(settings: &mut Value) -> Result<(), Error> {
@@ -71,12 +91,17 @@ fn grant_outbound(settings: &mut Value) -> Result<(), Error> {
     Ok(())
 }
 
-/// The user file is authoritative on each sync. If settings disappear, retain
+/// The user file is authoritative on each sync. If settings disappear or are empty, retain
 /// the last profile permissions so missing input cannot erase a deny rule.
 pub(crate) fn refresh_config(user: &Path, profile: &Path, name: &str) -> Result<(), Error> {
-    let source = read_config(&user.join(name))?;
+    let source = match read_config(&user.join(name))? {
+        ConfigFile::Empty if name == SETTINGS => None,
+        file @ (ConfigFile::Missing | ConfigFile::Empty | ConfigFile::Object(_)) => file.content(),
+    };
     let path = profile.join(name);
-    let current = read_config(&path)?;
+    let on_disk = read_config(&path)?;
+    let rewrite = matches!(on_disk, ConfigFile::Empty) || path.is_symlink();
+    let current = on_disk.content();
     let mut refreshed = match source {
         Some(value) => value,
         None if name == SETTINGS => current.clone().unwrap_or_else(|| json!({})),
@@ -93,7 +118,7 @@ pub(crate) fn refresh_config(user: &Path, profile: &Path, name: &str) -> Result<
     if name == SETTINGS {
         grant_outbound(&mut refreshed)?;
     }
-    if current.as_ref() == Some(&refreshed) && !path.is_symlink() {
+    if current.as_ref() == Some(&refreshed) && !rewrite {
         return Ok(());
     }
     crate::atomic_file::write_atomically(&File::open(profile)?, name, |file| {

@@ -62,7 +62,7 @@ pub(super) async fn ended_at(
 }
 
 /// The client's first redial backoff after a registered link closes (`central-link-client`
-/// `INITIAL_RETRY`; a registration resets it): the only time a redial has to pass.
+/// `INITIAL_RETRY`; an answered heartbeat resets it): the only time a redial has to pass.
 const FIRST_REDIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How many distinct waits a redial may park on before the case fails with the tap's close

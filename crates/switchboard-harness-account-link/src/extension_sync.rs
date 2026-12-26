@@ -24,7 +24,10 @@ use switchboard_workspace_extensions::skill_projection::{
 };
 use workspace_ids::WorkspaceId;
 
-use crate::projection_state::{Batch, Revision};
+use crate::{
+    discovery::records_damage,
+    projection_state::{Batch, Revision, SyncWork},
+};
 impl Service {
     pub async fn sync_bundle(
         self: Arc<Self>,
@@ -79,7 +82,7 @@ impl Service {
         }
         self.discovery
             .reset(&workspace, u64::from(rev.number), kind);
-        self.queue(kind, BTreeMap::from([(workspace, rev)]));
+        self.queue(kind, SyncWork::Project(BTreeMap::from([(workspace, rev)])));
         Ok(Accepted {})
     }
 
@@ -176,7 +179,7 @@ impl Service {
                 store.list_profiles(kind).await,
                 store.list_projections(kind).await,
             ) else {
-                self.queue(kind, revisions.clone());
+                self.queue(kind, SyncWork::Project(revisions.clone()));
                 continue;
             };
             self.record_damaged_copies(kind, &damaged, &profiles, &rows)
@@ -205,7 +208,7 @@ impl Service {
                     stale.insert(id.clone(), rev.clone());
                 }
             }
-            self.queue(kind, stale);
+            self.queue(kind, SyncWork::Project(stale));
         }
     }
 
@@ -224,24 +227,43 @@ impl Service {
         if revisions.is_empty() {
             self.wake.notify_one();
         } else {
-            self.queue(kind, revisions);
+            self.queue(kind, SyncWork::Project(revisions));
         }
     }
-    fn queue(self: &Arc<Self>, kind: Kind, revisions: Batch) {
-        if revisions.is_empty() {
+
+    /// The Host found a damaged copy while it was running.
+    async fn record_new_damage(self: &Arc<Self>, kind: Kind) {
+        let (_, mut damaged) = self.local_revisions().await;
+        let store = self.accounts.store();
+        let (Ok(profiles), Ok(rows)) = (
+            store.list_profiles(kind).await,
+            store.list_projections(kind).await,
+        ) else {
+            return;
+        };
+        damaged.retain(|id| {
+            rows.iter()
+                .any(|row| &row.workspace_id == id && !records_damage(row))
+        });
+        self.record_damaged_copies(kind, &damaged, &profiles, &rows)
+            .await;
+    }
+
+    pub(crate) fn queue(self: &Arc<Self>, kind: Kind, work: SyncWork) {
+        if matches!(&work, SyncWork::Project(batch) if batch.is_empty()) {
             return;
         }
         let Ok(mut pending) = self.sync_queue.pending.lock() else {
             return;
         };
         if let Some(queue) = pending.get_mut(&kind) {
-            queue.push_back(revisions);
+            queue.push_back(work);
             return;
         }
         pending.insert(kind, Default::default());
         let service = self.clone();
         self.tasks.spawn(async move {
-            let mut batch = revisions;
+            let mut work = work;
             loop {
                 if service.shutdown.is_cancelled() {
                     break;
@@ -249,7 +271,12 @@ impl Service {
                 tokio::select! {
                     biased;
                     () = service.shutdown.cancelled() => return,
-                    () = service.project(kind, &batch) => {}
+                    () = async {
+                        match &work {
+                            SyncWork::Project(batch) => service.project(kind, batch).await,
+                            SyncWork::RecordDamage => service.record_new_damage(kind).await,
+                        }
+                    } => {}
                 }
                 let Ok(mut pending) = service.sync_queue.pending.lock() else {
                     break;
@@ -261,7 +288,7 @@ impl Service {
                     pending.remove(&kind);
                     break;
                 };
-                batch = queued;
+                work = queued;
             }
         });
     }
