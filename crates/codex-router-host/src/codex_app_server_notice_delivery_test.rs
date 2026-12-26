@@ -466,6 +466,7 @@ async fn the_composite_settles_a_refused_codex_steer_without_reaching_the_termin
         let port = CompositeWakeDeliveryPort::new(
             MACHINE.parse().expect("machine"),
             Arc::new(ScriptedProof::Issued(GENERATION)),
+            crate::composite_wake_delivery::tests::unrestricted_directory(),
             WakeDeliveryTiers {
                 managed_acp: None,
                 codex_app_server: Arc::new(wake_adapter(ScriptedCodexRoute::running(answer))),

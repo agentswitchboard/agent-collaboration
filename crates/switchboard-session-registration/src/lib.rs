@@ -62,6 +62,11 @@ mod registration_state;
 mod remote_create_registration;
 mod remote_create_submit;
 mod session_approval_status;
+mod session_close_recovery;
+mod session_close_reopen;
+mod session_control_contract;
+mod session_control_lanes;
+mod session_control_operation;
 mod session_read_directory;
 mod session_read_disclosure;
 mod session_title_calls;
@@ -99,6 +104,9 @@ pub use session_approval_status::{
     FullAccessApprovalInput, FullAccessTargetInput, SessionApprovalAction,
     SessionApprovalCallRefusal, SessionApprovalStanding, SessionApprovalSummary,
 };
+pub use session_control_contract::{
+    SessionCloseReopenError, SessionCloseSaved, SessionControlCaller, SessionReopenSaved,
+};
 pub use session_read_directory::{LiveSessions, RegisteredWorkspace, StoredSessionReadDirectory};
 pub use session_read_disclosure::MacApprovalWaitDisclosure;
 pub use session_title_calls::TitleUpdateNotAnswered;
@@ -120,6 +128,7 @@ pub struct ProviderSessionRegistration {
     preferences: Option<WorkspacePreferences>,
     read_custody: StartupReadCustody,
     local_records: LocalApprovalRecordCache,
+    session_controls: session_control_lanes::SessionControlLanes,
     /// Running title lanes; a lane is retired when its registration ends.
     title_lanes: session_title_lanes::TitleLanes,
     #[cfg(any(test, feature = "test-support"))]
@@ -234,6 +243,7 @@ impl ProviderSessionRegistration {
             preferences,
             read_custody: StartupReadCustody::default(),
             local_records: LocalApprovalRecordCache::default(),
+            session_controls: session_control_lanes::SessionControlLanes::default(),
             title_lanes: session_title_lanes::TitleLanes::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),

@@ -178,6 +178,7 @@ impl CacheWarmHistory {
                 .await
                 .record_session(&ProviderSessionRecord {
                     account_profile_id: None,
+                    desired_state: Default::default(),
                     target: target.clone(),
                     antigravity_account_id: Some(id),
                     working_directory: cwd(&root),

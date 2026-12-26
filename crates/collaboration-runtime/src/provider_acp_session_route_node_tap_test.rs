@@ -161,6 +161,7 @@ impl RouteHarness {
             .record_session(
                 &switchboard_session_store_contracts::ProviderSessionRecord {
                     account_profile_id: None,
+                    desired_state: Default::default(),
                     antigravity_account_id: None,
                     target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
                         .expect("target"),

@@ -84,6 +84,29 @@ fn replaces_owner(change: AdmissionTurnChange) -> bool {
     )
 }
 
+// These cases replace a run, so reopen the saved session before loading it again.
+async fn reopen_for_replacement(rig: &CommandPortRig) {
+    let operation_id = OperationId::generate();
+    let target = protocol_target("fixture-session");
+    let actor = provider_actor(&rig.actor).expect("fixture actor");
+    rig.supervisor
+        .reopen(collaboration_protocol::ConversationReopenRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: actor.clone(),
+            approver: actor,
+        })
+        .await
+        .expect("reopen admitted");
+    assert!(matches!(
+        wait_for_settlement(rig.supervisor.as_ref(), operation_id)
+            .await
+            .expect("reopen settled"),
+        ConversationOperationSettlement::Reopened { target: reopened } if reopened == target
+    ));
+}
+
 async fn change_turn_after_sample(
     rig: &CommandPortRig,
     gate: &UnixListener,
@@ -114,6 +137,7 @@ async fn change_turn_after_sample(
                 })
                 .await
                 .expect("close the sampled generation");
+            reopen_for_replacement(rig).await;
             let owner = rig
                 .supervisor
                 .session_owner_for(&protocol_target("fixture-session"))
@@ -439,6 +463,7 @@ async fn acp_busy_prompt_rereads_after_exact_steer_admission_and_prompts_once() 
         })
         .await
         .expect("retire the seed so ACP can load and attach its observer");
+    reopen_for_replacement(&rig).await;
     let mut caller = AcpCaller::start(&rig);
     caller
         .input

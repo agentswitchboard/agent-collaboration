@@ -11,7 +11,7 @@ use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
 
 use crate::{
-    SessionCredentialWrite, StoredCredentialHarness, StoredEnrollmentRow, StoredSessionCredential,
+    SessionCredentialWrite, StoredCredentialHarness, StoredEnrollmentRow,
     private_file_guard::{
         PrivateFileError, confirm_read_identity, verify_existing_database_for_read,
     },
@@ -372,11 +372,12 @@ pub(crate) async fn insert_or_verify_legacy_provider_secrets(
                 "destination session_credentials already maps agent_session_id {agent_session_id} to another central_session_id"
             )));
         }
-        let existing = sqlx::query!(
+        let existing = sqlx::query_as!(
+            crate::session_credential::CredentialRow,
             "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                     workspace_id, agent_program, endpoint_service_id, endpoint_id,
                     agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at
+                    created_at, updated_at, desired_state, closed_at_ms
              FROM session_credentials
              WHERE central_session_id = ?",
             central_id,
@@ -384,23 +385,7 @@ pub(crate) async fn insert_or_verify_legacy_provider_secrets(
         .fetch_optional(&mut *transaction)
         .await?;
         if let Some(current) = existing {
-            let stored = StoredSessionCredential::from_columns(
-                current.central_session_id,
-                current.machine_id,
-                current.organization_id,
-                current.enrollment_id,
-                current.workspace_id,
-                current.agent_program,
-                current.endpoint_service_id,
-                current.endpoint_id,
-                current.agent_session_id,
-                current.secret_sealed,
-                current.attachment_generation,
-                current.secret_generation,
-                current.created_at,
-                current.updated_at,
-            )
-            .map_err(|_| {
+            let stored = current.decode().map_err(|_| {
                 LegacyRescueError::Conflict(format!("destination row for {central_id} is corrupt"))
             })?;
             let already_ahead = write.matches_attachment_identity(&stored)

@@ -107,6 +107,12 @@ fn event_notification(
             supports_state.then(|| state_frame(session, state, Some(turn)))
         }
         SessionEvent::StateChanged { state } if supports_state => {
+            if matches!(
+                state,
+                SessionState::Unloaded | SessionState::Closed | SessionState::Archived
+            ) {
+                *active_turn = None;
+            }
             let state = match state {
                 SessionState::Unloaded => Some(ProfileState::Unloaded),
                 SessionState::Running => Some(ProfileState::Running),
@@ -116,6 +122,7 @@ fn event_notification(
                 }),
                 SessionState::AuthenticationRequired => Some(ProfileState::AuthenticationRequired),
                 SessionState::Closed => Some(ProfileState::Closed),
+                SessionState::Archived => Some(ProfileState::Archived),
             }?;
             let turn = active_turn.as_ref().map(|turn_id| ProfileTurn::Running {
                 turn_id: turn_id.clone(),
@@ -510,7 +517,11 @@ pub(crate) async fn stream_prompt(stream: PromptEventStream<'_>) {
                 SessionEvent::TurnStarted { .. }
                 | SessionEvent::TurnEnded { .. }
                 | SessionEvent::StateChanged {
-                    state: SessionState::Idle | SessionState::Unloaded | SessionState::Closed,
+                    state:
+                        SessionState::Idle
+                        | SessionState::Unloaded
+                        | SessionState::Closed
+                        | SessionState::Archived,
                 } => {
                     let _sent = output
                         .send(failure(id, -32000, TURN_OUTCOME_UNREADABLE))

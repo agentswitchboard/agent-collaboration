@@ -176,6 +176,7 @@ pub(super) async fn seed_registered_session(
         ProviderOperationStore::open(&collaboration.join("provider-operations.sqlite")).await?;
     let record = ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: collaboration.display().to_string().try_into()?,

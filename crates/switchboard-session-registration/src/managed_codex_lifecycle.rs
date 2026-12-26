@@ -234,6 +234,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
                 account_profile_id: None,
                 target,
                 updated_at_ms,
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 working_directory: request.working_directory,
                 requested_policy: request.requested_policy,
@@ -277,6 +278,16 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
                 target: Some(target),
             }
         })
+    }
+
+    pub async fn require_open_session(
+        &self,
+        target: &SessionRef,
+    ) -> Result<(), crate::SessionCloseReopenError> {
+        match self.registration.get() {
+            Some(registrar) => registrar.require_open_session(target).await,
+            None => Err(crate::SessionCloseReopenError::Unavailable),
+        }
     }
 
     pub async fn ensure_bearer_if_registered(

@@ -27,9 +27,14 @@ use collaboration_central_conformance::{
         require_receipt,
     },
     approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise},
+    signin_fixtures::OWNER,
 };
 use collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE;
-use collaboration_protocol::SessionRef;
+use collaboration_contracts::ProviderConversationBackend as _;
+use collaboration_protocol::{
+    ConversationCloseRequest, ConversationOperationSettlement, ConversationOperationWaitOutput,
+    ConversationOperationWaitRequest, OperationId, PositiveSeconds, ProviderIdentity, SessionRef,
+};
 use futures_util::SinkExt as _;
 use reqwest_websocket::{Message, WebSocket};
 use router_clock::RuntimeClock as _;
@@ -46,6 +51,56 @@ use super::fixture::TwoMacRemoteCreateStack;
 const HOLDER_RUN: &str = "019f0000-0000-7000-8000-0000000d1501";
 /// The correlation the holder socket renews its machine token under.
 const HOLDER_RENEWAL: &str = "019f0000-0000-7000-8000-0000000d1502";
+
+/// The supervisor takes the owner identity after transport authentication. The
+/// bootstrap identity used at creation has no registered session of its own.
+pub(super) fn parent_operator() -> ProviderIdentity {
+    ProviderIdentity::try_human(OWNER.to_owned()).unwrap()
+}
+
+pub(super) async fn wait_for_parent_operation(
+    stack: &TwoMacRemoteCreateStack,
+    operation_id: OperationId,
+) -> ConversationOperationSettlement {
+    let result = stack
+        .mac_a
+        .supervisor
+        .wait(ConversationOperationWaitRequest {
+            operation_id,
+            timeout_seconds: PositiveSeconds::try_from(15).unwrap(),
+        })
+        .await
+        .unwrap();
+    let ConversationOperationWaitOutput::Available { settlement } = result.output else {
+        panic!("missing parent operation settlement: {result:?}");
+    };
+    settlement
+}
+
+pub(super) async fn close_parent_session(
+    stack: &TwoMacRemoteCreateStack,
+    target: &SessionRef,
+    close_operation: &str,
+) {
+    let operation_id = OperationId::try_from(close_operation.to_owned()).unwrap();
+    stack
+        .mac_a
+        .supervisor
+        .close(ConversationCloseRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: parent_operator(),
+            approver: parent_operator(),
+        })
+        .await
+        .unwrap();
+    let settlement = wait_for_parent_operation(stack, operation_id).await;
+    assert!(
+        matches!(&settlement, ConversationOperationSettlement::Closed { target: closed, .. } if closed == target),
+        "{settlement:?}"
+    );
+}
 
 /// A delegate child's holder Mac, as Central sees it: one registered machine socket.
 pub(super) struct ChildHolder {

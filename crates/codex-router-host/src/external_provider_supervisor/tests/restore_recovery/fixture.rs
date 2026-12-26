@@ -2,8 +2,8 @@
 
 use super::super::*;
 use collaboration_protocol::{
-    ConversationLoadRequest, ConversationPromptRequest, ConversationResumeRequest, MessageContent,
-    MessageDelivery,
+    ConversationLoadRequest, ConversationPromptRequest, ConversationReopenRequest,
+    ConversationResumeRequest, MessageContent, MessageDelivery,
 };
 use router_clock::ManualClock;
 use switchboard_session_events::ProviderSessionEventHub;
@@ -72,6 +72,7 @@ impl RestoreRig {
             .await
             .record_session(&ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: self.target.clone(),
                 working_directory: self.working_directory(),
@@ -237,6 +238,36 @@ impl RestoreRig {
                 text: MessageText::try_from(text.to_owned()).expect("prompt text"),
             },
         }
+    }
+
+    pub(super) fn reopen_request(&self, operation_id: OperationId) -> ConversationReopenRequest {
+        ConversationReopenRequest {
+            operation_id,
+            target: self.target.clone(),
+            generation: Some(generation()),
+            requested_by: self.target.clone().into(),
+            approver: self.target.clone().into(),
+        }
+    }
+
+    pub(super) async fn assert_reopens(&self, host: &ExternalProviderSupervisor) {
+        let closed = host
+            .load(self.load_request(OperationId::generate()))
+            .await
+            .expect_err("the saved close still prevents loading");
+        assert_eq!(closed.kind, ConversationOperationFailureKind::SessionClosed);
+        assert_eq!(closed.effect, ProviderOperationEffect::None);
+        let id = OperationId::generate();
+        host.reopen(self.reopen_request(id.clone()))
+            .await
+            .expect("explicit reopen admitted");
+        let settled = host.wait(wait_request(id)).await.expect("reopen settled");
+        assert!(matches!(
+            settled.output,
+            ConversationOperationWaitOutput::Available {
+                settlement: ConversationOperationSettlement::Reopened { target }
+            } if target == self.target
+        ));
     }
 
     pub(crate) async fn assert_loads(&self, host: &ExternalProviderSupervisor) {

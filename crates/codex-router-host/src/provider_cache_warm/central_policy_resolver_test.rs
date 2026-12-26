@@ -438,6 +438,7 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
         };
         let foreign_record = ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             working_directory: _enrolled.root().display().to_string().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {

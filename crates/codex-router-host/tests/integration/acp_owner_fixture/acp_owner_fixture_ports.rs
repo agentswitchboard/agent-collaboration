@@ -409,13 +409,7 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
                     state: SessionState::Idle,
                 },
             ),
-            SessionPublication::Closed(run) => (
-                run,
-                SessionEvent::StateChanged {
-                    state: SessionState::Closed,
-                },
-            ),
-            SessionPublication::Unloaded(run) => (
+            SessionPublication::Closed(run) | SessionPublication::Unloaded(run) => (
                 run,
                 SessionEvent::StateChanged {
                     state: SessionState::Unloaded,

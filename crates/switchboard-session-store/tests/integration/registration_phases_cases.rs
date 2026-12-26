@@ -6,6 +6,7 @@ fn record(endpoint: &str, agent_session_id: &str) -> TestResult<ProviderSessionR
     let authority: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     Ok(ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target,
         working_directory: "/fixture/project".to_owned().try_into()?,

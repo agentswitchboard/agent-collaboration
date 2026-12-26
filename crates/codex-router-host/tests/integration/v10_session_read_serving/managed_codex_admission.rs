@@ -1,6 +1,7 @@
 //! D136 and Hop 1 through the Host's real Codex creation and restart boundaries.
 
 mod native_fixture;
+mod saved_session_fork;
 
 use std::{
     os::unix::fs::PermissionsExt as _,

@@ -244,6 +244,7 @@ impl ProviderOperationStore {
         antigravity_account_id: Option<uuid::Uuid>,
         may_commit: impl FnOnce() -> bool + Send,
     ) -> Result<Option<ProviderOperationAdmissionResult>, ProviderOperationStoreError> {
+        validate_saved_binding(&admission.binding, admission.operation_kind, target)?;
         validate_create_pin(
             &admission.binding,
             admission.operation_kind,
@@ -444,15 +445,28 @@ fn validate_create_pin(
     Ok(())
 }
 
-fn decode_record(
-    row: StoredProviderOperationRow,
-) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
-    let target_parts = (
-        row.target_service_id,
-        row.target_endpoint_id,
-        row.target_session_id,
-    );
-    let target = match target_parts {
+fn validate_saved_binding(
+    binding: &ConversationBindingIdentity,
+    kind: ProviderOperationKind,
+    target: Option<&SessionRef>,
+) -> Result<(), ProviderOperationStoreError> {
+    if let ConversationBindingIdentity::SavedSession { endpoint } = binding
+        && (!matches!(
+            kind,
+            ProviderOperationKind::ConversationClose | ProviderOperationKind::ConversationReopen
+        ) || target.is_none_or(|session| &session.endpoint != endpoint))
+    {
+        return Err(ProviderOperationStoreError::InvalidRecord);
+    }
+    Ok(())
+}
+
+fn decode_operation_target(
+    service_id: Option<String>,
+    endpoint_id: Option<String>,
+    session_id: Option<String>,
+) -> Result<Option<SessionRef>, ProviderOperationStoreError> {
+    Ok(match (service_id, endpoint_id, session_id) {
         (None, None, None) => None,
         (Some(service_id), Some(endpoint_id), Some(session_id)) => Some(SessionRef {
             endpoint: collaboration_protocol::EndpointRef {
@@ -465,7 +479,17 @@ fn decode_record(
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
         }),
         _ => return Err(ProviderOperationStoreError::InvalidRecord),
-    };
+    })
+}
+
+fn decode_record(
+    row: StoredProviderOperationRow,
+) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
+    let target = decode_operation_target(
+        row.target_service_id,
+        row.target_endpoint_id,
+        row.target_session_id,
+    )?;
     let record = ProviderOperationRecord {
         antigravity_account_id: decode_pin(row.antigravity_account_id)?,
         operation_id: OperationId::try_from(row.operation_id)
@@ -517,6 +541,11 @@ fn decode_binding(value: &str) -> Result<ConversationBindingIdentity, ProviderOp
 }
 
 fn validate_record(record: &ProviderOperationRecord) -> Result<(), ProviderOperationStoreError> {
+    validate_saved_binding(
+        &record.binding,
+        record.operation_kind,
+        record.target.as_ref(),
+    )?;
     validate_create_pin(
         &record.binding,
         record.operation_kind,

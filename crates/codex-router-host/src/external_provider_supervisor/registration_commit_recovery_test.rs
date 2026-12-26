@@ -138,6 +138,7 @@ async fn crash_window_with_committed_credential_and_launched_registration_rotate
         .record_provider_launch(
             &ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: host_root.path().display().to_string().try_into().unwrap(),

@@ -2,8 +2,8 @@
 
 use crate::selected_skill_content::{selected_text, token_ranges};
 use acp_client_runtime::{
-    PreparedCompact, ProviderBehavior, ProviderCommand, ProviderError, ProviderFacts,
-    ProviderUpdate,
+    NoAnswerCarrier, PreparedCompact, ProviderBehavior, ProviderCommand, ProviderError,
+    ProviderFacts, ProviderUpdate, UnansweredAskKind,
 };
 use session_event_model::{
     PromptContent, ProviderSkill, ProviderSkillScope, ProviderSubmission, SkillInvocationName,
@@ -120,6 +120,15 @@ impl ProviderBehavior for CursorAcpBehavior {
 
     fn compact(&self) -> Result<PreparedCompact, ProviderError> {
         Err(ProviderError::Unsupported)
+    }
+
+    /// Cursor reports a permission without an answer as "Cancelled", which is
+    /// true, and a question as cancelled by the user, which isn't.
+    fn no_answer_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        match ask {
+            UnansweredAskKind::Permission => NoAnswerCarrier::Cancelled,
+            UnansweredAskKind::Question => NoAnswerCarrier::CancelledThenMessage,
+        }
     }
 }
 

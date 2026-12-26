@@ -268,7 +268,10 @@ pub(super) fn report_create_operation_failure(
         ConversationOperationFailureKind::Overloaded
         | ConversationOperationFailureKind::AuthenticationRequired
         | ConversationOperationFailureKind::Unavailable => 3,
-        ConversationOperationFailureKind::PermissionRejected
+        ConversationOperationFailureKind::SessionClosed
+        | ConversationOperationFailureKind::SessionArchived
+        | ConversationOperationFailureKind::NotAuthorized
+        | ConversationOperationFailureKind::PermissionRejected
         | ConversationOperationFailureKind::SettingsUnresolved
         | ConversationOperationFailureKind::Busy
         | ConversationOperationFailureKind::NotFound

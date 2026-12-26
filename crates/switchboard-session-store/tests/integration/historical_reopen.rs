@@ -67,6 +67,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
     Ok([
         ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: session_ref("claude-local", "saved-with-setup")?,
             working_directory: "/v5-historical/project-a".to_owned().try_into()?,
@@ -87,6 +88,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
         },
         ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: session_ref("claude-local", "saved-without-setup")?,
             working_directory: "/v5-historical/project-b".to_owned().try_into()?,
@@ -188,7 +190,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 5);
+    assert_eq!(after.len(), before.len() + 6);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -200,7 +202,8 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (202612040001, true),
             (202612110001, true),
             (202612220001, true),
-            (202612230001, true)
+            (202612230001, true),
+            (202612250001, true)
         ]
     );
     assert_eq!(

@@ -200,12 +200,12 @@ async fn snapshot_pages_skip_damage_without_stopping_or_repeating() {
 }
 
 #[tokio::test]
-async fn released_central_0_1_254_keeps_enrollment_and_workspace_access_through_0041() {
+async fn released_central_0_1_254_keeps_enrollment_and_workspace_access_through_0043() {
     keeps_enrollment_and_workspace_access(37).await;
 }
 
 #[tokio::test]
-async fn released_central_0_1_256_keeps_enrollment_and_workspace_access_through_0041() {
+async fn released_central_0_1_256_keeps_enrollment_and_workspace_access_through_0043() {
     keeps_enrollment_and_workspace_access(40).await;
 }
 
@@ -227,9 +227,9 @@ async fn keeps_enrollment_and_workspace_access(last: i64) {
 
     let f = Fixture::open(prior.root, central_migrator());
     assert_eq!(
-        f.scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (38,39,40,41)")
+        f.scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (38,39,40,41,42,43)")
             .await,
-        4
+        6
     );
     assert_eq!(
         f.register(key(7)).await,

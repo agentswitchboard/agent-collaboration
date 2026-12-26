@@ -8,7 +8,7 @@ use crate::{
     session_authority::ReservationHandle,
     session_owner_door::SessionOwnerSnapshotObserver,
 };
-use collaboration_protocol::{EndpointRef, ProviderBindingIdentity};
+use collaboration_protocol::{EndpointRef, ProviderBindingIdentity, ProviderOperationKind};
 use futures_util::future::BoxFuture;
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -396,6 +396,14 @@ impl ExternalProviderSupervisor {
         op: &OperationId,
     ) -> DoorResult<()> {
         if let Some(pool) = self.inner.pool_for(&target.endpoint) {
+            // A closed session has no place on a worker. Its own reason comes first.
+            self.require_registered_target(
+                self.admission_deadline(),
+                op,
+                target,
+                ProviderOperationKind::ConversationCancel,
+            )
+            .await?;
             pool.hydrate(target, op).await?;
         }
         Ok(())
@@ -426,6 +434,19 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Preserve the typed operation failure at the controller boundary"
     )]
+    async fn require_open_for_load(&self, target: &SessionRef, op: &OperationId) -> DoorResult<()> {
+        self.require_registered_target(
+            self.admission_deadline(),
+            op,
+            target,
+            ProviderOperationKind::ConversationLoad,
+        )
+        .await
+    }
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve the typed operation failure at the controller boundary"
+    )]
     pub async fn fence_load(
         &self,
         target: &SessionRef,
@@ -435,7 +456,18 @@ impl ExternalProviderSupervisor {
             return Ok((None, None));
         };
         match entry.pool() {
-            Some(pool) => pool.load(self.inner.door_builder(entry), target, op).await,
+            Some(pool) => {
+                // The pool starts a worker and counts the session on its account. A delivery,
+                // a schedule or a compact comes here without the check of a load operation.
+                self.require_open_for_load(target, op).await?;
+                let placed = pool
+                    .load(self.inner.door_builder(entry), target, op)
+                    .await?;
+                // A worker can take long to start. After a close in that time, dropping the
+                // ticket gives the place and the load back.
+                self.require_open_for_load(target, op).await?;
+                Ok(placed)
+            }
             None => Ok((None, None)),
         }
     }

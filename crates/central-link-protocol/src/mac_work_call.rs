@@ -24,8 +24,8 @@ use crate::{
     session_create_rpc::CreateSessionRpc,
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
-        EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc, RegisterFleetSessionRpc,
-        UpdateSessionTitleRpc,
+        CloseSessionRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ListClosedMachineSessionsRpc,
+        ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -99,6 +99,18 @@ impl MacWorkReply {
         {
             return &address.machine_id == machine;
         }
+        if let CentralCallReply::CloseSession(envelope) = &self.0 {
+            return envelope
+                .body
+                .target()
+                .is_none_or(|(_, address)| &address.machine_id == machine);
+        }
+        if let CentralCallReply::ReopenSession(envelope) = &self.0 {
+            return envelope
+                .body
+                .target()
+                .is_none_or(|(_, address)| &address.machine_id == machine);
+        }
         if let CentralCallReply::EndFleetSession(envelope) = &self.0 {
             return match &envelope.body {
                 EndFleetSessionReply::Settled { address, .. }
@@ -169,6 +181,9 @@ mac_work_calls! {
     ReadMachineWorkspaces(ReadMachineWorkspacesRpc, IndependentCheck),
     CheckSessionStartEligibility(CheckSessionStartEligibilityRpc, CorrelatedCheck),
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
+    CloseSession(CloseSessionRpc, CorrelatedCheck),
+    ReopenSession(ReopenSessionRpc, CorrelatedCheck),
+    ListClosedMachineSessions(ListClosedMachineSessionsRpc, IndependentCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
     UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
@@ -226,6 +241,15 @@ impl MacReplyExpectation {
             }
             CentralCall::RegisterFleetSession(request) => {
                 Check::RegisterFleetSession(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::CloseSession(request) => {
+                Check::CloseSession(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::ReopenSession(request) => {
+                Check::ReopenSession(CorrelatedCheck::from_request(request))
+            }
+            CentralCall::ListClosedMachineSessions(request) => {
+                Check::ListClosedMachineSessions(IndependentCheck::from_request(request))
             }
             CentralCall::EndFleetSession(request) => {
                 Check::EndFleetSession(CorrelatedCheck::from_request(request))

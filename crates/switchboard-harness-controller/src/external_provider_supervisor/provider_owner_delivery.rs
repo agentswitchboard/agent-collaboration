@@ -242,6 +242,18 @@ impl ExternalProviderSupervisor {
 
         let target = request.target.clone();
         let operation = request.operation_id.clone();
+        if self
+            .replay_before_dispatch(
+                self.admission_deadline(),
+                &operation,
+                ProviderOperationKind::ConversationPrompt,
+                &target,
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(InputAcceptance::Unknown);
+        }
         let Some(admission::DeliveryDoor {
             runtime,
             owner,

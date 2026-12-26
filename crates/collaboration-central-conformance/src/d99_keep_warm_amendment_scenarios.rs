@@ -179,7 +179,7 @@ fn enabled(every_minutes: u16, for_hours: u16) -> KeepWarmPolicyWire {
     }
 }
 
-/// Antigravity resolves to its compiled 25m/4h and Cursor to disabled with no
+/// Antigravity resolves to its compiled 25m/3h and Cursor to disabled with no
 /// override; a Cursor model override at the machine applies to a session
 /// running that model only.
 pub async fn keep_warm_antigravity_default_and_cursor_model_override(
@@ -204,7 +204,7 @@ pub async fn keep_warm_antigravity_default_and_cursor_model_override(
     .await?;
 
     let agy = runtime_effective(&mut socket, organization, &antigravity.session, None).await?;
-    assert_eq!(agy.policy, enabled(25, 4));
+    assert_eq!(agy.policy, enabled(25, 3));
     assert_eq!(agy.source, KeepWarmSourceWire::CompiledDefault {});
     assert!(agy.session_toggle_enabled);
     let cursor_default =
@@ -308,7 +308,7 @@ pub async fn keep_warm_session_toggle_is_capped_by_owner_disable(
         off.source,
         KeepWarmSourceWire::SessionToggleOff {
             inherited_every_minutes: 25,
-            inherited_for_hours: 4,
+            inherited_for_hours: 3,
         }
     );
     assert!(!off.session_toggle_enabled);

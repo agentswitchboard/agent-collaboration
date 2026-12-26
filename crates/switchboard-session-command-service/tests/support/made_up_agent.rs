@@ -66,6 +66,7 @@ impl AgentCall {
 }
 
 struct AgentScript {
+    saved_refusal: Option<CommandRefusalCode>,
     reachable: bool,
     loaded: bool,
     running: Option<TurnId>,
@@ -141,6 +142,7 @@ impl MadeUpAgent {
     pub fn with_first_place(first_place: u64) -> Self {
         Self {
             script: Mutex::new(AgentScript {
+                saved_refusal: None,
                 reachable: true,
                 loaded: true,
                 running: None,
@@ -188,6 +190,10 @@ impl MadeUpAgent {
 
     pub fn set_loaded(&self, loaded: bool) {
         self.script().loaded = loaded;
+    }
+
+    pub fn refuse_new_work(&self, reason: CommandRefusalCode) {
+        self.script().saved_refusal = Some(reason);
     }
 
     pub fn set_placement(&self, placement: Placement) {
@@ -374,6 +380,13 @@ fn ready<'call, Answer: Send + 'call>(answer: Answer) -> PortCall<'call, Answer>
 }
 
 impl CommandAgentPort for MadeUpAgent {
+    fn check_saved_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), CommandRefusalCode>> {
+        ready(self.script().saved_refusal.map_or(Ok(()), Err))
+    }
+
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,

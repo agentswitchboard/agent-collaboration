@@ -142,6 +142,7 @@ pub(crate) struct WorkCallContext {
 /// Submits one of the nine Mac work RPCs through the current registered link.
 #[derive(Clone)]
 pub struct CentralWorkPort {
+    inbox: Option<crate::MessageFront>,
     pub(crate) context: watch::Receiver<WorkCallContext>,
     link: watch::Receiver<LinkStatus>,
     #[cfg(feature = "call-lane-test-support")]
@@ -185,6 +186,33 @@ impl RegisteredLinkWatcher {
 }
 
 impl CentralWorkPort {
+    pub(crate) fn with_inbox(mut self, inbox: crate::MessageFront) -> Self {
+        self.inbox = Some(inbox);
+        self
+    }
+
+    /// Stop pending notice attempts after the Mac mirrors Central's close.
+    pub async fn stop_waiting_notices_for_closed_session(
+        &self,
+        target: &workspace_ids::SessionRef,
+    ) -> Result<(), switchboard_message_custody::custody_link::CustodyLinkError> {
+        use switchboard_message_custody::custody_link::CustodyLinkError;
+        #[cfg(feature = "call-lane-test-support")]
+        if self.fixture_senders.is_some() {
+            // A standalone call lane has no inbox or delivery worker.
+            return Ok(());
+        }
+        let custody = self
+            .inbox
+            .as_ref()
+            .ok_or(CustodyLinkError::TaskClosed)?
+            .custody()
+            .map_err(|_| CustodyLinkError::TaskClosed)?;
+        custody
+            .stop_waiting_notices_for_closed_session(target.clone())
+            .await
+    }
+
     /// Drive the real submission and reply checks with a fixture-owned call lane.
     #[cfg(feature = "call-lane-test-support")]
     #[must_use]
@@ -252,6 +280,7 @@ impl CentralWorkPort {
         link: watch::Receiver<LinkStatus>,
     ) -> Self {
         Self {
+            inbox: None,
             context,
             link,
             #[cfg(feature = "call-lane-test-support")]

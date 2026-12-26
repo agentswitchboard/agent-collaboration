@@ -326,3 +326,37 @@ fn only_api_key_profiles_request_authentication_and_debug_redacts_the_key() {
         }
     );
 }
+
+#[test]
+fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
+    use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};
+    let behavior = AntigravityAcpBehavior::default();
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.no_answer_carrier(ask)),
+        [
+            NoAnswerCarrier::CancelledThenMessage,
+            NoAnswerCarrier::CancelledThenMessage
+        ],
+    );
+}
+
+#[test]
+fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
+    // agy 1.6.4, session/prompt sent while a permission request was open.
+    let refused = "Can't add this prompt to session 00000000-0000-4000-8000-000000000001: the \
+                   running prompt is waiting for a permission or question answer; answer it or \
+                   send session/cancel, then send this prompt again";
+    let waits = |code, message: &str| {
+        AntigravityAcpBehavior::default().steer_error_means_waiting_for_answer(code, message)
+    };
+
+    assert!(waits(-32_603, refused));
+    assert!(!waits(-32_000, refused));
+    assert!(!waits(-32_603, "Can't add this prompt to session 00000000"));
+    assert!(!waits(
+        -32_603,
+        "the running prompt is waiting for a permission or question answer"
+    ));
+    assert!(!waits(-32_603, "Internal error"));
+}

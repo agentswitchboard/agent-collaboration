@@ -108,6 +108,7 @@ async fn a_session_whose_registration_is_still_to_come_keeps_its_list_after_the_
             &switchboard_session_store_contracts::ProviderSessionRecord {
                 account_profile_id: None,
                 target: target.clone(),
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 working_directory: "/fixture".to_owned().try_into().unwrap(),
                 requested_policy: ProviderRequestedPolicy {

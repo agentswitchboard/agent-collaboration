@@ -74,6 +74,7 @@ async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() 
         .await
         .record_session(&ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: working_directory.clone(),
@@ -107,6 +108,31 @@ async fn an_already_loaded_session_accepts_delivery_despite_a_mode_difference() 
         })
         .await
         .expect("closed before restore");
+    let reopen = OperationId::generate();
+    supervisor
+        .reopen(collaboration_protocol::ConversationReopenRequest {
+            operation_id: reopen.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: target.clone().into(),
+            approver: target.clone().into(),
+        })
+        .await
+        .expect("reopen admitted");
+    let reopened = supervisor
+        .wait(collaboration_protocol::ConversationOperationWaitRequest {
+            operation_id: reopen,
+            timeout_seconds: collaboration_protocol::PositiveSeconds::try_from(2)
+                .expect("wait budget"),
+        })
+        .await
+        .expect("reopen settled");
+    assert!(matches!(
+        reopened.output,
+        collaboration_protocol::ConversationOperationWaitOutput::Available {
+            settlement: collaboration_protocol::ConversationOperationSettlement::Reopened { .. },
+        }
+    ));
     let operation_id = OperationId::generate();
     supervisor
         .load(collaboration_protocol::ConversationLoadRequest {

@@ -9,11 +9,26 @@ use collaboration_protocol::{EndpointId, EndpointRef, SessionRef, UuidIdentity};
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use std::{future::Future, pin::Pin, sync::Arc};
 use switchboard_message_custody::recipient_sessions::{
-    SessionId, SessionInventory, SessionInventoryAnswer, SessionInventoryPart,
-    SessionInventorySource,
+    DeliveryKind, SavedDelivery, SavedDeliveryRead, SessionId, SessionInventory,
+    SessionInventoryAnswer, SessionInventoryPart, SessionInventorySource,
 };
 use switchboard_session_store::ProviderOperationStore;
+use switchboard_session_store_contracts::{
+    ManagedEndpoint, SavedSessionCommand, SessionDesiredState,
+};
 use tokio::sync::Mutex;
+
+fn delivery_from_state(state: Option<SessionDesiredState>, kind: DeliveryKind) -> SavedDelivery {
+    let command = match kind {
+        DeliveryKind::Message => SavedSessionCommand::Message,
+        DeliveryKind::Wake => SavedSessionCommand::Wake,
+    };
+    if state.is_some_and(|saved| saved.authorize(command).is_err()) {
+        SavedDelivery::Closed
+    } else {
+        SavedDelivery::Unrestricted
+    }
+}
 
 const UNAVAILABLE: SessionInventoryAnswer = SessionInventoryAnswer::AtLeast(0);
 
@@ -35,7 +50,7 @@ impl ManagedProviderSessionInventory {
         store: Option<Arc<Mutex<ProviderOperationStore>>>,
         supervisor: Option<Arc<ExternalProviderSupervisor>>,
     ) -> Result<Self, collaboration_protocol::IdentityError> {
-        let endpoints = ProviderKind::ALL
+        let mut endpoints = ProviderKind::ALL
             .into_iter()
             .map(|provider| {
                 let endpoint = EndpointRef {
@@ -50,6 +65,13 @@ impl ManagedProviderSessionInventory {
                 Ok((endpoint, source))
             })
             .collect::<Result<Vec<_>, collaboration_protocol::IdentityError>>()?;
+        endpoints.push((
+            EndpointRef {
+                service_id,
+                endpoint_id: EndpointId::try_from(ManagedEndpoint::CodexLocal.as_str().to_owned())?,
+            },
+            SessionInventorySource::ManagedCodex,
+        ));
         Ok(Self {
             endpoints,
             store,
@@ -107,6 +129,27 @@ impl ManagedProviderSessionInventory {
 }
 
 impl SessionInventory for ManagedProviderSessionInventory {
+    fn saved_delivery<'a>(
+        &'a self,
+        id: &'a SessionId,
+        kind: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        Box::pin(async move {
+            let Some(store) = &self.store else {
+                // No managed endpoint is installed on this Host.
+                return SavedDelivery::Unrestricted;
+            };
+            store
+                .lock()
+                .await
+                .session_desired_state_by_id(id)
+                .await
+                .map_or(SavedDelivery::Unavailable, |state| {
+                    delivery_from_state(state, kind)
+                })
+        })
+    }
+
     fn lookup_session<'lookup>(
         &'lookup self,
         session_id: &'lookup SessionId,
@@ -182,6 +225,27 @@ impl AdmittedEndpoint for AdmittedInteractiveSessionInventory {
 }
 
 impl SessionInventory for AdmittedInteractiveSessionInventory {
+    fn saved_delivery<'a>(
+        &'a self,
+        id: &'a SessionId,
+        kind: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        Box::pin(async move {
+            let Some(slot) = self.credentials.upgrade() else {
+                return SavedDelivery::Unavailable;
+            };
+            let Some(credentials) = slot.get() else {
+                return SavedDelivery::Unavailable;
+            };
+            credentials
+                .session_desired_state_by_id(id)
+                .await
+                .map_or(SavedDelivery::Unavailable, |state| {
+                    delivery_from_state(state, kind)
+                })
+        })
+    }
+
     fn lookup_session<'lookup>(
         &'lookup self,
         session_id: &'lookup SessionId,

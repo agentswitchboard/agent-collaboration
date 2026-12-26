@@ -392,6 +392,7 @@ async fn sessions_use_durable_inventory_with_live_state_overlay() -> TestResult 
     store
         .record_session(&ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: stored_target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(

@@ -148,6 +148,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
         .record_provider_launch(
             &ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: host_root.path().display().to_string().try_into().unwrap(),

@@ -165,6 +165,7 @@ test_visible! {
     ) -> ProviderSessionRecord {
         ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: switchboard_session_store_contracts::SessionDesiredState::Open,
             antigravity_account_id,
             target,
             working_directory,

@@ -81,6 +81,7 @@ async fn provider_session_metadata_round_trips_and_rejects_invalid_stored_rows()
     let target = session_ref("claude-local", "provider-session-1")?;
     let record = ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())?,
@@ -135,6 +136,7 @@ async fn human_creator_and_approver_survive_store_reopen_and_old_reader_fails_cl
     };
     let record = ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())?,
@@ -188,6 +190,7 @@ async fn create_settlement_and_session_record_commit_together() -> TestResult {
     store.mark_may_have_dispatched(&operation_id, 11).await?;
     let mut record = ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: session_ref("cursor-local", "wrong-endpoint")?,
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())?,
@@ -242,6 +245,7 @@ async fn provider_session_inventory_lists_only_the_requested_endpoint() -> TestR
         store
             .record_session(&ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target,
                 working_directory: ProviderWorkingDirectory::try_from(
@@ -275,6 +279,7 @@ fn record_with_resume(
 ) -> TestResult<ProviderSessionRecord> {
     Ok(ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.display().to_string())?,

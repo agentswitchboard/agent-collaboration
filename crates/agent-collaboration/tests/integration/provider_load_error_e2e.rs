@@ -206,6 +206,7 @@ async fn record_unloaded_provider_session(
     store
         .record_session(&ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(directory.display().to_string())

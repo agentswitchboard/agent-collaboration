@@ -72,6 +72,7 @@ fn missed_reason(reason: MissedReason) -> wire::MissedReason {
         MissedReason::MacOffline => wire::MissedReason::MacOffline,
         MissedReason::SessionBusy => wire::MissedReason::SessionBusy,
         MissedReason::SessionBlocked => wire::MissedReason::SessionBlocked,
+        MissedReason::SessionClosed => wire::MissedReason::SessionClosed,
         MissedReason::SessionGone => wire::MissedReason::SessionGone,
         MissedReason::PreviousRunStillRunning => wire::MissedReason::PreviousRunStillRunning,
         MissedReason::RetryWindowExpired => wire::MissedReason::RetryWindowExpired,

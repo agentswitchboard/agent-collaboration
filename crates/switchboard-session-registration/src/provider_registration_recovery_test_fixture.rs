@@ -228,6 +228,7 @@ impl RegistrationFixture {
                     approver: request.approver,
                     updated_at_ms: registrar.now_ms(),
                     resume: ProviderSessionResumeInputs::default(),
+                    desired_state: Default::default(),
                     antigravity_account_id: None,
                 },
                 &self.attachment,

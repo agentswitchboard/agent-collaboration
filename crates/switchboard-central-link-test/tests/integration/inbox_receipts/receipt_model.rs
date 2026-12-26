@@ -36,6 +36,7 @@ pub(super) async fn full_read_frame(store: &mut InboxStore) -> Vec<Receipt> {
             },
             InboxDecision::Refused { reason } => ReceiptKind::Refused {
                 reason: match reason {
+                    InboxRefusalReason::SessionClosed => MessageRefusal::SessionClosed,
                     InboxRefusalReason::UnknownSession => MessageRefusal::UnknownSession,
                     InboxRefusalReason::AmbiguousSession => MessageRefusal::AmbiguousSession,
                 },

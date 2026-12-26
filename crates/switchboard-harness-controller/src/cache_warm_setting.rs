@@ -11,18 +11,18 @@ pub struct CacheWarmSetting {
 }
 
 impl CacheWarmSetting {
-    /// Claude's default, matching Central's compiled 55m / 4h.
+    /// Claude's default, matching Central's compiled 55m / 3h.
     pub const CLAUDE_DEFAULT: Self = Self {
         enabled: true,
         every_minutes: 55,
-        for_hours: 4,
+        for_hours: 3,
     };
 
-    /// Antigravity's default, matching Central's compiled 25m / 4h.
+    /// Antigravity's default, matching Central's compiled 25m / 3h.
     pub const ANTIGRAVITY_DEFAULT: Self = Self {
         enabled: true,
         every_minutes: 25,
-        for_hours: 4,
+        for_hours: 3,
     };
 }
 

@@ -37,6 +37,7 @@ pub enum ProviderSessionState {
     RequiresAction,
     AuthenticationRequired,
     Closed,
+    Archived,
 }
 
 #[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]

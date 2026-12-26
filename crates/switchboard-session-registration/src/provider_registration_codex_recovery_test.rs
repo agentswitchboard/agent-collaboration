@@ -47,6 +47,7 @@ fn codex_record(
         approver: request.approver,
         updated_at_ms: now_ms,
         resume: ProviderSessionResumeInputs::default(),
+        desired_state: Default::default(),
         antigravity_account_id: None,
     }
 }
@@ -142,6 +143,7 @@ async fn startup_recovers_a_launched_codex_session_and_validates_existing_bindin
 
     let recovery_calls = Cell::new(0);
     let caught_up = Cell::new(false);
+    let closed_walks = Cell::new(0);
     let first_sweep = fixture
         .clock
         .monotonic_now()
@@ -157,7 +159,16 @@ async fn startup_recovers_a_launched_codex_session_and_validates_existing_bindin
                 !tasks.is_empty()
             },
             |call| {
-                if let CentralCall::EndedSessionsSince(call) = call {
+                if let CentralCall::ListClosedMachineSessions(call) = call {
+                    closed_walks.set(closed_walks.get() + 1);
+                    CentralCallReply::ListClosedMachineSessions(Envelope {
+                        target: call.target.clone(),
+                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                            sessions: vec![],
+                            next: None,
+                        },
+                    })
+                } else if let CentralCall::EndedSessionsSince(call) = call {
                     caught_up.set(true);
                     CentralCallReply::EndedSessionsSince(Envelope {
                         target: call.target.clone(),
@@ -187,6 +198,7 @@ async fn startup_recovers_a_launched_codex_session_and_validates_existing_bindin
         "the startup watcher stopped before its first sweep"
     );
     assert!(caught_up.get());
+    assert_eq!(closed_walks.get(), 1);
     assert_eq!(recovery_calls.get(), 1);
     let mut store = registrar.store.lock().await;
     for (target, central_id) in [

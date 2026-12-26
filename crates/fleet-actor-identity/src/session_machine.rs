@@ -52,6 +52,8 @@ impl Machine for SessionLifecycle {
                 mode,
                 candidate_secret,
             } => register(state, &effective, launch, &mode, candidate_secret, now),
+            SessionEvent::Close => close(state, &effective, now),
+            SessionEvent::Reopen => reopen(state, &effective),
             SessionEvent::ConfirmSecret => confirm(state, &effective),
             SessionEvent::Reattach {
                 target_machine_id,
@@ -138,10 +140,12 @@ fn register(
                 )],
             ))
         }
-        SessionState::Active(_) | SessionState::Detached { .. } => unchanged(
-            state,
-            SessionReceipt::Register(RegisterFleetSessionReply::AlreadyRegistered {}),
-        ),
+        SessionState::Active(_) | SessionState::Closed { .. } | SessionState::Detached { .. } => {
+            unchanged(
+                state,
+                SessionReceipt::Register(RegisterFleetSessionReply::AlreadyRegistered {}),
+            )
+        }
         // An ended address is never registered again (R2, R46).
         SessionState::Ended { .. } => unchanged(
             state,
@@ -185,7 +189,9 @@ fn reattach(
                 reason: ReattachSessionRefusal::SessionEnded {},
             }),
         ),
-        SessionState::Active(session) | SessionState::Detached { session, .. } => {
+        SessionState::Active(session)
+        | SessionState::Closed { session, .. }
+        | SessionState::Detached { session, .. } => {
             if session.attachment.generation != expected_generation {
                 return unchanged(
                     state,
@@ -216,11 +222,75 @@ fn reattach(
                 secret,
             };
             Ok((
-                SessionState::Active(moved),
+                match effective.closed_at() {
+                    Some(closed_at) => SessionState::Closed {
+                        session: moved,
+                        closed_at,
+                    },
+                    None => SessionState::Active(moved),
+                },
                 vec![SessionReceipt::Reattach(reply)],
             ))
         }
     }
+}
+
+fn close(state: &SessionState, effective: &SessionState, now: EngineTime) -> SessionChange {
+    use fleet_identity_protocol::CloseFleetSessionReply as Reply;
+    let reply = match effective {
+        SessionState::Active(session) => {
+            let closed_at = now.max(session.registered_at);
+            return Ok((
+                SessionState::Closed {
+                    session: session.clone(),
+                    closed_at,
+                },
+                vec![SessionReceipt::Close(Reply::Closed {
+                    central_session_id: session.launch.session_id.clone(),
+                    address: session.attachment.address(),
+                    closed_at: wire_time(closed_at)?,
+                })],
+            ));
+        }
+        SessionState::Closed { session, closed_at } => Reply::AlreadyClosed {
+            central_session_id: session.launch.session_id.clone(),
+            address: session.attachment.address(),
+            closed_at: wire_time(*closed_at)?,
+        },
+        SessionState::Ended { session, cause, at } => Reply::AlreadyEnded {
+            central_session_id: session.launch.session_id.clone(),
+            address: session.attachment.address(),
+            settlement: settlement(cause.clone(), *at)?,
+        },
+        SessionState::Missing | SessionState::Detached { .. } => Reply::NoSuchSession {},
+    };
+    unchanged(state, SessionReceipt::Close(reply))
+}
+
+fn reopen(state: &SessionState, effective: &SessionState) -> SessionChange {
+    use fleet_identity_protocol::ReopenFleetSessionReply as Reply;
+    let reply = match effective {
+        SessionState::Closed { session, .. } => {
+            return Ok((
+                SessionState::Active(session.clone()),
+                vec![SessionReceipt::Reopen(Reply::Reopened {
+                    central_session_id: session.launch.session_id.clone(),
+                    address: session.attachment.address(),
+                })],
+            ));
+        }
+        SessionState::Active(session) => Reply::AlreadyOpen {
+            central_session_id: session.launch.session_id.clone(),
+            address: session.attachment.address(),
+        },
+        SessionState::Ended { session, cause, at } => Reply::SessionEnded {
+            central_session_id: session.launch.session_id.clone(),
+            address: session.attachment.address(),
+            settlement: settlement(cause.clone(), *at)?,
+        },
+        SessionState::Missing | SessionState::Detached { .. } => Reply::NoSuchSession {},
+    };
+    unchanged(state, SessionReceipt::Reopen(reply))
 }
 
 fn end(
@@ -248,7 +318,7 @@ fn end(
             };
             Ok((effective, vec![SessionReceipt::End(reply)]))
         }
-        SessionState::Active(session) => {
+        SessionState::Active(session) | SessionState::Closed { session, .. } => {
             let cause = EndedSessionCause::from(cause);
             let at = settled_at(&session, now);
             let reply = EndFleetSessionReply::Settled {
@@ -276,7 +346,9 @@ fn revoke(state: &SessionState, effective: SessionState, now: EngineTime) -> Ses
             };
             Ok((effective, vec![SessionReceipt::Revoke(reply)]))
         }
-        SessionState::Active(session) | SessionState::Detached { session, .. } => {
+        SessionState::Active(session)
+        | SessionState::Closed { session, .. }
+        | SessionState::Detached { session, .. } => {
             let at = settled_at(&session, now);
             let reply = RevokeSessionReply::Settled {
                 session_id: session.launch.session_id.clone(),

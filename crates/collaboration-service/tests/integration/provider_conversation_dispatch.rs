@@ -120,6 +120,13 @@ impl ProviderConversationBackend for RecordingBackend {
     ) -> BackendFuture<'_, ConversationOperationSubmission> {
         self.record("close", request, self.submission.clone())
     }
+
+    fn reopen(
+        &self,
+        request: collaboration_protocol::ConversationReopenRequest,
+    ) -> BackendFuture<'_, ConversationOperationSubmission> {
+        self.record("reopen", request, self.submission.clone())
+    }
     fn prompt(
         &self,
         request: ConversationPromptRequest,
@@ -234,7 +241,7 @@ async fn resume_and_close_dispatch_as_inspectable_provider_operations() -> TestR
         "operationId":operation_id(),
         "target":session("provider-conversation"),
         "generation":generation(),
-        "requestedBy":actor("creator"),
+        "requestedBy":{"humanId":"owner"},
         "approver":actor("creator")
     });
     let response = call(&fixture, "conversation/close", close.clone()).await?;
@@ -242,8 +249,16 @@ async fn resume_and_close_dispatch_as_inspectable_provider_operations() -> TestR
         response["result"]["admission"] == "admitted",
         format!("close: {response}"),
     )?;
+    let mut reopen = close.clone();
+    reopen["operationId"] = json!("019f0000-0000-7000-8000-000000000012");
+    let response = call(&fixture, "conversation/reopen", reopen.clone()).await?;
     ensure(
-        *backend.calls.lock().await == vec![("resume", resume), ("close", close)],
+        response["result"]["admission"] == "admitted",
+        format!("reopen: {response}"),
+    )?;
+    ensure(
+        *backend.calls.lock().await
+            == vec![("resume", resume), ("close", close), ("reopen", reopen)],
         "lifecycle requests changed at Control dispatch".into(),
     )?;
     Ok(())
@@ -373,6 +388,7 @@ async fn call(fixture: &Fixture, method: &str, params: Value) -> TestResult<Valu
         "conversation/settingsAccept" => "conversation_settings_accept",
         "conversation/resume" => "conversation_resume",
         "conversation/close" => "conversation_close",
+        "conversation/reopen" => "conversation_reopen",
         "conversation/operationShow" => "conversation_operation_show",
         "conversation/operationWait" => "conversation_operation_wait",
         "conversation/operationReconcile" => "conversation_operation_reconcile",

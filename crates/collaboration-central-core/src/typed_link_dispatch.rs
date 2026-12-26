@@ -438,6 +438,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &request,
             CentralCall::CheckSessionStartEligibility(_)
                 | CentralCall::RegisterFleetSession(_)
+                | CentralCall::CloseSession(_)
+                | CentralCall::ReopenSession(_)
+                | CentralCall::ListClosedMachineSessions(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
                 | CentralCall::ReattachSession(_)
@@ -475,6 +478,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             &request,
             CentralCall::CheckSessionStartEligibility(_)
                 | CentralCall::RegisterFleetSession(_)
+                | CentralCall::CloseSession(_)
+                | CentralCall::ReopenSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::ReattachSession(_)
                 | CentralCall::UpdateSessionTitle(_)

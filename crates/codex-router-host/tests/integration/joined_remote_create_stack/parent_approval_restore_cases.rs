@@ -1,5 +1,5 @@
 //! `approvals/DEL-15` V13 and V15 across a real managed ACP restore on Mac A: the parent's run
-//! G1 is closed while busy with a populated notice queue, then restored through `session/load`
+//! G1 is closed while busy with a populated notice queue, then explicitly reopened and loaded
 //! as G2 with a rotated `McpSessionAuth` bearer.
 //!
 //! - Closing G1 revokes its bearer at once: the old bearer is refused with HTTP 401 before any
@@ -22,57 +22,44 @@
 
 use collaboration_contracts::ProviderConversationBackend as _;
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationLoadRequest, ConversationOperationWaitRequest,
-    OperationId, PositiveSeconds, ProviderIdentity, ProviderRequestedPolicy,
-    ProviderWorkingDirectory, RouterAccess, SessionId, SessionRef,
+    ConversationLoadRequest, ConversationOperationSettlement, ConversationReopenRequest,
+    OperationId, ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionRef,
 };
+use provider_session_machines::session_lifecycle_machine::{ClosePhase, SessionLifecycle};
 use serde_json::json;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 
 use super::fixture::{TwoMacRemoteCreateStack, captured_tokens_for};
 use super::parent_approval_probes::redial_mac_a;
 use super::parent_approval_support::{
-    ChildHolder, ToolAnswer, coordination, notices_answered, parent_proof,
+    ChildHolder, ToolAnswer, close_parent_session, coordination, notices_answered, parent_operator,
+    parent_proof, wait_for_parent_operation,
 };
 
 const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a1";
 const CLOSE_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a2";
 const LOAD_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a3";
+const REOPEN_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a4";
 
-fn operator(stack: &TwoMacRemoteCreateStack) -> ProviderIdentity {
-    ProviderIdentity::Session(SessionRef {
-        endpoint: stack.mac_a.endpoint.clone(),
-        session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
-    })
-}
-
-async fn wait_for(stack: &TwoMacRemoteCreateStack, operation_id: OperationId) {
+async fn reopen_parent(stack: &TwoMacRemoteCreateStack, target: &SessionRef) {
+    let operation_id = OperationId::try_from(REOPEN_OPERATION.to_owned()).unwrap();
     stack
         .mac_a
         .supervisor
-        .wait(ConversationOperationWaitRequest {
-            operation_id,
-            timeout_seconds: PositiveSeconds::try_from(15).unwrap(),
-        })
-        .await
-        .unwrap();
-}
-
-async fn close_run(stack: &TwoMacRemoteCreateStack, target: &SessionRef) {
-    let operation_id = OperationId::try_from(CLOSE_OPERATION.to_owned()).unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .close(ConversationCloseRequest {
+        .reopen(ConversationReopenRequest {
             operation_id: operation_id.clone(),
             target: target.clone(),
             generation: None,
-            requested_by: operator(stack),
-            approver: operator(stack),
+            requested_by: parent_operator(),
+            approver: parent_operator(),
         })
         .await
         .unwrap();
-    wait_for(stack, operation_id).await;
+    let settlement = wait_for_parent_operation(stack, operation_id).await;
+    assert!(
+        matches!(&settlement, ConversationOperationSettlement::Reopened { target: reopened } if reopened == target),
+        "{settlement:?}"
+    );
 }
 
 /// The managed restore: the supervisor loads the stored session through `session/load`.
@@ -89,15 +76,19 @@ async fn restore_run(stack: &TwoMacRemoteCreateStack, target: &SessionRef) {
                 stack.mac_a.root.path().to_string_lossy().into_owned(),
             )
             .unwrap(),
-            requested_by: operator(stack),
-            approver: operator(stack),
+            requested_by: parent_operator(),
+            approver: parent_operator(),
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WorkspaceWrite,
             },
         })
         .await
         .unwrap();
-    wait_for(stack, operation_id).await;
+    let settlement = wait_for_parent_operation(stack, operation_id).await;
+    assert!(
+        matches!(&settlement, ConversationOperationSettlement::Loaded { target: loaded, .. } if loaded == target),
+        "{settlement:?}"
+    );
 }
 
 /// Closes G1 while its busy turn ends (`end_turn`) as the cancelled prompt the close waits
@@ -107,13 +98,32 @@ async fn close_busy_run(
     target: &SessionRef,
     end_turn: impl std::future::Future<Output = ()>,
 ) {
+    let (_, mut snapshots, _) = stack
+        .mac_a
+        .supervisor
+        .session_snapshots_for_id(target.session_id.clone())
+        .find(|(session, _, _)| session == target)
+        .unwrap();
     let ending_turn = async {
-        for _ in 0..1_024 {
-            tokio::task::yield_now().await;
-        }
+        // Central must authorize Close before G1 can start cancelling its turn.
+        snapshots
+            .wait_for(|snapshot| {
+                matches!(
+                    snapshot.lifecycle,
+                    SessionLifecycle::Closing {
+                        phase: ClosePhase::EndingTurn,
+                        ..
+                    }
+                )
+            })
+            .await
+            .unwrap();
         end_turn.await;
     };
-    tokio::join!(close_run(stack, target), ending_turn);
+    tokio::join!(
+        close_parent_session(stack, target, CLOSE_OPERATION),
+        ending_turn
+    );
 }
 
 /// A notice resolves busy G1 and is held inside the Host port before it keeps; G1 is
@@ -146,6 +156,7 @@ async fn a_g1_keep_racing_the_replacement(g2_keeps_its_own: bool) {
 
     // Act: G1 is replaced by G2 while the notice holds G1's snapshot.
     close_busy_run(&stack, &parent, g1_turn.release()).await;
+    reopen_parent(&stack, &parent).await;
     restore_run(&stack, &parent).await;
     let g2_first = holder.raise(&child, 4).await;
     let g2_turn = tap.next().await;
@@ -255,6 +266,9 @@ async fn a_restored_parent_gets_a_rotated_bearer_and_is_offered_again_only_what_
     let revoked = coordination(&stack, Some(&first_bearer), "approval_list", json!({})).await;
     assert!(matches!(revoked, ToolAnswer::Http(401)), "{revoked:?}");
     assert_eq!(stack.mac_a.proof_lookups.lookups(), lookups);
+
+    // Reopen restores the registered parent without loading a run.
+    reopen_parent(&stack, &parent).await;
 
     // Assert (V15): registered, with no live run loaded, the parent is not here.
     let registered = stack

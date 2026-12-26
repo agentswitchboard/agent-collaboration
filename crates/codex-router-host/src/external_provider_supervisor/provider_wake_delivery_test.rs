@@ -188,6 +188,23 @@ fn only_a_harness_acceptance_produces_a_final_positive_outcome() {
 }
 
 #[test]
+fn a_wake_the_agent_cannot_take_yet_is_deferred_in_every_mode() {
+    let waits = InputAcceptance::Unsent {
+        reason: Some(RevokeReason::ProviderWaitsForAnswer),
+    };
+    for mode in [
+        MessageDelivery::Auto,
+        MessageDelivery::Queue,
+        MessageDelivery::Steer,
+    ] {
+        assert_eq!(
+            handover_outcome(mode, Ok(&waits), "2026-11-23T02:00:00Z".parse().unwrap()),
+            Ok(WakeHandoverOutcome::Deferred)
+        );
+    }
+}
+
+#[test]
 fn a_failure_retries_only_when_the_provider_operation_had_no_effect() {
     let accepted_at = "2026-11-23T02:00:00Z".parse().unwrap();
     let mut failure = crate::external_provider_supervisor::failure(

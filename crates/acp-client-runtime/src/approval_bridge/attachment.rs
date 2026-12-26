@@ -20,7 +20,10 @@ use switchboard_approval_ports::{
 use uuid::{ContextV7, Timestamp, Uuid};
 use workspace_ids::RequestId;
 
-use super::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey, handover::WaitClaimHandle};
+use super::{
+    AcpApprovalHarness, AskingRun, NoAnswerCarriers, PendingAgentResponder, TurnWaitKey,
+    UnansweredAskSink, handover::WaitClaimHandle, unanswered_ask::OpenAsk,
+};
 use crate::{
     approval_response_barrier::PermissionResponseGuard,
     provider_callback_claims::ProviderCallbackClaims,
@@ -38,6 +41,9 @@ pub struct AcpApprovalCustodyAttachment {
     /// Outermost lock strictly serializing `register_wait + admit_ask` against `emit_*`
     /// cancellation/lifecycle events so no `admit_ask` can ever race past `emit_turn_stopped`.
     admission_order: Arc<Mutex<()>>,
+    /// Corrects programs that show an ask without an answer as a refusal. Only
+    /// an endpoint's view has one.
+    unanswered_asks: Option<Arc<dyn UnansweredAskSink>>,
 }
 
 impl AcpApprovalCustodyAttachment {
@@ -56,6 +62,7 @@ impl AcpApprovalCustodyAttachment {
             uuid_context: Arc::new(Mutex::new(ContextV7::new())),
             session_bindings: Arc::new(Mutex::new(HashMap::new())),
             admission_order: Arc::new(Mutex::new(())),
+            unanswered_asks: None,
         }
     }
 
@@ -113,7 +120,7 @@ impl AcpApprovalCustodyAttachment {
     /// an independent `provider_session_id -> LocalSessionBindingId` table so two provider
     /// endpoints issuing the same `provider_session_id` never collide.
     #[must_use]
-    pub fn for_endpoint(&self) -> Self {
+    pub fn for_endpoint(&self, unanswered_asks: Arc<dyn UnansweredAskSink>) -> Self {
         Self {
             custody: Arc::clone(&self.custody),
             harness: Arc::clone(&self.harness),
@@ -122,14 +129,16 @@ impl AcpApprovalCustodyAttachment {
             uuid_context: Arc::clone(&self.uuid_context),
             session_bindings: Arc::new(Mutex::new(HashMap::new())),
             admission_order: Arc::clone(&self.admission_order),
+            unanswered_asks: Some(unanswered_asks),
         }
     }
 
     #[must_use]
-    pub fn for_connection(&self) -> ConnectionApprovalScope {
+    pub fn for_connection(&self, no_answer_carriers: NoAnswerCarriers) -> ConnectionApprovalScope {
         ConnectionApprovalScope {
             connection_id: self.harness.allocate_connection_id(),
             attachment: self.clone(),
+            no_answer_carriers,
         }
     }
 
@@ -163,6 +172,7 @@ fn fallback_request_id() -> RequestId {
 pub struct ConnectionApprovalScope {
     connection_id: u64,
     attachment: AcpApprovalCustodyAttachment,
+    no_answer_carriers: NoAnswerCarriers,
 }
 
 /// Proved scope for one ask admitted through an ACP connection.
@@ -194,6 +204,10 @@ pub(crate) enum AdmitTranslatedAskError {
 }
 
 impl ConnectionApprovalScope {
+    pub(crate) fn unanswered_ask_sink(&self) -> Option<Arc<dyn UnansweredAskSink>> {
+        self.attachment.unanswered_asks.clone()
+    }
+
     /// Admits a losslessly translated offer to custody, wiring its responder and withdrawal watcher.
     /// Atomically refuses asks whose turn has already been cancelled under the harness lock.
     pub(crate) fn admit_translated_ask(
@@ -230,6 +244,10 @@ impl ConnectionApprovalScope {
         };
         let session_run = NonZeroU64::new(admitted.generation.number()).unwrap_or(NonZeroU64::MIN);
         let scope = ApprovalScope::from_admitted_turn(session_binding, session_run, turn_id);
+        let title = match &offer {
+            ProviderAskOffer::ProviderApproval { offer } => offer.title.as_str().to_owned(),
+            ProviderAskOffer::ProviderQuestion { offer } => offer.prompt.as_str().to_owned(),
+        };
         let nonce = self.attachment.mint_local_nonce();
         let ask = match admitted.tool_call {
             Some(tool_call) => self
@@ -263,12 +281,20 @@ impl ConnectionApprovalScope {
                 response_guard,
             }));
         }
+        let open_ask = OpenAsk::new(
+            AskingRun::from(&turn_key),
+            responder.ask_kind(),
+            &title,
+            self.no_answer_carriers,
+            self.unanswered_ask_sink(),
+        );
         let watcher_cancel = self.attachment.harness.register_wait(
             waiting_request.clone(),
             turn_key,
             responder,
             Some(response_guard),
             claim,
+            open_ask,
         );
 
         // If peer already sent $/cancel_request before admission, withdraw strictly after admit_ask

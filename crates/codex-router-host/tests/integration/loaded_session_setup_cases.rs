@@ -13,6 +13,7 @@ async fn store_with_session_record(
         .await
         .record_session(&ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(root.display().to_string())

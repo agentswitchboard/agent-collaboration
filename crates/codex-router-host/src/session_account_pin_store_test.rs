@@ -51,6 +51,7 @@ impl PinFixture {
             .await
             .record_session(&ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 target,
                 antigravity_account_id: None,
                 working_directory: "/fixture".to_owned().try_into().unwrap(),

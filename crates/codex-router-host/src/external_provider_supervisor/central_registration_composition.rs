@@ -30,7 +30,7 @@ impl HostSupervisor {
     /// isolating each provider endpoint's local session-binding table so identical provider session
     /// IDs across endpoints never collide.
     pub(crate) fn attach_approval_custody(
-        &self,
+        self: &Arc<Self>,
         attachment: AcpApprovalCustodyAttachment,
         session_binding_port: Arc<
             dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync,
@@ -38,11 +38,14 @@ impl HostSupervisor {
         owner_values: Arc<SessionOwnerApprovalValues>,
     ) {
         let clock = self.services.clock.clone();
+        let supervisor = Arc::downgrade(self);
         let install = self
             .services
             .approvals
             .set(Arc::new(move |connection, owners| {
-                let endpoint_attachment = attachment.for_endpoint();
+                let endpoint_attachment = attachment.for_endpoint(Self::unanswered_ask_sink(
+                    std::sync::Weak::clone(&supervisor),
+                ));
                 let reg_attachment = endpoint_attachment.clone();
                 let ret_attachment = endpoint_attachment.clone();
                 // Hold a `Weak` back-reference to break the `owners <-> connection` ownership cycle
@@ -108,22 +111,25 @@ impl HostSupervisor {
         &self,
         status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
     ) {
-        self.start_registration_with_codex(status, |_| {}).await;
+        self.start_registration_with_codex(status, |_| {}, |_| {})
+            .await;
     }
 
     pub(crate) async fn start_registration_with_codex(
         &self,
         status: tokio::sync::watch::Receiver<switchboard_message_system::MessageSystemObservation>,
         close_codex: impl Fn(&SessionRef) + Send + Sync + 'static,
+        release_codex: impl Fn(&SessionRef) + Send + Sync + 'static,
     ) {
         let Some(registrar) = self.services.central_start_admission.get().cloned() else {
             return;
         };
         self.start_session_title_producer(&registrar);
         let retire = self.controller.retirement_callback();
+        let close_reversible = self.controller.reversible_close_callback();
         let stopped = self.services.central_registration_stop.clone();
         let started = registrar
-            .start_reconciliation(
+            .start_reconciliation_with_closes(
                 status,
                 stopped,
                 &self.services.operation_tasks,
@@ -137,6 +143,11 @@ impl HostSupervisor {
                     close_codex(&target);
                     retire(target)
                 },
+                move |target| {
+                    release_codex(&target);
+                    close_reversible(target)
+                },
+                self.controller.reopen_callback(),
             )
             .await;
         if started.is_err() {

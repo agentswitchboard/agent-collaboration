@@ -41,6 +41,7 @@ use switchboard_session_store_contracts::ProviderOperationAdmission;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+mod saved_session_control;
 mod session_owner_scripted_truthfulness_test;
 
 async fn wait_for_publications(owner: &SessionOwnerAddress) {

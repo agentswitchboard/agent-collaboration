@@ -1,4 +1,4 @@
-use crate::{ManagedEndpoint, SessionStoreError, decode_pin, valid_pin};
+use crate::{ManagedEndpoint, SessionDesiredState, SessionStoreError, decode_pin, valid_pin};
 use collaboration_protocol::{
     ProviderIdentity, ProviderKind, ProviderRequestedPolicy, ProviderWorkingDirectory, SessionRef,
 };
@@ -59,6 +59,7 @@ impl From<Option<RecordedAccountProfileId>> for SavedSessionPath {
 pub struct ProviderSessionRecord {
     pub account_profile_id: Option<RecordedAccountProfileId>,
     pub target: SessionRef,
+    pub desired_state: SessionDesiredState,
     pub antigravity_account_id: Option<uuid::Uuid>,
     pub working_directory: ProviderWorkingDirectory,
     pub requested_policy: ProviderRequestedPolicy,
@@ -104,6 +105,7 @@ impl ProviderSessionRecord {
                 session.endpoint.service_id != self.target.endpoint.service_id
             })
             || self.updated_at_ms < 0
+            || matches!(self.desired_state, SessionDesiredState::Closed { closed_at_ms } if closed_at_ms < 0)
         {
             return Err(SessionStoreError::InvalidRecord);
         }

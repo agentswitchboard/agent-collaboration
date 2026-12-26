@@ -17,7 +17,7 @@ fn database(home: &HostHome) -> PathBuf {
     home.service.path().join("provider-operations.sqlite")
 }
 
-async fn read_pin(home: &HostHome, target: &Target) -> Option<String> {
+pub(super) async fn read_pin(home: &HostHome, target: &Target) -> Option<String> {
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(database(home))
@@ -34,7 +34,7 @@ async fn read_pin(home: &HostHome, target: &Target) -> Option<String> {
     .unwrap()
 }
 
-fn launches(root: &Path) -> Vec<serde_json::Value> {
+pub(super) fn launches(root: &Path) -> Vec<serde_json::Value> {
     fs::read_to_string(root.join("launches"))
         .unwrap()
         .lines()
@@ -42,7 +42,7 @@ fn launches(root: &Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
-async fn older_turn(boot: &Boot, target: &Target, expected: usize) {
+pub(super) async fn older_turn(boot: &Boot, target: &Target, expected: usize) {
     prompt_claude(boot, target).await;
     let path = boot.root.join(".claude/history");
     wait_for_account_state(
@@ -63,7 +63,7 @@ async fn older_turn(boot: &Boot, target: &Target, expected: usize) {
     assert_eq!(read_pin(&boot.home, target).await, None);
 }
 
-async fn before_accounts() -> (HostHome, Target) {
+pub(super) async fn before_accounts() -> (HostHome, Target) {
     let home = HostHome::new();
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()

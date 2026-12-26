@@ -38,8 +38,9 @@ use crate::{
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
-        AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc,
-        ReattachSessionRpc, RegisterFleetSessionRpc, UpdateSessionTitleRpc,
+        AuthorizeSessionReattachmentRpc, CloseSessionRpc, EndFleetSessionRpc,
+        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
+        RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -372,6 +373,9 @@ register_calls! {
     "readMachineWorkspaces" => ReadMachineWorkspaces(ReadMachineWorkspacesRpc),
     "checkSessionStartEligibility" => CheckSessionStartEligibility(CheckSessionStartEligibilityRpc),
     "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
+    "closeSession" => CloseSession(CloseSessionRpc),
+    "reopenSession" => ReopenSession(ReopenSessionRpc),
+    "listClosedMachineSessions" => ListClosedMachineSessions(ListClosedMachineSessionsRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
     "updateSessionTitle" => UpdateSessionTitle(UpdateSessionTitleRpc),

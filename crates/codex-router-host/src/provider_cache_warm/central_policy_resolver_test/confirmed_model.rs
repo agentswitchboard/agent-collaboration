@@ -122,7 +122,7 @@ async fn the_runtime_lookup_names_the_model_the_owner_confirmed() {
     // The resolver names on the wire exactly the model it is asked about.
     assert_eq!(
         resolved_cadence(&real_resolver, &target, None).await,
-        Some(cadence(55, 4)),
+        Some(cadence(55, 3)),
         "no model asks harness-wide, so the compiled default applies"
     );
     assert_eq!(
@@ -172,7 +172,7 @@ async fn the_runtime_lookup_names_the_model_the_owner_confirmed() {
     // Assert: the change alone re-resolves the idle session, now harness-wide.
     assert_eq!(
         resolved_rx.recv().await.unwrap(),
-        Some(Some(cadence(55, 4)))
+        Some(Some(cadence(55, 3)))
     );
     assert_eq!(
         warm.model_ledger().model_for_local_session(LOCAL_SESSION),

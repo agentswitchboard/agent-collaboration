@@ -18,6 +18,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
     };
     let session = ProviderSessionRecord {
         account_profile_id: None,
+        desired_state: Default::default(),
         antigravity_account_id: None,
         working_directory: root.display().to_string().try_into().unwrap(),
         requested_policy: ProviderRequestedPolicy {

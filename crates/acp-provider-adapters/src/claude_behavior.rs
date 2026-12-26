@@ -2,8 +2,8 @@
 
 use crate::selected_skill_content::{selected_text, token_ranges};
 use acp_client_runtime::{
-    CompactionTrigger, PreparedCompact, ProviderBehavior, ProviderCommand, ProviderCompactionHint,
-    ProviderError, ProviderFacts, ProviderUpdate,
+    CompactionTrigger, NoAnswerCarrier, PreparedCompact, ProviderBehavior, ProviderCommand,
+    ProviderCompactionHint, ProviderError, ProviderFacts, ProviderUpdate, UnansweredAskKind,
 };
 use session_event_model::{
     PromptContent, ProviderSkill, ProviderSkillScope, ProviderSubmission, SkillInvocationName,
@@ -198,6 +198,15 @@ impl ProviderBehavior for ClaudeAcpBehavior {
             );
         }
         (!metadata.is_empty()).then_some(metadata)
+    }
+
+    /// Claude's adapter passes a permission error's words to the model. It
+    /// reports a question without an answer as the user's own cancel.
+    fn no_answer_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        match ask {
+            UnansweredAskKind::Permission => NoAnswerCarrier::ErrorCarriesReason,
+            UnansweredAskKind::Question => NoAnswerCarrier::CancelledThenMessage,
+        }
     }
 }
 

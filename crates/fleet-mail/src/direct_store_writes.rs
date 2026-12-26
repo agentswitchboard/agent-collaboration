@@ -280,10 +280,22 @@ where
             .map_err(|_| corrupt("actor_machine_sessions.current_enrollment_id"))?;
         let current_generation = AttachmentGeneration::try_from(current_generation_raw)
             .map_err(|_| corrupt("actor_machine_sessions.attachment_generation"))?;
-        // Require active session + active enrollment + exact current machine,
-        // current enrollment, and offered attachment_generation so ABA (g1 < g2 < g3)
-        // cannot settle a g3 offer with a retained g1 receipt (D111).
-        if session_state != "active"
+        // The same attachment can refuse a pending offer or acknowledge
+        // reading a direct message kept before Close. A read never settles a wake.
+        let closed_receipt = session_state == "closed"
+            && matches!(
+                (row.message_kind.as_str(), &receipt_payload.kind),
+                (
+                    "direct",
+                    workspace_model::central_mail::ReceiptKind::Seen { .. }
+                ) | (
+                    _,
+                    workspace_model::central_mail::ReceiptKind::Refused {
+                        reason: workspace_model::central_mail::MessageRefusal::SessionClosed
+                    }
+                )
+            );
+        if (session_state != "active" && !closed_receipt)
             || enrollment_state != "enrolled"
             || current_machine != caller_machine
             || current_enrollment != caller_enrollment

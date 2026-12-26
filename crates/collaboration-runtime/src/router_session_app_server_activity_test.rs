@@ -48,6 +48,7 @@ async fn latest_observed_activity_moves_ahead_of_newer_stored_sessions_with_cons
             .await
             .record_session(&ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: serde_json::from_value(serde_json::to_value(session)?)?,
                 working_directory: root.path().display().to_string().try_into()?,

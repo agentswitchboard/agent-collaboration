@@ -123,6 +123,7 @@ pub(super) async fn register_managed_parent(
     prepared
         .with_record(move |target, updated_at_ms| ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             target,
             working_directory: request.working_directory,
             requested_policy: request.requested_policy,

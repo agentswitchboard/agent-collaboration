@@ -10,8 +10,11 @@ use collaboration_protocol::{
 pub use delegate_parent::StoredDelegateParent;
 use serde::Serialize;
 use switchboard_session_store_contracts::{
-    ProviderSessionRecord, ProviderSessionResumeInputs, decode_pin,
+    ProviderSessionRecord, ProviderSessionResumeInputs, SessionDesiredState, decode_pin,
 };
+#[path = "session_desired_state.rs"]
+mod session_desired_state;
+use session_desired_state::decode_desired_state;
 
 /// The three resume inputs as their stored column values.
 struct StoredResumeInputs {
@@ -73,6 +76,9 @@ impl ProviderOperationStore {
         record: &ProviderSessionRecord,
     ) -> Result<(), ProviderOperationStoreError> {
         record.validate()?;
+        if record.desired_state != SessionDesiredState::Open {
+            return Err(ProviderOperationStoreError::TransitionConflict);
+        }
         let operation = self
             .inspect(operation_id)
             .await?
@@ -155,7 +161,8 @@ impl ProviderOperationStore {
                 work_roots_json=COALESCE(excluded.work_roots_json,provider_session_records.work_roots_json),
                 scratch_folder=COALESCE(excluded.scratch_folder,provider_session_records.scratch_folder),
                 antigravity_account_id=COALESCE(excluded.antigravity_account_id,provider_session_records.antigravity_account_id)
-             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id",
+             WHERE provider_session_records.antigravity_account_id IS excluded.antigravity_account_id
+               AND provider_session_records.desired_state='open' AND provider_session_records.closed_at_ms IS NULL",
             target_service_id,
             target_endpoint_id,
             target_session_id,
@@ -188,6 +195,9 @@ impl ProviderOperationStore {
         record: &ProviderSessionRecord,
     ) -> Result<(), ProviderOperationStoreError> {
         record.validate()?;
+        if record.desired_state != SessionDesiredState::Open {
+            return Err(ProviderOperationStoreError::TransitionConflict);
+        }
         let target_service_id = String::from(record.target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(record.target.session_id.clone());
@@ -280,6 +290,7 @@ impl ProviderOperationStore {
         let target_session_id = String::from(target.session_id.clone());
         let row = sqlx::query!(
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
+                    desired_state,closed_at_ms,
                     requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id,
                     registration_phase,registration_attachment_json,registration_launch_json,
                     central_session_id,central_settlement_json
@@ -292,6 +303,7 @@ impl ProviderOperationStore {
         .fetch_optional(&mut self.connection)
         .await?;
         let Some(row) = row else { return Ok(None) };
+        let desired_state = decode_desired_state(&row.desired_state, row.closed_at_ms)?;
         if !(StoredProviderRegistration {
             registration_phase: row.registration_phase,
             registration_attachment_json: row.registration_attachment_json,
@@ -314,6 +326,7 @@ impl ProviderOperationStore {
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let record = ProviderSessionRecord {
                 account_profile_id: decode_profile(row.account_profile_id)?,
+                desired_state,
                 antigravity_account_id: decode_pin(row.antigravity_account_id)?,
                 target: target.clone(),
                 working_directory,
@@ -342,16 +355,9 @@ impl ProviderOperationStore {
     ) -> Result<Vec<ProviderSessionRecord>, ProviderOperationStoreError> {
         let target_service_id = String::from(endpoint.service_id.clone());
         let target_endpoint_id = String::from(endpoint.endpoint_id.clone());
-        let rows = sqlx::query_as!(
+        let rows = sqlx::query_file_as!(
             ListedSessionRow,
-            "SELECT target_session_id,working_directory,requested_policy_json,
-                    created_by_json,approver_json,updated_at_ms,
-                    requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id,
-                    registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_settlement_json
-             FROM provider_session_records
-             WHERE target_service_id=? AND target_endpoint_id=?
-             ORDER BY updated_at_ms DESC,target_session_id ASC",
+            "src/queries/list_provider_sessions.sql",
             target_service_id,
             target_endpoint_id,
         )
@@ -420,6 +426,7 @@ impl ListedSessionRow {
         }
         let record = ProviderSessionRecord {
             account_profile_id: decode_profile(self.account_profile_id)?,
+            desired_state: decode_desired_state(&self.desired_state, self.closed_at_ms)?,
             antigravity_account_id: decode_pin(self.antigravity_account_id)?,
             target,
             working_directory: ProviderWorkingDirectory::try_from(self.working_directory)
@@ -450,6 +457,8 @@ impl ListedSessionRow {
 
 struct ListedSessionRow {
     target_session_id: String,
+    desired_state: String,
+    closed_at_ms: Option<i64>,
     working_directory: String,
     requested_policy_json: String,
     created_by_json: String,

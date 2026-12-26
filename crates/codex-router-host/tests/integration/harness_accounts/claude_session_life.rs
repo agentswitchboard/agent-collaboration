@@ -20,7 +20,7 @@ fn pair() -> (AccountProfile, AccountProfile) {
     (first, second)
 }
 
-fn active(boot: &Boot, profile: &AccountProfile) -> u32 {
+pub(super) fn active(boot: &Boot, profile: &AccountProfile) -> u32 {
     let accounts = boot.runtime.harness_accounts().unwrap();
     let load = accounts.controller().load_snapshot_for(profile.profile_id);
     load.unwrap().active_sessions
@@ -54,7 +54,7 @@ async fn create_on(
 }
 
 /// The process ids of every worker ever started under `profile`.
-fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
+pub(super) fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
     let starts = boot
         .root
         .join("accounts/claude")
@@ -94,7 +94,7 @@ pub(super) async fn load_from(
     loaded.map(|_| ()).map_err(|error| format!("{error:?}"))
 }
 
-async fn close(boot: &Boot, target: &Target) {
+pub(super) async fn close(boot: &Boot, target: &Target) {
     let operation_id = OperationId::generate();
     boot.client
         .close_provider_conversation(ConversationCloseRequest {

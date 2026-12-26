@@ -25,6 +25,7 @@ mod claude_provider_binding;
 mod claude_session_life;
 mod claude_startup;
 mod claude_usage_notice;
+mod closed_sessions;
 mod cursor_startup;
 mod delivery;
 mod five_harness_conformance;
@@ -250,6 +251,7 @@ impl Fixture {
             .await
             .record_session(&ProviderSessionRecord {
                 account_profile_id: None,
+                desired_state: Default::default(),
                 target: target(name),
                 // Antigravity records require a provider account. Keep it distinct from
                 // the initially empty account_profile_id that selection must fill.

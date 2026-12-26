@@ -159,6 +159,7 @@ impl WriteCase {
         let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).expect("owner");
         let mut record = ProviderSessionRecord {
             account_profile_id: None,
+            desired_state: Default::default(),
             target,
             working_directory: "/fixture/project".to_owned().try_into().expect("directory"),
             requested_policy: ProviderRequestedPolicy {

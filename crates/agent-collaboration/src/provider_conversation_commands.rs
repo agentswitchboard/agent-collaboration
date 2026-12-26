@@ -59,7 +59,10 @@ fn report_typed_failure(failure: &ConversationOperationFailure, json_output: boo
         ConversationOperationFailureKind::Overloaded
         | ConversationOperationFailureKind::AuthenticationRequired
         | ConversationOperationFailureKind::Unavailable => 3,
-        ConversationOperationFailureKind::PermissionRejected
+        ConversationOperationFailureKind::SessionClosed
+        | ConversationOperationFailureKind::SessionArchived
+        | ConversationOperationFailureKind::NotAuthorized
+        | ConversationOperationFailureKind::PermissionRejected
         | ConversationOperationFailureKind::SettingsUnresolved
         | ConversationOperationFailureKind::Busy
         | ConversationOperationFailureKind::NotFound

@@ -1,0 +1,223 @@
+//! SQLITE-COST-01 at the public store operations, including transaction work.
+use super::*;
+use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use switchboard_session_store_contracts::{
+    ProviderRegistrationCreator, ProviderRegistrationLaunch, ProviderSessionRecord, StoredHarness,
+    StoredSessionKind,
+};
+
+const SERVICE: &str = "019abcde-f001-7a23-8b45-6789abcdef20";
+
+async fn assert_plans(store: &mut ProviderOperationStore) {
+    use sqlx::Row;
+    for (statement, index) in [
+        (
+            include_str!("queries/session_desired_state_by_id.sql"),
+            "provider_session_target_id",
+        ),
+        (
+            include_str!("queries/read_desired_state_for_update.sql"),
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
+            include_str!("queries/set_session_desired_state.sql"),
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
+            include_str!("queries/closed_provider_sessions.sql"),
+            "provider_session_records_closed_by_enrollment",
+        ),
+        (
+            include_str!("queries/unsettled_provider_registrations.sql"),
+            "provider_session_records_unsettled",
+        ),
+        (
+            include_str!("queries/list_provider_sessions.sql"),
+            "provider_session_records_by_endpoint_updated",
+        ),
+    ] {
+        let explanation = format!("EXPLAIN QUERY PLAN {statement}");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(explanation))
+            .fetch_all(&mut store.connection)
+            .await
+            .unwrap();
+        let plan = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+        eprintln!("{index} {plan:?}");
+        assert!(plan.iter().any(|detail| detail.contains(index)), "{plan:?}");
+        // Unsettled enumerates its open-set index, not the table.
+        assert!(
+            plan.iter().all(|detail| !detail.contains("TEMP B-TREE")
+                && (!detail.starts_with("SCAN ")
+                    || detail.contains("provider_session_records_unsettled"))),
+            "{plan:?}"
+        );
+    }
+}
+
+async fn measure_provider_work(count: i64) -> [usize; 8] {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
+        .await
+        .unwrap();
+    let owner = ProviderIdentity::try_human("fixture".into()).unwrap();
+    let target: SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint":{"serviceId":SERVICE,"endpointId":"claude-local"},"sessionId":"target"
+    }))
+    .unwrap();
+    let record = ProviderSessionRecord {
+        target: target.clone(),
+        desired_state: SessionDesiredState::Open,
+        account_profile_id: None,
+        antigravity_account_id: None,
+        working_directory: "/fixture".to_owned().try_into().unwrap(),
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        created_by: owner.clone(),
+        approver: owner,
+        updated_at_ms: 10,
+        resume: Default::default(),
+    };
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse().unwrap(),
+        organization_id: "019abcde-f001-7a23-8b45-6789abcdef22".parse().unwrap(),
+        enrollment_id: "019abcde-f001-7a23-8b45-6789abcdef23".parse().unwrap(),
+        workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap(),
+    };
+    let launch = ProviderRegistrationLaunch {
+        agent_program: StoredHarness::Claude,
+        session_kind: StoredSessionKind::Ordinary {},
+        creator: ProviderRegistrationCreator::RouterOperator,
+    };
+    let binding =
+        ProviderSessionBinding::new("019abcde-f001-7a23-8b45-6789abcdef25".parse().unwrap());
+    store
+        .record_provider_launch(&record, &attachment, &launch)
+        .await
+        .unwrap();
+    store
+        .save_provider_registration(&target, &attachment, &binding, 10)
+        .await
+        .unwrap();
+
+    // Vary finished history on a different endpoint, keeping the open set fixed.
+    let seeded=sqlx::query("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<?)
+      INSERT INTO provider_session_records(target_service_id,target_endpoint_id,target_session_id,
+      working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,registration_phase,registration_attachment_json)
+      SELECT target_service_id,'codex-local','other-'||i,working_directory,requested_policy_json,
+      created_by_json,approver_json,updated_at_ms,'ended',registration_attachment_json
+      FROM ids CROSS JOIN provider_session_records WHERE target_session_id='target'")
+      .bind(count).execute(&mut store.connection).await.unwrap();
+    assert_eq!(seeded.rows_affected(), u64::try_from(count).unwrap());
+    assert_plans(&mut store).await;
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counter = steps.clone();
+    store
+        .connection
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    let measured = || steps.swap(0, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .unsettled_provider_registrations()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let unsettled = measured();
+    assert_eq!(
+        store.list_sessions(&target.endpoint).await.unwrap(),
+        [record]
+    );
+    let list = measured();
+    // Put the unrelated rows in the closed index under another enrollment.
+    let changed=sqlx::query("UPDATE provider_session_records SET registration_phase='registered', desired_state='closed',closed_at_ms=10,
+        central_session_id=printf('019abcde-f001-7a23-8b46-%012x',rowid),
+        registration_attachment_json=json_set(registration_attachment_json,'$.enrollment_id','019abcde-f001-7a23-8b45-6789abcdef30')
+        WHERE target_endpoint_id='codex-local'").execute(&mut store.connection).await.unwrap();
+    assert_eq!(changed.rows_affected(), u64::try_from(count).unwrap());
+    measured();
+    let closed = SessionDesiredState::Closed { closed_at_ms: 11 };
+    assert!(
+        store
+            .set_session_desired_state(&target, closed, 12)
+            .await
+            .unwrap()
+    );
+    let close = measured();
+    assert_eq!(
+        store
+            .session_desired_state_by_id(&"target".parse().unwrap())
+            .await
+            .unwrap(),
+        Some(closed)
+    );
+    let lookup = measured();
+    let absent = "unknown-target".parse().unwrap();
+    assert_eq!(
+        store.session_desired_state_by_id(&absent).await.unwrap(),
+        None
+    );
+    let miss = measured();
+    let mut unknown = target.clone();
+    unknown.session_id = "unknown-target".to_owned().try_into().unwrap();
+    assert!(
+        !store
+            .set_session_desired_state(&unknown, closed, 12)
+            .await
+            .unwrap()
+    );
+    let close_miss = measured();
+    let rows = store
+        .closed_provider_sessions(attachment.enrollment_id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].target, target);
+    let catch_up = measured();
+    assert!(
+        store
+            .set_session_desired_state(&target, SessionDesiredState::Open, 13)
+            .await
+            .unwrap()
+    );
+    let reopen = measured();
+    store
+        .connection
+        .lock_handle()
+        .await
+        .unwrap()
+        .remove_progress_handler();
+    let results = [
+        unsettled, list, close, lookup, miss, close_miss, catch_up, reopen,
+    ];
+    eprintln!(
+        "provider rows={count} steps [unsettled,list,close,lookup,miss,close_miss,catch_up,reopen] = {results:?}"
+    );
+    results
+}
+
+#[tokio::test]
+async fn unrelated_history_and_other_enrollments_do_not_scale_provider_state_work() {
+    let small = measure_provider_work(100).await;
+    let large = measure_provider_work(5000).await;
+    for (before, after) in small.into_iter().zip(large) {
+        assert!(
+            before > 0 && after > 0 && after < 2 * before,
+            "100={small:?}, 5000={large:?}"
+        );
+    }
+}

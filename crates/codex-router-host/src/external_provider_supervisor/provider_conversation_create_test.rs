@@ -318,6 +318,7 @@ async fn check_workspace_plugins(
     let record = ProviderSessionRecord {
         account_profile_id: None,
         target: target.clone(),
+        desired_state: Default::default(),
         antigravity_account_id: None,
         working_directory: root.display().to_string().try_into().unwrap(),
         created_by: target.clone().into(),

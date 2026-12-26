@@ -13,7 +13,7 @@ use predecessor::{expired_predecessor_event, predecessor_spanned_mark};
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
 use workspace_ids::{AutomationId, CentralSessionId, MachineId, SessionRef};
 
-use crate::s4b_schedule_repository::ScheduleRepository;
+use crate::s4b_schedule_repository::{DispatchTarget, ScheduleRepository};
 use crate::s4b_schedule_store_rows::{DispatchedRunAttachment, StoredRunEntry};
 use crate::{
     MacConnection, PreviousRun, RunStart, ScheduleEffect, ScheduleEvent, ScheduleLifecycleState,
@@ -483,12 +483,10 @@ where
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let attachment = match target_central_session_id {
-        Some(central_id) => match repository
-            .resolve_live_session_attachment(central_id)
-            .await?
-        {
-            Some(live) => live,
-            None => {
+        Some(central_id) => match repository.dispatch_target(central_id).await? {
+            DispatchTarget::Attached(live) => live,
+            DispatchTarget::Closed => return Ok((MacConnection::SessionClosed, None)),
+            DispatchTarget::Unavailable => {
                 *missing_live_attachment = Some(central_id.clone());
                 return Ok((MacConnection::Offline, None));
             }

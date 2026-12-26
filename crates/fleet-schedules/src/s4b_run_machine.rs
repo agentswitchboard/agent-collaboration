@@ -7,7 +7,7 @@
 //! the context; sending and alarms are effects the driver performs.
 use crate::s4b_run_model::{
     MissedReason, RunFailureSummary, ScheduleRunId, ScheduleRunRecord, ScheduleRunState,
-    StartAttempt, StartFailureReason, retry_at_mark, retry_takeup_deadline, starting_recovery_due,
+    StartAttempt, StartFailureReason, retry_at_mark, starting_recovery_due,
 };
 use crate::s4b_schedule_model::ScheduleRefusal;
 use central_engine_model::{
@@ -41,6 +41,7 @@ impl StateTag for ScheduleRunRecord {
 /// Whether the run's Mac holds a live link to Central when a try is due.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MacConnection {
+    SessionClosed,
     Connected,
     Offline,
 }
@@ -142,6 +143,7 @@ impl Machine for ScheduleRunMachine {
                 }
                 let too_late = match mac {
                     MacConnection::Offline => MissedReason::MacOffline,
+                    MacConnection::SessionClosed => MissedReason::SessionClosed,
                     MacConnection::Connected => MissedReason::RetryWindowExpired,
                 };
                 try_start(run, StartAttempt::AT_MARK, mac, now, too_late)?
@@ -149,7 +151,8 @@ impl Machine for ScheduleRunMachine {
             (ScheduleRunState::Starting { attempt }, ScheduleRunEvent::RecoverStart { mac }) => {
                 let due = starting_recovery_due(run)
                     .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
-                let closes = retry_takeup_deadline(run.due_at)
+                let closes = run
+                    .takeup_deadline()
                     .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
                 if now > closes {
                     (
@@ -165,7 +168,7 @@ impl Machine for ScheduleRunMachine {
                         MacConnection::Connected => {
                             ScheduleRunEffect::SendStartToMac(start(run, *attempt, true))
                         }
-                        MacConnection::Offline => {
+                        MacConnection::SessionClosed | MacConnection::Offline => {
                             let mut next = run.clone();
                             next.updated_at = now;
                             ScheduleRunEffect::ScheduleRecoveryAt(
@@ -347,7 +350,7 @@ fn domain(refusal: ScheduleRefusal) -> TransitionError<ScheduleRefusal> {
     TransitionError::Domain(refusal)
 }
 
-/// One try at `attempt`. Taken up after the take-up deadline (`due_at + 15m50s`), it is missed
+/// One try at `attempt`. Taken up after the run's take-up deadline, it is missed
 /// for `too_late` whether or not the Mac is connected, and no start is sent: the Mac is not even
 /// asked, so a late `RetryDue` records the previous try's reason. Within the deadline, which
 /// covers the Engine's normal lateness after a mark, the try runs: sent when the Mac is
@@ -360,7 +363,8 @@ fn try_start(
     now: EngineTime,
     too_late: MissedReason,
 ) -> Result<Moved, TransitionError<ScheduleRefusal>> {
-    let takeup_deadline = retry_takeup_deadline(run.due_at)
+    let takeup_deadline = run
+        .takeup_deadline()
         .ok_or_else(|| domain(ScheduleRefusal::out_of_range("dueAt")))?;
     if now > takeup_deadline {
         return Ok((
@@ -373,6 +377,14 @@ fn try_start(
         ));
     }
     match mac {
+        MacConnection::SessionClosed => Ok((
+            ScheduleRunState::Missed {
+                missed_at: now,
+                reason: MissedReason::SessionClosed,
+            },
+            attempt,
+            ScheduleRunEffect::ClearSchedule,
+        )),
         MacConnection::Connected => Ok((
             ScheduleRunState::Starting { attempt },
             attempt,
@@ -396,10 +408,11 @@ fn start(run: &ScheduleRunRecord, attempt: StartAttempt, recovery: bool) -> RunS
 }
 
 /// After the try at `attempt` failed at `now`: the next try at the next five-minute mark when
-/// that mark is one of the three after the run's own (owner, 19 November: "Fifteen minutes in
-/// all"), otherwise missed. The retry a mark stands for is its distance from the run's mark, so
-/// a failure at 10:06 for a 10:00 run retries at 10:10 as the second retry, and a failure at
-/// 10:15 or later is missed: no retry is ever set after `due_at + 15 minutes`.
+/// that mark is one of the three after the first try's (owner, 19 November: "Fifteen minutes in
+/// all"), otherwise missed. The retry a mark stands for is its distance from the first try's
+/// mark, so a failure at 10:06 for a 10:00 run retries at 10:10 as the second retry, and a
+/// failure at 10:15 or later is missed. The 10:00 run recorded at 14:02, after downtime, retries
+/// at 14:05, 14:10 and 14:15.
 fn retry_or_miss(
     run: &ScheduleRunRecord,
     attempt: StartAttempt,
@@ -408,7 +421,10 @@ fn retry_or_miss(
 ) -> Result<Moved, TransitionError<ScheduleRefusal>> {
     let next_mark = next_five_minute_mark(now)
         .map_err(|_| domain(ScheduleRefusal::out_of_range("nextRetryAt")))?;
-    let retry = match (attempt.next(), retry_at_mark(run.due_at, next_mark)) {
+    let first_try_mark = run
+        .first_try_mark()
+        .ok_or_else(|| domain(ScheduleRefusal::out_of_range("createdAt")))?;
+    let retry = match (attempt.next(), retry_at_mark(first_try_mark, next_mark)) {
         (Some(_), Some(retries_used)) if retries_used > attempt => Some(retries_used),
         (Some(_) | None, Some(_) | None) => None,
     };
