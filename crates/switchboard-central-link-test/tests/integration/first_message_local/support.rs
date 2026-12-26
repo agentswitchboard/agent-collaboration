@@ -200,7 +200,10 @@ pub(super) async fn close_before_inbox_read(
     else {
         panic!("Central did not answer Close")
     };
-    assert_eq!(serde_json::to_value(closed).unwrap()["result"], "closed");
+    assert_eq!(
+        serde_json::to_value(closed).unwrap().get("result"),
+        Some(&serde_json::json!("closed"))
+    );
     calls
         .stop_waiting_notices_for_closed_session(recipient.address())
         .await
@@ -223,8 +226,8 @@ pub(super) async fn close_before_inbox_read(
             panic!("Central did not answer Reopen")
         };
         assert_eq!(
-            serde_json::to_value(reopened).unwrap()["result"],
-            "reopened"
+            serde_json::to_value(reopened).unwrap().get("result"),
+            Some(&serde_json::json!("reopened"))
         );
     }
 }
