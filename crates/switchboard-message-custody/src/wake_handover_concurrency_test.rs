@@ -391,13 +391,19 @@ async fn an_unsettled_deferral_keeps_its_session_blocked_so_a_newer_wake_cannot_
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let stop = CustodyStop::new();
-    let mut runner = WakeHandoverRunner::new(
+    let runner = WakeHandoverRunner::new(
         Some(Arc::new(GatePort(tx))),
         inbox.clone(),
         clock.clone(),
         stop.0.subscribe(),
     );
-    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
+    let err = sqlite_write_failure(root.path()).await;
+    runner
+        .faults
+        .lock()
+        .unwrap()
+        .save_faults
+        .push_back(SaveFault::ReopenOnly(err));
     let errors = Arc::new(AtomicUsize::new(0));
     let err_count = errors.clone();
     let task = tokio::spawn(async move {
@@ -538,6 +544,9 @@ async fn startup_writing_recovery_retries_at_marks_before_starting_any_handover(
         }
     );
 }
+
+#[path = "wake_handover_line_test.rs"]
+mod line_tests;
 
 #[path = "wake_handover_property_test.rs"]
 mod property_tests;

@@ -40,7 +40,6 @@ enum InterruptClaim {
 struct ClaimClock {
     clock: Arc<ManualClock>,
     utc_reads: AtomicUsize,
-    sleep_calls: AtomicUsize,
     interrupt: InterruptClaim,
     stop: CustodyStop,
 }
@@ -67,13 +66,6 @@ impl RuntimeClock for ClaimClock {
     }
 
     fn sleep_until(&self, deadline: ClockInstant) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        // The first sleep waits for the first mark; the second is built right after the mark
-        // pushed the claimed handover into InFlightHandovers, before polling it.
-        if matches!(self.interrupt, InterruptClaim::StopBeforePort)
-            && self.sleep_calls.fetch_add(1, Ordering::Relaxed) == 1
-        {
-            self.stop.request();
-        }
         self.clock.sleep_until(deadline)
     }
 }
@@ -109,34 +101,43 @@ async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wa
     let claim_clock = Arc::new(ClaimClock {
         clock: clock.clone(),
         utc_reads: AtomicUsize::new(0),
-        sleep_calls: AtomicUsize::new(0),
         interrupt: InterruptClaim::StopWhileClaiming,
         stop: stop.clone(),
     });
-    let offer: Arc<dyn WakeDeliveryPort> = Arc::new(NeverOffer(AtomicUsize::new(0)));
-    let mut runner = WakeHandoverRunner::new(None, inbox.clone(), claim_clock, stop.0.subscribe());
-    runner.startup_recovery_done = true;
-    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
+    let offer = Arc::new(NeverOffer(AtomicUsize::new(0)));
+    let runner = WakeHandoverRunner::new(
+        Some(offer.clone()),
+        inbox.clone(),
+        claim_clock,
+        stop.0.subscribe(),
+    );
+    let err = sqlite_write_failure(root.path()).await;
+    runner
+        .faults
+        .lock()
+        .unwrap()
+        .save_faults
+        .push_back(SaveFault::ReopenOnly(err));
     let (reported, mut errors) = mpsc::unbounded_channel();
-    let mut report = |error| assert!(reported.send(error).is_ok());
+    let mark = next_mark_after(clock.now());
     {
-        let mut queued_by_session = BTreeMap::new();
-        let mut in_flight = InFlightHandovers::default();
-        let mut active_claims = BTreeMap::new();
-        let mut pass = pin!(runner.start_mark_handovers(
-            &offer,
-            &mut queued_by_session,
-            &mut in_flight,
-            &mut active_claims,
-            &mut report,
-        ));
+        let mut run = pin!(runner.run(|error| assert!(reported.send(error).is_ok())));
+        tokio::select! {
+            () = clock.not_due_check_now(clock.wall_deadline(mark)) => {}
+            () = &mut run => panic!("handover stopped before first mark"),
+        }
+        clock.advance_to(mark).unwrap();
         let backoff = clock.monotonic_now().after(REOPEN_RETRY_BACKOFF);
         tokio::select! {
             () = clock.not_due_check_now(backoff) => {}
-            _ = &mut pass => panic!("handover stopped before retrying the reopen"),
+            () = &mut run => panic!("handover stopped before retrying the reopen"),
         }
+        let first_error = tokio::select! {
+            err = errors.recv() => err.expect("expected reported reopen failure"),
+            () = &mut run => panic!("handover stopped before reporting the reopen failure"),
+        };
         assert!(matches!(
-            errors.try_recv().unwrap(),
+            first_error,
             InboxCustodyError::Store(InboxStoreError::Database(_))
         ));
         let scan = inbox.lock().await.store.scan_wake_handoffs().await.unwrap();
@@ -147,10 +148,10 @@ async fn graceful_stop_retries_the_reopen_and_the_restarted_runner_offers_the_wa
                     && matches!(row.handoff, WakeHandoff::Writing { .. }))
         );
         clock.advance(REOPEN_RETRY_BACKOFF).unwrap();
-        assert!(!pass.await);
+        run.await;
         assert!(errors.try_recv().is_err());
     }
-    drop(runner);
+    assert_eq!(offer.0.load(Ordering::Relaxed), 0);
     drop(inbox);
 
     assert_restart_offers(root.path(), clock, record).await;
@@ -166,13 +167,19 @@ async fn graceful_stop_drains_a_reopen_queued_before_the_next_mark() {
     } = ClaimFixture::new().await;
     let stop = CustodyStop::new();
     let offer = Arc::new(NeverOffer(AtomicUsize::new(0)));
-    let mut runner = WakeHandoverRunner::new(
+    let runner = WakeHandoverRunner::new(
         Some(offer.clone()),
         inbox.clone(),
         clock.clone(),
         stop.0.subscribe(),
     );
-    runner.reopen_failure = Some(sqlite_write_failure(root.path()).await);
+    let err = sqlite_write_failure(root.path()).await;
+    runner
+        .faults
+        .lock()
+        .unwrap()
+        .save_faults
+        .push_back(SaveFault::ReopenOnly(err));
 
     let first_mark = next_mark_after(clock.now());
     let next_mark = next_mark_after(first_mark);
@@ -265,7 +272,6 @@ async fn assert_unstarted_claim_reopens(interrupt: InterruptClaim) {
     let claim_clock = Arc::new(ClaimClock {
         clock: clock.clone(),
         utc_reads: AtomicUsize::new(0),
-        sleep_calls: AtomicUsize::new(0),
         interrupt,
         stop: stop.clone(),
     });
@@ -276,6 +282,14 @@ async fn assert_unstarted_claim_reopens(interrupt: InterruptClaim) {
         claim_clock.clone(),
         stop.0.subscribe(),
     );
+    let stop_gate = if matches!(interrupt, InterruptClaim::StopBeforePort) {
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        runner.faults.lock().unwrap().after_claim = Some((arrived_tx, release_rx));
+        Some((arrived_rx, release_tx))
+    } else {
+        None
+    };
     let mut errors = Vec::new();
     {
         let mut run = pin!(runner.run(|error| errors.push(error)));
@@ -284,6 +298,14 @@ async fn assert_unstarted_claim_reopens(interrupt: InterruptClaim) {
             () = &mut run => panic!("handover stopped before the mark"),
         }
         clock.advance_to(mark).unwrap();
+        if let Some((arrived_rx, release_tx)) = stop_gate {
+            tokio::select! {
+                res = arrived_rx => res.unwrap(),
+                () = &mut run => panic!("handover stopped before reaching after_claim gate"),
+            }
+            stop.request();
+            let _ = release_tx.send(());
+        }
         run.await;
     }
 
@@ -481,9 +503,9 @@ async fn higher_generation_wake_target_change_between_scan_and_claim_blocks_old_
     let stop = CustodyStop::new();
     let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let mut runner =
+    let runner =
         WakeHandoverRunner::new(Some(port), inbox.clone(), clock.clone(), stop.0.subscribe());
-    runner.before_claim = Some((arrived_tx, release_rx));
+    runner.faults.lock().unwrap().before_claim = Some((arrived_tx, release_rx));
     let runner_task = tokio::spawn(async move {
         runner
             .run(|error| panic!("unexpected wake runner error: {error:?}"))

@@ -222,6 +222,66 @@ macro_rules! clear_attempt {
     };
 }
 
+enum WakeReceiptRoute {
+    TakeAsSent,
+    EndAsUncertain,
+    Reject,
+}
+
+fn is_wake_last_word(kind: &workspace_model::central_mail::ReceiptKind) -> bool {
+    matches!(
+        kind,
+        workspace_model::central_mail::ReceiptKind::Seen { .. }
+            | workspace_model::central_mail::ReceiptKind::Refused { .. }
+            | workspace_model::central_mail::ReceiptKind::NotKnown {}
+    )
+}
+
+fn classify_wake_final_receipt(
+    row: &StoredReceiptRoute,
+    stored_target_machine: &MachineId,
+    caller_machine: &MachineId,
+    caller_enrollment: &EnrollmentId,
+    receipt_generation: Option<AttachmentGeneration>,
+) -> Result<WakeReceiptRoute, DirectApplyFailure> {
+    if let (
+        Some(current_machine_raw),
+        Some(current_enrollment_raw),
+        Some(current_generation_raw),
+        Some(session_state),
+        Some(enrollment_state),
+        None,
+    ) = (
+        row.current_machine_id.as_deref(),
+        row.current_enrollment_id.as_deref(),
+        row.attachment_generation,
+        row.session_state.as_deref(),
+        row.enrollment_state.as_deref(),
+        row.enrollment_ended_at.as_deref(),
+    ) {
+        let current_machine: MachineId = current_machine_raw
+            .parse()
+            .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?;
+        let current_enrollment: EnrollmentId =
+            EnrollmentId::try_from(current_enrollment_raw.to_owned())
+                .map_err(|_| corrupt("actor_machine_sessions.current_enrollment_id"))?;
+        let current_generation = AttachmentGeneration::try_from(current_generation_raw)
+            .map_err(|_| corrupt("actor_machine_sessions.attachment_generation"))?;
+        let same_attachment = enrollment_state == "enrolled"
+            && current_machine == *caller_machine
+            && current_enrollment == *caller_enrollment
+            && receipt_generation == Some(current_generation);
+        if same_attachment && matches!(session_state, "active" | "closed") {
+            return Ok(WakeReceiptRoute::TakeAsSent);
+        }
+    }
+    if stored_target_machine == caller_machine {
+        Ok(WakeReceiptRoute::EndAsUncertain)
+    } else {
+        Ok(WakeReceiptRoute::Reject)
+    }
+}
+
 pub(crate) async fn apply_checked_receipt<T: CentralTransaction>(
     tx: &mut T,
     caller_machine: MachineId,
@@ -252,58 +312,82 @@ where
         .target_machine_id
         .parse()
         .map_err(|_| corrupt("mail_messages.target_machine_id"))?;
+    let mut receipt = receipt_payload.kind;
     if row.target_central_session_id.is_some() {
-        let (
-            Some(current_machine_raw),
-            Some(current_enrollment_raw),
-            Some(current_generation_raw),
-            Some(session_state),
-            Some(enrollment_state),
-            None,
-        ) = (
-            row.current_machine_id,
-            row.current_enrollment_id,
-            row.attachment_generation,
-            row.session_state,
-            row.enrollment_state,
-            row.enrollment_ended_at,
-        )
-        else {
-            return Ok(DirectWriteOutcome::without_alarm_recompute(
-                SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
-            ));
-        };
-        let current_machine: MachineId = current_machine_raw
-            .parse()
-            .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?;
-        let current_enrollment: EnrollmentId = EnrollmentId::try_from(current_enrollment_raw)
-            .map_err(|_| corrupt("actor_machine_sessions.current_enrollment_id"))?;
-        let current_generation = AttachmentGeneration::try_from(current_generation_raw)
-            .map_err(|_| corrupt("actor_machine_sessions.attachment_generation"))?;
-        // The same attachment can refuse a pending offer or acknowledge
-        // reading a direct message kept before Close. A read never settles a wake.
-        let closed_receipt = session_state == "closed"
-            && matches!(
-                (row.message_kind.as_str(), &receipt_payload.kind),
-                (
-                    "direct",
-                    workspace_model::central_mail::ReceiptKind::Seen { .. }
-                ) | (
-                    _,
-                    workspace_model::central_mail::ReceiptKind::Refused {
-                        reason: workspace_model::central_mail::MessageRefusal::SessionClosed
-                    }
-                )
-            );
-        if (session_state != "active" && !closed_receipt)
-            || enrollment_state != "enrolled"
-            || current_machine != caller_machine
-            || current_enrollment != caller_enrollment
-            || receipt_payload.target_generation != Some(current_generation)
-        {
-            return Ok(DirectWriteOutcome::without_alarm_recompute(
-                SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
-            ));
+        if row.message_kind == "wake" && is_wake_last_word(&receipt) {
+            match classify_wake_final_receipt(
+                &row,
+                &stored_target_machine,
+                &caller_machine,
+                &caller_enrollment,
+                receipt_payload.target_generation,
+            )? {
+                WakeReceiptRoute::TakeAsSent => {}
+                WakeReceiptRoute::EndAsUncertain => {
+                    receipt = workspace_model::central_mail::ReceiptKind::NotKnown {};
+                }
+                WakeReceiptRoute::Reject => {
+                    return Ok(DirectWriteOutcome::without_alarm_recompute(
+                        SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
+                    ));
+                }
+            }
+        } else {
+            let (
+                Some(current_machine_raw),
+                Some(current_enrollment_raw),
+                Some(current_generation_raw),
+                Some(session_state),
+                Some(enrollment_state),
+                None,
+            ) = (
+                row.current_machine_id,
+                row.current_enrollment_id,
+                row.attachment_generation,
+                row.session_state,
+                row.enrollment_state,
+                row.enrollment_ended_at,
+            )
+            else {
+                return Ok(DirectWriteOutcome::without_alarm_recompute(
+                    SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
+                ));
+            };
+            let current_machine: MachineId = current_machine_raw
+                .parse()
+                .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?;
+            let current_enrollment: EnrollmentId =
+                EnrollmentId::try_from(current_enrollment_raw)
+                    .map_err(|_| corrupt("actor_machine_sessions.current_enrollment_id"))?;
+            let current_generation = AttachmentGeneration::try_from(current_generation_raw)
+                .map_err(|_| corrupt("actor_machine_sessions.attachment_generation"))?;
+            // The same attachment can refuse a pending offer or acknowledge reading a direct
+            // message kept before Close. Wake last words (seen, refused, notKnown) are routed
+            // above by `classify_wake_final_receipt` so a wake already handed to the Mac settles
+            // even after Close or reattachment instead of stalling repeating wakes.
+            let closed_receipt = session_state == "closed"
+                && matches!(
+                    (row.message_kind.as_str(), &receipt),
+                    (
+                        "direct",
+                        workspace_model::central_mail::ReceiptKind::Seen { .. }
+                    ) | (
+                        _,
+                        workspace_model::central_mail::ReceiptKind::Refused {
+                            reason: workspace_model::central_mail::MessageRefusal::SessionClosed
+                        }
+                    )
+                );
+            if (session_state != "active" && !closed_receipt)
+                || enrollment_state != "enrolled"
+                || current_machine != caller_machine
+                || current_enrollment != caller_enrollment
+                || receipt_payload.target_generation != Some(current_generation)
+            {
+                return Ok(DirectWriteOutcome::without_alarm_recompute(
+                    SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
+                ));
+            }
         }
     } else if stored_target_machine != caller_machine || receipt_payload.target_generation.is_some()
     {
@@ -311,7 +395,6 @@ where
             SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into(),
         ));
     }
-    let receipt = receipt_payload.kind;
     match row.message_kind.as_str() {
         "direct" => {
             if matches!(

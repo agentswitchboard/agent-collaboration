@@ -1,29 +1,42 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Handover of kept wakes to local harness sessions, one in flight per session and side by side
-//! across sessions without an artificial per-mark deadline.
+//! Handover of kept wakes to local harness sessions: one spawned `JoinSet` task per target
+//! session's line, side by side across sessions, without an artificial per-mark deadline.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
-    future::{Future, poll_fn},
-    pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    task::Poll,
-    time::Duration,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
 };
 
 use router_clock::RuntimeClock;
+#[cfg(test)]
+use switchboard_machine_core_store::InboxStoreError;
 use switchboard_machine_core_store::{
-    HandoffCommit, HandoffReceiptState, InboxStoreError, NoticeAttemptId, WakeHandoff,
-    WakeHandoffRow,
+    HandoffCommit, HandoffReceiptState, WakeHandoff, WakeHandoffRow,
 };
-use tokio::sync::watch;
-use workspace_ids::{CentralSessionId, MessageId, SessionRef, WakeId};
-pub use workspace_model::central_mail::{MessageDelivery, MessageRefusal};
+use tokio::{
+    sync::{mpsc, watch},
+    task::{JoinError, JoinSet},
+};
+#[cfg(test)]
+use workspace_ids::WakeId;
+use workspace_ids::{MessageId, SessionRef};
+#[cfg(test)]
 use workspace_model::{PostText, Timestamp};
+
+#[path = "wake_handover_line.rs"]
+mod line;
+
+#[cfg(test)]
+use line::{ClaimFault, REOPEN_RETRY_BACKOFF, SaveFault, TestFaults};
+use line::{
+    LineContext, LineOutcome, WakeSettlement, compare, run_session_line,
+    settle_before_stop_with_report,
+};
+pub use line::{
+    MessageDelivery, MessageRefusal, WakeDeliveryFuture, WakeDeliveryPort, WakeDeliveryRequest,
+    WakeHandoverOutcome, WakeHandoverUncertain,
+};
 
 use crate::{
     custody_operator::inbox_scan,
@@ -33,103 +46,7 @@ use crate::{
     recipient_inbox::InboxCustodyError,
 };
 
-const REOPEN_RETRY_LIMIT: usize = 5;
-const REOPEN_RETRY_BACKOFF: Duration = Duration::from_millis(50);
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WakeDeliveryRequest {
-    pub message_id: MessageId,
-    pub wake_id: WakeId,
-    pub target: SessionRef,
-    pub text: PostText,
-    pub delivery: MessageDelivery,
-    pub generation_guard: Option<CentralSessionId>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WakeHandoverOutcome {
-    Accepted {
-        accepted_at: Timestamp,
-    },
-    Refused(MessageRefusal),
-    /// The harness definitely did not take the wake. It can be offered again.
-    Deferred,
-}
-
-/// The call may have taken effect. Custody preserves the claim and suppresses another offer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WakeHandoverUncertain;
-
-pub type WakeDeliveryFuture<'call> = Pin<
-    Box<dyn Future<Output = Result<WakeHandoverOutcome, WakeHandoverUncertain>> + Send + 'call>,
->;
-
-pub trait WakeDeliveryPort: Send + Sync {
-    /// Resolve the address to exactly one current session before submitting the wake.
-    /// A present generation guard must match that session's active Central registration.
-    /// A known mismatch is `UnknownSession`; a temporarily unavailable lookup can defer.
-    fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_>;
-}
-
-#[derive(Clone)]
-struct WakeSettlement {
-    target: SessionRef,
-    expected: WakeHandoff,
-    next: WakeHandoff,
-}
-
-struct ActiveClaim {
-    target: SessionRef,
-    reopen: WakeSettlement,
-    port_polled: Arc<AtomicBool>,
-}
-
-struct CompletedHandover {
-    message_id: MessageId,
-    target: SessionRef,
-    claim: WakeHandoff,
-    outcome: Result<WakeHandoverOutcome, WakeHandoverUncertain>,
-}
-
-type InFlightHandover = Pin<Box<dyn Future<Output = CompletedHandover> + Send>>;
 type ReportFailure<'report> = &'report mut (dyn FnMut(InboxCustodyError) + Send);
-
-#[derive(Default)]
-struct InFlightHandovers {
-    futures: Vec<InFlightHandover>,
-}
-
-impl InFlightHandovers {
-    fn is_empty(&self) -> bool {
-        self.futures.is_empty()
-    }
-
-    fn push(&mut self, future: InFlightHandover) {
-        self.futures.push(future);
-    }
-
-    async fn next(&mut self) -> Option<CompletedHandover> {
-        if self.futures.is_empty() {
-            return None;
-        }
-        poll_fn(|cx| {
-            let mut ready = None;
-            for (index, future) in self.futures.iter_mut().enumerate() {
-                if let Poll::Ready(done) = future.as_mut().poll(cx) {
-                    ready = Some((index, done));
-                    break;
-                }
-            }
-            if let Some((index, done)) = ready {
-                drop(self.futures.swap_remove(index));
-                Poll::Ready(Some(done))
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
-}
 
 pub(super) struct WakeHandoverRunner {
     port: Option<Arc<dyn WakeDeliveryPort>>,
@@ -138,16 +55,11 @@ pub(super) struct WakeHandoverRunner {
     stop: watch::Receiver<CustodyRunState>,
     first_mark: runtime_primitives::SyncTime,
     startup_recovery_done: bool,
-    unsettled: Vec<(MessageId, WakeSettlement)>,
+    open_saves: BTreeMap<SessionRef, VecDeque<(MessageId, WakeSettlement)>>,
     #[cfg(test)]
     scan_failure: Option<InboxStoreError>,
     #[cfg(test)]
-    reopen_failure: Option<InboxStoreError>,
-    #[cfg(test)]
-    before_claim: Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
+    faults: Arc<std::sync::Mutex<TestFaults>>,
 }
 
 impl WakeHandoverRunner {
@@ -165,13 +77,11 @@ impl WakeHandoverRunner {
             stop,
             first_mark,
             startup_recovery_done: false,
-            unsettled: Vec::new(),
+            open_saves: BTreeMap::new(),
             #[cfg(test)]
             scan_failure: None,
             #[cfg(test)]
-            reopen_failure: None,
-            #[cfg(test)]
-            before_claim: None,
+            faults: Arc::new(std::sync::Mutex::new(TestFaults::default())),
         }
     }
 
@@ -182,66 +92,80 @@ impl WakeHandoverRunner {
         let mut mark = self.first_mark;
         self.recover_writing(&mut report).await;
 
-        let mut in_flight = InFlightHandovers::default();
-        let mut active_claims: BTreeMap<MessageId, ActiveClaim> = BTreeMap::new();
-        let mut queued_by_session: BTreeMap<SessionRef, VecDeque<WakeHandoffRow>> = BTreeMap::new();
+        let (error_tx, mut error_rx) = mpsc::unbounded_channel();
+        let mut lines: JoinSet<LineOutcome> = JoinSet::new();
+        let mut running_sessions: BTreeSet<SessionRef> = BTreeSet::new();
 
         loop {
             let mark_sleep = self.clock.sleep_until(self.clock.wall_deadline(mark));
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut self.stop) => break,
-                Some(done) = in_flight.next(), if !in_flight.is_empty() => {
-                    active_claims.remove(&done.message_id);
-                    let target = done.target.clone();
-                    let saved = self.finish_handover(done, &mut report).await;
-                    if saved
-                        && !self
-                            .start_next_for_session(
-                                &target,
-                                &port,
-                                &mut queued_by_session,
-                                &mut in_flight,
-                                &mut active_claims,
-                                &mut report,
-                            )
-                            .await
-                    {
-                        break;
-                    }
+                Some(error) = error_rx.recv() => report(error),
+                Some(joined) = lines.join_next(), if !lines.is_empty() => {
+                    self.handle_line_exit(joined, &mut running_sessions);
                 }
                 () = mark_sleep => {
                     let now = self.clock.now();
                     if now < mark {
                         continue;
                     }
-                    if !self
-                        .start_mark_handovers(
-                            &port,
-                            &mut queued_by_session,
-                            &mut in_flight,
-                            &mut active_claims,
-                            &mut report,
-                        )
-                        .await
-                    {
-                        break;
-                    }
+                    self.start_mark_lines(
+                        &port,
+                        &error_tx,
+                        &mut lines,
+                        &mut running_sessions,
+                        &mut report,
+                    )
+                    .await;
                     mark = next_mark_after(now);
                 }
             }
         }
 
-        // Drop all in-flight futures before inspecting `port_polled` so no future can start
-        // touching the port after we decide to reopen its claim.
-        drop(in_flight);
-        for (message_id, claim) in active_claims {
-            if !claim.port_polled.load(Ordering::Acquire) {
-                self.settle_before_stop(&message_id, claim.reopen, &mut report)
-                    .await;
+        // Never abort running lines: every line observes stop itself and finishes any
+        // in-progress save before returning.
+        while !lines.is_empty() {
+            tokio::select! {
+                biased;
+                Some(error) = error_rx.recv() => report(error),
+                Some(joined) = lines.join_next() => {
+                    self.handle_line_exit(joined, &mut running_sessions);
+                }
             }
         }
-        self.drain_unsettled_on_stop(&mut report).await;
+        drop(error_tx);
+        while let Ok(error) = error_rx.try_recv() {
+            report(error);
+        }
+        self.drain_open_saves_on_stop(&mut report).await;
+    }
+
+    fn handle_line_exit(
+        &mut self,
+        joined: Result<LineOutcome, JoinError>,
+        running_sessions: &mut BTreeSet<SessionRef>,
+    ) {
+        match joined {
+            Ok(outcome) => {
+                running_sessions.remove(&outcome.target);
+                #[cfg(test)]
+                if let Ok(mut faults) = self.faults.lock() {
+                    faults.running_lines = running_sessions.len();
+                }
+                if !outcome.unsettled.is_empty() {
+                    self.open_saves
+                        .entry(outcome.target)
+                        .or_default()
+                        .extend(outcome.unsettled);
+                }
+            }
+            Err(join_error) => {
+                if join_error.is_panic() {
+                    std::panic::resume_unwind(join_error.into_panic());
+                }
+            }
+        }
     }
 
     async fn recover_writing(&mut self, report: ReportFailure<'_>) {
@@ -250,202 +174,97 @@ impl WakeHandoverRunner {
         };
         for row in rows {
             if matches!(row.handoff, WakeHandoff::Writing { .. }) {
-                self.settle(
-                    row.message_id,
-                    WakeSettlement {
-                        target: row.target,
-                        expected: row.handoff,
-                        next: WakeHandoff::NotKnown {
-                            receipt: HandoffReceiptState::Owed,
-                        },
+                let settlement = WakeSettlement {
+                    target: row.target.clone(),
+                    expected: row.handoff,
+                    next: WakeHandoff::NotKnown {
+                        receipt: HandoffReceiptState::Owed,
                     },
-                    report,
+                };
+                match compare(
+                    &self.inbox,
+                    &self.clock,
+                    &row.message_id,
+                    &settlement.target,
+                    settlement.expected,
+                    settlement.next,
                 )
-                .await;
+                .await
+                {
+                    Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => {}
+                    Err(error) => {
+                        self.open_saves
+                            .entry(row.target)
+                            .or_default()
+                            .push_back((row.message_id, settlement));
+                        report(error.into());
+                    }
+                }
             }
         }
         self.startup_recovery_done = true;
     }
 
-    async fn flush_unsettled(&mut self, report: ReportFailure<'_>) {
-        for (id, settlement) in std::mem::take(&mut self.unsettled) {
-            self.settle(id, settlement, report).await;
-        }
-    }
-
-    fn session_is_busy(
-        &self,
-        target: &SessionRef,
-        active_claims: &BTreeMap<MessageId, ActiveClaim>,
-    ) -> bool {
-        active_claims.values().any(|claim| &claim.target == target)
-            || self
-                .unsettled
-                .iter()
-                .any(|(_, settlement)| &settlement.target == target)
-    }
-
-    /// Returns false when custody is stopping. Replaces each session's waiting line from a fresh
-    /// scan and starts the first wake of every idle target session, without an artificial share.
-    async fn start_mark_handovers(
+    async fn start_mark_lines(
         &mut self,
         port: &Arc<dyn WakeDeliveryPort>,
-        queued_by_session: &mut BTreeMap<SessionRef, VecDeque<WakeHandoffRow>>,
-        in_flight: &mut InFlightHandovers,
-        active_claims: &mut BTreeMap<MessageId, ActiveClaim>,
+        error_tx: &mpsc::UnboundedSender<InboxCustodyError>,
+        lines: &mut JoinSet<LineOutcome>,
+        running_sessions: &mut BTreeSet<SessionRef>,
         report: ReportFailure<'_>,
-    ) -> bool {
-        self.flush_unsettled(report).await;
+    ) {
         if !self.startup_recovery_done {
             self.recover_writing(report).await;
             if !self.startup_recovery_done {
-                return true;
+                return;
             }
         }
         let Ok(rows) = self.scan(report).await else {
-            return true;
+            return;
         };
-        queued_by_session.clear();
+        if self.stop.borrow().stopped {
+            return;
+        }
+
+        let mut waiting_by_session: BTreeMap<SessionRef, VecDeque<WakeHandoffRow>> =
+            BTreeMap::new();
         for row in rows
             .into_iter()
             .filter(|row| row.handoff == WakeHandoff::Waiting)
         {
-            queued_by_session
+            waiting_by_session
                 .entry(row.target.clone())
                 .or_default()
                 .push_back(row);
         }
-        let sessions: Vec<SessionRef> = queued_by_session.keys().cloned().collect();
-        for target in sessions {
-            if !self
-                .start_next_for_session(
-                    &target,
-                    port,
-                    queued_by_session,
-                    in_flight,
-                    active_claims,
-                    report,
-                )
-                .await
-            {
-                return false;
-            }
-        }
-        true
-    }
 
-    /// Starts the next queued wake for `target` when it is not busy. Returns false when stopping.
-    async fn start_next_for_session(
-        &mut self,
-        target: &SessionRef,
-        port: &Arc<dyn WakeDeliveryPort>,
-        queued_by_session: &mut BTreeMap<SessionRef, VecDeque<WakeHandoffRow>>,
-        in_flight: &mut InFlightHandovers,
-        active_claims: &mut BTreeMap<MessageId, ActiveClaim>,
-        report: ReportFailure<'_>,
-    ) -> bool {
-        if self.session_is_busy(target, active_claims) {
-            return true;
-        }
-        while let Some(row) = pop_next_for_session(queued_by_session, target) {
-            if self.stop.borrow().stopped {
-                return false;
-            }
-            #[cfg(test)]
-            if let Some((arrived, release)) = self.before_claim.take() {
-                let _ = arrived.send(());
-                let _ = release.await;
-            }
-            let claim = WakeHandoff::Writing {
-                attempt: NoticeAttemptId::mint(self.clock.utc_now()),
-            };
-            match self
-                .compare(&row.message_id, &row.target, row.handoff, claim)
-                .await
-            {
-                Ok(HandoffCommit::Committed) => {}
-                Ok(HandoffCommit::ChangedSinceRead) => continue,
-                Err(error) => {
-                    queued_by_session.remove(target);
-                    report(error.into());
-                    return true;
-                }
-            }
-            let reopen = WakeSettlement {
-                target: row.target.clone(),
-                expected: claim,
-                next: WakeHandoff::Waiting,
-            };
-            if self.stop.borrow().stopped {
-                self.settle_before_stop(&row.message_id, reopen, report)
-                    .await;
-                return false;
-            }
-            let port_polled = Arc::new(AtomicBool::new(false));
-            let message_id = row.message_id.clone();
-            let row_target = row.target.clone();
-            active_claims.insert(
-                message_id.clone(),
-                ActiveClaim {
-                    target: row_target.clone(),
-                    reopen,
-                    port_polled: Arc::clone(&port_polled),
-                },
-            );
-            let port = Arc::clone(port);
-            let request = WakeDeliveryRequest {
-                message_id: row.message_id,
-                wake_id: row.wake_id,
-                target: row.target,
-                text: row.text,
-                delivery: row.delivery,
-                generation_guard: row.generation_guard,
-            };
-            in_flight.push(Box::pin(async move {
-                port_polled.store(true, Ordering::Release);
-                let outcome = port.deliver_wake(request).await;
-                CompletedHandover {
-                    message_id,
-                    target: row_target,
-                    claim,
-                    outcome,
-                }
-            }));
-            return true;
-        }
-        true
-    }
+        let mut sessions_to_start: BTreeSet<SessionRef> =
+            waiting_by_session.keys().cloned().collect();
+        sessions_to_start.extend(self.open_saves.keys().cloned());
 
-    /// Returns true once the outcome is settled (not held in `unsettled`).
-    async fn finish_handover(
-        &mut self,
-        done: CompletedHandover,
-        report: ReportFailure<'_>,
-    ) -> bool {
-        let next = match done.outcome {
-            Ok(WakeHandoverOutcome::Accepted { accepted_at }) => WakeHandoff::Seen {
-                completed_at: accepted_at,
-                receipt: HandoffReceiptState::Owed,
-            },
-            Ok(WakeHandoverOutcome::Refused(reason)) => WakeHandoff::Refused {
-                reason,
-                receipt: HandoffReceiptState::Owed,
-            },
-            Ok(WakeHandoverOutcome::Deferred) => WakeHandoff::Waiting,
-            Err(WakeHandoverUncertain) => WakeHandoff::NotKnown {
-                receipt: HandoffReceiptState::Owed,
-            },
-        };
-        self.settle(
-            done.message_id,
-            WakeSettlement {
-                target: done.target,
-                expected: done.claim,
-                next,
-            },
-            report,
-        )
-        .await
+        for target in sessions_to_start {
+            if running_sessions.contains(&target) {
+                continue;
+            }
+            let open_saves = self.open_saves.remove(&target).unwrap_or_default();
+            let line = waiting_by_session.remove(&target).unwrap_or_default();
+            let ctx = LineContext {
+                port: Arc::clone(port),
+                inbox: self.inbox.clone(),
+                clock: Arc::clone(&self.clock),
+                stop: self.stop.clone(),
+                error_tx: error_tx.clone(),
+                #[cfg(test)]
+                faults: Arc::clone(&self.faults),
+            };
+            running_sessions.insert(target.clone());
+            lines.spawn(run_session_line(ctx, target, open_saves, line));
+        }
+        #[cfg(test)]
+        if let Ok(mut faults) = self.faults.lock() {
+            faults.running_lines = running_sessions.len();
+            faults.marks_started += 1;
+        }
     }
 
     async fn scan(&mut self, report: ReportFailure<'_>) -> Result<Vec<WakeHandoffRow>, ()> {
@@ -464,88 +283,22 @@ impl WakeHandoverRunner {
         }
     }
 
-    async fn compare(
-        &self,
-        id: &MessageId,
-        expected_target: &SessionRef,
-        expected: WakeHandoff,
-        next: WakeHandoff,
-    ) -> Result<HandoffCommit, InboxStoreError> {
-        self.inbox
-            .lock()
-            .await
-            .store
-            .compare_and_set_wake_handoff(id, expected_target, expected, next, self.clock.utc_now())
-            .await
-    }
-
-    async fn drain_unsettled_on_stop(&mut self, report: ReportFailure<'_>) {
-        for (id, settlement) in std::mem::take(&mut self.unsettled) {
-            self.settle_before_stop(&id, settlement, report).await;
-        }
-    }
-
-    async fn settle_before_stop(
-        &mut self,
-        id: &MessageId,
-        settlement: WakeSettlement,
-        report: ReportFailure<'_>,
-    ) {
-        for retry in 0..=REOPEN_RETRY_LIMIT {
-            match self.apply_settlement(id, &settlement).await {
-                Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => return,
-                Err(error) => report(error.into()),
-            }
-            if retry < REOPEN_RETRY_LIMIT {
-                self.clock.sleep_for(REOPEN_RETRY_BACKOFF).await;
+    async fn drain_open_saves_on_stop(&mut self, report: ReportFailure<'_>) {
+        for (_, mut saves) in std::mem::take(&mut self.open_saves) {
+            while let Some((id, settlement)) = saves.pop_front() {
+                settle_before_stop_with_report(
+                    &self.inbox,
+                    &self.clock,
+                    #[cfg(test)]
+                    &self.faults,
+                    &id,
+                    &settlement,
+                    report,
+                )
+                .await;
             }
         }
     }
-
-    async fn apply_settlement(
-        &mut self,
-        id: &MessageId,
-        settlement: &WakeSettlement,
-    ) -> Result<HandoffCommit, InboxStoreError> {
-        #[cfg(test)]
-        if settlement.next == WakeHandoff::Waiting
-            && let Some(error) = self.reopen_failure.take()
-        {
-            return Err(error);
-        }
-        self.compare(id, &settlement.target, settlement.expected, settlement.next)
-            .await
-    }
-
-    async fn settle(
-        &mut self,
-        id: MessageId,
-        settlement: WakeSettlement,
-        report: ReportFailure<'_>,
-    ) -> bool {
-        match self.apply_settlement(&id, &settlement).await {
-            Ok(HandoffCommit::Committed | HandoffCommit::ChangedSinceRead) => true,
-            Err(error) => {
-                self.unsettled.push((id, settlement));
-                report(error.into());
-                false
-            }
-        }
-    }
-}
-
-fn pop_next_for_session(
-    queued_by_session: &mut BTreeMap<SessionRef, VecDeque<WakeHandoffRow>>,
-    target: &SessionRef,
-) -> Option<WakeHandoffRow> {
-    let row = queued_by_session.get_mut(target)?.pop_front();
-    if queued_by_session
-        .get(target)
-        .is_some_and(VecDeque::is_empty)
-    {
-        queued_by_session.remove(target);
-    }
-    row
 }
 
 #[cfg(test)]

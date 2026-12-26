@@ -339,3 +339,226 @@ async fn reoffering_a_recorded_not_known_wake_for_a_higher_generation_resets_rec
     );
     assert!(inbox.has_handoff_receipt_owed().await.unwrap());
 }
+
+#[tokio::test]
+async fn reoffered_wake_in_a_newer_generation_updates_target_generation_and_withholds_stale_receipts()
+ {
+    let at = Timestamp::from_timestamp_millis(ARRIVAL).unwrap();
+    let machine: MachineId = "019f0000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let target = SessionRef {
+        machine_id: machine.clone(),
+        session_id: "sess-gen-reoffer".parse().unwrap(),
+    };
+    let wake_id: WakeId = "019f0000-0000-7000-8000-0000000000c2".parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut inbox = InboxStore::new(
+        MachineLocalStore::open(&dir.path().join(MACHINE_LOCAL_DATABASE))
+            .await
+            .unwrap(),
+    );
+
+    let cases: &[(u16, WakeHandoff)] = &[
+        (
+            0x201,
+            WakeHandoff::Seen {
+                completed_at: at,
+                receipt: HandoffReceiptState::Recorded,
+            },
+        ),
+        (
+            0x202,
+            WakeHandoff::Refused {
+                reason: workspace_model::central_mail::MessageRefusal::CannotSteer,
+                receipt: HandoffReceiptState::Recorded,
+            },
+        ),
+        (
+            0x203,
+            WakeHandoff::NotKnown {
+                receipt: HandoffReceiptState::Recorded,
+            },
+        ),
+    ];
+
+    for (suffix, final_state) in cases {
+        let record = wake_record(*suffix, &target, &wake_id, at);
+        let id = record.message_id.clone();
+        assert_eq!(
+            inbox
+                .record_delivery_with_generation(
+                    &record,
+                    InboxDecision::Accepted,
+                    ARRIVAL,
+                    InboxOfferExpiry::SystemWithoutExpiry,
+                    Some(1),
+                )
+                .await
+                .unwrap(),
+            RecordDelivery::Inserted
+        );
+        assert!(
+            inbox
+                .mark_receipt_confirmed_for_generation(&id, Some(1), ARRIVAL + 1)
+                .await
+                .unwrap()
+        );
+        let attempt = NoticeAttemptId::mint(at);
+        assert_eq!(
+            inbox
+                .compare_and_set_wake_handoff(
+                    &id,
+                    &target,
+                    WakeHandoff::Waiting,
+                    WakeHandoff::Writing { attempt },
+                    at,
+                )
+                .await
+                .unwrap(),
+            HandoffCommit::Committed
+        );
+        assert_eq!(
+            inbox
+                .compare_and_set_wake_handoff(
+                    &id,
+                    &target,
+                    WakeHandoff::Writing { attempt },
+                    *final_state,
+                    at,
+                )
+                .await
+                .unwrap(),
+            HandoffCommit::Committed
+        );
+
+        assert_eq!(
+            inbox
+                .record_delivery_with_generation(
+                    &record,
+                    InboxDecision::Accepted,
+                    ARRIVAL + 10,
+                    InboxOfferExpiry::SystemWithoutExpiry,
+                    Some(2),
+                )
+                .await
+                .unwrap(),
+            RecordDelivery::Upgraded {
+                decision: InboxDecision::Accepted,
+            }
+        );
+        assert_eq!(
+            inbox
+                .record_delivery_with_generation(
+                    &record,
+                    InboxDecision::Accepted,
+                    ARRIVAL + 11,
+                    InboxOfferExpiry::SystemWithoutExpiry,
+                    Some(1),
+                )
+                .await
+                .unwrap(),
+            RecordDelivery::Duplicate
+        );
+
+        // A stale gen-1 Delivered confirmation cannot confirm the gen-2 offer; pending_receipts
+        // carries generation 2 and owed_handoff_receipts already carries generation 2 (never 1).
+        assert!(
+            !inbox
+                .mark_receipt_confirmed_for_generation(&id, Some(1), ARRIVAL + 11)
+                .await
+                .unwrap()
+        );
+        let pending = inbox.pending_receipts().await.unwrap().expect_clean();
+        let pending_row = pending
+            .iter()
+            .find(|row| row.message_id == id)
+            .expect("re-offered wake must re-enter pending_receipts for gen 2");
+        assert_eq!(pending_row.target_generation, Some(2));
+        let owed_before = inbox.owed_handoff_receipts().await.unwrap().expect_clean();
+        let wake_before = owed_before
+            .iter()
+            .find_map(|row| match row {
+                InboxReceiptRow::Wake(w) if w.message_id == id => Some(w),
+                InboxReceiptRow::Wake(_)
+                | InboxReceiptRow::Direct(_)
+                | InboxReceiptRow::Decision { .. } => None,
+            })
+            .expect("re-offered wake must owe its receipt under gen 2");
+        assert_eq!(wake_before.target_generation, Some(2));
+
+        // After gen-2 Delivered is confirmed, pending_receipts clears and owed_handoff_receipts
+        // still carries target_generation Some(2).
+        assert!(
+            inbox
+                .mark_receipt_confirmed_for_generation(&id, Some(2), ARRIVAL + 12)
+                .await
+                .unwrap()
+        );
+        let pending_after = inbox.pending_receipts().await.unwrap().expect_clean();
+        assert!(!pending_after.iter().any(|row| row.message_id == id));
+        let after = inbox.owed_handoff_receipts().await.unwrap().expect_clean();
+        let wake_row = after
+            .iter()
+            .find_map(|row| match row {
+                InboxReceiptRow::Wake(w) if w.message_id == id => Some(w),
+                InboxReceiptRow::Wake(_)
+                | InboxReceiptRow::Direct(_)
+                | InboxReceiptRow::Decision { .. } => None,
+            })
+            .expect("re-offered wake must owe its receipt after gen-2 Delivered confirmation");
+        assert_eq!(wake_row.target_generation, Some(2));
+        assert!(matches!(
+            wake_row.handoff,
+            WakeHandoff::Seen {
+                receipt: HandoffReceiptState::Owed,
+                ..
+            } | WakeHandoff::Refused {
+                receipt: HandoffReceiptState::Owed,
+                ..
+            } | WakeHandoff::NotKnown {
+                receipt: HandoffReceiptState::Owed,
+            }
+        ));
+    }
+
+    // A wake refused at intake in gen 1 and accepted on re-offer in gen 2 is replaced with
+    // generation 2 and Waiting handoff.
+    let refused_record = wake_record(0x204, &target, &wake_id, at);
+    let refused_id = refused_record.message_id.clone();
+    assert_eq!(
+        inbox
+            .record_delivery_with_generation(
+                &refused_record,
+                InboxDecision::Refused {
+                    reason: crate::InboxRefusalReason::SessionClosed,
+                },
+                ARRIVAL,
+                InboxOfferExpiry::SystemWithoutExpiry,
+                Some(1),
+            )
+            .await
+            .unwrap(),
+        RecordDelivery::Inserted
+    );
+    assert_eq!(
+        inbox
+            .record_delivery_with_generation(
+                &refused_record,
+                InboxDecision::Accepted,
+                ARRIVAL + 20,
+                InboxOfferExpiry::SystemWithoutExpiry,
+                Some(2),
+            )
+            .await
+            .unwrap(),
+        RecordDelivery::Upgraded {
+            decision: InboxDecision::Accepted,
+        }
+    );
+    let scan = inbox.scan_wake_handoffs().await.unwrap().expect_clean();
+    let upgraded = scan
+        .iter()
+        .find(|row| row.message_id == refused_id)
+        .expect("upgraded wake must be Waiting for handover");
+    assert_eq!(upgraded.handoff, WakeHandoff::Waiting);
+    assert_eq!(upgraded.target_generation, Some(2));
+}
