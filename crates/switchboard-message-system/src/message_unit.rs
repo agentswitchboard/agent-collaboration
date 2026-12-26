@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
 use crate::{
-    CentralWorkPort,
     approval_link::ApprovalLinkBridge,
     approval_notice_driver::{ApprovalNoticeDeliveryPort, NoticeGate, run_approval_notice_calls},
     mac_call_demux::{MacCallDemuxFeeders, run_mac_call_demux},
@@ -64,7 +63,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     pub(crate) notice_port: Option<Arc<dyn ManagedNoticePort>>,
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
-    pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
+    pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
@@ -211,12 +210,14 @@ impl MessageUnit {
         let inbox_store = MachineLocalStore::open(&database)
             .await
             .map_err(|_| MessageUnitBuildError::Inbox)?;
-        // Two-stage stop. The unit's stop reaches the notice lane first: it settles every
-        // notice it took while the live link still writes. Only then does the link, with every
-        // other lane, stop; the link writes the answers already given before it closes.
+        // Two-stage stop. The unit's stop reaches the notice lane and the scheduled runs first:
+        // they settle every notice they took, and every outcome the disk refused, while the live
+        // link still writes. Only then does the link, with every other lane, stop; the link
+        // writes the answers already given before it closes.
         let (driver_stop, notice_shutdown) = watch::channel(false);
+        let (schedule_stop, schedule_shutdown) = watch::channel(false);
         let (link_stop, driver_shutdown) = watch::channel(false);
-        let schedule_executor = if let Some((executor, central)) = schedule_executor {
+        let schedule_executor = if let Some(executor) = schedule_executor {
             let store = match ScheduleAttemptStore::open(&database).await {
                 Ok(store) => store,
                 Err(_) => {
@@ -226,11 +227,10 @@ impl MessageUnit {
             };
             Some((
                 executor,
-                central,
                 Arc::new(BoundedAttemptStore::new(
                     store,
                     clock.clone(),
-                    driver_shutdown.clone(),
+                    schedule_shutdown.clone(),
                 )),
             ))
         } else {
@@ -311,14 +311,15 @@ impl MessageUnit {
             || {},
         );
         let driver_lease = lease.clone();
-        let schedule_shutdown = driver_shutdown.clone();
         let approval_shutdown = driver_shutdown.clone();
         let remote_create_shutdown = driver_shutdown.clone();
         let admission_approved_shutdown = driver_shutdown.clone();
         let mut unit_stop_requested = notice_shutdown.clone();
         let demux_shutdown = driver_shutdown.clone();
+        let demux_stopping = notice_shutdown.clone();
         let approval_central_calls = central_calls.clone();
         let notice_central_calls = central_calls.clone();
+        let schedule_central_calls = central_calls.clone();
         let link_driver = run_driver(LinkDriver {
             machine_id,
             clock: clock.clone(),
@@ -394,6 +395,7 @@ impl MessageUnit {
                     schedules: schedule_feeder,
                     remote_create: remote_create_feeder,
                 },
+                demux_stopping,
                 demux_shutdown,
             )
         });
@@ -435,12 +437,12 @@ impl MessageUnit {
         let schedule_task =
             schedule_executor
                 .zip(schedule_calls)
-                .map(|((executor, central, store), calls)| {
+                .map(|((executor, store), calls)| {
                     run_schedule_calls(
                         calls,
                         target,
                         executor,
-                        central,
+                        schedule_central_calls,
                         clock,
                         store,
                         schedule_shutdown,
@@ -483,26 +485,32 @@ impl MessageUnit {
                     task.await;
                 }
             };
-            // Stage one, then stage two: the link stops only after the unit was asked to stop
-            // and the notice lane has settled everything it took. A link that already ended
-            // on its own has nothing left to stop, and its lanes end with their inputs.
-            let notices_then_link = async move {
+            let notices = async move {
                 if let Some(task) = notice_task {
                     task.await;
                 }
+            };
+            let stop_schedules = async move {
                 tokio::select! {
                     _ = unit_stop_requested.wait_for(|stopped| *stopped) => {}
                     _ = link_end_seen.wait_for(|ended| *ended) => {}
                 }
+                schedule_stop.send_replace(true);
+            };
+            // Stage one, then stage two: the link stops only after the unit was asked to stop
+            // and the notice lane and the scheduled runs have settled everything they took. A
+            // link that already ended on its own has nothing left to stop, and its lanes end
+            // with their inputs.
+            let settled_then_link = async move {
+                tokio::join!(notices, stop_schedules, schedule);
                 link_stop.send_replace(true);
             };
             tokio::join!(
                 demux,
-                schedule,
                 approvals,
                 remote_create,
                 admission_approved,
-                notices_then_link
+                settled_then_link
             );
         };
         let driver = spawn_driver_task(
