@@ -493,12 +493,14 @@ impl JoinedBoardStack {
 
     /// Moves the clock to this Mac's wake for `mark` and answers the flush custody reports.
     pub(super) async fn flush_at(&mut self, mark: SyncTime) -> FlushReport {
+        self.wait_link_at_rest().await;
         let wake = wake_for_mark(
             self.anchor,
             mark,
             MachineFlushJitter::new(&self.author.address().machine_id).jitter_millis(mark),
         );
         self.clock.not_due_check_now(wake).await;
+        self.wait_link_at_rest().await;
         move_clock(&self.clock, wake);
         next_flush(&mut self.mac.events).await
     }
@@ -520,6 +522,7 @@ impl JoinedBoardStack {
 
 #[path = "stack_fixture_controls.rs"]
 mod controls;
+pub(crate) use controls::wait_mac_link_at_rest;
 
 pub(super) fn move_clock(clock: &ManualClock, deadline: ClockInstant) {
     clock
