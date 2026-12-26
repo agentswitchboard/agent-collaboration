@@ -1,4 +1,4 @@
-use super::{compact_jwt::sha256_url, workspace_create_request::canonical_json};
+use super::{compact_jwt::sha512_url, workspace_create_request::canonical_json};
 use serde_json::Value;
 
 #[test]
@@ -16,11 +16,11 @@ fn approval_digests_use_the_existing_sign_in_canonical_bytes_and_encoding() {
         assert_eq!(current, shared);
         assert_eq!(shared, vector["canonical"].as_str().unwrap());
         assert_eq!(
-            sha256_url(current.as_bytes()),
-            approval_request_protocol::sha256_url(shared.as_bytes())
+            sha512_url(current.as_bytes()),
+            approval_request_protocol::sha512_url(shared.as_bytes())
         );
         assert_eq!(
-            approval_request_protocol::sha256_url(shared.as_bytes()),
+            approval_request_protocol::sha512_url(shared.as_bytes()),
             vector["digest"].as_str().unwrap()
         );
     }

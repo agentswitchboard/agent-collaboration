@@ -113,7 +113,7 @@ pub(super) fn quota_history_observation(
 }
 
 pub(super) fn affinity_hash(character: char) -> AffinityKeyHash {
-    match AffinityKeyHash::new(character.to_string().repeat(64)) {
+    match AffinityKeyHash::new(character.to_string().repeat(128)) {
         Ok(hash) => hash,
         Err(error) => panic!("affinity hash should parse: {error}"),
     }

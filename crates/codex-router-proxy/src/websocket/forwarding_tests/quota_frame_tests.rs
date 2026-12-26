@@ -17,10 +17,8 @@ async fn upstream_usage_limit_frame_is_hidden_behind_codex_reconnect_signal() {
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
     let provider_error_observer = Arc::new(RecordingAsyncProviderErrorObserver::default());
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let active_reservations = RouteBandReservationBooks::default();
@@ -153,10 +151,8 @@ async fn oversized_upstream_usage_limit_error_frame_is_hidden_behind_codex_recon
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
     let provider_error_observer = Arc::new(RecordingAsyncProviderErrorObserver::default());
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
@@ -262,10 +258,8 @@ async fn oversized_spaced_usage_limit_error_frame_is_hidden_behind_codex_reconne
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
     let provider_error_observer = Arc::new(RecordingAsyncProviderErrorObserver::default());
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
@@ -379,10 +373,8 @@ async fn oversized_non_error_quota_text_frame_is_forwarded_without_quota_policy(
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
     let provider_error_observer = Arc::new(RecordingAsyncProviderErrorObserver::default());
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let selected_account = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {

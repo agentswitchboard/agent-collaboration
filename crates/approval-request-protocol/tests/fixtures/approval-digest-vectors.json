@@ -26,7 +26,7 @@
         }
       },
       "canonical": "{\"holder\":{\"routerRun\":\"01934a50-1000-7000-8000-000000000002\",\"sessionId\":\"01934a50-1000-7000-8000-000000000013\"},\"kind\":\"providerApproval\",\"offer\":{\"description\":\"Review\\nquoted \\\"text\\\"\",\"options\":[{\"effect\":\"allow\",\"id\":1,\"label\":\"Allow once\",\"lasts\":{\"kind\":\"thisRequest\"}}],\"subject\":null,\"title\":\"Review café\"},\"requestId\":\"01934a50-1000-7000-8000-000000000001\"}",
-      "digest": "-m866d6rWYipUBaKm2V0g6ctU1_duBNi_k44yd1CW18"
+      "digest": "vcYKgTxMNVUG5FkDmQKnjX4suErCgVFUO9w86e5_iMyx1UP759JN_pNsV0E0-hjLj77R6kDDYcvlzgPChj6JUQ"
     }
   },
   {
@@ -53,7 +53,7 @@
         }
       },
       "canonical": "{\"holder\":{\"routerRun\":\"01934a50-1000-7000-8000-000000000002\",\"sessionId\":\"01934a50-1000-7000-8000-000000000014\"},\"kind\":\"providerQuestion\",\"offer\":{\"fields\":[{\"description\":null,\"fieldId\":1,\"kind\":\"number\",\"label\":\"Metres\",\"required\":true}],\"prompt\":\"Which distance?\"},\"requestId\":\"01934a50-1000-7000-8000-000000000001\"}",
-      "digest": "268EIFaAguF5uPRHt_OqQig0cn-fDHmCKeBpo5Fm3W4"
+      "digest": "HLJXXSzq_ilvlBzkV2G8hpHJi4UWWKxPV1mS5yogpiapDJp0uDF5dF06Dqe7NF37st7nJeSHvIajCX79t2lqWw"
     }
   }
 ]

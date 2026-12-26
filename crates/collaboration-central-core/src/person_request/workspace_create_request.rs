@@ -1,7 +1,7 @@
 //! A person's workspace create as the organization ledger records it, and the
 //! T06 intent digest (`{v:1, operation, organization, target, operationId,
-//! params}`, RFC 8785 JCS, SHA-256, base64url) its request log row retains.
-use super::compact_jwt::sha256_url;
+//! params}`, RFC 8785 JCS, SHA-512, base64url) its request log row retains.
+use super::compact_jwt::sha512_url;
 use super::refusal::PersonRequestRefusal;
 use fleet_contracts::workspace_description::deserialize_description;
 use fleet_identity_protocol::OrganizationId;
@@ -107,10 +107,10 @@ impl CreateWorkspaceRequest {
         canonical_json(&intent)
     }
 
-    /// base64url(SHA-256(JCS(intent))): the request log's content digest, so a
+    /// base64url(SHA-512(JCS(intent))): the request log's content digest, so a
     /// retry with a changed name or description is a conflict.
     pub fn intent_digest(&self) -> Result<String, PersonRequestRefusal> {
-        Ok(sha256_url(self.canonical_intent()?.as_bytes()))
+        Ok(sha512_url(self.canonical_intent()?.as_bytes()))
     }
 }
 

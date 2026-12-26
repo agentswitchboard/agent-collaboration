@@ -28,6 +28,15 @@ fn assert_accepted<T: DeserializeOwned + JsonSchema>(value: Value) {
 }
 
 #[test]
+fn start_binding_requires_exactly_sixty_four_octets() {
+    use fleet_identity_protocol::SessionStartBinding;
+    assert_accepted::<SessionStartBinding>(json!(vec![255_u8; 64]));
+    for length in [32, 63, 65] {
+        assert_rejected::<SessionStartBinding>(json!(vec![0_u8; length]));
+    }
+}
+
+#[test]
 fn absolute_path_rejects_invalid_syntax_and_byte_bound_overflow() {
     assert!(AbsolutePath::try_from(format!("/{}", "a".repeat(4095))).is_ok());
     for invalid in [

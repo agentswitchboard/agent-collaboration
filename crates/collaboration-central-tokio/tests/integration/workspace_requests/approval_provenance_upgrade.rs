@@ -142,7 +142,7 @@ async fn seed_approval_rows(store: &ObjectStorage, enrollment: &str) {
             ],
         ),
         guarded(
-            "INSERT INTO approval_requests (approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,record_state,request_kind,holder_session_id,created_at,updated_at) VALUES (?1,'fixture',?2,?3,?4,?5,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','waiting','provider_approval',?6,?7,?7)",
+            "INSERT INTO approval_requests (approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,record_state,request_kind,holder_session_id,created_at,updated_at) VALUES (?1,'fixture',?2,?3,?4,?5,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','waiting','provider_approval',?6,?7,?7)",
             vec![
                 text(ROW),
                 text(MACHINE),
@@ -154,7 +154,7 @@ async fn seed_approval_rows(store: &ObjectStorage, enrollment: &str) {
             ],
         ),
         guarded(
-            "INSERT INTO approval_requests (approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,record_state,request_kind,created_at,updated_at) VALUES (?1,'fixture',?2,?3,?4,?5,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','waiting','unproven_call',?6,?6)",
+            "INSERT INTO approval_requests (approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,record_state,request_kind,created_at,updated_at) VALUES (?1,'fixture',?2,?3,?4,?5,'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','waiting','unproven_call',?6,?6)",
             vec![
                 text(PARKED),
                 text(MACHINE),

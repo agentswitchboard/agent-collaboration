@@ -71,12 +71,12 @@ macro_rules! digest_value {
 digest_value!(
     CanonicalHash,
     "canonicalHash",
-    |length: usize| length == 64,
-    64,
-    64
+    |length: usize| length == 128,
+    128,
+    128
 );
 impl CanonicalHash {
-    pub(crate) fn from_sha256(bytes: [u8; 32]) -> Self {
+    pub(crate) fn from_sha512(bytes: [u8; 64]) -> Self {
         Self(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 }

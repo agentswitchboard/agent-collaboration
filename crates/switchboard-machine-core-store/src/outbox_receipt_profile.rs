@@ -9,9 +9,24 @@ pub(crate) struct AnsweredWrite {
     pub(crate) request_id: RequestId,
     pub(crate) target: OutboxWriteTarget,
     /// A resubmit must still name the original target and content.
+    #[serde(deserialize_with = "decode_content_digest")]
     pub(crate) content_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) delivery_outcome: Option<StoredSenderOutcome>,
+}
+
+fn decode_content_digest<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if value.len() != 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(serde::de::Error::custom(
+            "outbox content digest must be 128 lowercase hex characters",
+        ));
+    }
+    Ok(value)
 }
 
 impl AnsweredWrite {

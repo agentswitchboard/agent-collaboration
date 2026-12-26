@@ -23,7 +23,7 @@ pub use approval_answers::{
     Answer, ProviderAnswer, QuestionAnswer, QuestionAnswerValue, QuestionFieldAnswer,
 };
 pub use approval_digests::{
-    ApprovalDigestError, InvalidApprovalDigest, RequestContentsDigest, canonical_json, sha256_url,
+    ApprovalDigestError, InvalidApprovalDigest, RequestContentsDigest, canonical_json, sha512_url,
 };
 pub use approval_endings::{
     ApprovalDecision, CancelReason, DecidedBy, Delivery, Ending, HolderStopCause,

@@ -123,5 +123,22 @@ pub struct ProofClaims {
     pub(super) htu: String,
     pub(super) iat: UnixSeconds,
     pub(super) ath: String,
+    #[serde(deserialize_with = "decode_intent_digest")]
     pub(super) intent: String,
 }
+
+fn decode_intent_digest<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let encoded = String::deserialize(decoder)?;
+    let mut digest = [0_u8; 64];
+    if encoded.len() != 86 || URL_SAFE_NO_PAD.decode_slice(&encoded, &mut digest) != Ok(64) {
+        return Err(serde::de::Error::custom(
+            "intent must be an unpadded base64url SHA-512 digest",
+        ));
+    }
+    Ok(encoded)
+}
+
+#[cfg(test)]
+#[path = "signed_claims_test.rs"]
+mod tests;

@@ -1,7 +1,7 @@
-//! In-memory single-use SHA-256 grant store for cross-Mac remote session creation.
+//! In-memory single-use SHA-512 grant store for cross-Mac remote session creation.
 //!
 //! Works identically on native Tokio Central and wasm32 Cloudflare Durable Objects with
-//! zero Central SQL migrations. Grants are stored only as SHA-256 digests and automatically
+//! zero Central SQL migrations. Grants are stored only as SHA-512 digests and automatically
 //! removed on atomic consume, expiry, or RAII guard drop.
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
 };
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -94,7 +94,7 @@ pub struct PendingCreateGrantBinding {
     pub expires_at: EngineTime,
 }
 
-type DigestKey = [u8; 32];
+type DigestKey = [u8; 64];
 type Entries = Arc<Mutex<HashMap<DigestKey, StoredCreateGrant>>>;
 
 #[derive(Debug)]
@@ -197,7 +197,7 @@ impl GrantReservation {
 pub struct PendingCreateGrantGuard {
     store: Arc<PendingRemoteCreateGrants>,
     issue: Arc<PendingCreateGrantBinding>,
-    digest: [u8; 32],
+    digest: DigestKey,
     settlement: PendingGrantSettlementRecorder,
 }
 
@@ -239,7 +239,7 @@ impl PendingRemoteCreateGrants {
         Self::default()
     }
 
-    /// Record `grant` (stored only as its SHA-256 digest) bound to `binding`.
+    /// Record `grant` (stored only as its SHA-512 digest) bound to `binding`.
     /// Dropping the returned [`PendingCreateGrantGuard`] revokes the grant if still unconsumed.
     #[must_use]
     pub fn register(
@@ -314,8 +314,8 @@ impl CentralCreateGrantConsumer for PendingRemoteCreateGrants {
     }
 }
 
-fn grant_digest(grant: &SessionCreateGrant) -> [u8; 32] {
-    let mut hasher = Sha256::new();
+fn grant_digest(grant: &SessionCreateGrant) -> DigestKey {
+    let mut hasher = Sha512::new();
     hasher.update(grant.expose_secret().as_bytes());
     hasher.finalize().into()
 }

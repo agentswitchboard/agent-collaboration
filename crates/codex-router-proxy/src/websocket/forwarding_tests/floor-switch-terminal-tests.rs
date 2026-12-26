@@ -122,10 +122,8 @@ async fn terminal_delivery_blocks_next_create_until_turn_state_commits() {
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
     let notifier = WebSocketQuotaFloorNotifier::new(registry);
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .expect("fixture affinity secret");
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .expect("fixture affinity secret");
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id,
@@ -253,10 +251,8 @@ async fn hard_floor_closes_old_upstream_while_terminal_delivery_holds_turn_gate(
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
     let notifier = WebSocketQuotaFloorNotifier::new(registry);
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .expect("fixture affinity secret");
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .expect("fixture affinity secret");
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: account_id.clone(),

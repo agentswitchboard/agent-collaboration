@@ -6,12 +6,12 @@ use hmac::Hmac;
 use hmac::Mac;
 use serde::Deserialize;
 use serde::Serialize;
-use sha2::Sha256;
+use sha2::Sha512;
 use thiserror::Error;
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha512 = Hmac<Sha512>;
 
-const SHA256_HEX_LEN: usize = 64;
+const SHA512_HEX_LEN: usize = 128;
 
 /// Raw previous-response id accepted from a local request.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -41,15 +41,24 @@ impl fmt::Debug for PreviousResponseId {
     }
 }
 
-/// HMAC-SHA256 hash of a previous-response affinity key.
+/// HMAC-SHA512 hash of a previous-response affinity key.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(try_from = "String")]
 pub struct AffinityKeyHash(String);
 
+impl TryFrom<String> for AffinityKeyHash {
+    type Error = AffinityPrimitiveError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
 impl AffinityKeyHash {
-    /// Builds an affinity key hash from a full lowercase SHA-256 hex string.
+    /// Builds an affinity key hash from a full lowercase SHA-512 hex string.
     pub fn new(value: impl Into<String>) -> Result<Self, AffinityPrimitiveError> {
         let value = value.into();
-        if !is_full_lowercase_sha256_hex(&value) {
+        if !is_full_lowercase_sha512_hex(&value) {
             return Err(AffinityPrimitiveError::InvalidAffinityKeyHash);
         }
 
@@ -74,10 +83,10 @@ impl fmt::Display for AffinityKeyHash {
 pub struct RouterAffinityHashSecret(String);
 
 impl RouterAffinityHashSecret {
-    /// Builds a secret from a 32-byte lowercase hex value.
+    /// Builds a secret from a 64-byte lowercase hex value.
     pub fn new(value: impl Into<String>) -> Result<Self, AffinityPrimitiveError> {
         let value = value.into();
-        if !is_full_lowercase_sha256_hex(&value) {
+        if !is_full_lowercase_sha512_hex(&value) {
             return Err(AffinityPrimitiveError::InvalidAffinityHashSecret);
         }
 
@@ -102,7 +111,15 @@ pub fn hash_previous_response_id(
     secret: &RouterAffinityHashSecret,
     previous_response_id: &PreviousResponseId,
 ) -> Result<AffinityKeyHash, AffinityPrimitiveError> {
-    let mut mac = HmacSha256::new_from_slice(secret.expose_secret().as_bytes())
+    let mut key = [0_u8; 64];
+    let (pairs, _) = secret.expose_secret().as_bytes().as_chunks::<2>();
+    for (byte, pair) in key.iter_mut().zip(pairs) {
+        let hex =
+            str::from_utf8(pair).map_err(|_| AffinityPrimitiveError::InvalidAffinityHashSecret)?;
+        *byte = u8::from_str_radix(hex, 16)
+            .map_err(|_| AffinityPrimitiveError::InvalidAffinityHashSecret)?;
+    }
+    let mut mac = HmacSha512::new_from_slice(&key)
         .map_err(|_| AffinityPrimitiveError::InvalidAffinityHashSecret)?;
     mac.update(previous_response_id.as_str().as_bytes());
     let digest = mac.finalize().into_bytes();
@@ -116,16 +133,16 @@ pub enum AffinityPrimitiveError {
     /// Previous-response id is empty.
     #[error("previous response id must not be empty")]
     EmptyPreviousResponseId,
-    /// Affinity hash must be a full lowercase SHA-256 hex digest.
-    #[error("affinity key hash must be 64 lowercase hex chars")]
+    /// Affinity hash must be a full lowercase SHA-512 hex digest.
+    #[error("affinity key hash must be 128 lowercase hex chars")]
     InvalidAffinityKeyHash,
-    /// Affinity hash secret must be a 32-byte lowercase hex value.
-    #[error("affinity hash secret must be 64 lowercase hex chars")]
+    /// Affinity hash secret must be a 64-byte lowercase hex value.
+    #[error("affinity hash secret must be 128 lowercase hex chars")]
     InvalidAffinityHashSecret,
 }
 
-fn is_full_lowercase_sha256_hex(value: &str) -> bool {
-    value.len() == SHA256_HEX_LEN
+fn is_full_lowercase_sha512_hex(value: &str) -> bool {
+    value.len() == SHA512_HEX_LEN
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -157,9 +174,7 @@ mod tests {
 
     #[test]
     fn affinity_hash_uses_full_lowercase_hex() {
-        let secret = match RouterAffinityHashSecret::new(
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        ) {
+        let secret = match RouterAffinityHashSecret::new("0123456789abcdef".repeat(8)) {
             Ok(secret) => secret,
             Err(error) => panic!("valid secret should parse: {error}"),
         };
@@ -173,7 +188,11 @@ mod tests {
             Err(error) => panic!("hashing should succeed: {error}"),
         };
 
-        assert_eq!(hash.as_str().len(), 64);
+        assert_eq!(hash.as_str().len(), 128);
+        assert_eq!(
+            hash.as_str(),
+            "a4b337ffb30966a2d3bb324e9e898dfd3619926d96dc2c6b8a7eeb638ab272cee41839da4b389c24a3449b9765ffd81a6030c60a142aebe7eb26cb8a0bbcb872"
+        );
         assert!(
             hash.as_str()
                 .bytes()
@@ -186,19 +205,18 @@ mod tests {
     fn affinity_primitives_reject_invalid_shapes() {
         assert!(PreviousResponseId::new("").is_err());
         assert!(AffinityKeyHash::new("abc").is_err());
-        assert!(
-            AffinityKeyHash::new(
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF",
-            )
-            .is_err()
-        );
+        let legacy = "a".repeat(64);
+        assert!(AffinityKeyHash::new(&legacy).is_err());
+        assert!(RouterAffinityHashSecret::new(&legacy).is_err());
+        assert!(serde_json::from_value::<AffinityKeyHash>(serde_json::json!(legacy)).is_err());
+        assert!(AffinityKeyHash::new("F".repeat(128)).is_err());
         assert!(RouterAffinityHashSecret::new("not-hex").is_err());
     }
 
     #[test]
     fn affinity_secret_and_raw_previous_response_id_do_not_debug_raw_values() {
-        let secret_value = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let secret = match RouterAffinityHashSecret::new(secret_value) {
+        let secret_value = "a".repeat(128);
+        let secret = match RouterAffinityHashSecret::new(&secret_value) {
             Ok(secret) => secret,
             Err(error) => panic!("valid secret should parse: {error}"),
         };
@@ -211,7 +229,7 @@ mod tests {
             format!("{secret:?}"),
             "RouterAffinityHashSecret([REDACTED])"
         );
-        assert!(!format!("{secret:?}").contains(secret_value));
+        assert!(!format!("{secret:?}").contains(secret_value.as_str()));
         assert_eq!(
             format!("{previous_response_id:?}"),
             "PreviousResponseId([REDACTED])"

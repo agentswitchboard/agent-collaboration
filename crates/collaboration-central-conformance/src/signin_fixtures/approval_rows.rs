@@ -475,7 +475,7 @@ async fn seed_placed_provenance(
              current_agent_session_id, attachment_generation, workspace_id, agent_program, session_kind, creator_kind,
              secret_hash, secret_binding_state, session_state, registered_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?1, ?2, ?3, ?1, 1, ?4, 'codex', 'ordinary', 'operator',
-             'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
+             'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
          ON CONFLICT (central_session_id) DO UPDATE SET workspace_id=excluded.workspace_id
          WHERE actor_machine_sessions.current_machine_id=excluded.current_machine_id
            AND actor_machine_sessions.current_enrollment_id=excluded.current_enrollment_id

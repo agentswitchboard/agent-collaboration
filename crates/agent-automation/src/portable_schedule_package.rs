@@ -29,7 +29,7 @@ pub enum PackageError {
     InvalidEncoding,
     #[error("schedule package version, record kind or fields are unsupported")]
     InvalidRecord,
-    #[error("schedule package footer count or SHA-256 does not match its exact source lines")]
+    #[error("schedule package footer count or SHA-512 does not match its exact source lines")]
     IntegrityMismatch,
     #[error("portable instruction identity or unprepared destination is inconsistent")]
     InvalidDefinition,

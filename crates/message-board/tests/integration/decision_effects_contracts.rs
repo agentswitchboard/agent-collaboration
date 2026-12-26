@@ -1,6 +1,6 @@
 use crate::support;
 use message_board::*;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 #[test]
 fn fleet_effect_validation_refuses_a_post_even_when_its_placement_and_digest_match() {
@@ -48,7 +48,7 @@ fn complete_page_decode_checks_its_digest_and_rejects_unknown_fields() {
     let page = DecisionEffectsPage::from_full(full, &header, None).unwrap();
     let valid = serde_json::to_value(page).unwrap();
     for (field, value) in [
-        ("digest", serde_json::json!("0".repeat(64))),
+        ("digest", serde_json::json!("0".repeat(128))),
         ("extra", serde_json::json!(true)),
     ] {
         let mut bad = valid.clone();
@@ -102,7 +102,7 @@ fn decision_pages_preserve_every_repeated_reference_and_the_full_digest() {
     canonical.sort_all_objects();
     let expected = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&canonical).unwrap())
+        Sha512::digest(serde_json::to_vec(&canonical).unwrap())
     );
     assert_eq!(header.count, 600);
     assert_eq!(header.digest.as_str(), expected);
@@ -162,6 +162,6 @@ fn decision_page_refuses_wrong_membership_cursor_and_digest() {
     ] {
         assert!(DecisionEffectsPage::from_full(effects.clone(), &header, Some(&cursor)).is_err());
     }
-    header.digest = CanonicalHash::try_from("0".repeat(64)).unwrap();
+    header.digest = CanonicalHash::try_from("0".repeat(128)).unwrap();
     assert!(DecisionEffectsPage::from_full(effects, &header, None).is_err());
 }

@@ -21,6 +21,16 @@ fn d136_eligibility_cannot_move_between_proposals() {
         workspace_id: original.workspace_id.clone(),
         binding: original.binding().unwrap(),
     };
+    let mut wire = serde_json::to_value(&answer).unwrap();
+    assert_eq!(wire["binding"].as_array().map(Vec::len), Some(64));
+    assert_eq!(
+        serde_json::from_value::<SessionStartEligibility>(wire.clone()).unwrap(),
+        answer
+    );
+    for length in [32, 63, 65] {
+        wire["binding"] = serde_json::json!(vec![0_u8; length]);
+        assert!(serde_json::from_value::<SessionStartEligibility>(wire.clone()).is_err());
+    }
     let accepts = |request: &CheckSessionStartEligibility| {
         CheckSessionStartEligibilityRpc::check_reply(
             CheckSessionStartEligibilityRpc::reply_context(request),

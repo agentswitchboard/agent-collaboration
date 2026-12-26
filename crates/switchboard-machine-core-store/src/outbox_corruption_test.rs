@@ -41,9 +41,30 @@ fn body_free_payload(write: &NewOutboxItem) -> String {
     serde_json::json!({
         "requestId": write.request,
         "target": write.payload.content().unwrap().target,
-        "contentDigest": "0".repeat(64),
+        "contentDigest": "0".repeat(128),
     })
     .to_string()
+}
+
+#[tokio::test]
+async fn ended_write_with_a_legacy_digest_is_corrupt() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let mut store = open(&root).await;
+    let write = item(131, "ended write", MARK);
+    let payload = body_free_payload(&write).replace(&"0".repeat(128), &"0".repeat(64));
+    plant_row(&mut store, &write, "notSent", payload, None, DEADLINE).await;
+    if !matches!(
+        MacOutbox::new(&mut store)
+            .request_status(&write.caller, &write.request)
+            .await,
+        Err(OutboxStoreError::CorruptItem {
+            field: "payload_json",
+            ..
+        })
+    ) {
+        return Err("expected a corrupt outbox payload for the old digest width".into());
+    }
+    Ok(())
 }
 
 type RawOutboxSnapshot = (String, String, Option<String>, i64, String, i64);

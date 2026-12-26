@@ -45,6 +45,29 @@ fn exercise_round_trip(fresh: bool) -> Result<(), Box<dyn std::error::Error>> {
         continuity: None,
     };
     let text = encode_schedule_package(&package, 1_048_576)?;
+    let footer: serde_json::Value =
+        serde_json::from_str(text.lines().next_back().ok_or("missing footer")?)?;
+    let digest = footer
+        .get("sha512")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("missing SHA-512")?;
+    if digest.len() != 128 {
+        return Err("footer does not contain a full SHA-512 digest".into());
+    }
+    let short = text.replace(digest, &"0".repeat(64));
+    if !matches!(
+        decode_schedule_package::<String, String>(&short, 1_048_576),
+        Err(agent_automation::PackageError::IntegrityMismatch)
+    ) {
+        return Err("a short SHA-512 footer must fail integrity validation".into());
+    }
+    let legacy = short.replace("\"sha512\"", "\"sha256\"");
+    if !matches!(
+        decode_schedule_package::<String, String>(&legacy, 1_048_576),
+        Err(agent_automation::PackageError::InvalidRecord)
+    ) {
+        return Err("a legacy sha256 footer must be an invalid record".into());
+    }
     if text.contains("live-native-thread") || text.contains("/private/source-workspace") {
         return Err("live destination leaked into reusable package".into());
     }

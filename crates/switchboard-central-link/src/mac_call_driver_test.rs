@@ -44,7 +44,8 @@ use super::submit;
 #[path = "mac_call_stop_renewal_test.rs"]
 mod stop_at_renewal;
 
-const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const DIGEST: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 fn handled_endings() -> HandledMacCalls {
     HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap()

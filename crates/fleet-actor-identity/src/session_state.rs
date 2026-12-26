@@ -8,7 +8,7 @@ use fleet_identity_protocol::{
     SessionSecret, SessionSettlement,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use workspace_ids::{CentralSessionId, MachineId, PersonId, SessionId, SessionRef, WorkspaceId};
@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 /// The one-way hash of a session's secret; central never stores the secret.
 #[derive(Clone, Eq, PartialEq)]
-pub struct SessionSecretHash(pub(crate) [u8; 32]);
+pub struct SessionSecretHash(pub(crate) [u8; 64]);
 
 impl SessionSecretHash {
     pub(crate) fn from_secret(secret: &SessionSecret) -> Result<Self, SessionMachineRefusal> {
@@ -26,7 +26,7 @@ impl SessionSecretHash {
             .ok()
             .filter(|written| *written == bytes.len())
             .ok_or(SessionMachineRefusal::InvalidCandidateSecret)?;
-        Ok(Self(Sha256::digest(bytes.as_ref()).into()))
+        Ok(Self(Sha512::digest(bytes.as_ref()).into()))
     }
 
     pub(crate) fn matches(&self, secret: &SessionSecret) -> bool {

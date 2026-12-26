@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use codex_router_core::ids::AccountId;
 use sha2::Digest;
-use sha2::Sha256;
+use sha2::Sha512;
 use thiserror::Error;
 
 /// A redacted failure to establish cross-process credential authority.
@@ -42,13 +42,23 @@ impl AccountCredentialLock {
             .ok_or(AccountCredentialLockError)?;
         ensure_private_lock_directory(&lock_dir)?;
 
-        let digest = Sha256::digest(account_id.as_str().as_bytes());
-        let lock_path = lock_dir.join(format!("{digest:x}.lock"));
+        let lock_path = lock_dir.join(credential_lock_name(account_id));
         reject_symlink(&lock_path)?;
         let file = open_private_lock_file(&lock_path)?;
         file.lock().map_err(|_| AccountCredentialLockError)?;
         Ok(Self { _file: file })
     }
+}
+
+fn credential_lock_name(account_id: &AccountId) -> String {
+    let digest = Sha512::new()
+        .chain_update(b"switchboard/credential-lock-name/v1\0")
+        .chain_update(account_id.as_str().as_bytes())
+        .finalize();
+    let mut name = format!("{digest:x}");
+    name.truncate(32);
+    name.push_str(".lock");
+    name
 }
 
 fn ensure_private_lock_directory(path: &Path) -> Result<(), AccountCredentialLockError> {
@@ -100,6 +110,18 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use std::time::Instant;
+
+    #[test]
+    fn credential_lock_name_uses_the_domain_tag_and_first_sixteen_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let account = AccountId::new("shared-lock-account")?;
+        if credential_lock_name(&account) != "752aff0594d55f52027bae7f4712a113.lock" {
+            return Err(
+                "credential lock name differs from the domain-separated SHA-512 prefix".into(),
+            );
+        }
+        Ok(())
+    }
 
     static TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 

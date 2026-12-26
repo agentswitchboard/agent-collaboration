@@ -30,7 +30,7 @@ pub fn managed_token_file_name(session_id: &str) -> String {
 /// Whether `name` is an exact managed session token filename.
 #[must_use]
 pub fn is_managed_token_file_name(name: &OsStr) -> bool {
-    matches_file_name(name, MANAGED_PREFIX, 64, ".token")
+    matches_file_name(name, MANAGED_PREFIX, 32, ".token")
 }
 
 /// Whether `name` is an exact temporary file from a managed token write.
