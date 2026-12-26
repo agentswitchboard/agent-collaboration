@@ -148,6 +148,8 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
     use collaboration_protocol::ConversationOperationFailureKind as Kind;
     match kind {
         Kind::Busy => Taken::NotNow(Code::TurnRunning),
+        Kind::SessionClosed => Taken::NotNow(Code::SessionClosed),
+        Kind::SessionArchived => Taken::NotNow(Code::SessionArchived),
         Kind::NotFound | Kind::ProviderSessionNotFound => Taken::NotNow(Code::HistoryNotRestored),
         Kind::Overloaded
         | Kind::SettingsUnresolved
@@ -161,6 +163,7 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
         | Kind::DefaultNotAllowed
         | Kind::NoAllowedWorkspace
         | Kind::AuthenticationRequired
+        | Kind::NotAuthorized
         | Kind::PermissionRejected => Taken::Refused(Code::PermissionWithdrawn),
         Kind::Ambiguous
         | Kind::LegacySettingsSection
@@ -304,6 +307,36 @@ impl HostSessionCommandAdapter {
 }
 
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn check_saved_state<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), CommandRefusalCode>> {
+        use switchboard_session_store_contracts::{SavedSessionCommand, SessionCommandRefusal};
+        Box::pin(async move {
+            let target = provider_session(session).ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            let slot = self.supervisor.registration_slot();
+            let state = if let Some(registrar) = slot.get() {
+                registrar
+                    .session_desired_state(&target)
+                    .await
+                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
+            } else {
+                self.store
+                    .session_record(&target)
+                    .await
+                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
+                    .map(|record| record.desired_state)
+            };
+            let state = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            state
+                .authorize(SavedSessionCommand::Prompt)
+                .map_err(|reason| match reason {
+                    SessionCommandRefusal::Closed => CommandRefusalCode::SessionClosed,
+                    SessionCommandRefusal::Archived => CommandRefusalCode::SessionArchived,
+                })
+        })
+    }
+
     fn live_state<'call>(
         &'call self,
         session: &'call SessionLogKey,

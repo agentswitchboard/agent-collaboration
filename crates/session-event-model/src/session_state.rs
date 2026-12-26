@@ -86,6 +86,7 @@ pub enum SessionState {
     RequiresAction { pending: PendingInteractions },
     AuthenticationRequired,
     Closed,
+    Archived,
 }
 
 impl SessionState {

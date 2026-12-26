@@ -152,6 +152,7 @@ fn provider_record_for_session(
     };
     let actor = ProviderIdentity::Session(target.clone());
     ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target,
         working_directory: ProviderWorkingDirectory::try_from(folder.display().to_string())
@@ -388,4 +389,166 @@ async fn damaged_endpoint_preserves_other_matches_and_prevents_authoritative_abs
         directory.query_recipient_session(&id).await,
         RecipientSessionAnswer::CouldNotTell
     );
+}
+
+#[tokio::test]
+async fn a_saved_close_beats_the_codex_catalog_after_restart_and_reopen_counts_once() {
+    use switchboard_session_store_contracts::SessionDesiredState;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("provider-operations.sqlite");
+    let mut catalog = create_codex_catalog(root.path()).await;
+    seed_codex_thread(&mut catalog, SAVED, 1, false)
+        .await
+        .unwrap();
+    catalog.close().await.unwrap();
+    let inventory = managed_inventory(None);
+    let codex = inventory
+        .endpoints
+        .iter()
+        .position(|(endpoint, _)| String::from(endpoint.endpoint_id.clone()) == "codex-local")
+        .unwrap();
+    let record = provider_record(&inventory, codex, root.path());
+    {
+        let mut store = ProviderOperationStore::open(&path).await.unwrap();
+        store.record_session(&record).await.unwrap();
+        assert!(
+            store
+                .set_session_desired_state(
+                    &record.target,
+                    SessionDesiredState::Closed {
+                        closed_at_ms: record.updated_at_ms
+                    },
+                    record.updated_at_ms
+                )
+                .await
+                .unwrap()
+        );
+    }
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&path).await.unwrap(),
+    ));
+    let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+        codex: Arc::new(CodexSessionInventory::new(
+            root.path().to_owned(),
+            Arc::new(UnmaterializedThreadHolder::new()),
+            NativeGenerationGate::default(),
+        )),
+        managed_providers: Arc::new(managed_inventory(Some(store.clone()))),
+        claude_terminal: Arc::new(terminal_inventory(root.path())),
+        antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(
+            root.path().join("antigravity-conversations"),
+        )),
+    });
+    let id = session_id(SAVED);
+    assert_eq!(
+        directory.query_recipient_session(&id).await,
+        RecipientSessionAnswer::SessionClosed
+    );
+    assert!(
+        store
+            .lock()
+            .await
+            .set_session_desired_state(
+                &record.target,
+                SessionDesiredState::Open,
+                record.updated_at_ms + 1
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        directory.query_recipient_session(&id).await,
+        RecipientSessionAnswer::KnownOnce
+    );
+}
+
+#[tokio::test]
+async fn every_managed_harness_refuses_messages_and_wakes_after_archive_and_restart() {
+    use super::{DeliveryKind, SavedDelivery};
+    use switchboard_session_store_contracts::{
+        ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+        ProviderSessionBinding, ProviderSessionEnding, StoredEndCause, StoredHarness,
+        StoredSessionKind, StoredSessionSettlement,
+    };
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: "019f0000-0000-7000-8000-000000000071".parse().unwrap(),
+        enrollment_id: "019f0000-0000-7000-8000-000000000072".parse().unwrap(),
+        organization_id: "019f0000-0000-7000-8000-000000000073".parse().unwrap(),
+        workspace_id: "019f0000-0000-7000-8000-000000000074".parse().unwrap(),
+    };
+    let binding =
+        ProviderSessionBinding::new("019f0000-0000-7000-8000-000000000075".parse().unwrap());
+    let ending = ProviderSessionEnding::Settled {
+        central_session_id: binding.central_session_id.clone(),
+        settlement: StoredSessionSettlement::Ended {
+            cause: StoredEndCause::EndedForGood {},
+            time: "2026-12-25T00:00:00.000Z".to_owned().try_into().unwrap(),
+        },
+    };
+    for (endpoint, agent_program) in [
+        ("codex-local", StoredHarness::Codex),
+        ("claude-local", StoredHarness::Claude),
+        ("cursor-local", StoredHarness::Cursor),
+        ("antigravity-local", StoredHarness::Antigravity),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("provider-operations.sqlite");
+        let store = Arc::new(Mutex::new(
+            ProviderOperationStore::open(&path).await.unwrap(),
+        ));
+        let inventory = managed_inventory(Some(store.clone()));
+        let index = inventory
+            .endpoints
+            .iter()
+            .position(|(candidate, _)| String::from(candidate.endpoint_id.clone()) == endpoint)
+            .unwrap();
+        let mut record = provider_record(&inventory, index, root.path());
+        if agent_program == StoredHarness::Antigravity {
+            record.antigravity_account_id =
+                Some("019f0000-0000-7000-8000-000000000076".parse().unwrap());
+        }
+        let launch = ProviderRegistrationLaunch {
+            agent_program,
+            session_kind: StoredSessionKind::Ordinary {},
+            creator: ProviderRegistrationCreator::RouterOperator,
+        };
+        let now = record.updated_at_ms;
+        store
+            .lock()
+            .await
+            .record_provider_launch(&record, &attachment, &launch)
+            .await
+            .unwrap();
+        store
+            .lock()
+            .await
+            .save_provider_registration(&record.target, &attachment, &binding, now + 1)
+            .await
+            .unwrap();
+        let id = session_id(SAVED);
+        assert_eq!(
+            inventory.saved_delivery(&id, DeliveryKind::Message).await,
+            SavedDelivery::Unrestricted
+        );
+        assert!(
+            store
+                .lock()
+                .await
+                .settle_provider_registration(&record.target, &attachment, &ending, now + 2)
+                .await
+                .unwrap()
+        );
+        drop(inventory);
+        drop(store);
+        let reopened = managed_inventory(Some(Arc::new(Mutex::new(
+            ProviderOperationStore::open(&path).await.unwrap(),
+        ))));
+        for kind in [DeliveryKind::Message, DeliveryKind::Wake] {
+            assert_eq!(
+                reopened.saved_delivery(&id, kind).await,
+                SavedDelivery::Closed,
+                "{endpoint} {kind:?}"
+            );
+        }
+    }
 }

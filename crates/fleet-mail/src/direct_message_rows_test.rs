@@ -47,6 +47,16 @@ fn stored_direct_state_requires_the_evidence_its_tag_claims() {
     assert!(row.decode_direct_message().is_err());
     row.seen_completed_at = None;
     row.state = "refused".into();
+    assert!(matches!(
+        row.decode_direct_message().unwrap().lifecycle,
+        DirectLifecycle::Final {
+            receipt: FinalReceipt::Refused {
+                reason: mail::MessageRefusal::SessionClosed
+            },
+            ..
+        }
+    ));
+    row.failure_reason = Some("unrecognizedRefusal".into());
     assert!(row.decode_direct_message().is_err());
     row.failure_reason = Some("ambiguousSession".into());
     assert!(matches!(

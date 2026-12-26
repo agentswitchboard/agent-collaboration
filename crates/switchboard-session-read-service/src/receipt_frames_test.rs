@@ -1,8 +1,8 @@
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, PromptVerb, QueuedAuthority,
-    ReceiptAction, SessionLogEventPayload, WaitingState,
+    AdmittedPart, AdmittedPrompt, CommandEndOutcome, CommandEvent, CommandReceipt, PromptVerb,
+    QueuedAuthority, ReceiptAction, SessionLogEventPayload, WaitingState,
 };
-use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, SessionEventPayload};
 
 use super::{ReceiptDetail, published_record};
 
@@ -63,6 +63,55 @@ fn a_reader_who_may_drive_sees_the_status_and_request_id_but_never_the_prompt() 
         !wire.contains("secret"),
         "the raw request never travels (R71)"
     );
+}
+
+#[test]
+fn v1_receipts_keep_the_status_but_omit_saved_session_refusal_codes() {
+    use CommandRefusalCode::{SessionArchived, SessionClosed, TurnRunning};
+
+    for (reason, expected_refusal) in [
+        (SessionClosed, None),
+        (SessionArchived, None),
+        (TurnRunning, Some(TurnRunning)),
+    ] {
+        for (command, expected_state) in [
+            (
+                CommandEvent::Refused {
+                    sender: "019f0000-0000-7000-8000-0000000000aa".parse().unwrap(),
+                    content_sha256: "a".repeat(64).parse().unwrap(),
+                    reason,
+                },
+                CommandReceiptState::Refused,
+            ),
+            (
+                CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                },
+                CommandReceiptState::FailedBeforeEffect,
+            ),
+        ] {
+            let payload = SessionLogEventPayload::Command { command };
+            let record = published_record(REQUEST, &payload, ReceiptDetail::Status).unwrap();
+            let step = published_record(REQUEST, &payload, ReceiptDetail::StepOnly).unwrap();
+
+            let SessionEventPayload::ReceiptStatus { status } = &record.payload else {
+                panic!("{record:?}");
+            };
+            assert_eq!(record.request_id, REQUEST);
+            assert_eq!(status.state, expected_state);
+            assert_eq!(status.refusal, expected_refusal);
+            let wire = serde_json::to_string(&record).unwrap();
+            if expected_refusal.is_none() {
+                for field in ["refusal", "sessionClosed", "sessionArchived"] {
+                    assert!(!wire.contains(field), "{field} in {wire}");
+                }
+            } else {
+                assert!(wire.contains(r#""refusal":"turnRunning""#), "{wire}");
+            }
+            assert_eq!(step.payload, SessionEventPayload::ReceiptStep);
+            assert_eq!(step.request_id, "");
+        }
+    }
 }
 
 #[test]

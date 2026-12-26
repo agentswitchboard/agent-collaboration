@@ -311,7 +311,7 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
     super::wait_for_stored_handoff(
         "the message to pass its window unseen",
         async || handoff(&mut store, WAITING).await,
-        |state| *state == DirectHandoff::NotSeen,
+        |state| *state == DirectHandoff::NotSeen { reason: None },
     )
     .await;
 

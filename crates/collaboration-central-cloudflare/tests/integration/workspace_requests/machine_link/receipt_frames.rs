@@ -21,7 +21,11 @@ async fn a_real_link_answers_one_and_sixty_four_receipts_and_refuses_invalid_fra
             kind: ReceiptKind::Refused { reason: workspace_model::central_mail::MessageRefusal::UnknownSession },
             target_generation: None,
         };
-        for count in [1, 64] {
+        let closed = Receipt {
+            kind: ReceiptKind::Refused { reason: workspace_model::central_mail::MessageRefusal::SessionClosed },
+            ..receipt.clone()
+        };
+        for (receipt, count) in [(&receipt, 1), (&receipt, 64), (&closed, 1)] {
             let receipts = ReceiptBatch::new(vec![receipt.clone(); count])?;
             fixture::send(&mut link.socket, &DataFrame::Receipts { correlation_id: correlation_id.clone(), receipts }).await?;
             let expected = DataFrame::ReceiptResults { correlation_id: correlation_id.clone(), results: vec![ReceiptResult::NoSuchMessage; count] };
@@ -39,7 +43,7 @@ async fn a_real_link_answers_one_and_sixty_four_receipts_and_refuses_invalid_fra
             [
                 serde_json::json!({"kind":"notSeen","waiting":"busy"}),
                 serde_json::json!({"kind":"delivered","arrivedAt":"2030-01-01T00:00:00Z","waiting":null}),
-                serde_json::json!({"kind":"refused","reason":"sessionClosed"}),
+                serde_json::json!({"kind":"refused","reason":"unknownRefusal"}),
             ]
             .into_iter()
             .map(|removed_receipt| serde_json::json!({

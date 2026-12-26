@@ -203,9 +203,9 @@ async fn a_full_inbox_keeps_the_turn_and_delivers_close_without_another_owner_co
         }));
     assert!(writer.recv().await.expect("close taken").frame.is_none());
     snapshots
-        .wait_for(|snapshot| snapshot.projection.state == SessionState::Closed)
+        .wait_for(|snapshot| snapshot.projection.state == SessionState::Unloaded)
         .await
-        .expect("owner closed while the hub was unavailable");
+        .expect("owner released the run while the hub was unavailable");
     fixture.clock.advance(Duration::from_secs(300)).unwrap();
     assert!(!publications.is_empty());
     drop(held_history);
@@ -220,12 +220,12 @@ async fn a_full_inbox_keeps_the_turn_and_delivers_close_without_another_owner_co
         hub.live_state(&board_session)
             .await
             .expect("confirmed projection"),
-        SessionState::Closed
+        SessionState::Unloaded
     );
     assert_eq!(
         updated.snapshot.last().map(|event| &event.event),
         Some(&SessionEvent::StateChanged {
-            state: SessionState::Closed,
+            state: SessionState::Unloaded,
         })
     );
     let mut turn_events = updated

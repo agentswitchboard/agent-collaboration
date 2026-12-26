@@ -13,11 +13,6 @@
 
 use std::collections::BTreeSet;
 
-use collaboration_contracts::ProviderConversationBackend as _;
-use collaboration_protocol::{
-    ConversationCloseRequest, ConversationOperationWaitRequest, OperationId, PositiveSeconds,
-    ProviderIdentity, SessionId, SessionRef,
-};
 use serde_json::{Value, json};
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use workspace_ids::ApprovalRequestId;
@@ -25,7 +20,8 @@ use workspace_ids::ApprovalRequestId;
 use super::fixture::TwoMacRemoteCreateStack;
 use super::parent_approval_probes::redial_mac_a;
 use super::parent_approval_support::{
-    ChildHolder, central_rows, coordination, notices_answered, parent_proof, text,
+    ChildHolder, central_rows, close_parent_session, coordination, notices_answered, parent_proof,
+    text,
 };
 
 const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d161";
@@ -248,32 +244,7 @@ async fn a_notice_for_an_unknown_or_closed_parent_is_not_here_and_prompts_nothin
     assert_eq!(unknown, ApprovalNoticeDelivery::NotHere);
 
     // Act: the parent's run is closed.
-    let caller = ProviderIdentity::Session(SessionRef {
-        endpoint: stack.mac_a.endpoint.clone(),
-        session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
-    });
-    let close = OperationId::try_from(CLOSE_OPERATION.to_owned()).unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .close(ConversationCloseRequest {
-            operation_id: close.clone(),
-            target: parent,
-            generation: None,
-            requested_by: caller.clone(),
-            approver: caller,
-        })
-        .await
-        .unwrap();
-    stack
-        .mac_a
-        .supervisor
-        .wait(ConversationOperationWaitRequest {
-            operation_id: close,
-            timeout_seconds: PositiveSeconds::try_from(15).unwrap(),
-        })
-        .await
-        .unwrap();
+    close_parent_session(&stack, &parent, CLOSE_OPERATION).await;
 
     // Assert: its own Central session is not here either, and no provider was prompted.
     let closed = port.deliver_notice(parent_central, request).await;

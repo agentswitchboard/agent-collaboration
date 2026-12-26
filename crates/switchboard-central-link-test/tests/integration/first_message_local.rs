@@ -117,6 +117,16 @@ async fn first_message_local_two_macs_a_message_read_before_its_notice_is_seen_w
 }
 
 #[tokio::test]
+async fn first_message_local_read_while_closed_records_seen_without_a_notice() {
+    first_message_local(FirstMessageCase::ReadWhileClosed).await;
+}
+
+#[tokio::test]
+async fn first_message_local_read_after_reopen_records_seen_without_a_notice() {
+    first_message_local(FirstMessageCase::ReadAfterReopen).await;
+}
+
+#[tokio::test]
 async fn first_message_local_two_macs_prompt_required_retries_at_the_next_notice_mark() {
     first_message_local(FirstMessageCase::PromptRequiredThenWrite).await;
 }
@@ -142,6 +152,8 @@ enum FirstMessageCase {
     RestartDuringNotice,
     ReadAfterDeliveryWindow,
     ReadBeforeNotice,
+    ReadWhileClosed,
+    ReadAfterReopen,
     PromptRequiredThenWrite,
     ExpiredUnseen,
     CannotSteerRefusal,
@@ -318,7 +330,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         clock.not_due_check_now(next_wake).await;
         move_clock(&clock, next_wake);
         observe_handoff(&mut inbox, message_id, |state| {
-            state == DirectHandoff::NotSeen
+            state == DirectHandoff::NotSeen { reason: None }
         })
         .await;
         read_inbox_once(&mac_b.front, &recipient, message_id).await;
@@ -396,7 +408,27 @@ async fn first_message_local(journey: FirstMessageCase) {
         return;
     }
 
-    if matches!(journey, FirstMessageCase::ReadBeforeNotice) {
+    if matches!(
+        journey,
+        FirstMessageCase::ReadWhileClosed | FirstMessageCase::ReadAfterReopen
+    ) {
+        support::close_before_inbox_read(
+            &central,
+            &mac_b.system,
+            &recipient,
+            &mut inbox,
+            message_id,
+            matches!(journey, FirstMessageCase::ReadAfterReopen),
+        )
+        .await;
+    }
+
+    if matches!(
+        journey,
+        FirstMessageCase::ReadBeforeNotice
+            | FirstMessageCase::ReadWhileClosed
+            | FirstMessageCase::ReadAfterReopen
+    ) {
         // "inbox to session sent is seen" (owner, messages/D11): the session has the
         // text, so its sender hears that and no notice follows.
         read_inbox_once(&mac_b.front, &recipient, message_id).await;
@@ -408,6 +440,13 @@ async fn first_message_local(journey: FirstMessageCase) {
         let read_mark = next_mark_after(clock.now());
         run_receipt_turn(&clock, anchor, &recipient_mac, read_mark, &mut mac_b.events).await;
         assert_sender_words(&mac_a.front, &sender, &request_id, message_id, SEEN_WORDS).await;
+        assert!(matches!(
+            handoff_row(&mut inbox, message_id).await.unwrap().handoff,
+            DirectHandoff::Seen {
+                receipt: HandoffReceiptState::Recorded,
+                ..
+            }
+        ));
         assert_quiet_notice_mark(&clock, &mut written).await;
         assert_eq!(takes.load(Ordering::SeqCst), 0);
         read_inbox_once(&mac_b.front, &recipient, message_id).await;

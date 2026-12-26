@@ -63,8 +63,7 @@ enum PreparedKeep<'inbox> {
 }
 
 impl OfferLookup {
-    async fn resolve(self) -> RecipientSessionAnswer {
-        let deadline = self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
+    async fn resolve(self, deadline: router_clock::ClockInstant) -> RecipientSessionAnswer {
         self.directory
             .query_until(&self.session.session_id, self.clock.as_ref(), deadline)
             .await
@@ -329,7 +328,8 @@ impl RecipientInbox {
                 PriorOffer::NeedsLookup => inbox.offer_lookup(offer),
             }
         };
-        let answer = lookup.resolve().await;
+        let deadline = lookup.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
+        let answer = lookup.resolve(deadline).await;
         let mut inbox = inbox.lock().await;
         match inbox.prior_decision_for_offer(offer).await? {
             PriorOffer::Decided(decided) => Ok(PreparedKeep::AlreadyDecided(decided)),
@@ -337,7 +337,26 @@ impl RecipientInbox {
                 inbox,
                 answer: RecipientSessionAnswer::KnownOnce,
             }),
-            PriorOffer::NeedsLookup => Ok(PreparedKeep::Write { inbox, answer }),
+            PriorOffer::NeedsLookup => {
+                // Close may have drained notices while the inventory lookup was
+                // running. Check again under the inbox lock before a new keep,
+                // within the original budget and the worker's cancellation fence.
+                let answer = if answer == RecipientSessionAnswer::KnownOnce {
+                    use crate::recipient_sessions::{DeliveryKind, SavedDelivery};
+                    tokio::select! {
+                        biased;
+                        state = inbox.directory.saved_delivery(&offer.target_session().session_id, DeliveryKind::Message) => match state {
+                            SavedDelivery::Closed => RecipientSessionAnswer::SessionClosed,
+                            SavedDelivery::Unavailable => RecipientSessionAnswer::CouldNotTell,
+                            SavedDelivery::Unrestricted => answer,
+                        },
+                        () = inbox.clock.sleep_until(deadline) => RecipientSessionAnswer::CouldNotTell,
+                    }
+                } else {
+                    answer
+                };
+                Ok(PreparedKeep::Write { inbox, answer })
+            }
         }
     }
 
@@ -435,7 +454,8 @@ impl RecipientInbox {
                     .await
             }
             Ok(PriorOffer::NeedsLookup) => {
-                let answer = self.offer_lookup(&offer).resolve().await;
+                let deadline = self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
+                let answer = self.offer_lookup(&offer).resolve(deadline).await;
                 self.commit_offer(&offer, answer).await
             }
             Err(error) => Err(error),
@@ -488,6 +508,9 @@ impl RecipientInbox {
         let message_id = offer.message_id();
         let decision = match answer {
             RecipientSessionAnswer::KnownOnce => InboxDecision::Accepted,
+            RecipientSessionAnswer::SessionClosed => InboxDecision::Refused {
+                reason: InboxRefusalReason::SessionClosed,
+            },
             RecipientSessionAnswer::UnknownSession => InboxDecision::Refused {
                 reason: InboxRefusalReason::UnknownSession,
             },

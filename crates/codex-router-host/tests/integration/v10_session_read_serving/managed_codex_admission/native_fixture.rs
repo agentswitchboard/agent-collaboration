@@ -71,6 +71,7 @@ async fn generate_schema(root: &Path) -> Arc<NativeSchemaExport> {
         "ThreadRead",
         "ThreadResume",
         "ThreadStart",
+        "ThreadFork",
         "ThreadLoadedList",
         "TurnStart",
         "TurnSteer",
@@ -151,6 +152,10 @@ async fn serve_peer(
             .iter()
             .filter(|frame| frame["method"] == "thread/start")
             .count();
+        let fork_count = wire
+            .iter()
+            .filter(|frame| frame["method"] == "thread/fork")
+            .count();
         wire.push(request.clone());
         drop(wire);
         let thread = |id: &Value| json!({"id":id,"cwd":workspace,"status":{"type":"idle"},"turns":[],"model":"gpt-5.6-sol","reasoningEffort":"medium","createdAt":1});
@@ -176,13 +181,27 @@ async fn serve_peer(
                 assert_stdio_token(params, &service);
                 json!({"thread":thread(&json!(session)),"cwd":workspace,"model":params["model"],"reasoningEffort":"medium"})
             }
+            Some("thread/fork") => {
+                assert_eq!(started, 1, "the source must have been created exactly once");
+                assert_eq!(params["threadId"], FIRST_MANAGED_CHAT);
+                assert_eq!(params["excludeTurns"], true);
+                assert_eq!(params["model"], "gpt-5.6-sol");
+                assert_eq!(params["config"]["model_reasoning_effort"], "medium");
+                assert_stdio_token(params, &service);
+                let child = match fork_count {
+                    0 => SECOND_MANAGED_CHAT,
+                    1 => DEPTH_TWO_MANAGED_CHAT,
+                    _ => panic!("a fork was replayed"),
+                };
+                json!({"thread":thread(&json!(child)),"cwd":workspace,"model":params["model"],"reasoningEffort":"medium"})
+            }
             Some("thread/resume") => {
                 assert!(params.pointer("/config/mcp_servers").is_none());
                 json!({"thread":thread(&params["threadId"]),"cwd":workspace})
             }
             Some("thread/read") => json!({"thread":thread(&params["threadId"])}),
             Some("turn/start") => {
-                let session = if hold_turn.is_cancelled() {
+                let session = if started == 1 {
                     FIRST_MANAGED_CHAT
                 } else {
                     SECOND_MANAGED_CHAT

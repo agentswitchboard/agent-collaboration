@@ -74,6 +74,15 @@ enum SessionCommand {
         candidate_id: uuid::Uuid,
         secret_seed: u8,
     },
+    Close {
+        request: fleet_identity_protocol::CloseFleetSession,
+    },
+    Reopen {
+        request: fleet_identity_protocol::ReopenFleetSession,
+    },
+    ListClosed {
+        request: fleet_identity_protocol::ClosedMachineSessions,
+    },
     End {
         request: EndFleetSession,
     },
@@ -294,6 +303,40 @@ async fn apply_command(
                 )
                 .await?;
             Ok(call_reply(reply))
+        }
+        SessionCommand::Close { request } => {
+            let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
+                return Ok(json!({ "result": "revoked" }));
+            };
+            Ok(call_reply(
+                SessionService::in_transaction(&mut lender)
+                    .close_session(&admitted, request, &mut context)
+                    .await?,
+            ))
+        }
+        SessionCommand::Reopen { request } => {
+            let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
+                return Ok(json!({ "result": "revoked" }));
+            };
+            Ok(call_reply(
+                SessionService::in_transaction(&mut lender)
+                    .reopen_session(&admitted, request, &mut context)
+                    .await?,
+            ))
+        }
+        SessionCommand::ListClosed { request } => {
+            let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {
+                return Ok(json!({ "result": "revoked" }));
+            };
+            Ok(call_reply(
+                SessionService::in_transaction(&mut lender)
+                    .list_closed_machine_sessions(
+                        &admitted,
+                        request,
+                        central_link_protocol::session_lifecycle_rpc::ENDED_SESSIONS_PAGE_BYTES,
+                    )
+                    .await?,
+            ))
         }
         SessionCommand::End { request } => {
             let Some(admitted) = admit_fixture(&mut lender, &caller, now).await? else {

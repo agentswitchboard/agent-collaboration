@@ -269,7 +269,7 @@ async fn the_session_toggle_pauses_restores_and_never_bypasses_an_owner_disable(
         compiled.session_toggle_enabled,
         "a session is on by default"
     );
-    assert_eq!(compiled.policy, warm(55, 4));
+    assert_eq!(compiled.policy, warm(55, 3));
 
     let off = toggle(&mut connection, false, 0).await;
     let paused = resolve(&mut connection, &claude).await;
@@ -278,7 +278,7 @@ async fn the_session_toggle_pauses_restores_and_never_bypasses_an_owner_disable(
         (
             KeepWarmPolicy::Disabled,
             KeepWarmSource::SessionToggleOff {
-                inherited: KeepWarmCadence::new(55, 4).unwrap()
+                inherited: KeepWarmCadence::new(55, 3).unwrap()
             },
             false
         )

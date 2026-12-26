@@ -506,6 +506,17 @@ impl CollaborationRuntime {
                 identity,
                 endpoint_directory: endpoint_directory.clone(),
                 native_backend: native_backend.clone(),
+                registration: registration.clone(),
+                managed: message_roots.is_some(),
+                holder: unmaterialized_threads.clone(),
+                codex_acp_path: NonEmptyText::try_from(
+                    inputs
+                        .directory
+                        .join("codex-acp.sock")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+                .map_err(io::Error::other)?,
                 codex_recorder: codex_recorder.clone(),
                 provider_conversations,
                 provider_store: provider_store.clone(),

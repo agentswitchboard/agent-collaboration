@@ -484,6 +484,9 @@ impl std::fmt::Display for WakeToolRefusal {
                 MessageCallerRefusal::CallerRequired => {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
+                MessageCallerRefusal::SessionClosed => {
+                    "Calling session closed. Use an open session for this operation."
+                }
                 MessageCallerRefusal::UnknownSession => {
                     return write!(
                         formatter,

@@ -11,6 +11,9 @@ use crate::{
     private_file_guard::{confirm_read_identity, verify_existing_database_for_read},
 };
 
+#[path = "credential_desired_state.rs"]
+mod credential_desired_state;
+
 impl CredentialsStore {
     async fn commit_session_credential(
         transaction: SignaledTransaction<'_, sqlx::Sqlite>,
@@ -388,11 +391,12 @@ impl CredentialsStore {
         agent_session_id: &SessionId,
     ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
         let agent_id = agent_session_id.as_str();
-        let Some(row) = sqlx::query!(
+        let Some(row) = sqlx::query_as!(
+            crate::session_credential::CredentialRow,
             "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                     workspace_id, agent_program, endpoint_service_id, endpoint_id,
                     agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at
+                    created_at, updated_at, desired_state, closed_at_ms
              FROM session_credentials
              WHERE agent_session_id = ?",
             agent_id,
@@ -402,23 +406,7 @@ impl CredentialsStore {
         else {
             return Ok(None);
         };
-        StoredSessionCredential::from_columns(
-            row.central_session_id,
-            row.machine_id,
-            row.organization_id,
-            row.enrollment_id,
-            row.workspace_id,
-            row.agent_program,
-            row.endpoint_service_id,
-            row.endpoint_id,
-            row.agent_session_id,
-            row.secret_sealed,
-            row.attachment_generation,
-            row.secret_generation,
-            row.created_at,
-            row.updated_at,
-        )
-        .map(Some)
+        row.decode().map(Some)
     }
 
     /// Resolves an uncertain commit through a fresh read-only SQLite connection.
@@ -469,35 +457,19 @@ impl CredentialsStore {
     pub async fn list_session_credentials(
         &mut self,
     ) -> Result<Vec<StoredSessionCredential>, SessionCredentialStoreError> {
-        let rows = sqlx::query!(
+        let rows = sqlx::query_as!(
+            crate::session_credential::CredentialRow,
             "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                     workspace_id, agent_program, endpoint_service_id, endpoint_id,
                     agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at
+                    created_at, updated_at, desired_state, closed_at_ms
              FROM session_credentials
              ORDER BY updated_at, central_session_id",
         )
         .fetch_all(&mut self.connection)
         .await?;
         rows.into_iter()
-            .map(|row| {
-                StoredSessionCredential::from_columns(
-                    row.central_session_id,
-                    row.machine_id,
-                    row.organization_id,
-                    row.enrollment_id,
-                    row.workspace_id,
-                    row.agent_program,
-                    row.endpoint_service_id,
-                    row.endpoint_id,
-                    row.agent_session_id,
-                    row.secret_sealed,
-                    row.attachment_generation,
-                    row.secret_generation,
-                    row.created_at,
-                    row.updated_at,
-                )
-            })
+            .map(crate::session_credential::CredentialRow::decode)
             .collect()
     }
 
@@ -543,11 +515,12 @@ async fn read_credential_by_central_id(
     central_session_id: &CentralSessionId,
 ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
     let central_id = central_session_id.as_str();
-    let Some(row) = sqlx::query!(
+    let Some(row) = sqlx::query_as!(
+        crate::session_credential::CredentialRow,
         "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                 workspace_id, agent_program, endpoint_service_id, endpoint_id,
                 agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                created_at, updated_at
+                created_at, updated_at, desired_state, closed_at_ms
          FROM session_credentials
          WHERE central_session_id = ?",
         central_id,
@@ -557,23 +530,7 @@ async fn read_credential_by_central_id(
     else {
         return Ok(None);
     };
-    StoredSessionCredential::from_columns(
-        row.central_session_id,
-        row.machine_id,
-        row.organization_id,
-        row.enrollment_id,
-        row.workspace_id,
-        row.agent_program,
-        row.endpoint_service_id,
-        row.endpoint_id,
-        row.agent_session_id,
-        row.secret_sealed,
-        row.attachment_generation,
-        row.secret_generation,
-        row.created_at,
-        row.updated_at,
-    )
-    .map(Some)
+    row.decode().map(Some)
 }
 
 #[cfg(test)]

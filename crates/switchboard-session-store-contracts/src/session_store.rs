@@ -2,7 +2,7 @@ use crate::{
     ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationRecord,
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
-    ProviderSessionRecord, ReadableProviderRegistration, SessionStoreError,
+    ProviderSessionRecord, ReadableProviderRegistration, SessionDesiredState, SessionStoreError,
     StoredUncertainOperation, StoredUncertainOperationsScan,
 };
 use collaboration_protocol::{
@@ -108,7 +108,21 @@ pub trait SessionStoreGuard: Send {
         observed_at_ms: i64,
     ) -> StoreFuture<'call, ProviderOperationRecord>;
 
-    // --- Session records & settlement (5 methods) ---
+    // --- Session records & settlement ---
+    fn set_session_desired_state<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+        desired_state: SessionDesiredState,
+        updated_at_ms: i64,
+    ) -> StoreFuture<'call, bool>;
+    fn session_desired_state_by_id<'call>(
+        &'call mut self,
+        session_id: &'call SessionId,
+    ) -> StoreFuture<'call, Option<SessionDesiredState>>;
+    fn closed_provider_sessions<'call>(
+        &'call mut self,
+        enrollment_id: &'call str,
+    ) -> StoreFuture<'call, Vec<ReadableProviderRegistration>>;
     fn settle_session_operation<'call>(
         &'call mut self,
         operation_id: &'call OperationId,
@@ -195,6 +209,10 @@ pub trait SessionStoreGuard: Send {
 
 /// Each read takes the same lock as a writer for the duration of that call.
 pub trait SessionStoreReadPort: Send + Sync {
+    fn session_desired_state_by_id<'call>(
+        &'call self,
+        session_id: &'call SessionId,
+    ) -> StoreFuture<'call, Option<SessionDesiredState>>;
     fn session_record<'call>(
         &'call self,
         target: &'call SessionRef,

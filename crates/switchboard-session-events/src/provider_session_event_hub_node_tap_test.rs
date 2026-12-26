@@ -119,6 +119,7 @@ fn hub_state(state: &SessionState) -> &'static str {
         SessionState::RequiresAction { .. } => "RequiresAction",
         SessionState::AuthenticationRequired => "AuthenticationRequired",
         SessionState::Closed => "Closed",
+        SessionState::Archived => "Archived",
     }
 }
 

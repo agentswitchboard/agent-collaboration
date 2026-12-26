@@ -6,8 +6,9 @@ use super::{
     parse_cli_generation, parse_cli_operation_id, parse_session_ref, report_create_client_error,
 };
 use collaboration_client::protocol::{
-    ConversationCloseRequest, ConversationOperationWaitRequest, ConversationResumeRequest,
-    PositiveSeconds, ProviderIdentity, ProviderRequestedPolicy, ProviderWorkingDirectory,
+    ConversationCloseRequest, ConversationOperationWaitRequest, ConversationReopenRequest,
+    ConversationResumeRequest, PositiveSeconds, ProviderIdentity, ProviderRequestedPolicy,
+    ProviderWorkingDirectory,
 };
 
 pub(crate) fn run_resume(args: LoadArguments) -> i32 {
@@ -139,7 +140,20 @@ pub(crate) fn run_resume(args: LoadArguments) -> i32 {
     })
 }
 
+enum SavedStateCommand {
+    Close,
+    Reopen,
+}
+
 pub(crate) fn run_close(args: CloseArguments) -> i32 {
+    run_saved_state_command(args, SavedStateCommand::Close)
+}
+
+pub(crate) fn run_reopen(args: CloseArguments) -> i32 {
+    run_saved_state_command(args, SavedStateCommand::Reopen)
+}
+
+fn run_saved_state_command(args: CloseArguments, command: SavedStateCommand) -> i32 {
     let directory = match crate::endpoint_commands::resolve_directory(args.service_directory) {
         Ok(value) => value,
         Err(message) => {
@@ -171,18 +185,18 @@ pub(crate) fn run_close(args: CloseArguments) -> i32 {
         Err(_) => return 3,
     };
     runtime.block_on(async move {
-        let requested_by = match lifecycle_actor(&target.endpoint.service_id, args.from.as_deref())
-        {
-            Ok(value) => value,
-            Err(message) => {
-                return crate::endpoint_commands::report_failure(
-                    "invalidField",
-                    &message,
-                    2,
-                    args.json,
-                );
-            }
-        };
+        let requested_by =
+            match saved_state_actor(&target.endpoint.service_id, args.from.as_deref()).await {
+                Ok(value) => value,
+                Err(message) => {
+                    return crate::endpoint_commands::report_failure(
+                        "invalidField",
+                        &message,
+                        2,
+                        args.json,
+                    );
+                }
+            };
         let approver = match lifecycle_approver(args.approver.as_deref(), &requested_by) {
             Ok(value) => value,
             Err(message) => {
@@ -207,15 +221,30 @@ pub(crate) fn run_close(args: CloseArguments) -> i32 {
         if emit_operation_start(&operation_id, args.json).is_err() {
             return 3;
         }
-        let result = client
-            .close_provider_conversation(ConversationCloseRequest {
-                operation_id: operation_id.clone(),
-                target,
-                generation,
-                requested_by,
-                approver,
-            })
-            .await;
+        let result = match command {
+            SavedStateCommand::Close => {
+                client
+                    .close_provider_conversation(ConversationCloseRequest {
+                        operation_id: operation_id.clone(),
+                        target,
+                        generation,
+                        requested_by,
+                        approver,
+                    })
+                    .await
+            }
+            SavedStateCommand::Reopen => {
+                client
+                    .reopen_provider_conversation(ConversationReopenRequest {
+                        operation_id: operation_id.clone(),
+                        target,
+                        generation,
+                        requested_by,
+                        approver,
+                    })
+                    .await
+            }
+        };
         match result {
             Ok(_) => {
                 report_wait(
@@ -233,6 +262,26 @@ pub(crate) fn run_close(args: CloseArguments) -> i32 {
             ),
         }
     })
+}
+
+async fn saved_state_actor(
+    service_id: &collaboration_client::protocol::UuidIdentity,
+    from: Option<&str>,
+) -> Result<ProviderIdentity, String> {
+    if from.is_some() {
+        return lifecycle_actor(service_id, from);
+    }
+    use crate::current_session_identity::{
+        CurrentSessionIdentityError, read_creator_session_identity,
+    };
+    match read_creator_session_identity() {
+        Ok(actor) => actor.session_ref(service_id).map(Into::into),
+        Err(CurrentSessionIdentityError::Missing) => collaboration_client::resolve_owner_human_id()
+            .await
+            .map(|human_id| ProviderIdentity::Human { human_id })
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 async fn report_wait(

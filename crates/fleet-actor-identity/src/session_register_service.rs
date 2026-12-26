@@ -368,7 +368,7 @@ where
             .await?
         {
             Ok(live) => live,
-            Err(SessionProofRefusal::SessionEnded) => {
+            Err(SessionProofRefusal::SessionEnded | SessionProofRefusal::SessionClosed) => {
                 return Ok(Err(RemoteCreateAuthorizationRefusal::ParentNotActive));
             }
             Err(SessionProofRefusal::WorkspaceNotAllowed) => {
@@ -529,7 +529,9 @@ where
             Err(reason) => Ok(CreatorAdmission::Answer(match reason {
                 SessionProofRefusal::NoSecret => RegisterFleetSessionReply::NoSecret {},
                 SessionProofRefusal::NoSuchSession => RegisterFleetSessionReply::NoSuchSession {},
-                SessionProofRefusal::SessionEnded => RegisterFleetSessionReply::SessionEnded {},
+                SessionProofRefusal::SessionEnded | SessionProofRefusal::SessionClosed => {
+                    RegisterFleetSessionReply::SessionEnded {}
+                }
                 SessionProofRefusal::WrongSecret => RegisterFleetSessionReply::WrongSecret {},
                 SessionProofRefusal::WorkspaceNotAllowed => RegisterFleetSessionReply::Refused {
                     reason: RegisterSessionRefusal::WorkspaceNotAllowed {},
@@ -614,7 +616,9 @@ where
                             RegisterFleetSessionReply::NoSuchSession {},
                         ));
                     }
-                    SessionState::Detached { .. } | SessionState::Ended { .. } => {
+                    SessionState::Closed { .. }
+                    | SessionState::Detached { .. }
+                    | SessionState::Ended { .. } => {
                         return Ok(CreatorAdmission::Answer(
                             RegisterFleetSessionReply::SessionEnded {},
                         ));

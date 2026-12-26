@@ -43,6 +43,8 @@ pub(crate) struct HostPushDelivery {
     pub(crate) claude_sessions: Arc<ClaudeCodeSessionRegistry>,
     pub(crate) machine_label: MachineLabel,
     pub(crate) proof_provider: Arc<dyn LocalSessionProofProvider>,
+    pub(crate) directory:
+        Arc<dyn switchboard_message_custody::recipient_sessions::RecipientSessionDirectory>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
 }
 
@@ -78,6 +80,7 @@ impl HostPushDelivery {
             CompositeWakeDeliveryPort::new(
                 machine.clone(),
                 self.proof_provider.clone(),
+                self.directory.clone(),
                 WakeDeliveryTiers {
                     managed_acp,
                     codex_app_server: Arc::new(CodexAppServerWakeAdapter::new(

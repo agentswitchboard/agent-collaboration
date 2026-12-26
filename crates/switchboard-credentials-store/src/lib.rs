@@ -27,7 +27,7 @@ pub use machine_identity_store::{
 };
 pub use session_credential::{
     SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialHarness,
-    StoredSessionCredential,
+    StoredCredentialState, StoredSessionCredential,
 };
 pub use upgrade_rescue::{
     rescue_legacy_machine_identity_from_path, rescue_legacy_provider_secrets_from_path,

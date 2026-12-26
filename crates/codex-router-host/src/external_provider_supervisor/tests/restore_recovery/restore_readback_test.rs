@@ -606,6 +606,7 @@ async fn late_mode_answer_for_retired_and_replaced_run_through_moved_path_frees_
             }
         }
     ));
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     let (release, _) = gate
         .accept()

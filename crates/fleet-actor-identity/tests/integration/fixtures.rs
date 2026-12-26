@@ -94,6 +94,9 @@ impl CentralTransaction for SqliteTransaction<'_> {
 }
 
 pub enum Operation {
+    Close(fleet_identity_protocol::CloseFleetSession),
+    Reopen(fleet_identity_protocol::ReopenFleetSession),
+    Closed(fleet_identity_protocol::ClosedMachineSessions),
     Register(RegisterFleetSession),
     End(EndFleetSession),
     EndedSince(EndedSessionsSince),
@@ -102,6 +105,9 @@ pub enum Operation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Receipt {
+    Close(SessionCallOutcome<fleet_identity_protocol::CloseFleetSessionReply>),
+    Reopen(SessionCallOutcome<fleet_identity_protocol::ReopenFleetSessionReply>),
+    Closed(SessionCallOutcome<fleet_identity_protocol::ClosedMachineSessionsPage>),
     Register(SessionCallOutcome<RegisterFleetSessionReply>),
     End(SessionCallOutcome<EndFleetSessionReply>),
     EndedSince(SessionCallOutcome<EndedSessionsPage>),
@@ -128,15 +134,23 @@ impl SessionStoreFixture {
     }
 
     pub async fn for_organization(organization: OrganizationId) -> Self {
+        Self::with_schema(
+            organization,
+            fleet_storage_schema::workspace_migrations::central_migrator(),
+        )
+        .await
+    }
+
+    pub async fn with_schema(
+        organization: OrganizationId,
+        schema: sqlx::migrate::Migrator,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root
             .path()
             .join(format!("{}.sqlite", organization.as_str()));
         let mut connection = Self::open_path(&path).await;
-        fleet_storage_schema::workspace_migrations::central_migrator()
-            .run(&mut connection)
-            .await
-            .unwrap();
+        schema.run(&mut connection).await.unwrap();
         let caller = SessionLookupScope {
             machine_id: id(1).parse().unwrap(),
             enrollment_id: EnrollmentId::try_from(id(2)).unwrap(),
@@ -335,6 +349,9 @@ impl SessionStoreFixture {
                 };
                 let Ok(admitted) = admitted else {
                     return Ok(ControlFlow::Continue(match operation {
+                        Operation::Close(_) => Receipt::Close(SessionCallOutcome::Revoked),
+                        Operation::Reopen(_) => Receipt::Reopen(SessionCallOutcome::Revoked),
+                        Operation::Closed(_) => Receipt::Closed(SessionCallOutcome::Revoked),
                         Operation::Register(_) => Receipt::Register(SessionCallOutcome::Revoked),
                         Operation::End(_) => Receipt::End(SessionCallOutcome::Revoked),
                         Operation::EndedSince(_) => {
@@ -351,6 +368,18 @@ impl SessionStoreFixture {
                     ids: &mut self.ids,
                 };
                 let result = match operation {
+                    Operation::Close(request) => service
+                        .close_session(&admitted, request, &mut context)
+                        .await
+                        .map(Receipt::Close),
+                    Operation::Reopen(request) => service
+                        .reopen_session(&admitted, request, &mut context)
+                        .await
+                        .map(Receipt::Reopen),
+                    Operation::Closed(request) => service
+                        .list_closed_machine_sessions(&admitted, request, self.page_budget)
+                        .await
+                        .map(Receipt::Closed),
                     Operation::Register(request) => service
                         .register(&admitted, request, &mut context, &mut self.secrets)
                         .await

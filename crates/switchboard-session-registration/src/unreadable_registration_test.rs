@@ -95,6 +95,15 @@ async fn completed_sweep(fixture: &RegistrationFixture) {
                 }
             },
             |call| {
+                if let CentralCall::ListClosedMachineSessions(request) = call {
+                    return CentralCallReply::ListClosedMachineSessions(Envelope {
+                        target: request.target.clone(),
+                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                            sessions: vec![],
+                            next: None,
+                        },
+                    });
+                }
                 let CentralCall::EndedSessionsSince(request) = call else {
                     panic!("startup must not issue an End or Register for either row")
                 };

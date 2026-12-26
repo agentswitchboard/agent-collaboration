@@ -227,6 +227,7 @@ async fn host_close_without_a_wire_route_retires_the_exact_opening_as_not_enqueu
         host.owner_session_activity(&rig.target),
         crate::ProviderSessionActivity::NotLoaded
     );
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     assert_eq!(rig.wire_receipt()["closes"], serde_json::json!([]));
     host.shutdown().await.expect("stop Host");
@@ -317,6 +318,7 @@ async fn a_refused_close_cannot_revive_a_restore_retired_before_commit() {
     );
     assert_eq!(rig.wire_receipt()["prompts"], serde_json::json!([]));
 
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     let input = OperationId::generate();
     host.prompt(rig.prompt_request(input.clone(), "one new prompt"))

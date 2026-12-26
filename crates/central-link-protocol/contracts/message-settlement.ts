@@ -12,7 +12,7 @@ export type MessageId = string;
 export type MessageOutcome = { kind: "refused"; reason: MessageRefusal } | { kind: "deliveryNotConfirmed" } | { kind: "deliveredSeenNotConfirmed"; arrivedAt: string };
 
 /**  Why the recipient refused a message. */
-export type MessageRefusal =
+export type MessageRefusal = "sessionClosed" |
 /**  The receiving Router has no harness that owns this session. */
 "unknownSession" |
 /**  More than one local harness claims the same provider session id. */

@@ -134,6 +134,17 @@ impl ProviderConversationBackend for RecordingProviderBackend {
             Self::refused("close"),
         )
     }
+
+    fn reopen(
+        &self,
+        request: collaboration_protocol::ConversationReopenRequest,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        self.respond(
+            "reopen",
+            serde_json::to_value(&request).expect("request JSON"),
+            Self::refused("reopen"),
+        )
+    }
     fn prompt(
         &self,
         request: ConversationPromptRequest,

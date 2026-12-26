@@ -240,6 +240,7 @@ where
         )?;
         match state {
             SessionState::Active(session)
+            | SessionState::Closed { session, .. }
             | SessionState::Detached { session, .. }
             | SessionState::Ended { session, .. }
                 if child != parent
@@ -253,6 +254,7 @@ where
             }
             SessionState::Missing => Ok(None),
             SessionState::Active(_)
+            | SessionState::Closed { .. }
             | SessionState::Detached { .. }
             | SessionState::Ended { .. } => Err(corrupt("actor_delegates.parent_session_id")),
         }
@@ -274,6 +276,22 @@ where
             machine_id,
             enrollment_id
         );
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file!(
+            "src/queries/detach_closed_enrollment_sessions.sql",
+            updated_at,
+            machine_id,
+            enrollment_id
+        );
+        query(include_str!(
+            "queries/detach_closed_enrollment_sessions.sql"
+        ))
+        .bind(updated_at.clone())
+        .bind(machine_id.clone())
+        .bind(enrollment_id.clone())
+        .execute(self.tx.executor())
+        .await
+        .map_err(store_error)?;
         query(include_str!("queries/detach_enrollment_sessions.sql"))
             .bind(updated_at)
             .bind(machine_id)
@@ -291,28 +309,53 @@ where
         now: EngineTime,
         ids: &mut dyn IdSource,
     ) -> Result<(), StoreFailure> {
-        use SessionState::{Active, Detached, Ended, Missing};
+        use SessionState::{Active, Closed, Detached, Ended, Missing};
         if prior == next {
             return Ok(());
         }
         let updated_at = format_utc_millis(now);
         match (prior, next) {
             (Missing, Active(session)) => self.insert_session(session, updated_at, ids).await,
+            (Active(before), Closed { session, closed_at }) if before == session => change_one!(
+                self.tx,
+                "src/queries/close_machine_session.sql",
+                format_utc_millis(*closed_at),
+                updated_at,
+                session.launch.session_id.as_str().to_owned(),
+                before.attachment.generation.as_i64()
+            ),
             (
-                Active(before)
-                | Detached {
+                Closed {
                     session: before, ..
                 },
                 Active(after),
-            ) => {
-                if before.attachment != after.attachment {
-                    self.reattach_session(before, after, updated_at).await
-                } else {
-                    self.rewrite_secret(before, after, updated_at).await
-                }
+            ) if before == after => change_one!(
+                self.tx,
+                "src/queries/reopen_machine_session.sql",
+                updated_at,
+                before.launch.session_id.as_str().to_owned(),
+                before.attachment.generation.as_i64()
+            ),
+            (Active(before), Active(after)) if before.attachment == after.attachment => {
+                self.rewrite_secret(before, after, updated_at).await
             }
             (
                 Active(before)
+                | Closed {
+                    session: before, ..
+                }
+                | Detached {
+                    session: before, ..
+                },
+                Active(after) | Closed { session: after, .. },
+            ) if prior.closed_at() == next.closed_at() => {
+                self.reattach_session(before, after, updated_at).await
+            }
+            (
+                Active(before)
+                | Closed {
+                    session: before, ..
+                }
                 | Detached {
                     session: before, ..
                 },
@@ -329,8 +372,8 @@ where
                 )
             }
             (
-                Missing | Active(_) | Detached { .. } | Ended { .. },
-                Missing | Active(_) | Detached { .. } | Ended { .. },
+                Missing | Active(_) | Closed { .. } | Detached { .. } | Ended { .. },
+                Missing | Active(_) | Closed { .. } | Detached { .. } | Ended { .. },
             ) => Err(corrupt("actor_machine_sessions.transition")),
         }
     }
