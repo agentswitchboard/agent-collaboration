@@ -386,9 +386,9 @@ async fn a_write_that_never_left_reaches_the_sender_as_ended_at_the_mark_after_i
 }
 
 #[tokio::test]
-async fn mark_finished_waits_for_handover_even_after_the_sending_task_sleeps_to_the_next_mark() {
+async fn mark_finished_waits_for_handover_even_when_another_timer_waits_for_the_next_mark() {
     // Arrange: ten posts settle inside the minute after the first mark; hold handover's
-    // readiness check at the second mark so the sending task sleeps to the third mark first.
+    // readiness check at the second mark, where timers already wait for the third one.
     let mut running = Running::start(true).await;
     let gate = running.lane.hold_next_batch();
     for seed in 1..=10 {
@@ -405,8 +405,9 @@ async fn mark_finished_waits_for_handover_even_after_the_sending_task_sleeps_to_
     let ready_gate = running.sender.hold_next_ready();
     running.to_next_mark().await;
     ready_gate.entered.notified().await;
-    // The sending task has already checked the third mark while handover is still in the
-    // second mark: the old clock-only wait would return now with nothing offered yet.
+    // A timer has checked the third mark while handover is still in the second one: the
+    // sending task's, or handover's own limit for this visit. The old clock-only wait took
+    // any of them, so it returns now with nothing offered yet.
     running
         .clock
         .not_due_check_now(running.next_mark_wake())
