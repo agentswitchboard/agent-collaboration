@@ -1,6 +1,7 @@
 use crate::{relay_test_fixture::*, *};
 use futures_util::StreamExt as _;
 use hegel::generators as gs;
+use reach_test_support::ReachTracker;
 use router_clock::RuntimeClock as _;
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
@@ -534,9 +535,23 @@ async fn no_answer_and_no_debug_output_shows_a_token() {
 }
 
 /// Ends, new runs, renewals, refusals and calls in any order.
-#[hegel::test(test_cases = 150)]
-fn no_call_goes_out_twice_or_with_another_sessions_token(case: hegel::TestCase) {
-    let steps = case.draw(gs::vecs(gs::integers::<u8>().max_value(11)).max_size(30));
+#[test]
+fn no_call_goes_out_twice_or_with_another_sessions_token() {
+    let mut reached = ReachTracker::new(&[
+        "a refused caller was asked again",
+        "a lost answer was not asked again",
+        "a session ended while its token was asked for",
+        "the run changed while a token was asked for",
+    ]);
+    hegel::Hegel::new(|case| any_order(&case, &mut reached))
+        .settings(hegel::Settings::new().test_cases(300))
+        .run();
+    eprintln!("{reached:?}");
+    reached.assert_all_reached();
+}
+
+fn any_order(case: &hegel::TestCase, reached: &mut ReachTracker) {
+    let steps = case.draw(gs::vecs(gs::integers::<u8>().max_value(12)).max_size(30));
     let picks = case.draw(
         gs::vecs(gs::integers::<u8>().max_value(2))
             .min_size(30)
@@ -552,18 +567,32 @@ fn no_call_goes_out_twice_or_with_another_sessions_token(case: hegel::TestCase) 
                 tokio::spawn(async move { relay.discard_tokens_of_ended_sessions().await });
             let mut calls = tokio::task::JoinSet::new();
             let mut run = 1;
+            let mut overtaken = Vec::new();
             for (index, (step, pick)) in steps.iter().zip(&picks).enumerate() {
                 let session = u32::from(*pick) + 1;
                 match step {
                     0..=4 => {
                         calls.spawn(last(fixture.begin(session, u32::try_from(index).unwrap())));
                     }
-                    5 => fixture
-                        .mac
-                        .set(session, Err(SessionUnavailable::SessionEnded)),
+                    5 => {
+                        let label = "a session ended while its token was asked for";
+                        // One that is being asked for, if there is one.
+                        let session = (1..=3)
+                            .find(|number| !fixture.sign_in.asking_for(*number).is_empty())
+                            .unwrap_or(session);
+                        let asking = fixture.sign_in.asking_for(session);
+                        overtaken.extend(asking.into_iter().map(|number| (number, label)));
+                        fixture
+                            .mac
+                            .set(session, Err(SessionUnavailable::SessionEnded));
+                    }
                     6 => {
                         run += 1;
                         for number in 1..=3 {
+                            // An ended session is not begun again, so its request is counted once.
+                            let label = "the run changed while a token was asked for";
+                            let asking = fixture.sign_in.asking_for(number);
+                            overtaken.extend(asking.into_iter().map(|number| (number, label)));
                             fixture.mac.set(number, Ok(standing(number, run, 1)));
                         }
                     }
@@ -583,8 +612,14 @@ fn no_call_goes_out_twice_or_with_another_sessions_token(case: hegel::TestCase) 
                     10 => {
                         fixture.sign_in.open.send_replace(false);
                     }
-                    _ => {
+                    11 => {
                         fixture.sign_in.open.send_replace(true);
+                    }
+                    // A call that has to wait for its token while the next steps come.
+                    _ => {
+                        fixture.sign_in.open.send_replace(false);
+                        calls.spawn(last(fixture.begin(session, u32::try_from(index).unwrap())));
+                        settle().await;
                     }
                 }
                 if index % 3 == 0 {
@@ -603,6 +638,31 @@ fn no_call_goes_out_twice_or_with_another_sessions_token(case: hegel::TestCase) 
                 *accepted.entry(call.id.to_string()).or_default() += usize::from(!call.refused);
             }
             assert!(accepted.values().all(|count| *count <= 1), "{accepted:?}");
+            let sent = fixture.portal.sent.lock().unwrap();
+            for call in sent.iter() {
+                let again = sent.iter().filter(|other| other.id == call.id).count();
+                if call.refused && accepted[&call.id.to_string()] == 1 {
+                    assert_eq!(again, 2);
+                    reached.mark("a refused caller was asked again");
+                }
+                if call.lost {
+                    assert_eq!(
+                        sent.iter()
+                            .rfind(|other| other.id == call.id)
+                            .unwrap()
+                            .token,
+                        call.token
+                    );
+                    reached.mark("a lost answer was not asked again");
+                }
+            }
+            for (number, label) in overtaken {
+                assert!(
+                    sent.iter().all(|call| token_number(&call.token) != number),
+                    "{label}"
+                );
+                reached.mark(label);
+            }
         });
 }
 

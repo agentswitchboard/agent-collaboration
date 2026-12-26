@@ -52,6 +52,7 @@ impl AccountStore {
              FROM account_profiles WHERE harness=? AND owner_person_id IS NOT NULL ORDER BY id"#, kind)
                 .fetch_all(&self.readers).await
             }
+            // Once at the Router's start, over this person's own rows; a limit would hide some (D204).
             None => sqlx::query_as!(ProfileRow, r#"SELECT id, harness, label, owner_person_id AS "owner_person_id!", auth_method,
                     admin_status, weekly_quota_floor_bps, credit_usage_policy,
                     principal_slot_id, local_principal_digest, created_at, updated_at
@@ -81,6 +82,7 @@ impl AccountStore {
                 .fetch_one(&self.readers)
                 .await
             }
+            // Once at the Router's start, over this person's own rows; a limit would hide some (D204).
             None => sqlx::query_scalar!(
                 r#"SELECT COUNT(*) AS "count!: i64" FROM account_profiles WHERE owner_person_id IS NULL"#
             )

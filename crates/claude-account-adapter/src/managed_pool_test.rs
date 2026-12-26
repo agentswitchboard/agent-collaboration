@@ -78,6 +78,7 @@ struct Accounts {
     pins: Mutex<BTreeMap<SessionRef, AccountProfileId>>,
     closed: Mutex<Vec<AccountProfileId>>,
     load: Arc<AtomicUsize>,
+    settled: Mutex<Vec<SessionRef>>,
 }
 impl ClaudeManagedAccounts for Accounts {
     type Pending = (AccountProfileId, Load);
@@ -104,6 +105,9 @@ impl ClaudeManagedAccounts for Accounts {
         Box::pin(std::future::ready(
             attached.map(|()| load).map_err(Into::into),
         ))
+    }
+    fn create_settled(&self, session: &SessionRef) {
+        self.settled.lock().unwrap().push(session.clone());
     }
     fn acquire_pinned<'a>(
         &'a self,
@@ -204,6 +208,7 @@ impl Rig {
             pins: Mutex::default(),
             closed: Mutex::default(),
             load: Arc::default(),
+            settled: Mutex::default(),
         });
         let boot = Door::running();
         Self {
@@ -561,4 +566,33 @@ fn attachments_racing_worker_starts_reach_every_worker() {
         let started = rig.spawner.started.lock().unwrap();
         assert_eq!(started[0].1.attached(), [0, 1, 2, 3]);
     }
+}
+
+#[tokio::test]
+async fn every_create_that_named_a_session_says_when_it_is_over() {
+    let rig = Rig::new();
+    let placed = rig.create(1, "placed").await;
+
+    let refused = session("refused");
+    let (_, ticket) = rig
+        .pool
+        .begin_create(None, rig.spawner.as_ref())
+        .await
+        .unwrap();
+    // The worker went while the session was created, so the pin finds no place.
+    rig.pool.on_worker_exited(profile(1), rig.boot_epoch);
+    assert!(ticket.settle(&refused).await.is_err());
+
+    let closed = session("closed");
+    let rig_two = Rig::new();
+    let (_, ticket) = rig_two
+        .pool
+        .begin_create(None, rig_two.spawner.as_ref())
+        .await
+        .unwrap();
+    ticket.abandon(&closed);
+
+    assert_eq!(*rig.accounts.settled.lock().unwrap(), [placed, refused]);
+    assert_eq!(*rig_two.accounts.settled.lock().unwrap(), [closed]);
+    assert_eq!(rig_two.load(), 0);
 }

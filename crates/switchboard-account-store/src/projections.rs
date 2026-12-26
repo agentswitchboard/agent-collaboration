@@ -64,6 +64,7 @@ impl AccountStore {
              WHERE p.harness=? AND p.owner_person_id IS NOT NULL ORDER BY x.profile_id, x.workspace_id", kind)
                     .fetch_all(&self.readers).await
             }
+            // Once at the Router's start, over this person's own rows; a limit would hide some (D204).
             None => sqlx::query_as!(ProjectionRow, "SELECT x.id, x.profile_id, x.workspace_id, x.bundle_revision, x.state,
                     x.applied_digest, x.error_code, x.created_at, x.updated_at
              FROM account_profiles p JOIN profile_extension_projections x ON x.profile_id=p.id

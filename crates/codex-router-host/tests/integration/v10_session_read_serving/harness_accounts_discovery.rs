@@ -13,7 +13,7 @@ use switchboard_workspace_extensions::skill_projection::{
     sync_workspace_bundle, workspace_skill_bundle_digest,
 };
 
-async fn seed_account_and_skill(root: &Path) {
+async fn seed_account_and_skills(root: &Path, names: &[&str]) {
     let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
         .await
         .expect("account store");
@@ -35,13 +35,16 @@ async fn seed_account_and_skill(root: &Path) {
         .await
         .expect("profile");
     store.close().await.expect("close store");
-    let skills = vec![WorkspaceSkillSpec {
-        name: "review".into(),
-        relative_files: vec![WorkspaceSkillFile {
-            path: "SKILL.md".into(),
-            content: "# Review".into(),
-        }],
-    }];
+    let skills: Vec<_> = names
+        .iter()
+        .map(|name| WorkspaceSkillSpec {
+            name: (*name).to_owned(),
+            relative_files: vec![WorkspaceSkillFile {
+                path: "SKILL.md".into(),
+                content: "# A skill".into(),
+            }],
+        })
+        .collect();
     let bundle = WorkspaceSkillBundle {
         revision: 1,
         expected_digest: workspace_skill_bundle_digest(&skills).expect("digest"),
@@ -104,6 +107,23 @@ for await(const line of createInterface({input:process.stdin})){
 
 #[tokio::test]
 async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
+    early_command_list(&["review"], &[]).await;
+}
+
+#[tokio::test]
+async fn a_workspace_skill_the_program_does_not_list_is_told_as_partial() {
+    early_command_list(&["plan", "review"], &["plan"]).await;
+}
+
+/// The program lists `review` alone, before its session is placed. `missing` are the skills of
+/// the workspace that it does not list.
+async fn early_command_list(skills: &[&str], missing: &[&str]) {
+    use central_link_protocol::person_link_rpc::ExtensionDiscoveryStatusWire as Status;
+    let status = if missing.is_empty() {
+        Status::Matched
+    } else {
+        Status::Partial
+    };
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("clock")));
     let central = central_with_ticket_key(clock.clone()).await;
     let root = tempfile::Builder::new()
@@ -128,7 +148,7 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
         machine,
     )
     .await;
-    seed_account_and_skill(&stack.router_root).await;
+    seed_account_and_skills(&stack.router_root, skills).await;
     let (launch, cli) = agent(&stack.router_root);
     let fixture = message_system_fixture(stack.enrolled.clone(), stack.link.clone(), clock.clone())
         .with_account_executables(cli, stack.router_root.join("unused-agy"));
@@ -201,9 +221,16 @@ async fn commands_sent_before_account_placement_appear_in_the_next_snapshot() {
         if let Some(SqlValue::Text(body)) = page.rows.first().and_then(|row| row.first()) {
             let snapshot: central_link_protocol::person_link_rpc::MachineHarnessSnapshotWire =
                 serde_json::from_str(body).expect("snapshot");
-            matched=snapshot.profiles.iter().flat_map(|p|&p.extension_discoveries).any(|entry|
-                entry.workspace_id.as_str()==SESSION_WORKSPACE&&entry.discovered_skill_names==["review"]&&entry.missing_skill_names.is_empty()
-                &&entry.discovery_status==central_link_protocol::person_link_rpc::ExtensionDiscoveryStatusWire::Matched);
+            matched = snapshot
+                .profiles
+                .iter()
+                .flat_map(|p| &p.extension_discoveries)
+                .any(|entry| {
+                    entry.workspace_id.as_str() == SESSION_WORKSPACE
+                        && entry.discovered_skill_names == ["review"]
+                        && entry.missing_skill_names == missing
+                        && entry.discovery_status == status
+                });
         }
     }
     let path = stack.collaboration.join("provider-operations.sqlite");

@@ -86,19 +86,19 @@ impl SignInSession for Child {
             .expect("capture");
             write_token(&self.0, self.1, "replacement");
             self.0.sealed.notify_one();
-            if self.0.failed.load(Ordering::SeqCst) {
+            if self.0.failed.swap(false, Ordering::SeqCst) {
                 return Err(Failure::Unconfirmed);
             }
             let controls = self.0.clone();
             tokio::select! {
                 ()=stop.cancelled()=>Err(Failure::Rejected),
-                ()=self.0.release.notified()=>Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore),save_guard:Box::pin(async move {
+                ()=self.0.release.notified()=>if self.0.failed.swap(false, Ordering::SeqCst) {Err(Failure::Unconfirmed)} else {Ok(SignInResult{principal:LocalPrincipalDigest::try_from("local".to_owned()).expect("digest"),restore:Some(restore),save_guard:Box::pin(async move {
                     if controls.hold_save.load(Ordering::SeqCst) {
                         controls.saving.notify_one();
                         controls.release_save.notified().await;
                     }
                     Ok(None)
-                })}),
+                })})},
             }
         })
     }
@@ -212,6 +212,8 @@ impl ProfileSignIn for Ports {
 
 #[path = "counting_lane_test.rs"]
 mod counting;
+#[path = "snapshot_size_test.rs"]
+mod snapshot_size;
 
 struct Fixture {
     account: AccountLink,
@@ -221,6 +223,7 @@ struct Fixture {
     controls: Arc<Controls>,
     public: String,
     settlements: BTreeSet<CeremonyIdWire>,
+    outcomes: std::collections::BTreeMap<CeremonyIdWire, OnboardingSettlementWire>,
     _root: Arc<tempfile::TempDir>,
     traffic: counting::Traffic,
 }
@@ -300,6 +303,7 @@ impl Fixture {
             controls,
             public,
             settlements: BTreeSet::new(),
+            outcomes: std::collections::BTreeMap::new(),
             _root: root,
             traffic: Default::default(),
         };
@@ -393,6 +397,8 @@ impl Fixture {
                             self.settlements.insert(r.body.ceremony_id.clone()),
                             "duplicate settlement"
                         );
+                        self.outcomes
+                            .insert(r.body.ceremony_id.clone(), r.body.outcome.clone());
                         accept!(r, SettleMachineOnboardingCeremonyRpc)
                     }
                     _ => panic!("unexpected central call"),
@@ -444,7 +450,8 @@ impl Fixture {
             }
         }
     }
-    async fn stop(self) {
+    /// Shuts the link down and gives the saved Claude accounts it checked.
+    async fn stop(self) -> Vec<AccountProfile> {
         self.controls.hold.store(false, Ordering::SeqCst);
         self.controls.release.notify_waiters();
         self.account.shutdown().await;
@@ -459,6 +466,8 @@ impl Fixture {
             .expect("saved rows");
         let discarded = self.controls.discarded.lock().expect("discard map");
         assert!(saved.iter().all(|p| !discarded.contains(&p.profile_id)));
+        drop(discarded);
+        saved
     }
 }
 
@@ -495,88 +504,8 @@ async fn replacement_does_not_wait_for_discard_and_invalidates_the_old_key() {
     f.stop().await;
 }
 
-#[test]
-fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
-    use hegel::generators as gs;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let mut reached = BTreeSet::new();
-    hegel::Hegel::new(|case| {
-        let actions: Vec<_> = (0..case.draw(gs::integers::<u8>().min_value(2).max_value(10)))
-            .map(|_| case.draw(gs::integers::<u8>().max_value(5)))
-            .collect();
-        runtime.block_on(async {
-            let mut f = Fixture::new().await;
-            let mut challenge = f.start(1).await;
-            let mut serial = 1;
-            for action in actions {
-                reached.insert(action);
-                match action {
-                    0 => {
-                        let envelope =
-                            test_support::answer(&f.public, &challenge.challenge, "one-use")
-                                .expect("seal")
-                                .expect("envelope");
-                        let _ = f
-                            .account
-                            .submit(f.target(), SubmitMachineOnboardingEnvelope { envelope })
-                            .await;
-                    }
-                    1 => {
-                        let _ = f
-                            .account
-                            .cancel(
-                                f.target(),
-                                CancelMachineOnboarding {
-                                    ceremony_id: challenge.ceremony_id.clone(),
-                                },
-                            )
-                            .await;
-                    }
-                    2 => {
-                        serial += 1;
-                        let request = f.begin(serial);
-                        if matches!(
-                            f.account.begin(f.target(), request).await,
-                            Ok(BeginMachineOnboardingReply::Accepted {})
-                        ) {
-                            // An accepted sign-in tells its challenge or its end.
-                            let ceremony = f.begin(serial).ceremony_id;
-                            while !f.settlements.contains(&ceremony) {
-                                f.call_waiting().await;
-                                if let Some(next) = f.pump() {
-                                    challenge = next;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    3 => f.clock.advance(Duration::from_secs(11)).expect("deadline"),
-                    4 => {
-                        f.controls.failed.store(true, Ordering::SeqCst);
-                        f.controls.release.notify_one();
-                    }
-                    _ => {
-                        f.account.registration(None);
-                        tokio::task::yield_now().await;
-                        f.account.registration(Some(f.registration.clone()));
-                    }
-                }
-                // Only mixes the order of the steps; nothing is waited for here.
-                for _ in 0..8 {
-                    f.pump();
-                    tokio::task::yield_now().await;
-                }
-            }
-            f.stop().await;
-        });
-    })
-    .settings(hegel::Settings::new().test_cases(300))
-    .run();
-    assert_eq!(reached.len(), 6);
-}
+#[path = "ceremony_history_test.rs"]
+mod history;
 
 use restore::write_token;
 #[path = "ceremony_restore_test.rs"]

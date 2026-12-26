@@ -56,7 +56,8 @@ pub trait ClaudeManagedAccounts: Send + Sync {
         epoch: DoorEpoch,
         pending: Self::Pending,
     ) -> ClaudePoolFuture<'a, Self::Guard>;
-    /// The durable pin and worker placement are now both visible to observers.
+    /// The create that named this session is over: its durable pin and worker placement are now
+    /// both visible to observers, or it left the session without a place.
     fn create_settled(&self, _session: &SessionRef) {}
     /// The profile a session is durably pinned to, if that profile may still serve
     /// it, with the load the session will hold.
@@ -461,15 +462,23 @@ pub struct ClaudeCreateTicket<D: ClaudeWorkerDoor, P, G> {
 impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeCreateTicket<D, P, G> {
     /// The harness named the session: pin it durably and keep its load while it lives.
     pub async fn settle(self, session: &SessionRef) -> Result<(), ClaudePoolError> {
-        let load = self
-            .pool
-            .accounts
+        let accounts = &self.pool.accounts;
+        let placed = match accounts
             .pin_created(session, self.epoch, self.pending)
-            .await?;
-        self.pool
-            .place_created(session.clone(), self.profile, self.epoch, load)?;
+            .await
+        {
+            Ok(load) => self
+                .pool
+                .place_created(session.clone(), self.profile, self.epoch, load),
+            Err(error) => Err(error),
+        };
+        accounts.create_settled(session);
+        placed
+    }
+
+    /// The harness named the session, and the create failed without keeping it.
+    pub fn abandon(self, session: &SessionRef) {
         self.pool.accounts.create_settled(session);
-        Ok(())
     }
 }
 

@@ -6,7 +6,7 @@ use futures_util::future::BoxFuture;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -171,8 +171,32 @@ pub(crate) struct FakeSignIn {
     pub(crate) next: Mutex<VecDeque<SignInRefusal>>,
     pub(crate) lifetime: Mutex<Duration>,
     pub(crate) portal: Mutex<String>,
+    /// The numbers of the requests under way.
+    pub(crate) asking: Mutex<BTreeSet<usize>>,
     /// `true` lets answers out.
     pub(crate) open: watch::Sender<bool>,
+}
+
+struct UnderWay<'a>(&'a Mutex<BTreeSet<usize>>, usize);
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
+impl FakeSignIn {
+    /// The requests under way for session `number`.
+    pub(crate) fn asking_for(&self, number: u32) -> Vec<usize> {
+        let workspace = standing(number, 1, 1).workspace_id;
+        let asked = self.asked.lock().unwrap();
+        self.asking
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|request| asked[request - 1].session.workspace_id == workspace)
+            .collect()
+    }
 }
 
 impl SessionConnectorTokens for FakeSignIn {
@@ -191,6 +215,8 @@ impl SessionConnectorTokens for FakeSignIn {
                 });
                 asked.len()
             };
+            self.asking.lock().unwrap().insert(number);
+            let _under_way = UnderWay(&self.asking, number);
             self.open.subscribe().wait_for(|open| *open).await.unwrap();
             if let Some(refusal) = self.next.lock().unwrap().pop_front() {
                 return Err(refusal);
@@ -224,6 +250,7 @@ pub(crate) struct Sent {
     /// Who the session of this workspace was when the call went out.
     pub(crate) standing: Option<ConnectorSession>,
     pub(crate) refused: bool,
+    pub(crate) lost: bool,
 }
 
 pub(crate) struct FakePortal {
@@ -275,6 +302,7 @@ impl ConnectorPortal for FakePortal {
                 token,
                 standing: self.mac.standing(number),
                 refused: next == Next::Exchange(PortalExchange::CallerRefused),
+                lost: next == Next::Exchange(PortalExchange::AnswerLost),
             });
             match next {
                 Next::Exchange(exchange) => exchange,
@@ -332,6 +360,7 @@ impl Fixture {
             next: Mutex::default(),
             lifetime: Mutex::new(Duration::from_secs(300)),
             portal: Mutex::new(PORTAL.to_owned()),
+            asking: Mutex::default(),
             open: watch::channel(true).0,
         });
         let portal = Arc::new(FakePortal {

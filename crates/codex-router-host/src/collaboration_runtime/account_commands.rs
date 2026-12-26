@@ -47,16 +47,37 @@ impl Unplaced {
         self.0
             .insert(String::from(target.session_id.clone()), (target, names));
     }
+    /// Gives the list that can be placed now, and keeps the one that still can be later.
+    fn decide(
+        &mut self,
+        placement: Placement,
+        create_settled: bool,
+        target: Target,
+        names: Vec<String>,
+    ) -> Option<(AccountProfileId, workspace_ids::WorkspaceId, Vec<String>)> {
+        match placement {
+            Placement::Placed(profile, workspace) => return Some((profile, workspace, names)),
+            // The create is over and left no session, so nothing will ever place this list.
+            Placement::NotStored if create_settled => {}
+            Placement::NotStored | Placement::Waiting => self.retain_latest(target, names),
+            Placement::Discard => {}
+        }
+        None
+    }
 }
 
 enum Placement {
+    /// The store has no such session, yet or for good.
+    NotStored,
     Waiting,
     Discard,
     Placed(AccountProfileId, workspace_ids::WorkspaceId),
 }
 
-async fn placement(runtime: &HarnessAccountsRuntime, target: &Target) -> Placement {
-    let pins = &runtime.pins;
+async fn placement(
+    pins: &crate::session_account_pin_store::ProviderSessionAccountPinStore,
+    target: &Target,
+) -> Placement {
     let mut store = pins.store.lock().await;
     let profile = match store.saved_session_path(target).await {
         Ok(Some(SavedSessionPath::Account(recorded))) => {
@@ -67,7 +88,8 @@ async fn placement(runtime: &HarnessAccountsRuntime, target: &Target) -> Placeme
             profile
         }
         Ok(Some(SavedSessionPath::BeforeAccounts)) => return Placement::Discard,
-        Ok(None) | Err(_) => return Placement::Waiting,
+        Ok(None) => return Placement::NotStored,
+        Err(_) => return Placement::Waiting,
     };
     match store.provider_registration_state(target).await {
         Ok(Some(ProviderRegistrationState::Registered { attachment, .. }))
@@ -135,6 +157,7 @@ pub(super) fn install_commands(
             let Some(event) = event else { break };
             #[cfg(feature = "runtime-test-support")]
             let observed=matches!(&event,Update::List(..));
+            let create_settled=matches!(&event,Update::Settled(_));
             let updates=match event {
                 Update::List(target,names)=>{
                     pending.take(&String::from(target.session_id.clone()));
@@ -149,13 +172,10 @@ pub(super) fn install_commands(
                 }
             };
             for (target,names) in updates {
-                match placement(&runtime,&target).await {
-                    Placement::Placed(profile,workspace)=>{
-                        let Some(link)=link.upgrade() else {return Ok(())};
-                        link.commands(profile,workspace,names);
-                    }
-                    Placement::Waiting=>pending.retain_latest(target,names),
-                    Placement::Discard=>{}
+                let placement=placement(&runtime.pins,&target).await;
+                if let Some((profile,workspace,names))=pending.decide(placement,create_settled,target,names) {
+                    let Some(link)=link.upgrade() else {return Ok(())};
+                    link.commands(profile,workspace,names);
                 }
             }
             #[cfg(feature = "runtime-test-support")]

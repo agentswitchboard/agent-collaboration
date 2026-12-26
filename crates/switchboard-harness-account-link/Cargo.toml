@@ -35,6 +35,8 @@ workspace-ids.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+reach-test-support.workspace = true
+tracing-subscriber.workspace = true
 switchboard-central-link = { workspace = true, features = ["call-lane-test-support"] }
 switchboard-message-system = { workspace = true, features = ["call-lane-test-support"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

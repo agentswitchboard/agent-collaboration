@@ -83,13 +83,14 @@ pub fn failing_upgrade(original: sqlx::migrate::Migrator) -> sqlx::migrate::Migr
     Migrator::with_migrations(migrations)
 }
 
-/// The Central schema shipped in v0.1.254, without test-only probe tables.
+/// The Central schema of a release whose last migration was `last`, without test-only probe
+/// tables: 37 for v0.1.254, 40 for v0.1.256.
 #[cfg(feature = "test-support")]
-pub fn central_v0_1_254_migrator() -> sqlx::migrate::Migrator {
+pub fn released_central_migrator(last: i64) -> sqlx::migrate::Migrator {
     sqlx::migrate::Migrator::with_migrations(
         sqlx::migrate!("migrations/central")
             .iter()
-            .filter(|migration| migration.version <= 37)
+            .filter(|migration| migration.version <= last)
             .cloned()
             .collect(),
     )

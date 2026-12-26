@@ -22,6 +22,15 @@ use switchboard_account_contracts::{AccountHarnessKind, CeremonyId, ExhaustionSc
 use switchboard_message_system::harness_accounts::AccountRegistration;
 
 use crate::publisher_state::{CHECK_INTERVAL, Publisher, Trigger};
+
+/// Central checks the key first and then measures and stores the snapshot without it.
+fn fits_central(snapshot: &mut MachineHarnessSnapshotWire) -> bool {
+    let key = snapshot.handoff_key.take();
+    let fits = serde_json::to_vec(&*snapshot).is_ok_and(|bytes| harness_snapshot_fits(bytes.len()));
+    snapshot.handoff_key = key;
+    fits
+}
+
 impl Service {
     fn public_key(
         &self,
@@ -115,7 +124,7 @@ impl Service {
 
     // None ends this link. A successful publish is the only reason a
     // completed check should schedule a follow-up.
-    async fn publish_sample(
+    pub(crate) async fn publish_sample(
         &self,
         link: &AccountRegistration,
         publisher: &mut Publisher,
@@ -134,7 +143,7 @@ impl Service {
             self.retry_snapshot(link, publisher, kind)?;
             return Some(false);
         };
-        if !serde_json::to_vec(&snapshot).is_ok_and(|bytes| harness_snapshot_fits(bytes.len())) {
+        if !fits_central(&mut snapshot) {
             for profile in &mut snapshot.profiles {
                 profile.extension_discoveries.clear();
             }

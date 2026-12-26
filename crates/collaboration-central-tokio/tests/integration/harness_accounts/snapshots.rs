@@ -200,13 +200,28 @@ async fn snapshot_pages_skip_damage_without_stopping_or_repeating() {
 }
 
 #[tokio::test]
-async fn central_0037_keeps_enrollment_and_workspace_access_through_0041() {
-    use fleet_storage_schema::workspace_migrations::central_v0_1_254_migrator;
-    let prior = Fixture::open(tempfile::tempdir().unwrap(), central_v0_1_254_migrator());
+async fn released_central_0_1_254_keeps_enrollment_and_workspace_access_through_0041() {
+    keeps_enrollment_and_workspace_access(37).await;
+}
+
+#[tokio::test]
+async fn released_central_0_1_256_keeps_enrollment_and_workspace_access_through_0041() {
+    keeps_enrollment_and_workspace_access(40).await;
+}
+
+/// `last` is the last migration of the release that filled the store.
+async fn keeps_enrollment_and_workspace_access(last: i64) {
+    use fleet_storage_schema::workspace_migrations::released_central_migrator;
+    let prior = Fixture::open(
+        tempfile::tempdir().unwrap(),
+        released_central_migrator(last),
+    );
     prior.seed().await;
     assert_eq!(
-        prior.scalar("SELECT count(*) FROM _sqlx_migrations").await,
-        37
+        prior
+            .scalar("SELECT max(version) FROM _sqlx_migrations")
+            .await,
+        last
     );
     prior.close().await;
 
@@ -267,5 +282,63 @@ async fn central_0037_keeps_enrollment_and_workspace_access_through_0041() {
             }
         );
     }
+    f.close().await;
+}
+
+/// A snapshot that is stored in exactly `bytes`, sent with the key that is taken off first.
+fn sized(revision: u32, bytes: usize) -> MachineHarnessSnapshotWire {
+    let make = |padding: usize| -> MachineHarnessSnapshotWire {
+        let mut body = serde_json::to_value(snapshot("codex", revision)).unwrap();
+        body["profiles"] = json!([{
+            "profileId": id(90), "principalSlotId": null, "label": "one", "harness": "codex",
+            "ownerPersonId": id(5), "authMethod": "oauth",
+            "extensionDiscoveries": [{
+                "workspaceId": id(6), "bundleRevision": 1, "writtenState": "projected",
+                "discoveryStatus": "unchecked", "expectedSkillNames": ["demo"],
+                "discoveredSkillNames": [], "missingSkillNames": ["demo"],
+                "observedAtMs": null, "errorCode": "x".repeat(padding),
+            }],
+            "adminStatus": "enabled", "healthState": "healthy",
+            "principalState": "authenticated", "runtimeState": "ready",
+            "creditPolicy": "disallow", "creditsSummary": { "kind": "none" },
+            "creditsBlockedByPolicy": false, "weeklyQuotaFloorBps": null, "windows": [],
+            "ineligibilityReason": null,
+            "load": {
+                "activeSessions": 0, "inFlightReservations": 0, "fiveMinLoadUnits": 0,
+                "runRateBpsPerHour": null, "confidence": "unknown",
+            },
+        }]);
+        parse(body)
+    };
+    let encoded =
+        |snapshot: &MachineHarnessSnapshotWire| serde_json::to_vec(snapshot).unwrap().len();
+    let mut sized = make(bytes - encoded(&make(0)));
+    assert_eq!(encoded(&sized), bytes);
+    sized.handoff_key = Some(key(7));
+    sized
+}
+
+#[tokio::test]
+async fn a_snapshot_of_exactly_the_limit_is_kept_and_one_byte_more_is_refused() {
+    let f = Fixture::ready().await;
+    assert_eq!(
+        publish(&f, sized(1, MAX_HARNESS_SNAPSHOT_BYTES)).await,
+        ResultWire::Accepted {}
+    );
+    assert_eq!(
+        publish(&f, sized(2, MAX_HARNESS_SNAPSHOT_BYTES + 1)).await,
+        ResultWire::Refused {
+            reason: PublishMachineHarnessSnapshotRefusal::InvalidSnapshot {},
+        }
+    );
+    let (revision, bytes) = (
+        "SELECT snapshot_revision FROM machine_harness_snapshots",
+        "SELECT length(CAST(snapshot_json AS BLOB)) FROM machine_harness_snapshots",
+    );
+    assert_eq!(f.scalar(revision).await, 1);
+    assert_eq!(
+        f.scalar(bytes).await,
+        i64::try_from(MAX_HARNESS_SNAPSHOT_BYTES).unwrap()
+    );
     f.close().await;
 }
