@@ -151,12 +151,21 @@ async fn serve_link(
         reads,
         &state,
         runtime,
-        connection,
-        welcome,
-        vocabulary,
-        registration,
+        MachineLinkSession {
+            connection,
+            welcome,
+            vocabulary,
+            registration,
+        },
     ));
     link_reader::drain_on_close(read, dispatch, read_closed).await;
+}
+
+struct MachineLinkSession {
+    connection: ValidatedMachineConnection,
+    welcome: LinkFrame,
+    vocabulary: MacVocabulary,
+    registration: crate::machine_push_registry::MachinePushRegistration,
 }
 
 async fn dispatch_machine_frames(
@@ -164,11 +173,14 @@ async fn dispatch_machine_frames(
     reads: link_reader::MachineReads,
     state: &Arc<LinkState>,
     runtime: Arc<Runtime>,
-    mut connection: ValidatedMachineConnection,
-    welcome: LinkFrame,
-    vocabulary: MacVocabulary,
-    mut registration: crate::machine_push_registry::MachinePushRegistration,
+    session: MachineLinkSession,
 ) {
+    let MachineLinkSession {
+        mut connection,
+        welcome,
+        vocabulary,
+        mut registration,
+    } = session;
     let link_reader::MachineReads {
         mut incoming,
         closed: read_closed,

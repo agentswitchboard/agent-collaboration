@@ -25,6 +25,11 @@ to a Mac:
 4. Extend the downgrade reachability checks in `mac_vocabulary_downgrade_samples_test.rs` so
    every newly added word is exercised in every wire location where it can stand.
 
+**Never overwrite a released snapshot.** Once a vocabulary number has been
+shipped in a release, its `mac-vocabulary-<N>.json` file is frozen and must
+never be written again. `BLESS_MAC_VOCABULARY_SCHEMA=1` is only for writing
+the snapshot of a number that no release has yet.
+
 ## What JSON Schema cannot see (manual check required)
 
 JSON Schema checks enum variants, struct fields, tag names, and

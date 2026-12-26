@@ -112,9 +112,6 @@ pub(crate) fn adapt_for_reader<'a>(
 ) -> Cow<'a, LinkFrame> {
     match reader {
         EgressReader::Person => Cow::Borrowed(frame),
-        EgressReader::Mac(vocabulary) if vocabulary >= MacVocabulary::CURRENT => {
-            Cow::Borrowed(frame)
-        }
         EgressReader::Mac(vocabulary) => match downgrade::adapt_link_frame(frame, vocabulary) {
             Some(adapted) => Cow::Owned(adapted),
             None => Cow::Borrowed(frame),

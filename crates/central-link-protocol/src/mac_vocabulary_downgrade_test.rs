@@ -1,23 +1,30 @@
 //! Check C.2: Fixed-seed Hegel generation over every `ToRouter` frame, every
 //! Mac `CentralCallReply`, every production `MacCall`, and every downgrade
-//! table row in every wire location where it can stand.
+//! table row in every wire location where it can stand, plus schema-diff
+//! completeness and fixed-number downgrade step proofs.
 
 #[path = "mac_vocabulary_downgrade_samples_test.rs"]
 mod downgrade_samples;
 #[path = "mac_vocabulary_samples_test.rs"]
 mod samples;
+#[path = "mac_vocabulary_schema_diff_test.rs"]
+mod schema_diff;
 
 use std::collections::BTreeMap;
 
+use fleet_rpc::Envelope;
 use hegel::{Hegel, Settings, TestCase, generators as gs};
-use serde_json::Value;
+use serde_json::{Value, json};
 use workspace_model::{
     WorkspaceAnswer, WorkspaceResult,
     central_mail::{
         CentralMailRefusal, CentralMailResult, MessageBody, MessageOutcome, MessageRefusal,
         MessageStatus,
     },
-    s4a_wake_wire::{FirstFireResult, WakeAnswer, WakeErrorCode, WakeOperationStatus, WakeResult},
+    s4a_wake_wire::{
+        FirstFireResult, WakeAnswer, WakeCommandReply, WakeErrorCode, WakeOperationError,
+        WakeOperationStatus, WakeRequestSubject, WakeResult,
+    },
     s4b_schedule_wire::{MissedReason, ScheduleAnswer, ScheduleErrorCode, ScheduleResult},
 };
 
@@ -25,22 +32,30 @@ use self::{
     downgrade_samples::downgrade_sample,
     samples::{SampleIds, baseline_sample},
 };
-use super::schema_tests::load_validator;
+use super::{
+    downgrade::adapt_link_frame_for_number,
+    schema_tests::{load_schema, load_validator},
+};
 use crate::{
-    CentralCallReply, DataFrame, DeliveryMessage, EgressReader, FrameDirection, LinkCallRefusal,
-    LinkFrame, MacVocabulary, ReplyPayload, RequestRefusal, RequestStatusAnswer, TypedCallResult,
-    decode_text, encode_central_egress, encode_text,
+    CentralCallReply, CorrelationId, DataFrame, DeliveryMessage, EgressReader, FrameDirection,
+    LinkCallRefusal, LinkFrame, MacVocabulary, ReplyPayload, RequestRefusal, RequestStatusAnswer,
+    TypedCallResult, decode_text, encode_central_egress, encode_text,
 };
 
 const TOTAL_VARIANTS: usize = 56;
+const FIRST_DOWNGRADE_VARIANT: usize = 40;
+
+fn sample_frame_with_ids(ids: &SampleIds, variant: usize) -> (&'static str, LinkFrame) {
+    if variant < FIRST_DOWNGRADE_VARIANT {
+        baseline_sample(ids, variant)
+    } else {
+        downgrade_sample(ids, variant)
+    }
+}
 
 fn sample_frame(case: &TestCase, variant: usize) -> (&'static str, LinkFrame) {
     let ids = SampleIds::draw(case);
-    if variant < 40 {
-        baseline_sample(&ids, variant)
-    } else {
-        downgrade_sample(&ids, variant)
-    }
+    sample_frame_with_ids(&ids, variant)
 }
 
 fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
@@ -103,7 +118,7 @@ fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
         "downgrade:missed_reason_in_runs_listed" => assert!(matches!(
             decoded,
             LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
-                if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::ScheduleCommand(envelope) } if matches!(&envelope.body.result, ScheduleResult::Answered(ScheduleAnswer::RunsListed { runs, .. }) if runs.len() == 1 && runs[0].missed_reason() == Some(MissedReason::SessionGone)))
+                if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::ScheduleCommand(envelope) } if matches!(&envelope.body.result, ScheduleResult::Answered(ScheduleAnswer::RunsListed { runs, .. }) if matches!(runs.as_slice(), [run] if run.missed_reason() == Some(MissedReason::SessionGone))))
         )),
         "downgrade:missed_reason_in_run_shown" => assert!(matches!(
             decoded,
@@ -185,5 +200,171 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
     );
     for (label, count) in &counts {
         assert!(*count > 0, "zero coverage for {label}");
+    }
+}
+
+#[test]
+fn downgrade_step_below_one_keeps_every_v1_word_and_answer_for_explicit_number_one() {
+    let ids = SampleIds::fixed();
+    for variant in FIRST_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+        assert_eq!(
+            adapt_link_frame_for_number(&frame, 1),
+            None,
+            "explicit vocabulary 1 must keep `{label}` untouched even if CURRENT rises"
+        );
+        let downgraded = adapt_link_frame_for_number(&frame, 0)
+            .unwrap_or_else(|| panic!("explicit vocabulary 0 must downgrade `{label}`"));
+        assert_expected_v0_translation(label, &downgraded);
+    }
+}
+
+#[test]
+fn downgrade_step_below_one_translates_nested_applied_wake_operation_failure() {
+    let ids = SampleIds::fixed();
+    let correlation_id: CorrelationId = ids.id.parse().unwrap();
+    let org = serde_json::from_value(json!(ids.org)).unwrap();
+    let outer_op = serde_json::from_value(json!(ids.other)).unwrap();
+    let inner_op = serde_json::from_value(json!(ids.id)).unwrap();
+    let subject: WakeRequestSubject = serde_json::from_value(json!({
+        "kind": "operationShow",
+        "operationId": ids.other,
+        "wakeId": null,
+        "deliveryId": null,
+        "listFilter": null,
+        "page": null
+    }))
+    .unwrap();
+    let error: WakeOperationError = serde_json::from_value(json!({
+        "code": "recipientSessionClosed",
+        "stage": "admission",
+        "class": { "kind": "invalidRequest", "field": "target" },
+        "wakeId": null,
+        "deliveryId": null,
+        "operationId": ids.id,
+        "whatChanged": "nothing",
+        "nextAction": "fixRequest"
+    }))
+    .unwrap();
+    // Constructed directly as Rust types because WakeAnswer::OperationShown's
+    // recorded_operation_id() is None (so WakeCommandReply::Deserialize rejects
+    // nested OperationShown inside Applied); this proves the defensive
+    // Applied { answer } downgrade branch works if it is ever reached.
+    let frame = LinkFrame::Data(DataFrame::CentralCallReply {
+        correlation_id,
+        result: Box::new(TypedCallResult::Answered {
+            reply: CentralCallReply::WakeCommand(Envelope {
+                target: org,
+                body: WakeCommandReply {
+                    subject,
+                    result: WakeResult::Answered(WakeAnswer::OperationShown {
+                        operation_id: outer_op,
+                        status: WakeOperationStatus::Applied {
+                            answer: Box::new(WakeAnswer::OperationShown {
+                                operation_id: inner_op,
+                                status: WakeOperationStatus::Failed {
+                                    error: Box::new(error),
+                                },
+                            }),
+                        },
+                    }),
+                },
+            }),
+        }),
+    });
+
+    assert_eq!(adapt_link_frame_for_number(&frame, 1), None);
+    let downgraded = adapt_link_frame_for_number(&frame, 0)
+        .expect("v0 must translate nested Applied { answer } failure");
+    assert!(matches!(
+        &downgraded,
+        LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
+            if matches!(
+                result.as_ref(),
+                TypedCallResult::Answered { reply: CentralCallReply::WakeCommand(envelope) }
+                    if matches!(
+                        &envelope.body.result,
+                        WakeResult::Answered(WakeAnswer::OperationShown {
+                            status: WakeOperationStatus::Applied { answer },
+                            ..
+                        }) if matches!(
+                            answer.as_ref(),
+                            WakeAnswer::OperationShown {
+                                status: WakeOperationStatus::Failed { error },
+                                ..
+                            } if error.code == WakeErrorCode::RecipientSessionMissing
+                        )
+                    )
+            )
+    ));
+
+    let (text, oversized) = encode_central_egress(&frame, EgressReader::Mac(MacVocabulary::V0))
+        .unwrap()
+        .into_parts();
+    assert_eq!(oversized, None);
+    let wire: Value = serde_json::from_str(&text).unwrap();
+    let v0_validator = load_validator(0);
+    if let Err(err) = v0_validator.validate(&wire) {
+        panic!("nested Applied downgrade failed mac-vocabulary-0.json: {err}\nwire: {text}");
+    }
+}
+
+#[test]
+fn stored_schema_diffs_are_covered_by_samples() {
+    let ids = SampleIds::fixed();
+    let sample_values: Vec<(&'static str, Value)> = (0..TOTAL_VARIANTS)
+        .filter_map(|variant| {
+            let (label, frame) = sample_frame_with_ids(&ids, variant);
+            let text = encode_text(&frame, FrameDirection::ToRouter).unwrap();
+            if text == "pong" {
+                return None;
+            }
+            let value: Value = serde_json::from_str(&text).unwrap();
+            Some((label, value))
+        })
+        .collect();
+
+    for number in 1..=MacVocabulary::CURRENT.number() {
+        let prev = load_schema(number - 1);
+        let curr = load_schema(number);
+        let added = schema_diff::diff_added_entries(&prev, &curr);
+        if number == 1 {
+            let expected: Vec<String> = vec![
+                "CentralMailRefusal:const:recipientSessionClosed".to_owned(),
+                "MacCentralCallReply:const:closeSession".to_owned(),
+                "MacCentralCallReply:const:listClosedMachineSessions".to_owned(),
+                "MacCentralCallReply:const:reopenSession".to_owned(),
+                "MessageRefusal:enum:sessionClosed".to_owned(),
+                "MissedReason:enum:sessionClosed".to_owned(),
+                "ScheduleErrorCode:enum:recipientSessionClosed".to_owned(),
+                "WakeErrorCode:enum:recipientSessionClosed".to_owned(),
+            ];
+            let actual: Vec<String> = added.iter().map(schema_diff::AddedEntry::label).collect();
+            assert_eq!(
+                actual, expected,
+                "schema diff (0 -> 1) must find exactly the five words and three answers"
+            );
+        }
+
+        let mut missing = Vec::new();
+        for entry in &added {
+            let pruned = schema_diff::prune_entry(&curr, entry);
+            let validator = jsonschema::validator_for(&pruned).unwrap_or_else(|error| {
+                panic!(
+                    "failed to compile pruned schema for {}: {error}",
+                    entry.label()
+                )
+            });
+            let covered = sample_values
+                .iter()
+                .any(|(_, value)| !validator.is_valid(value));
+            if !covered {
+                missing.push(entry.label());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "schema {number} added entries with no covering sample in mac_vocabulary_downgrade_samples_test.rs: {missing:?}"
+        );
     }
 }

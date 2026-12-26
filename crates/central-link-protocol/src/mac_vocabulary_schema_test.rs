@@ -16,6 +16,7 @@ fn canonicalize(value: Value) -> Value {
         Value::Object(map) => {
             let mut entries: Vec<(String, Value)> = map
                 .into_iter()
+                .filter(|(key, value)| !(key == "description" && value.is_string()))
                 .map(|(key, value)| (key, canonicalize(value)))
                 .collect();
             entries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -36,12 +37,17 @@ pub(super) fn snapshot_path(number: u16) -> PathBuf {
         .join(format!("mac-vocabulary-{number}.json"))
 }
 
-pub(super) fn load_validator(number: u16) -> jsonschema::Validator {
+pub(super) fn load_schema(number: u16) -> Value {
     let path = snapshot_path(number);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-    let schema: Value = serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("invalid JSON in {}: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("invalid JSON in {}: {error}", path.display()))
+}
+
+pub(super) fn load_validator(number: u16) -> jsonschema::Validator {
+    let path = snapshot_path(number);
+    let schema = load_schema(number);
     jsonschema::validator_for(&schema)
         .unwrap_or_else(|error| panic!("invalid JSON Schema in {}: {error}", path.display()))
 }
@@ -74,6 +80,20 @@ fn mac_vocabulary_snapshot_matches_current_code() {
          2) store snapshots/mac-vocabulary-<CURRENT>.json (BLESS_MAC_VOCABULARY_SCHEMA=1), \
          3) add the older word for every prior vocabulary number in mac_vocabulary_downgrade.rs."
     );
+
+    for number in 0..=current {
+        let path = snapshot_path(number);
+        let raw_text = std::fs::read_to_string(&path).unwrap();
+        let parsed: Value = serde_json::from_str(&raw_text).unwrap();
+        let mut canonical_text = serde_json::to_string_pretty(&canonicalize(parsed)).unwrap();
+        canonical_text.push('\n');
+        assert_eq!(
+            raw_text,
+            canonical_text,
+            "stored snapshot {} must stay canonical (sorted keys, no string description annotations)",
+            path.display()
+        );
+    }
 }
 
 #[test]

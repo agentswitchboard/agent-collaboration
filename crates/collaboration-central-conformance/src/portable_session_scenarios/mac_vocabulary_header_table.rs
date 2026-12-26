@@ -12,6 +12,12 @@ use crate::{
     },
 };
 
+struct HeaderCase {
+    label: &'static str,
+    headers: &'static [(&'static str, &'static str)],
+    expects_v1: bool,
+}
+
 /// Verifies the full header-parsing table on the real host:
 /// missing, 0, 1, higher, too long, `+1`, with a space, rubbish, twice.
 pub async fn run_mac_vocabulary_header_table(fixture: &impl PortableSessionFixture) -> Result<()> {
@@ -47,27 +53,63 @@ pub async fn run_mac_vocabulary_header_table(fixture: &impl PortableSessionFixtu
     drop(setup_socket);
 
     let now = utc(fixture.now_seconds())?;
-    let h = MAC_VOCABULARY_HEADER;
-    let cases: &[(&str, &[(&str, &str)], bool)] = &[
-        ("missing", &[], false),
-        ("zero", &[(h, "0")], false),
-        ("one", &[(h, "1")], true),
-        ("higher", &[(h, "2")], true),
-        ("too_long", &[(h, "999999999999999999999999999999")], true),
-        ("plus_one", &[(h, "+1")], false),
-        ("with_space", &[(h, "1 0")], false),
-        ("rubbish", &[(h, "rubbish")], false),
-        ("twice", &[(h, "1"), (h, "1")], false),
+    const H: &str = MAC_VOCABULARY_HEADER;
+    let cases = [
+        HeaderCase {
+            label: "missing",
+            headers: &[],
+            expects_v1: false,
+        },
+        HeaderCase {
+            label: "zero",
+            headers: &[(H, "0")],
+            expects_v1: false,
+        },
+        HeaderCase {
+            label: "one",
+            headers: &[(H, "1")],
+            expects_v1: true,
+        },
+        HeaderCase {
+            label: "higher",
+            headers: &[(H, "2")],
+            expects_v1: true,
+        },
+        HeaderCase {
+            label: "too_long",
+            headers: &[(H, "999999999999999999999999999999")],
+            expects_v1: true,
+        },
+        HeaderCase {
+            label: "plus_one",
+            headers: &[(H, "+1")],
+            expects_v1: false,
+        },
+        HeaderCase {
+            label: "with_space",
+            headers: &[(H, "1 0")],
+            expects_v1: false,
+        },
+        HeaderCase {
+            label: "rubbish",
+            headers: &[(H, "rubbish")],
+            expects_v1: false,
+        },
+        HeaderCase {
+            label: "twice",
+            headers: &[(H, "1"), (H, "1")],
+            expects_v1: false,
+        },
     ];
 
-    for (index, (label, headers, expects_v1)) in cases.iter().enumerate() {
+    for (index, case) in cases.iter().enumerate() {
         let mut socket = fixture
-            .connect_machine_with_headers(&peer_mac.bearer, headers)
+            .connect_machine_with_headers(&peer_mac.bearer, case.headers)
             .await?;
         let key = 0xf420 + u32::try_from(index)? * 2;
         let reply =
-            send_direct_mail(&mut socket, &sender, &target.address, label, now, key).await?;
-        let expected = if *expects_v1 {
+            send_direct_mail(&mut socket, &sender, &target.address, case.label, now, key).await?;
+        let expected = if case.expects_v1 {
             CentralMailResult::Refused(CentralMailRefusal::RecipientSessionClosed {
                 target: target.address.clone(),
             })
@@ -78,7 +120,8 @@ pub async fn run_mac_vocabulary_header_table(fixture: &impl PortableSessionFixtu
         };
         assert_eq!(
             reply, expected,
-            "header table case `{label}` ({headers:?}) returned wrong vocabulary refusal"
+            "header table case `{}` ({:?}) returned wrong vocabulary refusal",
+            case.label, case.headers
         );
     }
     Ok(())

@@ -29,16 +29,31 @@ use crate::{
 };
 
 pub(super) fn adapt_link_frame(frame: &LinkFrame, vocabulary: MacVocabulary) -> Option<LinkFrame> {
+    adapt_link_frame_for_number(frame, vocabulary.number())
+}
+
+pub(super) fn adapt_link_frame_for_number(frame: &LinkFrame, vocabulary: u16) -> Option<LinkFrame> {
     match frame {
         LinkFrame::Ping | LinkFrame::Pong => None,
-        LinkFrame::Data(data) => adapt_data_frame(data, vocabulary).map(LinkFrame::Data),
+        LinkFrame::Data(data) => adapt_data_frame_for_number(data, vocabulary).map(LinkFrame::Data),
     }
 }
 
-fn adapt_data_frame(frame: &DataFrame, vocabulary: MacVocabulary) -> Option<DataFrame> {
-    if vocabulary >= MacVocabulary::CURRENT {
-        return None;
+fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<DataFrame> {
+    let mut adapted: Option<DataFrame> = None;
+    // Future vocabulary steps stand here in descending number order (e.g.
+    // `if vocabulary < 2 { ... }`), each keyed by a fixed number rather than
+    // `MacVocabulary::CURRENT` so a bump never downgrades newer Macs.
+    if vocabulary < 1 {
+        let current = adapted.as_ref().unwrap_or(frame);
+        if let Some(next) = adapt_data_frame_below_1(current) {
+            adapted = Some(next);
+        }
     }
+    adapted
+}
+
+fn adapt_data_frame_below_1(frame: &DataFrame) -> Option<DataFrame> {
     match frame {
         DataFrame::Reply {
             correlation_id,

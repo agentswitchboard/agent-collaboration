@@ -15,6 +15,16 @@ pub(super) struct SampleIds {
 }
 
 impl SampleIds {
+    pub fn fixed() -> Self {
+        Self {
+            id: "019f0000-0000-7000-8000-000001000001".to_owned(),
+            org: "019f0000-0000-7000-8000-000002000001".to_owned(),
+            machine: "019f0000-0000-7000-8000-000003000001".to_owned(),
+            other: "019f0000-0000-7000-8000-000004000001".to_owned(),
+            ts: "2030-01-01T00:05:00Z".to_owned(),
+        }
+    }
+
     pub fn draw(case: &TestCase) -> Self {
         Self {
             id: uuid(case, 1),

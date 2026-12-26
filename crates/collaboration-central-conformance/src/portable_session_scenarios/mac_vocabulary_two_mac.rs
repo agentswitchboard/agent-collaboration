@@ -381,15 +381,17 @@ async fn check_missed_run_old(
     else {
         return Err("old Mac runsList failed".into());
     };
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].missed_reason(), Some(MissedReason::SessionGone));
+    let [listed_run] = runs.as_slice() else {
+        return Err(format!("old Mac expected 1 missed run, got {}", runs.len()).into());
+    };
+    assert_eq!(listed_run.missed_reason(), Some(MissedReason::SessionGone));
 
     let show_call = ScheduleSessionCall {
         session_id: sender.central_session_id.clone(),
         secret: sender.secret.clone(),
         input: serde_json::from_value(json!({
             "kind": "runShow",
-            "runId": runs[0].run_id()
+            "runId": listed_run.run_id()
         }))?,
     };
     let TypedCallResult::Answered { reply } = reader
@@ -441,15 +443,20 @@ async fn check_missed_run_new(
     else {
         return Err("new Mac runsList failed".into());
     };
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].missed_reason(), Some(MissedReason::SessionClosed));
+    let [listed_run] = runs.as_slice() else {
+        return Err(format!("new Mac expected 1 missed run, got {}", runs.len()).into());
+    };
+    assert_eq!(
+        listed_run.missed_reason(),
+        Some(MissedReason::SessionClosed)
+    );
 
     let show_call = ScheduleSessionCall {
         session_id: sender.central_session_id.clone(),
         secret: sender.secret.clone(),
         input: serde_json::from_value(json!({
             "kind": "runShow",
-            "runId": runs[0].run_id()
+            "runId": listed_run.run_id()
         }))?,
     };
     let TypedCallResult::Answered { reply } =
