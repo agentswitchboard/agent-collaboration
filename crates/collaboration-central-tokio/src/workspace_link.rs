@@ -8,8 +8,8 @@ use axum::{
     routing::any,
 };
 use central_link_protocol::{
-    CentralCall, DataFrame, FrameDirection, LinkFrame, ProtocolError, ReceiptResult,
-    RequestStatusAnswer, decode_text,
+    CentralCall, DataFrame, EgressReader, FrameDirection, LinkFrame, MacVocabulary, ProtocolError,
+    ReceiptResult, RequestStatusAnswer, decode_text,
 };
 use collaboration_central_core::MailReceiptBatchSettlement;
 use collaboration_central_core::{
@@ -110,6 +110,7 @@ async fn serve_link(
     runtime: Arc<Runtime>,
     connection: ValidatedMachineConnection,
     welcome: LinkFrame,
+    vocabulary: MacVocabulary,
 ) {
     // Keep Welcome queued locally until its safety attempt finishes, so observing it is a barrier.
     if let Err(failure) = runtime.recompute_alarm().await {
@@ -152,6 +153,7 @@ async fn serve_link(
         runtime,
         connection,
         welcome,
+        vocabulary,
         registration,
     ));
     link_reader::drain_on_close(read, dispatch, read_closed).await;
@@ -164,6 +166,7 @@ async fn dispatch_machine_frames(
     runtime: Arc<Runtime>,
     mut connection: ValidatedMachineConnection,
     welcome: LinkFrame,
+    vocabulary: MacVocabulary,
     mut registration: crate::machine_push_registry::MachinePushRegistration,
 ) {
     let link_reader::MachineReads {
@@ -176,6 +179,7 @@ async fn dispatch_machine_frames(
         authority_close: &registration.authority_close,
         clock: state.host.link_clock(),
         tasks: &state.tasks,
+        reader: EgressReader::Mac(vocabulary),
         #[cfg(feature = "test-support")]
         pauses: runtime.runtime().pause_points(),
     };

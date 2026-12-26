@@ -214,11 +214,28 @@ impl PortableSessionFixture for WorkerdPortableFixture {
         bearer: &str,
         _capabilities: &[MacCallKind],
     ) -> Result<WebSocket> {
-        let mut socket = self
+        let current = central_link_protocol::MacVocabulary::CURRENT.header_value();
+        self.connect_machine_with_headers(
+            bearer,
+            &[(central_link_protocol::MAC_VOCABULARY_HEADER, current.as_str())],
+        )
+        .await
+    }
+
+    async fn connect_machine_with_headers(
+        &self,
+        bearer: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<WebSocket> {
+        let mut request = self
             .inner
             .client
             .get(self.inner.link_url(self.inner.organization.as_str()))
-            .bearer_auth(bearer)
+            .bearer_auth(bearer);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut socket = request
             .upgrade()
             .send()
             .await?
@@ -499,6 +516,30 @@ async fn workerd_title_update_across_same_enrollment_replacement() -> Result<()>
 async fn workerd_removed_manager_write_refusals() -> Result<()> {
     let mut fixture = WorkerdPortableFixture::start().await?;
     let outcome = run_removed_manager_write_refusals(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_two_mac_vocabulary_downgrade_renewal_and_hibernation() -> Result<()> {
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_two_mac_vocabulary_scenario(
+        &fixture,
+        true,
+        || async {
+            fixture.inner.host.c2_evict(&fixture.inner.organization).await?;
+            Ok(())
+        },
+    )
+    .await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_mac_vocabulary_header_table() -> Result<()> {
+    let fixture = WorkerdPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::header_table::run_mac_vocabulary_header_table(&fixture).await;
     fixture.close().await?;
     outcome
 }

@@ -80,12 +80,53 @@ fn machine_record() -> SocketAttachment {
             "clientId":id(4),"effectiveExpiresAt":2_000_000_000
         }))
         .unwrap(),
+        central_link_protocol::MacVocabulary::V0,
     )
+}
+
+#[test]
+fn v0_1_257_socket_attachment_without_vocabulary_reads_as_v0_and_v0_omits_field() {
+    let legacy_json = serde_json::json!({
+        "authority": {
+            "organizationId": id(2),
+            "machineId": id(1),
+            "enrollmentId": id(3),
+            "clientId": id(4),
+            "effectiveExpiresAt": 2_000_000_000_i64
+        },
+        "registeredRun": null,
+        "mailOffers": { "c": {}, "d": false },
+        "ticketFeedOpen": false,
+        "ticketFeeds": []
+    });
+    let restored: SocketAttachment = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(restored.mac_vocabulary, central_link_protocol::MacVocabulary::V0);
+    let encoded = serde_json::to_value(&restored).unwrap();
+    assert!(
+        encoded.get("macVocabulary").is_none(),
+        "v0 attachment must omit macVocabulary to stay byte-identical: {encoded}"
+    );
+
+    let mut current = restored;
+    current.mac_vocabulary = central_link_protocol::MacVocabulary::CURRENT;
+    let encoded_current = serde_json::to_value(&current).unwrap();
+    assert_eq!(
+        encoded_current.get("macVocabulary"),
+        Some(&serde_json::json!(
+            central_link_protocol::MacVocabulary::CURRENT.number()
+        ))
+    );
+    let restored_current: SocketAttachment = serde_json::from_value(encoded_current).unwrap();
+    assert_eq!(
+        restored_current.mac_vocabulary,
+        central_link_protocol::MacVocabulary::CURRENT
+    );
 }
 
 #[test]
 fn ticket_feed_machine_attachment_fits_full_ledgers() {
     let mut record = machine_record();
+    record.mac_vocabulary = central_link_protocol::MacVocabulary::CURRENT;
     let run = id(5).parse::<workspace_ids::RouterRunId>().unwrap();
     record.registered_run = Some(run.clone());
     record
@@ -161,6 +202,7 @@ fn ticket_feed_machine_attachment_fits_full_ledgers() {
     );
     assert!(bytes.len() < 16 * 1024);
     let restored: SocketAttachment = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(restored.mac_vocabulary, record.mac_vocabulary);
     assert_eq!(restored.pending_mail_drains, record.pending_mail_drains);
     assert_eq!(restored.ticket_feeds, record.ticket_feeds);
 }

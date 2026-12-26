@@ -1,0 +1,39 @@
+# Mac Wire Vocabulary Snapshots
+
+Each `mac-vocabulary-<N>.json` file records the canonical JSON Schema of every
+`ToRouter` production frame Central can send to a Mac at `MacVocabulary(N)`:
+
+- `mac-vocabulary-0.json`: what `v0.1.256` Macs read. Generated once from tag
+  `v0.1.256` using the same `MacToRouterFrame` projection (`ToRouter`
+  `DataFrame` variants, `RegisterRun` + `MacWorkReply` answers, production
+  `MacCall` requests without `test-support` calls).
+- `mac-vocabulary-1.json`: what `v0.1.257+` Macs read (adds closed-session
+  words and `closeSession` / `reopenSession` / `listClosedMachineSessions`
+  replies).
+
+## When `mac_vocabulary_snapshot_matches_current_code` fails
+
+If a change adds a new word, enum variant, or field to a frame Central can send
+to a Mac:
+
+1. Increment `MacVocabulary::CURRENT` in `crates/central-link-protocol/src/mac_vocabulary.rs`.
+2. Add the downgrade rule(s) in `mac_vocabulary.rs` so every older vocabulary
+   number receives only words and fields its stored snapshot accepts.
+3. Generate and commit `snapshots/mac-vocabulary-<CURRENT>.json` (using
+   `BLESS_MAC_VOCABULARY_SCHEMA=1`).
+4. Extend the downgrade reachability checks in `mac_vocabulary_test.rs` so
+   every newly added word is exercised in every wire location where it can stand.
+
+## What JSON Schema cannot see (manual check required)
+
+JSON Schema checks enum variants, struct fields, tag names, and
+`additionalProperties: false`, but **cannot** detect a custom `Deserialize` or
+`TryFrom` reader constraint that got wider on Central (for example: a longer
+title limit, a larger attempt count, a relaxed string format, or a changed
+cross-field rule in `ScheduleOperationError`, `WakeOperationError`,
+`ScheduleRunSummaryView`, `ApprovalWindow`, or `TimeLeft`).
+
+Whenever you change a custom `Deserialize` or `TryFrom` implementation for any
+type reachable from a `ToRouter` frame, check by hand whether an older Mac's
+reader accepts every value Central can now emit. If not, bump
+`MacVocabulary::CURRENT` and downgrade the value for older Macs.
