@@ -73,7 +73,9 @@ pub enum ApprovalOfferMissCause {
     NotPermitted,
     SessionProofNotAccepted,
     CentralFault,
-    AuthorityLapsed,
+    AuthorityLapsed {
+        cause: central_link_protocol::MachineLinkCloseCode,
+    },
     HolderNotReady,
     StopOwed,
     NotHere,
@@ -87,29 +89,28 @@ pub enum ApprovalEndingKind {
     TimedOut,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ApprovalDeliveryStoreCause {
-    Unavailable,
-    AnswerLost,
-    Corrupt,
-    AlarmUnpublishable,
+/// Why the Mac's answer could not be saved.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ApprovalAnswerSaveCause {
+    /// The store's own failure, which names the damaged column or the refused alarm.
+    Store(central_storage::StoreFailure),
     GuardChanged,
     LifecycleRefused,
     LoanWiringFault,
     CustodyMismatch,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApprovalDeliveryFaultKind {
     ConflictingEnding {
         ending: ApprovalEndingKind,
     },
     SaveFailed {
         attempt: u8,
-        cause: ApprovalDeliveryStoreCause,
+        cause: ApprovalAnswerSaveCause,
     },
     ReconcileFailed {
-        cause: ApprovalDeliveryStoreCause,
+        cause: central_storage::StoreFailure,
     },
 }
 

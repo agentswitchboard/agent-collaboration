@@ -556,9 +556,7 @@ where
                             request_id: request.request_id().clone(),
                             fault: fleet_contracts::ApprovalDeliveryFaultKind::SaveFailed {
                                 attempt: save,
-                                cause: crate::approval_round::dispatch_failure_store_cause(
-                                    &failure,
-                                ),
+                                cause: crate::approval_round::answer_save_cause(failure),
                             },
                         },
                     );
@@ -581,7 +579,7 @@ where
                                     request_id: request.request_id().clone(),
                                     fault:
                                         fleet_contracts::ApprovalDeliveryFaultKind::ReconcileFailed {
-                                            cause: crate::approval_round::store_failure_cause(&error),
+                                            cause: error,
                                         },
                                 },
                             );

@@ -81,38 +81,25 @@ pub(crate) fn refusal_miss_cause(
         Refusal::NotPermitted => Cause::NotPermitted,
         Refusal::SessionProofNotAccepted => Cause::SessionProofNotAccepted,
         Refusal::CentralFault => Cause::CentralFault,
-        Refusal::AuthorityLapsed { .. } => Cause::AuthorityLapsed,
+        Refusal::AuthorityLapsed { cause } => Cause::AuthorityLapsed { cause },
     }
 }
 
-pub(crate) fn store_failure_cause(
-    failure: &central_storage::StoreFailure,
-) -> fleet_contracts::ApprovalDeliveryStoreCause {
-    use central_storage::StoreFailure;
-    use fleet_contracts::ApprovalDeliveryStoreCause as Cause;
-    match failure {
-        StoreFailure::Unavailable => Cause::Unavailable,
-        StoreFailure::AnswerLost => Cause::AnswerLost,
-        StoreFailure::Corrupt { .. } => Cause::Corrupt,
-        StoreFailure::AlarmUnpublishable { .. } => Cause::AlarmUnpublishable,
-    }
-}
-
-pub(crate) fn dispatch_failure_store_cause(
-    failure: &crate::approval_dispatch::ApprovalDispatchFailure,
-) -> fleet_contracts::ApprovalDeliveryStoreCause {
+pub(crate) fn answer_save_cause(
+    failure: crate::approval_dispatch::ApprovalDispatchFailure,
+) -> fleet_contracts::ApprovalAnswerSaveCause {
     use crate::{
         ApprovalTransactionFailure, OrganizationLoanFailure,
         approval_dispatch::ApprovalDispatchFailure,
     };
     use fleet_approvals::ApprovalApplyFailure;
-    use fleet_contracts::ApprovalDeliveryStoreCause as Cause;
+    use fleet_contracts::ApprovalAnswerSaveCause as Cause;
     match failure {
         ApprovalDispatchFailure::Transaction(
             ApprovalTransactionFailure::Store(store)
             | ApprovalTransactionFailure::Loan(OrganizationLoanFailure::Store(store))
             | ApprovalTransactionFailure::RolledBack(ApprovalApplyFailure::Store(store)),
-        ) => store_failure_cause(store),
+        ) => Cause::Store(store),
         ApprovalDispatchFailure::Transaction(ApprovalTransactionFailure::Loan(
             OrganizationLoanFailure::Wiring(_),
         )) => Cause::LoanWiringFault,
