@@ -743,7 +743,7 @@ async fn a_short_loss_of_the_link_ends_neither_the_request_nor_the_token() {
         assert!(call.await.unwrap()["result"]["isError"].is_null());
     }
 
-    // The request ends while the link is away; the calls that waited are told so.
+    // The request ends while the link is away; the calls run when it is back.
     fixture.clock.advance(seconds(280)).unwrap();
     fixture.sign_in.open.send_replace(false);
     let waiting = [3, 4].map(|id| tokio::spawn(last(fixture.begin(1, id))));
@@ -752,13 +752,61 @@ async fn a_short_loss_of_the_link_ends_neither_the_request_nor_the_token() {
         .mac
         .set(1, Err(SessionUnavailable::CentralNotConnected));
     fixture.sign_in.open.send_replace(true);
-    for call in waiting {
-        assert!(sentence(&call.await.unwrap()).contains("no connection to Switchboard"));
-    }
+    settle().await;
+    assert_eq!(fixture.portal.sent.lock().unwrap().len(), 2);
     fixture.mac.set(1, Ok(standing(1, 1, 1)));
-    assert!(fixture.answer(1, 5).await["result"]["isError"].is_null());
+    for call in waiting {
+        assert!(call.await.unwrap()["result"]["isError"].is_null());
+    }
     assert_eq!(fixture.sign_in.asked.lock().unwrap().len(), 2);
     watching.abort();
+}
+
+/// A call that waits to try the Portal again when the link goes.
+async fn call_about_to_repeat() -> (Fixture, tokio::task::JoinHandle<serde_json::Value>) {
+    let fixture = Fixture::new(1);
+    fixture
+        .portal
+        .next
+        .lock()
+        .unwrap()
+        .push_back(Next::Exchange(PortalExchange::NotSent));
+    let call = tokio::spawn(last(fixture.begin(1, 1)));
+    settle().await;
+    assert_eq!(fixture.portal.sent.lock().unwrap().len(), 1);
+    fixture
+        .mac
+        .set(1, Err(SessionUnavailable::CentralNotConnected));
+    fixture.clock.advance(seconds(5)).unwrap();
+    settle().await;
+    assert!(!call.is_finished());
+    (fixture, call)
+}
+
+#[tokio::test]
+async fn a_link_that_goes_before_a_repeat_and_comes_back_does_not_end_the_call() {
+    let (fixture, call) = call_about_to_repeat().await;
+    fixture.clock.advance(seconds(9)).unwrap();
+    settle().await;
+    assert!(!call.is_finished());
+
+    fixture.mac.set(1, Ok(standing(1, 1, 1)));
+
+    assert!(call.await.unwrap()["result"]["isError"].is_null());
+    assert_eq!(fixture.portal.sent.lock().unwrap().len(), 2);
+    assert_eq!(fixture.sign_in.asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_link_that_stays_away_before_a_repeat_ends_the_call_after_ten_seconds() {
+    let (fixture, call) = call_about_to_repeat().await;
+
+    fixture.clock.advance(seconds(10)).unwrap();
+
+    let answer = call.await.unwrap();
+    assert!(sentence(&answer).contains("no connection to Switchboard"));
+    assert_eq!(fixture.portal.sent.lock().unwrap().len(), 1);
+    assert_eq!(fixture.relay.held_tokens(), 1);
 }
 
 #[tokio::test]

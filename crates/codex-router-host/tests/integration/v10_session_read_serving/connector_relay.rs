@@ -2,6 +2,7 @@
 //! own bearer on this side, stand-ins for sign-in and the Portal on loopback TLS on the other.
 
 use super::{
+    publisher_clock::until,
     seeded_session::{SeedWorkspaceBinding, seed_registered_session},
     stack::{
         FixtureSessionKey, central_with_ticket_key, enroll_mac, loopback_link,
@@ -581,7 +582,18 @@ async fn a_dead_portal_leaves_the_other_endpoints_alone() {
     // The stand-in's place is empty from here on; its port refuses connections.
     journey.stand_ins = StandIns::start().await;
 
-    let mut program = journey.call(&bearer, 1, "tracker__add").await;
+    // The clock stands still, so no timer of the link or of Central falls due meanwhile.
+    let before = journey.clock.wait_checkpoint();
+    let program = journey.call(&bearer, 1, "tracker__add").await;
+    let repeat = journey.clock.monotonic_now().after(Duration::from_secs(5));
+    let waits_to_repeat = || {
+        let waits = journey.clock.wait_registrations_since(before);
+        waits
+            .into_iter()
+            .find(|wait| wait.deadline == repeat && !wait.dropped)
+    };
+    until(|| waits_to_repeat().is_some()).await;
+
     for endpoint in ["session", "coordination", "workspace"] {
         let answer = journey.post(endpoint, Some(&bearer), &list("l")).await;
         assert_eq!(answer.status(), 200, "{endpoint}");
@@ -589,26 +601,9 @@ async fn a_dead_portal_leaves_the_other_endpoints_alone() {
     let listed = journey.post("connectors", Some(&bearer), &list("l")).await;
     assert_eq!(listed.status(), 200);
 
-    let answer = loop {
-        tokio::select! {
-            biased;
-            answer = next_message(&mut program) => break answer.expect("an answer"),
-            () = tokio::task::yield_now() => {
-                if journey.clock.active_waits().iter().any(|wait| {
-                    wait.deadline == journey.clock.monotonic_now().after(Duration::from_secs(5))
-                }) {
-                    journey.clock.advance(Duration::from_secs(5)).expect("a repeat");
-                }
-            }
-        }
-    };
-    let told = answer["result"]["content"][0]["text"]
-        .as_str()
-        .expect("text");
-    assert!(
-        told.contains("connector service cannot be reached"),
-        "{told}"
-    );
+    // The program gives up, and its call waits no longer.
+    drop(program);
+    until(|| waits_to_repeat().is_none()).await;
     journey.stop().await;
 }
 

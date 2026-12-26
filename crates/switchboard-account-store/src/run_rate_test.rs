@@ -171,6 +171,25 @@ impl AccountAdapterRegistry for HealthyAccounts {
     }
 }
 
+/// A range statement takes more steps the first time it runs on a connection: 12, 12 and 17 for
+/// the three of a span. Which reader serves a call is a matter of timing, so both have run them
+/// before anything is counted.
+async fn warm_both_readers(store: &AccountStore, id: AccountProfileId) {
+    let first = store.readers.acquire().await.unwrap();
+    store
+        .load_run_rate_span(id, MINUTES, RESET, NOW)
+        .await
+        .unwrap();
+    // The reader that just served the span is the only idle one.
+    let second = store.readers.acquire().await.unwrap();
+    drop(first);
+    store
+        .load_run_rate_span(id, MINUTES, RESET, NOW)
+        .await
+        .unwrap();
+    drop(second);
+}
+
 async fn selection_steps(history: i64) -> ([usize; 2], AccountProfileId) {
     let dir = tempfile::tempdir().unwrap();
     let store = AccountStore::open(&dir.path().join(HARNESS_ACCOUNTS_DATABASE))
@@ -190,6 +209,7 @@ async fn selection_steps(history: i64) -> ([usize; 2], AccountProfileId) {
     }
     let row = profile(1);
     check_plans(&store, row.profile_id).await;
+    warm_both_readers(&store, row.profile_id).await;
     let counter = Arc::new(AtomicUsize::new(0));
     set_step_counter(&store, Some(&counter)).await;
     let clock = Arc::new(ManualClock::new(

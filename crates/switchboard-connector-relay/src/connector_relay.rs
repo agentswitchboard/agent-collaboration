@@ -23,7 +23,7 @@ use crate::{
     tool_catalog::ToolCatalog,
 };
 
-/// How long a call waits for a session that is still starting.
+/// How long a call waits for a session that is still starting, or for a link that is away.
 const REGISTRATION_WAIT: Duration = Duration::from_secs(10);
 /// Progress the program has not read yet holds the Portal's next one back.
 const UNREAD_PROGRESS: usize = 16;
@@ -212,8 +212,7 @@ impl Relay {
             let token = self.tokens.token(&owner, &session, refused).await;
             // The token was waited for. It is used only if the session is still the same one.
             let standing = self
-                .sessions
-                .find(&owner)
+                .linked(&owner)
                 .await
                 .inspect_err(|reason| {
                     if reason.is_over() {
@@ -270,21 +269,52 @@ impl Relay {
         let mut missing = SessionUnavailable::NotRegistered;
         let waited = router_clock::timeout(self.clock.as_ref(), REGISTRATION_WAIT, async {
             let owner = caller.await.ok_or(CallFailure::SessionRefused)?;
-            let mut changes = self.sessions.changes().await;
-            loop {
-                match self.sessions.find(&owner).await {
-                    Ok(session) => return Ok((owner, session)),
-                    Err(
-                        reason @ (SessionUnavailable::NotRegistered
-                        | SessionUnavailable::CentralNotConnected),
-                    ) => missing = reason,
-                    Err(reason) => return Err(CallFailure::Session(reason)),
-                }
-                changes.changed().await;
-            }
+            let session = self
+                .found(
+                    &owner,
+                    &[
+                        SessionUnavailable::NotRegistered,
+                        SessionUnavailable::CentralNotConnected,
+                    ],
+                    &mut missing,
+                )
+                .await
+                .map_err(CallFailure::Session)?;
+            Ok((owner, session))
         })
         .await;
         waited.unwrap_or(Err(CallFailure::Session(missing)))
+    }
+
+    /// Who the session is now. Nothing was sent yet, so a link that is away for a moment ends no
+    /// call; it is waited for as at the call's start.
+    async fn linked(&self, owner: &SessionRef) -> Result<ConnectorSession, SessionUnavailable> {
+        let away = SessionUnavailable::CentralNotConnected;
+        let mut missing = away;
+        router_clock::timeout(
+            self.clock.as_ref(),
+            REGISTRATION_WAIT,
+            self.found(owner, &[away], &mut missing),
+        )
+        .await
+        .unwrap_or(Err(away))
+    }
+
+    /// The session, once no reason in `passing` stands in its way; `missing` is the last of them.
+    async fn found(
+        &self,
+        owner: &SessionRef,
+        passing: &[SessionUnavailable],
+        missing: &mut SessionUnavailable,
+    ) -> Result<ConnectorSession, SessionUnavailable> {
+        let mut changes = self.sessions.changes().await;
+        loop {
+            match self.sessions.find(owner).await {
+                Err(reason) if passing.contains(&reason) => *missing = reason,
+                found => return found,
+            }
+            changes.changed().await;
+        }
     }
 
     /// The first token a call needed also reads the Portal's own list, beside the call.
