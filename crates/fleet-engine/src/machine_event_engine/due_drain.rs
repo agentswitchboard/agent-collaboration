@@ -219,10 +219,11 @@ impl<Host: EngineHost> FleetEngine<'_, Host> {
             .published_alarm()
             .await
             .map_err(failed)?;
-        if !stored
-            .zip(wanted)
-            .is_some_and(|(at, needed)| at > now && at.timestamp_millis() <= needed)
-            && let Err(error) = self.publish_engine_alarm(EngineAlarmPlan::Recompute).await
+        let covered = !self.central_store().alarm_waits_for_publication()
+            && stored
+                .zip(wanted)
+                .is_some_and(|(at, needed)| at > now && at.timestamp_millis() <= needed);
+        if !covered && let Err(error) = self.publish_engine_alarm(EngineAlarmPlan::Recompute).await
         {
             if !self.0.publication_retry_owned() {
                 return Err(error);

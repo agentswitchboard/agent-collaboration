@@ -72,6 +72,10 @@ impl CentralStore for ObjectStorage {
     async fn published_alarm(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>, StoreFailure> {
         ObjectStorage::published_alarm(self)
     }
+
+    fn alarm_waits_for_publication(&self) -> bool {
+        ObjectStorage::alarm_waits_for_publication(self)
+    }
 }
 #[derive(Clone)]
 struct ClockHandle(Arc<dyn RuntimeClock>);
