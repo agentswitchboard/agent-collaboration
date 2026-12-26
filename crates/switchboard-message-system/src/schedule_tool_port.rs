@@ -102,9 +102,10 @@ fn schedule_reply(
             LinkCallRefusal::SessionProofNotAccepted | LinkCallRefusal::AuthorityLapsed { .. },
         )
         | CentralWorkOutcome::RefusedByLink(_) => Err(Refusal::NoCentralLink),
+        CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => Err(Refusal::CentralBusy),
         CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame)
         | CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame) => Err(Refusal::UnexpectedReply),
-        CentralWorkOutcome::NotReached(_)
+        CentralWorkOutcome::NotReached(CallNotReached::Ended(_))
         | CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::UnknownCall
             | LinkCallRefusal::WrongTarget
