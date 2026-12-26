@@ -7,6 +7,23 @@ use collaboration_protocol::{ConversationOperationFailureKind, SessionRef};
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Debug, thiserror::Error)]
+#[error("workspace plugins are unavailable")]
+pub struct WorkspacePluginsUnavailable;
+
+/// The Host resolves local plugins from the admitted workspace or the session's saved registration.
+pub trait WorkspacePluginResolver: Send + Sync {
+    fn paths<'a>(
+        &'a self,
+        workspace: &'a workspace_ids::WorkspaceId,
+    ) -> BoxFuture<'a, Result<Vec<std::path::PathBuf>, WorkspacePluginsUnavailable>>;
+
+    fn restore_paths<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<Vec<std::path::PathBuf>, WorkspacePluginsUnavailable>>;
+}
+
 pub trait SessionApprovalHookPort: Send + Sync {
     fn bind_session_run(&self, target: &SessionRef, id: String, run: ApprovalRunKey);
     fn retire_session(&self, target: &SessionRef, id: &str);

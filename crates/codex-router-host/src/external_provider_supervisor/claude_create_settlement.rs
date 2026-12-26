@@ -23,6 +23,11 @@ impl switchboard_harness_controller::external_provider_supervisor::account_doors
     ) -> futures_util::future::BoxFuture<'static, ProviderOperationCompletion> {
         Box::pin(async move {
             let Some(record) = created_record(&completion) else {
+                if let Some(session) =
+                    given_up(&completion).and_then(|target| self.topology.session(target).ok())
+                {
+                    self.ticket.abandon(&session);
+                }
                 return completion;
             };
             let target = record.target.clone();
@@ -55,6 +60,18 @@ fn created_record(completion: &ProviderOperationCompletion) -> Option<ProviderSe
         | ProviderOperationCompletion::DispatchMarkNotWritten(_)
         | ProviderOperationCompletion::Failure(_)
         | ProviderOperationCompletion::PromptStartFailed { .. }
+        | ProviderOperationCompletion::Owned { .. } => None,
+    }
+}
+
+/// The session a failed create named and did not keep.
+fn given_up(completion: &ProviderOperationCompletion) -> Option<&SessionRef> {
+    match completion {
+        ProviderOperationCompletion::Failure(failure)
+        | ProviderOperationCompletion::PromptStartFailed { failure, .. } => failure.target.as_ref(),
+        ProviderOperationCompletion::Success { .. }
+        | ProviderOperationCompletion::DispatchMarkNotWritten(_)
+        | ProviderOperationCompletion::FailureWithSession { .. }
         | ProviderOperationCompletion::Owned { .. } => None,
     }
 }
@@ -118,3 +135,7 @@ fn unpinned(
         | ProviderOperationCompletion::Owned { .. }) => other,
     }
 }
+
+#[cfg(test)]
+#[path = "claude_create_settlement_test.rs"]
+mod tests;

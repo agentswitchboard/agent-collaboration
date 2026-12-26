@@ -1,5 +1,5 @@
 use switchboard_account_contracts::{
-    AccountProfile, AccountProfileId, AdapterPortError, CredentialClass, ExhaustionScope, PersonId,
+    AccountProfile, AccountProfileId, AdapterPortError, ExhaustionScope, PersonId,
     ProfileQuotaHealth,
 };
 use switchboard_account_machines::{PrincipalHealth, SelectionCandidate, evaluate_candidate};
@@ -15,14 +15,11 @@ pub struct PoolRequest<'a> {
 impl PoolRequest<'_> {
     pub(crate) fn allows(&self, profile: &AccountProfile) -> bool {
         profile.harness == self.scope.harness
-            && profile.credential == self.scope.eligibility
+            && profile.owner_person_id == self.scope.owner_person_id
             && self.authorized()
     }
     pub(crate) fn authorized(&self) -> bool {
-        match &self.scope.eligibility {
-            CredentialClass::Personal { owner_person_id } => owner_person_id == self.requester,
-            CredentialClass::OrgCommercial { .. } => true,
-        }
+        &self.scope.owner_person_id == self.requester
     }
     pub(crate) fn health(
         &self,
@@ -42,6 +39,26 @@ pub struct RuntimeStatus {
 /// Registered adapters own the local principal check and epoch-bound liveness.
 /// A full read bootstraps health before the first observation after restart.
 pub trait AccountAdapterRegistry: Send + Sync {
+    /// A registry with profile file locks signals contention without ending
+    /// the probe. Ordinary provider latency must not change the selection.
+    fn observe_profile_wait<F: Future + Send>(
+        &self,
+        _id: AccountProfileId,
+        _waiting: std::sync::Arc<tokio::sync::Notify>,
+        _end: switchboard_account_contracts::WaitEnd,
+        probe: F,
+    ) -> impl Future<Output = F::Output> + Send {
+        probe
+    }
+
+    /// A cached principal does not establish availability of the local files.
+    fn check_cached_dispatch(
+        &self,
+        _profile: &AccountProfile,
+    ) -> impl Future<Output = Result<(), AdapterPortError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn runtime_status(
         &self,
         profile: &AccountProfile,

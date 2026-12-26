@@ -62,15 +62,16 @@ impl RecordedApiListener {
     ) -> std::io::Result<Self> {
         super::install_tls_provider().map_err(std::io::Error::other)?;
         let listener = tokio::net::UnixListener::bind(path)?;
-        let routes: Vec<(String, String)> = collaboration_client::protocol::McpEndpoint::ALL
-            .into_iter()
-            .map(|endpoint| {
-                (
-                    endpoint.path().to_owned(),
-                    api.selector(endpoint).url.clone(),
-                )
-            })
-            .collect();
+        let routes: Vec<(String, String)> =
+            collaboration_client::protocol::McpEndpoint::WITH_ROUTER_TOOLS
+                .into_iter()
+                .filter_map(|endpoint| {
+                    Some((
+                        endpoint.path().to_owned(),
+                        api.selector(endpoint)?.url.clone(),
+                    ))
+                })
+                .collect();
         let mut router = Router::new();
         for (served, _) in &routes {
             router = router.route(served, post(record_call));

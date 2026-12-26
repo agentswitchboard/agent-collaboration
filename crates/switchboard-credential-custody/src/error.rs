@@ -26,6 +26,8 @@ pub enum CustodyError {
     InvalidEnvelope,
     #[error("invalid credential text")]
     InvalidSecret,
+    #[error("invalid sign-in address for handoff method")]
+    InvalidAuthorizationUri,
     #[error("challenge verification failed")]
     InvalidSignature,
     #[error("ceremony expired")]

@@ -145,6 +145,7 @@ async fn loaded_only_close_after_placement_retires_dispatch_without_loading() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

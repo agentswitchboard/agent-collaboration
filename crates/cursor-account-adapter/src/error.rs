@@ -10,12 +10,8 @@ pub enum CursorAdapterError {
     Unavailable,
     #[error("invalid provider quota data")]
     InvalidQuota,
-    #[error("commercial lease expired")]
-    LeaseExpired,
-    #[error("commercial delivery rejected")]
-    InvalidDelivery,
-    #[error("vault unavailable")]
-    VaultSeamUnavailable,
+    #[error("invalid API key")]
+    InvalidApiKey,
     #[error("extraction of provider tokens refused")]
     OAuthExtractionRefused,
     #[error("runtime not ready")]

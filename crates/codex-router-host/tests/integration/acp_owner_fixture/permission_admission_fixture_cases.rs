@@ -254,3 +254,115 @@ async fn claude_auto_runs_its_own_auto() {
         ])
     );
 }
+
+#[tokio::test]
+async fn claude_opening_requests_attach_only_their_selected_workspace_plugin() {
+    use acp_client_runtime::{SessionRestoreSetup, SessionWorkRoots};
+    use provider_session_machines::session_lifecycle_machine::RestoreVia;
+
+    let root = tempfile::tempdir().expect("fixture root");
+    let receipt = root.path().join("requests.jsonl");
+    let script = json!([
+        {"action":"expect_request","requestName":"init","method":"initialize","params":{}},
+        {"action":"respond","requestName":"init","result":{
+            "protocolVersion":1,
+            "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"additionalDirectories":{}}}
+        }},
+        {"action":"expect_request","requestName":"new","method":"session/new","params":{},"recordPath":receipt},
+        {"action":"respond","requestName":"new","result":{"sessionId":"created"}},
+        {"action":"expect_request","requestName":"load","method":"session/load","params":{},"recordPath":receipt},
+        {"action":"respond","requestName":"load","result":{}},
+        {"action":"expect_request","requestName":"resume","method":"session/resume","params":{},"recordPath":receipt},
+        {"action":"respond","requestName":"resume","result":{}}
+    ]);
+    let client = FixtureClient::initialize(
+        ExternalProviderLaunch {
+            env_policy: Default::default(),
+            executable: "node".into(),
+            arguments: vec![
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../verification/fixtures/scripted-acp-agent.ts"
+                )
+                .into(),
+                script.to_string(),
+            ],
+            environment: vec![],
+            persistence_target: ProviderPersistenceTarget::ClaudeSettingsRule,
+        },
+        Arc::new(RecordingApprovals {
+            asked: Mutex::default(),
+            answer: ApprovalPortOutcome::Cancelled,
+        }),
+        Arc::new(NoopEventSink),
+        claude(),
+    )
+    .await
+    .expect("scripted agent");
+    let cwd = root.path().join("project");
+    let work = root.path().join("additional");
+    let scratch = root.path().join("scratch");
+    for folder in [&cwd, &work, &scratch] {
+        std::fs::create_dir_all(folder).expect("session directory");
+    }
+    let plugin = |suffix| {
+        root.path().join(format!(
+            "workspace-plugins/019abcde-f001-7a23-8b45-6789abcdef2{suffix}"
+        ))
+    };
+    for suffix in 1..=3 {
+        std::fs::create_dir_all(plugin(suffix)).expect("existing plugin directory");
+    }
+    let roots = SessionWorkRoots {
+        roots: vec![work.clone(), work.clone(), root.path().join("missing")],
+        router_auto: false,
+    };
+    client
+        .create_session_with_setup(
+            acp_client_runtime::owner_session_open::OwnerSessionOpenSetup {
+                cwd: cwd.clone(),
+                scratch_folder: Some(scratch.clone()),
+                work_roots: roots.clone(),
+                workspace_plugin_paths: vec![plugin(1)],
+                mcp_session_auth: None,
+            },
+            RequestedProviderSettings::default(),
+        )
+        .await
+        .expect("create");
+    for (id, via, suffix) in [
+        ("loaded", RestoreVia::Load, 2),
+        ("resumed", RestoreVia::Resume, 3),
+    ] {
+        client
+            .restore(
+                id.into(),
+                cwd.clone(),
+                SessionRestoreSetup {
+                    scratch_folder: Some(scratch.clone()),
+                    work_roots: roots.clone(),
+                    workspace_plugin_paths: vec![plugin(suffix)],
+                    ..Default::default()
+                },
+                via,
+            )
+            .await
+            .expect("restore");
+    }
+    client.shutdown().await;
+    let requests = std::fs::read_to_string(receipt).expect("captured ACP requests");
+    assert_eq!(requests.lines().count(), 3);
+    for (line, suffix) in requests.lines().zip(1..=3) {
+        let request: Value = serde_json::from_str(line).expect("ACP request");
+        assert_eq!(
+            request["params"]["_meta"],
+            json!({
+                "claudeCode":{"options":{"plugins":[{"type":"local","path":plugin(suffix)}]}}
+            })
+        );
+        assert_eq!(
+            request["params"]["additionalDirectories"],
+            json!([scratch, work])
+        );
+    }
+}

@@ -425,6 +425,7 @@ fn prunes_only_immediate_router_mcp_cache_directories_with_lowercase_hex_hashes(
         "router-session_01234567",
         "router-coordination_89abcdef",
         "router-workspace_deadbeef",
+        "agent-router-connectors_0011aabb",
     ];
     let preserved = [
         "router-session_0123456",

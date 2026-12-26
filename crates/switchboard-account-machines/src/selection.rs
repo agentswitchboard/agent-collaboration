@@ -1,11 +1,12 @@
 use crate::{BurnDown, QuotaRunRateEstimate, WeightedDeficitSelector, assess_burn_down};
 use std::collections::BTreeMap;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfileId, CredentialClass, CreditUsagePolicy, PersonId,
-    ProfileAdminStatus, ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason,
-    ProfileLabel, ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindowKind, WeeklyQuotaFloorBps,
+    AccountHarnessKind, AccountProfileId, CreditUsagePolicy, HarnessAuthMethod, ProfileAdminStatus,
+    ProfileExhaustionBreakdown, ProfileIneligibilityReason as Reason, ProfileLabel,
+    ProfileLoadSnapshot, ProfileQuotaHealth, QuotaWindowKind, WeeklyQuotaFloorBps,
     WindowExhaustionSummary,
 };
+use workspace_ids::PersonId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrincipalHealth {
@@ -25,7 +26,8 @@ pub struct SelectionCandidate {
     pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,
     pub load_snapshot: ProfileLoadSnapshot,
     pub run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
-    pub credential: CredentialClass,
+    pub owner_person_id: PersonId,
+    pub auth_method: HarnessAuthMethod,
     pub admin_status: ProfileAdminStatus,
     pub principal: PrincipalHealth,
     pub runtime_alive: bool,
@@ -37,41 +39,120 @@ pub struct SelectionCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
-    #[error("no healthy profile")]
-    NoHealthyProfile {
-        per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
-        per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
-        earliest_reset_at_ms: Option<i64>,
-        time_until_earliest_reset_ms: Option<i64>,
-    },
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
+    #[error("All accounts exhausted")]
+    Exhausted(ExhaustedPool),
+    #[error("No account can be used now")]
+    NoneAvailable(SelectionDetails),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowanceReason {
+    OrdinaryUsageDisallowed,
+    SpendControlReached,
+    RateLimitReached,
+    BucketExhausted,
+    CooldownActive,
+    BelowWeeklyQuotaFloor,
+    CreditsBlockedByPolicy,
+}
+
+impl TryFrom<Reason> for AllowanceReason {
+    type Error = Reason;
+    fn try_from(reason: Reason) -> Result<Self, Reason> {
+        Ok(match reason {
+            Reason::OrdinaryUsageDisallowed => Self::OrdinaryUsageDisallowed,
+            Reason::SpendControlReached => Self::SpendControlReached,
+            Reason::RateLimitReached => Self::RateLimitReached,
+            Reason::BucketExhausted => Self::BucketExhausted,
+            Reason::CooldownActive => Self::CooldownActive,
+            Reason::BelowWeeklyQuotaFloor => Self::BelowWeeklyQuotaFloor,
+            Reason::CreditsBlockedByPolicy => Self::CreditsBlockedByPolicy,
+            Reason::Disabled
+            | Reason::Draining
+            | Reason::Retired
+            | Reason::OwnerMismatch
+            | Reason::HarnessMismatch
+            | Reason::PrincipalMismatch
+            | Reason::SignedOut
+            | Reason::ReauthRequired
+            | Reason::AuthUnavailable
+            | Reason::QuotaUnavailable
+            | Reason::RuntimeUnhealthy => return Err(reason),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionDetails {
+    pub per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
+    pub per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
+    pub earliest_reset_at_ms: Option<i64>,
+    pub time_until_earliest_reset_ms: Option<i64>,
+}
+
+/// Only the classifier can pair the diagnostic data with a nonempty set
+/// of accounts blocked exclusively by allowance limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExhaustedPool {
+    first: (AccountProfileId, AllowanceReason),
+    remaining: Vec<(AccountProfileId, AllowanceReason)>,
+    details: Box<SelectionDetails>,
+}
+
+impl ExhaustedPool {
+    pub fn details(&self) -> &SelectionDetails {
+        &self.details
+    }
+    pub fn blocked_accounts(
+        &self,
+    ) -> impl Iterator<Item = (AccountProfileId, AllowanceReason)> + '_ {
+        std::iter::once(self.first).chain(self.remaining.iter().copied())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("pinned profile is unavailable: {reason:?}")]
 pub struct PinnedProfileError {
     pub profile_id: AccountProfileId,
     pub reason: Reason,
+}
+
+impl std::fmt::Display for PinnedProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = if AllowanceReason::try_from(self.reason).is_ok() {
+            "Pinned account exhausted"
+        } else {
+            "No account can be used now"
+        };
+        write!(
+            f,
+            "{message}. profile_id={} reason={:?}",
+            String::from(self.profile_id),
+            self.reason
+        )
+    }
 }
 
 pub fn acquire_pinned_profile(
     candidate: &SelectionCandidate,
     requester_person_id: PersonId,
 ) -> Result<AccountProfileId, PinnedProfileError> {
-    check_pin(candidate, &requester_person_id)
+    check_owner(candidate, &requester_person_id).map_err(|reason| PinnedProfileError {
+        profile_id: candidate.profile_id,
+        reason,
+    })?;
+    check_runtime(candidate)
 }
 
-fn check_pin(
+fn check_owner(
     candidate: &SelectionCandidate,
     requester_person_id: &PersonId,
-) -> Result<AccountProfileId, PinnedProfileError> {
-    let profile_id = candidate.profile_id;
-    let refuse = |reason| PinnedProfileError { profile_id, reason };
-    if let CredentialClass::Personal { owner_person_id } = &candidate.credential
-        && owner_person_id != requester_person_id
-    {
-        return Err(refuse(Reason::PersonalCrossPersonForbidden));
+) -> Result<(), Reason> {
+    if &candidate.owner_person_id != requester_person_id {
+        return Err(Reason::OwnerMismatch);
     }
-    check_runtime(candidate)
+    Ok(())
 }
 
 fn check_runtime(candidate: &SelectionCandidate) -> Result<AccountProfileId, PinnedProfileError> {
@@ -125,7 +206,40 @@ pub fn quota_capacity(
 
 /// A weekly floor may block new sessions, but cannot authorize paid usage on a pin.
 pub fn pinned_credits_blocked_by_policy(candidate: &SelectionCandidate, now_ms: i64) -> bool {
+    pinned_model_credits_blocked(
+        candidate,
+        now_ms,
+        switchboard_account_contracts::PinnedModelLimit::WindowsOnly,
+    )
+}
+
+pub fn pinned_model_credits_blocked(
+    candidate: &SelectionCandidate,
+    now_ms: i64,
+    limit: switchboard_account_contracts::PinnedModelLimit<'_>,
+) -> bool {
+    use switchboard_account_contracts::PinnedModelLimit;
     candidate.quota.as_ref().is_some_and(|quota| {
+        let in_use = candidate.credit_usage_policy == CreditUsagePolicy::Disallow
+            && quota.credits_in_use == Some(true);
+        if in_use
+            && (quota
+                .windows
+                .iter()
+                .any(|w| w.exhausted() && w.resets_at_ms.is_some_and(|at| at > now_ms))
+                || quota.buckets.values().any(|bucket| {
+                    let applies = match limit {
+                        PinnedModelLimit::WindowsOnly => false,
+                        PinnedModelLimit::AnyBucket => true,
+                        PinnedModelLimit::Bucket(id) => id == bucket.limit_id,
+                    };
+                    applies
+                        && bucket.exhausted()
+                        && bucket.resets_at_ms.is_some_and(|at| at > now_ms)
+                }))
+        {
+            return true;
+        }
         crate::burn_down::uses_credit_reserve(quota, None, candidate.credit_usage_policy, now_ms)
             == Err(Reason::CreditsBlockedByPolicy)
     })
@@ -141,14 +255,8 @@ pub fn evaluate_candidate(
     if candidate.harness != requested_harness {
         return Err(Reason::HarnessMismatch);
     }
-    match candidate.admin_status {
-        ProfileAdminStatus::Disabled => return Err(Reason::Disabled),
-        ProfileAdminStatus::Draining => return Err(Reason::Draining),
-        ProfileAdminStatus::Retired => return Err(Reason::Retired),
-        ProfileAdminStatus::Enabled => {}
-    }
-    check_pin(candidate, requester).map_err(|e| e.reason)?;
-    check_capacity(candidate, now_ms, limit_id)
+    check_owner(candidate, requester)?;
+    check_runtime_and_capacity(candidate, now_ms, limit_id)
 }
 
 /// A warm turn uses an existing session's durable pin, never a new caller's authority.
@@ -157,18 +265,18 @@ pub fn evaluate_pinned_warm(
     now_ms: i64,
     limit_id: Option<&str>,
 ) -> Result<BurnDown, Reason> {
-    if candidate.admin_status == ProfileAdminStatus::Draining {
-        return Err(Reason::Draining);
-    }
-    check_runtime(candidate).map_err(|error| error.reason)?;
-    check_capacity(candidate, now_ms, limit_id)
+    check_runtime_and_capacity(candidate, now_ms, limit_id)
 }
 
-fn check_capacity(
+fn check_runtime_and_capacity(
     candidate: &SelectionCandidate,
     now_ms: i64,
     limit_id: Option<&str>,
 ) -> Result<BurnDown, Reason> {
+    if candidate.admin_status == ProfileAdminStatus::Draining {
+        return Err(Reason::Draining);
+    }
+    check_runtime(candidate).map_err(|error| error.reason)?;
     if candidate
         .cooldown_until_ms
         .is_some_and(|until| until > now_ms)
@@ -187,29 +295,54 @@ pub fn time_left(reset: Option<i64>, now_ms: i64) -> Option<i64> {
 
 impl SelectionCandidate {
     pub fn earliest_blocking_reset(&self, limit_id: Option<&str>, now_ms: i64) -> Option<i64> {
-        let quota = self.quota.as_ref()?;
+        use crate::account_block::{AccountBlock, account_block};
+        use crate::burn_down::uses_credit_reserve;
+
+        if self.admin_status != ProfileAdminStatus::Enabled
+            || self.principal != PrincipalHealth::Authenticated
+            || !self.runtime_alive
+            || self.quota_unavailable
+        {
+            return None;
+        }
+        let mut ready = self.cooldown_until_ms.unwrap_or(now_ms).max(now_ms);
+        let Some(quota) = &self.quota else {
+            return (ready > now_ms).then_some(ready);
+        };
+        if let Some(bucket) = limit_id.and_then(|id| quota.buckets.get(id))
+            && bucket.exhausted()
+        {
+            ready = ready.max(bucket.resets_at_ms?);
+        }
         let floor = self.weekly_quota_floor_bps.filter(|f| f.as_bps() > 0);
-        let weekly_floor = quota.windows.iter().filter(|w| {
-            w.kind == QuotaWindowKind::Weekly
-                && floor.is_some_and(|f| w.remaining_basis_points() <= u32::from(f.as_bps()))
-        });
-        crate::account_block::blocking_windows(quota)
-            .chain(weekly_floor)
-            .filter_map(|w| w.resets_at_ms)
-            .chain(
-                quota
-                    .reset_at_ms
-                    .filter(|_| crate::account_block::reports_refusal(quota)),
-            )
-            .chain(
-                limit_id
-                    .and_then(|id| quota.buckets.get(id))
-                    .filter(|b| b.exhausted())
-                    .and_then(|b| b.resets_at_ms),
-            )
-            .filter(|at| *at > now_ms)
-            .min()
+        if let Some(minimum) = floor {
+            let mut active_week = false;
+            for week in quota.windows.iter().filter(|w| {
+                w.kind == QuotaWindowKind::Weekly && w.resets_at_ms.is_none_or(|at| at > now_ms)
+            }) {
+                active_week = true;
+                if week.remaining_basis_points() <= u32::from(minimum.as_bps()) {
+                    ready = ready.max(week.resets_at_ms?);
+                }
+            }
+            if !active_week
+                && uses_credit_reserve(quota, floor, self.credit_usage_policy, now_ms)
+                    == Err(Reason::BelowWeeklyQuotaFloor)
+            {
+                return None;
+            }
+        }
+        // Credits can cover ordinary exhaustion, but the weekly window
+        // authorizing them may have ended while the other causes cleared.
+        if uses_credit_reserve(quota, floor, self.credit_usage_policy, ready).is_err() {
+            let AccountBlock::Until(at) = account_block(quota) else {
+                return None;
+            };
+            ready = ready.max(at);
+        }
+        (ready > now_ms).then_some(ready)
     }
+
     pub fn window_summaries(&self, now_ms: i64) -> Vec<WindowExhaustionSummary> {
         self.quota
             .iter()
@@ -228,7 +361,8 @@ impl SelectionCandidate {
         ProfileExhaustionBreakdown {
             profile_id: self.profile_id,
             label: self.label.clone(),
-            credential: self.credential.clone(),
+            owner_person_id: self.owner_person_id.clone(),
+            auth_method: self.auth_method,
             reason,
             credit_policy: self.credit_usage_policy,
             credits_summary: self
@@ -274,7 +408,7 @@ pub fn select_for_new_session(
     {
         return Ok(id);
     }
-    Err(SelectionError::exhausted(
+    Err(SelectionError::from_candidates(
         requested_harness,
         candidates,
         per_profile_reasons,
@@ -284,7 +418,7 @@ pub fn select_for_new_session(
 }
 
 impl SelectionError {
-    pub fn exhausted(
+    pub fn from_candidates(
         requested_harness: AccountHarnessKind,
         candidates: &[SelectionCandidate],
         per_profile_reasons: BTreeMap<AccountProfileId, Reason>,
@@ -299,7 +433,8 @@ impl SelectionError {
                     per_profile_reasons.get(&c.profile_id),
                     Some(
                         Reason::HarnessMismatch
-                            | Reason::PersonalCrossPersonForbidden
+                            | Reason::OwnerMismatch
+                            | Reason::Draining
                             | Reason::Disabled
                             | Reason::Retired
                     )
@@ -315,11 +450,58 @@ impl SelectionError {
                     .map(|reason| c.breakdown(*reason, now_ms))
             })
             .collect();
-        Self::NoHealthyProfile {
-            per_profile_reasons,
+        Self::from_breakdowns(per_profile_breakdowns, earliest_reset_at_ms, now_ms)
+    }
+
+    pub fn from_breakdowns(
+        per_profile_breakdowns: Vec<ProfileExhaustionBreakdown>,
+        earliest_reset_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Self {
+        let details = SelectionDetails {
+            per_profile_reasons: per_profile_breakdowns
+                .iter()
+                .map(|b| (b.profile_id, b.reason))
+                .collect(),
             per_profile_breakdowns,
             earliest_reset_at_ms,
             time_until_earliest_reset_ms: time_left(earliest_reset_at_ms, now_ms),
+        };
+        let mut blocked = Vec::new();
+        for profile in &details.per_profile_breakdowns {
+            let id = profile.profile_id;
+            let reason = profile.reason;
+            if matches!(
+                reason,
+                Reason::Disabled
+                    | Reason::Draining
+                    | Reason::Retired
+                    | Reason::OwnerMismatch
+                    | Reason::HarnessMismatch
+            ) {
+                continue;
+            }
+            let Ok(limit) = AllowanceReason::try_from(reason) else {
+                return Self::NoneAvailable(details);
+            };
+            blocked.push((id, limit));
+        }
+        let mut blocked = blocked.into_iter();
+        match blocked.next() {
+            Some(first) => Self::Exhausted(ExhaustedPool {
+                first,
+                remaining: blocked.collect(),
+                details: Box::new(details),
+            }),
+            None => Self::NoneAvailable(details),
+        }
+    }
+
+    pub fn details(&self) -> Option<&SelectionDetails> {
+        match self {
+            Self::Busy(_) => None,
+            Self::Exhausted(pool) => Some(pool.details()),
+            Self::NoneAvailable(details) => Some(details),
         }
     }
 }

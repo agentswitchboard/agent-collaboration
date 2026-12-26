@@ -283,8 +283,8 @@ pub use collaboration_runtime::{
 };
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 pub use collaboration_runtime::{
-    HostMessageSystemFixture, MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT,
-    TestTailscaleExposure,
+    HostConnectorServersFixture, HostMessageSystemFixture, MessageSystemTestStart,
+    TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
 
 mod native_schema_cache;
@@ -303,18 +303,22 @@ pub use account_exhaustion_notice_bridge::{
 };
 mod claude_account_startup;
 mod claude_managed_workers;
+mod claude_workspace_plugins;
 mod harness_accounts_antigravity;
 mod harness_accounts_antigravity_compose;
 mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;
+mod harness_accounts_error;
+mod harness_accounts_startup;
+mod harness_default_homes;
+pub use harness_accounts_error::HarnessAccountsError;
+pub use harness_default_homes::HarnessDefaultHomes;
 mod harness_accounts_grok;
-pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
 mod harness_warm_account_pin_gate;
 pub use harness_accounts_claude::apply_claude_launch_spec;
 pub use harness_accounts_composition::{
-    HarnessAccountsError, HarnessAccountsRuntime, HarnessCliPaths, HarnessDefaultHomes,
-    HostAccountAdapterRegistry, HostAccountAdapters,
+    HarnessAccountsRuntime, HarnessCliPaths, HostAccountAdapterRegistry, HostAccountAdapters,
 };
 
 #[cfg(feature = "runtime-test-support")]

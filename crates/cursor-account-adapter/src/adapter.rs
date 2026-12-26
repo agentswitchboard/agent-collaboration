@@ -5,33 +5,29 @@ use crate::{
 use router_clock::RuntimeClock;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AdapterPortError,
-    AuthProbeResult, CeremonyId, CredentialClass, DoorEpoch, HarnessAccountAdapter, LaunchMode,
-    OnboardingChallenge, OnboardingMethod, PersonId, ProfileQuotaHealth, ProjectionReport,
-    ProjectionState, ProviderPolicyDescriptor,
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, DoorEpoch,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingMethod, PersonId,
+    ProfileQuotaHealth, ProjectionReport, ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{
-    HarnessToken, HarnessTokenContext, HarnessTokenSealer, HeldVaultCustodyPort,
-    SecretCustodyBackend,
+    HarnessToken, HarnessTokenContext, HarnessTokenSealer, SecretCustodyBackend,
 };
 
-pub struct CursorAccountAdapter<C = SystemCursorCliPort, V = HeldVaultCustodyPort> {
+pub struct CursorAccountAdapter<C = SystemCursorCliPort> {
     pub(crate) homes: CursorProfileHomeManager,
     pub(crate) clock: Arc<dyn RuntimeClock>,
     executable: PathBuf,
     cli: C,
-    vault: V,
     backend: Arc<dyn SecretCustodyBackend>,
     sealer: Arc<HarnessTokenSealer>,
-    requester: Option<PersonId>,
+    onboarding_requester: Option<PersonId>,
 }
-impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAccountAdapter<C, V> {
+impl<C: CursorCliPort> CursorAccountAdapter<C> {
     pub fn new(
         homes: CursorProfileHomeManager,
         clock: Arc<dyn RuntimeClock>,
         executable: PathBuf,
         cli: C,
-        vault: V,
         backend: Arc<dyn SecretCustodyBackend>,
         sealer: Arc<HarnessTokenSealer>,
     ) -> Self {
@@ -40,15 +36,14 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAcco
             clock,
             executable,
             cli,
-            vault,
             backend,
             sealer,
-            requester: None,
+            onboarding_requester: None,
         }
     }
     #[must_use]
     pub fn with_requester(mut self, person: PersonId) -> Self {
-        self.requester = Some(person);
+        self.onboarding_requester = Some(person);
         self
     }
     pub(crate) async fn probe_with_executable(
@@ -69,35 +64,30 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAcco
         let Some(slot) = p.principal_slot_id else {
             return Ok(AuthProbeResult::Unavailable);
         };
-        let sealer = self.sealer.clone();
-        let now_ms = self.now_ms();
-        let router_root = self.homes.router_root().to_owned();
-        let status = tokio::task::spawn_blocking(move || {
-            auth_status::parse_with_principal(&bytes, |subject, observed| {
-                match sealer.bind_or_check_principal(
-                    &router_root,
-                    home.profile_id(),
-                    "cursor",
-                    subject,
-                    now_ms,
-                ) {
-                    Ok(None) => auth_status::authenticated(slot, observed),
-                    Ok(Some(expected)) => AuthProbeResult::PrincipalMismatch { expected, observed },
-                    Err(_) => AuthProbeResult::Unavailable,
+        let status = auth_status::parse_cursor_status(&bytes, slot);
+        Ok(match (&p.local_principal_digest, status) {
+            (Some(expected), AuthProbeResult::Authenticated { local_digest, .. })
+                if expected != &local_digest =>
+            {
+                AuthProbeResult::PrincipalMismatch {
+                    expected: expected.clone(),
+                    observed: local_digest,
                 }
-            })
+            }
+            (_, status) => status,
         })
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)?;
-        Ok(status)
     }
     pub fn now_ms(&self) -> i64 {
         self.clock.utc_now().timestamp_millis()
     }
-    fn personal_context(&self, p: &AccountProfile) -> Result<HarnessTokenContext, Error> {
-        if !matches!(&p.credential,CredentialClass::Personal{owner_person_id} if self.requester.as_ref()==Some(owner_person_id))
+    fn api_key_context(
+        &self,
+        p: &AccountProfile,
+        requester: &PersonId,
+    ) -> Result<HarnessTokenContext, Error> {
+        if requester != &p.owner_person_id
             || p.harness != self.harness_kind()
-            || p.home != switchboard_account_contracts::ProfileHomeKind::ManagedIsolated
+            || p.auth_method != HarnessAuthMethod::ApiKey
         {
             return Err(Error::OutsideScope);
         }
@@ -109,45 +99,41 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAcco
         p: &AccountProfile,
         key: &HarnessToken,
     ) -> Result<(), Error> {
+        let requester = self
+            .onboarding_requester
+            .as_ref()
+            .ok_or(Error::OutsideScope)?;
+        let context = self.api_key_context(p, requester)?;
         self.sealer
-            .store_sealed_token(self.backend.as_ref(), &self.personal_context(p)?, key)
+            .store_sealed_token(self.backend.as_ref(), &context, key)
             .map_err(|_| Error::Unavailable)
     }
     pub fn extract_oauth_token(&self, _profile: &AccountProfile) -> Result<HarnessToken, Error> {
         Err(Error::OAuthExtractionRefused)
     }
 
-    pub async fn launch_for(
+    pub(crate) fn prepare_launch_home(
         &self,
         p: &AccountProfile,
-        requester: Option<&PersonId>,
-        epoch: DoorEpoch,
-        mode: LaunchMode,
-    ) -> Result<CursorLaunchSpec, Error> {
-        let home = self.homes.prepare_profile_home(p)?;
-        self.launch_in_home(home, p, requester, epoch, mode).await
+        requester: &PersonId,
+    ) -> Result<crate::CursorProfileHome, Error> {
+        if requester != &p.owner_person_id || p.auth_method == HarnessAuthMethod::SetupToken {
+            return Err(Error::OutsideScope);
+        }
+        self.homes.prepare_profile_home(p)
     }
+
     pub(crate) async fn launch_in_home(
         &self,
         home: crate::CursorProfileHome,
         p: &AccountProfile,
-        requester: Option<&PersonId>,
+        requester: &PersonId,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> Result<CursorLaunchSpec, Error> {
-        let mut spec = CursorLaunchSpec::prepare(
-            home,
-            p,
-            requester,
-            epoch,
-            mode,
-            &self.vault,
-            self.clock.as_ref(),
-        )
-        .await?;
-        if matches!(p.credential, CredentialClass::Personal { .. }) {
-            let context = HarnessTokenContext::new(p.profile_id, "cursor", "personal-api-key", 1)
-                .map_err(|_| Error::Unavailable)?;
+        let mut spec = CursorLaunchSpec::prepare(home, epoch, mode)?;
+        if p.auth_method == HarnessAuthMethod::ApiKey {
+            let context = self.api_key_context(p, requester)?;
             let backend = self.backend.clone();
             let sealer = self.sealer.clone();
             let token = tokio::task::spawn_blocking(move || {
@@ -155,17 +141,14 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> CursorAcco
             })
             .await
             .map_err(|_| Error::Unavailable)?
-            .map_err(|_| Error::Unavailable)?;
-            if let Some(token) = token {
-                spec.environment.set_personal_key(token.expose_secret())?;
-            }
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Unavailable)?;
+            spec.environment.set_personal_key(token.expose_secret())?;
         }
         Ok(spec)
     }
 }
-impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAccountAdapter
-    for CursorAccountAdapter<C, V>
-{
+impl<C: CursorCliPort> HarnessAccountAdapter for CursorAccountAdapter<C> {
     type LaunchSpec = CursorLaunchSpec;
     fn harness_kind(&self) -> AccountHarnessKind {
         AccountHarnessKind::Cursor
@@ -180,28 +163,6 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAcc
     async fn onboarding_methods(&self) -> Result<Vec<OnboardingMethod>, AdapterPortError> {
         Ok(vec![OnboardingMethod::BrowserCodePaste])
     }
-    async fn begin_onboarding(
-        &self,
-        p: &AccountProfile,
-        _ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> Result<OnboardingChallenge, AdapterPortError> {
-        if method != OnboardingMethod::BrowserCodePaste {
-            return Err(AdapterPortError::NotSupported);
-        }
-        self.personal_context(p)?;
-        let (home, _lock) = self.homes.lock_home(p)?;
-        router_clock::timeout(
-            self.clock.as_ref(),
-            Duration::from_secs(900),
-            self.cli.start_login(&home, &self.executable),
-        )
-        .await
-        .map_err(|_| AdapterPortError::Unavailable)??;
-        Ok(OnboardingChallenge::LocalCliInstruction {
-            command_hint: "Check the isolated Cursor login status".into(),
-        })
-    }
     async fn probe_auth(&self, p: &AccountProfile) -> Result<AuthProbeResult, AdapterPortError> {
         self.probe_with_executable(p, &self.executable).await
     }
@@ -209,9 +170,7 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAcc
         &self,
         p: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
-        if p.harness != self.harness_kind()
-            || p.home != switchboard_account_contracts::ProfileHomeKind::ManagedIsolated
-        {
+        if p.harness != self.harness_kind() {
             return Err(AdapterPortError::Unavailable);
         }
         Err(AdapterPortError::NotSupported)
@@ -219,28 +178,31 @@ impl<C: CursorCliPort, V: AccountCredentialCustodyPort + Send + Sync> HarnessAcc
     async fn launch_spec(
         &self,
         p: &AccountProfile,
+        requester: &PersonId,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> Result<Self::LaunchSpec, AdapterPortError> {
-        Ok(self
-            .launch_for(p, self.requester.as_ref(), epoch, mode)
-            .await?)
+        let home = self.prepare_launch_home(p, requester)?;
+        Ok(self.launch_in_home(home, p, requester, epoch, mode).await?)
     }
-    async fn project_extensions(
+}
+
+impl<C> CursorAccountAdapter<C> {
+    pub fn apply_workspace_skill_bundle(
         &self,
-        p: &AccountProfile,
-        revision: u64,
-        _digest: &str,
+        profile: &AccountProfile,
+        bundle: &switchboard_account_contracts::WorkspaceSkillBundle,
     ) -> Result<ProjectionReport, AdapterPortError> {
-        if p.harness != self.harness_kind()
-            || p.home != switchboard_account_contracts::ProfileHomeKind::ManagedIsolated
-        {
-            return Err(AdapterPortError::NotSupported);
-        }
-        Ok(ProjectionReport {
-            state: ProjectionState::Unprojected,
-            revision,
-            observed_digest: None,
-        })
+        self.homes.apply_workspace_skill_bundle(profile, bundle)
+    }
+
+    pub fn inspect_workspace_skill_projection(
+        &self,
+        profile: &AccountProfile,
+        revision: u64,
+        digest: &str,
+    ) -> Result<ProjectionReport, AdapterPortError> {
+        self.homes
+            .inspect_workspace_skill_projection(profile, revision, digest)
     }
 }

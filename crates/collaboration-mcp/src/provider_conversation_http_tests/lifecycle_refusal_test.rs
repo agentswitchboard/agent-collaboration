@@ -177,6 +177,7 @@ async fn saved_session_fork_stays_unsupported_for_every_external_provider_withou
         let record = ProviderSessionRecord {
             target: target.clone(),
             desired_state: SessionDesiredState::Open,
+            account_profile_id: None,
             antigravity_account_id: (provider == ProviderKind::Antigravity)
                 .then(|| "019f0000-0000-7000-8000-00000000c407".parse().unwrap()),
             working_directory: temporary.path().display().to_string().try_into().unwrap(),

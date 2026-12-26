@@ -39,6 +39,7 @@ fn codex_record(
     now_ms: i64,
 ) -> ProviderSessionRecord {
     ProviderSessionRecord {
+        account_profile_id: None,
         target,
         working_directory: request.working_directory,
         requested_policy: request.requested_policy,

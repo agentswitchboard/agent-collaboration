@@ -8,7 +8,7 @@ use crate::{
     session_authority::ReservationHandle,
     session_owner_door::SessionOwnerSnapshotObserver,
 };
-use collaboration_protocol::{EndpointRef, ProviderBindingIdentity};
+use collaboration_protocol::{EndpointRef, ProviderBindingIdentity, ProviderOperationKind};
 use futures_util::future::BoxFuture;
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -17,6 +17,33 @@ use std::sync::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub type Door = Arc<RuntimeBinding>;
+/// Installed only on managed workers. The callback is bound to that exact door epoch.
+pub struct LoginRefusal {
+    pub begin: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    pub refused: Box<dyn Fn(u64) -> BoxFuture<'static, Option<String>> + Send + Sync>,
+}
+
+impl RuntimeBinding {
+    pub(super) fn begin_login_use(&self) -> Option<u64> {
+        (self.login_refusal.as_ref()?.begin)()
+    }
+
+    pub(super) async fn explain_login_refusal(
+        &self,
+        sign_ins: Option<u64>,
+        failure: &mut ConversationOperationFailure,
+    ) {
+        if failure.kind
+            == collaboration_protocol::ConversationOperationFailureKind::AuthenticationRequired
+            && let Some(report) = &self.login_refusal
+            && let Some(count) = sign_ins
+            && let Some(message) = (report.refused)(count).await
+            && let Ok(text) = message.try_into()
+        {
+            failure.message = text;
+        }
+    }
+}
 pub type EndpointDoorError = ConversationOperationFailure;
 pub trait DispatchLeaseHandle: Send + Sync {}
 pub type DispatchLease = Box<dyn DispatchLeaseHandle>;
@@ -41,7 +68,11 @@ pub enum CreateSeat<'a> {
         reservation: Arc<dyn ReservationHandle>,
         start: BoxFuture<'a, DoorResult<Door>>,
     },
-    Selected(Door, Box<dyn CreateSeatTicket>),
+    Selected {
+        door: Door,
+        profile: switchboard_session_store_contracts::RecordedAccountProfileId,
+        ticket: Box<dyn CreateSeatTicket>,
+    },
 }
 
 pub trait EndpointDoorPoolPort: Send + Sync {
@@ -365,6 +396,14 @@ impl ExternalProviderSupervisor {
         op: &OperationId,
     ) -> DoorResult<()> {
         if let Some(pool) = self.inner.pool_for(&target.endpoint) {
+            // A closed session has no place on a worker. Its own reason comes first.
+            self.require_registered_target(
+                self.admission_deadline(),
+                op,
+                target,
+                ProviderOperationKind::ConversationCancel,
+            )
+            .await?;
             pool.hydrate(target, op).await?;
         }
         Ok(())
@@ -395,6 +434,19 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Preserve the typed operation failure at the controller boundary"
     )]
+    async fn require_open_for_load(&self, target: &SessionRef, op: &OperationId) -> DoorResult<()> {
+        self.require_registered_target(
+            self.admission_deadline(),
+            op,
+            target,
+            ProviderOperationKind::ConversationLoad,
+        )
+        .await
+    }
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve the typed operation failure at the controller boundary"
+    )]
     pub async fn fence_load(
         &self,
         target: &SessionRef,
@@ -404,7 +456,18 @@ impl ExternalProviderSupervisor {
             return Ok((None, None));
         };
         match entry.pool() {
-            Some(pool) => pool.load(self.inner.door_builder(entry), target, op).await,
+            Some(pool) => {
+                // The pool starts a worker and counts the session on its account. A delivery,
+                // a schedule or a compact comes here without the check of a load operation.
+                self.require_open_for_load(target, op).await?;
+                let placed = pool
+                    .load(self.inner.door_builder(entry), target, op)
+                    .await?;
+                // A worker can take long to start. After a close in that time, dropping the
+                // ticket gives the place and the load back.
+                self.require_open_for_load(target, op).await?;
+                Ok(placed)
+            }
             None => Ok((None, None)),
         }
     }
@@ -503,6 +566,7 @@ pub(super) fn compose_door(
     };
 
     Arc::new(RuntimeBinding {
+        login_refusal: binding.login_refusal,
         identity: binding.identity,
         profile: binding.profile,
         install_approval: binding.install_approval,

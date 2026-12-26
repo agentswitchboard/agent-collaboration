@@ -1,5 +1,6 @@
 //! Start and address a session-owner task through the controller registry.
 
+use crate::session_authority::{WorkspacePluginResolver, WorkspacePluginsUnavailable};
 use crate::session_owner_task::OwnerMailboxUnavailable;
 use crate::{
     session_owner_calls::{InputAcceptance, OwnedSettlement, SessionOwnerCalls},
@@ -55,6 +56,7 @@ test_visible! {
 pub struct SessionOwnerDoor {
     store: Arc<dyn SessionStore>,
     registry: Arc<SessionOwnerRegistry>,
+    workspace_plugins: std::sync::OnceLock<Arc<dyn WorkspacePluginResolver>>,
     clock: Arc<dyn RuntimeClock>,
     hub: Arc<ProviderSessionEventHub>,
     #[cfg(any(test, feature = "test-support"))]
@@ -150,6 +152,7 @@ impl SessionOwnerDoor {
             let shutdown = CancellationToken::new();
             Self {
                 store: store.clone(),
+                workspace_plugins: Default::default(),
                 registry: Arc::new(SessionOwnerRegistry::new(
                     store,
                     clock.clone(),
@@ -200,6 +203,30 @@ impl SessionOwnerDoor {
         pub(crate) fn with_work_observer(mut self, observer: Arc<dyn WorkObservationSink>) -> Self {
             self.work_observer = Some(observer);
             self
+        }
+    }
+
+    pub fn install_workspace_plugins(&self, plugins: Arc<dyn WorkspacePluginResolver>) {
+        self.workspace_plugins.get_or_init(|| plugins);
+    }
+
+    test_visible! {
+        pub(crate) fn workspace_plugins(&self) -> Option<&Arc<dyn WorkspacePluginResolver>> {
+            self.workspace_plugins.get()
+        }
+    }
+
+    test_visible! {
+        pub(crate) async fn prepare_workspace_plugins(
+            &self,
+            setup: &mut provider_session_machines::harness_lifecycle::OpenSetup,
+            workspace: Option<&workspace_ids::WorkspaceId>,
+        ) -> Result<(), WorkspacePluginsUnavailable> {
+            setup.workspace_plugin_paths = match (self.workspace_plugins(), workspace) {
+                (Some(plugins), Some(workspace)) => plugins.paths(workspace).await?,
+                _ => Vec::new(),
+            };
+            Ok(())
         }
     }
 
@@ -327,11 +354,12 @@ impl SessionOwnerDoor {
         }
         let calls = Arc::new(SessionOwnerCalls::default());
         let registered_owner = registered.owner;
-        let storage = SessionOwnerStorage::new(
+        let mut storage = SessionOwnerStorage::new(
             registered.lane,
             self.tasks.clone(),
             registered_owner.handle.snapshots(),
         );
+        storage.workspace_plugins = self.workspace_plugins().cloned();
         let publisher = SessionOwnerPublisher::new(
             switchboard_session_events::DurablePublisher::for_hub_session(&self.hub, &board, inbox),
             self.clock.clone(),

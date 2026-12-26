@@ -1,17 +1,12 @@
 use crate::{CursorAdapterError as Error, CursorProfileHome};
-use router_clock::RuntimeClock;
-use std::fmt;
-use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountProfile, AccountProfileId,
-    CommercialCredentialDelivery as Delivery, CommercialLeaseOutcome, CredentialClass, DoorEpoch,
-    LaunchMode, PersonId,
-};
+use std::{ffi::OsString, fmt};
+use switchboard_account_contracts::{AccountProfileId, DoorEpoch, LaunchMode};
 use zeroize::Zeroizing;
 
 pub struct CursorLaunchEnvironment(Zeroizing<Vec<(String, String)>>);
 impl fmt::Debug for CursorLaunchEnvironment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ClearAndAllowlist([redacted])")
+        f.write_str("CursorLaunchEnvironment([redacted])")
     }
 }
 impl CursorLaunchEnvironment {
@@ -20,23 +15,38 @@ impl CursorLaunchEnvironment {
     }
     pub(crate) fn set_personal_key(&mut self, key: &str) -> Result<(), Error> {
         if key.trim().is_empty() || key.chars().any(char::is_control) {
-            return Err(Error::InvalidDelivery);
+            return Err(Error::InvalidApiKey);
         }
         self.0.push(("CURSOR_API_KEY".into(), key.into()));
         Ok(())
     }
+    fn from_ambient(ambient: impl Iterator<Item = (OsString, OsString)>) -> Result<Self, Error> {
+        let mut entries = Zeroizing::new(Vec::new());
+        for (name, value) in ambient {
+            let name = name.into_string().map_err(|_| Error::Unavailable)?;
+            if matches!(
+                name.as_str(),
+                "CURSOR_API_KEY"
+                    | "CURSOR_API_ENDPOINT"
+                    | "CURSOR_API_KEY_FILE"
+                    | "CURSOR_CONFIG"
+                    | "AGENT_CLI_CREDENTIAL_STORE"
+                    | "CODEX_ROUTER_TOKEN"
+                    | "XDG_CONFIG_HOME"
+                    | "XDG_DATA_HOME"
+                    | "NO_OPEN_BROWSER"
+            ) {
+                continue;
+            }
+            entries.push((name, value.into_string().map_err(|_| Error::Unavailable)?));
+        }
+        Ok(Self(entries))
+    }
+
     pub(crate) fn isolated(home: &CursorProfileHome) -> Result<Self, Error> {
-        let mut entries = Zeroizing::new(vec![
-            (
-                "PATH".into(),
-                "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin".into(),
-            ),
-            ("LANG".into(), "C".into()),
-            ("LC_ALL".into(), "C".into()),
-            ("NO_OPEN_BROWSER".into(), "1".into()),
-        ]);
+        let Self(mut entries) = Self::from_ambient(std::env::vars_os())?;
+        entries.push(("NO_OPEN_BROWSER".into(), "1".into()));
         for (name, path) in [
-            ("HOME", home.root().to_owned()),
             ("XDG_CONFIG_HOME", home.xdg_config()),
             ("XDG_DATA_HOME", home.xdg_data()),
         ] {
@@ -49,122 +59,28 @@ impl CursorLaunchEnvironment {
         }
         Ok(Self(entries))
     }
-
-    fn apply_delivery(&mut self, delivery: Delivery) -> Result<(), Error> {
-        switchboard_account_contracts::validate_commercial_lease_for_harness(
-            &delivery,
-            switchboard_account_contracts::AccountHarnessKind::Cursor,
-        )
-        .map_err(|_| Error::InvalidDelivery)?;
-        let vars = match delivery {
-            Delivery::GatewayBearerLease {
-                endpoint_url,
-                bearer_token,
-                ..
-            } => {
-                self.0.push(("CURSOR_API_ENDPOINT".into(), endpoint_url));
-                self.0
-                    .push(("CURSOR_API_KEY".into(), bearer_token.to_string()));
-                return Ok(());
-            }
-            Delivery::DirectApiKeyLease { env_vars } => {
-                if env_vars.len() != 1
-                    || !env_vars
-                        .iter()
-                        .all(|(k, _)| matches!(k.as_str(), "CURSOR_API_KEY"))
-                {
-                    return Err(Error::InvalidDelivery);
-                }
-                env_vars
-            }
-            Delivery::ShortLivedCloudStsLease { env_vars, .. } => {
-                if !env_vars.iter().all(|(k, _)| {
-                    matches!(
-                        k.as_str(),
-                        "AWS_ACCESS_KEY_ID"
-                            | "AWS_SECRET_ACCESS_KEY"
-                            | "AWS_SESSION_TOKEN"
-                            | "AWS_REGION"
-                            | "AWS_DEFAULT_REGION"
-                            | "CURSOR_API_KEY"
-                    )
-                }) {
-                    return Err(Error::InvalidDelivery);
-                }
-                env_vars
-            }
-        };
-        if vars.is_empty() {
-            return Err(Error::InvalidDelivery);
-        }
-        for (key, value) in vars.iter() {
-            if value.trim().is_empty()
-                || value.chars().any(char::is_control)
-                || self.0.iter().any(|(k, _)| k == key)
-            {
-                return Err(Error::InvalidDelivery);
-            }
-            self.0.push((key.clone(), value.clone()));
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug)]
 pub struct CursorLaunchSpec {
     pub home: CursorProfileHome,
+    pub read_only_skill_roots: Vec<std::path::PathBuf>,
     pub arguments: Vec<String>,
     pub environment: CursorLaunchEnvironment,
     pub mode: LaunchMode,
     pub door_epoch: DoorEpoch,
-    pub(crate) expires_at_ms: Option<i64>,
     pub(crate) session: Option<workspace_ids::SessionRef>,
 }
 impl CursorLaunchSpec {
     pub fn profile_id(&self) -> AccountProfileId {
         self.home.profile_id()
     }
-    pub(crate) async fn prepare(
+    pub(crate) fn prepare(
         home: CursorProfileHome,
-        profile: &AccountProfile,
-        requester: Option<&PersonId>,
         epoch: DoorEpoch,
         mode: LaunchMode,
-        vault: &impl AccountCredentialCustodyPort,
-        clock: &dyn RuntimeClock,
     ) -> Result<Self, Error> {
-        let mut environment = CursorLaunchEnvironment::isolated(&home)?;
-        let expires_at_ms = match &profile.credential {
-            CredentialClass::Personal { owner_person_id } => {
-                if Some(owner_person_id) != requester {
-                    return Err(Error::OutsideScope);
-                }
-                None
-            }
-            CredentialClass::OrgCommercial { .. } => {
-                match vault
-                    .acquire_commercial_lease(profile)
-                    .await
-                    .map_err(|_| Error::Unavailable)?
-                {
-                    CommercialLeaseOutcome::Active {
-                        delivery,
-                        expires_at_ms,
-                        ..
-                    } => {
-                        check_expiry(clock.utc_now().timestamp_millis(), expires_at_ms)?;
-                        environment.apply_delivery(delivery)?;
-                        Some(expires_at_ms)
-                    }
-                    CommercialLeaseOutcome::HeldVaultSeamUnavailable => {
-                        return Err(Error::VaultSeamUnavailable);
-                    }
-                    CommercialLeaseOutcome::Renewing { .. }
-                    | CommercialLeaseOutcome::AwaitingApproval { .. }
-                    | CommercialLeaseOutcome::Refused { .. } => return Err(Error::Unavailable),
-                }
-            }
-        };
+        let environment = CursorLaunchEnvironment::isolated(&home)?;
         let arguments = vec![
             "--plugin-dir".into(),
             home.plugin_dir()
@@ -173,21 +89,14 @@ impl CursorLaunchSpec {
                 .map_err(|_| Error::UnsafeDirectory)?,
         ];
         Ok(Self {
+            read_only_skill_roots: home.read_only_skill_roots.clone(),
             home,
             arguments,
             environment,
             mode,
             door_epoch: epoch,
-            expires_at_ms,
             session: None,
         })
-    }
-}
-pub(crate) fn check_expiry(now: i64, expires: i64) -> Result<(), Error> {
-    if now >= expires {
-        Err(Error::LeaseExpired)
-    } else {
-        Ok(())
     }
 }
 

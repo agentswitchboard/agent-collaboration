@@ -33,6 +33,9 @@ async fn previous_database(
     Ok(db)
 }
 
+/// The account that every session of the filled store ran on, but the legacy one.
+const ACCOUNT: &str = "019abcde-f001-7a23-8b45-6789abcdef31";
+
 async fn seed_previous_sessions(path: &Path, credentials_path: &Path) -> TestResult {
     let mut db = previous_database(path, sqlx::migrate!("./migrations"), 202612230001).await?;
     let mut credentials = previous_database(
@@ -76,12 +79,12 @@ async fn seed_previous_sessions(path: &Path, credentials_path: &Path) -> TestRes
         sqlx::query("INSERT INTO provider_session_records(
           target_service_id,target_endpoint_id,target_session_id,working_directory,requested_policy_json,
           created_by_json,approver_json,updated_at_ms,registration_phase,registration_attachment_json,
-          registration_launch_json,central_session_id,central_settlement_json)
-          VALUES (?,'claude-local',?,'/fixture/project',?,?,?,10,?,?,?,?,?)")
+          registration_launch_json,central_session_id,central_settlement_json,account_profile_id)
+          VALUES (?,'claude-local',?,'/fixture/project',?,?,?,10,?,?,?,?,?,?)")
           .bind(SERVICE_ID).bind(name).bind(serde_json::to_string(&source.requested_policy)?)
           .bind(serde_json::to_string(&source.created_by)?).bind(serde_json::to_string(&source.approver)?)
           .bind(phase).bind(phase.map(|_|attachment_json.as_str())).bind((name=="launched").then_some(launch_json.as_str()))
-          .bind(central).bind(settlement).execute(&mut db).await?;
+          .bind(central).bind(settlement).bind((name!="legacy").then_some(ACCOUNT)).execute(&mut db).await?;
     }
     for (central, agent) in [
         (CENTRAL_ID, "registered"),
@@ -113,7 +116,8 @@ async fn only_ended_for_good_is_archived_and_both_stores_keep_closure_across_res
     seed_previous_sessions(&path, &credentials_path).await?;
     let mut store = ProviderOperationStore::open(&path).await?;
     let mut credentials = CredentialsStore::open(&credentials_path).await?;
-    let registered = record("claude-local", "registered")?;
+    let mut registered = record("claude-local", "registered")?;
+    registered.account_profile_id = Some(ACCOUNT.to_owned().try_into()?);
     let archived = record("claude-local", "archived")?;
     let legacy = record("claude-local", "legacy")?;
     for name in [
@@ -156,6 +160,7 @@ async fn only_ended_for_good_is_archived_and_both_stores_keep_closure_across_res
     assert_eq!(listed.len(), 3);
     assert_eq!(listed[0].target, archived.target);
     assert_eq!(listed[0].desired_state, Archived);
+    assert_eq!(listed[0].account_profile_id, registered.account_profile_id);
     assert_eq!(listed[1], legacy);
     assert_eq!(listed[2], registered);
     assert_eq!(store.unsettled_provider_registrations().await?.len(), 2);
@@ -209,15 +214,16 @@ async fn only_ended_for_good_is_archived_and_both_stores_keep_closure_across_res
 
     let mut store = ProviderOperationStore::open(&path).await?;
     let mut credentials = CredentialsStore::open(&credentials_path).await?;
-    for target in [&registered.target, &legacy.target] {
-        assert_eq!(
-            store
-                .session_record(target)
-                .await?
-                .ok_or("missing closed row")?
-                .desired_state,
-            closed
-        );
+    for (target, account) in [
+        (&registered.target, registered.account_profile_id),
+        (&legacy.target, None),
+    ] {
+        let row = store
+            .session_record(target)
+            .await?
+            .ok_or("missing closed row")?;
+        assert_eq!(row.desired_state, closed);
+        assert_eq!(row.account_profile_id, account);
         assert!(store.set_session_desired_state(target, Open, 14).await?);
         assert!(store.set_session_desired_state(target, Open, 15).await?);
     }

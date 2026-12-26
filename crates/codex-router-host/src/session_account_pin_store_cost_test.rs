@@ -7,7 +7,7 @@ use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAc
 use sqlx::{Connection, Row, SqliteConnection};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use switchboard_account_contracts::{
-    AccountProfile, AccountProfileStorePort, CredentialClass, ProfileAdminStatus, ProfileHomeKind,
+    AccountProfile, AccountProfileStorePort, HarnessAuthMethod, ProfileAdminStatus,
 };
 use switchboard_account_store::AccountStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
@@ -29,10 +29,9 @@ const CENTRAL_TARGET: &str = "SELECT target_service_id,target_endpoint_id,target
                     central_session_id,central_settlement_json
              FROM provider_session_records
              WHERE central_session_id = ? AND registration_phase = 'registered'"; // delegate_parent.rs session_target_by_central_id
-const LOAD_PROFILE: &str =
-    "SELECT id, harness, label, home_kind, credential_class, owner_person_id,
-                    organization_id, workspace_id, admin_status, weekly_quota_floor_bps, credit_usage_policy,
-                    principal_slot_id, created_at, updated_at
+const LOAD_PROFILE: &str = "SELECT id, harness, label, owner_person_id, auth_method,
+                    admin_status, weekly_quota_floor_bps, credit_usage_policy,
+                    principal_slot_id, local_principal_digest, created_at, updated_at
              FROM account_profiles WHERE id=?"; // switchboard-account-store profiles.rs
 
 const ENDPOINTS: [&str; 3] = ["codex-local", "claude-local", "cursor-local"];
@@ -70,6 +69,7 @@ struct Seeded {
 fn record(target: ProviderRef) -> ProviderSessionRecord {
     let human = ProviderIdentity::try_human("fixture".into()).unwrap();
     ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         target,
         antigravity_account_id: None,
@@ -134,13 +134,12 @@ async fn seeded(rows: u32) -> Seeded {
                     profile_id: profile_id(index),
                     label: format!("profile-{index}").try_into().unwrap(),
                     harness: AccountHarnessKind::Claude,
-                    credential: CredentialClass::Personal {
-                        owner_person_id: String::from(AccountProfileId::new_v7(8, [1; 10]))
-                            .parse()
-                            .unwrap(),
-                    },
+                    owner_person_id: String::from(AccountProfileId::new_v7(8, [1; 10]))
+                        .parse()
+                        .unwrap(),
+                    auth_method: HarnessAuthMethod::OAuth,
+                    local_principal_digest: None,
                     admin_status: ProfileAdminStatus::Enabled,
-                    home: ProfileHomeKind::ManagedIsolated,
                     credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
                     weekly_quota_floor_bps: None,
                     created_at_ms: 1,

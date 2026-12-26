@@ -252,6 +252,7 @@ pub(super) async fn prepare_created_reader(
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     scratch_folder: None,
                     mcp_session_auth: None,
                 },

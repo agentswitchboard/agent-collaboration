@@ -91,6 +91,7 @@ pub(crate) fn restore_setup(
         return OpenSetup {
             cwd,
             work_roots: SessionWorkRoots::default(),
+            workspace_plugin_paths: Vec::new(),
             scratch_folder: None,
             mcp_session_auth: None,
         };
@@ -120,6 +121,7 @@ pub(crate) fn restore_setup(
         cwd,
         scratch_folder,
         work_roots,
+        workspace_plugin_paths: Vec::new(),
         mcp_session_auth: None,
     }
 }

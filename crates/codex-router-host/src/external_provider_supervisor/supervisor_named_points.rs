@@ -112,6 +112,7 @@ impl ExternalProviderSupervisor {
                     cwd,
                     scratch_folder: None,
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     mcp_session_auth: None,
                 },
                 Default::default(),

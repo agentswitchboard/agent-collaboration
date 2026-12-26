@@ -1,13 +1,14 @@
 use crate::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, CeremonyId,
-    CommercialLeaseOutcome, DoorEpoch, ObservationId, OnboardingChallenge, OnboardingMethod,
-    ProfileAdminStatus, ProfileQuotaHealth, ProjectionError, ProjectionReport,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AuthProbeResult, DoorEpoch,
+    ObservationId, OnboardingMethod, PersonId, ProfileAdminStatus, ProfileQuotaHealth,
     ProviderPolicyDescriptor, QuotaRunRateObservation, WeeklyQuotaFloorBps,
 };
 use workspace_ids::SessionRef;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AdapterPortError {
+    #[error(transparent)]
+    Busy(#[from] crate::BusyAccounts),
     #[error("account operation unsupported")]
     NotSupported,
     #[error("account operation unavailable")]
@@ -27,12 +28,6 @@ pub trait HarnessAccountAdapter {
     fn onboarding_methods(
         &self,
     ) -> impl Future<Output = Result<Vec<OnboardingMethod>, AdapterPortError>> + Send;
-    fn begin_onboarding(
-        &self,
-        profile: &AccountProfile,
-        ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> impl Future<Output = Result<OnboardingChallenge, AdapterPortError>> + Send;
     fn probe_auth(
         &self,
         profile: &AccountProfile,
@@ -44,15 +39,10 @@ pub trait HarnessAccountAdapter {
     fn launch_spec(
         &self,
         profile: &AccountProfile,
+        requester: &PersonId,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> impl Future<Output = Result<Self::LaunchSpec, AdapterPortError>> + Send;
-    fn project_extensions(
-        &self,
-        profile: &AccountProfile,
-        revision: u64,
-        digest: &str,
-    ) -> impl Future<Output = Result<ProjectionReport, AdapterPortError>> + Send;
 }
 
 pub trait EpochBoundAppServerLiveness {
@@ -95,11 +85,13 @@ pub trait AccountProfileStorePort {
         older_than_ms: i64,
         limit: u32,
     ) -> impl Future<Output = Result<u64, AdapterPortError>> + Send;
-    fn load_run_rate_observations(
+    fn load_run_rate_span(
         &self,
         profile_id: AccountProfileId,
-        since_ms: i64,
-    ) -> impl Future<Output = Result<Vec<QuotaRunRateObservation>, AdapterPortError>> + Send;
+        window_minutes: u32,
+        reset_at_ms: i64,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<crate::RunRateSpan>, AdapterPortError>> + Send;
     fn load_profile(
         &self,
         id: AccountProfileId,
@@ -135,24 +127,4 @@ pub trait AccountDirectoryLockPort {
         &self,
         profile: &AccountProfile,
     ) -> impl Future<Output = Result<Self::Guard, AdapterPortError>> + Send;
-}
-
-pub type CommercialLeaseFuture<'a> = std::pin::Pin<
-    Box<dyn Future<Output = Result<CommercialLeaseOutcome, AdapterPortError>> + Send + 'a>,
->;
-
-pub trait AccountCredentialCustodyPort: Send + Sync {
-    fn acquire_commercial_lease<'a>(
-        &'a self,
-        profile: &'a AccountProfile,
-    ) -> CommercialLeaseFuture<'a>;
-}
-
-pub trait WorkspaceExtensionProjectionPort {
-    fn apply_bundle(
-        &self,
-        profile: AccountProfileId,
-        revision: u64,
-        digest: &str,
-    ) -> impl Future<Output = Result<ProjectionReport, ProjectionError>> + Send;
 }

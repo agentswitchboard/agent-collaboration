@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 /// The largest bearer token file the bridge will read (prevents unbounded reads).
 const MAX_BEARER_TOKEN_FILE_BYTES: u64 = 4096;
 
+#[path = "mcp_stdio_bridge_calls.rs"]
+mod calls;
 #[path = "mcp_stdio_bridge_headers.rs"]
 mod headers;
 #[path = "mcp_stdio_bridge_reply.rs"]
@@ -119,6 +121,12 @@ impl RouterMcpEndpointUrl {
             return Err(InvalidEndpointUrl("the path is no Router MCP endpoint"));
         }
         Ok(Self(parsed))
+    }
+
+    /// A connector call can wait an hour for a person: it takes no place from another, and one
+    /// the client gives up is closed at the endpoint.
+    fn calls_can_wait_for_a_person(&self) -> bool {
+        self.0.path() == collaboration_protocol::CONNECTORS_MCP_PATH
     }
 }
 
@@ -232,7 +240,9 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
         protocol_version: Mutex::new(None),
     });
     let (lines, mut writer) = spawn_writer(output);
-    let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let waits_for_people = session.endpoint.calls_can_wait_for_a_person();
+    let permits = (!waits_for_people).then(|| Arc::new(Semaphore::new(MAX_IN_FLIGHT)));
+    let calls = calls::CallsInFlight::default();
     let mut input = tokio::io::BufReader::new(input);
     let mut in_flight = tokio::task::JoinSet::new();
     let mut message = Vec::new();
@@ -265,25 +275,42 @@ pub async fn run_mcp_stdio_bridge_with_bearer_token(
         if text.is_empty() {
             continue;
         }
+        let parsed = serde_json::from_str::<Value>(text).ok();
+        // The notification itself still goes on to the endpoint.
+        if waits_for_people && let Some(id) = parsed.as_ref().and_then(calls::cancelled_id) {
+            calls.cancel(id);
+        }
         // Each call keeps its place until answered. When all 64 are taken
         // the next call waits here, still watching for output failure.
-        let permit = tokio::select! {
-            biased;
-            () = lines.closed() => {
-                return stop_for_closed_output(in_flight, lines, writer).await;
+        let permit = match &permits {
+            None => None,
+            Some(permits) => {
+                let permit = tokio::select! {
+                    biased;
+                    () = lines.closed() => {
+                        return stop_for_closed_output(in_flight, lines, writer).await;
+                    }
+                    permit = Arc::clone(permits).acquire_owned() => permit,
+                };
+                let Ok(permit) = permit else {
+                    break;
+                };
+                Some(permit)
             }
-            permit = Arc::clone(&permits).acquire_owned() => permit,
         };
-        let Ok(permit) = permit else {
-            break;
-        };
+        let call = calls.begin(parsed.as_ref().and_then(reply::request_id));
         let session = Arc::clone(&session);
         let lines = lines.clone();
         let clock = Arc::clone(&clock);
         let text = text.to_owned();
         in_flight.spawn(async move {
             let _permit = permit;
-            if let Some(reply) = session.forward(&text).await {
+            let forwarded = tokio::select! {
+                biased;
+                () = call.cancelled() => None,
+                reply = session.forward(&text, parsed, &lines) => reply,
+            };
+            if let Some(reply) = forwarded {
                 let _sent_or_given_up =
                     router_clock::timeout(clock.as_ref(), UNREAD_OUTPUT_TIMEOUT, lines.send(reply))
                         .await;
@@ -361,9 +388,14 @@ struct BridgeSession {
 }
 
 impl BridgeSession {
-    /// Posts one client message; returns the line to write back, if any.
-    async fn forward(&self, message: &str) -> Option<String> {
-        let parsed = serde_json::from_str::<Value>(message).ok();
+    /// Posts one client message; returns the line to write back, if any. Progress told before
+    /// the answer goes to `lines` at once.
+    async fn forward(
+        &self,
+        message: &str,
+        parsed: Option<Value>,
+        lines: &mpsc::Sender<String>,
+    ) -> Option<String> {
         let request_id = parsed.as_ref().and_then(reply::request_id);
         let method = parsed
             .as_ref()
@@ -393,7 +425,7 @@ impl BridgeSession {
         // A notification or a response the client sent is never answered.
         let id = request_id?;
         let mut reply = match response {
-            Ok(response) => reply::read_reply(response, &id).await,
+            Ok(response) => reply::read_reply(response, &id, lines).await,
             Err(error) => Err(format!(
                 "the Router MCP endpoint is unreachable: {}",
                 error.without_url()
@@ -462,3 +494,7 @@ mod tests;
 #[cfg(test)]
 #[path = "mcp_stdio_bridge_auth_test.rs"]
 mod auth_tests;
+
+#[cfg(test)]
+#[path = "mcp_stdio_bridge_connectors_test.rs"]
+mod connectors_tests;

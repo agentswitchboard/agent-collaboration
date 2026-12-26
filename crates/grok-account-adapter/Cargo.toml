@@ -20,6 +20,7 @@ state-machine-core.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-machines.workspace = true
 switchboard-credential-custody.workspace = true
+switchboard-workspace-extensions.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 workspace-ids.workspace = true

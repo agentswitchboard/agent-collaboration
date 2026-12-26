@@ -1,8 +1,8 @@
 //! Shared synthetic identities for this crate's unit tests.
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc};
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, CredentialClass, PersonId,
-    PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, HarnessAuthMethod, PersonId,
+    PrincipalSlotId, ProfileAdminStatus,
 };
 
 pub(crate) fn id(seed: u8) -> AccountProfileId {
@@ -20,10 +20,9 @@ pub(crate) fn personal(seed: u8, owner: u8) -> AccountProfile {
         profile_id: id(seed),
         label: format!("claude-{seed}").try_into().unwrap(),
         harness: AccountHarnessKind::Claude,
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: person(owner),
-        },
+        owner_person_id: person(owner),
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
@@ -33,14 +32,9 @@ pub(crate) fn personal(seed: u8, owner: u8) -> AccountProfile {
     }
 }
 
-pub(crate) fn commercial(seed: u8) -> AccountProfile {
+pub(crate) fn api_key_profile(seed: u8) -> AccountProfile {
     AccountProfile {
-        credential: CredentialClass::OrgCommercial {
-            organization_id: "fixture-org".to_owned(),
-            workspace_id: String::from(AccountProfileId::new_v7(3, [seed; 10]))
-                .parse()
-                .unwrap(),
-        },
+        auth_method: HarnessAuthMethod::ApiKey,
         ..personal(seed, 1)
     }
 }

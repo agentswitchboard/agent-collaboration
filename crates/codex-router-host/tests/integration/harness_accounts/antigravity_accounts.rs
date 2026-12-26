@@ -62,36 +62,33 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
     assert!(a == key(3) || a == key(4));
     let b = if a == key(3) { key(4) } else { key(3) };
     assert_eq!(spec.mode, LaunchMode::Create);
-    let expected = f
-        .root
-        .join("accounts/antigravity")
-        .join(String::from(a))
-        .join("home");
+    let expected = f.root.join("accounts/antigravity").join(String::from(a));
     assert_eq!(spec.profile_home, expected);
-    for dir in [&expected, &expected.join(".gemini/antigravity-cli")] {
+    let gemini = expected.join("gemini");
+    for dir in [&expected, &gemini, &gemini.join("app-data")] {
         assert_eq!(
             std::fs::symlink_metadata(dir).unwrap().mode() & 0o7777,
             0o700
         );
     }
-    assert_eq!(spec.override_value("HOME"), expected.to_str());
     assert_eq!(
-        spec.override_value("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
-        Some("1")
-    );
-    assert_eq!(
-        spec.arguments[..3],
+        spec.arguments,
         [
             "acp",
             "--gemini-dir",
-            f.root.join(".gemini").to_str().unwrap()
+            gemini.to_str().unwrap(),
+            "--app-data-dir",
+            "app-data"
         ]
     );
-    assert!(
-        spec.env_overrides
-            .iter()
-            .all(|(n, _)| n != "GEMINI_API_KEY")
-    );
+    let environment = spec
+        .launch_environment(&[], &[("HOME".into(), "/user".into())])
+        .unwrap();
+    assert!(environment.contains(&("HOME".into(), "/user".into())));
+    assert!(environment.contains(&("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into())));
+    assert!(environment.iter().all(|(name, _)| name != "GEMINI_API_KEY"));
+    assert!(spec.acp_authenticate_params().is_none());
+    assert!(gemini.join("config/.migrated").is_file());
     assert!(
         !f.root.join(".gemini").exists(),
         "the default Gemini directory is untouched"
@@ -159,7 +156,9 @@ async fn antigravity_failover_is_sticky_per_session_and_stays_on_the_provider() 
     let refused = runtime
         .select_and_pin_antigravity_session(&req, three, None)
         .await;
-    assert!(matches!(refused, Err(HarnessAccountsError::Exhausted(_))));
+    assert!(
+        matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::Exhausted(_)))
+    );
     assert_eq!(f.pins.pinned_profile(three).await.unwrap(), None);
     let events = hooks.0.lock().unwrap().clone();
     assert!(events.iter().any(|event| matches!(event,
@@ -340,9 +339,7 @@ async fn personal_antigravity_profiles_refuse_other_people_on_create_and_restore
     let intruder_session = f.record("intruder-create", None).await;
     let intruder: PersonId = String::from(key(9)).parse().unwrap();
     let foreign_scope = ExhaustionScope {
-        eligibility: CredentialClass::Personal {
-            owner_person_id: intruder.clone(),
-        },
+        owner_person_id: intruder.clone(),
         ..f.scope.clone()
     };
     for scope in [&foreign_scope, &f.scope] {
@@ -361,7 +358,9 @@ async fn personal_antigravity_profiles_refuse_other_people_on_create_and_restore
             .await;
         if scope == &foreign_scope {
             // The intruder's own pool contains no profiles.
-            assert!(matches!(refused, Err(HarnessAccountsError::Exhausted(_))));
+            assert!(
+                matches!(refused, Err(HarnessAccountsError::SelectionRefused { ref reason, .. }) if matches!(reason.as_ref(), switchboard_account_controller::SelectionError::NoneAvailable(_)))
+            );
         } else {
             assert!(matches!(
                 refused,
@@ -482,7 +481,7 @@ async fn the_warm_gate_follows_the_antigravity_door_fence() {
 }
 
 #[tokio::test]
-async fn the_host_registry_dispatches_all_five_harnesses_and_rejects_default_homes() {
+async fn the_host_registry_probes_five_adapters_without_falling_back_to_ambient_keys() {
     let f = antigravity_fixture().await;
     let captured = Arc::new(std::sync::Mutex::new(None));
     let runtime = HarnessAccountsRuntime::compose_with_cli_paths(
@@ -501,19 +500,19 @@ async fn the_host_registry_dispatches_all_five_harnesses_and_rejects_default_hom
     .await
     .unwrap();
     let registry = captured.lock().unwrap().clone().unwrap();
-    let mut commercial = f.profile(3);
-    commercial.credential = CredentialClass::OrgCommercial {
-        organization_id: "fixture-org".into(),
-        workspace_id: String::from(key(8)).parse().unwrap(),
-    };
-    // Held vault seam: commercial Antigravity and Claude profiles are unavailable, never
-    // served from an ambient key.
-    for harness in [AccountHarnessKind::Antigravity, AccountHarnessKind::Claude] {
-        let mut profile = commercial.clone();
-        profile.harness = harness;
+    // Neither provider may report a missing local API key as a valid login.
+    for (seed, harness) in [
+        (3, AccountHarnessKind::Antigravity),
+        (7, AccountHarnessKind::Claude),
+    ] {
+        let profile = AccountProfile {
+            auth_method: HarnessAuthMethod::ApiKey,
+            harness,
+            ..f.profile(seed)
+        };
         let status = registry.runtime_status(&profile).await.unwrap();
         assert!(
-            matches!(status.principal, PrincipalHealth::Unavailable),
+            matches!(status.principal, PrincipalHealth::SignedOut),
             "{harness:?}"
         );
         assert!(matches!(
@@ -547,25 +546,12 @@ async fn the_host_registry_dispatches_all_five_harnesses_and_rejects_default_hom
         registry.initial_quota(&cursor).await,
         Err(AdapterPortError::NotSupported)
     ));
-    for harness in [
-        AccountHarnessKind::Codex,
-        AccountHarnessKind::Claude,
-        AccountHarnessKind::Antigravity,
-        AccountHarnessKind::GrokBuild,
-        AccountHarnessKind::Cursor,
+    for home in [
+        f.default_homes().codex,
+        f.default_homes().claude,
+        f.default_homes().gemini,
     ] {
-        let mut default_home = f.profile(7);
-        default_home.harness = harness;
-        default_home.home = ProfileHomeKind::DefaultHome;
-        assert!(matches!(
-            registry.runtime_status(&default_home).await,
-            Err(AdapterPortError::NotSupported)
-        ));
-        assert!(matches!(
-            registry.initial_quota(&default_home).await,
-            Err(AdapterPortError::NotSupported)
-        ));
+        assert!(!home.exists(), "a probe wrote to the default home");
     }
-    assert!(!f.root.join(".gemini").exists());
     drop(runtime);
 }

@@ -1,21 +1,25 @@
 //! Which of the Router's MCP endpoints a harness session is configured with (R17), and the
 //! named HTTP servers those become in its session requests.
 use acp_client_runtime::McpHttpServer;
-use collaboration_protocol::{McpEndpoint, McpEndpointSelectors};
+use collaboration_protocol::McpEndpoint;
 
-/// The endpoints a harness is configured with, in order and each once. Every harness gets all
-/// three: per-client narrowing waits for session auth (R17 "enforced once session auth
-/// exists"; mac-cutover/D35, DEL-14), so no stored setting selects a subset yet.
+/// The endpoints a harness is configured with, in order and each once. Every harness gets the
+/// three with the Router's own tools, and with accounts on the connectors too: per-client
+/// narrowing waits for session auth (R17 "enforced once session auth exists"; mac-cutover/D35,
+/// DEL-14), so no stored setting selects a subset yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HarnessMcpEndpoints(Vec<McpEndpoint>);
 
-impl Default for HarnessMcpEndpoints {
-    fn default() -> Self {
-        Self(McpEndpoint::ALL.to_vec())
-    }
-}
-
 impl HarnessMcpEndpoints {
+    /// Connector tokens belong to this Mac's enrollment, which only accounts bring.
+    pub(crate) fn for_accounts(accounts_on: bool) -> Self {
+        Self(if accounts_on {
+            McpEndpoint::ALL.to_vec()
+        } else {
+            McpEndpoint::WITH_ROUTER_TOOLS.to_vec()
+        })
+    }
+
     /// Only `endpoints`, in the order given; a repeat is configured once. Test-only until a
     /// client's configuration can choose a subset.
     #[cfg(test)]
@@ -29,16 +33,13 @@ impl HarnessMcpEndpoints {
         Self(chosen)
     }
 
-    /// The named servers a harness session gets, each at its endpoint's URL in `urls`.
-    pub(crate) fn servers(&self, urls: &McpEndpointSelectors) -> Vec<McpHttpServer> {
+    /// The named servers a harness session gets, each at its endpoint's URL.
+    pub(crate) fn servers(&self, url: impl Fn(McpEndpoint) -> String) -> Vec<McpHttpServer> {
         self.0
             .iter()
             .map(|endpoint| {
-                McpHttpServer::new(
-                    harness_server_name(*endpoint),
-                    urls.selector(*endpoint).url.clone(),
-                )
-                .with_tool_names(collaboration_mcp::endpoint_tool_names(*endpoint))
+                McpHttpServer::new(harness_server_name(*endpoint), url(*endpoint))
+                    .with_tool_names(collaboration_mcp::endpoint_tool_names(*endpoint))
             })
             .collect()
     }
@@ -50,6 +51,7 @@ pub(crate) const fn harness_server_name(endpoint: McpEndpoint) -> &'static str {
         McpEndpoint::Session => "router-session",
         McpEndpoint::Coordination => "router-coordination",
         McpEndpoint::Workspace => "router-workspace",
+        McpEndpoint::Connectors => "agent-router-connectors",
     }
 }
 

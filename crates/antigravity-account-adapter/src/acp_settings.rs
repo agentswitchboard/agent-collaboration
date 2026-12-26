@@ -3,16 +3,13 @@ use crate::{
     AntigravityAdapterError as Error, AntigravityHomeManager,
     profile_directory::{effective_uid, existing, open_directory},
 };
-use rustix::{
-    fs::{Mode, OFlags, openat},
-    io::Errno,
-};
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     fs::{self, File},
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Write},
     os::unix::fs::MetadataExt,
+    path::Path,
 };
 use switchboard_account_contracts::AccountProfile;
 
@@ -20,56 +17,61 @@ use switchboard_account_contracts::AccountProfile;
 pub const ACP_OUTBOUND_PERMISSION: &str = "read_url(*)";
 const SETTINGS: &str = "settings.json";
 const MCP_CACHE: &str = "mcp";
-const MAX_SETTINGS_BYTES: u64 = 1 << 20;
 
 fn invalid(reason: &'static str) -> Error {
     Error::InvalidProfileDirectory { reason }
 }
 
-/// `router-session_`, `router-coordination_` or `router-workspace_` plus an
-/// eight-digit lowercase hexadecimal listener hash.
+/// The name of one of the Router's MCP servers and `_`, plus an eight-digit lowercase
+/// hexadecimal listener hash.
 pub fn is_router_mcp_cache_name(name: &OsStr) -> bool {
     let Some((server_name, hash)) = name.to_str().and_then(|name| name.rsplit_once('_')) else {
         return false;
     };
     matches!(
         server_name,
-        "router-session" | "router-coordination" | "router-workspace"
+        "router-session" | "router-coordination" | "router-workspace" | "agent-router-connectors"
     ) && hash.len() == 8
         && hash
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn read_settings(directory: &File) -> Result<Value, Error> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let fd = match openat(directory, SETTINGS, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(json!({})),
-        Err(Errno::LOOP) => return Err(invalid("ACP settings must not be a link")),
-        Err(errno) => return Err(std::io::Error::from(errno).into()),
-    };
-    let file = File::from(fd);
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.uid() != effective_uid()
-        || meta.len() > MAX_SETTINGS_BYTES
-    {
-        return Err(invalid("unsafe ACP settings file"));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
-    let settings: Value =
-        serde_json::from_slice(&bytes).map_err(|_| invalid("ACP settings are not JSON"))?;
-    if !settings.is_object() {
-        return Err(invalid("ACP settings are not a JSON object"));
-    }
-    Ok(settings)
+enum ConfigFile {
+    Missing,
+    /// `agy` itself leaves an empty `mcp_config.json` where there was none.
+    Empty,
+    Object(Value),
 }
 
-/// Add the outbound rule. `Ok(false)` when it is already granted.
-fn grant_outbound(settings: &mut Value) -> Result<bool, Error> {
+impl ConfigFile {
+    fn content(self) -> Option<Value> {
+        match self {
+            Self::Missing => None,
+            Self::Empty => Some(json!({})),
+            Self::Object(value) => Some(value),
+        }
+    }
+}
+
+fn read_config(path: &Path) -> Result<ConfigFile, Error> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(ConfigFile::Missing),
+        Err(error) => return Err(error.into()),
+    };
+    if bytes.trim_ascii().is_empty() {
+        return Ok(ConfigFile::Empty);
+    }
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("invalid Gemini JSON configuration"))?;
+    if !value.is_object() {
+        return Err(invalid("Gemini configuration must be a JSON object"));
+    }
+    Ok(ConfigFile::Object(value))
+}
+
+fn grant_outbound(settings: &mut Value) -> Result<(), Error> {
     let shape = || invalid("ACP settings permissions have an unexpected shape");
     let allow = settings
         .as_object_mut()
@@ -83,42 +85,57 @@ fn grant_outbound(settings: &mut Value) -> Result<bool, Error> {
         .as_array_mut()
         .ok_or_else(shape)?;
     let outbound = Value::String(ACP_OUTBOUND_PERMISSION.to_owned());
-    if allow.contains(&outbound) {
-        return Ok(false);
+    if !allow.contains(&outbound) {
+        allow.push(outbound);
     }
-    allow.push(outbound);
-    Ok(true)
+    Ok(())
 }
 
-fn replace_settings(directory: &File, settings: &Value) -> Result<(), Error> {
-    crate::atomic_file::write_atomically(directory, SETTINGS, |file| {
-        serde_json::to_writer_pretty(&mut *file, settings).map_err(std::io::Error::from)?;
+/// The user file is authoritative on each sync. If settings disappear or are empty, retain
+/// the last profile permissions so missing input cannot erase a deny rule.
+pub(crate) fn refresh_config(user: &Path, profile: &Path, name: &str) -> Result<(), Error> {
+    let source = match read_config(&user.join(name))? {
+        ConfigFile::Empty if name == SETTINGS => None,
+        file @ (ConfigFile::Missing | ConfigFile::Empty | ConfigFile::Object(_)) => file.content(),
+    };
+    let path = profile.join(name);
+    let on_disk = read_config(&path)?;
+    let rewrite = matches!(on_disk, ConfigFile::Empty) || path.is_symlink();
+    let current = on_disk.content();
+    let mut refreshed = match source {
+        Some(value) => value,
+        None if name == SETTINGS => current.clone().unwrap_or_else(|| json!({})),
+        None => {
+            // Removing an optional mirror must also retire its hooks or servers.
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            return Ok(());
+        }
+    };
+    if name == SETTINGS {
+        grant_outbound(&mut refreshed)?;
+    }
+    if current.as_ref() == Some(&refreshed) && !rewrite {
+        return Ok(());
+    }
+    crate::atomic_file::write_atomically(&File::open(profile)?, name, |file| {
+        serde_json::to_writer_pretty(&mut *file, &refreshed).map_err(std::io::Error::from)?;
         file.write_all(b"\n")?;
         Ok(())
     })
 }
 
 impl AntigravityHomeManager {
-    /// Grant `agy` outbound URL reads in this profile without replacing other user rules.
-    /// Returns whether the settings changed.
-    pub fn ensure_profile_acp_settings(&self, profile: &AccountProfile) -> Result<bool, Error> {
-        let home = self.prepare_profile_home(profile)?;
-        let directory = open_directory(&home.app_data_dir)?;
-        let mut settings = read_settings(&directory)?;
-        if !grant_outbound(&mut settings)? {
-            return Ok(false);
-        }
-        replace_settings(&directory, &settings)?;
-        Ok(true)
-    }
-
     /// Discard MCP caches left by a previous Host listener before a managed `agy` starts.
     /// Only real directories with Router cache names inside this profile are removed.
     pub fn prune_stale_router_mcp_cache_dirs(
         &self,
         profile: &AccountProfile,
     ) -> Result<usize, Error> {
-        let home = self.prepare_profile_home(profile)?;
+        let home = self.prepare_chain(profile)?;
         let mcp = home.app_data_dir.join(MCP_CACHE);
         if existing(&mcp)?.is_none() {
             return Ok(0);

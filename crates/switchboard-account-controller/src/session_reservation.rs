@@ -3,7 +3,9 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use switchboard_account_contracts::{AccountProfileId, ExhaustionScope, PersonId, ReservationId};
+use switchboard_account_contracts::{
+    AccountProfileId, ExhaustionScope, HarnessAuthMethod, ReservationId,
+};
 use switchboard_account_machines::{ReservationBook, WeightedDeficitSelector};
 
 #[derive(Default)]
@@ -38,7 +40,7 @@ impl Drop for ReservationGuard {
 #[must_use = "settle the selection onto the created session"]
 pub struct PendingSessionReservation {
     pub(crate) scope: ExhaustionScope,
-    pub(crate) requester: PersonId,
+    pub(crate) auth_method: HarnessAuthMethod,
     pub(crate) profile_id: AccountProfileId,
     pub(crate) guard: ReservationGuard,
 }

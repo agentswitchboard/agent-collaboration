@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_fixtures::{personal, private_root};
+use crate::test_fixtures::{oauth_profile, private_root};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn manager() -> (tempfile::TempDir, AntigravityHomeManager) {
@@ -13,24 +13,24 @@ fn manager() -> (tempfile::TempDir, AntigravityHomeManager) {
 #[test]
 fn outbound_permission_is_added_once_and_other_rules_survive() {
     let (_dir, homes) = manager();
-    let profile = personal(1, 1);
-    assert!(homes.ensure_profile_acp_settings(&profile).unwrap());
+    let profile = oauth_profile(1, 1);
+    homes.sync_profile(&profile).unwrap();
     let settings_path = homes
         .home_paths(&profile)
         .unwrap()
         .app_data_dir
         .join("settings.json");
-    let meta = fs::symlink_metadata(&settings_path).unwrap();
-    assert_eq!(meta.mode() & 0o7777, 0o600);
     let written: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
     assert_eq!(written, json!({"permissions": {"allow": ["read_url(*)"]}}));
-    assert!(!homes.ensure_profile_acp_settings(&profile).unwrap());
+    let inode = fs::metadata(&settings_path).unwrap().ino();
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!(fs::metadata(&settings_path).unwrap().ino(), inode);
     fs::write(
         &settings_path,
         br#"{"theme":"dark","permissions":{"allow":["run_shell(ls)"],"deny":["x"]}}"#,
     )
     .unwrap();
-    assert!(homes.ensure_profile_acp_settings(&profile).unwrap());
+    homes.sync_profile(&profile).unwrap();
     let merged: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
     assert_eq!(
         merged,
@@ -47,21 +47,23 @@ fn outbound_permission_is_added_once_and_other_rules_survive() {
 }
 
 #[test]
-fn linked_malformed_or_misshapen_settings_are_refused_untouched() {
+fn linked_settings_merge_locally_while_malformed_settings_are_refused() {
     let (dir, homes) = manager();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     let settings_path = homes
-        .prepare_profile_home(&profile)
+        .prepare_chain(&profile)
         .unwrap()
         .app_data_dir
         .join("settings.json");
     let elsewhere = dir.path().join("elsewhere.json");
     fs::write(&elsewhere, b"{}").unwrap();
     symlink(&elsewhere, &settings_path).unwrap();
-    assert!(matches!(
-        homes.ensure_profile_acp_settings(&profile),
-        Err(Error::InvalidProfileDirectory { .. })
-    ));
+    homes.sync_profile(&profile).unwrap();
+    assert!(
+        fs::read_to_string(&settings_path)
+            .unwrap()
+            .contains("read_url(*)")
+    );
     assert_eq!(fs::read(&elsewhere).unwrap(), b"{}");
     fs::remove_file(&settings_path).unwrap();
     for bad in [
@@ -72,7 +74,7 @@ fn linked_malformed_or_misshapen_settings_are_refused_untouched() {
     ] {
         fs::write(&settings_path, bad).unwrap();
         assert!(
-            homes.ensure_profile_acp_settings(&profile).is_err(),
+            homes.sync_profile(&profile).is_err(),
             "{}",
             String::from_utf8_lossy(bad)
         );
@@ -80,13 +82,17 @@ fn linked_malformed_or_misshapen_settings_are_refused_untouched() {
     }
     fs::write(&settings_path, b"{}").unwrap();
     fs::hard_link(&settings_path, dir.path().join("second-name.json")).unwrap();
-    assert!(homes.ensure_profile_acp_settings(&profile).is_err());
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("second-name.json")).unwrap(),
+        b"{}"
+    );
 }
 
 #[test]
 fn only_router_cache_directories_are_pruned() {
     let (dir, homes) = manager();
-    let profile = personal(1, 1);
+    let profile = oauth_profile(1, 1);
     assert_eq!(
         homes.prune_stale_router_mcp_cache_dirs(&profile).unwrap(),
         0
@@ -98,6 +104,7 @@ fn only_router_cache_directories_are_pruned() {
         "router-session_0123abcd",
         "router-coordination_deadbeef",
         "router-workspace_00000000",
+        "agent-router-connectors_0011aabb",
     ] {
         fs::create_dir(mcp.join(name)).unwrap();
         fs::write(mcp.join(name).join("tools.json"), b"{}").unwrap();
@@ -117,7 +124,7 @@ fn only_router_cache_directories_are_pruned() {
     symlink(&outside, mcp.join("router-workspace_bbbbbbbb")).unwrap();
     assert_eq!(
         homes.prune_stale_router_mcp_cache_dirs(&profile).unwrap(),
-        3
+        4
     );
     let mut left: Vec<_> = fs::read_dir(&mcp)
         .unwrap()
@@ -140,4 +147,72 @@ fn only_router_cache_directories_are_pruned() {
     symlink(&outside, &mcp).unwrap();
     assert!(homes.prune_stale_router_mcp_cache_dirs(&profile).is_err());
     assert!(outside.join("keep").exists());
+}
+
+#[test]
+fn an_empty_mcp_file_on_either_side_means_no_servers() {
+    let (dir, homes) = manager();
+    let profile = oauth_profile(1, 1);
+    let config = homes.sync_profile(&profile).unwrap().home.gemini_dir;
+    let copy = config.join("config/mcp_config.json");
+    let user = dir.path().join(".gemini/config");
+    fs::create_dir_all(&user).unwrap();
+    let source = user.join("mcp_config.json");
+    let servers = br#"{"mcpServers":{"one":{"command":"x"}}}"#;
+    let read = || serde_json::from_slice::<Value>(&fs::read(&copy).unwrap()).unwrap();
+    for empty in [&b""[..], b" \n\t "] {
+        // `agy` left the profile's file empty; the owner has none, then one with a server.
+        fs::write(&copy, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert!(!copy.exists());
+        fs::write(&copy, empty).unwrap();
+        fs::write(&source, servers).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({"mcpServers": {"one": {"command": "x"}}}));
+        // The owner's file is empty: the server goes.
+        fs::write(&source, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({}));
+        fs::write(&copy, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({}));
+        assert_eq!(fs::read(&source).unwrap(), empty);
+        fs::remove_file(&source).unwrap();
+    }
+    fs::write(&source, b"null").unwrap();
+    assert!(homes.sync_profile(&profile).is_err());
+}
+
+#[test]
+fn empty_settings_never_erase_a_deny_rule() {
+    let (dir, homes) = manager();
+    let profile = oauth_profile(1, 1);
+    let copy = homes
+        .sync_profile(&profile)
+        .unwrap()
+        .home
+        .app_data_dir
+        .join("settings.json");
+    let user = dir.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&user).unwrap();
+    let source = user.join("settings.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&copy).unwrap()).unwrap();
+    let denied = json!({"permissions": {"deny": ["x"], "allow": ["read_url(*)"]}});
+    for empty in [&b""[..], b" \n\t "] {
+        fs::write(&source, br#"{"permissions":{"deny":["x"]}}"#).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), denied);
+        fs::write(&source, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), denied);
+        // Both are empty: only the Router's own rule is left to write.
+        fs::write(&copy, empty).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), json!({"permissions": {"allow": ["read_url(*)"]}}));
+        // The profile's file alone is empty: the owner's rule comes back.
+        fs::write(&copy, empty).unwrap();
+        fs::write(&source, br#"{"permissions":{"deny":["x"]}}"#).unwrap();
+        homes.sync_profile(&profile).unwrap();
+        assert_eq!(read(), denied);
+    }
 }

@@ -61,6 +61,7 @@ impl<Clock> StoreFixture<Clock> {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: session.clone(),

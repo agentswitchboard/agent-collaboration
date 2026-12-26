@@ -70,6 +70,7 @@ const FORBIDDEN: &[&str] = &[
     "switchboard-account-store",
     "switchboard-account-machines",
     "switchboard-credential-custody",
+    "switchboard-workspace-extensions",
 ];
 
 fn direct(

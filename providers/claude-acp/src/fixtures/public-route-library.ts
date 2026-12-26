@@ -38,6 +38,17 @@ function recordSdkLaunch(options: Record<string, unknown>, sdkLaunches: unknown[
   }
 }
 
+function profileAuthObservation(): Record<string, boolean | string | undefined> {
+  return {
+    fixtureKey: process.env.ANTHROPIC_API_KEY === "fixture-key",
+    fixtureSetupToken: process.env.CLAUDE_CODE_OAUTH_TOKEN === "fixture-setup",
+    hasKey: process.env.ANTHROPIC_API_KEY !== undefined,
+    hasSetupToken: process.env.CLAUDE_CODE_OAUTH_TOKEN !== undefined,
+    managed: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
+    configDir: process.env.CLAUDE_CONFIG_DIR,
+  };
+}
+
 export function runAcp(): {
   agent: Record<string, unknown>;
   connection: { closed: Promise<void> };
@@ -122,6 +133,7 @@ export function runAcp(): {
           inputUnchanged: before === JSON.stringify(scenario.params),
           ambientBaseUrl: process.env.ANTHROPIC_BASE_URL,
           ambientToken: process.env.ANTHROPIC_AUTH_TOKEN,
+          ...profileAuthObservation(),
           ambientModelConfig: process.env.CLAUDE_MODEL_CONFIG,
           home: process.env.HOME,
         })}\n`,

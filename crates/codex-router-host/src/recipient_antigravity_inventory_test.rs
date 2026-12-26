@@ -44,6 +44,7 @@ fn provider_record(
     };
     let actor = ProviderIdentity::Session(target.clone());
     ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         antigravity_account_id: (provider == ProviderKind::Antigravity)
             .then(|| uuid::Uuid::from_u128(0x00000000000070008000000000000001)),

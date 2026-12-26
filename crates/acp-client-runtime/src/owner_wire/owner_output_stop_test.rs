@@ -46,6 +46,7 @@ pub(crate) async fn inert_connection() -> ConnectionTo<Agent> {
 
 pub(crate) fn configuration() -> OwnerOpenConfiguration {
     OwnerOpenConfiguration {
+        command_sink: None,
         behavior: Arc::new(ConnectionCatalogueBehavior),
         capabilities: Default::default(),
         mcp_servers: crate::mcp_http_server::RouterMcpServers::default(),
@@ -190,6 +191,7 @@ async fn stopped_writer_settles_each_queued_frame_once_as_unsent() {
     }
     let setup = || OwnerSessionOpenSetup {
         cwd: "/".into(),
+        workspace_plugin_paths: Vec::new(),
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,

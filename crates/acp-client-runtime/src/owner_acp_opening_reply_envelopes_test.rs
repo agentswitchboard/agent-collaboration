@@ -186,6 +186,7 @@ async fn admit(
     );
     let setup = || OpenSetup {
         cwd: "/".into(),
+        workspace_plugin_paths: Vec::new(),
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,

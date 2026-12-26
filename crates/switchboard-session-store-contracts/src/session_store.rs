@@ -138,6 +138,17 @@ pub trait SessionStoreGuard: Send {
         requested_mode: &'call str,
         updated_at_ms: i64,
     ) -> StoreFuture<'call, ()>;
+    fn saved_session_path<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+    ) -> StoreFuture<'call, Option<crate::SavedSessionPath>> {
+        Box::pin(async move {
+            Ok(self
+                .session_record(target)
+                .await?
+                .map(|row| row.account_profile_id.into()))
+        })
+    }
     fn session_record<'call>(
         &'call mut self,
         target: &'call SessionRef,

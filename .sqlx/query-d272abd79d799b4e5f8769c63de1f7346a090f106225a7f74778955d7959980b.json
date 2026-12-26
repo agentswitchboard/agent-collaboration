@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT x.id, x.profile_id, x.workspace_id, x.bundle_revision, x.state,\n                    x.applied_digest, x.error_code, x.created_at, x.updated_at\n             FROM account_profiles p JOIN profile_extension_projections x ON x.profile_id=p.id\n             WHERE p.harness=? AND p.owner_person_id IS NOT NULL ORDER BY x.profile_id, x.workspace_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "profile_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "profile_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "bundle_revision",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "bundle_revision"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "applied_digest",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "applied_digest"
+          }
+        }
+      },
+      {
+        "name": "error_code",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "error_code"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile_extension_projections",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "d272abd79d799b4e5f8769c63de1f7346a090f106225a7f74778955d7959980b"
+}

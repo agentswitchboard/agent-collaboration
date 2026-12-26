@@ -1,4 +1,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+mod credential_commands;
+
 use serde_json::Value;
 use std::{os::unix::fs::PermissionsExt, process::Command};
 use switchboard_account_contracts::{AccountProfileId, AccountProfileStorePort};
@@ -37,6 +39,9 @@ async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_withou
         "--owner-person-id",
         &owner,
     ]);
+    assert_eq!(row["owner_person_id"], owner);
+    assert_eq!(row["auth_method"], "oauth");
+    assert!(row.get("credential").is_none());
     let id = row["profile_id"].as_str().unwrap();
     let key = AccountProfileId::try_from(id.to_owned()).unwrap();
     let store =
@@ -44,6 +49,38 @@ async fn compiled_harness_account_floor_persists_and_refuses_out_of_range_withou
             .await
             .unwrap();
     assert_eq!(ok(&["codex", "list"])[0], row);
+    let stored = store.load_profile(key).await.unwrap().unwrap();
+    assert!(stored.principal_slot_id.is_some() && stored.local_principal_digest.is_none());
+    let keyed = ok(&[
+        "codex",
+        "add",
+        "--label",
+        "beta",
+        "--owner-person-id",
+        &owner,
+        "--auth-method",
+        "api-key",
+    ]);
+    assert_eq!(keyed["auth_method"], "apiKey");
+    let api_id = keyed["profile_id"].as_str().unwrap();
+    let api_profile = store
+        .load_profile(AccountProfileId::try_from(api_id.to_owned()).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(api_profile.principal_slot_id.is_some());
+    assert_ne!(stored.principal_slot_id, api_profile.principal_slot_id);
+    assert_eq!(ok(&["sync-profile", "--profile", api_id])["synced"], true);
+    let refused = run(&[
+        "codex",
+        "login",
+        "--profile",
+        api_id,
+        "--codex-executable",
+        "/usr/bin/false",
+    ]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("OAuth"));
     for (action, status) in [
         ("disable", "Disabled"),
         ("enable", "Enabled"),
@@ -151,6 +188,11 @@ process.execve(binary, [binary, "--exact", "{}"], {{...process.env, MOCK_LOGIN_S
             .env("OPENAI_API_KEY", "fixture")
             .env("OPENAI_BASE_URL", "fixture")
             .env("CODEX_API_KEY", "fixture")
+            .env("CODEX_ACCESS_TOKEN", "fixture")
+            .env("CODEX_AUTHAPI_BASE_URL", "fixture")
+            .env("CODEX_SQLITE_HOME", "fixture")
+            .env("CODEX_ROUTER_TOKEN", "fixture")
+            .env("SSH_AUTH_SOCK", "fixture-socket")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -178,8 +220,15 @@ process.execve(binary, [binary, "--exact", "{}"], {{...process.env, MOCK_LOGIN_S
                 .parse()
                 .unwrap(),
         );
+        let profile_lock =
+            fs::File::open(root.join("harness-profiles").join(id).join("profile.lock")).unwrap();
+        profile_lock
+            .try_lock()
+            .expect("profile free during device login");
+        profile_lock.unlock().unwrap();
         let _release = UnixStream::connect(ready).unwrap();
         let output = child.wait_with_output().unwrap();
+        profile_lock.try_lock().unwrap();
         assert_eq!(
             output.status.success(),
             result == "success",
@@ -205,7 +254,18 @@ async fn serve_login(socket: &std::path::Path) -> Result<(), Box<dyn std::error:
     {
         return Err("wrong child home".into());
     }
-    for var in ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"] {
+    if std::env::var("SSH_AUTH_SOCK")? != "fixture-socket" {
+        return Err("user environment missing".into());
+    }
+    for var in [
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_AUTHAPI_BASE_URL",
+        "CODEX_SQLITE_HOME",
+        "CODEX_ROUTER_TOKEN",
+    ] {
         if std::env::var_os(var).is_some() {
             return Err("unexpected credential environment".into());
         }
@@ -259,6 +319,17 @@ async fn serve_login(socket: &std::path::Path) -> Result<(), Box<dyn std::error:
             json!({"method":"account/login/completed","params":params}).to_string(),
         ))
         .await?;
+    }
+    if result == "success" {
+        let frame = peer.next().await.ok_or("missing confirmation")??;
+        let request: Value = serde_json::from_slice(&frame.into_data())?;
+        if request.get("method") != Some(&json!("account/read")) {
+            return Err("expected account read".into());
+        }
+        peer.send(Message::text(json!({"id":request.get("id").ok_or("missing request id")?,"result":{
+            "requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":null,"planType":"plus"},
+            "workspaceRouting":{"chatgptAccountId":"one","backendOrigin":"https://example.invalid","accountRoutingOverride":"NO_CONSTRAINT"}
+        }}).to_string())).await?;
     }
     std::future::pending().await
 }

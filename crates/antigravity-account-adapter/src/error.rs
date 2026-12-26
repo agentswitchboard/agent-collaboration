@@ -5,20 +5,22 @@ use workspace_ids::SessionRef;
 /// Every refusal is typed. None of them carries secret material.
 #[derive(Debug, thiserror::Error)]
 pub enum AntigravityAdapterError {
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
     #[error("profile does not belong to the Antigravity harness")]
     WrongHarness,
     #[error("the default Antigravity home is never managed by the Router")]
-    DefaultHomeProtected,
+    GeminiDirectoryOverlap,
     #[error("invalid Antigravity profile directory: {reason}")]
     InvalidProfileDirectory { reason: &'static str },
-    #[error("Antigravity profile directory lock busy")]
+    #[error("profile directory is locked")]
     DirectoryLockBusy,
-    #[error("a personal Antigravity profile serves only its owner")]
-    PersonalCrossPersonForbidden,
-    #[error("credential class does not allow this operation")]
-    CredentialClassMismatch,
-    #[error("raw Google OAuth tokens are never extracted for proxying")]
-    OAuthTokenExtractionForbidden,
+    #[error("the Antigravity profile belongs to another person")]
+    OwnerMismatch,
+    #[error("the profile's auth method does not allow this operation")]
+    AuthMethodMismatch,
+    #[error("the Antigravity profile has no sealed Gemini API key")]
+    MissingApiKey,
     #[error("unrecognised agy probe output: {reason}")]
     InvalidProbeOutput { reason: &'static str },
     #[error("malformed agy usage report: {reason}")]
@@ -31,18 +33,6 @@ pub enum AntigravityAdapterError {
     CliTimedOut,
     #[error("credential custody failed: {0}")]
     Custody(#[from] CustodyError),
-    #[error("commercial vault seam unavailable")]
-    VaultSeamUnavailable,
-    #[error("commercial lease is not active yet")]
-    CommercialLeasePending,
-    #[error("commercial lease refused")]
-    CommercialLeaseRefused,
-    #[error("commercial lease expired")]
-    CommercialLeaseExpired,
-    #[error("commercial lease variable is invalid or protected")]
-    InvalidLeaseVariable,
-    #[error("extension projection unsupported")]
-    ProjectionUnsupported,
     #[error("stale door epoch: expected {expected:?}, observed {observed:?}")]
     StaleDoorEpoch {
         expected: DoorEpoch,
@@ -63,6 +53,8 @@ pub enum AntigravityAdapterError {
     NoEligibleProfile,
     #[error("Antigravity door unavailable")]
     DoorUnavailable,
+    #[error("Antigravity workspace skill sync failed: {0}")]
+    WorkspaceSync(#[from] switchboard_workspace_extensions::skill_projection::SkillProjectionError),
     #[error("Antigravity profile filesystem operation failed")]
     Io(#[from] std::io::Error),
 }
@@ -71,30 +63,26 @@ impl From<AntigravityAdapterError> for AdapterPortError {
     fn from(error: AntigravityAdapterError) -> Self {
         use AntigravityAdapterError as E;
         match error {
+            E::Busy(reason) => Self::Busy(reason),
+            E::DirectoryLockBusy => Self::Unavailable,
             E::WrongHarness
-            | E::DefaultHomeProtected
-            | E::PersonalCrossPersonForbidden
-            | E::CredentialClassMismatch
-            | E::OAuthTokenExtractionForbidden
-            | E::ProjectionUnsupported => Self::NotSupported,
+            | E::GeminiDirectoryOverlap
+            | E::OwnerMismatch
+            | E::AuthMethodMismatch => Self::NotSupported,
             E::InvalidProfileDirectory { .. }
-            | E::DirectoryLockBusy
             | E::InvalidProbeOutput { .. }
             | E::MalformedUsage { .. }
             | E::InvalidTimestamp
             | E::CliUnavailable
             | E::CliTimedOut
             | E::Custody(_)
-            | E::VaultSeamUnavailable
-            | E::CommercialLeasePending
-            | E::CommercialLeaseRefused
-            | E::CommercialLeaseExpired
-            | E::InvalidLeaseVariable
+            | E::MissingApiKey
             | E::StaleDoorEpoch { .. }
             | E::PinnedSessionFenced { .. }
             | E::PinnedProfileMismatch { .. }
             | E::NoEligibleProfile
             | E::DoorUnavailable
+            | E::WorkspaceSync(_)
             | E::Io(_) => Self::Unavailable,
         }
     }

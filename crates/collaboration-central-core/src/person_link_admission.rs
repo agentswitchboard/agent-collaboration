@@ -378,6 +378,33 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             return Ok(PersonLinkReply::Reconnect);
         };
         Ok(match request {
+            frame @ (PersonFrame::ListMachineHarnessSnapshots { .. }
+            | PersonFrame::SetMachineProfilePolicy { .. }
+            | PersonFrame::MachineOnboarding { .. }
+            | PersonFrame::ReadWorkspaceHarnessUsage { .. }
+            | PersonFrame::WorkspaceExtensions { .. }) => {
+                let caller = crate::GovernanceCaller::from_person_link(
+                    connection,
+                    self.execution.now()?.timestamp_millis(),
+                    organization,
+                    person,
+                );
+                let service = crate::harness_accounts::HarnessAccounts::new(self);
+                let (correlation, answer) = Box::pin(service.handle_harness_person(
+                    &caller,
+                    frame,
+                    turn.ok_or(StoreFailure::Unavailable)?,
+                ))
+                .await?;
+                if self
+                    .current_stored_person_link_floors(connection)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(PersonLinkReply::Reconnect);
+                }
+                person_call_reply(correlation, answer)
+            }
             PersonFrame::Reply(frames) => PersonLinkReply::Frames(frames),
             PersonFrame::ProtocolViolation { reason } => {
                 PersonLinkReply::ProtocolViolation { reason }

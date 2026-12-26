@@ -13,6 +13,7 @@ fn table_covers_all_actions_at_and_before_expiry() {
         A::Start { expires_at_ms },
         A::Submit,
         A::Verified,
+        A::Saved,
         A::Cancel,
         A::Fail,
         A::CheckDeadline,
@@ -33,10 +34,8 @@ fn table_covers_all_actions_at_and_before_expiry() {
                 ceremony_id,
                 expires_at_ms,
             },
-            S::Verifying {
-                ceremony_id,
-                expires_at_ms,
-            },
+            S::Verifying { ceremony_id },
+            S::Saving { ceremony_id },
             S::Completed,
             S::Cancelled,
             S::Failed,
@@ -53,6 +52,8 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
             "idle",
             "awaiting",
             "verifying",
+            "saving",
+            "save_failed",
             "failed",
             "completed",
             "cancelled",
@@ -91,13 +92,7 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
                 state = Machine::transition(&state, event(A::Submit, now + 1))
                     .unwrap()
                     .0;
-                assert_eq!(
-                    state,
-                    S::Verifying {
-                        ceremony_id,
-                        expires_at_ms
-                    }
-                );
+                assert_eq!(state, S::Verifying { ceremony_id });
                 reach.mark("verifying");
             }
             assert!(matches!(
@@ -105,10 +100,12 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
                 Err(TransitionError::NotAllowed { .. })
             ));
             reach.mark("early");
-            assert_eq!(
-                Machine::transition(&state, event(A::CheckDeadline, expires_at_ms)),
-                Ok((S::Expired, vec![]))
-            );
+            let expired = Machine::transition(&state, event(A::CheckDeadline, expires_at_ms));
+            if verify {
+                assert!(matches!(expired, Err(TransitionError::NotAllowed { .. })));
+            } else {
+                assert_eq!(expired, Ok((S::Expired, vec![])));
+            }
             reach.mark("at_deadline");
             let other = CeremonyId::new_v7(3, [0; 10]);
             assert!(matches!(
@@ -135,14 +132,59 @@ fn ceremony_histories_fence_identity_single_flight_and_deadlines() {
             reach.mark("wrong_id");
             let (action, expected) = match case.draw(gs::integers::<u8>().max_value(2)) {
                 0 => (A::Cancel, S::Cancelled),
-                1 if verify => (A::Verified, S::Completed),
+                1 if verify => (A::Verified, S::Saving { ceremony_id }),
                 _ => (A::Fail, S::Failed),
             };
             let offset = case.draw(gs::integers::<i64>().min_value(-1).max_value(1));
             let terminal = Machine::transition(&state, event(action, expires_at_ms + offset))
                 .unwrap()
                 .0;
-            assert_eq!(terminal, if offset >= 0 { S::Expired } else { expected });
+            assert_eq!(
+                terminal,
+                if !verify && offset >= 0 {
+                    S::Expired
+                } else {
+                    expected
+                }
+            );
+            let terminal = if let S::Saving { .. } = terminal {
+                reach.mark("saving");
+                for action in [
+                    A::Cancel,
+                    A::CheckDeadline,
+                    A::Submit,
+                    A::Verified,
+                    start.action,
+                ] {
+                    assert!(matches!(
+                        Machine::transition(&terminal, event(action, expires_at_ms)),
+                        Err(TransitionError::NotAllowed { .. })
+                    ));
+                }
+                assert_eq!(
+                    Machine::transition(
+                        &terminal,
+                        CeremonyEvent {
+                            ceremony_id: other,
+                            ..event(A::Saved, expires_at_ms)
+                        }
+                    ),
+                    Err(TransitionError::Stale)
+                );
+                let (action, expected) = if case.draw(gs::booleans()) {
+                    (A::Saved, S::Completed)
+                } else {
+                    reach.mark("save_failed");
+                    (A::Fail, S::Failed)
+                };
+                let result = Machine::transition(&terminal, event(action, expires_at_ms + 1))
+                    .unwrap()
+                    .0;
+                assert_eq!(result, expected);
+                result
+            } else {
+                terminal
+            };
             assert!(terminal.is_terminal());
             if offset > 0 {
                 reach.mark("late");

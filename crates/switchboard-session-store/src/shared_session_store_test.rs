@@ -27,6 +27,7 @@ fn managed_session_record() -> TestResult<ProviderSessionRecord> {
     }))?;
     let authority: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     Ok(ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         antigravity_account_id: None,
         target,
@@ -348,6 +349,102 @@ async fn grok_local_survives_scoped_reads_without_an_acp_registration() {
         shared.lock().await.record_session(&record).await,
         Err(SessionStoreError::InvalidRecord)
     );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assertions check the stored account while fixture errors propagate."
+)]
+async fn saved_session_path_keeps_the_account_across_every_first_insert_and_reopen() -> TestResult {
+    use sqlx::Connection;
+    use switchboard_session_store_contracts::{RecordedAccountProfileId, SavedSessionPath};
+    let profile =
+        RecordedAccountProfileId::try_from("019abcde-f001-7a23-8b45-6789abcdef31".to_owned())?;
+    for first in ["launch", "record", "settlement"] {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("provider.sqlite");
+        let mut store = ProviderOperationStore::open(&path).await?;
+        let mut record = managed_session_record()?;
+        record.account_profile_id = Some(profile);
+        let target = &record.target;
+        assert_eq!(store.saved_session_path(target).await?, None);
+        let writes = store.session_row_writes();
+        let before = writes.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(store.list_sessions(&target.endpoint).await?.is_empty());
+        if first == "launch" {
+            store
+                .record_provider_launch(
+                    &record,
+                    &registration_attachment()?,
+                    &registration_launch(StoredHarness::Claude),
+                )
+                .await?;
+        } else if first == "record" {
+            store.record_session(&record).await?;
+        } else {
+            let mut admission = crate::write_fixture::prompt_admission(target, 42);
+            admission.operation_kind = ProviderOperationKind::ConversationCreate;
+            let id = admission.operation_id.clone();
+            store
+                .admit_with_target(admission, None, Some(2), None, || true)
+                .await?;
+            // Fail the unregistered create's first save, then let settlement insert.
+            let mut raw = sqlx::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+            )
+            .await?;
+            sqlx::query("CREATE TRIGGER refuse_first BEFORE INSERT ON provider_session_records BEGIN SELECT RAISE(ABORT,'fixture first insert'); END").execute(&mut raw).await?;
+            assert!(store.record_session(&record).await.is_err());
+            assert_eq!(store.saved_session_path(target).await?, None);
+            sqlx::query("DROP TRIGGER refuse_first")
+                .execute(&mut raw)
+                .await?;
+            raw.close().await?;
+            store.settle_session_operation(&id, &record).await?;
+        }
+        assert!(writes.load(std::sync::atomic::Ordering::Relaxed) > before);
+        // No creation ticket has had a chance to pin the account.
+        store.close().await?;
+        let mut store = ProviderOperationStore::open(&path).await?;
+        assert_eq!(
+            store.saved_session_path(target).await?,
+            Some(SavedSessionPath::Account(profile))
+        );
+        if first == "launch" {
+            store
+                .save_provider_registration(
+                    target,
+                    &registration_attachment()?,
+                    &ProviderSessionBinding::new("019abcde-f001-7a23-8b45-6789abcdef25".parse()?),
+                    20,
+                )
+                .await?;
+        } else {
+            let mut update = record.clone();
+            update.account_profile_id = None;
+            store.record_session(&update).await?;
+            update.account_profile_id = Some(
+                "019abcde-f001-7a23-8b45-6789abcdef32"
+                    .to_owned()
+                    .try_into()?,
+            );
+            store.record_session(&update).await?;
+        }
+        assert_eq!(
+            store
+                .session_record(target)
+                .await?
+                .ok_or("missing session")?
+                .account_profile_id,
+            Some(profile)
+        );
+        let listed = store.list_sessions(&target.endpoint).await?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].account_profile_id, Some(profile));
+        store.close().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

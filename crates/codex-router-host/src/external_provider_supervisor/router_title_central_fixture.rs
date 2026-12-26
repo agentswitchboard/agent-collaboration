@@ -220,6 +220,7 @@ impl TitleCentral {
         };
         let owner = ProviderIdentity::try_human("title-fixture-owner".to_owned()).unwrap();
         let record = ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

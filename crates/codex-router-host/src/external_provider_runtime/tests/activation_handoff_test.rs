@@ -39,6 +39,7 @@ async fn exercise_failed_created_handoff(retire_before_result: bool) {
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     scratch_folder: Some(scratch),
                     mcp_session_auth: None,
                 },
@@ -206,6 +207,7 @@ async fn exercise_created_handoff(retire_before_commit: bool) {
                 setup: OpenSetup {
                     cwd: fixture._root.path().into(),
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     scratch_folder: None,
                     mcp_session_auth: None,
                 },

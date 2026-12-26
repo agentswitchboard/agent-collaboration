@@ -135,6 +135,7 @@ pub struct ProfileQuotaHealth {
     /// Omitted on sparse updates. An explicit None summary clears prior credits.
     pub credits_availability: Option<CreditsSummary>,
     pub credits_unlimited: Option<bool>,
+    pub credits_in_use: Option<bool>,
     pub buckets: BTreeMap<String, BucketQuotaHealth>,
 }
 
@@ -168,6 +169,14 @@ pub struct QuotaRunRateObservation {
     pub reset_at_ms: i64,
     pub remaining_bps: u32,
 }
+/// Endpoints for one profile, window and reset, ordered by time then observation ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRateSpan {
+    pub first: QuotaRunRateObservation,
+    pub last: QuotaRunRateObservation,
+    /// At least one observation strictly between the endpoint times.
+    pub has_middle: bool,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProfileLoadSnapshot {
     pub active_sessions: u32,
@@ -189,7 +198,8 @@ pub struct WindowExhaustionSummary {
 pub struct ProfileExhaustionBreakdown {
     pub profile_id: crate::AccountProfileId,
     pub label: crate::ProfileLabel,
-    pub credential: crate::CredentialClass,
+    pub owner_person_id: crate::PersonId,
+    pub auth_method: crate::HarnessAuthMethod,
     pub credit_policy: crate::CreditUsagePolicy,
     pub credits_summary: CreditsSummary,
     pub credits_blocked_by_policy: bool,
@@ -271,6 +281,13 @@ impl ProfileQuotaHealth {
             None => CreditsSummary::None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinnedModelLimit<'a> {
+    WindowsOnly,
+    AnyBucket,
+    Bucket(&'a str),
 }
 
 #[cfg(test)]

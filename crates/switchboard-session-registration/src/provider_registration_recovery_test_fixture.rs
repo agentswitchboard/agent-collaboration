@@ -220,6 +220,7 @@ impl RegistrationFixture {
             .await
             .record_provider_launch(
                 &ProviderSessionRecord {
+                    account_profile_id: None,
                     target: target.clone(),
                     working_directory: request.working_directory,
                     requested_policy: request.requested_policy,

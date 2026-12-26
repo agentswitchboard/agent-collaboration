@@ -167,6 +167,7 @@ async fn refused_replacement(created: bool) {
                 provider_session_machines::harness_lifecycle::OpenSetup {
                     cwd: setup.fixture.path.parent().unwrap().to_owned(),
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     scratch_folder: None,
                     mcp_session_auth: None,
                 },

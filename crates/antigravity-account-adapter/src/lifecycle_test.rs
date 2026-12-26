@@ -1,21 +1,24 @@
 use super::*;
 use crate::{
-    AntigravityCredentialSource, launch_spec::build_launch_spec, test_fixtures::manual_clock,
+    launch_spec::{AntigravityCredentialSource, build_launch_spec},
+    test_fixtures::manual_clock,
 };
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn home(seed: u8) -> AntigravityProfileHome {
     let profile_id = AccountProfileId::new_v7(1, [seed; 10]);
-    let home = PathBuf::from("/state/accounts/antigravity")
-        .join(String::from(profile_id))
-        .join("home");
-    let app_data_dir = home.join(".gemini/antigravity-cli");
+    let home = PathBuf::from("/state/accounts/antigravity").join(String::from(profile_id));
+    let app_data_dir = home.join("gemini/app-data");
     AntigravityProfileHome {
         profile_id,
-        skill_roots: vec![app_data_dir.join("skills"), app_data_dir.join("plugins")],
-        gemini_dir: home.join(".gemini"),
+        skill_roots: vec![
+            app_data_dir.join("skills"),
+            home.join("gemini/config/skills"),
+            home.join("gemini/config/plugins"),
+        ],
+        gemini_dir: home.join("gemini"),
         app_data_dir,
         home,
     }
@@ -33,16 +36,7 @@ fn build(
     epoch: DoorEpoch,
     mode: LaunchMode,
 ) -> AntigravityLaunchSpec {
-    build_launch_spec(
-        home,
-        Path::new("/host/.gemini"),
-        "../state/data".to_owned(),
-        epoch,
-        mode,
-        AntigravityCredentialSource::PersonalOAuthLogin,
-        Vec::new(),
-    )
-    .unwrap()
+    build_launch_spec(home, epoch, mode, AntigravityCredentialSource::OAuth).unwrap()
 }
 
 /// An independent model: a pin is usable only in the generation where attach or a valid
@@ -131,19 +125,18 @@ fn faulty_spec(
         }
         4 => {
             let mut spec = build(r.home, r.epoch, mode);
-            spec.env_overrides.retain(|(name, _)| name != "HOME");
+            spec.arguments.clear();
             ("dropped home", spec)
         }
         5 => {
             let mut spec = build(r.home, r.epoch, mode);
-            spec.env_overrides
-                .retain(|(name, _)| name != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
+            spec.arguments[4] = "../sibling".to_owned();
             ("unpinned token storage", spec)
         }
         _ => {
             let mut spec = build(r.home, r.epoch, mode);
-            spec.strip_env_vars.retain(|name| *name != "GEMINI_API_KEY");
-            ("unstripped api key", spec)
+            spec.arguments[2] = sibling.home.gemini_dir.to_string_lossy().into_owned();
+            ("redirected gemini directory", spec)
         }
     }
 }
@@ -439,7 +432,7 @@ fn antigravity_door_histories_restore_only_the_pinned_profile_on_the_current_epo
         "moved home",
         "dropped home",
         "unpinned token storage",
-        "unstripped api key",
+        "redirected gemini directory",
         "restore then dispatch",
         "defer",
         "liveness cleared",

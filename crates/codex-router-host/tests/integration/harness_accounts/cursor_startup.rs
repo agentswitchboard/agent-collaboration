@@ -1,3 +1,5 @@
+//! Cursor's ACP process keeps the pre-v2 launch in Phase 1. The account
+//! registry may exist, but startup must never probe or bind a Cursor profile.
 use super::*;
 use codex_router_host::{ExternalProviderLaunchBinding, ExternalProviderStartup};
 use collaboration_client::CollaborationClient;
@@ -5,7 +7,7 @@ use collaboration_protocol::EndpointAvailability;
 use switchboard_account_store::AccountStore;
 
 #[tokio::test]
-async fn cursor_startup_observes_real_child_environment_and_initialization() {
+async fn cursor_uses_the_configured_acp_launch_regardless_of_account_state() {
     for case in [
         "enabled",
         "disabled",
@@ -19,12 +21,12 @@ async fn cursor_startup_observes_real_child_environment_and_initialization() {
 }
 
 #[tokio::test]
-async fn bare_cursor_executable_on_binding_path_is_used_for_probe_and_launch() {
+async fn bare_cursor_executable_uses_the_binding_path_without_an_account_probe() {
     check_cursor_startup("bare").await;
 }
 
 #[tokio::test]
-async fn missing_bare_cursor_executable_is_reported_before_account_probe() {
+async fn missing_cursor_executable_is_a_provider_failure_without_an_account_probe() {
     check_cursor_startup("missing-cli").await;
 }
 
@@ -49,9 +51,7 @@ async fn check_cursor_startup(case: &str) {
     let mut p = f.profile(3);
     p.principal_slot_id = Some(PrincipalSlotId::new_v7(1, [1; 10]));
     if case == "wrong-person" {
-        p.credential = CredentialClass::Personal {
-            owner_person_id: String::from(key(8)).parse().unwrap(),
-        };
+        p.owner_person_id = String::from(key(8)).parse().unwrap();
     }
     if enabled && case != "missing" {
         let store = AccountStore::open(&root.join(HARNESS_ACCOUNTS_DATABASE))
@@ -82,6 +82,9 @@ async fn check_cursor_startup(case: &str) {
     binding.launch.environment = vec![
         ("CURSOR_API_KEY".into(), "fixture".into()),
         ("HOME".into(), "/foreign".into()),
+        ("XDG_CONFIG_HOME".into(), "/configured/config".into()),
+        ("XDG_DATA_HOME".into(), "/configured/data".into()),
+        ("NO_OPEN_BROWSER".into(), "0".into()),
         ("PATH".into(), path.to_str().unwrap().to_owned()),
     ];
     assert!(!format!("{binding:?}").contains("CURSOR_API_KEY"));
@@ -119,72 +122,59 @@ async fn check_cursor_startup(case: &str) {
     );
     assert_eq!(
         available,
-        matches!(case, "enabled" | "disabled" | "bare"),
+        !matches!(case, "fail" | "missing-cli"),
         "{case} {:?}",
         endpoint.availability
     );
+    assert_eq!(receipt.exists(), case != "missing-cli", "{case}");
     assert_eq!(
-        receipt.exists(),
-        matches!(case, "enabled" | "disabled" | "fail" | "bare"),
+        root.join("receipt.json.authenticated").exists(),
+        available,
+        "{case}"
+    );
+    assert!(!root.join("receipt.json.probe").exists(), "{case}");
+    assert!(
+        !root
+            .join("harness-profiles/cursor")
+            .join(String::from(p.profile_id))
+            .exists(),
         "{case}"
     );
     if case == "missing-cli" {
         assert!(
             matches!(&endpoint.availability, EndpointAvailability::Unavailable{reason,..}
-                if String::from(reason.clone())=="Cursor executable 'nonexistent-cursor-agent-xyz' was not found on PATH"),
+                if String::from(reason.clone()).contains("nonexistent-cursor-agent-xyz")),
             "{:?}",
             endpoint.availability
         );
-        assert!(!root.join("harness-profiles/cursor").exists());
     }
     if receipt.exists() {
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
         assert_eq!(
-            data.get("leaked").and_then(serde_json::Value::as_bool),
-            Some(!enabled)
+            data,
+            serde_json::json!({
+                "configuredKey": true,
+                "HOME": "/foreign",
+                "XDG_CONFIG_HOME": "/configured/config",
+                "XDG_DATA_HOME": "/configured/data",
+                "NO_OPEN_BROWSER": "0",
+                "PATH": path,
+                "args": ["--plugin-dir", "/foreign", "acp", case],
+            })
         );
-        if enabled {
-            let home = root
-                .join("harness-profiles/cursor")
-                .join(String::from(p.profile_id));
-            assert_eq!(data.get("HOME").unwrap(), &serde_json::json!(home));
-            assert_eq!(
-                data.get("XDG_CONFIG_HOME").unwrap(),
-                &serde_json::json!(home.join("xdg-config"))
-            );
-            assert_eq!(
-                data.get("XDG_DATA_HOME").unwrap(),
-                &serde_json::json!(home.join("xdg-data"))
-            );
-            assert_eq!(data.get("NO_OPEN_BROWSER").unwrap(), "1");
-            assert_eq!(data.get("PATH").unwrap(), &serde_json::json!(path));
-            assert_eq!(
-                data.get("args").unwrap(),
-                &serde_json::json!(["--plugin-dir", home.join("plugins"), "acp", case])
-            );
-            let accounts = runtime.harness_accounts().unwrap();
-            assert_eq!(
-                accounts
-                    .is_cursor_epoch_alive(p.profile_id, DoorEpoch::initial().next().unwrap())
-                    .unwrap(),
-                available
-            );
-            assert_eq!(
-                accounts.cursor_runtime_status(p.profile_id).unwrap(),
-                if available {
-                    (true, None)
-                } else {
-                    (false, Some(1100))
-                }
-            );
-        } else {
-            assert_eq!(data.get("HOME").unwrap(), "/foreign");
-            assert_eq!(
-                data.get("args").unwrap(),
-                &serde_json::json!(["--plugin-dir", "/foreign", "acp", case])
-            );
-        }
+    }
+    assert_eq!(runtime.harness_accounts().is_some(), enabled);
+    if let Some(accounts) = runtime.harness_accounts() {
+        assert!(
+            !accounts
+                .is_cursor_epoch_alive(p.profile_id, DoorEpoch::initial().next().unwrap())
+                .unwrap()
+        );
+        assert_eq!(
+            accounts.cursor_runtime_status(p.profile_id).unwrap(),
+            (true, None)
+        );
     }
     if case == "enabled" {
         node_test_fixture::release_fixture(&receipt, ".retire").unwrap();
@@ -208,7 +198,7 @@ async fn check_cursor_startup(case: &str) {
         );
         assert_eq!(
             accounts.cursor_runtime_status(p.profile_id).unwrap(),
-            (false, Some(1100))
+            (true, None)
         );
     }
     runtime.shutdown().await.unwrap();

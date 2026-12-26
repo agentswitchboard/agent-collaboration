@@ -8,6 +8,7 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
         use collaboration_protocol::{ProviderRequestedPolicy, RouterAccess};
         let actor = serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap();
         ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: serde_json::from_value(json!({"endpoint": {"serviceId":enrollment.machine_id,"endpointId":"claude-local"}, "sessionId":request.agent_session_id})).unwrap(),

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO provider_session_records (\n                target_service_id,target_endpoint_id,target_session_id,\n                working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,\n                requested_mode,work_roots_json,scratch_folder,antigravity_account_id,account_profile_id,\n                registration_phase,registration_attachment_json,registration_launch_json,parent_central_session_id\n             ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,'launched',?,?,?\n             WHERE NOT EXISTS (\n                SELECT 1 FROM provider_session_records WHERE target_session_id=?\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 17
+    },
+    "nullable": []
+  },
+  "hash": "d54952702c869b658dd949160d2921ff60b064effcea22abd2c1b8e529527a54"
+}

@@ -77,12 +77,11 @@ The cycle check needs cargo-modules `0.28.0`. Never bless growth.
 
 ### State machines
 
-`switchboard-account-machines` declares six `state-machine-core` machines: `AccountHealthAndSelectionMachine`, `ExhaustionEpisodeMachine`, `OnboardingCeremonyMachine`, `ProfileRuntimeLifecycleMachine`, `VaultLeaseLifecycleMachine` and `WorkspaceExtensionProjectionMachine`.
+`switchboard-account-machines` declares four `state-machine-core` machines: `AccountHealthAndSelectionMachine`, `ExhaustionEpisodeMachine`, `OnboardingCeremonyMachine` and `ProfileRuntimeLifecycleMachine`.
 
 - The transition checker compares state **tags** and skips refusals. Exact refusals, unchanged state after a refusal, and preserved episode ID and open time need their direct assertions.
 - Closing an episode can start from two states. Require rollback to the exact one it left.
 - Retain each Hegel campaign's settings, case count and `ReachTracker` counts. Account campaigns run at least 300 cases. Zero for a required mark fails the claim.
-- The vault-lease campaign proves its reducer. No adapter drives that machine, so it is not adapter evidence.
 
 ### Store and `SQLITE-COST-01`
 
@@ -179,7 +178,6 @@ Don't present any of these as proven, and don't substitute a fixture.
 | Signed-in turns on any of the five harnesses | Authorized isolated profiles: two per harness for failover, plus one real prompt and a restart. Never reuse a normal home or start a login without permission |
 | Live exhausted Codex account with credits | A redacted live payload showing `ordinaryUsageAllowed`, the limit type and the credit fields together. FM3 uses the checked-in schema until then |
 | Live credit spending | Owner approval. Prove that `disallow` spends nothing and that `allow` spends only after included quota ends |
-| Live commercial leases from `OrgVaultDO` | The vault service and its owner decisions. Until then, require `HeldVaultSeamUnavailable` |
 | Claude Keychain separation (A2); Grok and Cursor home isolation (A4) | The probes above, plus two signed-in Claude profiles for A2 |
 
 Remote and Linux hosts are outside this reference. Custody and adapter checks here run on a Mac and assume no hosting platform.

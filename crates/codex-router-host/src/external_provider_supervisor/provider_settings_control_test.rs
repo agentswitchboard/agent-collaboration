@@ -42,6 +42,7 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
         .await
         .expect("operation store");
     let record = ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())

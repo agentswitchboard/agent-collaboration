@@ -161,6 +161,7 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
             OwnerSessionOpenSetup {
                 cwd,
                 work_roots: setup.work_roots,
+                workspace_plugin_paths: setup.workspace_plugin_paths,
                 scratch_folder: setup.scratch_folder,
                 mcp_session_auth: None,
             },

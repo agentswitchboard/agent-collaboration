@@ -40,6 +40,30 @@ fn unique_schedule_socket(sockets: &[PushSocket]) -> Option<&PushSocket> {
 }
 
 impl MachinePushRegistry {
+    pub(crate) fn harness_target(
+        &self,
+        org: &OrganizationId,
+        machine: &MachineId,
+        kind: Option<central_link_protocol::MacCallKind>,
+    ) -> Result<
+        central_link_protocol::harness_accounts_mac_rpc::HarnessMachineTarget,
+        collaboration_central_core::harness_transport::TargetUnavailable,
+    > {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let socket = sockets
+            .get(&(org.clone(), machine.clone()))
+            .and_then(|s| s.last())
+            .filter(|s| !s.replaced.is_cancelled())
+            .ok_or(collaboration_central_core::harness_transport::TargetUnavailable::Offline)?;
+        Ok(
+            central_link_protocol::harness_accounts_mac_rpc::HarnessMachineTarget {
+                organization_id: org.clone(),
+                machine_id: machine.clone(),
+                enrollment_id: socket.enrollment.clone(),
+                router_run_id: socket.calls.harness_run(kind)?,
+            },
+        )
+    }
     pub(crate) fn register(
         &self,
         connection: &ValidatedMachineConnection,

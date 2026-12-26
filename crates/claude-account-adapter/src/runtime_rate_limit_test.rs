@@ -145,7 +145,7 @@ mod selection {
     //! Rejections through actual candidate selection, at the injected instant.
     use super::*;
     use switchboard_account_contracts::{
-        AccountHarnessKind, AccountProfileId, CredentialClass, PersonId, ProfileAdminStatus,
+        AccountHarnessKind, AccountProfileId, HarnessAuthMethod, PersonId, ProfileAdminStatus,
         ProfileIneligibilityReason as Reason, ProfileLabel,
     };
     use switchboard_account_machines::{
@@ -168,9 +168,8 @@ mod selection {
             weekly_quota_floor_bps: None,
             load_snapshot: Default::default(),
             run_rate: Default::default(),
-            credential: CredentialClass::Personal {
-                owner_person_id: owner(),
-            },
+            owner_person_id: owner(),
+            auth_method: HarnessAuthMethod::OAuth,
             admin_status: ProfileAdminStatus::Enabled,
             principal: PrincipalHealth::Authenticated,
             runtime_alive: true,
@@ -178,6 +177,111 @@ mod selection {
             quota_unavailable: false,
             quota,
         }
+    }
+
+    fn usage(payload: serde_json::Value) -> ProfileQuotaHealth {
+        let text = serde_json::json!({"_meta":{"_claude/rateLimit":payload}}).to_string();
+        parse_claude_usage_update_rate_limit(&text, 1)
+            .unwrap()
+            .unwrap()
+    }
+    fn blocked(health: &ProfileQuotaHealth, model: Option<&str>, at: i64) -> bool {
+        switchboard_account_machines::pinned_model_credits_blocked(
+            &candidate(1, Some(health.clone())),
+            at,
+            live_model_limit(model),
+        )
+    }
+
+    #[test]
+    fn sdk_usage_keeps_model_limits_separate_until_their_reset() {
+        use serde_json::json;
+        use switchboard_account_contracts::{CreditsSummary, PinnedModelLimit, QuotaUpdateKind};
+        use switchboard_account_machines::{merge_quota_health, pinned_model_credits_blocked};
+        for (kind, model) in [
+            ("seven_day_opus", "opus"),
+            ("seven_day_overage_included", "fable"),
+        ] {
+            let event = usage(
+                json!({"status":"allowed","rateLimitType":kind,"isUsingOverage":true,"resetsAt":60}),
+            );
+            let ordinary = usage(
+                json!({"status":"allowed","rateLimitType":"seven_day_sonnet","isUsingOverage":false}),
+            );
+            let (merged, _) =
+                merge_quota_health(Some(&event), &ordinary, QuotaUpdateKind::SparseIncremental);
+            for name in [None, Some("default"), Some(model)] {
+                assert!(blocked(&merged, name, 59_999));
+                assert!(!blocked(&merged, name, 60_000));
+            }
+            for name in ["sonnet", "haiku"] {
+                assert!(!blocked(&merged, Some(name), 2));
+            }
+            assert!(!pinned_model_credits_blocked(
+                &candidate(1, Some(merged)),
+                2,
+                PinnedModelLimit::WindowsOnly
+            ));
+        }
+        let rejected = usage(json!({"status":"allowed","overageStatus":"rejected"}));
+        assert_eq!(rejected.credits_in_use, Some(false));
+        assert_eq!(rejected.credits_availability, Some(CreditsSummary::None));
+        for status in ["allowed", "allowed_warning"] {
+            let event = usage(json!({"status":"allowed","overageStatus":status}));
+            assert_eq!(event.credits_in_use, None);
+            assert_eq!(
+                event.credits_availability,
+                Some(CreditsSummary::AvailableUnknownBalance)
+            );
+        }
+        for previous in [
+            json!({"status":"rejected","rateLimitType":"overage"}),
+            json!({"status":"rejected"}),
+        ] {
+            let old = usage(previous);
+            let paid =
+                usage(json!({"status":"allowed","overageInUse":true,"rateLimitType":"five_hour"}));
+            let (merged, _) =
+                merge_quota_health(Some(&old), &paid, QuotaUpdateKind::SparseIncremental);
+            assert!(blocked(&merged, Some("sonnet"), 2));
+            assert!(!blocked(&merged, None, 18_000_001));
+        }
+    }
+
+    #[test]
+    fn generated_sdk_usage_in_use_refuses_disallowed_credits_with_a_future_reset() {
+        use hegel::generators as gs;
+        use serde_json::json;
+        use switchboard_account_machines::pinned_model_credits_blocked;
+        let mut reached = std::collections::BTreeSet::new();
+        hegel::Hegel::new(|case|{
+            let kinds=[None,Some("five_hour"),Some("seven_day"),Some("seven_day_opus"),Some("seven_day_sonnet"),Some("seven_day_overage_included"),Some("overage"),Some("future")];
+            let kind=kinds[case.draw(gs::integers::<usize>().max_value(7))];
+            let status=["allowed","allowed_warning","rejected"][case.draw(gs::integers::<usize>().max_value(2))];
+            let overage=[None,Some("allowed"),Some("allowed_warning"),Some("rejected"),Some("future")][case.draw(gs::integers::<usize>().max_value(4))];
+            let flags=[None,Some(true),Some(false)];
+            let first=flags[case.draw(gs::integers::<usize>().max_value(2))];
+            let second=flags[case.draw(gs::integers::<usize>().max_value(2))];
+            let reset=case.draw(gs::integers::<u32>());
+            let at=case.draw(gs::booleans()).then_some(reset);
+            let payload=json!({"status":status,"rateLimitType":kind,"resetsAt":at,"overageStatus":overage,"overageResetsAt":reset,"isUsingOverage":first,"overageInUse":second});
+            let text=json!({"_meta":{"_claude/rateLimit":payload}}).to_string();
+            let result=parse_claude_usage_update_rate_limit(&text,1);
+            if first!=Some(true) && second!=Some(true){return;}
+            let health=result.unwrap().unwrap();
+            let end=match kind{
+                Some("five_hour")=>at.map_or(18_000_001,|s|i64::from(s)*1000),
+                Some("seven_day"|"seven_day_opus"|"seven_day_sonnet"|"seven_day_overage_included")=>at.map_or(604_800_001,|s|i64::from(s)*1000),
+                _=>18_000_001,
+            };
+            assert_eq!(blocked(&health,None,1),end>1);
+            assert!(!blocked(&health,None,end.max(1)));
+            let mut allowed=candidate(1,Some(health));
+            allowed.credit_usage_policy=switchboard_account_contracts::CreditUsagePolicy::Allow;
+            assert!(!pinned_model_credits_blocked(&allowed,1,live_model_limit(None)));
+            if end>1{reached.insert(kind);}
+        }).settings(hegel::Settings::new().test_cases(1000)).run();
+        assert_eq!(reached.len(), 8);
     }
 
     fn select(
@@ -196,14 +300,10 @@ mod selection {
     }
 
     fn refusal(result: Result<AccountProfileId, SelectionError>, id: AccountProfileId) -> Reason {
-        let Err(SelectionError::NoHealthyProfile {
-            per_profile_reasons,
-            ..
-        }) = result
-        else {
+        let Err(error) = result else {
             panic!("expected a refusal, got {result:?}")
         };
-        per_profile_reasons[&id]
+        error.details().unwrap().per_profile_reasons[&id]
     }
 
     #[test]
@@ -214,7 +314,7 @@ mod selection {
                 Reason::RateLimitReached,
             ),
             (
-                &br#"{"status":"rejected","resetsAt":60,"rateLimitType":"overage"}"#[..],
+                &br#"{"status":"rejected","overageResetsAt":60,"rateLimitType":"overage"}"#[..],
                 Reason::SpendControlReached,
             ),
         ] {

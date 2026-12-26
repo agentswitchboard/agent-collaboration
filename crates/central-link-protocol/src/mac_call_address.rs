@@ -1,5 +1,6 @@
 //! Expected receiver and reply for an outbound machine-link call.
 
+use crate::harness_accounts_mac_rpc::HarnessMachineTarget;
 use crate::{
     MacCall, MacCallReply, SessionAdmissionApprovedTarget, TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget},
@@ -12,6 +13,11 @@ use workspace_ids::{MachineId, RouterRunId};
 /// The destination comes from the call envelope and stays attached to its waiter.
 #[derive(Clone)]
 pub enum MacCallAddress {
+    ApplyMachineProfilePolicy(HarnessMachineTarget),
+    BeginMachineOnboarding(HarnessMachineTarget),
+    SubmitMachineOnboardingEnvelope(HarnessMachineTarget),
+    CancelMachineOnboarding(HarnessMachineTarget),
+    SyncWorkspaceExtensions(HarnessMachineTarget),
     DeliverEnding(ApprovalHolderTarget),
     ApprovalNotice(ApprovalNoticeTarget),
     StartScheduleRun(ScheduleRunTarget),
@@ -24,6 +30,21 @@ pub enum MacCallAddress {
 impl From<&MacCall> for MacCallAddress {
     fn from(call: &MacCall) -> Self {
         match call {
+            MacCall::ApplyMachineProfilePolicy(call) => {
+                Self::ApplyMachineProfilePolicy(call.target.clone())
+            }
+            MacCall::BeginMachineOnboarding(call) => {
+                Self::BeginMachineOnboarding(call.target.clone())
+            }
+            MacCall::SubmitMachineOnboardingEnvelope(call) => {
+                Self::SubmitMachineOnboardingEnvelope(call.target.clone())
+            }
+            MacCall::CancelMachineOnboarding(call) => {
+                Self::CancelMachineOnboarding(call.target.clone())
+            }
+            MacCall::SyncWorkspaceExtensions(call) => {
+                Self::SyncWorkspaceExtensions(call.target.clone())
+            }
             MacCall::DeliverEnding(call) => Self::DeliverEnding(call.target.clone()),
             MacCall::ApprovalNotice(call) => Self::ApprovalNotice(call.target.clone()),
             MacCall::StartScheduleRun(call) => Self::StartScheduleRun(call.target.clone()),
@@ -40,6 +61,11 @@ impl From<&MacCall> for MacCallAddress {
 impl MacCallAddress {
     pub fn organization_id(&self) -> Option<&OrganizationId> {
         match self {
+            Self::ApplyMachineProfilePolicy(target)
+            | Self::BeginMachineOnboarding(target)
+            | Self::SubmitMachineOnboardingEnvelope(target)
+            | Self::CancelMachineOnboarding(target)
+            | Self::SyncWorkspaceExtensions(target) => Some(&target.organization_id),
             Self::DeliverEnding(target) => Some(&target.organization_id),
             Self::ApprovalNotice(target) => Some(&target.organization_id),
             Self::StartScheduleRun(target) => Some(&target.organization_id),
@@ -52,6 +78,11 @@ impl MacCallAddress {
 
     pub fn machine_id(&self) -> &MachineId {
         match self {
+            Self::ApplyMachineProfilePolicy(target)
+            | Self::BeginMachineOnboarding(target)
+            | Self::SubmitMachineOnboardingEnvelope(target)
+            | Self::CancelMachineOnboarding(target)
+            | Self::SyncWorkspaceExtensions(target) => &target.machine_id,
             Self::DeliverEnding(target) => &target.machine_id,
             Self::ApprovalNotice(target) => &target.machine_id,
             Self::StartScheduleRun(target) => &target.machine_id,
@@ -70,6 +101,11 @@ impl MacCallAddress {
             return false;
         }
         match self {
+            Self::ApplyMachineProfilePolicy(target)
+            | Self::BeginMachineOnboarding(target)
+            | Self::SubmitMachineOnboardingEnvelope(target)
+            | Self::CancelMachineOnboarding(target)
+            | Self::SyncWorkspaceExtensions(target) => &target.router_run_id == run,
             Self::DeliverEnding(target) => &target.router_run == run,
             Self::ApprovalNotice(_)
             | Self::StartScheduleRun(_)
@@ -89,6 +125,16 @@ impl MacCallAddress {
         run: Option<&RouterRunId>,
     ) -> bool {
         match self {
+            Self::ApplyMachineProfilePolicy(target)
+            | Self::BeginMachineOnboarding(target)
+            | Self::SubmitMachineOnboardingEnvelope(target)
+            | Self::CancelMachineOnboarding(target)
+            | Self::SyncWorkspaceExtensions(target) => {
+                &target.organization_id == organization
+                    && &target.machine_id == machine
+                    && &target.enrollment_id == enrollment
+                    && run == Some(&target.router_run_id)
+            }
             Self::DeliverEnding(target) => {
                 &target.organization_id == organization
                     && &target.machine_id == machine
@@ -125,6 +171,21 @@ impl MacCallAddress {
             return true;
         };
         match reply {
+            MacCallReply::ApplyMachineProfilePolicy(envelope) => {
+                matches!(self, Self::ApplyMachineProfilePolicy(expected) if &envelope.target == expected)
+            }
+            MacCallReply::BeginMachineOnboarding(envelope) => {
+                matches!(self, Self::BeginMachineOnboarding(expected) if &envelope.target == expected)
+            }
+            MacCallReply::SubmitMachineOnboardingEnvelope(envelope) => {
+                matches!(self, Self::SubmitMachineOnboardingEnvelope(expected) if &envelope.target == expected)
+            }
+            MacCallReply::CancelMachineOnboarding(envelope) => {
+                matches!(self, Self::CancelMachineOnboarding(expected) if &envelope.target == expected)
+            }
+            MacCallReply::SyncWorkspaceExtensions(envelope) => {
+                matches!(self, Self::SyncWorkspaceExtensions(expected) if &envelope.target == expected)
+            }
             MacCallReply::DeliverEnding(envelope) => {
                 matches!(self, Self::DeliverEnding(expected) if &envelope.target == expected)
             }

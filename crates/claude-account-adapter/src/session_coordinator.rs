@@ -13,9 +13,8 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AccountProfileId,
-    CredentialClass, DoorEpoch, ExhaustionScope, LaunchMode, PersonId, ProfileAdminStatus,
-    ProfileHomeKind, ProfileQuotaHealth, QuotaUpdateKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, DoorEpoch, ExhaustionScope, LaunchMode,
+    PersonId, ProfileAdminStatus, ProfileQuotaHealth, QuotaUpdateKind,
 };
 use switchboard_account_machines::{DoorAvailability, RuntimeState};
 use workspace_ids::{MachineId, SessionRef};
@@ -92,19 +91,18 @@ pub trait ClaudeQuotaSink: Sync {
 /// A pinned profile with its prepared, not yet confirmed, launch specification.
 pub type PreparedClaudeSession<G> = (AccountProfileId, ClaudeLaunchSpec, G);
 
-pub struct ClaudeSessionCoordinator<C, V> {
-    adapter: ClaudeAccountAdapter<C, V>,
+pub struct ClaudeSessionCoordinator<C> {
+    adapter: ClaudeAccountAdapter<C>,
     clock: Arc<dyn RuntimeClock>,
     lifecycle: Arc<Mutex<ClaudeDoorLifecycleOwner>>,
 }
 
-impl<C, V> ClaudeSessionCoordinator<C, V>
+impl<C> ClaudeSessionCoordinator<C>
 where
     C: ClaudeCliPort,
-    V: AccountCredentialCustodyPort + Send + Sync,
 {
     pub fn new(
-        adapter: ClaudeAccountAdapter<C, V>,
+        adapter: ClaudeAccountAdapter<C>,
         clock: Arc<dyn RuntimeClock>,
         crash_backoff: Duration,
     ) -> Self {
@@ -118,7 +116,7 @@ where
         }
     }
 
-    pub fn adapter(&self) -> &ClaudeAccountAdapter<C, V> {
+    pub fn adapter(&self) -> &ClaudeAccountAdapter<C> {
         &self.adapter
     }
 
@@ -142,13 +140,16 @@ where
         session: &SessionRef,
         mode: LaunchMode,
     ) -> Result<ClaudeLaunchSpec, Error> {
-        let home = self.adapter.prepare_door(profile).await?;
+        let home = self
+            .adapter
+            .prepare_for_requester(profile, requester)
+            .await?;
         let epoch = self
             .lifecycle()?
             .prepare_session_door(&home, session, &mode)?;
         match self
             .adapter
-            .launch_spec_for_requester(profile, requester, epoch, mode)
+            .launch_for_prepared_home(profile, &home, epoch, mode)
             .await
         {
             Ok(spec) => Ok(spec),
@@ -160,12 +161,9 @@ where
         }
     }
 
-    /// The Claude worker the Host starts at boot runs under one profile the owner
-    /// may use: their own personal profiles first, then commercial ones, each in
-    /// creation order. The first whose specification builds wins; its door waits in
-    /// Starting until `confirm_startup_launch`. A candidate whose specification
-    /// cannot be built has its door failed before the next is tried. `None` of them
-    /// usable is a refusal, never a launch on the ambient environment.
+    /// Try the owner's enabled profiles in creation order. A failed start enters
+    /// backoff before the next attempt. The first successful door still needs
+    /// confirmation from the worker.
     pub async fn prepare_startup_launch(
         &self,
         profiles: &[AccountProfile],
@@ -175,13 +173,7 @@ where
             .iter()
             .filter(|profile| startup_candidate(profile, owner))
             .collect();
-        candidates.sort_by_key(|profile| {
-            (
-                !matches!(profile.credential, CredentialClass::Personal { .. }),
-                profile.created_at_ms,
-                profile.profile_id,
-            )
-        });
+        candidates.sort_by_key(|profile| (profile.created_at_ms, profile.profile_id));
         let mut refusal = Error::NoEligibleProfile;
         for profile in candidates {
             match self.prepare_profile_worker(profile, owner).await {
@@ -200,11 +192,14 @@ where
         profile: &AccountProfile,
         requester: &PersonId,
     ) -> Result<ClaudeLaunchSpec, Error> {
-        let home = self.adapter.prepare_door(profile).await?;
+        let home = self
+            .adapter
+            .prepare_for_requester(profile, requester)
+            .await?;
         let epoch = self.lifecycle()?.prepare_startup_door(&home)?;
         match self
             .adapter
-            .launch_spec_for_requester(profile, requester, epoch, LaunchMode::Create)
+            .launch_for_prepared_home(profile, &home, epoch, LaunchMode::Create)
             .await
         {
             Ok(spec) => Ok(spec),
@@ -374,11 +369,15 @@ where
         pool: &P,
         id: AccountProfileId,
     ) -> Result<AccountProfile, P::Error> {
-        Ok(pool
+        let profile = pool
             .load_profile(id)
             .await?
             .filter(managed_claude)
-            .ok_or(Error::WrongHarness)?)
+            .ok_or(Error::WrongHarness)?;
+        if &profile.owner_person_id != pool.requester() {
+            return Err(Error::OwnerMismatch.into());
+        }
+        Ok(profile)
     }
 
     async fn prepare_pinned<P: ClaudeSessionPool>(
@@ -410,7 +409,7 @@ where
     }
 
     /// The reporter and every active session on this machine whose profile draws on
-    /// `scope`'s credential class, each once, in a stable order.
+    /// the same owner's pool, each once, in a stable order.
     async fn sessions_in_scope<S: ClaudeQuotaSink>(
         &self,
         sink: &S,
@@ -423,7 +422,7 @@ where
             let in_scope = sink
                 .load_profile(id)
                 .await?
-                .is_some_and(|p| managed_claude(&p) && p.credential == scope.eligibility);
+                .is_some_and(|p| managed_claude(&p) && p.owner_person_id == scope.owner_person_id);
             if in_scope {
                 affected.extend(
                     sessions
@@ -437,7 +436,7 @@ where
 
     /// One usage report from `reporter`, a session running under `id`. Only a report
     /// that carries a rate-limit status changes the profile's health. Its pool is the
-    /// profile's own credential class on this machine; a model-scoped rejection names
+    /// owner's Claude pool on this machine. A model-scoped rejection names
     /// that model's limit; and the sessions it reaches are the reporter and every
     /// session held under any profile of that pool: the last profile to run out
     /// exhausts the pool for sessions on the ones that ran out before it.
@@ -461,7 +460,7 @@ where
         let scope = ExhaustionScope {
             machine_id: sink.machine_id().clone(),
             harness: AccountHarnessKind::Claude,
-            eligibility: profile.credential,
+            owner_person_id: profile.owner_person_id,
         };
         let affected = self.sessions_in_scope(sink, &scope, reporter).await?;
         sink.observe(ClaudeQuotaReport {
@@ -482,22 +481,18 @@ where
     }
 }
 
-/// The pool a person's new Claude sessions draw on: their own personal Claude
-/// profiles on this machine.
+/// All of this person's Claude profiles on one machine share a pool.
 #[must_use]
 pub fn claude_owner_scope(machine_id: MachineId, owner: &PersonId) -> ExhaustionScope {
     ExhaustionScope {
         machine_id,
         harness: AccountHarnessKind::Claude,
-        eligibility: CredentialClass::Personal {
-            owner_person_id: owner.clone(),
-        },
+        owner_person_id: owner.clone(),
     }
 }
 
 fn managed_claude(profile: &AccountProfile) -> bool {
     profile.harness == AccountHarnessKind::Claude
-        && profile.home == ProfileHomeKind::ManagedIsolated
 }
 
 /// The one model limit a model-scoped rejection exhausted, when the report blocks
@@ -516,16 +511,10 @@ fn rejected_model_limit(health: &ProfileQuotaHealth) -> Option<&'static str> {
         .find_map(|bucket| crate::claude_model_limit_named(&bucket.limit_id))
 }
 
-/// An enabled, managed Claude profile this person may launch: their own personal
-/// profile, or a commercial one (whose lease decides the rest).
 fn startup_candidate(profile: &AccountProfile, owner: &PersonId) -> bool {
     profile.harness == AccountHarnessKind::Claude
-        && profile.home == ProfileHomeKind::ManagedIsolated
         && profile.admin_status == ProfileAdminStatus::Enabled
-        && match &profile.credential {
-            CredentialClass::Personal { owner_person_id } => owner_person_id == owner,
-            CredentialClass::OrgCommercial { .. } => true,
-        }
+        && &profile.owner_person_id == owner
 }
 
 #[cfg(test)]

@@ -284,7 +284,7 @@ async fn host_publishes_a_version_three_manifest_naming_the_api_socket() {
         serde_json::json!({"transport":"streamableHttpUnix","path":"control.sock"})
     );
     assert_eq!(published["serviceVersion"], env!("CARGO_PKG_VERSION"));
-    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+    for endpoint in collaboration_protocol::McpEndpoint::WITH_ROUTER_TOOLS {
         let name = serde_json::to_value(endpoint).expect("endpoint name");
         let name = name.as_str().expect("endpoint name string");
         assert!(

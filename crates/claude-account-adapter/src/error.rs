@@ -7,18 +7,20 @@ use workspace_ids::SessionRef;
 /// Every refusal is typed. None of them carries secret material.
 #[derive(Debug, thiserror::Error)]
 pub enum ClaudeAdapterError {
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
     #[error("profile does not belong to the Claude harness")]
     WrongHarness,
     #[error("the default Claude home is never managed by the Router")]
     DefaultHomeProtected,
     #[error("invalid Claude profile directory: {reason}")]
     InvalidProfileDirectory { reason: &'static str },
-    #[error("Claude profile directory lock busy")]
+    #[error("profile directory is locked")]
     DirectoryLockBusy,
-    #[error("a personal Claude profile serves only its owner")]
-    CrossPersonForbidden,
-    #[error("credential class does not allow this operation")]
-    CredentialClassMismatch,
+    #[error("a Claude profile serves only its owner")]
+    OwnerMismatch,
+    #[error("operation does not match Claude profile auth method")]
+    AuthMethodMismatch,
     #[error("malformed Claude auth status: {reason}")]
     MalformedAuthStatus { reason: &'static str },
     #[error("malformed Claude usage report: {reason}")]
@@ -31,20 +33,10 @@ pub enum ClaudeAdapterError {
     CliTimedOut,
     #[error("credential custody failed: {0}")]
     Custody(#[from] CustodyError),
-    #[error("commercial vault seam unavailable")]
-    VaultSeamUnavailable,
-    #[error("commercial lease is not active yet")]
-    CommercialLeasePending,
-    #[error("commercial lease refused")]
-    CommercialLeaseRefused,
-    #[error("commercial lease expired")]
-    CommercialLeaseExpired,
-    #[error("commercial lease variable is invalid or protected")]
-    InvalidLeaseVariable,
+    #[error("Claude profile has no sealed credential")]
+    MissingCredential,
     #[error("Claude launches never use --bare")]
     BareFlagForbidden,
-    #[error("extension projection unsupported")]
-    ProjectionUnsupported,
     #[error("stale door epoch: expected {expected:?}, observed {observed:?}")]
     StaleDoorEpoch {
         expected: DoorEpoch,
@@ -75,25 +67,21 @@ impl From<ClaudeAdapterError> for AdapterPortError {
     fn from(error: ClaudeAdapterError) -> Self {
         use ClaudeAdapterError as E;
         match error {
+            E::Busy(reason) => Self::Busy(reason),
+            E::DirectoryLockBusy => Self::Unavailable,
             E::WrongHarness
             | E::DefaultHomeProtected
-            | E::CrossPersonForbidden
-            | E::CredentialClassMismatch
-            | E::BareFlagForbidden
-            | E::ProjectionUnsupported => Self::NotSupported,
+            | E::OwnerMismatch
+            | E::AuthMethodMismatch
+            | E::BareFlagForbidden => Self::NotSupported,
             E::InvalidProfileDirectory { .. }
-            | E::DirectoryLockBusy
             | E::MalformedAuthStatus { .. }
             | E::MalformedUsage { .. }
             | E::ConfigDirectoryMismatch
             | E::CliUnavailable
             | E::CliTimedOut
             | E::Custody(_)
-            | E::VaultSeamUnavailable
-            | E::CommercialLeasePending
-            | E::CommercialLeaseRefused
-            | E::CommercialLeaseExpired
-            | E::InvalidLeaseVariable
+            | E::MissingCredential
             | E::StaleDoorEpoch { .. }
             | E::PinnedSessionFenced { .. }
             | E::PinnedProfileMismatch { .. }

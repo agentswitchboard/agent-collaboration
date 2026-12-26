@@ -231,6 +231,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             .map_err(|_| failed(RegistrationFailure::Store, None))?;
         let registration =
             prepared.with_record(move |target, updated_at_ms| ProviderSessionRecord {
+                account_profile_id: None,
                 target,
                 updated_at_ms,
                 desired_state: Default::default(),

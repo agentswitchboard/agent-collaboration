@@ -152,6 +152,7 @@ fn provider_record_for_session(
     };
     let actor = ProviderIdentity::Session(target.clone());
     ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         antigravity_account_id: None,
         target,

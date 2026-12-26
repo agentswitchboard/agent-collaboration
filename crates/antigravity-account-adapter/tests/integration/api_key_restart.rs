@@ -1,7 +1,9 @@
 //! A sealed Gemini API key survives an adapter restart and fails closed when damaged.
 use super::*;
-use antigravity_account_adapter::{AntigravityAdapterError, AntigravityCredentialSource};
-use switchboard_account_contracts::{DoorEpoch, LaunchMode};
+use antigravity_account_adapter::AntigravityAdapterError;
+use switchboard_account_contracts::{
+    AdapterPortError, DoorEpoch, HarnessAccountAdapter, LaunchMode,
+};
 use switchboard_credential_custody::{
     CustodyAccountKey, DataKeyCreation, HarnessToken, SecretCustodyBackend,
 };
@@ -10,24 +12,18 @@ async fn launch_key(
     fixture: &Fixture,
     custody: Arc<SealedFileCustodyBackend>,
     profile: &AccountProfile,
-) -> Result<Option<String>, AntigravityAdapterError> {
+) -> Result<Option<String>, AdapterPortError> {
     let adapter = fixture.adapter(custody, &manual_clock(), Vec::new());
     let spec = adapter
-        .launch_spec_for_requester(
+        .launch_spec(
             profile,
             &person(1),
             DoorEpoch::initial().next().unwrap(),
             LaunchMode::Create,
         )
         .await?;
-    match spec.credential_source {
-        AntigravityCredentialSource::PersonalApiKey => {}
-        AntigravityCredentialSource::PersonalOAuthLogin => {
-            assert!(spec.override_value("GEMINI_API_KEY").is_none());
-        }
-        AntigravityCredentialSource::CommercialLease { .. } => panic!("personal profile"),
-    }
-    Ok(spec.override_value("GEMINI_API_KEY").map(str::to_owned))
+    let params = serde_json::to_value(spec.acp_authenticate_params()).unwrap();
+    Ok(params["_meta"]["apiKey"].as_str().map(str::to_owned))
 }
 
 fn reopen(fixture: &Fixture) -> Arc<SealedFileCustodyBackend> {
@@ -44,7 +40,7 @@ fn reopen(fixture: &Fixture) -> Arc<SealedFileCustodyBackend> {
 #[tokio::test]
 async fn sealed_keys_round_trip_rotate_and_fail_closed_across_restarts() {
     let fixture = Fixture::new();
-    let profile = personal(1, 1);
+    let profile = api_key_profile(1);
     {
         let adapter = fixture.adapter(fixture.custody(), &manual_clock(), Vec::new());
         let key = HarnessToken::copy_from("AIza-first-canary").unwrap();
@@ -70,7 +66,7 @@ async fn sealed_keys_round_trip_rotate_and_fail_closed_across_restarts() {
         Some("AIza-second-canary")
     );
     assert_eq!(
-        launch_key(&fixture, reopen(&fixture), &personal(2, 1))
+        launch_key(&fixture, reopen(&fixture), &oauth_profile(2, 1))
             .await
             .unwrap(),
         None
@@ -88,9 +84,15 @@ async fn sealed_keys_round_trip_rotate_and_fail_closed_across_restarts() {
         bytes[last] ^= 0x55;
         std::fs::write(record, bytes).unwrap();
     }
-    let damaged = launch_key(&fixture, reopen(&fixture), &profile).await;
+    let damaged_custody = reopen(&fixture);
+    let adapter = fixture.adapter(damaged_custody.clone(), &manual_clock(), Vec::new());
+    assert!(matches!(
+        adapter.probe_auth_status(&profile).await,
+        Err(AntigravityAdapterError::Custody(_))
+    ));
+    let damaged = launch_key(&fixture, damaged_custody, &profile).await;
     assert!(
-        matches!(damaged, Err(AntigravityAdapterError::Custody(_))),
+        matches!(damaged, Err(AdapterPortError::Unavailable)),
         "{damaged:?}"
     );
 }
@@ -98,7 +100,7 @@ async fn sealed_keys_round_trip_rotate_and_fail_closed_across_restarts() {
 #[tokio::test]
 async fn a_key_record_without_its_core_data_key_fails_closed() {
     let fixture = Fixture::new();
-    let profile = personal(1, 1);
+    let profile = api_key_profile(1);
     let custody = fixture.custody();
     let store = custody.store_id();
     let adapter = fixture.adapter(custody.clone(), &manual_clock(), Vec::new());
@@ -109,9 +111,13 @@ async fn a_key_record_without_its_core_data_key_fails_closed() {
             .delete_secret(&CustodyAccountKey::core_data_key(store))
             .unwrap()
     );
+    assert!(matches!(
+        adapter.probe_auth_status(&profile).await,
+        Err(AntigravityAdapterError::Custody(_))
+    ));
     let missing = launch_key(&fixture, custody, &profile).await;
     assert!(
-        matches!(missing, Err(AntigravityAdapterError::Custody(_))),
+        matches!(missing, Err(AdapterPortError::Unavailable)),
         "{missing:?}"
     );
 }

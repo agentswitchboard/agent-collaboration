@@ -30,25 +30,41 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
     let default_data = fixture.default_gemini.join("antigravity-cli");
     std::fs::create_dir_all(&default_data).unwrap();
     std::fs::write(
-        default_data.join("oauth_creds.json"),
+        default_data.join("antigravity-oauth-token"),
         br#"{"refresh_token":"default-login-canary"}"#,
     )
     .unwrap();
     std::fs::write(default_data.join("settings.json"), b"{}").unwrap();
     let before = snapshot(&fixture.default_gemini);
     let clock = manual_clock();
-    let adapter = fixture.adapter(fixture.custody(), &clock, std::env::vars().collect());
+    let adapter = fixture.adapter(fixture.custody(), &clock, Vec::new());
     let homes = fixture.homes();
-    let (first, second) = (personal(1, 1), personal(2, 1));
+    let (first, second) = (api_key_profile(1), oauth_profile(2, 1));
     let epoch = DoorEpoch::initial().next().unwrap();
     let key = HarnessToken::copy_from("AIza-first-canary").unwrap();
     adapter.seal_gemini_api_key(&first, &key).await.unwrap();
     let mut specs = Vec::new();
     for profile in [&first, &second] {
-        let _guard = homes.lock_directory(profile).await.unwrap();
+        let guard = homes.lock_directory(profile).await.unwrap();
+        assert!(matches!(
+            homes.sync_profile(profile),
+            Err(antigravity_account_adapter::AntigravityAdapterError::DirectoryLockBusy)
+        ));
+        assert!(
+            !homes
+                .home_paths(profile)
+                .unwrap()
+                .gemini_dir
+                .join("config/.migrated")
+                .exists()
+        );
+        let paths = homes.home_paths(profile).unwrap();
+        assert!(!paths.home.join(".probe-home").exists());
+        assert!(!paths.gemini_dir.join("antigravity-cli").is_symlink());
+        drop(guard);
         adapter.probe_auth(profile).await.unwrap();
         let spec = adapter
-            .launch_spec_for_requester(profile, &person(1), epoch, LaunchMode::Create)
+            .launch_spec(profile, &person(1), epoch, LaunchMode::Create)
             .await
             .unwrap();
         assert!(
@@ -61,36 +77,40 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
                 .iter()
                 .all(|r| r.starts_with(&spec.profile_home))
         );
-        assert_eq!(spec.arguments[2], fixture.default_gemini.to_str().unwrap());
+        assert_eq!(
+            Path::new(&spec.arguments[2]),
+            spec.profile_home.join("gemini")
+        );
+        assert_eq!(spec.arguments[4], "app-data");
+        let ambient = vec![("HOME".to_owned(), fixture.base.to_str().unwrap().to_owned())];
+        let acp = spec.launch_environment(&[], &ambient).unwrap();
+        assert!(acp.contains(&ambient[0]));
+        assert!(fixture.recorded_env().contains(&(
+            "HOME".into(),
+            paths.home.join(".probe-home").to_str().unwrap().to_owned()
+        )));
+        assert_eq!(
+            paths
+                .home
+                .join(".probe-home/.gemini/antigravity-cli")
+                .canonicalize()
+                .unwrap(),
+            paths.app_data_dir
+        );
         specs.push(spec);
     }
     assert_ne!(specs[0].profile_home, specs[1].profile_home);
-    assert_eq!(
-        specs[0].override_value("GEMINI_API_KEY"),
-        Some("AIza-first-canary")
-    );
-    assert_eq!(specs[1].override_value("GEMINI_API_KEY"), None);
+    let params = serde_json::to_value(specs[0].acp_authenticate_params().unwrap()).unwrap();
+    assert_eq!(params["_meta"]["apiKey"], "AIza-first-canary");
+    assert!(specs[1].acp_authenticate_params().is_none());
     for spec in &specs {
-        let settings = spec
-            .profile_home
-            .join(".gemini/antigravity-cli/settings.json");
+        let settings = spec.profile_home.join("gemini/app-data/settings.json");
         assert!(
             std::fs::read_to_string(settings)
                 .unwrap()
                 .contains("read_url(*)")
         );
     }
-    assert_eq!(snapshot(&fixture.default_gemini), before);
-    let mut default_profile = first.clone();
-    default_profile.home = ProfileHomeKind::DefaultHome;
-    assert!(adapter.probe_auth(&default_profile).await.is_err());
-    assert!(
-        adapter
-            .seal_gemini_api_key(&default_profile, &key)
-            .await
-            .is_err()
-    );
-    assert!(homes.lock_directory(&default_profile).await.is_err());
     assert_eq!(snapshot(&fixture.default_gemini), before);
 }
 

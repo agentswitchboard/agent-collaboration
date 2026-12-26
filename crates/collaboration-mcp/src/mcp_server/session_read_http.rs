@@ -180,7 +180,7 @@ fn mcp_session_id(headers: &HeaderMap) -> Option<McpSessionId> {
 }
 
 /// The library's transport answers for a call this intercept would otherwise serve.
-fn transport_refusal(headers: &HeaderMap) -> Option<Response> {
+pub(super) fn transport_refusal(headers: &HeaderMap) -> Option<Response> {
     if !accepts_json_and_sse(headers) {
         return Some(
             (
@@ -258,7 +258,7 @@ fn zero_weight(weight: &str) -> bool {
         && fraction.bytes().all(|digit| digit == b'0')
 }
 
-fn payload_too_large(max_bytes: usize) -> Response {
+pub(super) fn payload_too_large(max_bytes: usize) -> Response {
     (
         StatusCode::PAYLOAD_TOO_LARGE,
         format!("Payload Too Large: request body exceeds {max_bytes} bytes"),

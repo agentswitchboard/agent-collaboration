@@ -39,6 +39,7 @@ async fn provider_process_transport_failure_remains_retryable() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -125,6 +126,7 @@ async fn live_peer_recheck_prevents_provider_load() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

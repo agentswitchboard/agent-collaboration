@@ -48,6 +48,7 @@ async fn non_creator_content_prompt_is_accepted_after_capability_validation() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -187,6 +188,7 @@ async fn active_control_turn_cancel_uses_operation_bound_path_and_settles_after_
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

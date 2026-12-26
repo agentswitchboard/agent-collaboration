@@ -1,5 +1,13 @@
+#[path = "live_turn_policy.rs"]
+mod live_turn_policy;
+#[path = "login_state.rs"]
+mod login_state;
 #[path = "pool_status.rs"]
 mod pool_status;
+#[path = "profile_wait.rs"]
+mod profile_wait;
+#[path = "quota_refresh.rs"]
+mod quota_refresh;
 use crate::{
     exhaustion_episodes::ExhaustionEpisodeTracker,
     pool::{AccountAdapterRegistry, PoolRequest, RuntimeStatus, loads},
@@ -14,15 +22,15 @@ use std::{
 use switchboard_account_contracts::{
     AccountProfileId, AccountProfileStorePort, AccountRouterHookEvent as Event,
     AccountRouterHookEventId, AccountRouterHookPort, AdapterPortError, ExhaustionEpisodeId,
-    InvalidWeeklyQuotaFloor, ObservationId, ProfileAdminStatus,
-    ProfileIneligibilityReason as Reason, ProfileQuotaHealth, QuotaRunRateObservation,
-    QuotaUpdateKind, ReservationId, SessionPinStorePort, WeeklyQuotaFloorBps,
+    InvalidWeeklyQuotaFloor, ProfileAdminStatus, ProfileIneligibilityReason as Reason,
+    ProfileQuotaHealth, QuotaUpdateKind, ReservationId, SessionPinStorePort, WaitEnd,
+    WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{
-    AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, HealthEvent,
-    PinnedProfileError, PrincipalHealth, QuotaRunRateEstimator, SelectionCandidate, SelectionError,
-    WeightedDeficitSelector, acquire_pinned_profile, pinned_credits_blocked_by_policy,
-    quota_capacity, select_for_new_session, time_left,
+    AccountHealth, AccountHealthAndSelectionMachine, HealthEvent, PrincipalHealth,
+    QuotaRunRateEstimator, SelectionCandidate, SelectionError, WeightedDeficitSelector,
+    acquire_pinned_profile, pinned_credits_blocked_by_policy, quota_capacity,
+    select_for_new_session, time_left,
 };
 use workspace_ids::SessionRef;
 
@@ -33,13 +41,20 @@ pub enum ControllerError {
     #[error(transparent)]
     Selection(#[from] SelectionError),
     #[error(transparent)]
-    Pinned(#[from] PinnedProfileError),
+    Pinned(#[from] crate::PinnedRefusal),
     #[error(transparent)]
     Floor(#[from] InvalidWeeklyQuotaFloor),
     #[error("no matching profile or session in this pool")]
     OutsideScope,
     #[error("stale quota observation")]
     Stale,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbePurpose {
+    Create,
+    Pinned(AccountProfileId),
+    Observation,
 }
 
 /// A reserved choice, the pool it was made from, and the pool's choice before it.
@@ -59,9 +74,12 @@ pub struct AccountController<Store, Pins, Hooks, Adapters> {
     hooks: Hooks,
     adapters: Adapters,
     balancer: SharedBalancer,
-    health: Mutex<BTreeMap<AccountProfileId, AccountHealth>>,
+    health: Mutex<quota_refresh::QuotaObservations>,
+    logins: Mutex<BTreeMap<AccountProfileId, login_state::LoginState>>,
+    refreshing: Mutex<BTreeSet<AccountProfileId>>,
     runtime: Mutex<BTreeMap<AccountProfileId, CachedRuntime>>,
     snapshot_revision: tokio::sync::Mutex<u64>,
+    quota_changed: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     episodes: ExhaustionEpisodeTracker,
     estimator: QuotaRunRateEstimator,
 }
@@ -91,11 +109,17 @@ impl<
             adapters,
             balancer: SharedBalancer::default(),
             health: Mutex::default(),
+            logins: Mutex::default(),
+            refreshing: Mutex::default(),
             runtime: Mutex::default(),
+            quota_changed: std::sync::OnceLock::new(),
             snapshot_revision: tokio::sync::Mutex::default(),
             episodes: ExhaustionEpisodeTracker::default(),
             estimator: QuotaRunRateEstimator::new(freshness_window_ms),
         }
+    }
+    pub fn observe_quota_changes(&self, notify: impl Fn() + Send + Sync + 'static) -> bool {
+        self.quota_changed.set(Box::new(notify)).is_ok()
     }
     pub fn store(&self) -> &Store {
         &self.store
@@ -173,26 +197,26 @@ impl<
         Ok(self.store.set_admin_status(id, status, self.now()).await?)
     }
 
-    async fn pool(
-        &self,
-        request: &PoolRequest<'_>,
-        now: i64,
-    ) -> Result<Vec<SelectionCandidate>, ControllerError> {
-        if !request.authorized() {
-            return Err(ControllerError::OutsideScope);
-        }
-        let profiles = self.store.list_profiles(request.scope.harness).await?;
-        let mut candidates = Vec::new();
-        for profile in profiles.into_iter().filter(|p| request.allows(p)) {
-            candidates.push(self.candidate(profile, now).await?);
-        }
-        Ok(candidates)
-    }
-
     async fn candidate(
         &self,
         profile: switchboard_account_contracts::AccountProfile,
         now: i64,
+    ) -> Result<SelectionCandidate, ControllerError> {
+        self.probe_candidate(
+            profile,
+            now,
+            Arc::new(tokio::sync::Notify::new()),
+            WaitEnd::UntilFree,
+        )
+        .await
+    }
+
+    async fn probe_candidate(
+        &self,
+        profile: switchboard_account_contracts::AccountProfile,
+        now: i64,
+        waiting: Arc<tokio::sync::Notify>,
+        end: WaitEnd,
     ) -> Result<SelectionCandidate, ControllerError> {
         let id = profile.profile_id;
         // An administratively closed profile may already have no runtime.
@@ -203,13 +227,29 @@ impl<
         ) {
             None
         } else {
-            self.adapters.runtime_status(&profile).await.ok()
+            match self
+                .adapters
+                .observe_profile_wait(
+                    id,
+                    waiting.clone(),
+                    end,
+                    self.adapters.runtime_status(&profile),
+                )
+                .await
+            {
+                Err(AdapterPortError::Busy(labels)) => {
+                    return Err(SelectionError::Busy(labels).into());
+                }
+                result => result.ok(),
+            }
         };
-        let runtime = runtime.unwrap_or(RuntimeStatus {
+        let mut runtime = runtime.unwrap_or(RuntimeStatus {
             principal: PrincipalHealth::Unavailable,
             runtime_alive: false,
             cooldown_until_ms: None,
         });
+        runtime.principal = self.observe_login(&profile, runtime.principal).await?;
+        let observed_at_ms = self.now();
         let previous = self
             .health
             .lock()
@@ -223,7 +263,14 @@ impl<
             {
                 (None, false)
             }
-            None => match self.adapters.initial_quota(&profile).await {
+            None => match self
+                .adapters
+                .observe_profile_wait(id, waiting, end, self.adapters.initial_quota(&profile))
+                .await
+            {
+                Err(AdapterPortError::Busy(labels)) => {
+                    return Err(SelectionError::Busy(labels).into());
+                }
                 Err(AdapterPortError::NotSupported) => (None, false),
                 Err(AdapterPortError::Unavailable) => (None, true),
                 Ok(quota) => {
@@ -239,8 +286,7 @@ impl<
                         .health
                         .lock()
                         .map_err(|_| AdapterPortError::Unavailable)?
-                        .entry(id)
-                        .or_insert(initial)
+                        .seed(id, initial)
                         .quota
                         .clone();
                     (cached, false)
@@ -248,29 +294,25 @@ impl<
             },
         };
         let mut run_rate = BTreeMap::new();
-        if let Some(quota) = &quota
-            && let Some(longest) = quota.windows.iter().map(|w| w.window_minutes).max()
-        {
-            let observations = self
-                .store
-                .load_run_rate_observations(id, now.saturating_sub(i64::from(longest) * 60_000))
-                .await?;
+        if let Some(quota) = &quota {
             for w in &quota.windows {
                 if let Some(reset) = w.resets_at_ms {
-                    run_rate.insert(
-                        w.window_minutes,
-                        self.estimator
-                            .estimate(now, w.window_minutes, reset, &observations),
-                    );
+                    let span = self
+                        .store
+                        .load_run_rate_span(id, w.window_minutes, reset, now)
+                        .await?;
+                    run_rate.insert(w.window_minutes, self.estimator.estimate(now, span));
                 }
             }
         }
         let cached = CachedRuntime {
+            observed_at_ms,
             status: runtime,
             quota_unavailable,
             run_rate,
         };
-        let candidate = cached.candidate(profile, quota);
+        let mut candidate = cached.candidate(profile, quota);
+        self.apply_login_refusal(&mut candidate)?;
         self.runtime
             .lock()
             .map_err(|_| AdapterPortError::Unavailable)?
@@ -433,14 +475,14 @@ impl<
     }
 
     /// Choose and reserve a healthy profile. Selection and reservation share one
-    /// critical section; no I/O holds the lock. An empty pool reports exhaustion.
+    /// critical section. No I/O holds the lock.
     async fn select_reserved(
         &self,
         request: &PoolRequest<'_>,
         is_load_bearing: bool,
     ) -> Result<Selected, ControllerError> {
+        let (mut pool, complete) = self.pool(request, ProbePurpose::Create).await?;
         let now = self.now();
-        let mut pool = self.pool(request, now).await?;
         let selected = {
             let mut balancer = self.lock()?;
             Self::sample_load(&balancer, &mut pool, now);
@@ -480,7 +522,9 @@ impl<
             }),
             Err(error) => {
                 // A failed notice must preserve the selection refusal and its reset details.
-                let _ = self.exhausted(request, &pool, &error, now).await;
+                if complete {
+                    let _ = self.exhausted(request, &pool, &error, now).await;
+                }
                 Err(error.into())
             }
         }
@@ -497,6 +541,11 @@ impl<
         }
         let selected = self.select_reserved(request, true).await?;
         let (pool, now) = (&selected.pool, selected.now);
+        let auth_method = pool
+            .iter()
+            .find(|candidate| candidate.profile_id == selected.id)
+            .ok_or(ControllerError::OutsideScope)?
+            .auth_method;
         let healthy = pool
             .iter()
             .filter(|c| request.health(c, now).is_ok())
@@ -506,7 +555,7 @@ impl<
             .await;
         Ok(PendingSessionReservation {
             scope: request.scope.clone(),
-            requester: request.requester.clone(),
+            auth_method,
             profile_id: selected.id,
             guard: selected.guard,
         })
@@ -516,7 +565,7 @@ impl<
     /// selection. The returned guard is the session's active load: hold it for as
     /// long as the session lives. Refused, with the reserved load released, unless
     /// this controller selected it for the same pool and person, the session runs
-    /// the pool's harness, the profile still belongs to the pool, and no other
+    /// the pool's harness, the profile still has the same owner and auth method, and no other
     /// profile already holds the session: a created session never moves.
     pub async fn pin_created_session(
         &self,
@@ -528,7 +577,6 @@ impl<
             || !request.authorized()
             || !pending.belongs_to(&self.balancer)
             || pending.scope != *request.scope
-            || pending.requester != *request.requester
         {
             return Err(ControllerError::OutsideScope);
         }
@@ -538,7 +586,11 @@ impl<
         self.store
             .load_profile(id)
             .await?
-            .filter(|profile| request.allows(profile))
+            .filter(|profile| {
+                profile.profile_id == id
+                    && request.allows(profile)
+                    && profile.auth_method == pending.auth_method
+            })
             .ok_or(ControllerError::OutsideScope)?;
         if self.pins.pin_if_absent(session, id).await? != id {
             return Err(AdapterPortError::NotSupported.into());
@@ -615,28 +667,11 @@ impl<
         profile: switchboard_account_contracts::AccountProfile,
         limit: Option<&str>,
     ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
-        use switchboard_account_contracts::CredentialClass;
         let id = profile.profile_id;
         let now = self.now();
         let candidate = self.candidate(profile, now).await?;
-        match &candidate.credential {
-            CredentialClass::Personal { owner_person_id } => {
-                switchboard_account_machines::evaluate_candidate(
-                    candidate.harness,
-                    &candidate,
-                    owner_person_id,
-                    now,
-                    limit,
-                )
-            }
-            CredentialClass::OrgCommercial { .. } => {
-                switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit)
-            }
-        }
-        .map_err(|reason| PinnedProfileError {
-            profile_id: id,
-            reason,
-        })?;
+        switchboard_account_machines::evaluate_pinned_warm(&candidate, now, limit)
+            .map_err(|reason| crate::PinnedRefusal::new(&candidate, reason, limit, now))?;
         Ok((
             id,
             ReservationGuard {
@@ -653,8 +688,8 @@ impl<
         id: AccountProfileId,
         bearing: bool,
     ) -> Result<(AccountProfileId, ReservationGuard), ControllerError> {
+        let (mut pool, complete) = self.pool(request, ProbePurpose::Pinned(id)).await?;
         let now = self.now();
-        let mut pool = self.pool(request, now).await?;
         {
             let balancer = self.lock()?;
             Self::sample_load(&balancer, &mut pool, now);
@@ -663,7 +698,9 @@ impl<
             .iter()
             .find(|c| c.profile_id == id)
             .ok_or(ControllerError::OutsideScope)?;
-        acquire_pinned_profile(candidate, request.requester.clone())?;
+        acquire_pinned_profile(candidate, request.requester.clone()).map_err(|err| {
+            crate::PinnedRefusal::new(candidate, err.reason, request.limit_id, now)
+        })?;
         if let Err(reason) = quota_capacity(candidate, now, request.limit_id) {
             let credits_blocked = pinned_credits_blocked_by_policy(candidate, now);
             let event_reason = if credits_blocked {
@@ -671,33 +708,22 @@ impl<
             } else {
                 reason
             };
-            let reset = candidate.earliest_blocking_reset(request.limit_id, now);
-            let headroom = pool
-                .iter()
-                .any(|c| c.profile_id != id && request.health(c, now).is_ok());
-            if !headroom {
-                let _ = self.report_if_empty(request, &pool, now).await;
-            }
-            let _ = self
-                .hooks
-                .emit(Event::SessionPinnedAccountExhausted {
-                    event_id: self.event_id(now)?,
-                    harness: request.scope.harness,
-                    session: session.clone(),
-                    profile_id: id,
-                    reason: event_reason,
-                    load_snapshot: candidate.load_snapshot,
-                    reset_at_ms: reset,
-                    time_until_reset_ms: time_left(reset, now),
-                    failover_headroom_available: headroom,
-                    observed_at_ms: now,
-                })
-                .await;
+            self.report_pinned_exhaustion(
+                request,
+                session,
+                candidate,
+                (&pool, complete),
+                event_reason,
+                now,
+            )
+            .await?;
             if credits_blocked {
-                return Err(PinnedProfileError {
-                    profile_id: id,
-                    reason: Reason::CreditsBlockedByPolicy,
-                }
+                return Err(crate::PinnedRefusal::new(
+                    candidate,
+                    Reason::CreditsBlockedByPolicy,
+                    request.limit_id,
+                    now,
+                )
                 .into());
             }
         }
@@ -716,15 +742,15 @@ impl<
         error: &SelectionError,
         now: i64,
     ) -> Result<(), ControllerError> {
-        if pool.is_empty() {
+        let SelectionError::Exhausted(exhaustion) = error else {
             return Ok(());
-        }
-        let SelectionError::NoHealthyProfile {
+        };
+        let switchboard_account_machines::SelectionDetails {
             per_profile_breakdowns,
             earliest_reset_at_ms,
             time_until_earliest_reset_ms,
             ..
-        } = error;
+        } = exhaustion.details();
         let mut affected = BTreeSet::new();
         for session in request.active_sessions {
             if session.machine_id != request.scope.machine_id {
@@ -736,7 +762,7 @@ impl<
                 Err(ControllerError::Port(AdapterPortError::NotSupported)) => None,
                 Err(error) => return Err(error),
             };
-            if pin.is_some_and(|pin| pool.iter().any(|c| c.profile_id == pin)) {
+            if pin.is_some_and(|pin| exhaustion.blocked_accounts().any(|(id, _)| id == pin)) {
                 affected.insert(session.clone());
             }
         }
@@ -759,76 +785,6 @@ impl<
             })
             .await?;
         Ok(())
-    }
-
-    pub async fn observe_quota(
-        &self,
-        request: &PoolRequest<'_>,
-        id: AccountProfileId,
-        quota: ProfileQuotaHealth,
-        kind: QuotaUpdateKind,
-        is_load_bearing: bool,
-    ) -> Result<Vec<AccountHealthEffect>, ControllerError> {
-        let profile = self
-            .store
-            .load_profile(id)
-            .await?
-            .filter(|p| p.profile_id == id && request.allows(p))
-            .ok_or(ControllerError::OutsideScope)?;
-        let now = self.now();
-        if quota.observed_at_ms > now {
-            return Err(ControllerError::Stale);
-        }
-        let effects = {
-            let mut states = self
-                .health
-                .lock()
-                .map_err(|_| AdapterPortError::Unavailable)?;
-            let state = states.entry(profile.profile_id).or_default();
-            let (health, effects) = AccountHealthAndSelectionMachine::observe(
-                state,
-                HealthEvent::Observe {
-                    quota: quota.clone(),
-                    kind,
-                },
-            )
-            .ok_or(ControllerError::Stale)?;
-            *state = health;
-            effects
-        };
-        if is_load_bearing {
-            for window in &quota.windows {
-                if let Some(reset_at_ms) = window.resets_at_ms
-                    && reset_at_ms > quota.observed_at_ms
-                {
-                    let observation = QuotaRunRateObservation {
-                        observed_at_ms: quota.observed_at_ms,
-                        window_minutes: window.window_minutes,
-                        reset_at_ms,
-                        remaining_bps: window.remaining_basis_points(),
-                    };
-                    self.store
-                        .record_run_rate_observation(
-                            ObservationId::new_v7(now.unsigned_abs(), (self.entropy)()?),
-                            id,
-                            observation,
-                            now,
-                        )
-                        .await?;
-                }
-            }
-        }
-        let mut pool = self.pool(request, now).await?;
-        {
-            let balancer = self.lock()?;
-            Self::sample_load(&balancer, &mut pool, now);
-        }
-        let healthy = self.report_if_empty(request, &pool, now).await?;
-        if kind == QuotaUpdateKind::AuthoritativeFull {
-            self.emit_recovery_if_exhausted(request, healthy, now)
-                .await?;
-        }
-        Ok(effects)
     }
 
     async fn emit_recovery_if_exhausted(
@@ -870,7 +826,7 @@ impl<
         }
         let healthy = pool.len() - reasons.len();
         if healthy == 0 && !pool.is_empty() {
-            let error = SelectionError::exhausted(
+            let error = SelectionError::from_candidates(
                 request.scope.harness,
                 pool,
                 reasons,

@@ -1,4 +1,15 @@
 //! Registered RPC calls carried by an authenticated Central link.
+use crate::harness_accounts_mac_rpc::{
+    ApplyMachineProfilePolicyRpc, BeginMachineOnboardingRpc, CancelMachineOnboardingRpc,
+    PublishMachineHarnessSnapshotRpc, RegisterMachineHandoffKeyRpc,
+    ReportMachineOnboardingChallengeRpc, ReportWorkspaceExtensionProjectionRpc,
+    SettleMachineOnboardingCeremonyRpc, SubmitMachineOnboardingEnvelopeRpc,
+    SyncWorkspaceExtensionsRpc,
+};
+use crate::person_link_rpc::{
+    ListMachineHarnessSnapshotsRpc, MachineOnboardingRpc, ReadWorkspaceHarnessUsageRpc,
+    SetMachineProfilePolicyRpc, WorkspaceExtensionsRpc,
+};
 use crate::{
     CorrelationId, FrameDirection, MachineLinkCloseCode,
     approval_rpc::{
@@ -167,6 +178,10 @@ pub trait CentralLinkRpc: Rpc + registration::Central {
 
 /// A marker explicitly registered for calls from Central to a Mac.
 pub trait MacLinkRpc: Rpc + registration::Mac {
+    /// Pair a typed answer with the exact target received by the Mac.
+    fn reply_to(target: Self::Target, body: Self::Reply) -> MacCallReply {
+        Self::reply(Envelope { target, body })
+    }
     fn request(envelope: Envelope<Self::Target, Self::Request>) -> MacCall;
     fn reply(envelope: Envelope<Self::Target, Self::Reply>) -> MacCallReply;
     fn take_reply(reply: MacCallReply) -> Option<Envelope<Self::Target, Self::Reply>>;
@@ -318,6 +333,16 @@ register_calls! {
     "readOrganizationChangeRecords" => ReadOrganizationChangeRecords(ReadOrganizationChangeRecordsRpc),
     "revokeOrganizationMachineEnrollment" => RevokeOrganizationMachineEnrollment(RevokeOrganizationMachineEnrollmentRpc),
     "engineRepair" => EngineRepair(EngineRepairRpc),
+    "listMachineHarnessSnapshots" => ListMachineHarnessSnapshots(ListMachineHarnessSnapshotsRpc),
+    "setMachineProfilePolicy" => SetMachineProfilePolicy(SetMachineProfilePolicyRpc),
+    "machineOnboarding" => MachineOnboarding(MachineOnboardingRpc),
+    "readWorkspaceHarnessUsage" => ReadWorkspaceHarnessUsage(ReadWorkspaceHarnessUsageRpc),
+    "workspaceExtensions" => WorkspaceExtensions(WorkspaceExtensionsRpc),
+    "registerMachineHandoffKey" => RegisterMachineHandoffKey(RegisterMachineHandoffKeyRpc),
+    "publishMachineHarnessSnapshot" => PublishMachineHarnessSnapshot(PublishMachineHarnessSnapshotRpc),
+    "reportMachineOnboardingChallenge" => ReportMachineOnboardingChallenge(ReportMachineOnboardingChallengeRpc),
+    "settleMachineOnboardingCeremony" => SettleMachineOnboardingCeremony(SettleMachineOnboardingCeremonyRpc),
+    "reportWorkspaceExtensionProjection" => ReportWorkspaceExtensionProjection(ReportWorkspaceExtensionProjectionRpc),
     "listOrganizationMachines" => ListOrganizationMachines(ListOrganizationMachinesRpc),
     "setMachineWorkspaceAllowance" => SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowanceRpc),
     "listPersonApprovals" => ListPersonApprovals(ListPersonApprovalsRpc),
@@ -369,6 +394,11 @@ register_calls! {
 
 register_calls! {
     MacCall, "MacCall", MacCallReader, MacCallReply, "MacCallReply", MacCallReplyReader, MacLinkRpc;
+    "applyMachineProfilePolicy" => ApplyMachineProfilePolicy(ApplyMachineProfilePolicyRpc),
+    "beginMachineOnboarding" => BeginMachineOnboarding(BeginMachineOnboardingRpc),
+    "submitMachineOnboardingEnvelope" => SubmitMachineOnboardingEnvelope(SubmitMachineOnboardingEnvelopeRpc),
+    "cancelMachineOnboarding" => CancelMachineOnboarding(CancelMachineOnboardingRpc),
+    "syncWorkspaceExtensions" => SyncWorkspaceExtensions(SyncWorkspaceExtensionsRpc),
     "deliverEnding" => DeliverEnding(DeliverEndingRpc),
     "approvalNotice" => ApprovalNotice(ApprovalNoticeRpc),
     "startScheduleRun" => StartScheduleRun(StartScheduleRunRpc, crate::schedule_rpc::ScheduleRunTarget, crate::schedule_rpc::StartScheduleRun, crate::schedule_rpc::StartScheduleRunReceipt),
@@ -382,6 +412,15 @@ impl MacCall {
     #[must_use]
     pub const fn announceable_kind(&self) -> Option<crate::MacCallKind> {
         match self {
+            Self::ApplyMachineProfilePolicy(_) => {
+                Some(crate::MacCallKind::ApplyMachineProfilePolicy)
+            }
+            Self::BeginMachineOnboarding(_) => Some(crate::MacCallKind::BeginMachineOnboarding),
+            Self::SubmitMachineOnboardingEnvelope(_) => {
+                Some(crate::MacCallKind::SubmitMachineOnboardingEnvelope)
+            }
+            Self::CancelMachineOnboarding(_) => Some(crate::MacCallKind::CancelMachineOnboarding),
+            Self::SyncWorkspaceExtensions(_) => Some(crate::MacCallKind::SyncWorkspaceExtensions),
             Self::DeliverEnding(_) => Some(crate::MacCallKind::DeliverEnding),
             Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
             Self::StartScheduleRun(_) => Some(crate::MacCallKind::StartScheduleRun),

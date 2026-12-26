@@ -42,6 +42,7 @@ async fn cached_history_requires_the_current_managed_enrollment() {
         "agent_program":"claude", "session_kind":{"kind":"ordinary"}, "creator":{"kind":"router_operator"}
     })).expect("launch");
     let record = ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         antigravity_account_id: None,
         target: super::to_stored_session(&managed).expect("stored target"),
@@ -121,6 +122,7 @@ async fn publish_uses_injected_clock_for_inventory_activity() {
     store
         .record_session(
             &switchboard_session_store_contracts::ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: serde_json::from_value(serde_json::to_value(&session).expect("target"))
@@ -173,6 +175,7 @@ async fn inventory_uses_first_user_message_and_existing_session_title() {
     store
         .record_session(
             &switchboard_session_store_contracts::ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: serde_json::from_value(serde_json::to_value(&session).expect("target"))

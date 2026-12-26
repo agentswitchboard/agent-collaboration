@@ -18,6 +18,11 @@ pub enum MacCallKind {
     StartScheduleRun,
     CreateSession,
     SessionAdmissionApproved,
+    ApplyMachineProfilePolicy,
+    BeginMachineOnboarding,
+    SubmitMachineOnboardingEnvelope,
+    CancelMachineOnboarding,
+    SyncWorkspaceExtensions,
 }
 
 /// A set serialized as an array. An empty set is a normal announcement.

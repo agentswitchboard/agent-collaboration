@@ -4,9 +4,8 @@
 
 use crate::kek_ledger_object::{DoStatementStore, WorkerFleetRegistry};
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
-#[path = "ticket_custody_logical_dump.rs"]
-mod logical_dump;
 use crate::ticket_custody_cases::load_effective_kek_doc;
+use crate::ticket_custody_logical_dump::run_logical_dump;
 use crate::workspace_central_object::CentralObject;
 use central_storage::{
     AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
@@ -26,7 +25,6 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{
     Aes256GcmKekMaterial, Aes256GcmKeyWrap as _, KeyWrapFailure, MlDsa65Seed, WrappedSeed,
 };
-use logical_dump::run_logical_dump;
 use serde::{Deserialize, Serialize};
 use worker::{Request, Response, Result};
 use zeroize::Zeroizing;

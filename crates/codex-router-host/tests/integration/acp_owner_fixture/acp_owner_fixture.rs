@@ -9,7 +9,7 @@ use acp_client_runtime::{
     AcpRequestPayloads, AgentSessionClient, ExternalProviderCreatedSession,
     ExternalProviderRuntimeError, ProviderCapabilityReport, ProviderPromptDispatchObservation,
     ProviderSettingRequest, ProviderTurnInput, RequestedProviderSettings, SessionEventSink,
-    SessionRestoreSetup, SessionWorkRoots,
+    SessionRestoreSetup,
     owner_session_open::{OwnerOpenedSession, OwnerSessionOpenSetup},
 };
 use provider_session_machines::{
@@ -177,25 +177,15 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
         }
     }
 
-    pub async fn create_session_with_work_roots(
+    pub async fn create_session_with_setup(
         &self,
-        cwd: PathBuf,
-        scratch_folder: Option<PathBuf>,
+        setup: OwnerSessionOpenSetup,
         requested: RequestedProviderSettings,
-        work_roots: SessionWorkRoots,
     ) -> FixtureResult<ExternalProviderCreatedSession> {
         let address = self.fresh_address();
         let mut opened = self
             .owner_wire()
-            .create(
-                address.incarnation,
-                OwnerSessionOpenSetup {
-                    cwd,
-                    scratch_folder,
-                    work_roots,
-                    mcp_session_auth: None,
-                },
-            )
+            .create(address.incarnation, setup)
             .map_err(fixture_error)?
             .await
             .map_err(fixture_error)??;

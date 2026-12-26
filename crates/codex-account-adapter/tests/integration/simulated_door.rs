@@ -139,8 +139,8 @@ fn seeded_reordering_malformed_frame_and_lost_reply_require_recovery() {
             let account = profile(1);
             let id = account.profile_id;
             let home = ProfileHomeSpec {
+                auth_method: account.auth_method,
                 profile_id: id,
-                kind: account.home,
                 root_dir: "fixture".into(),
                 socket_path: "sim".into(),
             };

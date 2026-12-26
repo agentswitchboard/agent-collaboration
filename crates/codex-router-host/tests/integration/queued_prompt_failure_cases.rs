@@ -22,6 +22,7 @@ async fn failed_queued_prompt_advances_to_the_next_accepted_item() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -226,6 +227,7 @@ async fn provider_retirement_marks_queued_items_not_submitted() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

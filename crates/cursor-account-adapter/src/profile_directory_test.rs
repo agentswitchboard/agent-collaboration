@@ -27,6 +27,7 @@ fn only_a_confirmed_generation_can_dispatch() {
         let home = CursorProfileHome {
             profile_id: id,
             root: PathBuf::from("/fixture"),
+            read_only_skill_roots: vec![PathBuf::from("/fixture/skills")],
         };
         let session = SessionRef {
             machine_id: String::from(id).parse().unwrap(),
@@ -51,15 +52,21 @@ fn only_a_confirmed_generation_can_dispatch() {
             assert!(owner.validate_prompt_dispatch(&session, id, epoch).is_err());
             assert!(owner.validate_warm_dispatch(&session, id).is_err());
             reach.mark("starting");
-            let spec = CursorLaunchSpec {
+            let mut spec = CursorLaunchSpec {
+                read_only_skill_roots: home.read_only_skill_roots.clone(),
                 home: home.clone(),
                 door_epoch: epoch,
                 mode,
                 arguments: vec![],
                 environment: CursorLaunchEnvironment::isolated(&home).unwrap(),
                 session: Some(session.clone()),
-                expires_at_ms: None,
             };
+            spec.read_only_skill_roots.push("/sibling/skills".into());
+            assert!(matches!(
+                owner.confirm_runtime(&spec),
+                Err(Error::OutsideScope)
+            ));
+            spec.read_only_skill_roots.pop();
             if generation > 1 && case.draw(gs::booleans()) {
                 owner.fail_door_start(id, epoch).unwrap();
                 assert!(

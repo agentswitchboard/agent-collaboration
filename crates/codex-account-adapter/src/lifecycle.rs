@@ -130,7 +130,7 @@ impl AppServerLifecycleOwner {
             .new_session_availability(self.clock.utc_now().timestamp_millis())
     }
 
-    /// Register the prepared home once. A restart cannot change its location or kind.
+    /// Register the prepared home once. A restart cannot change its location or auth method.
     pub fn start_door(&mut self, home: &ProfileHomeSpec) -> Result<DoorEpoch, Error> {
         let door = self.doors.entry(home.profile_id).or_insert_with(|| Door {
             home: home.clone(),
@@ -261,11 +261,11 @@ impl AppServerLifecycleOwner {
         profile_id: AccountProfileId,
         spec: CodexLaunchSpec,
     ) -> Result<CodexLaunchSpec, Error> {
-        spec.check_lease(self.clock.utc_now().timestamp_millis())?;
         let epoch = spec.door_epoch;
         match &spec.mode {
             LaunchMode::Create => {
-                if !spec.matches_home_spec(self.ready_home(profile_id, epoch)?) {
+                let home = self.ready_home(profile_id, epoch)?;
+                if !spec.matches_home_spec(home, &spec.expected_skill_roots(home)?) {
                     return Err(fenced(session, profile_id));
                 }
                 self.attach_pinned_session(session.clone(), profile_id, epoch)?;
@@ -337,8 +337,10 @@ impl AppServerLifecycleOwner {
             session: session.clone(),
         };
         let spec = build(mode.clone())?;
-        spec.check_lease(self.clock.utc_now().timestamp_millis())?;
-        if spec.door_epoch != epoch || spec.mode != mode || !spec.matches_home_spec(home) {
+        if spec.door_epoch != epoch
+            || spec.mode != mode
+            || !spec.matches_home_spec(home, &spec.expected_skill_roots(home)?)
+        {
             return Err(fenced(session, profile_id));
         }
         self.sessions

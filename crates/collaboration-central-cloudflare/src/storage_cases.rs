@@ -35,6 +35,39 @@ pub(crate) async fn route(
         };
     let mut request = request;
     let path = request.path();
+    if let Some(rest) = path.strip_prefix("/test-support/workspace-scan/") {
+        let Some((id, operation @ ("logical-dump" | "seed-positive-control"))) =
+            rest.split_once('/')
+        else {
+            return Ok(Ok(Response::error(
+                "unknown workspace scan operation",
+                404,
+            )?));
+        };
+        if request.method() != Method::Post {
+            return Ok(Ok(Response::error("expected POST", 405)?));
+        }
+        let workspace = workspace_ids::WorkspaceId::try_from(id.to_owned())
+            .map_err(|error| worker::Error::RustError(error.to_string()))?;
+        let address = crate::object_location::ObjectAddress::WorkspaceStore(workspace);
+        let headers = Headers::new();
+        headers.set(
+            "x-central-object-address",
+            &serde_json::to_string(&address)?,
+        )?;
+        headers.set("content-type", "application/json")?;
+        let body = request.bytes().await?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_headers(headers)
+            .with_body(Some(js_sys::Uint8Array::from(body.as_slice()).into()));
+        let forwarded = Request::new_with_init(
+            &format!("https://central.internal/test/workspace-{operation}"),
+            &init,
+        )?;
+        let stub = crate::object_stub::stub(env, &address)?;
+        return Ok(Ok(stub.fetch_with_request(forwarded).await?));
+    }
     #[cfg(feature = "test-support")]
     if let Some(org) = path.strip_prefix("/test/raw-schedule-socket/") {
         // Keep normal machine authentication on the extra test socket.

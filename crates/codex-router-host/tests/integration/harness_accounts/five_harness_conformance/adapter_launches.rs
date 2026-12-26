@@ -1,4 +1,4 @@
-//! Real Switchboard adapters and their lifecycle owners. Each case starts at 100 ms.
+//! Exercise launch specifications and lifecycle transitions without starting provider processes.
 use super::*;
 use antigravity_account_adapter as agy;
 use claude_account_adapter as claude;
@@ -6,6 +6,7 @@ use codex_account_adapter as codex;
 use cursor_account_adapter as cursor;
 use grok_account_adapter as grok;
 use router_clock::RuntimeClock;
+use std::{fs, path::Path};
 
 struct ClockPort(Arc<ManualClock>);
 impl agy::AntigravityClock for ClockPort {
@@ -21,158 +22,133 @@ fn first_epoch() -> DoorEpoch {
     DoorEpoch::initial().next().unwrap()
 }
 
-impl Matrix {
-    fn modes(&self) -> [LaunchMode; 2] {
-        [
-            LaunchMode::Create,
-            LaunchMode::RestorePinned {
-                session: self.session.clone(),
-            },
-        ]
+// Remove the fixture link after preparing the door so only launch can recreate it.
+fn expect_instruction_refresh(user: &Path, profile: &Path, file: &str) -> impl FnOnce() {
+    fs::create_dir_all(user).unwrap();
+    let source = user.join(file);
+    let destination = profile.join(file);
+    fs::write(&source, b"fixture instructions").unwrap();
+    if destination.is_symlink() {
+        fs::remove_file(&destination).unwrap();
     }
+    assert!(!destination.exists());
+    move || {
+        assert_eq!(fs::read_link(&destination).unwrap(), source);
+        assert_eq!(fs::read(&destination).unwrap(), b"fixture instructions");
+    }
+}
 
-    pub(super) async fn codex(
-        &self,
-        input: VaultInput,
-        clock: Arc<ManualClock>,
-        delay: u64,
-    ) -> Result<(), Refusal> {
-        use codex::CodexAdapterError as Error;
-        let delivery = input.delivery;
-        let expires = input.expires;
-        let dir = tempfile::tempdir_in(".").unwrap();
-        let root = PathBuf::from(dir.path().file_name().unwrap());
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let homes = codex::CodexHomeManager::new(root.clone(), root.join(".codex"), vec![]);
+fn env_value<'a>(entries: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    let mut matches = entries.iter().filter(|(k, _)| k == key);
+    let value = matches.next().map(|(_, value)| value.as_str());
+    assert!(matches.next().is_none(), "duplicate {key}");
+    value
+}
+
+fn ambient(conflicts: &[&str]) -> Vec<(String, String)> {
+    let mut entries = vec![
+        ("HOME".into(), "/fixture/user".into()),
+        ("SSH_AUTH_SOCK".into(), "/fixture/agent".into()),
+        ("CODEX_ROUTER_TOKEN".into(), "wrong-route".into()),
+    ];
+    entries.extend(
+        conflicts
+            .iter()
+            .map(|key| ((*key).to_owned(), "wrong-route".to_owned())),
+    );
+    entries
+}
+
+fn check_inheritance(entries: &[(String, String)]) {
+    assert_eq!(env_value(entries, "HOME"), Some("/fixture/user"));
+    assert_eq!(env_value(entries, "SSH_AUTH_SOCK"), Some("/fixture/agent"));
+    assert!(!entries.iter().any(|(_, value)| value == "wrong-route"));
+}
+
+impl Matrix {
+    pub(super) async fn codex(&self) {
+        let clock = clock();
+        let default = self.f.default_homes().codex;
+        let homes =
+            codex::CodexHomeManager::for_router_root(&self.f.root, default.clone()).unwrap();
         let adapter = codex::CodexAccountAdapter::new(
             homes.clone(),
             codex::UnixSocketCodexConnector::new(clock.clone(), BACKOFF),
             clock.clone(),
-            root.join("unused"),
+            self.f.root.join("unused"),
             false,
             BACKOFF,
         );
-        let adapter = if matches!(delivery, Delivery::Held) {
-            self.check_policy(&adapter);
+        self.check_policy(&adapter).await;
+        // Synthetic file contents establish preservation only. No login RPC runs here.
+        for (method, auth) in [
+            (
+                Auth::OAuth,
+                serde_json::json!({"tokens":{"access_token": CANARY}}),
+            ),
+            (Auth::ApiKey, serde_json::json!({"OPENAI_API_KEY": CANARY})),
+        ] {
+            let profile = self.profile(method);
+            let id = profile.profile_id;
+            let home = homes.prepare_profile_home(&profile).unwrap();
+            let mut owner = codex::AppServerLifecycleOwner::new(clock.clone(), BACKOFF);
+            let auth_file = home.root_dir.join("auth.json");
+            let bytes = serde_json::to_vec(&auth).unwrap();
+            fs::write(&auth_file, &bytes).unwrap();
+            fs::set_permissions(&auth_file, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut expected_epoch = first_epoch();
             for mode in self.modes() {
-                let [(default, owner), (personal, foreign)] = self.personal_cases();
-                assert!(matches!(
-                    adapter
-                        .launch_spec_for_requester(&default, &owner, first_epoch(), mode.clone())
-                        .await,
-                    Err(Error::DefaultHomeProtected)
-                ));
-                assert!(matches!(
-                    adapter
-                        .launch_spec_for_requester(&personal, &foreign, first_epoch(), mode.clone())
-                        .await,
-                    Err(Error::PersonalCrossPersonForbidden)
-                ));
-                assert!(matches!(
-                    adapter
-                        .launch_spec(&personal, first_epoch(), mode.clone())
-                        .await,
-                    Err(AdapterPortError::NotSupported)
-                ));
-                assert!(matches!(
-                    adapter
-                        .launch_spec(&self.profile, first_epoch(), mode)
-                        .await,
-                    Err(AdapterPortError::Unavailable)
-                ));
-            }
-            adapter
-        } else {
-            adapter.with_custody(Arc::new(input))
-        };
-        let mut owner = codex::AppServerLifecycleOwner::new(clock.clone(), BACKOFF);
-        let id = self.profile.profile_id;
-        let mut expected_epoch = first_epoch();
-        for mode in self.modes() {
-            let spec = adapter
-                .launch_spec_for_requester(
-                    &self.profile,
-                    &self.f.owner,
-                    expected_epoch,
-                    mode.clone(),
-                )
-                .await
-                .map_err(|e| {
-                    if matches!(e, Error::HeldVaultSeamUnavailable) {
-                        Refusal::Held
-                    } else if matches!(e, Error::InvalidCommercialDelivery) {
-                        Refusal::Invalid
-                    } else {
-                        assert!(
-                            matches!(e, Error::CommercialLeaseExpired),
-                            "unexpected Codex refusal {e:?}"
-                        );
-                        Refusal::LaunchExpired
-                    }
-                })?;
-            let home = homes.prepare_profile_home(&self.profile).unwrap();
-            let epoch = owner.bind_probed_door(&home).unwrap();
-            assert_eq!(spec.door_epoch, epoch);
-            self.check_environment(
-                delivery,
-                &format!("{spec:?}"),
-                spec.environment
-                    .iter()
-                    .map(|(k, v)| {
-                        (
-                            k.to_str().unwrap().to_owned(),
-                            v.to_str().unwrap().to_owned(),
-                        )
-                    })
-                    .collect(),
-                vec![
-                    ("CODEX_HOME".into(), home.root_dir.display().to_string()),
-                    (
-                        "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED".into(),
-                        "1".into(),
-                    ),
-                ],
-            );
-            clock.advance(Duration::from_millis(delay)).unwrap();
-            let confirmed = owner.bind_session_launch(&self.session, id, spec);
-            if matches!(confirmed, Err(Error::CommercialLeaseExpired)) {
+                let refreshed = expect_instruction_refresh(&default, &home.root_dir, "AGENTS.md");
+                let epoch = owner.bind_probed_door(&home).unwrap();
+                assert_eq!(epoch, expected_epoch);
+                let spec = self.owner_launch(&adapter, &profile, epoch, &mode).await;
+                refreshed();
+                assert_eq!(fs::read(&auth_file).unwrap(), bytes);
+                assert!(!format!("{spec:?}").contains(CANARY));
+                assert_eq!(spec.door_epoch, epoch);
+                assert_eq!(spec.codex_home, home.root_dir);
+                assert!(
+                    spec.environment
+                        .iter()
+                        .any(|(key, value)| key == "CODEX_HOME"
+                            && value == home.root_dir.as_os_str())
+                );
+                for forbidden in [
+                    "OPENAI_API_KEY",
+                    "OPENAI_BASE_URL",
+                    "CODEX_API_KEY",
+                    "CODEX_ACCESS_TOKEN",
+                    "CODEX_AUTHAPI_BASE_URL",
+                    "CODEX_ROUTER_TOKEN",
+                    "CODEX_SQLITE_HOME",
+                ] {
+                    assert!(!spec.environment.iter().any(|(key, _)| key == forbidden));
+                }
+                assert!(
+                    spec.arguments
+                        .iter()
+                        .any(|arg| arg == r#"cli_auth_credentials_store="file""#)
+                );
+                let bound = owner.bind_session_launch(&self.session, id, spec).unwrap();
+                assert_eq!(bound.mode, mode);
+                owner
+                    .validate_prompt_dispatch(&self.session, id, epoch)
+                    .unwrap();
+                owner.on_door_crashed(id, epoch).unwrap();
                 assert!(
                     owner
                         .validate_prompt_dispatch(&self.session, id, epoch)
                         .is_err()
                 );
-                return Err(Refusal::ConfirmationExpired);
+                expected_epoch = epoch.next().unwrap();
+                clock.advance(BACKOFF).unwrap();
             }
-            assert_eq!(confirmed.unwrap().mode, mode);
-            owner
-                .validate_prompt_dispatch(&self.session, id, epoch)
-                .unwrap();
-            if expires != 1000 || mode != LaunchMode::Create {
-                break;
-            }
-            owner.on_door_crashed(id, epoch).unwrap();
-            expected_epoch = epoch.next().unwrap();
-            assert!(
-                owner
-                    .validate_prompt_dispatch(&self.session, id, epoch)
-                    .is_err()
-            );
-            clock.advance(BACKOFF).unwrap();
         }
-        Ok(())
     }
-}
 
-impl Matrix {
-    pub(super) async fn claude(
-        &self,
-        input: VaultInput,
-        clock: Arc<ManualClock>,
-        delay: u64,
-    ) -> Result<(), Refusal> {
-        use claude::ClaudeAdapterError as Error;
-        let delivery = input.delivery;
-        let expires = input.expires;
+    pub(super) async fn claude(&self) {
+        let clock = clock();
+        let default = self.f.default_homes().claude;
         let cli = claude::NativeClaudeCli::new(
             self.f.root.join("unused"),
             clock.clone(),
@@ -181,109 +157,90 @@ impl Matrix {
         );
         let adapter = claude::ClaudeAccountAdapter::for_router_root(
             &self.f.root,
-            self.f.default_homes().claude,
+            default.clone(),
             cli,
             self.custody.clone(),
             self.custody.store_id(),
-            input,
             clock.clone(),
         )
         .unwrap();
-        if matches!(delivery, Delivery::Held) {
-            self.check_policy(&adapter);
-            for mode in self.modes() {
-                let [(default, owner), (personal, foreign)] = self.personal_cases();
-                assert!(matches!(
-                    adapter
-                        .launch_spec_for_requester(&default, &owner, first_epoch(), mode.clone())
-                        .await,
-                    Err(Error::DefaultHomeProtected)
-                ));
-                assert!(matches!(
-                    adapter
-                        .launch_spec_for_requester(&personal, &foreign, first_epoch(), mode)
-                        .await,
-                    Err(Error::CrossPersonForbidden)
-                ));
+        self.check_policy(&adapter).await;
+        let ambient = ambient(&[
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+            "CLAUDE_CONFIG_DIR",
+        ]);
+        for method in [Auth::OAuth, Auth::ApiKey, Auth::SetupToken] {
+            let profile = self.profile(method);
+            let id = profile.profile_id;
+            let token = HarnessToken::copy_from(CANARY).unwrap();
+            match method {
+                Auth::OAuth => {}
+                Auth::ApiKey => adapter.seal_api_key(&profile, &token).await.unwrap(),
+                Auth::SetupToken => adapter.seal_setup_token(&profile, &token).await.unwrap(),
             }
-        }
-        let mut owner = claude::ClaudeDoorLifecycleOwner::new(clock.clone(), BACKOFF);
-        let id = self.profile.profile_id;
-        let mut epoch = first_epoch();
-        for mode in self.modes() {
-            let spec = adapter
-                .launch_spec_for_requester(&self.profile, &self.f.owner, epoch, mode.clone())
-                .await
-                .map_err(|e| {
-                    if matches!(e, Error::VaultSeamUnavailable) {
-                        Refusal::Held
-                    } else if matches!(e, Error::InvalidLeaseVariable) {
-                        Refusal::Invalid
-                    } else {
-                        assert!(
-                            matches!(e, Error::CommercialLeaseExpired),
-                            "unexpected Claude refusal {e:?}"
-                        );
-                        Refusal::LaunchExpired
-                    }
-                })?;
-            let home = adapter.prepare_door(&self.profile).await.unwrap();
-            assert_eq!(
-                owner
+            let home = adapter.prepare_door(&profile).await.unwrap();
+            let mut owner = claude::ClaudeDoorLifecycleOwner::new(clock.clone(), BACKOFF);
+            let mut expected_epoch = first_epoch();
+            for mode in self.modes() {
+                let refreshed = expect_instruction_refresh(&default, &home.config_dir, "CLAUDE.md");
+                let epoch = owner
                     .prepare_session_door(&home, &self.session, &mode)
-                    .unwrap(),
-                epoch
-            );
-            self.check_environment(
-                delivery,
-                &format!("{spec:?}"),
-                spec.launch_environment(&[], &[], &[]).unwrap(),
-                vec![(
-                    "CLAUDE_CONFIG_DIR".into(),
-                    home.config_dir.display().to_string(),
-                )],
-            );
-            assert_eq!(spec.mode, mode);
-            clock.advance(Duration::from_millis(delay)).unwrap();
-            let confirmed = owner.confirm_door_ready(&self.session, &spec);
-            if matches!(confirmed, Err(Error::CommercialLeaseExpired)) {
+                    .unwrap();
+                assert_eq!(epoch, expected_epoch);
+                let spec = self.owner_launch(&adapter, &profile, epoch, &mode).await;
+                refreshed();
+                assert_eq!(spec.mode, mode);
+                assert_eq!(spec.auth_method, method);
+                assert!(!format!("{spec:?}").contains(CANARY));
+                let env = spec.launch_environment(&[], &[], &ambient).unwrap();
+                check_inheritance(&env);
+                assert_eq!(
+                    env_value(&env, "CLAUDE_CONFIG_DIR"),
+                    home.config_dir.to_str()
+                );
+                assert_eq!(
+                    env_value(&env, "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"),
+                    (method != Auth::OAuth).then_some("1")
+                );
+                assert_eq!(
+                    env_value(&env, "CLAUDE_CODE_OAUTH_TOKEN"),
+                    (method == Auth::SetupToken).then_some(CANARY)
+                );
+                assert_eq!(
+                    env_value(&env, "ANTHROPIC_API_KEY"),
+                    (method == Auth::ApiKey).then_some(CANARY)
+                );
                 assert!(
                     owner
                         .validate_prompt_dispatch(&self.session, id, epoch)
                         .is_err()
                 );
-                return Err(Refusal::ConfirmationExpired);
-            }
-            let handle = confirmed.unwrap();
-            owner
-                .validate_prompt_dispatch(&self.session, id, epoch)
-                .unwrap();
-            if expires != 1000 || mode != LaunchMode::Create {
-                break;
-            }
-            owner.on_door_crashed(id, epoch).unwrap();
-            assert!(!handle.is_alive());
-            assert!(
+                let handle = owner.confirm_door_ready(&self.session, &spec).unwrap();
                 owner
                     .validate_prompt_dispatch(&self.session, id, epoch)
-                    .is_err()
-            );
-            epoch = epoch.next().unwrap();
-            clock.advance(BACKOFF).unwrap();
+                    .unwrap();
+                owner.on_door_crashed(id, epoch).unwrap();
+                assert!(!handle.is_alive());
+                assert!(
+                    owner
+                        .validate_prompt_dispatch(&self.session, id, epoch)
+                        .is_err()
+                );
+                expected_epoch = epoch.next().unwrap();
+                clock.advance(BACKOFF).unwrap();
+            }
         }
-        Ok(())
     }
 
-    pub(super) async fn antigravity(
-        &self,
-        input: VaultInput,
-        clock: Arc<ManualClock>,
-        delay: u64,
-    ) -> Result<(), Refusal> {
-        use agy::AntigravityAdapterError as Error;
-        let delivery = input.delivery;
-        let expires = input.expires;
+    pub(super) async fn antigravity(&self) {
+        let clock = clock();
         let port = Arc::new(ClockPort(clock.clone()));
+        let default = self.f.default_homes().gemini;
         let cli = agy::NativeAntigravityCli::new(
             self.f.root.join("unused"),
             port.clone(),
@@ -292,238 +249,182 @@ impl Matrix {
         );
         let adapter = agy::AntigravityAccountAdapter::for_router_root(
             &self.f.root,
-            self.f.default_homes().gemini,
+            default.clone(),
             cli,
             self.custody.clone(),
             self.custody.store_id(),
-            input,
             port.clone(),
         )
         .unwrap();
-        if matches!(delivery, Delivery::Held) {
-            self.check_policy(&adapter);
-            for mode in self.modes() {
-                let [(default, owner), (personal, foreign)] = self.personal_cases();
-                assert!(matches!(
-                    adapter
-                        .launch_spec_for_requester(&default, &owner, first_epoch(), mode.clone())
-                        .await,
-                    Err(Error::DefaultHomeProtected)
-                ));
-                assert!(matches!(
-                    adapter
-                        .launch_spec_for_requester(&personal, &foreign, first_epoch(), mode)
-                        .await,
-                    Err(Error::PersonalCrossPersonForbidden)
-                ));
+        self.check_policy(&adapter).await;
+        let ambient = ambient(&[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GEMINI_BASE_URL",
+            "GEMINI_HOME",
+            "GOOGLE_GENAI_USE_VERTEXAI",
+        ]);
+        for method in [Auth::OAuth, Auth::ApiKey] {
+            let profile = self.profile(method);
+            let id = profile.profile_id;
+            if method == Auth::ApiKey {
+                adapter
+                    .seal_gemini_api_key(&profile, &HarnessToken::copy_from(CANARY).unwrap())
+                    .await
+                    .unwrap();
             }
-        }
-        let mut owner = agy::AntigravityDoorLifecycleOwner::new(port, BACKOFF);
-        let id = self.profile.profile_id;
-        let mut epoch = first_epoch();
-        for mode in self.modes() {
-            let spec = adapter
-                .launch_spec_for_requester(&self.profile, &self.f.owner, epoch, mode.clone())
-                .await
-                .map_err(|e| {
-                    if matches!(e, Error::VaultSeamUnavailable) {
-                        Refusal::Held
-                    } else if matches!(e, Error::InvalidLeaseVariable) {
-                        Refusal::Invalid
-                    } else {
-                        assert!(
-                            matches!(e, Error::CommercialLeaseExpired),
-                            "unexpected Antigravity refusal {e:?}"
-                        );
-                        Refusal::LaunchExpired
-                    }
-                })?;
-            let home = adapter.prepare_door(&self.profile).await.unwrap();
-            assert_eq!(
-                owner
+            let home = adapter.prepare_door(&profile).await.unwrap();
+            let mut owner = agy::AntigravityDoorLifecycleOwner::new(port.clone(), BACKOFF);
+            let mut expected_epoch = first_epoch();
+            for mode in self.modes() {
+                let refreshed = expect_instruction_refresh(&default, &home.gemini_dir, "GEMINI.md");
+                let epoch = owner
                     .prepare_session_door(&home, &self.session, &mode)
-                    .unwrap(),
-                epoch
-            );
-            self.check_environment(
-                delivery,
-                &format!("{spec:?}"),
-                spec.launch_environment(&[], &[]).unwrap(),
-                vec![
-                    ("HOME".into(), home.home.display().to_string()),
-                    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
-                ],
-            );
-            assert_eq!(spec.mode, mode);
-            clock.advance(Duration::from_millis(delay)).unwrap();
-            let confirmed = owner.confirm_session(&self.session, &spec);
-            if matches!(confirmed, Err(Error::CommercialLeaseExpired)) {
+                    .unwrap();
+                assert_eq!(epoch, expected_epoch);
+                let spec = self.owner_launch(&adapter, &profile, epoch, &mode).await;
+                refreshed();
+                assert_eq!(spec.mode, mode);
+                assert!(!format!("{spec:?}").contains(CANARY));
+                let env = spec.launch_environment(&[], &ambient).unwrap();
+                check_inheritance(&env);
+                assert_eq!(
+                    env_value(&env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+                    (method == Auth::OAuth).then_some("1")
+                );
+                assert!(env_value(&env, "GEMINI_API_KEY").is_none());
+                assert!(env_value(&env, "GOOGLE_API_KEY").is_none());
+                assert!(!env.iter().any(|(_, value)| value == CANARY));
+                let params = spec
+                    .acp_authenticate_params()
+                    .map(|params| serde_json::to_value(params).unwrap());
+                assert_eq!(
+                    params,
+                    (method == Auth::ApiKey).then(|| serde_json::json!({
+                        "methodId":"gemini-api-key", "_meta": {"apiKey":CANARY}
+                    }))
+                );
                 assert!(
                     owner
                         .validate_prompt_dispatch(&self.session, id, epoch)
                         .is_err()
                 );
-                return Err(Refusal::ConfirmationExpired);
-            }
-            let handle = confirmed.unwrap();
-            owner
-                .validate_prompt_dispatch(&self.session, id, epoch)
-                .unwrap();
-            if expires != 1000 || mode != LaunchMode::Create {
-                break;
-            }
-            owner.on_door_crashed(id, epoch).unwrap();
-            assert!(!handle.is_alive());
-            assert!(
-                owner
-                    .validate_prompt_dispatch(&self.session, id, epoch)
-                    .is_err()
-            );
-            epoch = epoch.next().unwrap();
-            clock.advance(BACKOFF).unwrap();
-        }
-        Ok(())
-    }
-}
-
-// Both command-line adapters expose the same typed two-phase interface.
-macro_rules! managed_launch {
-    ($method:ident,$provider:ident,$adapter:ident,$homes:ident,$system:ident,$coordinator:ident,$error:ident) => {
-        pub(super) async fn $method(
-            &self,
-            input: VaultInput,
-            clock: Arc<ManualClock>,
-            delay: u64,
-        ) -> Result<(), Refusal> {
-            use $provider::$error as Error;
-            let delivery = input.delivery;
-            let expires = input.expires;
-            let homes =
-                || $provider::$homes::new(&self.f.root, self.f.root.parent().unwrap()).unwrap();
-            let adapter = $provider::$adapter::new(
-                homes(),
-                clock.clone(),
-                self.f.root.join("unused"),
-                $provider::$system,
-                input,
-                self.custody.clone(),
-                self.sealer.clone(),
-            );
-            if matches!(delivery, Delivery::Held) {
-                self.check_policy(&adapter);
-                for mode in self.modes() {
-                    for (profile, requester) in self.personal_cases() {
-                        assert_eq!(
-                            adapter
-                                .launch_for(&profile, Some(&requester), first_epoch(), mode.clone())
-                                .await
-                                .unwrap_err(),
-                            Error::OutsideScope
-                        );
-                    }
-                }
-            }
-            let owner = $provider::$coordinator::new(adapter, BACKOFF);
-            let id = self.profile.profile_id;
-            for mode in self.modes() {
-                let spec = owner
-                    .prepare_session(&self.profile, &self.f.owner, &self.session, mode.clone())
-                    .await
-                    .map_err(|e| {
-                        if matches!(e, Error::VaultSeamUnavailable) {
-                            assert!(!owner.lifecycle().unwrap().is_epoch_alive(id, first_epoch()));
-                            Refusal::Held
-                        } else if matches!(e, Error::InvalidDelivery) {
-                            Refusal::Invalid
-                        } else if matches!(e, Error::LeaseExpired) {
-                            Refusal::LaunchExpired
-                        } else {
-                            panic!("unexpected managed launch refusal {e:?}")
-                        }
-                    });
-                if matches!(spec, Err(Refusal::Held)) {
-                    let _lock = homes().lock_directory(&self.profile).await.unwrap();
-                    assert!(
-                        owner
-                            .validate_prompt_dispatch(&self.session, id, first_epoch())
-                            .is_err()
-                    );
-                }
-                let spec = spec?;
-                let epoch = spec.door_epoch;
-                let mut expected = vec![
-                    ("HOME".into(), spec.home.root().display().to_string()),
-                    (
-                        "XDG_CONFIG_HOME".into(),
-                        spec.home.xdg_config().display().to_string(),
-                    ),
-                    (
-                        "XDG_DATA_HOME".into(),
-                        spec.home.xdg_data().display().to_string(),
-                    ),
-                    (
-                        "PATH".into(),
-                        "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin".into(),
-                    ),
-                    ("LANG".into(), "C".into()),
-                    ("LC_ALL".into(), "C".into()),
-                ];
-                if self.profile.harness == Harness::Cursor {
-                    expected.push(("NO_OPEN_BROWSER".into(), "1".into()));
-                }
-                self.check_environment(
-                    delivery,
-                    &format!("{spec:?}"),
-                    spec.environment.entries().to_vec(),
-                    expected,
-                );
-                assert_eq!(spec.mode, mode);
-                clock.advance(Duration::from_millis(delay)).unwrap();
-                let confirmed = owner.confirm_session_ready(&self.session, &spec);
-                if matches!(confirmed, Err(Error::LeaseExpired)) {
-                    assert!(
-                        owner
-                            .validate_prompt_dispatch(&self.session, id, epoch)
-                            .is_err()
-                    );
-                    return Err(Refusal::ConfirmationExpired);
-                }
-                confirmed.unwrap();
+                let handle = owner.confirm_session(&self.session, &spec).unwrap();
                 owner
                     .validate_prompt_dispatch(&self.session, id, epoch)
                     .unwrap();
-                if expires != 1000 || mode != LaunchMode::Create {
-                    break;
-                }
                 owner.on_door_crashed(id, epoch).unwrap();
+                assert!(!handle.is_alive());
                 assert!(
                     owner
                         .validate_prompt_dispatch(&self.session, id, epoch)
                         .is_err()
                 );
+                expected_epoch = epoch.next().unwrap();
                 clock.advance(BACKOFF).unwrap();
             }
-            Ok(())
+        }
+    }
+}
+
+// These exercise the deferred adapters directly. Host startup stays on its existing route.
+macro_rules! deferred_adapter {
+    ($method:ident, $provider:ident, $adapter:ident, $homes:ident, $system:ident, $coordinator:ident, $key:literal) => {
+        pub(super) async fn $method(&self) {
+            let clock = clock();
+            let data_key = CoreDataKeyCustody::new(self.custody.as_ref(), self.custody.store_id())
+                .load(DataKeyCreation::MayCreate)
+                .unwrap();
+            let homes =
+                $provider::$homes::new(&self.f.root, self.f.root.parent().unwrap()).unwrap();
+            let adapter = $provider::$adapter::new(
+                homes.clone(),
+                clock.clone(),
+                self.f.root.join("unused"),
+                $provider::$system,
+                self.custody.clone(),
+                Arc::new(HarnessTokenSealer::from_key(data_key)),
+            )
+            .with_requester(self.f.owner.clone());
+            self.check_policy(&adapter).await;
+            let profile = self.profile(Auth::ApiKey);
+            let id = profile.profile_id;
+            let other = String::from(key(7)).parse().unwrap();
+            let owner = $provider::$coordinator::new(adapter, BACKOFF);
+            assert!(
+                owner
+                    .prepare_session(&profile, &self.f.owner, &self.session, LaunchMode::Create)
+                    .await
+                    .is_err()
+            );
+            drop(homes.lock_directory(&profile).await.unwrap());
+            assert!(
+                owner
+                    .validate_prompt_dispatch(&self.session, id, first_epoch())
+                    .is_err()
+            );
+            clock.advance(BACKOFF).unwrap();
+            owner
+                .adapter()
+                .store_personal_api_key(&profile, &HarnessToken::copy_from(CANARY).unwrap())
+                .unwrap();
+            let session = SessionRef {
+                machine_id: self.session.machine_id.clone(),
+                session_id: "deferred".parse().unwrap(),
+            };
+            let mut expected_epoch = first_epoch().next().unwrap();
+            for mode in [
+                LaunchMode::Create,
+                LaunchMode::RestorePinned {
+                    session: session.clone(),
+                },
+            ] {
+                assert!(matches!(
+                    owner
+                        .adapter()
+                        .launch_spec(&profile, &other, expected_epoch, mode.clone())
+                        .await,
+                    Err(AdapterPortError::Unavailable)
+                ));
+                let spec = owner
+                    .prepare_session(&profile, &self.f.owner, &session, mode.clone())
+                    .await
+                    .unwrap();
+                let epoch = spec.door_epoch;
+                assert_eq!(epoch, expected_epoch);
+                assert_eq!(spec.mode, mode);
+                assert_eq!(env_value(spec.environment.entries(), $key), Some(CANARY));
+                assert!(env_value(spec.environment.entries(), "CODEX_ROUTER_TOKEN").is_none());
+                assert!(!format!("{spec:?}").contains(CANARY));
+                assert!(owner.validate_prompt_dispatch(&session, id, epoch).is_err());
+                owner.confirm_session_ready(&session, &spec).unwrap();
+                owner.validate_prompt_dispatch(&session, id, epoch).unwrap();
+                owner.on_door_crashed(id, epoch).unwrap();
+                assert!(owner.validate_prompt_dispatch(&session, id, epoch).is_err());
+                expected_epoch = epoch.next().unwrap();
+                clock.advance(BACKOFF).unwrap();
+            }
         }
     };
 }
+
 impl Matrix {
-    managed_launch!(
+    deferred_adapter!(
         grok,
         grok,
         GrokAccountAdapter,
         GrokProfileHomeManager,
         SystemGrokCliPort,
         GrokSessionCoordinator,
-        GrokAdapterError
+        "XAI_API_KEY"
     );
-    managed_launch!(
+    deferred_adapter!(
         cursor,
         cursor,
         CursorAccountAdapter,
         CursorProfileHomeManager,
         SystemCursorCliPort,
         CursorSessionCoordinator,
-        CursorAdapterError
+        "CURSOR_API_KEY"
     );
 }

@@ -57,6 +57,7 @@ async fn acp_invalid_create_setting_is_known_unsent_and_offers_only_correction()
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     scratch_folder: None,
                     mcp_session_auth: None,
                 },
@@ -398,6 +399,7 @@ async fn load_fixture_binding(
                 setup: OpenSetup {
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
+                    workspace_plugin_paths: Vec::new(),
                     scratch_folder: None,
                     mcp_session_auth: None,
                 },

@@ -62,14 +62,14 @@ fn map_pause_point(name: &'static str) -> Result<PausePoint> {
     }
 }
 
-struct TokioPortableFixture {
-    link: MachineLinkFixture,
+pub(super) struct TokioPortableFixture {
+    pub(super) link: MachineLinkFixture,
     before_alarm: Cell<u64>,
     holds: RefCell<BTreeMap<&'static str, HeldPause>>,
 }
 
 impl TokioPortableFixture {
-    async fn start() -> Result<Self> {
+    pub(super) async fn start() -> Result<Self> {
         Ok(Self {
             link: start_session_link_fixture(signed_clock()?).await?,
             before_alarm: Cell::new(0),
@@ -77,7 +77,7 @@ impl TokioPortableFixture {
         })
     }
 
-    async fn close(self) -> Result<()> {
+    pub(super) async fn close(self) -> Result<()> {
         self.holds.borrow_mut().clear();
         self.link.close().await
     }

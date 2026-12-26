@@ -256,7 +256,7 @@ fn is_router_mcp_cache_name(name: &OsStr) -> bool {
     };
     matches!(
         server_name,
-        "router-session" | "router-coordination" | "router-workspace"
+        "router-session" | "router-coordination" | "router-workspace" | "agent-router-connectors"
     ) && hash.len() == 8
         && hash
             .bytes()

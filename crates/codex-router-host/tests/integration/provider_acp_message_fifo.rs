@@ -45,6 +45,7 @@ async fn typed_queue_keeps_blocks_and_input_identity_through_fifo() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -202,6 +203,7 @@ async fn cursor_queue_drains_after_control_prompt_settles() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -452,6 +454,7 @@ async fn permanent_queued_load_failure_is_inspectable_and_does_not_stop_fifo() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

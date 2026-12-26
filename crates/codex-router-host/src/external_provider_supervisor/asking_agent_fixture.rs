@@ -146,6 +146,7 @@ impl AskingAgent {
             .unwrap();
         let record = ProviderSessionRecord {
             desired_state: Default::default(),
+            account_profile_id: None,
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
@@ -281,7 +282,7 @@ impl AskingAgent {
 }
 
 pub(super) fn agy() -> Arc<dyn ProviderBehavior> {
-    Arc::new(acp_provider_adapters::AntigravityAcpBehavior)
+    Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default())
 }
 
 pub(super) fn is_idle(snapshot: &SessionSnapshot) -> bool {

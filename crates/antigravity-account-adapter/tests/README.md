@@ -1,43 +1,37 @@
 # Antigravity account adapter tests
 
-Run `cargo nextest run -p antigravity-account-adapter --all-targets`. Every case uses
-private temporary directories, synthetic identities and an injected manual clock seen
-through the crate's chrono-free `AntigravityClock` port. No installed Router, live
-`agy` login, real macOS Keychain or provider network is used; custody runs on
-`SealedFileCustodyBackend` in a temporary directory.
+Run `cargo nextest run -p antigravity-account-adapter --all-targets` from the repository root.
+The tests use temporary profiles, synthetic identities and an injected manual clock.
+The native CLI fixture records arguments and environment through a stand-in shell script.
+These cases do not verify a live provider, OAuth refresh or the Host's ACP transport.
 
-`integration/main.rs` gathers these modules:
+## Integration coverage
 
-- `home_safety` prepares, locks, probes and launches two isolated profiles and proves
-  a fixture default `~/.gemini` (holding a canary OAuth file) is byte-for-byte and
-  mtime unchanged, that each profile gets its own `read_url(*)` ACP settings, and that
-  a router root nested in the default directory is refused.
-- `native_cli` drives `NativeAntigravityCli` against a stand-in `agy` script that
-  records its real environment: only allowlisted variables, the pinned profile `HOME`,
-  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and a sealed `GEMINI_API_KEY` reach the child.
-  It parses a native `agy usage --json` envelope, refuses an out-of-range fraction, a
-  crash on exit 1 (`Error: unknown flag`), unknown output, a principal reported on a
-  failed exit, a missing executable and a hung probe bounded by the injected clock.
-  One case re-runs this binary (`native_cli::ambient_child`, selected from
-  `module_path!`) with ambient `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
-  `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `VERTEX_PROJECT` and
-  `VERTEX_LOCATION` set and requires the child's own success line, so the ambient
-  values exist for real and still never reach an `agy` child, a personal OAuth launch
-  or a commercial fallback (`HeldVaultSeamUnavailable`).
-- `api_key_restart` seals a personal Gemini API key, restarts the adapter on the same
-  sealed-file custody, rotates the key, then damages the record or removes the core
-  data key: the launch fails closed instead of silently launching without the key.
-- `oauth_refusal` proves `extract_oauth_tokens_for_proxy` refuses every profile with
-  `OAuthTokenExtractionForbidden`, that a canary OAuth file inside the profile never
-  reaches a launch, its environment or a probe, and that no production source names an
-  OAuth token file or field.
+- `home_safety` checks the two profiles use separate `gemini/app-data` trees and
+  leave a fixture user's Gemini directory untouched.
+- `profile_compiler` covers the migration marker, personal links, refreshed permissions,
+  hooks and MCP servers, and untouched credentials and runtime files across syncs.
+  Two workspaces with same-millisecond IDs verify independent pruning, full
+  names in both the folder and YAML header, and helper script permissions.
+- `native_cli` exercises login status, quota parsing, failed processes and the
+  manual clock timeout. A self-reexec case plants all seven conflicting variables
+  and requires the child's own success signal. The fixture rejects directory flags
+  on `login --status` and `usage --json`, matching `agy` 1.6.4. Those two probes set
+  `HOME=<profile>/.probe-home` and force file storage. Two links lead to the
+  same `gemini/app-data` as ACP. ACP launches keep the real `HOME` and pass
+  the directory flags directly, including for interactive `agy acp --login`.
+  The adapter supplies `GEMINI_API_KEY` only to non-interactive API-key probes.
+  Upstream `agy` 1.6.4 can expose ACP-authenticated keys in its own tool shells.
+- `api_key_restart` checks the key serialized in ACP `authenticate` parameters
+  after reopening file custody and rotating the key. Damaged records and missing
+  data keys must prevent launch.
+- `oauth_refusal` checks credential-file permissions, links, mixed auth state and
+  preservation of the CLI's token bytes across launch preparation and probes.
+- `principal_binding` supplies the first probe's digest on a reloaded profile
+  and checks that a changed OAuth login reports a mismatch.
 
-Sibling unit tests (`src/*_test.rs`) own directory modes, ancestor links and
-default-directory overlap, the per-profile lock, ACP settings hygiene and MCP cache
-pruning, the pure RFC 3339 parser (offsets, Gregorian leap years and a 300-case Hegel
-oracle), `agy login --status` and all three `agy usage --json` shapes (disabled and
-empty buckets block, a sliver of headroom does not), the launch environment policy,
-API-key sealing, onboarding, credential-class refusals, expired and protected-variable
-leases, all three commercial deliveries and the Hegel lifecycle campaign. The campaign
-(`lifecycle_test`, 300 cases, zero `assume`) prints its reach counts with
-`--success-output immediate`.
+Sibling unit tests cover argument and environment policy, ACP `_meta.apiKey`
+serialization and redaction, owner and onboarding checks, custody, directory
+locking, settings and cache hygiene, and parsing. The Hegel campaigns exercise
+timestamps and door histories, including crash, backoff, sibling isolation,
+pinned restores and stale confirmations.

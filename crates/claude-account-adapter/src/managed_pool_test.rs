@@ -78,6 +78,7 @@ struct Accounts {
     pins: Mutex<BTreeMap<SessionRef, AccountProfileId>>,
     closed: Mutex<Vec<AccountProfileId>>,
     load: Arc<AtomicUsize>,
+    settled: Mutex<Vec<SessionRef>>,
 }
 impl ClaudeManagedAccounts for Accounts {
     type Pending = (AccountProfileId, Load);
@@ -105,6 +106,9 @@ impl ClaudeManagedAccounts for Accounts {
             attached.map(|()| load).map_err(Into::into),
         ))
     }
+    fn create_settled(&self, session: &SessionRef) {
+        self.settled.lock().unwrap().push(session.clone());
+    }
     fn acquire_pinned<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -124,6 +128,7 @@ impl ClaudeManagedAccounts for Accounts {
         session: &'a SessionRef,
         id: AccountProfileId,
         epoch: DoorEpoch,
+        _model: switchboard_account_contracts::PinnedModelLimit<'static>,
     ) -> ClaudePoolFuture<'a, ()> {
         let live = self
             .lifecycle
@@ -203,6 +208,7 @@ impl Rig {
             pins: Mutex::default(),
             closed: Mutex::default(),
             load: Arc::default(),
+            settled: Mutex::default(),
         });
         let boot = Door::running();
         Self {
@@ -269,13 +275,13 @@ async fn a_created_session_holds_its_load_until_it_closes_and_leaves_the_active_
         &rig.pool.door_for(&two).unwrap().live,
         &rig.boot.live
     ));
-    rig.pool.admit_dispatch(&one).await.unwrap();
+    rig.pool.admit_dispatch(&one, None).await.unwrap();
     rig.pool.close_session(&one);
     assert_eq!(rig.load(), 1);
     assert_eq!(rig.active(), [two]);
     assert!(rig.pool.door_for(&one).is_none());
     assert!(matches!(
-        rig.pool.admit_dispatch(&one).await,
+        rig.pool.admit_dispatch(&one, None).await,
         Err(ClaudePoolError::NotLoaded)
     ));
     // A create that never settles gives its reservation back.
@@ -309,7 +315,7 @@ async fn a_crash_releases_its_sessions_and_only_a_confirmed_load_brings_one_back
     assert_eq!(rig.load(), 1);
     assert_eq!(rig.active(), std::slice::from_ref(&elsewhere));
     assert!(rig.pool.is_open());
-    rig.pool.admit_dispatch(&elsewhere).await.unwrap();
+    rig.pool.admit_dispatch(&elsewhere, None).await.unwrap();
 
     // Inside the crash backoff the profile's worker does not restart.
     assert!(rig.begin_load(&crashed).await.is_err());
@@ -319,7 +325,7 @@ async fn a_crash_releases_its_sessions_and_only_a_confirmed_load_brings_one_back
     let failed = rig.begin_load(&crashed).await.unwrap().unwrap();
     assert_eq!(rig.load(), 2);
     assert!(rig.pool.door_for(&crashed).is_some());
-    assert!(rig.pool.admit_dispatch(&crashed).await.is_err());
+    assert!(rig.pool.admit_dispatch(&crashed, None).await.is_err());
     assert!(matches!(
         rig.begin_load(&crashed).await,
         Err(ClaudePoolError::LoadInProgress)
@@ -330,7 +336,7 @@ async fn a_crash_releases_its_sessions_and_only_a_confirmed_load_brings_one_back
 
     let ticket = rig.begin_load(&crashed).await.unwrap().unwrap();
     ticket.confirm().unwrap();
-    rig.pool.admit_dispatch(&crashed).await.unwrap();
+    rig.pool.admit_dispatch(&crashed, None).await.unwrap();
     assert_eq!(rig.load(), 2);
     assert!(rig.begin_load(&crashed).await.unwrap().is_none());
     let starts = rig.spawner.started.lock().unwrap();
@@ -395,11 +401,11 @@ async fn only_its_own_ticket_opens(
     assert_eq!(rig.load(), 1);
     assert!(rig.pool.door_for(cold).is_some());
     assert!(matches!(
-        rig.pool.admit_dispatch(cold).await,
+        rig.pool.admit_dispatch(cold, None).await,
         Err(ClaudePoolError::LoadInProgress)
     ));
     current.confirm().unwrap();
-    rig.pool.admit_dispatch(cold).await.unwrap();
+    rig.pool.admit_dispatch(cold, None).await.unwrap();
     assert_eq!(rig.load(), 1);
 }
 
@@ -560,4 +566,33 @@ fn attachments_racing_worker_starts_reach_every_worker() {
         let started = rig.spawner.started.lock().unwrap();
         assert_eq!(started[0].1.attached(), [0, 1, 2, 3]);
     }
+}
+
+#[tokio::test]
+async fn every_create_that_named_a_session_says_when_it_is_over() {
+    let rig = Rig::new();
+    let placed = rig.create(1, "placed").await;
+
+    let refused = session("refused");
+    let (_, ticket) = rig
+        .pool
+        .begin_create(None, rig.spawner.as_ref())
+        .await
+        .unwrap();
+    // The worker went while the session was created, so the pin finds no place.
+    rig.pool.on_worker_exited(profile(1), rig.boot_epoch);
+    assert!(ticket.settle(&refused).await.is_err());
+
+    let closed = session("closed");
+    let rig_two = Rig::new();
+    let (_, ticket) = rig_two
+        .pool
+        .begin_create(None, rig_two.spawner.as_ref())
+        .await
+        .unwrap();
+    ticket.abandon(&closed);
+
+    assert_eq!(*rig.accounts.settled.lock().unwrap(), [placed, refused]);
+    assert_eq!(*rig_two.accounts.settled.lock().unwrap(), [closed]);
+    assert_eq!(rig_two.load(), 0);
 }

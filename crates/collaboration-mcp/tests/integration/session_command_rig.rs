@@ -90,6 +90,7 @@ impl CommandRig {
                 RouterExecutableRelation::Match,
             )),
             mcp_token_authenticator: Some(Arc::clone(&agent_tokens) as _),
+            connectors: None,
             session_read: Some(SessionReadServing {
                 admission: SessionReadAdmission::new(
                     Arc::clone(&feed.gate),

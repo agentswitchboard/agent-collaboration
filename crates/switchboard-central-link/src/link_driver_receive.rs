@@ -403,7 +403,10 @@ where
                     SocketReceive::Close
                 }
             }
-            ClientEvent::Pong => SocketReceive::Continue,
+            ClientEvent::Pong => {
+                self.connection_ends.heartbeat_answered();
+                SocketReceive::Continue
+            }
             ClientEvent::CentralCallReply {
                 correlation_id,
                 result,
@@ -426,6 +429,7 @@ where
                     &self.machine_id,
                 ) {
                     MacCallArrival::Duplicate | MacCallArrival::HandedOver => {
+                        admitted_lane.calls.incoming_work();
                         SocketReceive::Continue
                     }
                     MacCallArrival::Refuse(reason) => SocketReceive::RefuseCall {

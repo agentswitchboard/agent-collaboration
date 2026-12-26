@@ -49,6 +49,7 @@ impl CommittedSessionAdmissionApproval {
 
 /// Composes one Fleet runtime with the retained organization features.
 pub struct WorkspaceRuntime<Host: CentralStore, Stores: WorkspaceStores> {
+    pub(crate) harness_mac: Option<Arc<dyn crate::harness_transport::HarnessMacTransport>>,
     pub(crate) direct_messages: Arc<dyn fleet_mail::DirectMessageStore>,
     pub(crate) drain: fleet_engine::DueDrain,
     pub(crate) yield_pass:
@@ -119,6 +120,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Self {
         Self {
             direct_messages,
+            harness_mac: None,
             drain: Default::default(),
             yield_pass: || Box::pin(std::future::ready(Ok(()))),
             publication_retry_owned: false,

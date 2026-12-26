@@ -3,8 +3,8 @@ use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use switchboard_account_contracts::AccountRouterHookPort;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfileId, AccountRouterHookEventId, CredentialClass,
-    ExhaustionEpisodeId, ExhaustionScope,
+    AccountHarnessKind, AccountProfileId, AccountRouterHookEventId, ExhaustionEpisodeId,
+    ExhaustionScope,
 };
 use switchboard_account_controller::ExhaustionDispatch;
 
@@ -46,9 +46,7 @@ async fn never_routes_to_self_retries_failure_and_forgets_recovered_episodes() {
     let scope = ExhaustionScope {
         harness: AccountHarnessKind::Codex,
         machine_id: key.parse().unwrap(),
-        eligibility: CredentialClass::Personal {
-            owner_person_id: key.parse().unwrap(),
-        },
+        owner_person_id: key.parse().unwrap(),
     };
     let dispatch = ExhaustionDispatch::new(scope.machine_id.clone(), Local(attempts.clone()));
     let episode_id = ExhaustionEpisodeId::new_v7(1, [3; 10]);
@@ -94,9 +92,7 @@ fn message_ids_are_stable_per_episode_sender_and_parent() {
     let scope = ExhaustionScope {
         machine_id: key.parse().unwrap(),
         harness: AccountHarnessKind::Codex,
-        eligibility: CredentialClass::Personal {
-            owner_person_id: key.parse().unwrap(),
-        },
+        owner_person_id: key.parse().unwrap(),
     };
     let session = |id: &str| SessionRef {
         machine_id: scope.machine_id.clone(),

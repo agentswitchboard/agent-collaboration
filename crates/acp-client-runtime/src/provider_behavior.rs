@@ -8,7 +8,7 @@ pub use switchboard_harness_contracts::SessionWorkRoots;
 
 /// What a load or resume rebuilds of the setup a session was created with
 /// (D1 R18; owner Decision 3): the mode its create asked for, its scratch
-/// folder and its work roots, built as a create builds them. The default
+/// folder, work roots and workspace plugins, built as a create builds them. The default
 /// rebuilds nothing, as for a session recorded before these were kept: no
 /// additional folders or provider metadata.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -16,6 +16,7 @@ pub struct SessionRestoreSetup {
     pub requested_mode: Option<String>,
     pub scratch_folder: Option<PathBuf>,
     pub work_roots: SessionWorkRoots,
+    pub workspace_plugin_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,12 +43,12 @@ pub trait ProviderBehavior: Send + Sync {
     fn prepare(&self, submission: ProviderSubmission) -> Result<Vec<PromptContent>, ProviderError>;
     fn compact(&self) -> Result<PreparedCompact, ProviderError>;
 
-    /// The `_meta` a new session's request carries so the agent's own
-    /// settings take the Router's work roots (D1 R18); the default sends
-    /// none.
+    /// Provider metadata for create, load and resume. Permission roots and
+    /// session plugins have separate meanings even when both are paths.
     fn session_new_meta(
         &self,
         _work_roots: &SessionWorkRoots,
+        _workspace_plugin_paths: &[PathBuf],
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
         None
     }
@@ -163,10 +164,33 @@ pub enum NoAnswerCarrier {
 }
 
 /// Connection startup policy; the runtime owns advertised-method validation and ACP I/O.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum ProviderInitializationAuthentication {
     NotRequested,
-    RequiredAgentMethod { method_id: &'static str },
+    RequiredAgentMethod {
+        method_id: &'static str,
+    },
+    RequiredAgentMethodWithMeta {
+        method_id: &'static str,
+        meta: serde_json::Map<String, serde_json::Value>,
+    },
+}
+
+impl std::fmt::Debug for ProviderInitializationAuthentication {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRequested => f.write_str("NotRequested"),
+            Self::RequiredAgentMethod { method_id } => f
+                .debug_struct("RequiredAgentMethod")
+                .field("method_id", method_id)
+                .finish(),
+            Self::RequiredAgentMethodWithMeta { method_id, .. } => f
+                .debug_struct("RequiredAgentMethodWithMeta")
+                .field("method_id", method_id)
+                .field("meta", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// Why a prompt wasn't dispatched. Each session refusal carries its one-line

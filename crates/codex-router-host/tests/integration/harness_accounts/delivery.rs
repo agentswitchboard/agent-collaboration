@@ -148,13 +148,14 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
     let runtime = f.runtime(dispatch()).await;
     let ctrl = runtime.controller();
     for id in [3, 4] {
-        ctrl.store().save_profile(&f.profile(id)).await.unwrap();
+        let mut profile = f.profile(id);
+        if id == 4 {
+            profile.auth_method = HarnessAuthMethod::ApiKey;
+        }
+        ctrl.store().save_profile(&profile).await.unwrap();
     }
     let mut other = f.profile(5);
-    let other_owner = String::from(key(6)).parse().unwrap();
-    other.credential = CredentialClass::Personal {
-        owner_person_id: other_owner,
-    };
+    other.owner_person_id = String::from(key(6)).parse().unwrap();
     ctrl.store().save_profile(&other).await.unwrap();
     for session in &sessions {
         f.pins.pin_if_absent(session, a).await.unwrap();
@@ -284,11 +285,38 @@ async fn persisted_weekly_floor_changes_new_session_selection() {
     else {
         panic!("floor was ignored")
     };
-    assert!(error.to_string().contains("BelowWeeklyQuotaFloor"));
+    let refusal = error.to_string();
+    assert!(refusal.contains("weekly quota floor"), "{refusal}");
+    assert!(refusal.contains("has no allowance left"), "{refusal}");
     ctrl.set_weekly_floor(first.profile_id, None).await.unwrap();
     let (selected, _spec, _guard) = runtime
         .select_and_pin_codex_session(&request, &other, None)
         .await
         .unwrap();
     assert_eq!(selected, first.profile_id);
+}
+
+#[tokio::test]
+async fn a_stopped_admission_refuses_exhaustion_delivery_without_writing() {
+    let fixture = Fixture::new().await;
+    let sender = fixture.record("sending", None).await;
+    let parent = fixture.record("parent", None).await;
+    let admission = Arc::new(Observations::default());
+    let transport = Arc::new(Observations::default());
+    let delivery = MessageUnitExhaustionDelivery::new(admission.clone(), transport.clone());
+    let notice = RenderedExhaustionNotice {
+        episode_id: ExhaustionEpisodeId::new_v7(2, [1; 10]),
+        observed_at_ms: 2,
+        scope: fixture.scope.clone(),
+        earliest_reset_at_ms: None,
+        time_until_earliest_reset_ms: None,
+        summary_text: "account allowance".to_owned(),
+    };
+    delivery.deliver(&sender, &parent, &notice).await.unwrap();
+    drop(admission);
+    assert_eq!(
+        delivery.deliver(&sender, &parent, &notice).await,
+        Err(AdapterPortError::Unavailable)
+    );
+    assert_eq!(transport.writes.lock().unwrap().len(), 1);
 }

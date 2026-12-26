@@ -118,6 +118,7 @@ async fn scripted_create_adopts_the_same_binding_through_the_production_door() {
             OpenSetup {
                 cwd: fixture.path.parent().expect("working directory").to_owned(),
                 work_roots: Default::default(),
+                workspace_plugin_paths: Vec::new(),
                 scratch_folder: None,
                 mcp_session_auth: None,
             },

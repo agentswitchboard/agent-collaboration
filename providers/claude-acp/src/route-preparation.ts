@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import * as z from "zod/mini";
 import type { SessionCreationPreparationResult } from "./model-metadata.ts";
 
@@ -5,6 +6,7 @@ const recordSchema = z.record(z.string(), z.unknown());
 const environmentValueSchema = z.optional(z.string());
 const environmentSchema = z.record(z.string(), environmentValueSchema);
 const hostRouteSchema = z.object({
+  kind: z.literal("proxy"),
   baseUrl: z.url().check(
     z.refine((value) => {
       try {
@@ -16,15 +18,57 @@ const hostRouteSchema = z.object({
   ),
   localToken: z.string().check(z.minLength(1)),
 });
-export type HostClaudeRoute = Readonly<z.infer<typeof hostRouteSchema>>;
+const directRouteSchema = z.object({
+  kind: z.literal("direct"),
+  configDir: z.string().check(z.minLength(1), z.refine(isAbsolute)),
+});
+export type HostClaudeRoute = Readonly<
+  z.infer<typeof hostRouteSchema> | z.infer<typeof directRouteSchema>
+>;
 
 export function captureHostRoute(environment: NodeJS.ProcessEnv): HostClaudeRoute {
-  const parsed = hostRouteSchema.safeParse({
-    baseUrl: environment.ANTHROPIC_BASE_URL,
-    localToken: environment.ANTHROPIC_AUTH_TOKEN,
-  });
+  const baseUrl = environment.ANTHROPIC_BASE_URL;
+  const localToken = environment.ANTHROPIC_AUTH_TOKEN;
+  const parsed =
+    baseUrl !== undefined || localToken !== undefined
+      ? hostRouteSchema.safeParse({ kind: "proxy", baseUrl, localToken })
+      : directRouteSchema.safeParse({ kind: "direct", configDir: environment.CLAUDE_CONFIG_DIR });
   if (!parsed.success) throw new Error("Qualified Claude Host route is unavailable");
   return Object.freeze(parsed.data);
+}
+
+const disabledRoutes = {
+  ANTHROPIC_BASE_URL: "",
+  ANTHROPIC_AUTH_TOKEN: "",
+  ANTHROPIC_CUSTOM_HEADERS: "",
+  CLAUDE_CODE_USE_BEDROCK: "0",
+  CLAUDE_CODE_USE_VERTEX: "0",
+  ANTHROPIC_BEDROCK_BASE_URL: "",
+  ANTHROPIC_VERTEX_BASE_URL: "",
+  ANTHROPIC_VERTEX_PROJECT_ID: "",
+};
+
+// Policy is resolved after the adapter has chosen the profile. In direct mode
+// it must not redirect the child or replace its native credential.
+export function applyClaudePolicy(
+  environment: NodeJS.ProcessEnv,
+  route: HostClaudeRoute,
+  policy: Readonly<Record<string, string>>,
+): void {
+  for (const [key, value] of Object.entries(policy)) {
+    if (
+      route.kind === "direct" &&
+      (Object.hasOwn(disabledRoutes, key) ||
+        key === "AWS_REGION" ||
+        key === "CLOUD_ML_REGION" ||
+        key === "CLAUDE_CONFIG_DIR" ||
+        key === "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" ||
+        key === "CLAUDE_CODE_OAUTH_TOKEN" ||
+        key === "ANTHROPIC_API_KEY")
+    )
+      continue;
+    environment[key] = value;
+  }
 }
 
 function publicRecord(value: unknown): Record<string, unknown> | undefined {
@@ -122,20 +166,21 @@ export function prepareClaudeRoute({
   if (settings === undefined || environment === undefined || settingsEnvironment === undefined)
     return { kind: "unsupported", reason: "UnsupportedSdkOptions" };
 
-  const routeEnvironment = {
-    ANTHROPIC_BASE_URL: route.baseUrl,
-    ANTHROPIC_AUTH_TOKEN: route.localToken,
-    CLAUDE_CODE_USE_BEDROCK: "0",
-    CLAUDE_CODE_USE_VERTEX: "0",
-    ANTHROPIC_BEDROCK_BASE_URL: "",
-    ANTHROPIC_VERTEX_BASE_URL: "",
-    ANTHROPIC_VERTEX_PROJECT_ID: "",
-    CLOUD_ML_REGION: "",
-    AWS_REGION: "",
-    ANTHROPIC_API_KEY: "",
-    CLAUDE_CODE_OAUTH_TOKEN: "",
-    ANTHROPIC_CUSTOM_HEADERS: "",
-  };
+  const routeEnvironment =
+    route.kind === "direct"
+      ? {
+          ...disabledRoutes,
+          CLAUDE_CONFIG_DIR: route.configDir,
+        }
+      : {
+          ...disabledRoutes,
+          ANTHROPIC_BASE_URL: route.baseUrl,
+          ANTHROPIC_AUTH_TOKEN: route.localToken,
+          CLOUD_ML_REGION: "",
+          AWS_REGION: "",
+          ANTHROPIC_API_KEY: "",
+          CLAUDE_CODE_OAUTH_TOKEN: "",
+        };
   // A TTL in the settings file would override the user's own Claude settings.
   const promptCacheTtl =
     environment.CLAUDE_CODE_PROMPT_CACHE_TTL ??

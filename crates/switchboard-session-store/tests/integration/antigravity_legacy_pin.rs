@@ -16,6 +16,7 @@ async fn listing_skips_both_legacy_and_corrupt_unpinned_antigravity_sessions()
     let mut store = ProviderOperationStore::open(&path).await?;
     let owner: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     let pinned = ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         target: serde_json::from_value(json!({
             "endpoint": {

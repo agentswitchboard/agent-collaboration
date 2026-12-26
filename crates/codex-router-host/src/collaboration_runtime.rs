@@ -39,13 +39,14 @@ pub(crate) struct HostCollaborationInputs {
     pub provider_operation_retention_days: Option<std::num::NonZeroU32>,
 }
 
+mod connector_relay_startup;
 mod managed_codex_composition;
 mod message_startup;
 pub(crate) use message_startup::HostMessageStartup;
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-pub use message_startup::HostMessageSystemFixture;
 #[cfg(test)]
 pub(crate) use message_startup::v0_message_admission_for_test;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+pub use message_startup::{HostConnectorServersFixture, HostMessageSystemFixture};
 
 /// Whether `argument` sets the launch flag `flag` (written `--name`) in any
 /// form a Go `flag` parser accepts: `-name` or `--name`, alone or `=value`.
@@ -379,6 +380,7 @@ pub use message_system_test_start::{
 };
 #[path = "collaboration_runtime/account_startup.rs"]
 mod account_startup;
+mod harness_account_link_startup;
 #[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
 #[path = "collaboration_runtime/provider_session_faces.rs"]

@@ -1,14 +1,11 @@
 use super::*;
 use crate::{
-    ClaudeAuthStatus, ClaudeCliFuture, ClaudeHomeManager,
-    test_fixtures::{commercial, manual_clock, person, personal, private_root},
+    ClaudeAuthStatus, ClaudeCliFuture, ClaudeHomeManager, ClaudeLaunchAuth,
+    test_fixtures::{api_key_profile, manual_clock, person, personal, private_root},
 };
 use std::path::Path;
-use switchboard_account_contracts::{EpochBoundAppServerLiveness, ProjectionReport};
-use switchboard_credential_custody::{
-    CustodyStoreId, HeldVaultCustodyPort, MemorySecretCustodyBackend,
-};
-use zeroize::Zeroizing;
+use switchboard_account_contracts::EpochBoundAppServerLiveness;
+use switchboard_credential_custody::{CustodyStoreId, MemorySecretCustodyBackend};
 
 /// Launches never probe the CLI; a probe here would be a wiring mistake.
 struct NoCli;
@@ -16,31 +13,23 @@ impl ClaudeCliPort for NoCli {
     fn probe_auth_status<'a>(
         &'a self,
         _: &'a Path,
-        _: &'a [(String, Zeroizing<String>)],
+        _: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ClaudeAuthStatus> {
         Box::pin(std::future::ready(Err(Error::CliUnavailable)))
     }
     fn probe_quota<'a>(
         &'a self,
         _: &'a Path,
-        _: &'a [(String, Zeroizing<String>)],
+        _: &'a ClaudeLaunchAuth,
     ) -> ClaudeCliFuture<'a, ProfileQuotaHealth> {
         Box::pin(std::future::ready(Err(Error::CliUnavailable)))
-    }
-    fn project_extensions<'a>(
-        &'a self,
-        _: &'a Path,
-        _: u64,
-        _: &'a str,
-    ) -> ClaudeCliFuture<'a, ProjectionReport> {
-        Box::pin(std::future::ready(Err(Error::ProjectionUnsupported)))
     }
 }
 
 fn coordinator() -> (
     tempfile::TempDir,
     Arc<router_clock::ManualClock>,
-    ClaudeSessionCoordinator<NoCli, HeldVaultCustodyPort>,
+    ClaudeSessionCoordinator<NoCli>,
 ) {
     let (dir, root, default_home) = private_root();
     let clock = manual_clock();
@@ -49,7 +38,6 @@ fn coordinator() -> (
         NoCli,
         Arc::new(MemorySecretCustodyBackend::default()),
         CustodyStoreId::new_v7_from(1, [5; 10]),
-        HeldVaultCustodyPort,
         clock.clone(),
     );
     let coordinator = ClaudeSessionCoordinator::new(adapter, clock.clone(), Duration::from_secs(1));
@@ -68,6 +56,13 @@ async fn a_prepared_launch_dispatches_only_after_its_worker_confirms() {
     let (_dir, _clock, coordinator) = coordinator();
     let profile = personal(1, 1);
     let one = session("one");
+    assert!(matches!(
+        coordinator
+            .prepare_launch(&profile, &person(2), &one, LaunchMode::Create)
+            .await,
+        Err(Error::OwnerMismatch)
+    ));
+    assert_eq!(coordinator.door_state(profile.profile_id).unwrap(), None);
     let spec = coordinator
         .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
         .await
@@ -142,18 +137,17 @@ async fn a_failed_worker_start_fences_the_session_and_backs_off_the_door() {
         .unwrap();
 }
 
-/// A specification that cannot be built (here: no vault seam for a commercial
-/// profile) must not leave the door half-started or the session waiting.
+/// A missing key must not leave the door half-started or the session waiting.
 #[tokio::test]
 async fn an_unbuildable_specification_releases_the_door_it_started() {
     let (_dir, _clock, coordinator) = coordinator();
-    let profile = commercial(2);
+    let profile = api_key_profile(2);
     let one = session("one");
     assert!(matches!(
         coordinator
             .prepare_launch(&profile, &person(1), &one, LaunchMode::Create)
             .await,
-        Err(Error::VaultSeamUnavailable)
+        Err(Error::MissingCredential)
     ));
     assert!(matches!(
         coordinator.door_state(profile.profile_id).unwrap(),
@@ -187,14 +181,20 @@ async fn the_boot_door_runs_the_owners_profile_and_readies_only_on_confirmation(
     let mut later = personal(3, 1);
     later.created_at_ms = 5;
     let owned = personal(4, 1);
-    let profiles = [disabled, someone_else, later, owned.clone(), commercial(5)];
+    let profiles = [
+        disabled,
+        someone_else,
+        later,
+        owned.clone(),
+        api_key_profile(5),
+    ];
     let spec = coordinator
         .prepare_startup_launch(&profiles, &person(1))
         .await
         .unwrap();
     assert_eq!(
         spec.profile_id, owned.profile_id,
-        "own personal, earliest first"
+        "earliest owned profile first"
     );
     assert_eq!(spec.mode, LaunchMode::Create);
     assert!(matches!(
@@ -237,17 +237,16 @@ async fn no_profile_for_the_owner_refuses_the_boot_door() {
     );
 }
 
-/// A commercial profile with no vault seam cannot build: its boot door fails with
-/// backoff and the refusal says why, rather than launching without credentials.
+/// A missing key backs off the boot door.
 #[tokio::test]
 async fn an_unbuildable_boot_profile_fails_its_door_and_refuses() {
     let (_dir, _clock, coordinator) = coordinator();
-    let profile = commercial(5);
+    let profile = api_key_profile(5);
     assert!(matches!(
         coordinator
             .prepare_startup_launch(std::slice::from_ref(&profile), &person(1))
             .await,
-        Err(Error::VaultSeamUnavailable)
+        Err(Error::MissingCredential)
     ));
     assert!(matches!(
         coordinator.door_state(profile.profile_id).unwrap(),
@@ -531,7 +530,7 @@ async fn a_live_rejection_names_its_pool_its_model_limit_and_every_session_it_re
         assert_eq!(observed_id, id);
         assert_eq!(scope.harness, AccountHarnessKind::Claude);
         assert_eq!(scope.machine_id, pool.machine);
-        assert_eq!(scope.eligibility, profile.credential);
+        assert_eq!(scope.owner_person_id, profile.owner_person_id);
         assert_eq!(observed_limit, limit);
         let mut expected = vec![held.clone(), reporter.clone()];
         expected.sort();
@@ -592,7 +591,13 @@ async fn pinned_sessions_dispatch_only_while_live_and_their_profile_is_open() {
 #[tokio::test]
 async fn a_rejection_reaches_every_session_of_its_pool_and_none_outside_it() {
     let (_dir, _clock, coordinator) = coordinator();
-    let (first, second, foreign) = (personal(1, 1), personal(2, 1), personal(3, 2));
+    let (first, second, foreign) = (personal(1, 1), api_key_profile(2), personal(3, 2));
+    let key = switchboard_credential_custody::HarnessToken::copy_from("test-api-key").unwrap();
+    coordinator
+        .adapter()
+        .seal_api_key(&second, &key)
+        .await
+        .unwrap();
     let mut pool = ScriptedPool::new(AccountHarnessKind::Claude, first.clone());
     pool.others = vec![second.clone(), foreign.clone()];
     let mut foreign_pool = ScriptedPool::new(AccountHarnessKind::Claude, foreign.clone());
@@ -628,6 +633,6 @@ async fn a_rejection_reaches_every_session_of_its_pool_and_none_outside_it() {
         .unwrap();
     let [(scope, observed_id, _, affected)] = pool.reports().try_into().unwrap();
     assert_eq!(observed_id, second.profile_id);
-    assert_eq!(scope.eligibility, second.credential);
+    assert_eq!(scope.owner_person_id, second.owner_person_id);
     assert_eq!(affected, [on_second, on_first]);
 }

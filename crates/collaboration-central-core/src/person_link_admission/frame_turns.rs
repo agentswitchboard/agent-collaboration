@@ -8,6 +8,11 @@ use workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperati
 
 pub(super) fn person_frame_needs_central_turn(frame: &PersonFrame) -> bool {
     match frame {
+        PersonFrame::ListMachineHarnessSnapshots { .. }
+        | PersonFrame::SetMachineProfilePolicy { .. }
+        | PersonFrame::MachineOnboarding { .. }
+        | PersonFrame::ReadWorkspaceHarnessUsage { .. }
+        | PersonFrame::WorkspaceExtensions { .. } => true,
         PersonFrame::Reply(_)
         | PersonFrame::ProtocolViolation { .. }
         | PersonFrame::ListMachines { .. }

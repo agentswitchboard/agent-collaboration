@@ -65,7 +65,11 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .store()
             .load_profile(id)
             .await?
-            .filter(|p| p.credential == request.scope.eligibility)
+            .filter(|p| {
+                p.profile_id == id
+                    && p.harness == request.scope.harness
+                    && p.owner_person_id == request.scope.owner_person_id
+            })
             .ok_or(ControllerError::OutsideScope)?;
         let spec = self
             .grok

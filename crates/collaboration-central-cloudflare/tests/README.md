@@ -34,6 +34,15 @@ distinguish object eviction and restored attachments
 from warm-socket behavior. The production bundle guard excludes the witness
 controls.
 
+`machine_link::harness_accounts_rpc` runs the same account history as Tokio
+through the production dispatcher. It evicts Central between runs, during
+onboarding and after skill sync. The test scans replies, bridge diagnostics
+and all logical BLOB and TEXT cells in Central and the workspace store.
+Separate control objects must reveal each of the three planted values in
+both cell types. Physical storage, PITR and backups remain unobserved.
+Use the `harness_accounts` nextest filter with `--success-output final`
+to see cell and control counts.
+
 ## Modern workspace request integration tests
 
 `integration/main.rs` is the business oracle. Its Rust cases drive typed semantic

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE account_profiles\n             SET local_principal_digest=?, principal_slot_id=?, updated_at=?\n             WHERE id=? AND owner_person_id IS NOT NULL AND updated_at<=?\n               AND (local_principal_digest IS NULL OR local_principal_digest=?)\n               AND (principal_slot_id IS NULL OR principal_slot_id=?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "fa3089752f2c21b34e03789d1d8e64534d504c25ec7d059519ce219c43ded615"
+}

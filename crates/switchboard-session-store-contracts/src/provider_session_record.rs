@@ -1,10 +1,63 @@
-use crate::{ManagedEndpoint, SessionDesiredState, SessionStoreError};
+use crate::{ManagedEndpoint, SessionDesiredState, SessionStoreError, decode_pin, valid_pin};
 use collaboration_protocol::{
     ProviderIdentity, ProviderKind, ProviderRequestedPolicy, ProviderWorkingDirectory, SessionRef,
 };
 
+/// The store checks the form; the Host decides which account it is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordedAccountProfileId(uuid::Uuid);
+
+impl RecordedAccountProfileId {
+    #[must_use]
+    pub fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}
+
+impl TryFrom<uuid::Uuid> for RecordedAccountProfileId {
+    type Error = SessionStoreError;
+
+    fn try_from(id: uuid::Uuid) -> Result<Self, Self::Error> {
+        if valid_pin(id) {
+            Ok(Self(id))
+        } else {
+            Err(SessionStoreError::InvalidRecord)
+        }
+    }
+}
+
+impl TryFrom<String> for RecordedAccountProfileId {
+    type Error = SessionStoreError;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        decode_pin(Some(raw))?
+            .map(Self)
+            .ok_or(SessionStoreError::InvalidRecord)
+    }
+}
+
+impl From<RecordedAccountProfileId> for String {
+    fn from(id: RecordedAccountProfileId) -> Self {
+        id.0.to_string()
+    }
+}
+
+/// A missing row has no path. Only a stored NULL selects the pre-account home.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedSessionPath {
+    Account(RecordedAccountProfileId),
+    BeforeAccounts,
+}
+
+impl From<Option<RecordedAccountProfileId>> for SavedSessionPath {
+    fn from(profile: Option<RecordedAccountProfileId>) -> Self {
+        profile.map_or(Self::BeforeAccounts, Self::Account)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderSessionRecord {
+    pub account_profile_id: Option<RecordedAccountProfileId>,
     pub target: SessionRef,
     pub desired_state: SessionDesiredState,
     pub antigravity_account_id: Option<uuid::Uuid>,

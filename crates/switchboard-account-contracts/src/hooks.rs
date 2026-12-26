@@ -6,6 +6,16 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountRouterHookEvent {
+    AccountNeedsSignIn {
+        harness: AccountHarnessKind,
+        profile_id: AccountProfileId,
+        label: crate::ProfileLabel,
+        reason: ProfileIneligibilityReason,
+    },
+    AccountSignedIn {
+        harness: AccountHarnessKind,
+        profile_id: AccountProfileId,
+    },
     AccountFailoverTriggered {
         event_id: AccountRouterHookEventId,
         harness: AccountHarnessKind,

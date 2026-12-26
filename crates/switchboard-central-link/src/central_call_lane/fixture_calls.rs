@@ -21,6 +21,11 @@ impl CentralCallHandle {
         Some(attempt)
     }
 
+    /// Drive the same activity edge as an admitted Central-to-Mac call.
+    pub fn incoming_work_for_test(&self) {
+        self.incoming_work();
+    }
+
     pub fn retire_for_test(&self, attempt: &ConnectionAttempt) {
         self.retire(attempt, super::CallEnding::SettingsChanged);
     }
@@ -48,9 +53,14 @@ impl CentralCallHandle {
         attempt: &ConnectionAttempt,
         clock: Arc<dyn RuntimeClock>,
     ) -> Option<CentralCall> {
-        self.settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
+        self.take_and_settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
             reason: central_link_protocol::LinkCallRefusal::UnknownCall,
         })
+    }
+
+    /// Waits until a call of `attempt` can be taken.
+    pub async fn call_waiting_for_test(&self, attempt: &ConnectionAttempt) {
+        self.ready_to_write(attempt).await;
     }
 
     pub fn take_and_answer_next_for_test(
@@ -59,12 +69,12 @@ impl CentralCallHandle {
         clock: Arc<dyn RuntimeClock>,
         answer: impl FnOnce(&CentralCall) -> CentralCallReply,
     ) -> Option<CentralCall> {
-        self.settle_next_for_test(attempt, clock, |request| TypedCallResult::Answered {
+        self.take_and_settle_next_for_test(attempt, clock, |request| TypedCallResult::Answered {
             reply: answer(request),
         })
     }
 
-    fn settle_next_for_test(
+    pub fn take_and_settle_next_for_test(
         &self,
         attempt: &ConnectionAttempt,
         clock: Arc<dyn RuntimeClock>,

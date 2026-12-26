@@ -67,6 +67,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
     before_restart
         .record_provider_launch(
             &ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),

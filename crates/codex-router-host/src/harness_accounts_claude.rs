@@ -3,7 +3,7 @@
 //! the quota semantics of runtime reports; this file only adapts the controller.
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::{
-    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_composition::selection_refusal,
+    HarnessAccountsError, HarnessAccountsRuntime, harness_accounts_error::selection_refusal,
 };
 use acp_client_runtime::{ExternalProviderLaunch, LaunchEnvPolicy};
 use claude_account_adapter::{
@@ -185,7 +185,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         &self,
         spec: &ClaudeLaunchSpec,
     ) -> Result<(), ClaudeAdapterError> {
-        self.claude.confirm_startup_launch(spec)
+        self.claude.confirm_startup_launch(spec)?;
+        self.controller().door_ready(spec.profile_id, spec.epoch);
+        Ok(())
     }
 
     pub fn fail_claude_door_start(
@@ -229,7 +231,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         session: &SessionRef,
         spec: &ClaudeLaunchSpec,
     ) -> Result<ClaudeEpochLivenessHandle, ClaudeAdapterError> {
-        self.claude.confirm_launch(session, spec)
+        let live = self.claude.confirm_launch(session, spec)?;
+        self.controller().door_ready(spec.profile_id, spec.epoch);
+        Ok(live)
     }
 
     pub fn fail_claude_launch(
@@ -348,9 +352,28 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         session: &SessionRef,
         id: AccountProfileId,
         epoch: DoorEpoch,
+        model: switchboard_account_contracts::PinnedModelLimit<'static>,
     ) -> Result<(), HarnessAccountsError> {
-        let create = self.owner_create(owner, None)?;
+        let mut create = self.owner_create(owner, None)?;
+        if let switchboard_account_contracts::PinnedModelLimit::Bucket(limit) = model {
+            create.limit_id = Some(limit);
+        }
         let request = create.request();
+        let pinned = self
+            .controller()
+            .check_live_session_turn_policy(&request, session, model)
+            .await
+            .map_err(|err| selection_refusal(&request, err))?;
+        if pinned != id {
+            return Err(
+                claude_account_adapter::ClaudeAdapterError::PinnedProfileMismatch {
+                    session: session.clone(),
+                    pinned,
+                    requested: id,
+                }
+                .into(),
+            );
+        }
         self.claude
             .admit_pinned_dispatch(&SessionPool::scoped(self, &request), session, id, epoch)
             .await
@@ -382,14 +405,13 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
     }
 }
 
-/// Copy a profile's launch specification onto a Claude provider launch: a cleared,
-/// allowlisted environment built by the adapter from this process's environment.
+/// Use the complete environment the adapter builds for this profile.
 /// Arguments stay as configured so `prepare_claude_launch` still qualifies them.
 pub fn apply_claude_launch_spec(
     launch: &mut ExternalProviderLaunch,
     spec: &ClaudeLaunchSpec,
 ) -> Result<(), ClaudeAdapterError> {
-    let ambient = crate::harness_accounts_composition::claude_launch_ambient();
+    let ambient = crate::harness_accounts_startup::harness_launch_ambient();
     launch.environment =
         spec.launch_environment(&launch.arguments, &launch.environment, &ambient)?;
     launch.env_policy = LaunchEnvPolicy::ClearAndAllowlist;

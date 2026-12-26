@@ -622,6 +622,11 @@ impl V10Stack {
     }
 }
 
+#[path = "harness_accounts_discovery.rs"]
+mod harness_accounts_discovery;
+#[path = "harness_accounts_reopen.rs"]
+mod harness_accounts_reopen;
+
 impl V10Stack {
     pub(super) async fn owner_read_only_ticket(&self) -> String {
         self.central

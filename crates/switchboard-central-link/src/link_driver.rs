@@ -24,6 +24,8 @@ use crate::{
 
 #[path = "link_driver_calls.rs"]
 mod calls;
+#[path = "link_driver_endings.rs"]
+mod endings;
 #[path = "link_driver_mac_calls.rs"]
 mod mac_calls;
 #[path = "link_driver_receive.rs"]
@@ -105,6 +107,7 @@ struct BindingDriver<'source, Binding, Source, MakeConnector> {
     client: LinkClient,
     registration: RunRegistration<Binding>,
     lease_retry_at: Option<ClockInstant>,
+    connection_ends: endings::ConnectionEnds,
 }
 
 /// Waits for `until` with no socket open and nothing else to do.
@@ -223,6 +226,7 @@ where
                 client,
                 registration: RunRegistration::new(binding.clone(), router_run),
                 lease_retry_at: None,
+                connection_ends: endings::ConnectionEnds::default(),
             };
             match driver
                 .run_binding(binding.clone(), &mut control, &mut self.lane)

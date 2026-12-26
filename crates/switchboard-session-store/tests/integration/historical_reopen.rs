@@ -66,6 +66,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
     };
     Ok([
         ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: session_ref("claude-local", "saved-with-setup")?,
@@ -86,6 +87,7 @@ fn expected_sessions() -> TestResult<[ProviderSessionRecord; 2]> {
             },
         },
         ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: session_ref("claude-local", "saved-without-setup")?,

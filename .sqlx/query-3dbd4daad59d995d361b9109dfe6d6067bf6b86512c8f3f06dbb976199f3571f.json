@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO profile_extension_projections\n                (id, profile_id, workspace_id, bundle_revision, state,\n                 applied_digest, error_code, created_at, updated_at)\n             SELECT ?, id, ?, ?, ?, ?, ?, ?, ?\n             FROM account_profiles WHERE id=? AND owner_person_id IS NOT NULL\n             ON CONFLICT(profile_id, workspace_id) DO UPDATE SET\n                bundle_revision=excluded.bundle_revision, state=excluded.state,\n                applied_digest=excluded.applied_digest, error_code=excluded.error_code,\n                updated_at=excluded.updated_at\n             WHERE bundle_revision<=excluded.bundle_revision AND updated_at<=excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "3dbd4daad59d995d361b9109dfe6d6067bf6b86512c8f3f06dbb976199f3571f"
+}

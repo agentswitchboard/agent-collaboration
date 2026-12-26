@@ -71,13 +71,14 @@ pub struct McpEndpointSelectors {
 }
 
 impl McpEndpointSelectors {
-    /// The selector for `endpoint`.
+    /// The selector for `endpoint`; none for the connectors, which the manifest does not name.
     #[must_use]
-    pub const fn selector(&self, endpoint: McpEndpoint) -> &McpSelector {
+    pub const fn selector(&self, endpoint: McpEndpoint) -> Option<&McpSelector> {
         match endpoint {
-            McpEndpoint::Session => &self.session,
-            McpEndpoint::Coordination => &self.coordination,
-            McpEndpoint::Workspace => &self.workspace,
+            McpEndpoint::Session => Some(&self.session),
+            McpEndpoint::Coordination => Some(&self.coordination),
+            McpEndpoint::Workspace => Some(&self.workspace),
+            McpEndpoint::Connectors => None,
         }
     }
 }

@@ -98,6 +98,7 @@ impl Fixture {
         SessionRestoreSetup {
             requested_mode: Some(mode.to_owned()),
             scratch_folder: Some(self.scratch.clone()),
+            workspace_plugin_paths: Vec::new(),
             work_roots: SessionWorkRoots {
                 router_auto: mode == "auto",
                 ..Default::default()
@@ -479,6 +480,7 @@ async fn a_restore_without_saved_mode_still_dispatches_edits() {
             SessionRestoreSetup {
                 requested_mode: Some("default".to_owned()),
                 scratch_folder: Some(fixture.project.join("removed-scratch")),
+                workspace_plugin_paths: Vec::new(),
                 work_roots: SessionWorkRoots::default(),
             },
             RestoreVia::Resume,

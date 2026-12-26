@@ -123,6 +123,12 @@ impl ExternalProviderSupervisor {
                 &request.operation_id,
                 Some(target.clone()),
             )?;
+            let deadline =
+                if binding.runtime.provider == collaboration_protocol::ProviderKind::ClaudeCode {
+                    backend.admission_deadline()
+                } else {
+                    deadline
+                };
             if !runtime.connection.capabilities(None).await.load {
                 return Err(failure(
                     ConversationOperationFailureKind::UnsupportedCapability,

@@ -13,6 +13,7 @@ use switchboard_account_machines::{
 };
 
 pub(super) struct CachedRuntime {
+    pub(super) observed_at_ms: i64,
     pub(super) status: RuntimeStatus,
     pub(super) quota_unavailable: bool,
     pub(super) run_rate: BTreeMap<u32, QuotaRunRateEstimate>,
@@ -28,7 +29,8 @@ impl CachedRuntime {
             profile_id: profile.profile_id,
             harness: profile.harness,
             label: profile.label,
-            credential: profile.credential,
+            owner_person_id: profile.owner_person_id,
+            auth_method: profile.auth_method,
             admin_status: profile.admin_status,
             credit_usage_policy: profile.credit_usage_policy,
             weekly_quota_floor_bps: profile.weekly_quota_floor_bps,
@@ -70,15 +72,20 @@ impl<
         let mut revision = self.snapshot_revision.lock().await;
         let rows = self.store.list_profiles(scope.harness).await?;
         let now = self.now();
-        let cold = CachedRuntime {
+        let unchecked = |principal, runtime_alive| CachedRuntime {
+            observed_at_ms: now,
             status: RuntimeStatus {
-                principal: PrincipalHealth::Unavailable,
-                runtime_alive: false,
+                principal,
+                runtime_alive,
                 cooldown_until_ms: None,
             },
-            quota_unavailable: false,
+            quota_unavailable: runtime_alive,
             run_rate: BTreeMap::new(),
         };
+        let cold = unchecked(PrincipalHealth::Unavailable, false);
+        // The saved sign-in proves the login. Nothing says that its program is unhealthy, so
+        // the reason named for this account is its unknown quota. Selection makes the check.
+        let signed_in = unchecked(PrincipalHealth::Authenticated, true);
         let health = self
             .health
             .lock()
@@ -93,13 +100,22 @@ impl<
         let mut earliest = None;
         for profile in rows.into_iter().filter(|p| request.allows(p)) {
             let id = profile.profile_id;
+            let principal_slot_id = profile.principal_slot_id;
             let cached = runtime.get(&id);
             let observed = health.get(&id);
-            let mut candidate = cached
-                .unwrap_or(&cold)
-                .candidate(profile, observed.and_then(|h| h.quota.clone()));
+            let known = cached.unwrap_or(if self.sign_in_count(id) > 0 {
+                &signed_in
+            } else {
+                &cold
+            });
+            let mut candidate = known.candidate(profile, observed.and_then(|h| h.quota.clone()));
+            self.apply_login_refusal(&mut candidate)?;
             Self::sample_load(&balancer, std::slice::from_mut(&mut candidate), now);
-            let ineligibility_reason = request.health(&candidate, now).err();
+            // An account without a check is never shown as usable, even with a known quota.
+            let ineligibility_reason = request
+                .health(&candidate, now)
+                .err()
+                .or(cached.is_none().then_some(Reason::QuotaUnavailable));
             if let Some(reason) = ineligibility_reason {
                 reasons.push(ProfileStatusReason {
                     profile_id: id,
@@ -130,7 +146,16 @@ impl<
             } else {
                 ProfileRuntimeStateTag::Unhealthy
             };
+            use switchboard_account_contracts::ProfilePrincipalStateTag as Tag;
             profiles.push(ProfilePoolStatusEntry {
+                principal_slot_id,
+                principal_state_tag: match candidate.principal {
+                    PrincipalHealth::Authenticated => Tag::Authenticated,
+                    PrincipalHealth::PrincipalMismatch => Tag::PrincipalMismatch,
+                    PrincipalHealth::ReauthRequired => Tag::ReauthRequired,
+                    PrincipalHealth::SignedOut => Tag::SignedOut,
+                    PrincipalHealth::Unavailable => Tag::Unavailable,
+                },
                 profile_id: id,
                 windows: candidate.window_summaries(now),
                 credits_summary: candidate
@@ -140,7 +165,8 @@ impl<
                     .unwrap_or_default(),
                 label: candidate.label,
                 harness: candidate.harness,
-                credential: candidate.credential,
+                owner_person_id: candidate.owner_person_id,
+                auth_method: candidate.auth_method,
                 admin_status: candidate.admin_status,
                 health_state_tag,
                 runtime_state_tag,

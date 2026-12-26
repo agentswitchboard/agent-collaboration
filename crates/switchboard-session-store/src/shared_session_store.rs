@@ -124,6 +124,13 @@ impl SessionStoreReadPort for SharedSessionStore {
 }
 
 impl SessionStoreGuard for LockedProviderOperationStore {
+    fn saved_session_path<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+    ) -> StoreFuture<'call, Option<switchboard_session_store_contracts::SavedSessionPath>> {
+        Box::pin(async move { self.0.saved_session_path(target).await.map_err(Into::into) })
+    }
+
     fn set_session_desired_state<'call>(
         &'call mut self,
         target: &'call SessionRef,

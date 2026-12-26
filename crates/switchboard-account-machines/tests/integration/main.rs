@@ -2,15 +2,15 @@
 
 use state_machine_core::StateMachine;
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfileId, CeremonyId, CredentialClass, PersonId,
-    ProfileAdminStatus, ProfileLabel, ProfileQuotaHealth, QuotaUpdateKind, QuotaWindow,
+    AccountHarnessKind, AccountProfileId, CeremonyId, HarnessAuthMethod, PersonId,
+    ProfileAdminStatus, ProfileIneligibilityReason, ProfileLabel, ProfileQuotaHealth,
+    QuotaUpdateKind, QuotaWindow,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, CeremonyAction, CeremonyEvent, CeremonyState,
-    ExtensionProjection, HealthEvent, HealthState, OnboardingCeremonyMachine, PrincipalHealth,
-    ProfileRuntimeLifecycleMachine, ProjectionEvent, RuntimeEvent, RuntimeState,
-    SelectionCandidate, WeightedDeficitSelector, WorkspaceExtensionProjectionMachine,
-    acquire_pinned_profile, select_for_new_session,
+    HealthEvent, HealthState, OnboardingCeremonyMachine, PrincipalHealth,
+    ProfileRuntimeLifecycleMachine, RuntimeEvent, RuntimeState, SelectionCandidate,
+    WeightedDeficitSelector, acquire_pinned_profile, evaluate_candidate, select_for_new_session,
 };
 
 // No provider discriminant exists for this test adapter. The policy and its
@@ -24,6 +24,7 @@ impl SixthHarness {
             (1, CeremonyAction::Start { expires_at_ms: 8 }),
             (2, CeremonyAction::Submit),
             (3, CeremonyAction::Verified),
+            (4, CeremonyAction::Saved),
         ] {
             ceremony = OnboardingCeremonyMachine::transition(
                 &ceremony,
@@ -64,30 +65,6 @@ impl SixthHarness {
         .unwrap()
         .0;
         assert_eq!(health.state, HealthState::Healthy);
-        let apply = ProjectionEvent::ApplyBundle(7, "bundle".into());
-        let (syncing, writes) = WorkspaceExtensionProjectionMachine::transition(
-            &ExtensionProjection::Unprojected,
-            apply.clone(),
-        )
-        .unwrap();
-        assert_eq!(writes.len(), 1);
-        let projected = WorkspaceExtensionProjectionMachine::transition(
-            &syncing,
-            ProjectionEvent::Observed {
-                revision: 7,
-                digest: "bundle".into(),
-            },
-        )
-        .unwrap()
-        .0;
-        assert!(matches!(
-            projected,
-            ExtensionProjection::Projected { revision: 7, .. }
-        ));
-        assert_eq!(
-            WorkspaceExtensionProjectionMachine::transition(&projected, apply),
-            Ok((projected, vec![]))
-        );
         SelectionCandidate {
             profile_id: AccountProfileId::new_v7(1, [index; 10]),
             label: ProfileLabel::try_from(index.to_string()).unwrap(),
@@ -96,9 +73,8 @@ impl SixthHarness {
             weekly_quota_floor_bps: None,
             load_snapshot: Default::default(),
             run_rate: Default::default(),
-            credential: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            owner_person_id: owner.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
             admin_status: ProfileAdminStatus::Enabled,
             principal: PrincipalHealth::Authenticated,
             runtime_alive: runtime.is_epoch_alive(epoch),
@@ -132,4 +108,32 @@ fn a_sixth_harness_can_balance_without_changing_the_core() {
         acquire_pinned_profile(&candidates[0], owner),
         Ok(candidates[0].profile_id)
     );
+}
+
+#[test]
+fn a_foreign_owner_is_refused_before_profile_health_for_each_auth_method() {
+    let owner: PersonId = "00000000-0001-7000-8000-000000000001".parse().unwrap();
+    let other: PersonId = "00000000-0001-7000-8000-000000000002".parse().unwrap();
+    let mut candidate = SixthHarness.candidate(&owner, 1, 10);
+    candidate.harness = AccountHarnessKind::Claude;
+    for method in [
+        HarnessAuthMethod::OAuth,
+        HarnessAuthMethod::SetupToken,
+        HarnessAuthMethod::ApiKey,
+    ] {
+        candidate.auth_method = method;
+        for status in [ProfileAdminStatus::Enabled, ProfileAdminStatus::Disabled] {
+            candidate.admin_status = status;
+            assert_eq!(
+                evaluate_candidate(candidate.harness, &candidate, &other, 6, None),
+                Err(ProfileIneligibilityReason::OwnerMismatch),
+            );
+            assert_eq!(
+                acquire_pinned_profile(&candidate, other.clone())
+                    .unwrap_err()
+                    .reason,
+                ProfileIneligibilityReason::OwnerMismatch,
+            );
+        }
+    }
 }

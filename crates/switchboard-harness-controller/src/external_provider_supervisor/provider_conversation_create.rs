@@ -83,7 +83,7 @@ impl ExternalProviderSupervisor {
                 ).await?;
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
-            let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {
+            let (runtime, reserved, seat, account_profile_id) = if let Some(pool) = entry.pool() {
                 let selection = pool.select(
                     backend.inner.door_builder(entry),
                     model.as_deref(),
@@ -91,19 +91,26 @@ impl ExternalProviderSupervisor {
                 ).await?;
                 match selection {
                     super::account_doors::CreateSeat::Reserved { reservation, start } => {
-                        (start.await?, Some(reservation), None)
+                        (start.await?, Some(reservation), None, None)
                     }
-                    super::account_doors::CreateSeat::Selected(door, seat) => (door, None, Some(seat)),
+                    super::account_doors::CreateSeat::Selected { door, profile, ticket } => (door, None, Some(ticket), Some(profile)),
                 }
             } else {
                 let door = entry.single().cloned().ok_or_else(|| {
                     super::unavailable_failure(request.operation_id.clone(), None)
                 })?;
-                (door, None, None)
+                (door, None, None, None)
             };
             let deadline = backend.admission_deadline();
+            let sign_ins = runtime.begin_login_use();
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());
+            // Registration and every outcome of this create must agree at the first insert.
+            let created_record = move |target, cwd, policy, creator, approver, resume, now| {
+                let mut record = provider_session_record(account, target, cwd, policy, creator, approver, resume, now);
+                record.account_profile_id = account_profile_id;
+                record
+            };
             let prepared = backend
                 .admit_scoped(
                     deadline,
@@ -188,14 +195,26 @@ impl ExternalProviderSupervisor {
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, &named_roots, auto);
                         let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
                         let owner_door = runtime.owners.clone();
+                        let mut setup = OpenSetup { cwd, scratch_folder, work_roots, workspace_plugin_paths: Vec::new(), mcp_session_auth };
+                        let workspace = registration.as_ref().map(|start| start.workspace_id());
+                        if owner_door.prepare_workspace_plugins(&mut setup, workspace).await.is_err() {
+                            return ProviderOperationCompletion::Failure(failure(
+                                ConversationOperationFailureKind::Unavailable,
+                                ConversationOperationFailureStage::Dispatch,
+                                ProviderOperationEffect::None,
+                                "could not load workspace plugins",
+                                operation_id,
+                                None,
+                            ));
+                        }
                         let registration = registration.map(|registration| {
                             let (cwd, policy, creator, approver, resume) = (working_directory.clone(), requested_policy.clone(), created_by.clone(), approver.clone(), resume.clone());
-                            registration.with_record(Box::new(move |target, now| provider_session_record(account, target, cwd, policy, creator, approver, resume, now)))
+                            registration.with_record(Box::new(move |target, now| created_record(target, cwd, policy, creator, approver, resume, now)))
                         });
                         let result = owner_door.create_with_registration(
                             endpoint.clone(),
                             operation_id.clone(),
-                            OpenSetup { cwd, scratch_folder, work_roots, mcp_session_auth },
+                            setup,
                             RequestedProviderSettings {
                                 mode: requested_settings.mode,
                                 model: requested_settings.model,
@@ -244,7 +263,7 @@ impl ExternalProviderSupervisor {
                                             operation_id,
                                             Some(target.clone()),
                                         ),
-                                        session_record: Box::new(provider_session_record(account,
+                                        session_record: Box::new(created_record(
                                             target,
                                             working_directory,
                                             requested_policy,
@@ -293,7 +312,7 @@ impl ExternalProviderSupervisor {
                                                 },
                                                 target: Some(target.clone()),
                                                 session_record: Some(Box::new(
-                                                    provider_session_record(account,
+                                                    created_record(
                                                         target,
                                                         working_directory,
                                                         requested_policy,
@@ -338,7 +357,7 @@ impl ExternalProviderSupervisor {
                                                 not_applied: not_applied.into_iter().map(crate::provider_operation_settlement::provider_not_applied_setting).collect(),
                                             },
                                             target: Some(target.clone()),
-                                            session_record: Some(Box::new(provider_session_record(account,
+                                            session_record: Some(Box::new(created_record(
                                                 target,
                                                 working_directory,
                                                 requested_policy,
@@ -381,7 +400,7 @@ impl ExternalProviderSupervisor {
                                         (Some(target), InvalidSettingSessionDisposition::RemainsCreated) => {
                                             ProviderOperationCompletion::FailureWithSession {
                                                 failure,
-                                                session_record: Box::new(provider_session_record(account,
+                                                session_record: Box::new(created_record(
                                                     target,
                                                     working_directory,
                                                     requested_policy,
@@ -402,6 +421,10 @@ impl ExternalProviderSupervisor {
                                 )),
                             }
                         };
+                        let mut completion = completion;
+                        if let ProviderOperationCompletion::Failure(ref mut failure) | ProviderOperationCompletion::FailureWithSession{ref mut failure,..}=completion {
+                            runtime.explain_login_refusal(sign_ins, failure).await;
+                        }
                         let completion = match seat {
                             Some(create) => create.settle_created_session(pin_operation, managed, completion).await,
                             None => completion,

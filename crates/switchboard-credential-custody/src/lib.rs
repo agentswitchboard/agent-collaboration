@@ -20,7 +20,6 @@ mod custody_backend;
 mod data_key;
 mod error;
 mod handoff_identity;
-mod held_vault;
 mod keychain_backend;
 #[cfg(unix)]
 mod keychain_custody_store;
@@ -38,7 +37,6 @@ pub use custody_backend::*;
 pub use data_key::*;
 pub use error::*;
 pub use handoff_identity::*;
-pub use held_vault::HeldVaultCustodyPort;
 pub use keychain_backend::*;
 #[cfg(unix)]
 pub use keychain_custody_store::open_platform_keychain_custody_for_production;

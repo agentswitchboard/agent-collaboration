@@ -18,6 +18,7 @@ pub(super) enum Agent {
     /// resets at `RATE_LIMIT_RESET_SECONDS`.
     RejectsUsage,
     HoldsUsageReport,
+    History,
 }
 
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
@@ -27,7 +28,7 @@ const HELD_REPORT: &str = "held-usage-report";
 /// A Host's directories and clock, which outlive any one run of it.
 pub(super) struct HostHome {
     _root: tempfile::TempDir,
-    service: tempfile::TempDir,
+    pub(super) service: tempfile::TempDir,
     pub(super) root: PathBuf,
     pub(super) clock: Arc<ManualClock>,
 }
@@ -45,7 +46,7 @@ impl HostHome {
 }
 
 pub(super) struct Boot {
-    home: HostHome,
+    pub(super) home: HostHome,
     pub(super) root: PathBuf,
     pub(super) clock: Arc<ManualClock>,
     pub(super) client: collaboration_client::CollaborationClient,
@@ -72,11 +73,10 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
         profile_id: key(seed),
         label: ProfileLabel::try_from(format!("claude-{seed}")).unwrap(),
         harness: AccountHarnessKind::Claude,
-        credential: CredentialClass::Personal {
-            owner_person_id: owner,
-        },
+        owner_person_id: owner,
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
-        home: ProfileHomeKind::ManagedIsolated,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,
         created_at_ms: 1,
@@ -85,10 +85,11 @@ pub(super) fn claude_profile(seed: u8, owner: PersonId) -> AccountProfile {
     }
 }
 
-/// A provider executable that records its whole environment, then becomes the agent.
+/// Record the managed launch inputs, then become the fixture agent.
 fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     let fixture = root.join("fixture-agent.ts");
     let (program, configuration) = match agent {
+        Agent::History => return super::older_sessions::recording_agent(root),
         Agent::Starts => (
             "host-composition-agent.ts",
             serde_json::json!({ "mode": "startup" }),
@@ -111,13 +112,26 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
     };
     node_test_fixture::write_node_fixture(&fixture, program, &configuration).unwrap();
     let wrapper = root.join("claude-agent-acp");
+    let record = environment_recorder(
+        &root.join("child-env"),
+        &[
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+            "HOME",
+            "PATH",
+            "NEXTEST",
+            "CARGO",
+            "CARGO_MANIFEST_DIR",
+            "NEXTEST_RUN_ID",
+            "NEXTEST_PROFILE",
+            "CLAUDE_CODE_SYNC_PLUGIN_INSTALL",
+        ],
+    );
     std::fs::write(
         &wrapper,
-        format!(
-            "#!/bin/sh\n/usr/bin/env -0 > '{}'\nexec '{}'\n",
-            root.join("child-env").display(),
-            fixture.display()
-        ),
+        format!("#!/bin/sh\n{record}exec '{}'\n", fixture.display()),
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -182,6 +196,18 @@ pub(super) async fn boot_in(
         ),
         ("ANTHROPIC_AUTH_TOKEN".to_owned(), "proxy-canary".to_owned()),
     ]);
+    if matches!(agent, Agent::History) {
+        binding
+            .launch
+            .environment
+            .push(("HOME".into(), root.display().to_string()));
+        if root.join("missing-token").exists() {
+            binding
+                .launch
+                .environment
+                .retain(|(name, _)| name != "ANTHROPIC_AUTH_TOKEN");
+        }
+    }
     let mut runtime = CollaborationRuntime::start_with_account_providers(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
@@ -227,17 +253,7 @@ pub(super) async fn boot_in(
             )
         })
         .unwrap();
-    let child_environment = std::fs::read(root.join("child-env")).ok().map(|bytes| {
-        bytes
-            .split(|byte| *byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(|entry| {
-                let text = String::from_utf8_lossy(entry);
-                let (name, value) = text.split_once('=').unwrap();
-                (name.to_owned(), value.to_owned())
-            })
-            .collect()
-    });
+    let child_environment = recorded_environment(&root.join("child-env"));
     Boot {
         home,
         root,
@@ -256,7 +272,7 @@ fn value<'a>(environment: &'a [(String, String)], name: &str) -> Option<&'a str>
         .map(|(_, value)| value.as_str())
 }
 
-/// Variables the test runner itself sets: present in an inheriting child only.
+/// Runner variables should survive both managed and unmanaged launches.
 fn runner_ambient(environment: &[(String, String)]) -> bool {
     environment
         .iter()
@@ -264,9 +280,19 @@ fn runner_ambient(environment: &[(String, String)]) -> bool {
 }
 
 #[tokio::test]
-async fn with_accounts_the_boot_worker_runs_cleared_under_the_owners_profile() {
+async fn with_accounts_the_boot_worker_uses_the_owners_compiled_profile_and_tool_environment() {
     let profile = claude_profile(3, owner());
-    let boot = boot(
+    let home = HostHome::new();
+    let personal_home = home.root.join(".claude");
+    std::fs::create_dir(&personal_home).unwrap();
+    std::fs::write(personal_home.join("CLAUDE.md"), "fixture instructions").unwrap();
+    std::fs::write(
+        personal_home.join("settings.json"),
+        br#"{"env":{"ANTHROPIC_MODEL":"fixture","ANTHROPIC_API_KEY":"foreign"}}"#,
+    )
+    .unwrap();
+    let boot = boot_in(
+        home,
         true,
         std::slice::from_ref(&profile),
         Some(owner()),
@@ -284,8 +310,29 @@ async fn with_accounts_the_boot_worker_runs_cleared_under_the_owners_profile() {
     assert_eq!(value(environment, "ANTHROPIC_BASE_URL"), None);
     assert_eq!(value(environment, "ANTHROPIC_AUTH_TOKEN"), None);
     assert!(
-        !runner_ambient(environment),
-        "the child environment was not cleared"
+        runner_ambient(environment),
+        "the worker lost normal tool variables"
+    );
+    assert_eq!(
+        value(environment, "HOME"),
+        std::env::var("HOME").ok().as_deref()
+    );
+    assert_eq!(
+        value(environment, "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"),
+        None
+    );
+    assert_eq!(
+        value(environment, "CLAUDE_CODE_SYNC_PLUGIN_INSTALL"),
+        Some("1")
+    );
+    assert_eq!(
+        std::fs::read_link(config_dir.join("CLAUDE.md")).unwrap(),
+        personal_home.join("CLAUDE.md")
+    );
+    let settings = std::fs::read(config_dir.join("settings.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&settings).unwrap(),
+        serde_json::json!({"env":{"ANTHROPIC_MODEL":"fixture"}})
     );
     let accounts = boot.runtime.harness_accounts().unwrap();
     assert!(matches!(
@@ -361,7 +408,10 @@ async fn without_accounts_the_boot_worker_keeps_the_legacy_environment() {
         value(environment, "ANTHROPIC_AUTH_TOKEN"),
         Some("proxy-canary")
     );
-    assert_eq!(value(environment, "CLAUDE_CONFIG_DIR"), None);
+    assert_eq!(
+        value(environment, "CLAUDE_CONFIG_DIR"),
+        std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref()
+    );
     assert!(
         runner_ambient(environment),
         "the legacy child inherits the Host environment"
@@ -420,22 +470,7 @@ pub(super) async fn create_claude_session_by(
     boot: &Boot,
     creator: collaboration_protocol::ProviderIdentity,
 ) -> (collaboration_protocol::SessionRef, SessionRef) {
-    let created = crate::provider_conversation_submission::create_provider_conversation(
-        &boot.client,
-        claude_create_request(boot, creator).await,
-    )
-    .await
-    .unwrap();
-    // A create that did not settle names no session; the unwrap fails the test.
-    let target = match created {
-        collaboration_protocol::ConversationCreateOutcome::Created { target, .. }
-        | collaboration_protocol::ConversationCreateOutcome::CreatedWithoutSettings {
-            target,
-            ..
-        } => Some(target),
-        collaboration_protocol::ConversationCreateOutcome::Pending { .. } => None,
-    }
-    .unwrap();
+    let target = create_target(boot, creator).await;
     let accounts = boot.runtime.harness_accounts().unwrap();
     let session = SessionRef {
         machine_id: accounts.enrolled_machine_for_test().clone(),
@@ -444,7 +479,36 @@ pub(super) async fn create_claude_session_by(
     (target, session)
 }
 
-fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {
+pub(super) async fn create_target(
+    boot: &Boot,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> collaboration_protocol::SessionRef {
+    try_create_target(boot, creator).await.unwrap()
+}
+
+pub(super) async fn try_create_target(
+    boot: &Boot,
+    creator: collaboration_protocol::ProviderIdentity,
+) -> Result<collaboration_protocol::SessionRef, String> {
+    let created = crate::provider_conversation_submission::create_provider_conversation(
+        &boot.client,
+        claude_create_request(boot, creator).await,
+    )
+    .await
+    .map_err(|error| format!("{error:?}"))?;
+    // A pending create has no session yet.
+    match created {
+        collaboration_protocol::ConversationCreateOutcome::Created { target, .. }
+        | collaboration_protocol::ConversationCreateOutcome::CreatedWithoutSettings {
+            target,
+            ..
+        } => Some(target),
+        collaboration_protocol::ConversationCreateOutcome::Pending { .. } => None,
+    }
+    .ok_or_else(|| "pending create".to_owned())
+}
+
+pub(super) fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {
     ExhaustionScope {
         harness: AccountHarnessKind::Claude,
         machine_id: boot
@@ -453,9 +517,7 @@ fn claude_scope(boot: &Boot, owner: &PersonId) -> ExhaustionScope {
             .unwrap()
             .enrolled_machine_for_test()
             .clone(),
-        eligibility: CredentialClass::Personal {
-            owner_person_id: owner.clone(),
-        },
+        owner_person_id: owner.clone(),
     }
 }
 
@@ -582,6 +644,13 @@ pub(super) async fn prompt_claude(boot: &Boot, target: &collaboration_protocol::
 
 /// The same prompt: whether the Host took it.
 pub(super) async fn try_prompt(boot: &Boot, target: &collaboration_protocol::SessionRef) -> bool {
+    prompt_result(boot, target).await.is_ok()
+}
+
+pub(super) async fn prompt_result(
+    boot: &Boot,
+    target: &collaboration_protocol::SessionRef,
+) -> Result<(), String> {
     crate::provider_conversation_submission::submit_provider_prompt(
         &boot.client,
         collaboration_protocol::ConversationPromptRequest {
@@ -598,7 +667,8 @@ pub(super) async fn try_prompt(boot: &Boot, target: &collaboration_protocol::Ses
         },
     )
     .await
-    .is_ok()
+    .map(drop)
+    .map_err(|error| format!("{error:?}"))
 }
 
 /// One prompt through the ordinary collaboration entry, finished once the turn

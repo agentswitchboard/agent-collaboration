@@ -147,6 +147,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::EngineRepair { .. }
             | PersonFrame::RevokeMachineEnrollment { .. }
             | PersonFrame::ListMachines { .. }
+            | PersonFrame::ListMachineHarnessSnapshots { .. }
+            | PersonFrame::SetMachineProfilePolicy { .. }
+            | PersonFrame::MachineOnboarding { .. }
+            | PersonFrame::ReadWorkspaceHarnessUsage { .. }
+            | PersonFrame::WorkspaceExtensions { .. }
             | PersonFrame::SetMachineWorkspaceAllowance { .. }
             | PersonFrame::WorkspaceCollaboration { .. }
             | PersonFrame::WorkspaceBot { .. }

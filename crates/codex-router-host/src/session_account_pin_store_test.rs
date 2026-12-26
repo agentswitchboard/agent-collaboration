@@ -50,6 +50,7 @@ impl PinFixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 target,
                 antigravity_account_id: None,

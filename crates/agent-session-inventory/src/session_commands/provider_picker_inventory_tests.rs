@@ -295,6 +295,7 @@ async fn hosted_refresh_keeps_equal_provider_and_codex_ids_as_two_rows() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

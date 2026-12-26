@@ -1,130 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rmdir, unlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
-import * as z from "zod/mini";
 import { modelReasoningSchema } from "./model-metadata.ts";
-import { captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
+import {
+  hostRoute,
+  lifecycleMethods,
+  optionsFor,
+  recordSchema,
+  runEntry,
+  runWithEnvironment,
+} from "./route-entry-runner.ts";
+import { applyClaudePolicy, captureHostRoute, prepareClaudeRoute } from "./route-preparation.ts";
 
-const lifecycleMethods = ["newSession", "loadSession", "resumeSession"];
-const hostRoute = {
-  ANTHROPIC_BASE_URL: "http://127.0.0.1:31415/anthropic",
-  ANTHROPIC_AUTH_TOKEN: "literal-host-local-token",
-  CLAUDE_CODE_USE_BEDROCK: "0",
-  CLAUDE_CODE_USE_VERTEX: "0",
-  ANTHROPIC_BEDROCK_BASE_URL: "",
-  ANTHROPIC_VERTEX_BASE_URL: "",
-  ANTHROPIC_VERTEX_PROJECT_ID: "",
-  CLOUD_ML_REGION: "",
-  AWS_REGION: "",
-  ANTHROPIC_API_KEY: "",
-  CLAUDE_CODE_OAUTH_TOKEN: "",
-  ANTHROPIC_CUSTOM_HEADERS: "",
-};
 const sessionEnvironment = { ...hostRoute, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" };
 const defaultSettings = { env: hostRoute, apiKeyHelper: "", idleCompaction: false };
-const recordSchema = z.record(z.string(), z.unknown());
-const envelopeSchema = z.object({
-  calls: z.array(z.object({ method: z.string(), params: recordSchema, sameReceiver: z.boolean() })),
-  results: z.array(z.looseObject({ method: z.string(), error: z.optional(z.string()) })),
-  forbiddenAccesses: z.array(z.string()),
-  inputUnchanged: z.boolean(),
-  ambientBaseUrl: z.string(),
-  ambientToken: z.string(),
-  ambientModelConfig: z.optional(z.string()),
-  home: z.string(),
-});
-
-async function runEntry(
-  params: unknown,
-  methods: string[] = [...lifecycleMethods, "setSessionConfigOption"],
-  { modelConfig, cacheTtl }: { readonly modelConfig?: string; readonly cacheTtl?: string } = {},
-): Promise<z.infer<typeof envelopeSchema>> {
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "route-entry-test-"));
-  const source = await readFile(
-    new URL("../../../crates/acp-provider-adapters/src/claude_metadata.mjs", import.meta.url),
-    "utf8",
-  );
-  const environment: NodeJS.ProcessEnv = {
-    ...process.env,
-    CLAUDE_CODE_PROMPT_CACHE_TTL: cacheTtl,
-    CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: undefined,
-    FORCE_PROMPT_CACHING_5M: undefined,
-    HOME: "/synthetic-route-home",
-    TMPDIR: temporaryRoot,
-    ANTHROPIC_BASE_URL: hostRoute.ANTHROPIC_BASE_URL,
-    ANTHROPIC_AUTH_TOKEN: hostRoute.ANTHROPIC_AUTH_TOKEN,
-    ROUTER_ROUTE_FIXTURE_CASE: JSON.stringify({ params, methods }),
-  };
-  delete environment.CLAUDE_MODEL_CONFIG;
-  delete environment.ROUTER_ROUTE_FIXTURE_MODEL_CONFIG;
-  if (modelConfig !== undefined) {
-    environment.CLAUDE_MODEL_CONFIG = '{"availableModels":["pre-policy-model"]}';
-    environment.ROUTER_ROUTE_FIXTURE_MODEL_CONFIG = modelConfig;
-  }
-  const child = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "--eval",
-      source,
-      "--",
-      new URL("./fixtures/public-route-library.ts", import.meta.url).href,
-      new URL("./fixtures/public-sdk.ts", import.meta.url).href,
-    ],
-    { env: environment, stdio: ["pipe", "pipe", "pipe"], signal: AbortSignal.timeout(5000) },
-  );
-  let stderr = "";
-  child.stderr.setEncoding("utf8").on("data", (text: string): void => {
-    stderr += text;
-  });
-  const exit = once(child, "exit");
-  try {
-    let row: z.infer<typeof envelopeSchema> | undefined;
-    for await (const line of createInterface({ input: child.stdout })) {
-      row = envelopeSchema.parse(JSON.parse(line));
-      break;
-    }
-    child.stdin.end();
-    const [code, signal] = await exit;
-    assert.equal(code, 0, stderr);
-    assert.equal(signal, null);
-    assert.ok(row, stderr);
-    if (row.calls.length === 0) assert.deepEqual(await readdir(temporaryRoot), []);
-    // Retain the prior content/caller-contract assertions, now read from real files.
-    for (const call of row.calls) {
-      if (call.method === "setSessionConfigOption") continue;
-      const options = optionsFor(call.params);
-      const settingsPath = z.string().parse(options.settings);
-      const content: unknown = JSON.parse(await readFile(settingsPath, "utf8"));
-      const metadata = recordSchema.parse(call.params._meta);
-      const claude = recordSchema.parse(metadata.claudeCode);
-      call.params = {
-        ...call.params,
-        _meta: {
-          ...metadata,
-          claudeCode: { ...claude, options: { ...options, settings: content } },
-        },
-      };
-    }
-    return row;
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGTERM");
-      await exit;
-    }
-    for (const entry of await readdir(temporaryRoot)) {
-      const directory = join(temporaryRoot, entry);
-      for (const file of await readdir(directory)) await unlink(join(directory, file));
-      await rmdir(directory);
-    }
-    await rmdir(temporaryRoot);
-  }
-}
 
 await test("shipped entry carries the actual Host binding in both public SDK slots once per lifecycle", async (): Promise<void> => {
   const params = { sessionId: "fixture", cwd: "/synthetic-workspace", _meta: { vendor: "kept" } };
@@ -157,13 +45,6 @@ await test("shipped entry carries the actual Host binding in both public SDK slo
     assert.equal(modelReasoningSchema.parse(routerMetadata.modelReasoning).kind, "available");
   }
 });
-
-function optionsFor(params: unknown): Record<string, unknown> {
-  const request = recordSchema.parse(params);
-  const metadata = recordSchema.parse(request._meta);
-  const claude = recordSchema.parse(metadata.claudeCode);
-  return recordSchema.parse(claude.options);
-}
 
 await test("shipped session inherits the wrapper cache lifetime only in the process environment", async (): Promise<void> => {
   const row = await runEntry({ sessionId: "fixture" }, lifecycleMethods, { cacheTtl: "5m" });
@@ -388,11 +269,17 @@ await test("Host capture is immutable and bounded, and preparation keeps unrelat
   environment.ANTHROPIC_AUTH_TOKEN = "changed-token";
   assert.equal(Object.isFrozen(captured), true);
   assert.deepEqual(captured, {
+    kind: "proxy",
     baseUrl: hostRoute.ANTHROPIC_BASE_URL,
     localToken: hostRoute.ANTHROPIC_AUTH_TOKEN,
   });
   for (const invalid of [
     {},
+    { CLAUDE_CONFIG_DIR: "" },
+    { CLAUDE_CONFIG_DIR: "relative" },
+    { CLAUDE_CONFIG_DIR: "/abs/profile", ANTHROPIC_BASE_URL: hostRoute.ANTHROPIC_BASE_URL },
+    { CLAUDE_CONFIG_DIR: "/abs/profile", ANTHROPIC_AUTH_TOKEN: "partial" },
+    { CLAUDE_CONFIG_DIR: "/abs/profile", ANTHROPIC_AUTH_TOKEN: "" },
     { ANTHROPIC_BASE_URL: "file:///private-sentinel", ANTHROPIC_AUTH_TOKEN: "private-token" },
     { ANTHROPIC_BASE_URL: hostRoute.ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN: "" },
   ])
@@ -420,6 +307,117 @@ const routerLayer = {
     permissions: { additionalDirectories: ["/work-root"] },
   },
 };
+
+const directSettings = {
+  CLAUDE_CONFIG_DIR: "/abs/profile",
+  ANTHROPIC_BASE_URL: "",
+  ANTHROPIC_AUTH_TOKEN: "",
+  ANTHROPIC_CUSTOM_HEADERS: "",
+  CLAUDE_CODE_USE_BEDROCK: "0",
+  CLAUDE_CODE_USE_VERTEX: "0",
+  ANTHROPIC_BEDROCK_BASE_URL: "",
+  ANTHROPIC_VERTEX_BASE_URL: "",
+  ANTHROPIC_VERTEX_PROJECT_ID: "",
+};
+const directEnvironment = { ...directSettings, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" };
+
+await test("direct mode preserves cloud CLI regions in the process and both SDK slots", (): void => {
+  const regions = { AWS_REGION: "ca-central-1", CLOUD_ML_REGION: "northamerica-northeast1" };
+  const environment = { CLAUDE_CONFIG_DIR: "/abs/profile", ...regions };
+  const route = captureHostRoute(environment);
+  applyClaudePolicy(environment, route, { AWS_REGION: "", CLOUD_ML_REGION: "other" });
+  assert.deepEqual(environment, { CLAUDE_CONFIG_DIR: "/abs/profile", ...regions });
+
+  const options = { env: regions, settings: { env: regions } };
+  let settings: unknown;
+  const result = prepareClaudeRoute({
+    params: { _meta: { claudeCode: { options } } },
+    route,
+    modelConfig: undefined,
+    writeSettings: (contents) => {
+      settings = JSON.parse(contents);
+      return "/test/settings.json";
+    },
+  });
+  assert.equal(result.kind, "prepared");
+  assert.deepEqual(optionsFor(result.params).env, { ...directEnvironment, ...regions });
+  assert.deepEqual(settings, {
+    apiKeyHelper: "",
+    idleCompaction: false,
+    env: { ...directSettings, ...regions },
+  });
+});
+
+await test("direct settings preserve native auth and suppress routing overrides in both SDK slots", (): void => {
+  const route = captureHostRoute({ CLAUDE_CONFIG_DIR: "/abs/profile" });
+  assert.deepEqual(route, { kind: "direct", configDir: "/abs/profile" });
+  for (const auth of [
+    { ANTHROPIC_API_KEY: "fixture-key" },
+    { CLAUDE_CODE_OAUTH_TOKEN: "fixture-setup" },
+  ]) {
+    const env = {
+      ...auth,
+      ANTHROPIC_BASE_URL: "https://override.invalid",
+      CLAUDE_CONFIG_DIR: "/sibling",
+    };
+    let settings: unknown;
+    const result = prepareClaudeRoute({
+      params: { _meta: { claudeCode: { options: { env, settings: { env } } } } },
+      route,
+      modelConfig: undefined,
+      writeSettings: (contents) => {
+        settings = JSON.parse(contents);
+        return "/test/settings.json";
+      },
+    });
+    assert.equal(result.kind, "prepared");
+    const expected = { ...directSettings, ...auth };
+    assert.deepEqual(optionsFor(result.params).env, { ...directEnvironment, ...auth });
+    assert.deepEqual(settings, { apiKeyHelper: "", idleCompaction: false, env: expected });
+  }
+});
+
+for (const directAuth of ["oauth", "setupToken", "apiKey"] as const) {
+  await test(`shipped direct ${directAuth} keeps the profile credential, plugin and work roots`, async (): Promise<void> => {
+    const plugins = [
+      { type: "local", path: "/router/workspace-plugins/019ac19f-aa00-7000-8000-0000000000aa" },
+    ];
+    const env = Object.fromEntries(Object.keys(directSettings).map((key) => [key, "conflict"]));
+    const params = {
+      sessionId: "fixture",
+      _meta: {
+        codexRouter: routerLayer,
+        claudeCode: { options: { plugins, env, settings: { apiKeyHelper: "wrong", env } } },
+      },
+    };
+    const row = await runWithEnvironment({ params, methods: lifecycleMethods, directAuth });
+    assert.equal(row.ambientBaseUrl, undefined);
+    assert.equal(row.ambientToken, undefined);
+    assert.equal(row.configDir, "/abs/profile");
+    assert.equal(row.hasKey, directAuth === "apiKey");
+    assert.equal(row.fixtureKey, directAuth === "apiKey");
+    assert.equal(row.hasSetupToken, directAuth === "setupToken");
+    assert.equal(row.fixtureSetupToken, directAuth === "setupToken");
+    assert.equal(row.managed, directAuth === "oauth" ? undefined : "1");
+    assert.equal(row.inputUnchanged, true);
+    assert.deepEqual(
+      row.calls.map((call) => call.method),
+      lifecycleMethods,
+    );
+    for (const call of row.calls) {
+      assert.deepEqual(optionsFor(call.params), {
+        plugins,
+        env: directEnvironment,
+        settings: {
+          ...routerLayer.workRootSettings,
+          apiKeyHelper: "",
+          idleCompaction: false,
+          env: directSettings,
+        },
+      });
+    }
+  });
+}
 await test("shipped Router work-root layer is appended to caller settings and never reaches the vendor", async (): Promise<void> => {
   const params = {
     sessionId: "fixture",

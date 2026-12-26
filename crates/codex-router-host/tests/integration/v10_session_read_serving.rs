@@ -19,12 +19,14 @@
     reason = "replies are read by indexing serde_json values; a missing key reads as null and fails the assertion that names it"
 )]
 
+mod connector_relay;
 mod harness_accounts_enrollment;
 mod host_socket_owner_proof;
 mod live_claude_haiku;
 mod live_session;
 mod live_session_items;
 mod managed_codex_admission;
+mod publisher_clock;
 mod read_client;
 mod real_tailscale;
 mod seeded_session;

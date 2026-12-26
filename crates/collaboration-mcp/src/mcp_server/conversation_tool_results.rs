@@ -135,3 +135,7 @@ pub(super) fn common_prompt_tool_result(
         Some(OperationId::generate()),
     )
 }
+
+#[cfg(test)]
+#[path = "conversation_tool_results_test.rs"]
+mod tests;

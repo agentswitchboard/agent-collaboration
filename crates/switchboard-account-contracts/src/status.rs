@@ -1,6 +1,6 @@
 use crate::{
-    AccountHarnessKind, AccountProfileId, CredentialClass, CreditUsagePolicy, CreditsSummary,
-    ExhaustionScope, ProfileAdminStatus, ProfileIneligibilityReason, ProfileLabel,
+    AccountHarnessKind, AccountProfileId, CreditUsagePolicy, CreditsSummary, ExhaustionScope,
+    HarnessAuthMethod, PersonId, ProfileAdminStatus, ProfileIneligibilityReason, ProfileLabel,
     ProfileLoadSnapshot, WeeklyQuotaFloorBps, WindowExhaustionSummary,
 };
 use serde::{Deserialize, Serialize};
@@ -41,11 +41,24 @@ pub struct ProfileStatusReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfilePrincipalStateTag {
+    Authenticated,
+    PrincipalMismatch,
+    SignedOut,
+    ReauthRequired,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfilePoolStatusEntry {
+    pub principal_slot_id: Option<crate::PrincipalSlotId>,
+    pub principal_state_tag: ProfilePrincipalStateTag,
     pub profile_id: AccountProfileId,
     pub label: ProfileLabel,
     pub harness: AccountHarnessKind,
-    pub credential: CredentialClass,
+    pub owner_person_id: PersonId,
+    pub auth_method: HarnessAuthMethod,
     pub admin_status: ProfileAdminStatus,
     /// Provider telemetry at observation time. The selection verdict is ineligibility_reason.
     pub health_state_tag: AccountHealthStateTag,

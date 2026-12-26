@@ -1,6 +1,4 @@
-use crate::{
-    GrokAdapterError as Error, GrokLaunchSpec, GrokProfileHome, launch_spec::check_expiry,
-};
+use crate::{GrokAdapterError as Error, GrokLaunchSpec, GrokProfileHome};
 use router_clock::RuntimeClock;
 use state_machine_core::StateMachine;
 use std::{
@@ -193,14 +191,11 @@ impl GrokDoorLifecycleOwner {
         Ok(())
     }
     pub(crate) fn confirm_runtime(&mut self, spec: &GrokLaunchSpec) -> Result<(), Error> {
-        if let Some(expires) = spec.expires_at_ms {
-            check_expiry(self.now(), expires)?;
-        }
         let door = self
             .doors
             .get_mut(&spec.profile_id())
             .ok_or(Error::StaleEpoch)?;
-        if door.home != spec.home {
+        if door.home != spec.home || door.home.read_only_skill_roots != spec.read_only_skill_roots {
             return Err(Error::OutsideScope);
         }
         if !door.state.is_epoch_alive(spec.door_epoch) {

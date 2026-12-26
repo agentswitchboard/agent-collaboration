@@ -48,10 +48,10 @@ account_ids!(
     AccountProfileId,
     CeremonyId,
     PrincipalSlotId,
-    LeaseId,
     AccountRouterHookEventId,
     ExhaustionEpisodeId,
     ReservationId,
+    ProjectionId,
     ObservationId
 );
 
@@ -130,16 +130,13 @@ impl AccountHarnessKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum CredentialClass {
-    Personal {
-        owner_person_id: PersonId,
-    },
-    OrgCommercial {
-        organization_id: String,
-        workspace_id: workspace_ids::WorkspaceId,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HarnessAuthMethod {
+    #[serde(rename = "oauth")]
+    OAuth,
+    SetupToken,
+    ApiKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,8 +185,9 @@ pub struct AccountProfile {
     pub profile_id: AccountProfileId,
     pub label: ProfileLabel,
     pub harness: AccountHarnessKind,
-    pub home: crate::ProfileHomeKind,
-    pub credential: CredentialClass,
+    pub owner_person_id: PersonId,
+    pub auth_method: HarnessAuthMethod,
+    pub local_principal_digest: Option<crate::LocalPrincipalDigest>,
     pub admin_status: ProfileAdminStatus,
     pub credit_usage_policy: CreditUsagePolicy,
     pub weekly_quota_floor_bps: Option<WeeklyQuotaFloorBps>,

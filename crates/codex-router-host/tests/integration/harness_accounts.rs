@@ -25,11 +25,13 @@ mod claude_provider_binding;
 mod claude_session_life;
 mod claude_startup;
 mod claude_usage_notice;
+mod closed_sessions;
 mod cursor_startup;
 mod delivery;
 mod five_harness_conformance;
 mod legacy_failure_modes;
 mod managed_profiles;
+mod older_sessions;
 mod warm_scope;
 
 /// A worker can answer on a later scheduler turn. The runner bounds a stalled case.
@@ -53,6 +55,39 @@ fn isolated() -> (tempfile::TempDir, PathBuf) {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let root = dir.path().to_path_buf();
     (dir, root)
+}
+
+/// Record only the named fixture signals. The full ambient environment can
+/// contain unrelated user credentials and must never be written to a test log.
+fn environment_recorder(path: &std::path::Path, names: &[&str]) -> String {
+    use std::fmt::Write;
+    let mut script = String::from("{\n");
+    for name in names {
+        writeln!(
+            script,
+            r#"if [ "${{{name}+set}}" ]; then printf '%s=%s\000' '{name}' "${name}"; fi"#
+        )
+        .unwrap();
+    }
+    writeln!(script, "}} > '{}'", path.display()).unwrap();
+    script
+}
+
+fn recorded_environment(path: &std::path::Path) -> Option<Vec<(String, String)>> {
+    if !path.try_exists().unwrap() {
+        return None;
+    }
+    let bytes = std::fs::read(path).unwrap();
+    Some(
+        bytes
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let (name, value) = std::str::from_utf8(entry).unwrap().split_once('=').unwrap();
+                (name.to_owned(), value.to_owned())
+            })
+            .collect(),
+    )
 }
 
 #[tokio::test]
@@ -137,9 +172,7 @@ impl Fixture {
         let scope = ExhaustionScope {
             harness: AccountHarnessKind::Codex,
             machine_id: service.parse().unwrap(),
-            eligibility: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            owner_person_id: owner.clone(),
         };
         let pins = ProviderSessionAccountPinStore::new(
             store.clone(),
@@ -217,6 +250,7 @@ impl Fixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 target: target(name),
                 // Antigravity records require a provider account. Keep it distinct from
@@ -247,9 +281,10 @@ impl Fixture {
             profile_id: key(id),
             label: ProfileLabel::try_from(format!("profile-{id}")).unwrap(),
             harness: self.scope.harness,
-            credential: self.scope.eligibility.clone(),
+            owner_person_id: self.scope.owner_person_id.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
+            local_principal_digest: None,
             admin_status: ProfileAdminStatus::Enabled,
-            home: ProfileHomeKind::ManagedIsolated,
             credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
             created_at_ms: 1,
@@ -287,12 +322,19 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     let req = f.request(std::slice::from_ref(&session));
     let store = ctrl.store();
     store.save_profile(&f.profile(3)).await.unwrap();
+    let default_codex = f.default_homes().codex;
+    std::fs::create_dir_all(&default_codex).unwrap();
+    std::fs::write(default_codex.join("hooks.json"), b"{}").unwrap();
     let (a, spec, guard) = runtime
         .select_and_pin_codex_session(&req, &session, None)
         .await
         .unwrap();
     assert_eq!(a, key(3));
     assert_eq!(spec.mode, LaunchMode::Create);
+    assert_eq!(
+        std::fs::read(spec.codex_home.join("hooks.json")).unwrap(),
+        b"{}"
+    );
     assert_eq!(f.pins.pinned_profile(&session).await.unwrap(), Some(a));
     store.save_profile(&f.profile(4)).await.unwrap();
     let b = key(4);
@@ -301,8 +343,29 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
         .unwrap();
     let before = ctrl.load_snapshot_for(a).unwrap();
     assert_eq!(before.active_sessions, 1);
-    let samples = store.load_run_rate_observations(a, 0).await.unwrap();
-    assert_eq!(samples.len(), 1);
+    let samples = store
+        .load_run_rate_span(a, 10080, 200_100, 100)
+        .await
+        .unwrap();
+    let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(f.root.join(HARNESS_ACCOUNTS_DATABASE))
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let count = "SELECT count(*) FROM quota_run_rate_observations WHERE profile_id=?";
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .bind(String::from(a))
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        1
+    );
+    let span = samples.expect("quota sample");
+    assert_eq!(span.first, span.last);
+    assert_eq!(span.first.observed_at_ms, 100);
     f.registry.0.lock().unwrap().clear();
     for _ in 0..6 {
         let _warm = runtime.acquire_warm_pin(&target).await.unwrap().unwrap();
@@ -315,9 +378,21 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     }
     assert_eq!(*f.registry.0.lock().unwrap(), vec![a; 6]);
     assert_eq!(
-        store.load_run_rate_observations(a, 0).await.unwrap(),
+        store
+            .load_run_rate_span(a, 10080, 200_100, 100)
+            .await
+            .unwrap(),
         samples
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(count)
+            .bind(String::from(a))
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        1
+    );
+    drop(db);
     for status in [
         ProfileAdminStatus::Draining,
         ProfileAdminStatus::Disabled,
@@ -367,6 +442,8 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
             .is_err()
     );
     f.clock.advance(Duration::from_secs(2)).unwrap();
+    let updated_hooks = br#"{"hooks":{}}"#;
+    std::fs::write(default_codex.join("hooks.json"), updated_hooks).unwrap();
     let (restored, next, _guard) = runtime
         .restore_pinned_codex_session(&req, &session)
         .await
@@ -379,6 +456,10 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
         }
     );
     assert_eq!(next.codex_home, spec.codex_home);
+    assert_eq!(
+        std::fs::read(next.codex_home.join("hooks.json")).unwrap(),
+        updated_hooks
+    );
     assert_ne!(next.door_epoch, spec.door_epoch);
     runtime
         .validate_prompt_dispatch(&session, a, next.door_epoch)
@@ -393,4 +474,50 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     assert_eq!(ctrl.prune_run_rate_observations(2000, 1).await.unwrap(), 0);
     assert_eq!(ctrl.prune_run_rate_observations(1999, 1).await.unwrap(), 1);
     assert!(ctrl.prune_run_rate_observations(-1, 1).await.is_err());
+}
+
+#[tokio::test]
+async fn one_codex_account_reports_a_refused_login_in_the_turn_error() {
+    let f = Fixture::new().await;
+    let hooks = Arc::new(Events::default());
+    let runtime = f.runtime(hooks.clone()).await;
+    let session = f.record("one", None).await;
+    let req = f.request(std::slice::from_ref(&session));
+    let profile = f.profile(3);
+    runtime
+        .controller()
+        .store()
+        .save_profile(&profile)
+        .await
+        .unwrap();
+    let (id, spec, _guard) = runtime
+        .select_and_pin_codex_session(&req, &session, None)
+        .await
+        .unwrap();
+    for code in ["serverOverloaded", "unauthorized"] {
+        let sign_ins = runtime.controller().sign_in_count(id);
+        let mut error: codex_account_adapter::wire::TurnError =
+            serde_json::from_value(serde_json::json!({"message":"fixture","codexErrorInfo":code}))
+                .unwrap();
+        runtime
+            .observe_codex_turn_error(&session, id, spec.door_epoch, sign_ins, &mut error)
+            .await
+            .unwrap();
+        if code == "serverOverloaded" {
+            assert_eq!(error.message, "fixture");
+            assert!(hooks.0.lock().unwrap().is_empty());
+        } else {
+            let answer = error.message;
+            assert!(answer.contains(profile.label.as_str()) && answer.contains("sign in again"));
+            assert!(
+                !answer.contains("quota")
+                    && !answer.contains("unavailable")
+                    && !answer.contains(&String::from(id))
+            );
+            assert!(matches!(
+                hooks.0.lock().unwrap().as_slice(),
+                [AccountRouterHookEvent::AccountNeedsSignIn { .. }]
+            ));
+        }
+    }
 }

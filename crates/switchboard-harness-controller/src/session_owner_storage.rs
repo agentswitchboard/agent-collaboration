@@ -29,12 +29,19 @@ use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+pub(crate) struct SavedSessionSetup {
+    pub(crate) record: Box<ProviderSessionRecord>,
+    pub(crate) workspace_plugin_paths: Vec<std::path::PathBuf>,
+}
+
 #[derive(Clone)]
 pub struct SessionOwnerStorage {
     lane: SessionStoreLane,
     tasks: TaskTracker,
     snapshots: watch::Receiver<SessionSnapshot>,
-    setup_reads: Arc<Mutex<HashMap<LoadAttempt, Box<ProviderSessionRecord>>>>,
+    pub(crate) workspace_plugins:
+        Option<Arc<dyn crate::session_authority::WorkspacePluginResolver>>,
+    setup_reads: Arc<Mutex<HashMap<LoadAttempt, SavedSessionSetup>>>,
     explicit_setups: Arc<Mutex<HashMap<LoadAttempt, Box<ProviderSessionRecord>>>>,
     delivery_restores: Arc<Mutex<HashSet<LoadAttempt>>>,
     explicit_modes: Arc<Mutex<HashMap<SettingApplication, String>>>,
@@ -61,6 +68,7 @@ impl SessionOwnerStorage {
             lane,
             tasks,
             snapshots,
+            workspace_plugins: None,
             setup_reads: Arc::default(),
             explicit_setups: Arc::default(),
             delivery_restores: Arc::default(),
@@ -95,7 +103,7 @@ impl SessionOwnerStorage {
         }
     }
 
-    pub(crate) fn take_setup(&self, attempt: LoadAttempt) -> Option<Box<ProviderSessionRecord>> {
+    pub(crate) fn take_setup(&self, attempt: LoadAttempt) -> Option<SavedSessionSetup> {
         lock(&self.setup_reads).remove(&attempt)
     }
 
@@ -158,6 +166,45 @@ impl SessionOwnerStorage {
             .notice_fixture_wait(crate::binding_store_fixture::BindingFixtureWait::ExplicitSetting);
     }
 
+    async fn prepare_restore_setup(
+        &self,
+        attempt: LoadAttempt,
+        receipt: Result<SessionStoreSettlement, SessionStoreWaitError>,
+    ) -> EffectOutcome {
+        let record = match receipt {
+            Ok(SessionStoreSettlement::Setup(Some(record))) => {
+                if let Some(explicit) = lock(&self.explicit_setups).get_mut(&attempt) {
+                    explicit.resume = record.resume.clone();
+                }
+                record
+            }
+            Ok(SessionStoreSettlement::Setup(None)) => {
+                let Some(record) = lock(&self.explicit_setups).get(&attempt).cloned() else {
+                    return EffectOutcome::Failed;
+                };
+                record
+            }
+            Ok(_) => return EffectOutcome::Failed,
+            Err(error) => return store_error(&error),
+        };
+        let workspace_plugin_paths = if let Some(plugins) = &self.workspace_plugins {
+            let Ok(paths) = plugins.restore_paths(&record.target).await else {
+                return EffectOutcome::Failed;
+            };
+            paths
+        } else {
+            Vec::new()
+        };
+        lock(&self.setup_reads).insert(
+            attempt,
+            SavedSessionSetup {
+                record,
+                workspace_plugin_paths,
+            },
+        );
+        EffectOutcome::Applied
+    }
+
     pub(crate) fn execute(
         &self,
         address: OwnerAddress,
@@ -167,37 +214,24 @@ impl SessionOwnerStorage {
         let owner = address.incarnation;
         match request {
             SessionStoreRequest::ReadRestoreSetup(run) => {
-                let setup_reads = Arc::clone(&self.setup_reads);
-                let explicit_setups = Arc::clone(&self.explicit_setups);
-                self.report(
-                    address,
-                    || self.lane.read_setup(owner),
-                    completions,
-                    move |receipt| {
-                        let outcome = match receipt {
-                            Ok(SessionStoreSettlement::Setup(Some(setup))) => {
-                                if let Some(explicit) = lock(&explicit_setups).get_mut(&run.attempt)
-                                {
-                                    explicit.resume = setup.resume.clone();
-                                }
-                                lock(&setup_reads).insert(run.attempt, setup);
-                                EffectOutcome::Applied
-                            }
-                            Ok(SessionStoreSettlement::Setup(None)) => {
-                                let explicit = lock(&explicit_setups).get(&run.attempt).cloned();
-                                if let Some(explicit) = explicit {
-                                    lock(&setup_reads).insert(run.attempt, explicit);
-                                    EffectOutcome::Applied
-                                } else {
-                                    EffectOutcome::Failed
-                                }
-                            }
-                            Ok(_) => EffectOutcome::Failed,
-                            Err(error) => store_error(&error),
-                        };
-                        SessionStoreResult::RestoreSetup { run, outcome }
-                    },
-                )
+                let completion = completions.reserve(address)?;
+                let Ok(ticket) = self.lane.read_setup(owner) else {
+                    return Ok(Some(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+                        run,
+                        outcome: EffectOutcome::Failed,
+                    })));
+                };
+                let storage = self.clone();
+                self.tasks.spawn(async move {
+                    let outcome = storage
+                        .prepare_restore_setup(run.attempt, ticket.settlement().await)
+                        .await;
+                    completion.send(OwnerEvent::Store(SessionStoreResult::RestoreSetup {
+                        run,
+                        outcome,
+                    }));
+                });
+                Ok(None)
             }
             SessionStoreRequest::MarkDispatch(mark) => self.report_dispatch(
                 address,

@@ -132,7 +132,8 @@ async fn cached_status_reads_are_authorized_ordered_and_leave_episodes_alone() {
     assert_eq!(
         json["profiles"][0],
         serde_json::json!({
-            "profile_id":id,"label":"1","credential":{"Personal":{"owner_person_id":person}},"harness":"Codex","admin_status":"Enabled","health_state_tag":"healthy","runtime_state_tag":"ready",
+            "principal_slot_id":null,"principal_state_tag":"authenticated",
+            "profile_id":id,"label":"1","owner_person_id":person,"auth_method":"oauth","harness":"Codex","admin_status":"Enabled","health_state_tag":"healthy","runtime_state_tag":"ready",
             "credit_policy":"disallow","credits_summary":{"kind":"limited","balance":"58395"},"credits_blocked_by_policy":true,"weekly_quota_floor_bps":null,
             "ineligibility_reason":"credits_blocked_by_policy","windows":[
             {"kind":"short","window_minutes":300,"remaining_percent":90,"remaining_bps":9000,"resets_at_ms":101,"time_until_reset_ms":1},

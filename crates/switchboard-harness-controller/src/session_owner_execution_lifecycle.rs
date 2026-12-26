@@ -83,7 +83,11 @@ impl SessionOwnerExecution {
         via: RestoreVia,
         completions: &OwnerCompletionPort,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        let Some(saved) = self.storage.take_setup(run.attempt) else {
+        let Some(crate::session_owner_storage::SavedSessionSetup {
+            record: saved,
+            workspace_plugin_paths,
+        }) = self.storage.take_setup(run.attempt)
+        else {
             return Ok(Some(restore_failed(
                 run,
                 RestoreFailure::LocalPrerequisite {
@@ -97,6 +101,7 @@ impl SessionOwnerExecution {
             .unwrap_or_else(|| PathBuf::from(String::from(saved.working_directory.clone())));
         let mut setup =
             crate::provider_session_setup::restore_setup(&self.work_roots, cwd, &saved.resume);
+        setup.workspace_plugin_paths = workspace_plugin_paths;
         let lease_revoker = match self
             .mcp_token_custody
             .as_mut()

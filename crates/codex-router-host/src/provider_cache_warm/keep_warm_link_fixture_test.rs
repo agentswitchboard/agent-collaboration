@@ -99,6 +99,7 @@ impl LiveKeepWarmFixture {
         let db_path = enrolled.root().join("provider-operations.sqlite");
         let mut store = ProviderOperationStore::open(&db_path).await.unwrap();
         let record = ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             working_directory: enrolled.root().display().to_string().try_into().unwrap(),
@@ -141,6 +142,7 @@ impl LiveKeepWarmFixture {
             ..attachment.clone()
         };
         let wrong_ws_record = ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: None,
             target: wrong_ws_target.clone(),
             created_by: wrong_ws_target.clone().into(),

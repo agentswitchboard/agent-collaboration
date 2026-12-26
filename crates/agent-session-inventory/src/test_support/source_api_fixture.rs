@@ -147,6 +147,7 @@ impl SourceApiFixture {
                 .lock()
                 .await
                 .record_session(&ProviderSessionRecord {
+                    account_profile_id: None,
                     desired_state: Default::default(),
                     antigravity_account_id: None,
                     target: target.clone(),
@@ -211,6 +212,7 @@ impl SourceApiFixture {
                     ),
                 ),
                 mcp_token_authenticator: None,
+                connectors: None,
                 session_read: None,
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),

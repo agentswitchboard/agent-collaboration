@@ -53,6 +53,7 @@ pub use pending_admission_claimer::{
 mod provider_start_facts;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
+mod registered_session_scope;
 #[cfg(test)]
 #[path = "provider_registration_recovery_test_fixture.rs"]
 mod registration_fixture;
@@ -92,6 +93,7 @@ pub use interactive_session_credentials::{
 };
 use local_approval_records::LocalApprovalRecordCache;
 pub use manual_title_ownership::{ManualTitleCheck, ManualTitleCheckError, ManualTitleOwnership};
+pub use registered_session_scope::RegisteredSessionScope;
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
 pub use remote_create_registration::{

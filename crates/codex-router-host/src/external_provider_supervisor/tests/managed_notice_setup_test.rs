@@ -24,6 +24,7 @@ async fn managed_notice_fixture(
         .await
         .unwrap();
     let record = ProviderSessionRecord {
+        account_profile_id: None,
         desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),

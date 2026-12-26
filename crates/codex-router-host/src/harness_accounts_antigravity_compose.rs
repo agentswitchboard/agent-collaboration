@@ -11,16 +11,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use switchboard_credential_custody::{CustodyStoreId, HeldVaultCustodyPort, SecretCustodyBackend};
+use switchboard_credential_custody::{CustodyStoreId, SecretCustodyBackend};
 
-pub(crate) type AntigravityAdapter =
-    AntigravityAccountAdapter<NativeAntigravityCli, HeldVaultCustodyPort>;
+pub(crate) type AntigravityAdapter = AntigravityAccountAdapter<NativeAntigravityCli>;
 
-pub(crate) type AntigravityCoordinator =
-    AntigravitySessionCoordinator<NativeAntigravityCli, HeldVaultCustodyPort>;
+pub(crate) type AntigravityCoordinator = AntigravitySessionCoordinator<NativeAntigravityCli>;
 
 /// The Host's runtime clock behind the adapter's chrono-free clock port.
-struct RuntimeClockPort(Arc<dyn RuntimeClock>);
+pub(crate) struct RuntimeClockPort(pub(crate) Arc<dyn RuntimeClock>);
 impl AntigravityClock for RuntimeClockPort {
     fn now_ms(&self) -> i64 {
         self.0.utc_now().timestamp_millis()
@@ -30,19 +28,11 @@ impl AntigravityClock for RuntimeClockPort {
     }
 }
 
-/// Host environment variables an Antigravity child may inherit, read at the composition root.
-pub(crate) fn antigravity_launch_ambient() -> Vec<(String, String)> {
-    antigravity_account_adapter::filter_launch_allowlist(
-        std::env::vars_os().filter_map(|(name, value)| {
-            Some((name.into_string().ok()?, value.into_string().ok()?))
-        }),
-    )
-}
-
 /// The adapter and its door fence, sharing the Host clock and the harness custody.
 pub(crate) fn compose_antigravity(
     root: &Path,
     default_gemini_dir: PathBuf,
+    ambient: Vec<(String, String)>,
     clock: Arc<dyn RuntimeClock>,
     custody: Arc<dyn SecretCustodyBackend>,
     store: CustodyStoreId,
@@ -55,11 +45,10 @@ pub(crate) fn compose_antigravity(
         NativeAntigravityCli::pending_provider_startup(
             clock.clone(),
             Duration::from_secs(10),
-            antigravity_launch_ambient(),
+            ambient,
         ),
         custody,
         store,
-        HeldVaultCustodyPort,
         clock.clone(),
     )
     .map_err(std::io::Error::other)?;

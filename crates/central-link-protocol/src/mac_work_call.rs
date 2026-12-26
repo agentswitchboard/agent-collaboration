@@ -1,6 +1,11 @@
 //! Rust-only projection of the Central calls a Mac can start as work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use crate::harness_accounts_mac_rpc::{
+    PublishMachineHarnessSnapshotRpc, RegisterMachineHandoffKeyRpc,
+    ReportMachineOnboardingChallengeRpc, ReportWorkspaceExtensionProjectionRpc,
+    SettleMachineOnboardingCeremonyRpc,
+};
 use std::fmt;
 
 use fleet_rpc::{CorrelatedRpc, Envelope, IndependentReplyRpc};
@@ -168,6 +173,11 @@ mac_work_calls! {
     ReadApprovalForSession(ReadApprovalForSessionRpc, IndependentCheck),
     DecideApprovalAsSession(DecideApprovalAsSessionRpc, IndependentCheck),
     PassOnApproval(PassOnApprovalForSessionRpc, IndependentCheck),
+    RegisterMachineHandoffKey(RegisterMachineHandoffKeyRpc, IndependentCheck),
+    PublishMachineHarnessSnapshot(PublishMachineHarnessSnapshotRpc, IndependentCheck),
+    ReportMachineOnboardingChallenge(ReportMachineOnboardingChallengeRpc, IndependentCheck),
+    SettleMachineOnboardingCeremony(SettleMachineOnboardingCeremonyRpc, IndependentCheck),
+    ReportWorkspaceExtensionProjection(ReportWorkspaceExtensionProjectionRpc, IndependentCheck),
     ReadMachineWorkspaces(ReadMachineWorkspacesRpc, IndependentCheck),
     CheckSessionStartEligibility(CheckSessionStartEligibilityRpc, CorrelatedCheck),
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
@@ -207,6 +217,21 @@ impl MacReplyExpectation {
             }
             CentralCall::PassOnApproval(request) => {
                 Check::PassOnApproval(IndependentCheck::from_request(request))
+            }
+            CentralCall::RegisterMachineHandoffKey(request) => {
+                Check::RegisterMachineHandoffKey(IndependentCheck::from_request(request))
+            }
+            CentralCall::PublishMachineHarnessSnapshot(request) => {
+                Check::PublishMachineHarnessSnapshot(IndependentCheck::from_request(request))
+            }
+            CentralCall::ReportMachineOnboardingChallenge(request) => {
+                Check::ReportMachineOnboardingChallenge(IndependentCheck::from_request(request))
+            }
+            CentralCall::SettleMachineOnboardingCeremony(request) => {
+                Check::SettleMachineOnboardingCeremony(IndependentCheck::from_request(request))
+            }
+            CentralCall::ReportWorkspaceExtensionProjection(request) => {
+                Check::ReportWorkspaceExtensionProjection(IndependentCheck::from_request(request))
             }
             CentralCall::ReadMachineWorkspaces(request) => {
                 Check::ReadMachineWorkspaces(IndependentCheck::from_request(request))
@@ -279,6 +304,11 @@ impl MacReplyExpectation {
             | CentralCall::EngineRepair(_)
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
+            | CentralCall::ListMachineHarnessSnapshots(_)
+            | CentralCall::SetMachineProfilePolicy(_)
+            | CentralCall::MachineOnboarding(_)
+            | CentralCall::ReadWorkspaceHarnessUsage(_)
+            | CentralCall::WorkspaceExtensions(_)
             | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::WorkspaceBot(_)
             | CentralCall::WorkspaceMembership(_)

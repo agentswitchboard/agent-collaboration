@@ -1,0 +1,2 @@
+INSERT INTO machine_onboarding_ceremonies(ceremony_id,organization_id,machine_id,enrollment_id,owner_person_id,harness,method,target_profile_id,profile_label,state,expires_at_ms,created_at,updated_at,router_run_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending_challenge',?10,?11,?11,?12) ON CONFLICT(organization_id,machine_id,harness)
+WHERE state IN ('pending_challenge','challenge_ready','envelope_relayed') DO NOTHING

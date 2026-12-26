@@ -1,10 +1,8 @@
 //! Isolated Antigravity (`agy`) profile homes, sealed Gemini API keys and per-door
 //! session fences.
 //!
-//! This crate owns every managed Antigravity `HOME`, every `agy` probe and every
-//! launch-environment decision. The Host only wires it and copies the resulting
-//! pure-data launch specification onto a provider launch. It never extracts the
-//! official CLI's Google OAuth tokens: `agy` keeps them inside the isolated home.
+//! Each profile owns an isolated Gemini directory. The CLI manages its OAuth
+//! tokens there, while API-key profiles authenticate over the ACP connection.
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -14,15 +12,17 @@ mod api_key;
 mod atomic_file;
 mod auth_status;
 mod cli_port;
+pub use cli_port::AntigravityBrowserLogin;
 mod clock;
 mod error;
 mod launch_spec;
 mod lifecycle;
-mod principal_binding;
+mod profile_compiler;
 mod profile_directory;
 mod quota;
 mod rfc3339;
 mod session_coordinator;
+mod skill_frontmatter;
 pub use session_coordinator::{AntigravitySessionCoordinator, AntigravitySessionPool};
 pub use switchboard_account_machines::RuntimeState;
 #[cfg(test)]
@@ -38,15 +38,40 @@ pub use cli_port::{AntigravityCliFuture, AntigravityCliPort, NativeAntigravityCl
 pub use clock::{AntigravityClock, ClockSleep};
 pub use error::AntigravityAdapterError;
 pub use launch_spec::{
-    AGY_FORCE_FILE_TOKEN_STORAGE_ENV, AntigravityCredentialSource, AntigravityLaunchSpec,
-    CommercialDeliveryKind, GATEWAY_BASE_URL_ENV, GEMINI_API_KEY_ENV,
-    GOOGLE_APPLICATION_CREDENTIALS_ENV, HOME_ENV, LAUNCH_ENV_ALLOWLIST, STRIPPED_ENV_PREFIXES,
-    STRIPPED_LAUNCH_ENV, filter_launch_allowlist, is_stripped_variable,
+    AGY_FORCE_FILE_TOKEN_STORAGE_ENV, AntigravityLaunchSpec, GEMINI_API_KEY_ENV,
+    STRIPPED_LAUNCH_ENV,
 };
 pub use lifecycle::{AntigravityDoorLifecycleOwner, AntigravityEpochLivenessHandle};
 pub use profile_directory::{
     AntigravityDirectoryLockGuard, AntigravityHomeManager, AntigravityProfileHome,
-    relative_path_between,
 };
 pub use quota::parse_agy_usage_json;
 pub use rfc3339::parse_rfc3339_unix_ms;
+
+/// Compile the local Gemini profile under its directory lock without opening credential custody.
+pub fn prepare_profile_home(
+    router_root: &std::path::Path,
+    default_home: std::path::PathBuf,
+    profile: &switchboard_account_contracts::AccountProfile,
+) -> Result<AntigravityProfileHome, AntigravityAdapterError> {
+    adapter::check_profile(profile)?;
+    AntigravityHomeManager::for_router_root(router_root, default_home)?
+        .prepare_profile_home(profile)
+}
+
+/// Sync a managed Gemini home under its profile lock and return each workspace's result.
+pub async fn sync_profile_home(
+    router_root: &std::path::Path,
+    default_gemini_dir: std::path::PathBuf,
+    profile: &switchboard_account_contracts::AccountProfile,
+    end: switchboard_account_contracts::WaitEnd,
+    clock: &dyn AntigravityClock,
+) -> Result<
+    switchboard_workspace_extensions::skill_projection::WorkspaceResults,
+    AntigravityAdapterError,
+> {
+    let sync = AntigravityHomeManager::for_router_root(router_root, default_gemini_dir)?
+        .sync_profile_with_retry(profile, end, clock)
+        .await?;
+    Ok(sync.workspaces)
+}

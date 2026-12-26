@@ -16,6 +16,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+pub mod harness_handoff;
 mod machine_grants;
 mod root_owner;
 mod session_approvals;

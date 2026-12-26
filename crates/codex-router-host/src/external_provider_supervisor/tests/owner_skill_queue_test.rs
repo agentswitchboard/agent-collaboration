@@ -28,6 +28,7 @@ async fn selected_skill_removed_while_fifo_waits_is_refused_without_a_provider_p
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),

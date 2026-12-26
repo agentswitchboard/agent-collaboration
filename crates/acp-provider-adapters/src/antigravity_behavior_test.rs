@@ -31,8 +31,12 @@ fn selected_option(offer: Value) -> Option<String> {
         ("router-coordination", "message_send"),
         ("router-workspace", "inbox_fetch"),
     ];
-    acp_client_runtime::router_mcp_tool_allowance_for_test(offer, &catalog, &AntigravityAcpBehavior)
-        .expect("valid ACP permission request")
+    acp_client_runtime::router_mcp_tool_allowance_for_test(
+        offer,
+        &catalog,
+        &AntigravityAcpBehavior::default(),
+    )
+    .expect("valid ACP permission request")
 }
 
 #[test]
@@ -70,7 +74,7 @@ fn dispatch_refuses_unrelated_or_missing_acp_kinds() {
 #[test]
 fn antigravity_steers_by_concurrent_prompt_not_the_router_extension() {
     assert_eq!(
-        AntigravityAcpBehavior.steer_wire(),
+        AntigravityAcpBehavior::default().steer_wire(),
         SteerWire::ConcurrentPrompt
     );
 }
@@ -78,7 +82,7 @@ fn antigravity_steers_by_concurrent_prompt_not_the_router_extension() {
 /// Oracle: real-session step 10 — agy advertises the `compact` slash command.
 #[test]
 fn compaction_is_the_compact_slash_command() {
-    let Ok(PreparedCompact::Prompt(content)) = AntigravityAcpBehavior.compact() else {
+    let Ok(PreparedCompact::Prompt(content)) = AntigravityAcpBehavior::default().compact() else {
         panic!("Antigravity compacts by its own command")
     };
 
@@ -92,7 +96,7 @@ fn compaction_is_the_compact_slash_command() {
 /// the ask-first `default` as fallback; never a run-everything mode.
 #[test]
 fn router_auto_is_antigravitys_own_auto_falling_back_to_default() {
-    let auto = AntigravityAcpBehavior.auto_permission_mode();
+    let auto = AntigravityAcpBehavior::default().auto_permission_mode();
 
     assert_eq!(auto.realized_by, Some("auto"));
     assert_eq!(auto.fallback, Some("default"));
@@ -100,7 +104,7 @@ fn router_auto_is_antigravitys_own_auto_falling_back_to_default() {
 
 #[test]
 fn slash_commands_pass_through_and_unclassified_skills_are_refused() {
-    let behavior: &dyn ProviderBehavior = &AntigravityAcpBehavior;
+    let behavior: &dyn ProviderBehavior = &AntigravityAcpBehavior::default();
     let content = vec![PromptContent::text("/review the diff".into()).expect("fixture text")];
 
     assert_eq!(
@@ -122,7 +126,7 @@ fn slash_commands_pass_through_and_unclassified_skills_are_refused() {
 #[test]
 fn antigravity_compiles_tool_schema_patterns_with_re2() {
     assert_eq!(
-        AntigravityAcpBehavior.mcp_tool_schema_patterns(),
+        AntigravityAcpBehavior::default().mcp_tool_schema_patterns(),
         acp_client_runtime::McpToolSchemaPatterns::Re2
     );
 }
@@ -305,9 +309,28 @@ fn dispatch_rejects_every_non_object_arguments_type() {
 }
 
 #[test]
+fn only_api_key_profiles_request_authentication_and_debug_redacts_the_key() {
+    use acp_client_runtime::ProviderInitializationAuthentication;
+    assert_eq!(
+        AntigravityAcpBehavior::default().initialization_authentication(),
+        ProviderInitializationAuthentication::NotRequested
+    );
+    let behavior = AntigravityAcpBehavior::with_api_key("synthetic-key-canary");
+    let auth = behavior.initialization_authentication();
+    assert!(!format!("{behavior:?} {auth:?}").contains("synthetic-key-canary"));
+    assert_eq!(
+        auth,
+        ProviderInitializationAuthentication::RequiredAgentMethodWithMeta {
+            method_id: "gemini-api-key",
+            meta: serde_json::Map::from_iter([("apiKey".into(), json!("synthetic-key-canary"))]),
+        }
+    );
+}
+
+#[test]
 fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
     use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};
-    let behavior = AntigravityAcpBehavior;
+    let behavior = AntigravityAcpBehavior::default();
     assert_eq!(
         [UnansweredAskKind::Permission, UnansweredAskKind::Question]
             .map(|ask| behavior.no_answer_carrier(ask)),
@@ -325,7 +348,7 @@ fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
                    running prompt is waiting for a permission or question answer; answer it or \
                    send session/cancel, then send this prompt again";
     let waits = |code, message: &str| {
-        AntigravityAcpBehavior.steer_error_means_waiting_for_answer(code, message)
+        AntigravityAcpBehavior::default().steer_error_means_waiting_for_answer(code, message)
     };
 
     assert!(waits(-32_603, refused));

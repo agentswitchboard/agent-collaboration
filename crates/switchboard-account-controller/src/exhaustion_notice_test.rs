@@ -3,24 +3,17 @@ use super::*;
 use switchboard_account_contracts::*;
 
 #[test]
-fn both_scopes_share_exact_time_capacity_and_load_details() {
+fn exhaustion_identifies_the_owner_and_reports_profile_auth_time_capacity_and_load() {
     let id = AccountProfileId::new_v7(1, [1; 10]);
     let key = String::from(id);
     let episode_id = ExhaustionEpisodeId::new_v7(2, [2; 10]);
     let event_id = AccountRouterHookEventId::new_v7(3, [3; 10]);
-    for eligibility in [
-        CredentialClass::Personal {
-            owner_person_id: key.parse().unwrap(),
-        },
-        CredentialClass::OrgCommercial {
-            organization_id: "org".into(),
-            workspace_id: key.parse().unwrap(),
-        },
-    ] {
+    let owner = String::from(AccountProfileId::new_v7(4, [4; 10]));
+    for auth_method in [HarnessAuthMethod::OAuth, HarnessAuthMethod::ApiKey] {
         let scope = ExhaustionScope {
             machine_id: key.parse().unwrap(),
             harness: AccountHarnessKind::Codex,
-            eligibility,
+            owner_person_id: owner.parse().unwrap(),
         };
         let load = ProfileLoadSnapshot {
             active_sessions: 2,
@@ -32,7 +25,8 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
         let profiles = vec![ProfileExhaustionBreakdown {
             profile_id: id,
             label: ProfileLabel::try_from("alpha".to_owned()).unwrap(),
-            credential: scope.eligibility.clone(),
+            owner_person_id: scope.owner_person_id.clone(),
+            auth_method,
             credit_policy: CreditUsagePolicy::Disallow,
             credits_summary: CreditsSummary::None,
             credits_blocked_by_policy: false,
@@ -48,12 +42,7 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
                 time_until_reset_ms: Some(750000),
             }],
         }];
-        let error = SelectionError::NoHealthyProfile {
-            per_profile_reasons: Default::default(),
-            per_profile_breakdowns: profiles.clone(),
-            earliest_reset_at_ms: Some(750005),
-            time_until_earliest_reset_ms: Some(750000),
-        };
+        let error = SelectionError::from_breakdowns(profiles.clone(), Some(750005), 5);
         let event = Event::AllAccountsExhausted {
             event_id,
             episode_id,
@@ -77,11 +66,12 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
         );
         for expected in [
             &String::from(episode_id),
-            &format!("{:?}", scope.eligibility),
+            &format!("owner_person_id={owner}"),
+            &format!("auth_method={auth_method:?}"),
             "earliest_reset_at_ms=750005",
             "time_until_earliest_reset_ms=750000 (12m30s)",
             "alpha",
-            "BelowWeeklyQuotaFloor",
+            "weekly quota floor",
             "remaining_bps=1234 (12.34%)",
             "window_minutes=10080",
             "reset_at_ms=750005",
@@ -108,14 +98,16 @@ fn both_scopes_share_exact_time_capacity_and_load_details() {
 }
 
 #[test]
-fn only_the_human_refusal_offers_a_paid_credit_command() {
+fn paid_credit_refusals_keep_usage_details_without_commands_or_profile_ids() {
     let id = AccountProfileId::new_v7(1, [1; 10]);
     let scope = ExhaustionScope {
-        machine_id: String::from(id).parse().unwrap(),
+        machine_id: String::from(AccountProfileId::new_v7(2, [3; 10]))
+            .parse()
+            .unwrap(),
         harness: AccountHarnessKind::Codex,
-        eligibility: CredentialClass::Personal {
-            owner_person_id: String::from(id).parse().unwrap(),
-        },
+        owner_person_id: String::from(AccountProfileId::new_v7(2, [4; 10]))
+            .parse()
+            .unwrap(),
     };
     for (credits_summary, expected) in [
         (CreditsSummary::Unlimited, "unlimited credits available"),
@@ -133,7 +125,8 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
         let profiles = vec![ProfileExhaustionBreakdown {
             profile_id: id,
             label: "paid".to_owned().try_into().unwrap(),
-            credential: scope.eligibility.clone(),
+            owner_person_id: scope.owner_person_id.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
             reason: ProfileIneligibilityReason::CreditsBlockedByPolicy,
             credit_policy: CreditUsagePolicy::Disallow,
             credits_summary,
@@ -144,12 +137,7 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
         }];
         let human = format_human_exhaustion_refusal(
             &scope,
-            &SelectionError::NoHealthyProfile {
-                per_profile_reasons: Default::default(),
-                per_profile_breakdowns: profiles.clone(),
-                earliest_reset_at_ms: Some(1100),
-                time_until_earliest_reset_ms: Some(1000),
-            },
+            &SelectionError::from_breakdowns(profiles.clone(), Some(1100), 100),
         );
         let agent = format_exhaustion_notice(&Event::AllAccountsExhausted {
             event_id: AccountRouterHookEventId::new_v7(2, [2; 10]),
@@ -174,11 +162,114 @@ fn only_the_human_refusal_offers_a_paid_credit_command() {
                 assert!(text.contains(fragment), "{text}");
             }
         }
-        assert!(agent.contains("owner approval required in Switchboard UI or CLI"));
-        assert!(!agent.contains("credit-policy"));
-        assert!(human.contains(&format!(
-            "codex-router harness-account credit-policy {} allow",
-            String::from(id)
-        )));
+        for text in [&agent, &human] {
+            assert!(text.contains("Ask the owner to allow credits"));
+            assert!(!text.contains("credit-policy") && !text.contains(&String::from(id)));
+        }
     }
+}
+
+#[test]
+fn only_nonempty_allowance_failures_describe_an_exhausted_pool() {
+    use ProfileIneligibilityReason as R;
+    let id = |seed| AccountProfileId::new_v7(1, [seed; 10]);
+    let scope = ExhaustionScope {
+        machine_id: String::from(id(3)).parse().unwrap(),
+        owner_person_id: String::from(id(4)).parse().unwrap(),
+        harness: AccountHarnessKind::Claude,
+    };
+    let row = |seed, reason| ProfileExhaustionBreakdown {
+        profile_id: id(seed),
+        label: format!("profile-{seed}").try_into().unwrap(),
+        owner_person_id: scope.owner_person_id.clone(),
+        auth_method: HarnessAuthMethod::OAuth,
+        credit_policy: CreditUsagePolicy::Disallow,
+        credits_summary: CreditsSummary::None,
+        credits_blocked_by_policy: reason == R::CreditsBlockedByPolicy,
+        weekly_quota_floor_bps: None,
+        reason,
+        load: Default::default(),
+        windows: vec![],
+    };
+    let large = SelectionError::from_breakdowns(
+        (1..=80).map(|n| row(n, R::ReauthRequired)).collect(),
+        None,
+        0,
+    );
+    let bounded = format_human_exhaustion_refusal(&scope, &large);
+    assert!(
+        bounded.len() <= 4096
+            && bounded.contains("sign in again")
+            && bounded.ends_with("remaining accounts.")
+    );
+    let excluded = [
+        R::Disabled,
+        R::Draining,
+        R::Retired,
+        R::OwnerMismatch,
+        R::HarnessMismatch,
+    ];
+    let unavailable = [
+        R::SignedOut,
+        R::PrincipalMismatch,
+        R::ReauthRequired,
+        R::AuthUnavailable,
+        R::QuotaUnavailable,
+        R::RuntimeUnhealthy,
+    ];
+    let allowance = [
+        R::OrdinaryUsageDisallowed,
+        R::SpendControlReached,
+        R::RateLimitReached,
+        R::BucketExhausted,
+        R::CooldownActive,
+        R::BelowWeeklyQuotaFloor,
+        R::CreditsBlockedByPolicy,
+    ];
+    for reason in excluded.into_iter().chain(unavailable).chain(allowance) {
+        let pinned = switchboard_account_machines::PinnedProfileError {
+            profile_id: id(1),
+            reason,
+        };
+        let message = pinned.to_string();
+        assert!(message.contains(&format!("{reason:?}")));
+        assert_eq!(
+            message.starts_with("Pinned account exhausted"),
+            allowance.contains(&reason)
+        );
+        for sibling in [false, true] {
+            let mut rows = vec![row(1, reason)];
+            if sibling {
+                rows.push(row(2, R::RateLimitReached));
+            }
+            let error = SelectionError::from_breakdowns(rows, None, 0);
+            let exhausted = allowance.contains(&reason) || (sibling && excluded.contains(&reason));
+            if let SelectionError::Exhausted(pool) = &error {
+                assert_eq!(
+                    pool.blocked_accounts().count(),
+                    usize::from(sibling) + usize::from(allowance.contains(&reason))
+                );
+            }
+            let text = format_human_exhaustion_refusal(&scope, &error);
+            assert_eq!(
+                matches!(error, SelectionError::Exhausted(_)),
+                exhausted,
+                "{reason:?}"
+            );
+            assert_eq!(text.contains("All accounts exhausted"), exhausted);
+            assert_eq!(text.starts_with("No account can be used now"), !exhausted);
+            if !exhausted {
+                assert!(
+                    text.contains("profile-1")
+                        && !text.contains("reason=")
+                        && !text.contains("profile_id="),
+                    "{text}"
+                );
+            }
+        }
+    }
+    assert!(matches!(
+        SelectionError::from_breakdowns(vec![], None, 0),
+        SelectionError::NoneAvailable(_)
+    ));
 }

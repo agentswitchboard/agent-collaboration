@@ -1,0 +1,48 @@
+{
+  "resultType": "complete",
+  "ttlMs": 0,
+  "cacheScope": "private",
+  "tools": [
+    {
+      "name": "search_tools",
+      "description": "Search this workspace’s connected tools by keyword. Returns the best matches by name and description.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Words describing the tool you need." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "describe_tool",
+      "description": "Describe one tool found by search_tools, including its input schema.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "The <alias>__<tool> name." }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "call_tool",
+      "description": "Call one tool found by search_tools with its arguments.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "The <alias>__<tool> name." },
+          "arguments": {
+            "type": "object",
+            "description": "Arguments matching the tool input schema."
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

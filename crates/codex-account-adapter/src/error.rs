@@ -3,29 +3,25 @@ use workspace_ids::SessionRef;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodexAdapterError {
-    #[error("Switchboard requires the personal profile owner")]
-    PersonalCrossPersonForbidden,
-    #[error("Switchboard requires an isolated Codex profile")]
-    DefaultHomeProtected,
-    #[error("Switchboard commercial vault is unavailable")]
-    HeldVaultSeamUnavailable,
-    #[error("Switchboard requires an active commercial lease")]
-    CommercialLeaseInactive,
-    #[error("Switchboard commercial lease expired")]
-    CommercialLeaseExpired,
-    #[error("Switchboard refused the commercial credential delivery")]
-    InvalidCommercialDelivery,
+    #[error(transparent)]
+    Busy(#[from] switchboard_account_contracts::BusyAccounts),
+    #[error("profile owner does not match requester")]
+    OwnerMismatch,
+    #[error("authentication method does not match the Codex profile")]
+    UnsupportedAuthMethod,
+    #[error(
+        "Codex login outcome unknown for profile {profile_id:?}, check the profile before retrying"
+    )]
+    LoginOutcomeUnknown { profile_id: AccountProfileId },
     #[error("socket path has {length} bytes, maximum {limit}")]
     SocketPathTooLong { length: usize, limit: usize },
     #[error("invalid profile directory: {reason}")]
     InvalidProfileDirectory { reason: &'static str },
-    #[error("default home cannot be removed")]
-    DefaultHomeRemovalForbidden,
-    #[error("explicit default home confirmation required")]
-    DefaultHomeConfirmationRequired,
-    #[error("host lock held")]
-    HostLockHeld,
-    #[error("directory lock busy")]
+    #[error("invalid Codex profile configuration")]
+    InvalidConfig,
+    #[error("workspace skill sync failed")]
+    WorkspaceSyncFailed,
+    #[error("profile directory is locked")]
     DirectoryLockBusy,
     #[error("authentication token injection refused")]
     ForbiddenAuthTokenInjection,
@@ -55,19 +51,16 @@ impl From<CodexAdapterError> for AdapterPortError {
     fn from(error: CodexAdapterError) -> Self {
         use CodexAdapterError as E;
         match error {
-            E::PersonalCrossPersonForbidden
-            | E::DefaultHomeProtected
-            | E::ForbiddenAuthTokenInjection
-            | E::DefaultHomeRemovalForbidden => Self::NotSupported,
-            E::HeldVaultSeamUnavailable
-            | E::CommercialLeaseExpired
-            | E::CommercialLeaseInactive
-            | E::InvalidCommercialDelivery
+            E::Busy(reason) => Self::Busy(reason),
+            E::DirectoryLockBusy => Self::Unavailable,
+            E::OwnerMismatch | E::UnsupportedAuthMethod | E::ForbiddenAuthTokenInjection => {
+                Self::NotSupported
+            }
+            E::LoginOutcomeUnknown { .. }
             | E::SocketPathTooLong { .. }
             | E::InvalidProfileDirectory { .. }
-            | E::DefaultHomeConfirmationRequired
-            | E::HostLockHeld
-            | E::DirectoryLockBusy
+            | E::InvalidConfig
+            | E::WorkspaceSyncFailed
             | E::ProtocolViolation { .. }
             | E::TransportUnavailable
             | E::RequestTimedOut

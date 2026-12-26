@@ -111,11 +111,11 @@ impl FixtureAgent {
                     "antigravity-acp-agent.ts",
                     vec!["reactive".to_owned(), receipt],
                 ),
-                Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+                Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
             ),
             Self::AskOpen => (
                 super::agent_output::ask_open_agent(&output_signal_path(Path::new(&receipt))),
-                Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+                Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
             ),
             Self::HeldQueue | Self::FinishesDespiteStop => (
                 super::agent_output::held_output_agent(
@@ -618,6 +618,7 @@ async fn record_session(
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: session.clone(),

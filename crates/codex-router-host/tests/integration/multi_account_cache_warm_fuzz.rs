@@ -47,7 +47,7 @@ macro_rules! start_history {
                         child,
                         policy,
                         sink,
-                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
                         clock,
                     ),
                 )

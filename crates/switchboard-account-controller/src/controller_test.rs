@@ -10,9 +10,9 @@ use std::{
 use switchboard_account_contracts::{
     AccountHarnessKind as Harness, AccountProfile, AccountProfileId as Id, AccountProfileStorePort,
     AccountRouterHookEvent as Event, AccountRouterHookPort, AdapterPortError as Error,
-    CredentialClass, ExhaustionScope, ObservationId, PersonId, ProfileAdminStatus as Admin,
-    ProfileHomeKind, ProfileIneligibilityReason as Reason, ProfileLabel, ProfileQuotaHealth,
-    QuotaRunRateObservation as Observation, QuotaUpdateKind as Kind, QuotaWindow,
+    ExhaustionScope, HarnessAuthMethod, ObservationId, PersonId, ProfileAdminStatus as Admin,
+    ProfileIneligibilityReason as Reason, ProfileLabel, ProfileQuotaHealth,
+    QuotaRunRateObservation as Observation, QuotaUpdateKind as Kind, QuotaWindow, RunRateSpan,
     SessionPinStorePort, WeeklyQuotaFloorBps,
 };
 use switchboard_account_machines::{AccountHealthEffect, PrincipalHealth, SelectionError};
@@ -29,6 +29,7 @@ struct Fixture {
     samples: Mutex<Vec<(Id, Observation)>>,
     events: Mutex<Vec<Event>>,
     probe_errors: Mutex<BTreeMap<Id, Error>>,
+    held: Mutex<BTreeMap<Id, Arc<tokio::sync::Notify>>>,
     runtime_override: Mutex<BTreeMap<Id, RuntimeOverride>>,
     probes: AtomicU64,
     entropy_failure: AtomicBool,
@@ -126,19 +127,36 @@ impl AccountProfileStorePort for Ports {
         samples.drain(..count);
         Ok((before - samples.len()) as u64)
     }
-    async fn load_run_rate_observations(
+    async fn load_run_rate_span(
         &self,
         id: Id,
-        since: i64,
-    ) -> Result<Vec<Observation>, Error> {
-        Ok(self
-            .0
-            .samples
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(key, o)| (*key == id && o.observed_at_ms >= since).then_some(*o))
-            .collect())
+        minutes: u32,
+        reset: i64,
+        now: i64,
+    ) -> Result<Option<RunRateSpan>, Error> {
+        let samples = self.0.samples.lock().unwrap();
+        let start = reset.saturating_sub(i64::from(minutes) * 60_000).max(0);
+        let mut matching = samples.iter().filter_map(|(key, o)| {
+            (*key == id
+                && o.window_minutes == minutes
+                && o.reset_at_ms == reset
+                && (start..=now).contains(&o.observed_at_ms))
+            .then_some(*o)
+        });
+        let Some(first) = matching.clone().min_by_key(|o| o.observed_at_ms) else {
+            return Ok(None);
+        };
+        let last = matching
+            .clone()
+            .max_by_key(|o| o.observed_at_ms)
+            .unwrap_or(first);
+        Ok(Some(RunRateSpan {
+            first,
+            last,
+            has_middle: matching.any(|o| {
+                first.observed_at_ms < o.observed_at_ms && o.observed_at_ms < last.observed_at_ms
+            }),
+        }))
     }
 }
 impl SessionPinStorePort for Ports {
@@ -183,6 +201,20 @@ struct SixthHarness {
     fixture: Arc<Fixture>,
 }
 impl AccountAdapterRegistry for SixthHarness {
+    async fn observe_profile_wait<F: Future + Send>(
+        &self,
+        id: Id,
+        waiting: Arc<tokio::sync::Notify>,
+        _end: switchboard_account_contracts::WaitEnd,
+        probe: F,
+    ) -> F::Output {
+        let held = self.fixture.held.lock().unwrap().get(&id).cloned();
+        if let Some(release) = held {
+            waiting.notify_one();
+            release.notified().await;
+        }
+        probe.await
+    }
     async fn runtime_status(&self, profile: &AccountProfile) -> Result<RuntimeStatus, Error> {
         self.fixture.probes.fetch_add(1, Ordering::Relaxed);
         if matches!(profile.admin_status, Admin::Disabled | Admin::Retired) {
@@ -211,7 +243,7 @@ impl AccountAdapterRegistry for SixthHarness {
             .unwrap()
             .get(&profile.profile_id)
         {
-            return Err(*error);
+            return Err(error.clone());
         }
         Ok(quota(self.initial_used))
     }
@@ -270,9 +302,7 @@ fn scope(owner: u8) -> (PersonId, ExhaustionScope) {
         ExhaustionScope {
             machine_id: String::from(Id::new_v7(2, [1; 10])).parse().unwrap(),
             harness: Harness::Codex,
-            eligibility: CredentialClass::Personal {
-                owner_person_id: person,
-            },
+            owner_person_id: person,
         },
     )
 }
@@ -283,14 +313,23 @@ fn session(scope: &ExhaustionScope, name: &str) -> SessionRef {
     }
 }
 async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
+    add_profile_with_auth(ports, scope, key, HarnessAuthMethod::OAuth).await
+}
+async fn add_profile_with_auth(
+    ports: &Ports,
+    scope: &ExhaustionScope,
+    key: u8,
+    auth_method: HarnessAuthMethod,
+) -> Id {
     let id = Id::new_v7(u64::from(key), [key; 10]);
     ports
         .save_profile(&AccountProfile {
             profile_id: id,
             harness: scope.harness,
             label: ProfileLabel::try_from(key.to_string()).unwrap(),
-            home: ProfileHomeKind::ManagedIsolated,
-            credential: scope.eligibility.clone(),
+            owner_person_id: scope.owner_person_id.clone(),
+            auth_method,
+            local_principal_digest: None,
             admin_status: Admin::Enabled,
             principal_slot_id: None,
             credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
@@ -305,8 +344,14 @@ async fn add(ports: &Ports, scope: &ExhaustionScope, key: u8) -> Id {
 
 #[path = "cache_warm_test.rs"]
 mod cache_warm_tests;
+#[path = "live_turn_policy_test.rs"]
+mod live_turn_policy_tests;
 #[path = "pool_status_test.rs"]
 mod pool_status_tests;
+#[path = "quota_refresh_test.rs"]
+mod quota_refresh_tests;
+#[path = "selection_probe_test.rs"]
+mod selection_probe_tests;
 
 #[path = "harness_binding_test.rs"]
 mod harness_binding_tests;
@@ -676,130 +721,6 @@ fn personal_pool<'a>(person: &'a PersonId, own: &'a ExhaustionScope) -> PoolRequ
 }
 
 #[tokio::test]
-async fn failed_probe_is_local_to_one_profile_during_selection_and_observation() {
-    let ports = Ports::default();
-    let (person, own) = scope(1);
-    let req = personal_pool(&person, &own);
-    let unavailable = add(&ports, &own, 1).await;
-    let healthy = add(&ports, &own, 2).await;
-    ports
-        .0
-        .probe_errors
-        .lock()
-        .unwrap()
-        .insert(unavailable, Error::Unavailable);
-    let ctrl = controller(&ports, 0);
-    let target = session(&own, "healthy-sibling");
-    let (winner, _guard) = ctrl
-        .select_and_pin_new_session(&req, &target, None, true)
-        .await
-        .unwrap();
-    assert_eq!(winner, healthy);
-    assert_eq!(ports.pinned_profile(&target).await.unwrap(), Some(healthy));
-    ctrl.observe_quota(&req, healthy, quota(25), Kind::AuthoritativeFull, true)
-        .await
-        .unwrap();
-    assert_eq!(ports.0.samples.lock().unwrap().len(), 1);
-    assert!(ports.0.events.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn failed_probes_report_each_profile_and_allow_a_later_retry() {
-    let ports = Ports::default();
-    let (person, own) = scope(1);
-    let req = personal_pool(&person, &own);
-    let ids = [add(&ports, &own, 1).await, add(&ports, &own, 2).await];
-    ports
-        .0
-        .probe_errors
-        .lock()
-        .unwrap()
-        .extend(ids.map(|id| (id, Error::Unavailable)));
-    let ctrl = controller(&ports, 0);
-    let target = session(&own, "retry");
-    let Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
-        per_profile_reasons,
-        earliest_reset_at_ms,
-        ..
-    })) = ctrl
-        .select_and_pin_new_session(&req, &target, None, true)
-        .await
-    else {
-        panic!("expected scoped selection refusal");
-    };
-    assert_eq!(
-        per_profile_reasons,
-        BTreeMap::from(ids.map(|id| (id, Reason::QuotaUnavailable)))
-    );
-    assert_eq!(earliest_reset_at_ms, None);
-    assert_eq!(ports.pinned_profile(&target).await.unwrap(), None);
-    {
-        let events = ports.0.events.lock().unwrap();
-        let [
-            Event::AllAccountsExhausted {
-                per_profile_breakdowns,
-                ..
-            },
-        ] = events.as_slice()
-        else {
-            panic!("missing exhaustion hook")
-        };
-        assert_eq!(per_profile_breakdowns.len(), 2);
-        assert!(
-            per_profile_breakdowns
-                .iter()
-                .all(|b| b.reason == Reason::QuotaUnavailable && b.windows.is_empty())
-        );
-    }
-    ports.0.probe_errors.lock().unwrap().remove(&ids[1]);
-    assert_eq!(
-        ctrl.select_and_pin_new_session(&req, &target, None, true)
-            .await
-            .unwrap()
-            .0,
-        ids[1]
-    );
-}
-
-#[tokio::test]
-async fn unsupported_probe_allows_a_session_until_an_explicit_429() {
-    let ports = Ports::default();
-    let (person, own) = scope(1);
-    let req = personal_pool(&person, &own);
-    let id = add(&ports, &own, 1).await;
-    ports
-        .0
-        .probe_errors
-        .lock()
-        .unwrap()
-        .insert(id, Error::NotSupported);
-    let ctrl = controller(&ports, 0);
-    let target = session(&own, "unmetered");
-    assert_eq!(
-        ctrl.select_and_pin_new_session(&req, &target, None, true)
-            .await
-            .unwrap()
-            .0,
-        id
-    );
-    let blocked = ProfileQuotaHealth {
-        observed_at_ms: 100,
-        rate_limit_reached_type: Some(
-            switchboard_account_contracts::RateLimitReachedType::AccountQuota,
-        ),
-        ..Default::default()
-    };
-    ctrl.observe_quota(&req, id, blocked, Kind::SparseIncremental, true)
-        .await
-        .unwrap();
-    assert!(matches!(
-        ctrl.select_and_pin_new_session(&req, &session(&own, "after-429"), None, true)
-            .await,
-        Err(ControllerError::Selection(_))
-    ));
-}
-
-#[tokio::test]
 async fn hook_failure_keeps_selection_details_and_retries_the_exhaustion_notice() {
     let ports = Ports::default();
     let (person, own) = scope(1);
@@ -813,12 +734,7 @@ async fn hook_failure_keeps_selection_details_and_retries_the_exhaustion_notice(
             ctrl.select_and_pin_new_session(&req, &target, None, true)
                 .await,
             Err(ControllerError::Selection(
-                SelectionError::NoHealthyProfile {
-                    earliest_reset_at_ms: Some(1100),
-                    time_until_earliest_reset_ms: Some(1000),
-                    ..
-                }
-            ))
+                SelectionError::Exhausted(pool))) if pool.details().earliest_reset_at_ms == Some(1100) && pool.details().time_until_earliest_reset_ms == Some(1000)
         ));
         assert_eq!(ports.0.events.lock().unwrap().len(), expected_count);
     }
@@ -973,3 +889,6 @@ async fn selection_after_floor_clear_rearms_the_next_episode() {
     assert_eq!(first, recovered);
     assert_ne!(first, second);
 }
+
+#[path = "login_state_test.rs"]
+mod login_state_tests;

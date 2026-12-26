@@ -220,6 +220,20 @@ pub(crate) fn channel(ended: CancellationToken) -> (MacCallSender, MacCallReceiv
 }
 
 impl MacCallSender {
+    pub(crate) fn harness_run(
+        &self,
+        kind: Option<MacCallKind>,
+    ) -> Result<RouterRunId, collaboration_central_core::harness_transport::TargetUnavailable> {
+        use collaboration_central_core::harness_transport::TargetUnavailable;
+        let state = self.calls.state();
+        if kind.is_some_and(|k| !state.delivery.handles(k)) {
+            return Err(TargetUnavailable::Unsupported);
+        }
+        state
+            .bound_run
+            .clone()
+            .ok_or(TargetUnavailable::Unsupported)
+    }
     pub(crate) fn same_socket(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.calls, &other.calls)
     }

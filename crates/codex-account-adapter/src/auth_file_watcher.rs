@@ -6,7 +6,13 @@ use rustix::fs::{Mode, OFlags, open};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
-use std::{fmt, fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    fmt,
+    fs::{File, Metadata},
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
 use vendor_protocol::codex::Account;
 use zeroize::Zeroizing;
 
@@ -51,7 +57,7 @@ fn failed(reason: &'static str) -> Error {
     Error::AdoptionFailed { reason }
 }
 
-pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Error> {
+fn read_private_auth(path: &Path) -> Result<(Zeroizing<Vec<u8>>, Metadata), Error> {
     check_auth_path(path)?;
     let file = File::from(
         open(
@@ -62,7 +68,11 @@ pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Er
         .map_err(|_| failed("cannot open auth file"))?,
     );
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 1_048_576 {
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o7777 != 0o600
+        || meta.len() > 1_048_576
+    {
         return Err(failed("invalid auth file"));
     }
     // Allocate the full bound up front so growth cannot discard an unwiped allocation.
@@ -71,7 +81,49 @@ pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Er
     if bytes.len() > MAX_AUTH_BYTES {
         return Err(failed("oversized auth file"));
     }
+    Ok((bytes, meta))
+}
+
+pub fn read_auth_file_fingerprint(path: &Path) -> Result<AuthFileFingerprint, Error> {
+    let (bytes, _metadata) = read_private_auth(path)?;
     fingerprint_document(&bytes)
+}
+
+#[derive(Deserialize)]
+struct ApiKeyDocument<'a> {
+    #[serde(borrow)]
+    auth_mode: Option<&'a str>,
+    #[serde(rename = "OPENAI_API_KEY")]
+    api_key: &'a str,
+    tokens: Option<serde::de::IgnoredAny>,
+}
+
+fn check_api_key_document(bytes: &[u8], expected: Option<&str>) -> Result<(), Error> {
+    let document: ApiKeyDocument<'_> =
+        serde_json::from_slice(bytes).map_err(|_| failed("invalid API key file"))?;
+    if document.tokens.is_some()
+        || document
+            .auth_mode
+            .is_some_and(|mode| !matches!(mode, "apikey" | "apiKey" | "api_key" | "api-key"))
+        || crate::wire::validate_api_key(document.api_key).is_err()
+        || expected.is_some_and(|key| key != document.api_key)
+    {
+        return Err(failed("unexpected API key file"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_api_key_file(
+    path: std::path::PathBuf,
+    expected: Option<Zeroizing<String>>,
+) -> Result<Metadata, Error> {
+    tokio::task::spawn_blocking(move || {
+        let (bytes, metadata) = read_private_auth(&path)?;
+        check_api_key_document(&bytes, expected.as_ref().map(|key| key.as_str()))?;
+        Ok(metadata)
+    })
+    .await
+    .map_err(|_| failed("auth read interrupted"))?
 }
 
 fn fingerprint_document(bytes: &[u8]) -> Result<AuthFileFingerprint, Error> {

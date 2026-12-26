@@ -51,7 +51,7 @@ impl HostConversationFixture {
             clock,
             custody,
             launch,
-            Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+            Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
             "antigravity-local",
             ProviderKind::Antigravity,
         )

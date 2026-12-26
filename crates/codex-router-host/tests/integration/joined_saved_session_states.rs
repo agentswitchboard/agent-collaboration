@@ -217,6 +217,7 @@ impl MacSessions {
             .unwrap();
         let (request, prepared) = self.registration.prepare_start(admitted).await.unwrap();
         let launch = prepared.with_record(move |target, updated_at_ms| ProviderSessionRecord {
+            account_profile_id: None,
             antigravity_account_id: (String::from(target.endpoint.endpoint_id.clone())
                 == "antigravity-local")
                 .then(|| "019f0000-0000-7000-8000-00000000da07".parse().unwrap()),

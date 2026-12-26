@@ -371,6 +371,16 @@ impl ProviderOperationStore {
 }
 
 impl ProviderOperationStore {
+    pub async fn saved_session_path(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<
+        Option<switchboard_session_store_contracts::SavedSessionPath>,
+        ProviderOperationStoreError,
+    > {
+        account_profile_pin::read_path(&mut self.connection, target).await
+    }
+
     pub async fn account_profile_pin(
         &mut self,
         target: &SessionRef,

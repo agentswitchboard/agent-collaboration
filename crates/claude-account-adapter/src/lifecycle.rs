@@ -417,7 +417,6 @@ impl ClaudeDoorLifecycleOwner {
     /// The boot worker for this epoch initialized: the door becomes ready. Only a
     /// create specification for the door's own home and current epoch confirms it.
     pub fn confirm_startup_door(&mut self, spec: &ClaudeLaunchSpec) -> Result<(), Error> {
-        spec.check_lease(self.now_ms())?;
         let epoch = spec.epoch;
         let door = self.door_mut(spec.profile_id)?;
         if spec.mode != LaunchMode::Create || !spec.matches_home(&door.home) {
@@ -497,7 +496,6 @@ impl ClaudeDoorLifecycleOwner {
         if self.sessions.get(session) != Some(&prepared) {
             return Err(fenced(session, profile_id));
         }
-        spec.check_lease(self.now_ms())?;
         let mode_matches = match &spec.mode {
             LaunchMode::Create => true,
             LaunchMode::RestorePinned { session: expected } => expected == session,
@@ -686,7 +684,6 @@ impl ClaudeDoorLifecycleOwner {
             session: session.clone(),
         };
         let spec = build(mode.clone())?;
-        spec.check_lease(self.now_ms())?;
         if spec.epoch != epoch || spec.mode != mode || !spec.matches_home(&home) {
             return Err(fenced(session, profile_id));
         }

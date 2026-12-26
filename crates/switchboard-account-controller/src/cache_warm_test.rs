@@ -57,19 +57,24 @@ async fn cache_warm_preserves_load_and_refuses_an_unavailable_pin_without_failov
 }
 
 #[tokio::test]
-async fn stored_warm_pin_checks_only_its_own_door_for_both_credential_classes() {
-    for commercial in [false, true] {
+async fn stored_warm_pin_checks_only_the_pinned_profile_for_each_auth_method() {
+    for auth_method in [
+        HarnessAuthMethod::OAuth,
+        HarnessAuthMethod::SetupToken,
+        HarnessAuthMethod::ApiKey,
+    ] {
         let ports = Ports::default();
         let (owner, mut own) = scope(1);
-        if commercial {
-            own.eligibility = CredentialClass::OrgCommercial {
-                organization_id: "fixture".into(),
-                workspace_id: String::from(Id::new_v7(1, [2; 10])).parse().unwrap(),
-            };
-        }
+        own.harness = Harness::Claude;
         let ctrl = controller(&ports, 0);
         let session = session(&own, "warm");
-        let a = add(&ports, &own, 3).await;
+        ports
+            .0
+            .session_harnesses
+            .lock()
+            .unwrap()
+            .insert(session.clone(), own.harness);
+        let a = add_profile_with_auth(&ports, &own, 3, auth_method).await;
         let b = add(&ports, &own, 4).await;
         let warm = || ctrl.acquire_cache_warm_pin_for_pinned(&own.machine_id, &session);
         assert!(warm().await.unwrap().is_none());
@@ -80,19 +85,20 @@ async fn stored_warm_pin_checks_only_its_own_door_for_both_credential_classes() 
             Err(ControllerError::OutsideScope)
         ));
         ports.pin_if_absent(&session, a).await.unwrap();
-        let assert_neutral = || {
+        let assert_warm_effects = |expected: Option<Event>| {
             for id in [a, b] {
                 assert_eq!(ctrl.load_snapshot_for(id).unwrap(), Default::default())
             }
-            assert!(ports.0.events.lock().unwrap().is_empty());
+            let events = std::mem::take(&mut *ports.0.events.lock().unwrap());
+            assert_eq!(events, expected.as_slice());
             assert!(ports.0.samples.lock().unwrap().is_empty());
         };
-        let assert_refused = async |reason| {
+        let assert_refused = async |reason, expected| {
             assert!(
                 matches!(warm().await,Err(ControllerError::Pinned(err)) if err.profile_id==a && err.reason==reason),
                 "{reason:?}"
             );
-            assert_neutral();
+            assert_warm_effects(expected);
         };
         ports
             .0
@@ -100,51 +106,70 @@ async fn stored_warm_pin_checks_only_its_own_door_for_both_credential_classes() 
             .lock()
             .unwrap()
             .insert(a, Error::Unavailable);
-        assert_refused(Reason::QuotaUnavailable).await;
+        assert_refused(Reason::QuotaUnavailable, None).await;
         ports.0.probe_errors.lock().unwrap().clear();
         let (id, _guard) = warm().await.unwrap().unwrap();
         assert_eq!(id, a);
-        assert_neutral();
+        assert_warm_effects(None);
         for (status, reason) in [
             (Admin::Draining, Reason::Draining),
             (Admin::Disabled, Reason::Disabled),
             (Admin::Retired, Reason::Retired),
         ] {
             ctrl.set_admin_status(a, status).await.unwrap();
-            assert_refused(reason).await;
+            assert_refused(reason, None).await;
         }
         ctrl.set_admin_status(a, Admin::Enabled).await.unwrap();
-        for (principal, alive, cooldown, reason) in [
-            (PrincipalHealth::SignedOut, true, None, Reason::SignedOut),
+        for (principal, alive, cooldown, reason, expected) in [
+            (
+                PrincipalHealth::SignedOut,
+                true,
+                None,
+                Reason::SignedOut,
+                None,
+            ),
             (
                 PrincipalHealth::ReauthRequired,
                 true,
                 None,
                 Reason::ReauthRequired,
+                Some(Event::AccountNeedsSignIn {
+                    harness: Harness::Claude,
+                    profile_id: a,
+                    label: ProfileLabel::try_from("3".to_owned()).unwrap(),
+                    reason: Reason::ReauthRequired,
+                }),
             ),
             (
                 PrincipalHealth::PrincipalMismatch,
                 true,
                 None,
                 Reason::PrincipalMismatch,
+                None,
             ),
             (
                 PrincipalHealth::Unavailable,
                 true,
                 None,
                 Reason::AuthUnavailable,
+                None,
             ),
             (
                 PrincipalHealth::Authenticated,
                 false,
                 None,
                 Reason::RuntimeUnhealthy,
+                Some(Event::AccountSignedIn {
+                    harness: Harness::Claude,
+                    profile_id: a,
+                }),
             ),
             (
                 PrincipalHealth::Authenticated,
                 true,
                 Some(101),
                 Reason::CooldownActive,
+                None,
             ),
         ] {
             ports
@@ -153,7 +178,8 @@ async fn stored_warm_pin_checks_only_its_own_door_for_both_credential_classes() 
                 .lock()
                 .unwrap()
                 .insert(a, (principal, alive, cooldown));
-            assert_refused(reason).await;
+            assert_refused(reason, expected).await;
+            assert_refused(reason, None).await;
         }
         ports.0.runtime_override.lock().unwrap().clear();
         let req = personal_pool(&owner, &own);
@@ -170,7 +196,7 @@ async fn stored_warm_pin_checks_only_its_own_door_for_both_credential_classes() 
             ctrl.observe_quota(&req, a, health, Kind::AuthoritativeFull, false)
                 .await
                 .unwrap();
-            assert_refused(reason).await;
+            assert_refused(reason, None).await;
         }
         assert_eq!(ports.pinned_profile(&session).await.unwrap(), Some(a));
     }

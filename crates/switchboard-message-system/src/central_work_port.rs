@@ -2,12 +2,15 @@
 
 use central_link_protocol::{LinkCallRefusal, MacWorkRpc};
 use router_clock::ClockInstant;
+use std::sync::Arc;
 use switchboard_central_link::{
     central_call_lane::{
         CallAdmissionRefusal, CallSettlement, CentralCallHandle, CentralCallSubmission,
     },
+    link_lane::RegisteredConnection,
     link_policy::LinkStatus,
 };
+use switchboard_link_lease::EnrollmentLeaseSource;
 use switchboard_machine_enrollment::{CredentialStore as _, EnrollmentEnd, EnrollmentMetadata};
 use switchboard_machine_enrollment_store::MachineEnrollmentStore;
 use tokio::sync::watch;
@@ -126,6 +129,9 @@ impl CentralWorkRefusal {
 }
 
 pub(crate) struct WorkCallContext {
+    /// The current generation's one source of machine tokens.
+    pub(crate) lease: Option<Arc<EnrollmentLeaseSource>>,
+    pub(crate) registered: Option<watch::Receiver<Option<RegisteredConnection>>>,
     pub(crate) supervisor: State,
     pub(crate) lane: Option<CentralCallHandle>,
     pub(crate) stored_ending: Option<EnrollmentEnd>,
@@ -137,7 +143,7 @@ pub(crate) struct WorkCallContext {
 #[derive(Clone)]
 pub struct CentralWorkPort {
     inbox: Option<crate::MessageFront>,
-    context: watch::Receiver<WorkCallContext>,
+    pub(crate) context: watch::Receiver<WorkCallContext>,
     link: watch::Receiver<LinkStatus>,
     #[cfg(feature = "call-lane-test-support")]
     fixture_senders: Option<(watch::Sender<WorkCallContext>, watch::Sender<LinkStatus>)>,
@@ -224,6 +230,8 @@ impl CentralWorkPort {
             stored_ending: None,
             ended_enrollment: None,
             enrollment_store: None,
+            lease: None,
+            registered: None,
         };
         let (context_tx, context) = watch::channel(context);
         let (link_tx, link) = watch::channel(LinkStatus::Connected { machine_id });
@@ -332,6 +340,14 @@ impl CentralWorkPort {
             .map_err(|gate| CentralWorkRefusal::project(&context, &link, gate))
     }
 
+    pub(crate) fn not_connected_refusal(&self) -> CentralWorkRefusal {
+        CentralWorkRefusal::project(
+            &self.context.borrow(),
+            &self.link.borrow(),
+            CallAdmissionRefusal::Unavailable,
+        )
+    }
+
     pub fn request_retirement(&self, link: &RegisteredWorkLink) {
         if let Some(lane) = &self.context.borrow().lane {
             lane.request_retirement(link);
@@ -378,6 +394,15 @@ impl CentralWorkPort {
             }
             changes.changed().await.ok()?;
         }
+    }
+
+    pub fn subscribe_work_activity(
+        &self,
+        link: &RegisteredWorkLink,
+    ) -> Option<watch::Receiver<()>> {
+        let context = self.context.borrow();
+        let lane = context.lane.as_ref()?;
+        (lane.registered_work_link().ok()?.eq(link)).then(|| lane.subscribe_work_activity())
     }
 
     pub async fn call_on<Rpc: MacWorkRpc>(

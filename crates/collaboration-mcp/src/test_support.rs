@@ -116,6 +116,7 @@ impl ServedCollaborationApi {
                 RouterExecutableRelation::Match,
             )),
             mcp_token_authenticator: options.mcp_token_authenticator,
+            connectors: None,
             session_read: None,
             concurrent_requests: options
                 .concurrent_requests

@@ -1,5 +1,5 @@
 //! The only owner of Claude `CLAUDE_CONFIG_DIR` creation, verification and locking.
-use crate::ClaudeAdapterError as Error;
+use crate::{ClaudeAdapterError as Error, profile_compiler::sync_personal_files};
 use fs2::FileExt;
 use rustix::fs::{Mode, OFlags, open};
 use std::{
@@ -10,12 +10,16 @@ use std::{
 };
 use switchboard_account_contracts::{
     AccountDirectoryLockPort, AccountHarnessKind, AccountProfile, AccountProfileId,
-    AdapterPortError, ProfileHomeKind,
+    AdapterPortError,
 };
+use switchboard_workspace_extensions::skill_projection::{ProfileSync, project_workspaces};
+use unicode_normalization::UnicodeNormalization;
+use workspace_ids::WorkspaceId;
 
 const ACCOUNTS: &str = "accounts";
 const CLAUDE: &str = "claude";
 const CONFIG: &str = "config";
+const UNSAVED: &str = "sign-in-unsaved";
 const PROFILE_LOCK: &str = "profile.lock";
 const SKILLS: &str = "skills";
 const PLUGINS: &str = "plugins";
@@ -30,12 +34,22 @@ pub struct ClaudeProfileHome {
 
 #[derive(Debug, Clone)]
 pub struct ClaudeHomeManager {
+    pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     router_root: PathBuf,
     default_claude_home: PathBuf,
 }
 
 pub struct ClaudeDirectoryLockGuard {
     _file: File,
+}
+
+impl ClaudeDirectoryLockGuard {
+    pub(crate) fn into_save_guard(
+        self,
+        queue: tokio::sync::OwnedMutexGuard<()>,
+    ) -> switchboard_account_profile_lock::ProfileSaveGuard {
+        switchboard_account_profile_lock::ProfileSaveGuard::new(self._file, queue)
+    }
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -90,15 +104,22 @@ fn ensure_private_directory(path: &Path) -> Result<(), Error> {
     check_private(&open_directory(path)?)
 }
 
-/// Claude owns the inside of its configuration tree. Only links and foreign
-/// or writable-by-others roots are refused for the read-only skill roots.
-fn ensure_skill_root(path: &Path) -> Result<(), Error> {
-    if existing(path)?.is_none() {
-        ensure_private_directory(path)?;
-    }
-    let meta = open_directory(path)?;
-    if !meta.is_dir() || meta.uid() != effective_uid() || meta.mode() & 0o022 != 0 {
-        return Err(invalid("unsafe skill root"));
+/// A missing file is normal for Keychain login. Never modify Claude's own login.
+fn check_login_file(config_dir: &Path) -> Result<(), Error> {
+    let path = config_dir.join(".credentials.json");
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let fd = match open(&path, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(_) => return Err(invalid("unsafe Claude credentials file")),
+    };
+    let meta = File::from(fd).metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o7777 != 0o600
+        || meta.uid() != effective_uid()
+    {
+        return Err(invalid("unsafe Claude credentials file"));
     }
     Ok(())
 }
@@ -108,6 +129,18 @@ fn overlaps(left: &Path, right: &Path) -> bool {
 }
 
 impl ClaudeHomeManager {
+    /// Claude attaches one locally synced plugin per session, outside the shared profile.
+    pub fn workspace_plugin_paths(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<PathBuf>, Error> {
+        switchboard_workspace_extensions::skill_projection::workspace_plugin_paths(
+            &self.router_root,
+            workspace_id,
+        )
+        .map_err(|_| invalid("cannot resolve local Claude workspace plugin"))
+    }
+
     /// `router_root` is the Router's private state root. Claude homes live under
     /// `<router_root>/accounts/claude/<profile_id>/config`.
     pub fn for_router_root(
@@ -117,7 +150,16 @@ impl ClaudeHomeManager {
         reject_parent_traversal(router_root)?;
         reject_parent_traversal(&default_claude_home)?;
         let manager = Self {
-            router_root: router_root.to_owned(),
+            // Claude derives its Keychain account from this path. Use one spelling
+            // for directory creation, CLI probes and worker launches.
+            router_root: PathBuf::from(
+                router_root
+                    .to_str()
+                    .ok_or_else(|| invalid("router root is not UTF-8"))?
+                    .nfc()
+                    .collect::<String>(),
+            ),
+            locks: Default::default(),
             default_claude_home,
         };
         manager.check_default_overlap()?;
@@ -149,12 +191,7 @@ impl ClaudeHomeManager {
         if profile.harness != AccountHarnessKind::Claude {
             return Err(Error::WrongHarness);
         }
-        match profile.home {
-            ProfileHomeKind::DefaultHome => Err(Error::DefaultHomeProtected),
-            ProfileHomeKind::ManagedIsolated => {
-                Ok(self.managed_root().join(String::from(profile.profile_id)))
-            }
-        }
+        Ok(self.managed_root().join(String::from(profile.profile_id)))
     }
 
     /// The paths a profile uses. Nothing is created or checked on disk.
@@ -189,6 +226,7 @@ impl ClaudeHomeManager {
             ensure_private_directory(dir)?;
         }
         self.check_default_overlap()?;
+        check_login_file(&home.config_dir)?;
         Ok(home)
     }
 
@@ -196,14 +234,35 @@ impl ClaudeHomeManager {
         &self,
         profile: &AccountProfile,
     ) -> Result<ClaudeProfileHome, Error> {
-        let home = self.prepare_chain(profile)?;
-        for root in &home.skill_roots {
-            ensure_skill_root(root)?;
-        }
-        Ok(home)
+        Ok(self.sync_profile(profile)?.home)
     }
 
-    /// The profile's own skill and plugin roots, never a sibling profile's or the default home's.
+    /// Explicit sync and automatic worker preparation share one locked update.
+    pub fn sync_profile(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<ProfileSync<ClaudeProfileHome>, Error> {
+        let _lock = self.acquire_lock(profile)?;
+        let mut home = self.home_paths(profile)?;
+        sync_personal_files(&self.default_claude_home, &home.config_dir)?;
+        if let Some(user_home) = self.default_claude_home.parent() {
+            let shared = user_home.join(".agents/skills");
+            if shared.is_dir() {
+                home.skill_roots.push(shared);
+            }
+        }
+        let workspaces = project_workspaces(&self.router_root, |entry| {
+            Ok(switchboard_account_contracts::ProjectionReport {
+                revision: entry.bundle.revision,
+                observed_digest: Some(entry.bundle.expected_digest),
+                state: switchboard_account_contracts::ProjectionState::Projected,
+            })
+        })
+        .map_err(|_| Error::DoorUnavailable)?;
+        Ok(ProfileSync { home, workspaces })
+    }
+
+    /// List the profile's skill and plugin roots plus the optional ambient skills path.
     pub fn profile_skill_read_only_roots(
         &self,
         profile: &AccountProfile,
@@ -217,7 +276,140 @@ impl ClaudeHomeManager {
         profile: &AccountProfile,
     ) -> Result<ClaudeDirectoryLockGuard, Error> {
         self.prepare_chain(profile)?;
-        let path = self.profile_root(profile)?.join(PROFILE_LOCK);
+        self.lock_root(&self.profile_root(profile)?)
+    }
+
+    fn marker_directory(&self, id: AccountProfileId) -> Result<File, Error> {
+        self.check_default_overlap()?;
+        self.check_router_root()?;
+        let mut dir = File::from(
+            open(
+                &self.router_root,
+                OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+                Mode::empty(),
+            )
+            .map_err(|_| invalid("unsafe Router root"))?,
+        );
+        let name = String::from(id);
+        for child in [ACCOUNTS, CLAUDE, name.as_str()] {
+            dir = File::from(
+                rustix::fs::openat(
+                    &dir,
+                    child,
+                    OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+                    Mode::empty(),
+                )
+                .map_err(|_| invalid("unsafe profile directory"))?,
+            );
+            check_private(&dir.metadata()?)?;
+        }
+        Ok(dir)
+    }
+
+    /// Create the evidence before launching a new login. Never replace an existing entry.
+    pub fn mark_unsaved_sign_in(&self, profile: &AccountProfile) -> Result<(), Error> {
+        self.prepare_chain(profile)?;
+        let dir = self.marker_directory(profile.profile_id)?;
+        let marker = File::from(
+            rustix::fs::openat(
+                &dir,
+                UNSAVED,
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(|_| invalid("cannot create sign-in marker"))?,
+        );
+        marker.sync_all()?;
+        dir.sync_all()?;
+        Ok(())
+    }
+
+    fn has_marker(dir: &File) -> Result<bool, Error> {
+        let stat = match rustix::fs::statat(dir, UNSAVED, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(_) => return Err(invalid("cannot inspect sign-in marker")),
+        };
+        Ok(
+            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+                && stat.st_mode & 0o7777 == 0o600
+                && stat.st_nlink == 1
+                && stat.st_size == 0
+                && stat.st_uid == effective_uid(),
+        )
+    }
+
+    pub fn clear_unsaved_sign_in(&self, id: AccountProfileId) -> Result<(), Error> {
+        let dir = self.marker_directory(id)?;
+        if !Self::has_marker(&dir)? {
+            return Err(invalid("sign-in marker missing or invalid"));
+        }
+        rustix::fs::unlinkat(&dir, UNSAVED, rustix::fs::AtFlags::empty())
+            .map_err(|_| invalid("cannot clear sign-in marker"))?;
+        dir.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery_candidates(&self) -> Result<Vec<AccountProfileId>, Error> {
+        self.check_default_overlap()?;
+        self.check_router_root()?;
+        for path in [self.router_root.join(ACCOUNTS), self.managed_root()] {
+            if existing(&path)?.is_none() {
+                return Ok(Vec::new());
+            }
+            check_private(&open_directory(&path)?)?;
+        }
+        let mut ids = Vec::new();
+        for item in fs::read_dir(self.managed_root())? {
+            let entry = item?;
+            if entry.file_type()?.is_dir()
+                && let Ok(name) = entry.file_name().into_string()
+                && let Ok(id) = AccountProfileId::try_from(name)
+                && Self::has_marker(&self.marker_directory(id)?)?
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn recover_home(
+        &self,
+        id: AccountProfileId,
+    ) -> Result<(ClaudeProfileHome, ClaudeDirectoryLockGuard), Error> {
+        let root = self.managed_root().join(String::from(id));
+        let config_dir = root.join(CONFIG);
+        for path in [&root, &config_dir] {
+            check_private(&open_directory(path)?)?;
+        }
+        check_login_file(&config_dir)?;
+        let lock = self.lock_root(&root)?;
+        if !Self::has_marker(&self.marker_directory(id)?)? {
+            return Err(invalid("sign-in marker no longer present"));
+        }
+        Ok((
+            ClaudeProfileHome {
+                profile_id: id,
+                config_dir,
+                skill_roots: Vec::new(),
+            },
+            lock,
+        ))
+    }
+
+    pub(crate) fn remove_recovered_home(
+        &self,
+        home: &ClaudeProfileHome,
+        _guard: &ClaudeDirectoryLockGuard,
+    ) -> Result<(), Error> {
+        let root = self.managed_root().join(String::from(home.profile_id));
+        check_private(&open_directory(&root)?)?;
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn lock_root(&self, root: &Path) -> Result<ClaudeDirectoryLockGuard, Error> {
+        let path = root.join(PROFILE_LOCK);
         if let Some(meta) = existing(&path)?
             && (!meta.is_file() || meta.nlink() != 1)
         {
@@ -241,6 +433,41 @@ impl ClaudeHomeManager {
             Err(e) if e.kind() == ErrorKind::WouldBlock => Err(Error::DirectoryLockBusy),
             Err(e) => Err(e.into()),
         }
+    }
+    pub(crate) fn remove_profile_home(
+        &self,
+        profile: &AccountProfile,
+        _guard: &ClaudeDirectoryLockGuard,
+    ) -> Result<(), Error> {
+        self.prepare_chain(profile)?;
+        fs::remove_dir_all(self.profile_root(profile)?)?;
+        Ok(())
+    }
+    pub async fn sync_profile_with_retry(
+        &self,
+        profile: &AccountProfile,
+        end: switchboard_account_contracts::WaitEnd,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Result<
+        switchboard_workspace_extensions::skill_projection::ProfileSync<ClaudeProfileHome>,
+        Error,
+    > {
+        self.locks
+            .acquire(
+                profile,
+                end,
+                || async {
+                    let homes = self.clone();
+                    let request = profile.clone();
+                    tokio::task::spawn_blocking(move || homes.sync_profile(&request))
+                        .await
+                        .map_err(|_| Error::DoorUnavailable)?
+                },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                |delay| clock.sleep_for(delay),
+            )
+            .await
+            .map(|(result, _guard)| result)
     }
 }
 

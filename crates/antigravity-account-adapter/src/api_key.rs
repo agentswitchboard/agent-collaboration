@@ -1,4 +1,4 @@
-//! Sealed personal `GEMINI_API_KEY` custody. Commercial credentials never enter it.
+//! Profile-bound Gemini API key custody.
 use crate::AntigravityAdapterError as Error;
 use switchboard_account_contracts::AccountProfileId;
 use switchboard_credential_custody::{

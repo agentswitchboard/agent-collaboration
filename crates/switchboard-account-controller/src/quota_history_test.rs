@@ -74,6 +74,13 @@ impl History {
         let ports = Ports::default();
         let (person, scope) = scope(1);
         let id = add(&ports, &scope, 3).await;
+        // Only the explicit full-read steps in these histories supply telemetry.
+        ports
+            .0
+            .probe_errors
+            .lock()
+            .unwrap()
+            .insert(id, Error::NotSupported);
         let clock = clock();
         Self {
             ctrl: controller_at(&ports, 1, clock.clone()),

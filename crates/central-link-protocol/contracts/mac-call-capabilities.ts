@@ -4,7 +4,7 @@
 export type HandledMacCalls = MacCallKind[];
 
 /**  A Central-to-Mac call kind that a production Mac can advertise. */
-export type MacCallKind = "deliverEnding" | "approvalNotice" | "startScheduleRun" | "createSession" | "sessionAdmissionApproved";
+export type MacCallKind = "deliverEnding" | "approvalNotice" | "startScheduleRun" | "createSession" | "sessionAdmissionApproved" | "applyMachineProfilePolicy" | "beginMachineOnboarding" | "submitMachineOnboardingEnvelope" | "cancelMachineOnboarding" | "syncWorkspaceExtensions";
 
 /**  The Mac announces its capabilities once after receiving Welcome. */
 export type MacCapabilities = {

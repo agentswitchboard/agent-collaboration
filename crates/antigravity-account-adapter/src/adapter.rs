@@ -1,118 +1,151 @@
 use crate::{
-    AntigravityAdapterError as Error, AntigravityCliPort, AntigravityClock,
-    AntigravityCredentialSource, AntigravityHomeManager, AntigravityLaunchSpec,
-    AntigravityProfileHome, CommercialDeliveryKind, api_key,
-    launch_spec::{
-        AGY_FORCE_FILE_TOKEN_STORAGE_ENV, GATEWAY_BASE_URL_ENV, GEMINI_API_KEY_ENV, HOME_ENV,
-        build_launch_spec,
-    },
+    AntigravityAdapterError as Error, AntigravityCliPort, AntigravityClock, AntigravityHomeManager,
+    AntigravityLaunchSpec, AntigravityProfileHome, api_key,
+    launch_spec::{AntigravityCredentialSource, build_launch_spec},
     map_agy_auth_status,
 };
 use std::{
-    convert::Infallible,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use switchboard_account_contracts::{
-    AccountCredentialCustodyPort, AccountHarnessKind, AccountProfile, AdapterPortError,
-    AuthProbeResult, CeremonyId, CommercialCredentialDelivery, CommercialLeaseOutcome,
-    CredentialClass, DoorEpoch, HarnessAccountAdapter, LaunchMode, OnboardingChallenge,
-    OnboardingMethod, PersonId, ProfileHomeKind, ProfileQuotaHealth, ProjectionReport,
-    ProviderPolicyDescriptor,
+    AccountHarnessKind, AccountProfile, AdapterPortError, AuthProbeResult, DoorEpoch,
+    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingMethod, PersonId,
+    ProfileQuotaHealth, ProviderPolicyDescriptor,
 };
 use switchboard_credential_custody::{CustodyStoreId, HarnessToken, SecretCustodyBackend};
-use zeroize::Zeroizing;
 
-type Credentials = Vec<(String, Zeroizing<String>)>;
-
-const PERSONAL_KEY_MODE: &str = "gemini-api-key";
-const COMMERCIAL_LEASE_MODE: &str = "commercial-lease";
-
-/// Antigravity accounts: isolated homes, the official `agy login` inside them, personal
-/// Gemini API keys in local custody and commercial credentials only through the vault seam.
-pub struct AntigravityAccountAdapter<C, V> {
+pub struct AntigravityAccountAdapter<C> {
     homes: AntigravityHomeManager,
     cli: C,
     custody: Arc<dyn SecretCustodyBackend>,
     custody_store: CustodyStoreId,
-    vault: V,
     clock: Arc<dyn AntigravityClock>,
 }
 
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-fn check_profile(profile: &AccountProfile) -> Result<(), Error> {
+pub(super) fn check_profile(profile: &AccountProfile) -> Result<(), Error> {
     if profile.harness != AccountHarnessKind::Antigravity {
         return Err(Error::WrongHarness);
     }
-    match profile.home {
-        ProfileHomeKind::DefaultHome => Err(Error::DefaultHomeProtected),
-        ProfileHomeKind::ManagedIsolated => Ok(()),
+    if profile.auth_method == HarnessAuthMethod::SetupToken {
+        return Err(Error::AuthMethodMismatch);
     }
+    Ok(())
 }
 
-fn delivery_credentials(
-    delivery: CommercialCredentialDelivery,
-) -> (CommercialDeliveryKind, Credentials) {
-    let copy = |vars: &[(String, String)]| -> Credentials {
-        vars.iter()
-            .map(|(name, value)| (name.clone(), Zeroizing::new(value.clone())))
-            .collect()
-    };
-    match delivery {
-        CommercialCredentialDelivery::GatewayBearerLease {
-            endpoint_url,
-            bearer_token,
-            renewal_hook: _,
-        } => (
-            CommercialDeliveryKind::GatewayBearer,
-            vec![
-                (
-                    GATEWAY_BASE_URL_ENV.to_owned(),
-                    Zeroizing::new(endpoint_url),
-                ),
-                (GEMINI_API_KEY_ENV.to_owned(), bearer_token),
-            ],
-        ),
-        CommercialCredentialDelivery::ShortLivedCloudStsLease {
-            env_vars,
-            renewal_hook: _,
-        } => (CommercialDeliveryKind::ShortLivedCloudSts, copy(&env_vars)),
-        CommercialCredentialDelivery::DirectApiKeyLease { env_vars } => {
-            (CommercialDeliveryKind::DirectApiKey, copy(&env_vars))
-        }
+fn check_api_key_profile(profile: &AccountProfile) -> Result<(), Error> {
+    check_profile(profile)?;
+    if profile.auth_method != HarnessAuthMethod::ApiKey {
+        return Err(Error::AuthMethodMismatch);
     }
+    Ok(())
 }
 
-/// The credential mode a probe reports when `agy` itself is not signed in.
-fn credential_mode(source: &AntigravityCredentialSource) -> Option<&'static str> {
-    match source {
-        AntigravityCredentialSource::PersonalOAuthLogin => None,
-        AntigravityCredentialSource::PersonalApiKey => Some(PERSONAL_KEY_MODE),
-        AntigravityCredentialSource::CommercialLease { .. } => Some(COMMERCIAL_LEASE_MODE),
-    }
-}
-
-impl<V> AntigravityAccountAdapter<crate::NativeAntigravityCli, V> {
+impl AntigravityAccountAdapter<crate::NativeAntigravityCli> {
     /// The startup worker and all subsequent probes must use the same executable.
     pub fn bind_provider_executable(&self, path: PathBuf) -> Result<(), Error> {
         self.cli.bind_executable(path)
     }
+    async fn lock_profile(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<
+        (
+            crate::AntigravityDirectoryLockGuard,
+            tokio::sync::OwnedMutexGuard<()>,
+        ),
+        Error,
+    > {
+        self.homes
+            .locks
+            .acquire(
+                profile,
+                switchboard_account_contracts::WaitEnd::UntilFree,
+                || async { self.homes.acquire_lock(profile) },
+                |error| matches!(error, Error::DirectoryLockBusy),
+                |delay| self.clock.sleep_for(delay),
+            )
+            .await
+    }
+    pub async fn start_browser_login(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<crate::AntigravityBrowserLogin, Error> {
+        if profile.auth_method != HarnessAuthMethod::OAuth {
+            return Err(Error::AuthMethodMismatch);
+        }
+        let home = self.prepare_door(profile).await?;
+        self.cli.browser_login(&home).await
+    }
+    pub async fn lock_verified_profile(
+        &self,
+        profile: &AccountProfile,
+    ) -> Result<switchboard_account_profile_lock::ProfileSaveGuard, Error> {
+        let (file, queue) = self.lock_profile(profile).await?;
+        Ok(file.into_save_guard(queue))
+    }
+
+    pub async fn discard_new_profile(
+        &self,
+        profile: &AccountProfile,
+        store: &impl switchboard_account_contracts::AccountProfileStorePort,
+    ) -> Result<(), Error> {
+        check_profile(profile)?;
+        let (guard, _local) = self.lock_profile(profile).await?;
+        if store
+            .load_profile(profile.profile_id)
+            .await
+            .map_err(|_| Error::DoorUnavailable)?
+            .is_some()
+        {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "profile already saved",
+            });
+        }
+
+        let id = profile.profile_id;
+        self.custody(move |backend, _| {
+            backend.delete_secret(
+                &switchboard_credential_custody::CustodyAccountKey::harness_token(id),
+            )?;
+            Ok(())
+        })
+        .await?;
+        self.homes.remove_profile_home(profile, &guard)
+    }
+    pub async fn sign_in_with_credential(
+        &self,
+        profile: &AccountProfile,
+        token: &HarnessToken,
+    ) -> Result<switchboard_credential_custody::SealedTokenRestore, Error> {
+        check_api_key_profile(profile)?;
+        let (guard, _local) = self.lock_profile(profile).await?;
+        let id = profile.profile_id;
+        let backend = self.custody.clone();
+        let token = HarnessToken::copy_from(token.expose_secret()).ok_or(Error::Custody(
+            switchboard_credential_custody::CustodyError::InvalidSecret,
+        ))?;
+
+        self.custody(move |storage, store| {
+            let _guard = guard;
+            let restore = switchboard_credential_custody::SealedTokenRestore::capture(backend, id)?;
+            api_key::seal(storage, store, id, &token)?;
+            api_key::load(storage, store, id)?.ok_or(Error::MissingApiKey)?;
+            Ok(restore)
+        })
+        .await
+    }
 }
 
-impl<C, V> AntigravityAccountAdapter<C, V>
+impl<C> AntigravityAccountAdapter<C>
 where
     C: AntigravityCliPort,
-    V: AccountCredentialCustodyPort + Send + Sync,
 {
     pub fn new(
         homes: AntigravityHomeManager,
         cli: C,
         custody: Arc<dyn SecretCustodyBackend>,
         custody_store: CustodyStoreId,
-        vault: V,
         clock: Arc<dyn AntigravityClock>,
     ) -> Self {
         Self {
@@ -120,7 +153,6 @@ where
             cli,
             custody,
             custody_store,
-            vault,
             clock,
         }
     }
@@ -133,42 +165,47 @@ where
         cli: C,
         custody: Arc<dyn SecretCustodyBackend>,
         custody_store: CustodyStoreId,
-        vault: V,
         clock: Arc<dyn AntigravityClock>,
     ) -> Result<Self, Error> {
         let homes = AntigravityHomeManager::for_router_root(router_root, default_gemini_dir)?;
-        Ok(Self::new(homes, cli, custody, custody_store, vault, clock))
+        Ok(Self::new(homes, cli, custody, custody_store, clock))
     }
 
     pub fn homes(&self) -> &AntigravityHomeManager {
         &self.homes
     }
 
-    /// Raw Google OAuth tokens never leave the official CLI's isolated home: no request,
-    /// for any profile, reads or exports them for an HTTP proxy. The `Ok` type is
-    /// uninhabited, so no caller can ever receive a token from this door.
-    pub fn extract_oauth_tokens_for_proxy(
+    /// Prepare the isolated home and outbound rule without disturbing a running worker.
+    pub async fn prepare_for_launch(
         &self,
-        _profile: &AccountProfile,
-    ) -> Result<Infallible, Error> {
-        Err(Error::OAuthTokenExtractionForbidden)
+        profile: &AccountProfile,
+    ) -> Result<AntigravityProfileHome, Error> {
+        check_profile(profile)?;
+        Ok(self
+            .homes
+            .sync_profile_with_retry(
+                profile,
+                switchboard_account_contracts::WaitEnd::OneMinute,
+                self.clock.as_ref(),
+            )
+            .await?
+            .home)
     }
 
-    /// Prepare the isolated home and outbound rule without disturbing a running worker.
     pub async fn prepare_door(
         &self,
         profile: &AccountProfile,
     ) -> Result<AntigravityProfileHome, Error> {
         check_profile(profile)?;
-        let homes = self.homes.clone();
-        let profile = profile.clone();
-        tokio::task::spawn_blocking(move || {
-            let home = homes.prepare_profile_home(&profile)?;
-            homes.ensure_profile_acp_settings(&profile)?;
-            Ok(home)
-        })
-        .await
-        .map_err(|_| Error::DoorUnavailable)?
+        Ok(self
+            .homes
+            .sync_profile_with_retry(
+                profile,
+                switchboard_account_profile_lock::ProfileLocks::probe_wait_end(),
+                self.clock.as_ref(),
+            )
+            .await?
+            .home)
     }
 
     async fn custody<T: Send + 'static>(
@@ -184,16 +221,12 @@ where
             .map_err(|_| Error::DoorUnavailable)?
     }
 
-    /// Seal a personal Gemini API key. Commercial credentials never enter local custody.
     pub async fn seal_gemini_api_key(
         &self,
         profile: &AccountProfile,
         key: &HarnessToken,
     ) -> Result<(), Error> {
-        check_profile(profile)?;
-        if !matches!(profile.credential, CredentialClass::Personal { .. }) {
-            return Err(Error::CredentialClassMismatch);
-        }
+        check_api_key_profile(profile)?;
         let id = profile.profile_id;
         let key = HarnessToken::copy_from(key.expose_secret()).ok_or(Error::Custody(
             switchboard_credential_custody::CustodyError::InvalidSecret,
@@ -203,182 +236,71 @@ where
     }
 
     pub async fn delete_gemini_api_key(&self, profile: &AccountProfile) -> Result<bool, Error> {
-        check_profile(profile)?;
+        check_api_key_profile(profile)?;
         let id = profile.profile_id;
         self.custody(move |custody, _| api_key::delete(custody, id))
             .await
     }
 
-    async fn personal_credentials(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<(AntigravityCredentialSource, Credentials), Error> {
-        let id = profile.profile_id;
-        let key = self
-            .custody(move |custody, store| api_key::load(custody, store, id))
-            .await?;
-        Ok(match key {
-            Some(key) => (
-                AntigravityCredentialSource::PersonalApiKey,
-                vec![(
-                    GEMINI_API_KEY_ENV.to_owned(),
-                    Zeroizing::new(key.expose_secret().to_owned()),
-                )],
-            ),
-            None => (AntigravityCredentialSource::PersonalOAuthLogin, Vec::new()),
-        })
-    }
-
-    /// Only an unexpired active lease yields credentials. No ambient fallback exists.
-    async fn commercial_credentials(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<(AntigravityCredentialSource, Credentials), Error> {
-        let outcome = self
-            .vault
-            .acquire_commercial_lease(profile)
-            .await
-            .map_err(|_| Error::VaultSeamUnavailable)?;
-        match outcome {
-            CommercialLeaseOutcome::HeldVaultSeamUnavailable => Err(Error::VaultSeamUnavailable),
-            CommercialLeaseOutcome::AwaitingApproval { .. }
-            | CommercialLeaseOutcome::Renewing { .. } => Err(Error::CommercialLeasePending),
-            CommercialLeaseOutcome::Refused { .. } => Err(Error::CommercialLeaseRefused),
-            CommercialLeaseOutcome::Active {
-                lease_id,
-                delivery,
-                expires_at_ms,
-            } => {
-                if self.clock.now_ms() >= expires_at_ms {
-                    return Err(Error::CommercialLeaseExpired);
-                }
-                switchboard_account_contracts::validate_commercial_lease_delivery(&delivery)
-                    .map_err(|_| Error::InvalidLeaseVariable)?;
-                let (kind, credentials) = delivery_credentials(delivery);
-                crate::launch_spec::validate_credentials(&credentials)?;
-                Ok((
-                    AntigravityCredentialSource::CommercialLease {
-                        lease_id,
-                        expires_at_ms,
-                        delivery: kind,
-                    },
-                    credentials,
-                ))
-            }
-        }
-    }
-
     async fn credentials(
         &self,
         profile: &AccountProfile,
-    ) -> Result<(AntigravityCredentialSource, Credentials), Error> {
-        match &profile.credential {
-            CredentialClass::Personal { .. } => self.personal_credentials(profile).await,
-            CredentialClass::OrgCommercial { .. } => self.commercial_credentials(profile).await,
-        }
-    }
-
-    /// The launch entry for a person, on both `Create` and `RestorePinned`. A personal
-    /// profile serves only its owner.
-    pub async fn launch_spec_for_requester(
-        &self,
-        profile: &AccountProfile,
-        requester: &PersonId,
-        epoch: DoorEpoch,
-        mode: LaunchMode,
-    ) -> Result<AntigravityLaunchSpec, Error> {
-        check_profile(profile)?;
-        match &profile.credential {
-            CredentialClass::Personal { owner_person_id } if owner_person_id != requester => {
-                return Err(Error::PersonalCrossPersonForbidden);
+    ) -> Result<AntigravityCredentialSource, Error> {
+        match profile.auth_method {
+            HarnessAuthMethod::OAuth => Ok(AntigravityCredentialSource::OAuth),
+            HarnessAuthMethod::ApiKey => {
+                let id = profile.profile_id;
+                let key = self
+                    .custody(move |backend, store| api_key::load(backend, store, id))
+                    .await?
+                    .ok_or(Error::MissingApiKey)?;
+                Ok(AntigravityCredentialSource::ApiKey(Arc::new(key)))
             }
-            CredentialClass::Personal { .. } | CredentialClass::OrgCommercial { .. } => {}
+            HarnessAuthMethod::SetupToken => Err(Error::AuthMethodMismatch),
         }
-        self.build(profile, epoch, mode).await
     }
 
-    async fn build(
+    pub(crate) async fn launch_prepared(
         &self,
         profile: &AccountProfile,
+        home: &AntigravityProfileHome,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> Result<AntigravityLaunchSpec, Error> {
-        let home = self.prepare_door(profile).await?;
-        let (source, credentials) = self.credentials(profile).await?;
-        let relative = self.homes.app_data_dir_relative(&home)?;
-        build_launch_spec(
-            &home,
-            self.homes.host_gemini_dir(),
-            relative,
-            epoch,
-            mode,
-            source,
-            credentials,
-        )
-    }
-
-    async fn probe_context(
-        &self,
-        profile: &AccountProfile,
-    ) -> Result<
-        (
-            AntigravityProfileHome,
-            AntigravityCredentialSource,
-            Credentials,
-        ),
-        Error,
-    > {
-        let home = self.prepare_door(profile).await?;
-        let (source, credentials) = self.credentials(profile).await?;
-        Ok((home, source, credentials))
+        if home.profile_id != profile.profile_id {
+            return Err(Error::DoorUnavailable);
+        }
+        let source = self.credentials(profile).await?;
+        build_launch_spec(home, epoch, mode, source)
     }
 
     pub async fn probe_auth_status(
         &self,
         profile: &AccountProfile,
     ) -> Result<AuthProbeResult, Error> {
-        check_profile(profile)?;
-        let (home, source, credentials) = match self.probe_context(profile).await {
-            Ok(context) => context,
-            Err(
-                Error::VaultSeamUnavailable
-                | Error::CommercialLeasePending
-                | Error::CommercialLeaseRefused
-                | Error::CommercialLeaseExpired,
-            ) => return Ok(AuthProbeResult::Unavailable),
+        let home = self.prepare_door(profile).await?;
+        self.probe_prepared_auth(profile, &home).await
+    }
+
+    pub(crate) async fn probe_prepared_auth(
+        &self,
+        profile: &AccountProfile,
+        home: &AntigravityProfileHome,
+    ) -> Result<AuthProbeResult, Error> {
+        let source = match self.credentials(profile).await {
+            Ok(source) => source,
+            Err(Error::MissingApiKey) => return Ok(AuthProbeResult::SignedOut),
             Err(error) => return Err(error),
         };
-        let signed_in_as = self.cli.probe_auth_status(&home.home, &credentials).await?;
-        let expected = if let (Some(id), Some(_)) = (&signed_in_as, profile.principal_slot_id) {
-            let homes = self.homes.clone();
-            let profile_id = profile.profile_id;
-            let principal = crate::auth_status::oauth_principal(id);
-            Some(
-                self.custody(move |backend, store| {
-                    crate::principal_binding::bind_or_load(
-                        &homes, backend, store, profile_id, &principal,
-                    )
-                })
-                .await?,
-            )
-        } else {
-            None
-        };
-        map_agy_auth_status(
-            signed_in_as.as_deref(),
-            credential_mode(&source),
-            profile.profile_id,
-            expected.as_ref(),
-            profile.principal_slot_id,
-        )
+        let signed_in_as = self
+            .cli
+            .probe_auth_status(&home.probe_home(), source.api_key())
+            .await?;
+        map_agy_auth_status(signed_in_as.as_deref(), profile)
     }
 }
 
-impl<C, V> HarnessAccountAdapter for AntigravityAccountAdapter<C, V>
-where
-    C: AntigravityCliPort,
-    V: AccountCredentialCustodyPort + Send + Sync,
-{
+impl<C: AntigravityCliPort> HarnessAccountAdapter for AntigravityAccountAdapter<C> {
     type LaunchSpec = AntigravityLaunchSpec;
     fn harness_kind(&self) -> AccountHarnessKind {
         AccountHarnessKind::Antigravity
@@ -388,7 +310,7 @@ where
         ProviderPolicyDescriptor {
             supports_quota_telemetry: true,
             supports_device_code_onboarding: false,
-            supports_extension_projection: false,
+            supports_extension_projection: true,
         }
     }
     fn onboarding_methods(
@@ -397,55 +319,7 @@ where
         std::future::ready(Ok(vec![
             OnboardingMethod::BrowserCodePaste,
             OnboardingMethod::NativeApiKey,
-            OnboardingMethod::CloudVaultLease,
         ]))
-    }
-    async fn begin_onboarding(
-        &self,
-        profile: &AccountProfile,
-        _ceremony: CeremonyId,
-        method: OnboardingMethod,
-    ) -> Result<OnboardingChallenge, AdapterPortError> {
-        check_profile(profile)?;
-        match (&profile.credential, method) {
-            (CredentialClass::Personal { .. }, OnboardingMethod::BrowserCodePaste) => {
-                let home = self.prepare_door(profile).await?;
-                Ok(OnboardingChallenge::LocalCliInstruction {
-                    command_hint: format!(
-                        "{HOME_ENV}={} {AGY_FORCE_FILE_TOKEN_STORAGE_ENV}=1 agy login --no-browser",
-                        shell_quote(&home.home.to_string_lossy())
-                    ),
-                })
-            }
-            (CredentialClass::Personal { .. }, OnboardingMethod::NativeApiKey) => {
-                self.prepare_door(profile).await?;
-                Ok(OnboardingChallenge::LocalCliInstruction {
-                    command_hint: format!(
-                        "seal a Gemini API key for profile {} in Router custody; it is \
-                         delivered only as {GEMINI_API_KEY_ENV} to this profile's agy",
-                        String::from(profile.profile_id)
-                    ),
-                })
-            }
-            (CredentialClass::OrgCommercial { .. }, OnboardingMethod::CloudVaultLease) => {
-                Ok(OnboardingChallenge::CloudVaultBind {
-                    vault_account_id: String::from(profile.profile_id),
-                })
-            }
-            (
-                CredentialClass::Personal { .. },
-                OnboardingMethod::CloudVaultLease
-                | OnboardingMethod::DeviceCode
-                | OnboardingMethod::SetupToken,
-            )
-            | (
-                CredentialClass::OrgCommercial { .. },
-                OnboardingMethod::BrowserCodePaste
-                | OnboardingMethod::NativeApiKey
-                | OnboardingMethod::DeviceCode
-                | OnboardingMethod::SetupToken,
-            ) => Err(AdapterPortError::NotSupported),
-        }
     }
     async fn probe_auth(
         &self,
@@ -457,39 +331,28 @@ where
         &self,
         profile: &AccountProfile,
     ) -> Result<ProfileQuotaHealth, AdapterPortError> {
-        check_profile(profile)?;
-        let (home, _, credentials) = self.probe_context(profile).await?;
-        let observed_at_ms = self.clock.now_ms();
+        let home = self.prepare_door(profile).await?;
+        let source = self.credentials(profile).await?;
         Ok(self
             .cli
-            .probe_quota(&home.home, &credentials, observed_at_ms)
+            .probe_quota(&home.probe_home(), source.api_key(), self.clock.now_ms())
             .await?)
     }
-    /// A personal profile needs its requester: use `launch_spec_for_requester`.
+
     async fn launch_spec(
         &self,
         profile: &AccountProfile,
+        requester: &PersonId,
         epoch: DoorEpoch,
         mode: LaunchMode,
     ) -> Result<Self::LaunchSpec, AdapterPortError> {
-        check_profile(profile)?;
-        match profile.credential {
-            CredentialClass::Personal { .. } => Err(AdapterPortError::NotSupported),
-            CredentialClass::OrgCommercial { .. } => Ok(self.build(profile, epoch, mode).await?),
+        if &profile.owner_person_id != requester {
+            return Err(Error::OwnerMismatch.into());
         }
-    }
-    async fn project_extensions(
-        &self,
-        profile: &AccountProfile,
-        revision: u64,
-        digest: &str,
-    ) -> Result<ProjectionReport, AdapterPortError> {
-        check_profile(profile)?;
-        let home = self.homes.home_paths(profile)?;
-        Ok(self
-            .cli
-            .project_extensions(&home.home, revision, digest)
-            .await?)
+        let home = self.prepare_for_launch(profile).await?;
+        self.launch_prepared(profile, &home, epoch, mode)
+            .await
+            .map_err(Into::into)
     }
 }
 

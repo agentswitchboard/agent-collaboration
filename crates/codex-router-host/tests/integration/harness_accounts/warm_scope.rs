@@ -3,22 +3,11 @@ use super::*;
 use codex_router_host::WarmAccountPinGate;
 
 #[tokio::test]
-async fn warm_gate_preserves_the_exact_personal_or_commercial_door() {
-    for commercial in [false, true] {
-        let mut f = Fixture::new().await;
-        if commercial {
-            f.scope.eligibility = CredentialClass::OrgCommercial {
-                organization_id: "fixture-org".into(),
-                workspace_id: String::from(key(8)).parse().unwrap(),
-            };
-        }
+async fn warm_gate_preserves_the_exact_owner_profile_for_both_native_auth_methods() {
+    for auth_method in [HarnessAuthMethod::OAuth, HarnessAuthMethod::ApiKey] {
+        let f = Fixture::new().await;
         let events = Arc::new(Events::default());
-        let mut runtime = f.runtime(events.clone()).await;
-        if commercial {
-            runtime = runtime
-                .with_codex_custody_for_test(five_harness_conformance::active_codex_vault())
-                .unwrap();
-        }
+        let runtime = f.runtime(events.clone()).await;
         let session = f.record("existing", None).await;
         let target = f
             .store
@@ -29,17 +18,35 @@ async fn warm_gate_preserves_the_exact_personal_or_commercial_door() {
             .unwrap()
             .unwrap();
         let ctrl = runtime.controller();
-        ctrl.store().save_profile(&f.profile(3)).await.unwrap();
+        let profile = AccountProfile {
+            auth_method,
+            ..f.profile(3)
+        };
+        ctrl.store().save_profile(&profile).await.unwrap();
         assert!(runtime.acquire_warm_pin(&target).await.unwrap().is_none());
         let (id, spec, _active) = runtime
             .select_and_pin_codex_session(&f.request(&[]), &session, None)
             .await
             .unwrap();
+        assert_eq!(id, profile.profile_id);
         assert_eq!(
+            spec.codex_home,
+            f.root.join("harness-profiles").join(String::from(id))
+        );
+        assert!(
             spec.environment
                 .iter()
-                .any(|(name, _)| name == "OPENAI_API_KEY"),
-            commercial
+                .all(|(name, _)| name != "OPENAI_API_KEY" && name != "CODEX_API_KEY")
+        );
+        assert!(
+            spec.environment
+                .iter()
+                .any(|(name, value)| name == "CODEX_HOME" && value == spec.codex_home.as_os_str())
+        );
+        assert!(
+            spec.arguments
+                .iter()
+                .any(|arg| arg == r#"cli_auth_credentials_store="file""#)
         );
         ctrl.store().save_profile(&f.profile(4)).await.unwrap();
         let loads = || [id, key(4)].map(|id| ctrl.load_snapshot_for(id).unwrap());

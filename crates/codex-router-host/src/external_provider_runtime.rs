@@ -356,14 +356,28 @@ impl ExternalProviderRuntime {
     ) -> Result<Self, ExternalProviderRuntimeError> {
         let owner_ingress = Arc::new(SessionOwnerIngress::default());
         let request_policy = Arc::new(HostRequestPolicy(owner_ingress.clone()));
+        let hub = Arc::downgrade(&_hub);
+        let endpoint = _endpoint.clone();
+        let sink = acp_client_runtime::HarnessCallbackEventSink::new(owner_ingress.clone())
+            .with_command_list_observer(move |id, names| {
+                if let Some(hub) = hub.upgrade()
+                    && let Ok(session_id) = id.to_owned().try_into()
+                {
+                    hub.publish_command_list(
+                        &message_board::SessionRef {
+                            endpoint: endpoint.clone(),
+                            session_id,
+                        },
+                        names,
+                    );
+                }
+            });
         let client = AgentSessionClient::initialize_with_mcp_http(
             launch,
             model_picker,
             mcp_servers,
             request_policy,
-            Arc::new(acp_client_runtime::HarnessCallbackEventSink::new(
-                owner_ingress.clone(),
-            )),
+            Arc::new(sink),
             behavior,
             clock,
         )

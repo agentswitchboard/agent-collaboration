@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, harness, label, owner_person_id AS \"owner_person_id!\", auth_method,\n                    admin_status, weekly_quota_floor_bps, credit_usage_policy,\n                    principal_slot_id, local_principal_digest, created_at, updated_at\n             FROM account_profiles WHERE harness=? AND owner_person_id IS NOT NULL ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "harness",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "harness"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "name": "owner_person_id!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "owner_person_id"
+          }
+        }
+      },
+      {
+        "name": "auth_method",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "auth_method"
+          }
+        }
+      },
+      {
+        "name": "admin_status",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "admin_status"
+          }
+        }
+      },
+      {
+        "name": "weekly_quota_floor_bps",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "weekly_quota_floor_bps"
+          }
+        }
+      },
+      {
+        "name": "credit_usage_policy",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "credit_usage_policy"
+          }
+        }
+      },
+      {
+        "name": "principal_slot_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "principal_slot_id"
+          }
+        }
+      },
+      {
+        "name": "local_principal_digest",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "local_principal_digest"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_profiles",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "7a5bc8028b1de3a01e325964e633803551997e3c163e6ad43c314d41b5622c21"
+}

@@ -22,7 +22,7 @@ pub use handshake_records::{
 pub use key_exchange_matrix::{
     KeyExchangeMatrix, MATRIX_MODES, MatrixCaseError, PeerEndpoint, ProvenCase,
 };
-pub use peer_application::{PeerApplication, PeerReply, PeerRequest};
+pub use peer_application::{PeerApplication, PeerEventStream, PeerReply, PeerRequest};
 pub use peer_identity::PeerIdentity;
 pub use peer_key_exchange::PeerKeyExchange;
 pub use tls_peer::{

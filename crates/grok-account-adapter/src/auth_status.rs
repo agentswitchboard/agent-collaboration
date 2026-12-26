@@ -23,22 +23,6 @@ struct Status {
     email: Option<Zeroizing<String>>,
 }
 pub fn parse_grok_status(bytes: &[u8], slot: PrincipalSlotId) -> Auth {
-    parse_with_principal(bytes, |_, digest| authenticated(slot, digest))
-}
-
-pub(crate) fn authenticated(slot: PrincipalSlotId, local_digest: LocalPrincipalDigest) -> Auth {
-    Auth::Authenticated {
-        local_digest,
-        principal_slot_id: slot,
-        auth_mode: "cli".into(),
-        plan_type: None,
-    }
-}
-
-pub(crate) fn parse_with_principal(
-    bytes: &[u8],
-    on_authenticated: impl FnOnce(&str, LocalPrincipalDigest) -> Auth,
-) -> Auth {
     let Ok(status) = serde_json::from_slice::<Status>(bytes) else {
         return Auth::Unavailable;
     };
@@ -56,7 +40,12 @@ pub(crate) fn parse_with_principal(
             let Ok(observed) = LocalPrincipalDigest::try_from(subject.as_str().to_owned()) else {
                 return Auth::Unavailable;
             };
-            on_authenticated(&subject, observed)
+            Auth::Authenticated {
+                local_digest: observed,
+                principal_slot_id: slot,
+                auth_mode: "cli".into(),
+                plan_type: None,
+            }
         }
         _ => Auth::Unavailable,
     }

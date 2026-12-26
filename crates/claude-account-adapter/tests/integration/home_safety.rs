@@ -33,22 +33,40 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
     .unwrap();
     std::fs::write(fixture.default_home.join("settings.json"), b"{}").unwrap();
     let before = snapshot(&fixture.default_home);
-    let adapter = fixture.adapter(
-        fixture.custody(),
-        manual_clock(),
-        std::env::vars().collect(),
-    );
+    let clock = manual_clock();
+    let adapter = fixture.adapter(fixture.custody(), clock.clone(), Vec::new());
     let homes = fixture.homes();
-    let (first, second) = (personal(1, 1), personal(2, 1));
+    let (first, second) = (
+        AccountProfile {
+            auth_method: HarnessAuthMethod::SetupToken,
+            ..personal(1, 1)
+        },
+        personal(2, 1),
+    );
     let epoch = DoorEpoch::initial().next().unwrap();
     let token = HarnessToken::copy_from("sk-ant-oat-first-canary").unwrap();
     adapter.seal_setup_token(&first, &token).await.unwrap();
     let mut dirs = Vec::new();
     for profile in [&first, &second] {
-        let _guard = homes.lock_directory(profile).await.unwrap();
+        let guard = homes.lock_directory(profile).await.unwrap();
+        let waiting = Arc::new(tokio::sync::Notify::new());
+        let prepare = switchboard_account_profile_lock::ProfileLocks::observe_contention(
+            waiting.clone(),
+            switchboard_account_contracts::WaitEnd::UntilFree,
+            adapter.prepare_door(profile),
+        );
+        tokio::pin!(prepare);
+        tokio::select! {
+            biased;
+            _ = &mut prepare => panic!("door preparation finished while the directory was locked"),
+            () = waiting.notified() => {}
+        }
+        drop(guard);
+        clock.advance(Duration::from_millis(100)).unwrap();
+        assert_eq!(prepare.await.unwrap().profile_id, profile.profile_id);
         adapter.probe_auth(profile).await.unwrap();
         let spec = adapter
-            .launch_spec_for_requester(profile, &person(1), epoch, LaunchMode::Create)
+            .launch_spec(profile, &person(1), epoch, LaunchMode::Create)
             .await
             .unwrap();
         assert!(
@@ -70,17 +88,28 @@ async fn two_profiles_never_touch_the_default_home_or_each_other() {
     );
     assert_eq!(dirs[1].override_value("CLAUDE_CODE_OAUTH_TOKEN"), None);
     assert_eq!(snapshot(&fixture.default_home), before);
-    let mut default_profile = first.clone();
-    default_profile.home = ProfileHomeKind::DefaultHome;
-    assert!(adapter.probe_auth(&default_profile).await.is_err());
-    assert!(
-        adapter
-            .seal_setup_token(&default_profile, &token)
-            .await
-            .is_err()
-    );
-    assert!(homes.lock_directory(&default_profile).await.is_err());
-    assert_eq!(snapshot(&fixture.default_home), before);
+}
+
+#[test]
+fn only_an_owned_private_single_link_login_file_is_accepted() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let homes = fixture.homes();
+    let profile = personal(1, 1);
+    let home = homes.prepare_profile_home(&profile).unwrap();
+    let path = home.config_dir.join(".credentials.json");
+    std::fs::write(&path, b"fixture").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(homes.prepare_profile_home(&profile).is_err());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    homes.prepare_profile_home(&profile).unwrap();
+    let other = fixture.base.join("other");
+    std::fs::hard_link(&path, &other).unwrap();
+    assert!(homes.prepare_profile_home(&profile).is_err());
+    std::fs::remove_file(&path).unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(homes.prepare_profile_home(&profile).is_err());
+    assert_eq!(std::fs::read(&other).unwrap(), b"fixture");
 }
 
 #[test]

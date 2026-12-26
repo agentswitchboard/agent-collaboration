@@ -56,6 +56,9 @@ pub trait ClaudeManagedAccounts: Send + Sync {
         epoch: DoorEpoch,
         pending: Self::Pending,
     ) -> ClaudePoolFuture<'a, Self::Guard>;
+    /// The create that named this session is over: its durable pin and worker placement are now
+    /// both visible to observers, or it left the session without a place.
+    fn create_settled(&self, _session: &SessionRef) {}
     /// The profile a session is durably pinned to, if that profile may still serve
     /// it, with the load the session will hold.
     fn acquire_pinned<'a>(
@@ -68,6 +71,7 @@ pub trait ClaudeManagedAccounts: Send + Sync {
         session: &'a SessionRef,
         profile: AccountProfileId,
         epoch: DoorEpoch,
+        model: switchboard_account_contracts::PinnedModelLimit<'static>,
     ) -> ClaudePoolFuture<'a, ()>;
 }
 
@@ -299,7 +303,12 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
         spawner: &dyn ClaudeWorkerSpawner<D>,
     ) -> Result<Option<ClaudeLoadTicket<D, P, G>>, ClaudePoolError> {
         if let Some((profile, epoch)) = self.placement(session)? {
-            let live = self.accounts.admit_dispatch(session, profile, epoch);
+            let live = self.accounts.admit_dispatch(
+                session,
+                profile,
+                epoch,
+                switchboard_account_contracts::PinnedModelLimit::WindowsOnly,
+            );
             return live.await.map(|()| None);
         }
         let (profile, load) = self.accounts.acquire_pinned(session).await?;
@@ -347,9 +356,20 @@ impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeManagedPool<D, P, G> {
 
     /// Admit work for a session live on its pinned profile's worker. A session that
     /// was never loaded here, or lost its worker, is refused until it is loaded.
-    pub async fn admit_dispatch(&self, session: &SessionRef) -> Result<(), ClaudePoolError> {
+    pub async fn admit_dispatch(
+        &self,
+        session: &SessionRef,
+        model: Option<&str>,
+    ) -> Result<(), ClaudePoolError> {
         let (profile, epoch) = self.placement(session)?.ok_or(ClaudePoolError::NotLoaded)?;
-        self.accounts.admit_dispatch(session, profile, epoch).await
+        self.accounts
+            .admit_dispatch(
+                session,
+                profile,
+                epoch,
+                crate::runtime_rate_limit::live_model_limit(model),
+            )
+            .await
     }
 
     /// The session ended: it leaves its worker, its active load ends, and a later
@@ -442,13 +462,23 @@ pub struct ClaudeCreateTicket<D: ClaudeWorkerDoor, P, G> {
 impl<D: ClaudeWorkerDoor, P: Send, G: Send> ClaudeCreateTicket<D, P, G> {
     /// The harness named the session: pin it durably and keep its load while it lives.
     pub async fn settle(self, session: &SessionRef) -> Result<(), ClaudePoolError> {
-        let load = self
-            .pool
-            .accounts
+        let accounts = &self.pool.accounts;
+        let placed = match accounts
             .pin_created(session, self.epoch, self.pending)
-            .await?;
-        self.pool
-            .place_created(session.clone(), self.profile, self.epoch, load)
+            .await
+        {
+            Ok(load) => self
+                .pool
+                .place_created(session.clone(), self.profile, self.epoch, load),
+            Err(error) => Err(error),
+        };
+        accounts.create_settled(session);
+        placed
+    }
+
+    /// The harness named the session, and the create failed without keeping it.
+    pub fn abandon(self, session: &SessionRef) {
+        self.pool.accounts.create_settled(session);
     }
 }
 

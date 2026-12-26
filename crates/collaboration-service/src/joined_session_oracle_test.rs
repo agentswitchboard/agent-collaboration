@@ -143,6 +143,7 @@ fn record(id: u32, endpoint: &str, ms: i64) -> ProviderSessionRecord {
     }))
     .unwrap();
     ProviderSessionRecord {
+        account_profile_id: None,
         target,
         working_directory: format!("/work/{id}").try_into().unwrap(),
         desired_state: Default::default(),

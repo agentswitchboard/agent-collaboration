@@ -28,6 +28,7 @@ async fn delegate_resolution_work_is_independent_of_session_history() {
         };
         let human = ProviderIdentity::try_human("fixture".into()).unwrap();
         let record = ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             target: target.clone(),
             antigravity_account_id: None,

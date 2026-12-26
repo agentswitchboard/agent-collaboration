@@ -72,8 +72,14 @@ fn required_authentication_request(
     response: &Value,
     policy: ProviderInitializationAuthentication,
 ) -> Result<Option<AuthenticateRequest>, Error> {
-    let ProviderInitializationAuthentication::RequiredAgentMethod { method_id } = policy else {
-        return Ok(None);
+    let (method_id, meta) = match policy {
+        ProviderInitializationAuthentication::NotRequested => return Ok(None),
+        ProviderInitializationAuthentication::RequiredAgentMethod { method_id } => {
+            (method_id, None)
+        }
+        ProviderInitializationAuthentication::RequiredAgentMethodWithMeta { method_id, meta } => {
+            (method_id, Some(meta))
+        }
     };
     let offers = response
         .get("authMethods")
@@ -96,7 +102,9 @@ fn required_authentication_request(
     let AuthMethod::Agent(method) = method else {
         return Err(Error::invalid_params());
     };
-    Ok(Some(AuthenticateRequest::new(method.id)))
+    let mut request = AuthenticateRequest::new(method.id);
+    request.meta = meta;
+    Ok(Some(request))
 }
 
 #[cfg(test)]

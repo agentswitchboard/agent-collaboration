@@ -21,7 +21,7 @@ struct AgentWithFallback {
 fn agents_with_fallback() -> [AgentWithFallback; 2] {
     [
         AgentWithFallback {
-            behavior: Arc::new(AntigravityAcpBehavior),
+            behavior: Arc::new(AntigravityAcpBehavior::default()),
             fallback: "default",
         },
         AgentWithFallback {

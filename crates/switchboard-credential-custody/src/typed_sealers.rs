@@ -194,51 +194,6 @@ impl HarnessTokenSealer {
         Self { key }
     }
 
-    /// Keep the binding outside the CLI home so removing login state cannot
-    /// reset the Router's expectation for an existing profile.
-    #[cfg(unix)]
-    pub fn bind_or_check_principal(
-        &self,
-        router_root: &std::path::Path,
-        profile_id: AccountProfileId,
-        harness: &str,
-        observed: &str,
-        now_ms: i64,
-    ) -> Result<Option<switchboard_account_contracts::LocalPrincipalDigest>, CustodyError> {
-        use crate::private_directory::PrivateDirectory;
-        use switchboard_account_contracts::LocalPrincipalDigest;
-
-        const BINDING: &str = ".switchboard-principal.sealed.v1";
-        let context = HarnessTokenContext::new(profile_id, harness, "local-principal", 1)?;
-        let directory = PrivateDirectory::open_principal_bindings(router_root, now_ms)?
-            .child(harness)?
-            .child(&String::from(profile_id))?;
-        let _lock = directory.lock(DataKeyCreation::MayCreate)?;
-        let sealed = match directory.read(BINDING)? {
-            Some(sealed) => sealed,
-            None => {
-                let ciphertext =
-                    sealed_envelope::seal(&self.key.0, &context.aad, observed.as_bytes())?;
-                directory.publish(BINDING, &ciphertext, false)?;
-                directory
-                    .read(BINDING)?
-                    .ok_or(CustodyError::StorageFailure)?
-            }
-        };
-        let expected = open_text(&self.key, &context.aad, &sealed)?;
-        if aws_lc_rs::constant_time::verify_slices_are_equal(
-            expected.as_bytes(),
-            observed.as_bytes(),
-        )
-        .is_ok()
-        {
-            return Ok(None);
-        }
-        LocalPrincipalDigest::try_from(expected.as_str().to_owned())
-            .map(Some)
-            .map_err(|_| CustodyError::InvalidSecret)
-    }
-
     pub fn seal(
         &self,
         context: &HarnessTokenContext,
@@ -277,6 +232,51 @@ impl HarnessTokenSealer {
         profile_id: AccountProfileId,
     ) -> Result<bool, CustodyError> {
         backend.delete_secret(&CustodyAccountKey::harness_token(profile_id))
+    }
+}
+
+pub struct SealedTokenRestore {
+    account: CustodyAccountKey,
+    previous: Option<Zeroizing<Vec<u8>>>,
+    pending: bool,
+    backend: std::sync::Arc<dyn SecretCustodyBackend>,
+}
+
+impl SealedTokenRestore {
+    pub fn capture(
+        backend: std::sync::Arc<dyn SecretCustodyBackend>,
+        profile: AccountProfileId,
+    ) -> Result<Self, CustodyError> {
+        let account = CustodyAccountKey::harness_token(profile);
+        let previous = backend.read_secret(&account)?;
+        Ok(Self {
+            backend,
+            account,
+            previous,
+            pending: true,
+        })
+    }
+    pub fn commit(mut self) {
+        self.pending = false;
+    }
+    pub fn restore(mut self) -> Result<(), CustodyError> {
+        self.restore_pending()
+    }
+    fn restore_pending(&mut self) -> Result<(), CustodyError> {
+        match &self.previous {
+            Some(bytes) => self.backend.put_secret(&self.account, bytes),
+            None => self.backend.delete_secret(&self.account).map(|_| ()),
+        }?;
+        self.pending = false;
+        Ok(())
+    }
+}
+
+impl Drop for SealedTokenRestore {
+    fn drop(&mut self) {
+        if self.pending && self.restore_pending().is_err() {
+            tracing::error!("could not restore sealed profile credential");
+        }
     }
 }
 

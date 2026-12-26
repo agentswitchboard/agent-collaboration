@@ -147,17 +147,14 @@ async fn fm1_exhaustion_keeps_the_pin_and_only_fails_over_inside_the_harness() {
     )
     .await
     .unwrap();
-    let Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
-        per_profile_reasons,
-        ..
-    })) = ctrl
+    let Err(ControllerError::Selection(SelectionError::Exhausted(pool))) = ctrl
         .select_and_pin_new_session(&req, &third, Some(winner), true)
         .await
     else {
         panic!("escaped Codex scope")
     };
     assert_eq!(
-        per_profile_reasons,
+        pool.details().per_profile_reasons,
         std::collections::BTreeMap::from([
             (id, Reason::CreditsBlockedByPolicy),
             (winner, Reason::RateLimitReached)
@@ -307,11 +304,16 @@ async fn fm3_included_quota_and_credits_reach_both_audiences() {
                 assert_eq!(allowed.pool.reasons, snapshot.pool.reasons);
                 continue;
             }
-            assert!(human.contains(&format!(
-                "codex-router harness-account credit-policy {} allow",
-                String::from(id)
-            )));
-            assert!(notice.summary_text.contains("owner approval required"));
+            assert!(
+                human.contains("Ask the owner to allow credits")
+                    && !human.contains("credit-policy")
+            );
+            assert!(!human.contains(&String::from(id)));
+            assert!(
+                notice
+                    .summary_text
+                    .contains("Ask the owner to allow credits")
+            );
             assert_eq!(allowed.pool.usable_count, 1);
             let [row] = allowed.profiles.as_slice() else {
                 panic!("missing profile")
@@ -395,9 +397,7 @@ async fn fm3_window_reset_cannot_clear_a_standing_codex_refusal() {
         let refused = ctrl.select_for_new_session(&req).await;
         assert!(
             matches!(refused,
-                Err(ControllerError::Selection(SelectionError::NoHealthyProfile {
-                    per_profile_reasons, ..
-                })) if per_profile_reasons.get(&id) == Some(&Reason::CreditsBlockedByPolicy)
+                Err(ControllerError::Selection(SelectionError::Exhausted(pool))) if pool.details().per_profile_reasons.get(&id) == Some(&Reason::CreditsBlockedByPolicy)
             ),
             "expected a credit policy refusal at {now}"
         );
@@ -458,10 +458,14 @@ async fn serve_managed_canaries(socket: std::ffi::OsString) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{accept_async, tungstenite::Message};
     let managed = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let root = PathBuf::from(std::env::var_os("SWITCHBOARD_FM2_ROOT").unwrap());
+    assert_eq!(
+        std::env::var_os("HOME"),
+        std::env::var_os("SWITCHBOARD_FM2_USER_HOME")
+    );
     assert_eq!(
         managed,
-        home.join("harness-profiles").join(String::from(key(3)))
+        root.join("harness-profiles").join(String::from(key(3)))
     );
     assert_eq!(
         std::fs::read(managed.join("auth.json")).unwrap(),
@@ -520,6 +524,7 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
     fs::create_dir(&default).unwrap();
     let ambient = default.join("auth.json");
     fs::write(&ambient,br#"{"auth_mode":"chatgpt","tokens":{"account_id":"depleted-canary","access_token":"ambient-canary"}}"#).unwrap();
+    fs::set_permissions(&ambient, fs::Permissions::from_mode(0o600)).unwrap();
     let before = read_auth_file_fingerprint(&ambient).unwrap();
     fs::set_permissions(&ambient, fs::Permissions::from_mode(0o0)).unwrap();
     assert_eq!(
@@ -530,7 +535,7 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
     let mut p = f.profile(3);
     let slot = PrincipalSlotId::new_v7(1, [4; 10]);
     p.principal_slot_id = Some(slot);
-    let homes = CodexHomeManager::new(root.clone(), default, vec![]);
+    let homes = CodexHomeManager::new(root.clone(), default);
     let adapter = CodexAccountAdapter::new(
         homes,
         UnixSocketCodexConnector::new(f.clock.clone(), Duration::from_secs(3)),
@@ -540,7 +545,7 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
         Duration::from_secs(60),
     );
     let spec = adapter
-        .launch_spec_for_requester(
+        .launch_spec(
             &p,
             &f.owner,
             DoorEpoch::initial().next().unwrap(),
@@ -552,7 +557,9 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
         fs::metadata(&spec.codex_home).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    fs::write(spec.codex_home.join("auth.json"), b"managed-canary").unwrap();
+    let auth = spec.codex_home.join("auth.json");
+    fs::write(&auth, b"managed-canary").unwrap();
+    fs::set_permissions(auth, fs::Permissions::from_mode(0o600)).unwrap();
     let selector = format!(
         "{}::fm2_managed_child_and_native_probes_ignore_depleted_default_auth",
         module_path!().split_once("::").unwrap().1
@@ -560,9 +567,14 @@ async fn fm2_managed_child_and_native_probes_ignore_depleted_default_auth() {
     let mut child = tokio::process::Command::new(&spec.executable)
         .args(["--exact", &selector, "--nocapture"])
         .env_clear()
-        .env("HOME", &root)
+        .env("HOME", "/wrong-home")
         .env("CODEX_HOME", root.join(".codex"))
         .envs(spec.environment)
+        .env("SWITCHBOARD_FM2_ROOT", &root)
+        .env(
+            "SWITCHBOARD_FM2_USER_HOME",
+            std::env::var_os("HOME").unwrap(),
+        )
         .env(CHILD_SOCKET, &spec.socket_path)
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)

@@ -1,6 +1,8 @@
 //! Codex profile homes, account RPCs and per-door session fences.
 #![deny(clippy::wildcard_enum_match_arm)]
 mod error;
+mod profile_compiler;
+mod profile_config;
 mod profile_directory;
 pub use error::CodexAdapterError;
 pub use profile_directory::{
@@ -9,6 +11,9 @@ pub use profile_directory::{
 mod launch_spec;
 pub mod wire;
 pub use launch_spec::{CodexLaunchSpec, build_launch_spec};
+mod api_key_login;
+mod device_login;
+pub use device_login::CodexDeviceLogin;
 mod auth_file_watcher;
 mod transport;
 pub use auth_file_watcher::{

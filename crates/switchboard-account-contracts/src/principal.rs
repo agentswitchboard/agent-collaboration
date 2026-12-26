@@ -6,6 +6,13 @@ use zeroize::Zeroizing;
 #[derive(Clone, PartialEq, Eq)]
 pub struct LocalPrincipalDigest(Zeroizing<String>);
 
+impl LocalPrincipalDigest {
+    /// Bind only to the machine-local account database.
+    pub fn as_storage_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Debug for LocalPrincipalDigest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LocalPrincipalDigest([redacted])")

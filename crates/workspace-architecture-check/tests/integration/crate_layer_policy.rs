@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 81] = [
+const LAYER_POLICY: [(&str, &[&str]); 85] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -9,11 +9,13 @@ const LAYER_POLICY: [(&str, &[&str]); 81] = [
     workspace_boundaries::GROK_ACCOUNT_ADAPTER,
     workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
     workspace_boundaries::CREDENTIAL_CUSTODY,
+    workspace_boundaries::WORKSPACE_EXTENSIONS,
     workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
     workspace_boundaries::CLAUDE_ACCOUNT_ADAPTER,
     workspace_boundaries::ANTIGRAVITY_ACCOUNT_ADAPTER,
     workspace_boundaries::ACCOUNT_CONTRACTS,
     workspace_boundaries::ACCOUNT_MACHINES,
+    workspace_boundaries::ACCOUNT_PROFILE_LOCK,
     workspace_boundaries::ACCOUNT_STORE,
     workspace_boundaries::ACCOUNT_CONTROLLER,
     ("switchboard-local-peer-auth", &[]),
@@ -551,14 +553,47 @@ const LAYER_POLICY: [(&str, &[&str]); 81] = [
         ],
     ),
     (
+        "switchboard-harness-account-link",
+        &[
+            "central-link-protocol",
+            "fleet-identity-protocol",
+            "router-clock",
+            "state-machine-core",
+            "switchboard-account-contracts",
+            "switchboard-account-controller",
+            "switchboard-account-machines",
+            workspace_boundaries::ACCOUNT_PROFILE_LOCK.0,
+            "switchboard-account-store",
+            "switchboard-credential-custody",
+            workspace_boundaries::WORKSPACE_EXTENSIONS.0,
+            "switchboard-message-system",
+            "workspace-ids",
+        ],
+    ),
+    // Speaks to sign-in and the Portal for a session; it holds the session's token.
+    (
+        "switchboard-connector-relay",
+        &[
+            "central-link-protocol",
+            "collaboration-protocol",
+            "router-clock",
+            "switchboard-message-system",
+            "switchboard-session-registration",
+            "workspace-ids",
+        ],
+    ),
+    (
         "codex-router-host",
         &[
+            "switchboard-connector-relay",
+            "switchboard-harness-account-link",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
             session_owner_layers::SESSION_STORE_CONTRACTS.0,
             "switchboard-account-contracts",
             "switchboard-account-store",
             "switchboard-account-controller",
+            workspace_boundaries::ACCOUNT_PROFILE_LOCK.0,
             "codex-account-adapter",
             // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
             "claude-account-adapter",
@@ -567,6 +602,7 @@ const LAYER_POLICY: [(&str, &[&str]); 81] = [
             "grok-account-adapter",
             "cursor-account-adapter",
             "switchboard-credential-custody",
+            workspace_boundaries::WORKSPACE_EXTENSIONS.0,
             "switchboard-rex-delivery",
             "switchboard-router-broker",
             "switchboard-machine-core-store",

@@ -10,14 +10,14 @@ fn home() -> ClaudeProfileHome {
     }
 }
 
-fn spec(credentials: Vec<(String, Zeroizing<String>)>) -> Result<ClaudeLaunchSpec, Error> {
+fn spec(auth: ClaudeLaunchAuth) -> ClaudeLaunchSpec {
     build_launch_spec(
         &home(),
         DoorEpoch::initial().next().unwrap(),
         LaunchMode::Create,
-        ClaudeCredentialSource::PersonalSetupToken,
-        credentials,
+        auth,
     )
+    .unwrap()
 }
 
 fn pair(name: &str, value: &str) -> (String, String) {
@@ -37,89 +37,82 @@ fn bare_is_refused_in_every_spelling() {
 }
 
 #[test]
-fn the_environment_drops_proxy_and_foreign_credentials_and_pins_the_directory() {
-    let spec = spec(vec![(
-        CLAUDE_CODE_OAUTH_TOKEN_ENV.to_owned(),
-        Zeroizing::new("sealed-canary".to_owned()),
-    )])
-    .unwrap();
-    let configured = [
-        pair(ANTHROPIC_BASE_URL_ENV, "http://127.0.0.1:1/anthropic"),
-        pair(ANTHROPIC_AUTH_TOKEN_ENV, "router-token-canary"),
-        pair(ANTHROPIC_API_KEY_ENV, "configured-key-canary"),
-        pair(CLAUDE_CONFIG_DIR_ENV, "/home/user/.claude"),
-        pair(CLAUDE_CODE_OAUTH_TOKEN_ENV, "other-profile-canary"),
-        pair("CLAUDE_CODE_EXECUTABLE", "/opt/claude"),
-        pair("NODE_OPTIONS", "--max-old-space-size=512"),
+fn every_launch_filters_only_the_conflicts_and_pins_the_profile_auth() {
+    let conflicts = [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CODEX_ROUTER_TOKEN",
+        "CLAUDE_CONFIG_DIR",
     ];
-    let ambient = [
-        pair("PATH", "/usr/bin"),
+    let mut configured = conflicts.map(|key| pair(key, "configured-canary")).to_vec();
+    configured.push(pair("HOME", "/configured-home"));
+    configured.push(pair("NODE_OPTIONS", "--max-old-space-size=512"));
+    let mut ambient = conflicts.map(|key| pair(key, "ambient-canary")).to_vec();
+    ambient.extend([
         pair("HOME", "/home/user"),
-        pair(ANTHROPIC_API_KEY_ENV, "ambient-key-canary"),
-        pair("AWS_SECRET_ACCESS_KEY", "ambient-aws-canary"),
-    ];
-    let environment = spec.launch_environment(&[], &configured, &ambient).unwrap();
-    let mut names: Vec<_> = environment.iter().map(|(n, _)| n.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            CLAUDE_CODE_EXECUTABLE_FIXTURE,
-            CLAUDE_CODE_OAUTH_TOKEN_ENV,
-            CLAUDE_CONFIG_DIR_ENV,
-            "HOME",
-            "NODE_OPTIONS",
-            "PATH"
-        ]
-    );
-    let value = |name: &str| {
-        environment
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    };
-    assert_eq!(
-        value(CLAUDE_CONFIG_DIR_ENV),
-        Some("/state/accounts/claude/p/config")
-    );
-    assert_eq!(value(CLAUDE_CODE_OAUTH_TOKEN_ENV), Some("sealed-canary"));
-    assert!(
-        !environment
-            .iter()
-            .any(|(_, v)| v.contains("canary") && v != "sealed-canary")
-    );
-    assert!(matches!(
-        spec.launch_environment(&["--bare".to_owned()], &configured, &ambient),
-        Err(Error::BareFlagForbidden)
-    ));
-}
-
-const CLAUDE_CODE_EXECUTABLE_FIXTURE: &str = "CLAUDE_CODE_EXECUTABLE";
-
-#[test]
-fn credentials_cannot_redirect_the_directory_and_debug_redacts_values() {
-    for bad in [
-        CLAUDE_CONFIG_DIR_ENV,
-        "lower_case",
-        "",
-        "1LEADING_DIGIT",
-        "WITH=EQUALS",
+        pair("CLAUDE_CODE_PLUGIN_SEED_DIR", "/other"),
+        pair("CLAUDE_CODE_SYNC_PLUGIN_INSTALL", "0"),
+        pair("NODE_OPTIONS", "old"),
+        pair("SSH_AUTH_SOCK", "/socket"),
+        pair("MISE_FOO", "runtime"),
+        pair("ANTHROPIC_MODEL", "test-model"),
+        pair("AWS_REGION", "test-region"),
+        pair("GH_HOST", "example.test"),
+    ]);
+    for (auth, credential) in [
+        (ClaudeLaunchAuth::OAuth, None),
+        (
+            ClaudeLaunchAuth::SetupToken(HarnessToken::copy_from("fixture").unwrap()),
+            Some("CLAUDE_CODE_OAUTH_TOKEN"),
+        ),
+        (
+            ClaudeLaunchAuth::ApiKey(HarnessToken::copy_from("fixture").unwrap()),
+            Some("ANTHROPIC_API_KEY"),
+        ),
     ] {
+        let launch = spec(auth);
+        let mut environment = launch
+            .launch_environment(&[], &configured, &ambient)
+            .unwrap();
+        let mut expected = vec![
+            pair("HOME", "/home/user"),
+            pair("NODE_OPTIONS", "--max-old-space-size=512"),
+            pair("SSH_AUTH_SOCK", "/socket"),
+            pair("MISE_FOO", "runtime"),
+            pair("ANTHROPIC_MODEL", "test-model"),
+            pair("AWS_REGION", "test-region"),
+            pair("GH_HOST", "example.test"),
+            pair("CLAUDE_CONFIG_DIR", "/state/accounts/claude/p/config"),
+            pair("CLAUDE_CODE_PLUGIN_SEED_DIR", "/home/user/.claude/plugins"),
+            pair("CLAUDE_CODE_SYNC_PLUGIN_INSTALL", "1"),
+        ];
+        if let Some(name) = credential {
+            expected.push(pair("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1"));
+            expected.push(pair(name, "fixture"));
+        }
+        expected.sort();
+        environment.sort();
+        assert_eq!(environment, expected);
         assert!(matches!(
-            spec(vec![(bad.to_owned(), Zeroizing::new("/tmp/x".to_owned()))]),
-            Err(Error::InvalidLeaseVariable)
+            launch.launch_environment(&["--bare".to_owned()], &configured, &ambient),
+            Err(Error::BareFlagForbidden)
         ));
     }
-    let duplicate = vec![
-        ("A".to_owned(), Zeroizing::new("1".to_owned())),
-        ("A".to_owned(), Zeroizing::new("2".to_owned())),
-    ];
-    assert!(spec(duplicate).is_err());
-    let spec = spec(vec![(
-        ANTHROPIC_API_KEY_ENV.to_owned(),
-        Zeroizing::new("secret-canary".to_owned()),
-    )])
-    .unwrap();
+}
+
+#[test]
+fn debug_redacts_values_and_restore_requires_the_complete_environment_policy() {
+    let spec = spec(ClaudeLaunchAuth::ApiKey(
+        HarnessToken::copy_from("secret-canary").unwrap(),
+    ));
     let debug = format!("{spec:?}");
     assert!(!debug.contains("secret-canary"), "{debug}");
     assert!(debug.contains("ANTHROPIC_API_KEY=[redacted]"));
@@ -135,53 +128,29 @@ fn credentials_cannot_redirect_the_directory_and_debug_redacts_values() {
         .strip_env_vars
         .retain(|n| *n != ANTHROPIC_BASE_URL_ENV);
     assert!(!unstripped.matches_home(&home()));
+    let mut mismatched = spec.clone();
+    mismatched.auth_method = HarnessAuthMethod::OAuth;
+    assert!(mismatched.launch_environment(&[], &[], &[]).is_err());
+    let mut mixed = spec.clone();
+    mixed.env_overrides.push((
+        CLAUDE_CODE_OAUTH_TOKEN_ENV.to_owned(),
+        Zeroizing::new("sibling".to_owned()),
+    ));
+    assert!(mixed.launch_environment(&[], &[], &[]).is_err());
     let mut sibling = home();
     sibling.profile_id = id(2);
     assert!(!spec.matches_home(&sibling));
 }
 
 #[test]
-fn ambient_filter_keeps_only_the_allowlist() {
-    let kept = filter_launch_allowlist([
-        pair("PATH", "/bin"),
-        pair("TMPDIR", "/tmp"),
-        pair(ANTHROPIC_BASE_URL_ENV, "http://proxy"),
-        pair("CARGO_HOME", "/cargo"),
-    ]);
-    assert_eq!(kept, vec![pair("PATH", "/bin"), pair("TMPDIR", "/tmp")]);
-}
-
-/// A credential source cannot redirect the isolated directory or any variable the
-/// Host controls, whatever its value; an unprotected variable still passes.
-#[test]
-fn credentials_never_override_the_directory_or_host_controlled_variables() {
-    for name in [
-        "CLAUDE_CONFIG_DIR",
-        "HOME",
-        "PATH",
-        "TMPDIR",
-        "CLAUDE_CODE_EXECUTABLE",
-        "LANG",
-        "LC_ALL",
-        "TERM",
-    ] {
-        let refused = spec(vec![(
-            name.to_owned(),
-            Zeroizing::new("/home/user".to_owned()),
-        )]);
-        assert!(
-            matches!(refused, Err(Error::InvalidLeaseVariable)),
-            "{name}: {refused:?}"
-        );
-    }
-    let allowed = spec(vec![(
-        "AWS_SESSION_TOKEN".to_owned(),
-        Zeroizing::new("sts".to_owned()),
-    )])
-    .unwrap();
-    assert_eq!(allowed.override_value("AWS_SESSION_TOKEN"), Some("sts"));
-    assert_eq!(
-        allowed.override_value("CLAUDE_CONFIG_DIR"),
-        home().config_dir.to_str()
-    );
+fn restore_comparison_rejects_missing_or_foreign_skill_roots() {
+    let mut launch = spec(ClaudeLaunchAuth::OAuth);
+    let mut expected = home();
+    let shared = PathBuf::from("/home/user/.agents/skills");
+    expected.skill_roots.push(shared.clone());
+    assert!(!launch.matches_home(&expected));
+    launch.read_only_skill_roots.push(shared);
+    assert!(launch.matches_home(&expected));
+    launch.read_only_skill_roots.push("/sibling/skills".into());
+    assert!(!launch.matches_home(&expected));
 }

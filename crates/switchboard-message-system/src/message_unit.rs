@@ -23,7 +23,7 @@ use router_clock::RuntimeClock;
 use switchboard_central_link::{
     central_call_lane::CentralCallHandle,
     link_driver::LinkDriver,
-    link_lane::{ReadyLinkLane as _, link_lane_channel_with_handled_calls},
+    link_lane::{ReadyLinkLane as _, RegisteredConnection, link_lane_channel_with_handled_calls},
     link_policy::LinkStatus,
     mac_call_lane::mac_call_channel,
     ticket_authority_lane::TicketAuthoritySink,
@@ -66,6 +66,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
     pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
+    pub(crate) harness_accounts: Option<Arc<dyn crate::harness_accounts::HarnessAccountCallPort>>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
     pub(crate) session_admission_approved: Option<Arc<dyn SessionAdmissionApprovedPort>>,
@@ -123,6 +124,7 @@ pub(crate) struct MessageUnit {
     pub(crate) lease: Arc<EnrollmentLeaseSource>,
     pub(crate) front: CustodyTaskHandle,
     pub(crate) central_calls: CentralCallHandle,
+    pub(crate) registered: watch::Receiver<Option<RegisteredConnection>>,
 }
 
 type EnrollmentLinkDriver = LinkDriver<EnrollmentKey, EnrollmentLeaseSource>;
@@ -178,6 +180,7 @@ impl MessageUnit {
             wake_delivery,
             schedule_executor,
             approval_link,
+            harness_accounts,
             remote_create_executor,
             approval_notice_delivery,
             session_admission_approved,
@@ -252,6 +255,9 @@ impl MessageUnit {
         if session_admission_approved.is_some() {
             handled_kinds.push(MacCallKind::SessionAdmissionApproved);
         }
+        if harness_accounts.is_some() {
+            handled_kinds.extend(crate::harness_accounts::KINDS);
+        }
         let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
         // Every connection subscribes to the ticket authority feed (`sessions/DEL-23`).
@@ -259,6 +265,7 @@ impl MessageUnit {
         let mac_calls = lane.mac_calls();
         let central_calls = lane.central_calls();
         let registered_watch = lane.watch_registered();
+        let registered = registered_watch.clone();
         let outbox = OutboxWork::new(Box::new(outbox), clock.clone());
         let outbox = match session_proofs.clone() {
             Some(provider) => outbox.with_session_proof(provider),
@@ -313,6 +320,7 @@ impl MessageUnit {
         let driver_lease = lease.clone();
         let schedule_shutdown = driver_shutdown.clone();
         let approval_shutdown = driver_shutdown.clone();
+        let harness_shutdown = driver_shutdown.clone();
         let remote_create_shutdown = driver_shutdown.clone();
         let admission_approved_shutdown = driver_shutdown.clone();
         let mut unit_stop_requested = notice_shutdown.clone();
@@ -377,7 +385,25 @@ impl MessageUnit {
             } else {
                 (None, None)
             };
-        let needs_demux = approval_feeder.is_some()
+        let (harness_feeder, harness_task) = match harness_accounts {
+            Some(port) => {
+                let (feeder, calls) = mac_call_channel(
+                    HandledMacCalls::try_from(crate::harness_accounts::KINDS.to_vec())
+                        .unwrap_or_default(),
+                );
+                let task = crate::harness_accounts::run(
+                    calls,
+                    central_calls.clone(),
+                    registered_watch.clone(),
+                    port,
+                    harness_shutdown,
+                );
+                (Some(feeder), Some(task))
+            }
+            None => (None, None),
+        };
+        let needs_demux = harness_feeder.is_some()
+            || approval_feeder.is_some()
             || notice_feeder.is_some()
             || schedule_feeder.is_some()
             || remote_create_feeder.is_some()
@@ -392,6 +418,7 @@ impl MessageUnit {
                     approval_notices: notice_feeder,
                     session_admission_approved: admission_approved_feeder,
                     schedules: schedule_feeder,
+                    harness_accounts: harness_feeder,
                     remote_create: remote_create_feeder,
                 },
                 demux_shutdown,
@@ -500,6 +527,11 @@ impl MessageUnit {
                 demux,
                 schedule,
                 approvals,
+                async move {
+                    if let Some(task) = harness_task {
+                        task.await;
+                    }
+                },
                 remote_create,
                 admission_approved,
                 notices_then_link
@@ -519,6 +551,7 @@ impl MessageUnit {
             lease,
             front,
             central_calls,
+            registered,
         })
     }
 }

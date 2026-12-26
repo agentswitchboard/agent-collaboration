@@ -54,6 +54,7 @@ dependencies = [
  "hex",
  "prost",
  "provider-session-machines",
+ "router-clock",
  "serde",
  "serde_json",
  "session-event-model",
@@ -450,7 +451,9 @@ dependencies = [
  "state-machine-core",
  "switchboard-account-contracts",
  "switchboard-account-machines",
+ "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1206,10 +1209,13 @@ dependencies = [
  "state-machine-core",
  "switchboard-account-contracts",
  "switchboard-account-machines",
+ "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "unicode-normalization",
  "workspace-ids",
  "zeroize",
 ]
@@ -1249,9 +1255,13 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "codex-account-adapter"
 version = "0.1.256"
 dependencies = [
+ "antigravity-account-adapter",
+ "claude-account-adapter",
  "codex-native-integration",
+ "cursor-account-adapter",
  "fs2",
  "futures-util",
+ "grok-account-adapter",
  "hegeltest",
  "reach-test-support",
  "router-clock",
@@ -1262,10 +1272,14 @@ dependencies = [
  "state-machine-core",
  "switchboard-account-contracts",
  "switchboard-account-machines",
+ "switchboard-account-profile-lock",
+ "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "turmoil",
  "vendor-protocol",
  "workspace-ids",
@@ -1578,11 +1592,13 @@ dependencies = [
  "nix",
  "node-test-fixture",
  "opentelemetry",
+ "outbound-tls-peer-test-support",
  "owned-process-test-support",
  "provider-session-machines",
  "reach-test-support",
  "reqwest 0.12.28",
  "reqwest-websocket",
+ "rmcp",
  "router-clock",
  "runtime-primitives",
  "rustix",
@@ -1596,13 +1612,16 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-controller",
  "switchboard-account-machines",
+ "switchboard-account-profile-lock",
  "switchboard-account-store",
  "switchboard-approval-custody",
  "switchboard-approval-ports",
  "switchboard-central-link",
+ "switchboard-connector-relay",
  "switchboard-coordination-ports",
  "switchboard-credential-custody",
  "switchboard-credentials-store",
+ "switchboard-harness-account-link",
  "switchboard-harness-contracts",
  "switchboard-harness-controller",
  "switchboard-harness-shared-mechanics",
@@ -1626,6 +1645,7 @@ dependencies = [
  "switchboard-session-store",
  "switchboard-session-store-contracts",
  "switchboard-ticket-authority",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2181,6 +2201,7 @@ dependencies = [
  "session-event-model",
  "sqlx",
  "switchboard-central-link",
+ "switchboard-connector-relay",
  "switchboard-coordination-ports",
  "switchboard-outbound-tls",
  "switchboard-session-calls",
@@ -2571,6 +2592,7 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-machines",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -3760,6 +3782,7 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-machines",
  "switchboard-credential-custody",
+ "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -6480,6 +6503,7 @@ name = "switchboard-account-controller"
 version = "0.1.256"
 dependencies = [
  "chrono",
+ "futures-util",
  "hegeltest",
  "reach-test-support",
  "router-clock",
@@ -6505,18 +6529,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "switchboard-account-store"
+name = "switchboard-account-profile-lock"
 version = "0.1.256"
 dependencies = [
  "hegeltest",
+ "router-clock",
+ "switchboard-account-contracts",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "switchboard-account-store"
+version = "0.1.256"
+dependencies = [
+ "chrono",
+ "hegeltest",
  "reach-test-support",
+ "router-clock",
  "rustix",
  "sqlite-storage-maintenance",
  "sqlx",
  "switchboard-account-contracts",
+ "switchboard-account-controller",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "workspace-ids",
 ]
 
@@ -6627,6 +6666,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-connector-relay"
+version = "0.1.256"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "central-link-protocol",
+ "chrono",
+ "collaboration-protocol",
+ "futures-util",
+ "hegeltest",
+ "http",
+ "httpdate",
+ "outbound-tls-peer-test-support",
+ "reach-test-support",
+ "reqwest 0.12.28",
+ "router-clock",
+ "serde",
+ "serde_json",
+ "switchboard-message-system",
+ "switchboard-outbound-tls",
+ "switchboard-session-registration",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "workspace-ids",
+ "zeroize",
+]
+
+[[package]]
 name = "switchboard-coordination-ports"
 version = "0.1.256"
 dependencies = [
@@ -6678,6 +6748,37 @@ dependencies = [
  "tokio",
  "uuid",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-harness-account-link"
+version = "0.1.256"
+dependencies = [
+ "base64 0.22.1",
+ "central-link-protocol",
+ "fleet-identity-protocol",
+ "futures-util",
+ "hegeltest",
+ "reach-test-support",
+ "router-clock",
+ "serde_json",
+ "state-machine-core",
+ "switchboard-account-contracts",
+ "switchboard-account-controller",
+ "switchboard-account-machines",
+ "switchboard-account-profile-lock",
+ "switchboard-account-store",
+ "switchboard-central-link",
+ "switchboard-credential-custody",
+ "switchboard-message-system",
+ "switchboard-workspace-extensions",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
@@ -7189,6 +7290,24 @@ dependencies = [
  "switchboard-central-link",
  "switchboard-session-read-service",
  "workspace-capability-ticket",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-workspace-extensions"
+version = "0.1.256"
+dependencies = [
+ "aws-lc-rs",
+ "hegeltest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "switchboard-account-contracts",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "workspace-ids",
 ]
 

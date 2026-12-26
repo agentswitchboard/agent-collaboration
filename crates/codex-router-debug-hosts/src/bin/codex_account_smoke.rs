@@ -7,8 +7,8 @@ mod tests;
 
 use clap::Parser;
 use codex_account_adapter::{
-    AppServerLifecycleOwner, CodexAccountAdapter, CodexAdapterError, CodexHomeManager,
-    CodexRpcTransport, CodexTransportConnector, ProfileHomeSpec, UnixSocketCodexConnector, wire,
+    AppServerLifecycleOwner, CodexAccountAdapter, CodexHomeManager, CodexRpcTransport,
+    CodexTransportConnector, ProfileHomeSpec, UnixSocketCodexConnector, wire,
 };
 use invariants::{Snapshot, isolated_root};
 use router_clock::{RuntimeClock, SystemRuntimeClock, timeout};
@@ -22,8 +22,9 @@ use std::{
     time::Duration,
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort, CredentialClass,
-    EpochBoundAppServerLiveness, LaunchMode, ProfileAdminStatus, ProfileHomeKind, ProfileLabel,
+    AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
+    EpochBoundAppServerLiveness, HarnessAccountAdapter, HarnessAuthMethod, LaunchMode,
+    ProfileAdminStatus, ProfileLabel,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
 use vendor_protocol::codex::GetAccountResponse;
@@ -82,7 +83,6 @@ async fn main() -> Result<()> {
 }
 
 fn native_config(config: &Value) -> io::Result<()> {
-    let text = config.to_string();
     let settings = config
         .get("config")
         .and_then(Value::as_object)
@@ -90,10 +90,25 @@ fn native_config(config: &Value) -> io::Result<()> {
     let provider = settings
         .get("model_provider")
         .or_else(|| settings.get("modelProvider"));
-    if text.contains("codex-router")
-        || text.contains("127.0.0.1:19741")
-        || provider.is_some_and(|p| !p.is_null() && p != "openai")
-    {
+    // Project trust paths and MCP names can legitimately contain "codex-router".
+    // Inspect the active provider and routing configuration only.
+    let routed = [
+        "model_providers",
+        "modelProviders",
+        "openai_base_url",
+        "openaiBaseUrl",
+        "chatgpt_base_url",
+        "chatgptBaseUrl",
+        "base_url",
+        "baseUrl",
+    ]
+    .into_iter()
+    .filter_map(|key| settings.get(key))
+    .any(|value| {
+        let text = value.to_string();
+        text.contains("codex-router") || text.contains("127.0.0.1:19741")
+    });
+    if routed || provider.is_some_and(|p| !p.is_null() && p != "openai") {
         return Err(io::Error::other("non-native provider configuration"));
     }
     Ok(())
@@ -110,10 +125,9 @@ fn profile(clock: &dyn RuntimeClock) -> Result<AccountProfile> {
         profile_id: mint()?,
         label: ProfileLabel::try_from("smoke-codex".to_owned())?,
         harness: AccountHarnessKind::Codex,
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: String::from(mint()?).parse()?,
-        },
+        owner_person_id: String::from(mint()?).parse()?,
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
         admin_status: ProfileAdminStatus::Enabled,
         principal_slot_id: None,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
@@ -174,12 +188,6 @@ async fn probe(
         return Err("unsafe profile store".into());
     }
     let homes = CodexHomeManager::for_router_root(root, default_home.to_owned())?;
-    if !matches!(
-        homes.authorize_default_home_mutation(false),
-        Err(CodexAdapterError::DefaultHomeConfirmationRequired)
-    ) {
-        return Err("default home mutation allowed".into());
-    }
     let home = homes.prepare_profile_home(&account)?;
     if home.root_dir.metadata()?.mode() & 0o7777 != 0o700
         || home.root_dir == default_home
@@ -198,28 +206,45 @@ async fn probe(
     let mut lifecycle = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
     let id = account.profile_id;
     let epoch = lifecycle.start_door(&home)?;
-    let CredentialClass::Personal { owner_person_id } = &account.credential else {
-        return Err("Switchboard smoke requires a personal profile".into());
-    };
     let spec = adapter
-        .launch_spec_for_requester(&account, owner_person_id, epoch, LaunchMode::Create)
+        .launch_spec(
+            &account,
+            &account.owner_person_id,
+            epoch,
+            LaunchMode::Create,
+        )
         .await?;
-    for arg in spec
-        .arguments
-        .iter()
-        .chain(spec.environment.iter().flat_map(|(k, v)| [k, v]))
-    {
+    if spec.arguments.iter().any(|arg| {
         let text = arg.to_string_lossy();
-        if text.contains("codex-router") || text.contains("127.0.0.1:19741") {
-            return Err("proxy launch configuration".into());
-        }
+        !text.starts_with("unix://")
+            && (text.contains("codex-router") || text.contains("127.0.0.1:19741"))
+    }) || spec.environment.iter().any(|(name, _)| {
+        matches!(
+            name.to_str(),
+            Some(
+                "OPENAI_BASE_URL"
+                    | "OPENAI_API_KEY"
+                    | "CODEX_API_KEY"
+                    | "CODEX_ACCESS_TOKEN"
+                    | "CODEX_AUTHAPI_BASE_URL"
+                    | "CODEX_SQLITE_HOME"
+                    | "CODEX_ROUTER_TOKEN"
+            )
+        )
+    }) {
+        return Err("conflicting Codex launch configuration".into());
+    }
+    if !spec
+        .environment
+        .iter()
+        .any(|(name, value)| name == "CODEX_HOME" && value == home.root_dir.as_os_str())
+    {
+        return Err("missing isolated Codex home".into());
     }
     let mut child = tokio::process::Command::new(&spec.executable)
         .args(&spec.arguments)
+        .env_clear()
         .envs(spec.environment)
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("OPENAI_BASE_URL")
-        .env_remove("CODEX_API_KEY")
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -259,6 +284,6 @@ async fn probe(
     receipt
         .as_object_mut()
         .ok_or("malformed receipt")?
-        .insert("default_home_refused".into(), json!(true));
+        .insert("isolated_home".into(), json!(true));
     Ok(receipt)
 }

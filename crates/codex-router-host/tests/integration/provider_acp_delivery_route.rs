@@ -66,6 +66,7 @@ async fn cursor_steer_rejects_before_evidence_or_client_io() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -169,6 +170,7 @@ async fn provider_load_auth_rejection_is_typed_without_session_new() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -301,6 +303,7 @@ async fn unadvertised_load_settles_not_submitted_without_sending_load() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
@@ -429,6 +432,7 @@ async fn coded_provider_load_errors_keep_correlations_and_do_not_expose_acp_text
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),

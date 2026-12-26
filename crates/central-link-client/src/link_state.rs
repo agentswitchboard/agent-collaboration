@@ -240,7 +240,6 @@ impl LinkClient {
             return Err(ClientError::UnexpectedFrame);
         };
         *readiness = Readiness::Ready;
-        self.retry_delay = INITIAL_RETRY;
         Ok(())
     }
 
@@ -465,11 +464,18 @@ impl LinkClient {
                 let ConnectionState::Welcomed { heartbeat, .. } = &mut self.state else {
                     return Err(ClientError::UnexpectedFrame);
                 };
+                // Only an answered heartbeat proves a working connection. Central can still
+                // refuse what this Mac sends after its welcome and registration, so neither
+                // of them ends the growth of the pause between connections.
                 match heartbeat {
                     Heartbeat::FirstResponseDue(at) | Heartbeat::SecondResponseDue(at) => {
                         *heartbeat = Heartbeat::IdleUntil(*at);
+                        self.retry_delay = INITIAL_RETRY;
                     }
-                    Heartbeat::SecondWritePending => *heartbeat = Heartbeat::FirstWritePending,
+                    Heartbeat::SecondWritePending => {
+                        *heartbeat = Heartbeat::FirstWritePending;
+                        self.retry_delay = INITIAL_RETRY;
+                    }
                     Heartbeat::IdleUntil(_) | Heartbeat::FirstWritePending => {}
                 }
                 Ok(ClientEvent::Pong)

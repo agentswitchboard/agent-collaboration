@@ -74,6 +74,7 @@ async fn measure_provider_work(count: i64) -> [usize; 8] {
     let record = ProviderSessionRecord {
         target: target.clone(),
         desired_state: SessionDesiredState::Open,
+        account_profile_id: None,
         antigravity_account_id: None,
         working_directory: "/fixture".to_owned().try_into().unwrap(),
         requested_policy: ProviderRequestedPolicy {

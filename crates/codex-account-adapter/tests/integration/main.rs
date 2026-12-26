@@ -1,13 +1,15 @@
 #![cfg(test)]
 //! Exercises the adapter at its public ports.
 mod adoption;
+mod codex_compiler;
 mod home_safety;
 mod native_door;
 mod simulated_door;
+mod skill_projection;
 
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountProfile, AccountProfileId, CredentialClass, PrincipalSlotId,
-    ProfileAdminStatus, ProfileHomeKind,
+    AccountHarnessKind, AccountProfile, AccountProfileId, HarnessAuthMethod, PrincipalSlotId,
+    ProfileAdminStatus,
 };
 
 fn profile(seed: u8) -> AccountProfile {
@@ -15,12 +17,11 @@ fn profile(seed: u8) -> AccountProfile {
         profile_id: AccountProfileId::new_v7(1, [seed; 10]),
         label: "fixture".to_owned().try_into().unwrap(),
         harness: AccountHarnessKind::Codex,
-        home: ProfileHomeKind::ManagedIsolated,
-        credential: CredentialClass::Personal {
-            owner_person_id: String::from(AccountProfileId::new_v7(1, [9; 10]))
-                .parse()
-                .unwrap(),
-        },
+        auth_method: HarnessAuthMethod::OAuth,
+        local_principal_digest: None,
+        owner_person_id: String::from(AccountProfileId::new_v7(1, [9; 10]))
+            .parse()
+            .unwrap(),
         admin_status: ProfileAdminStatus::Enabled,
         credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
         weekly_quota_floor_bps: None,

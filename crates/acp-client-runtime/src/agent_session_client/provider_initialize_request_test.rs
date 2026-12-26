@@ -1,5 +1,7 @@
 use super::required_authentication_request;
-use crate::ProviderInitializationAuthentication::{NotRequested, RequiredAgentMethod};
+use crate::ProviderInitializationAuthentication::{
+    NotRequested, RequiredAgentMethod, RequiredAgentMethodWithMeta,
+};
 use serde_json::{Value, json};
 
 /// Oracle: locked ACP v1 Agent-method semantics, including absent type;
@@ -83,4 +85,38 @@ fn initialization_authentication_not_requested_ignores_unselected_auth_offers() 
                 .is_none()
         );
     }
+}
+
+#[test]
+fn initialization_metadata_only_goes_to_the_unique_selected_agent() {
+    let policy = RequiredAgentMethodWithMeta {
+        method_id: "selected",
+        meta: serde_json::Map::from_iter([("proof".into(), json!({"value":"secret-canary"}))]),
+    };
+    assert!(!format!("{policy:?}").contains("secret-canary"));
+    let offer = json!({"id":"selected","name":"Selected"});
+    for offers in [
+        json!([]),
+        json!([{"id":"other","name":"Other"}]),
+        json!([offer, offer]),
+        json!([offer,{"id":"selected"}]),
+        json!([{"id":"selected","name":"Selected","type":"terminal"}]),
+    ] {
+        assert!(
+            required_authentication_request(&json!({"authMethods":offers}), policy.clone())
+                .is_err()
+        );
+    }
+    let request = required_authentication_request(
+        &json!({"authMethods":[{"id":"other","name":"Other"},offer]}),
+        policy,
+    )
+    .expect("selected offer")
+    .expect("required request");
+    assert_eq!(
+        serde_json::to_value(request).unwrap(),
+        json!({
+            "methodId":"selected", "_meta":{"proof":{"value":"secret-canary"}}
+        })
+    );
 }

@@ -9,6 +9,7 @@ mod batch_restore;
 mod caller_authority;
 mod delivery;
 mod fixture;
+mod harness_accounts_rpc;
 mod idle_expiry;
 mod link_boundary;
 mod person_admission;

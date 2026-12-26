@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
+futures-util.workspace = true
 tokio.workspace = true
 switchboard-account-contracts.workspace = true
 workspace-ids.workspace = true
@@ -20,6 +22,5 @@ router-clock.workspace = true
 [dev-dependencies]
 router-clock = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
-chrono.workspace = true
 reach-test-support.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

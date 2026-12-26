@@ -50,11 +50,11 @@ fn account_harness_endpoints_match_every_acp_provider() {
 }
 
 #[tokio::test]
-async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_changes() {
+async fn cursor_probe_resolution_does_not_override_the_configured_acp_launch() {
     use std::os::unix::fs::PermissionsExt;
     use switchboard_account_contracts::{
         AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
-        CredentialClass, PrincipalSlotId, ProfileAdminStatus, ProfileHomeKind,
+        HarnessAuthMethod, PrincipalSlotId, ProfileAdminStatus,
     };
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -88,13 +88,15 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
         identity.clone(),
         String::from(identity.clone()).parse().unwrap(),
     );
+    let cli = resolve_account_cli_paths(&mut providers).unwrap();
+    assert_eq!(cli.cursor.as_deref(), Some(executable.as_path()));
     let accounts = crate::harness_accounts_composition::compose_host_accounts(
         &root,
         &root.join("codex"),
         clock.clone(),
         pins,
         Arc::default(),
-        crate::provider_startup_composition::resolve_account_cli_paths(&mut providers).unwrap(),
+        cli,
     )
     .await
     .unwrap();
@@ -109,10 +111,9 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
             profile_id: id,
             label: "managed".to_owned().try_into().unwrap(),
             harness: AccountHarnessKind::Cursor,
-            home: ProfileHomeKind::ManagedIsolated,
-            credential: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            owner_person_id: owner.clone(),
+            auth_method: HarnessAuthMethod::OAuth,
+            local_principal_digest: None,
             admin_status: ProfileAdminStatus::Enabled,
             credit_usage_policy: switchboard_account_contracts::CreditUsagePolicy::Disallow,
             weekly_quota_floor_bps: None,
@@ -123,13 +124,16 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
         .await
         .unwrap();
     let [ExternalProviderStartup::Launch(prepared)] = providers.as_mut_slice() else {
-        panic!("managed Cursor must resolve before account probing")
+        panic!("the configured Cursor launch must survive account composition")
     };
-    assert_eq!(prepared.launch.executable, executable);
-    prepared.launch.environment = vec![(
-        "PATH".into(),
-        root.join("empty").to_str().unwrap().to_owned(),
-    )];
+    assert_eq!(prepared.launch.executable, Path::new("agent"));
+    let alternate = root.join("alternate");
+    std::fs::create_dir(&alternate).unwrap();
+    std::fs::rename(executable, alternate.join("agent")).unwrap();
+    prepared.launch.environment = vec![
+        ("PATH".into(), alternate.to_str().unwrap().to_owned()),
+        ("HOME".into(), "/configured-cursor-home".into()),
+    ];
     let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
         &root.join(switchboard_session_events::SESSION_LOG_FILE_NAME),
         clock.clone(),
@@ -162,9 +166,13 @@ async fn managed_cursor_keeps_the_resolved_executable_when_the_launch_path_chang
     );
     let received: serde_json::Value =
         serde_json::from_slice(&std::fs::read(receipt).unwrap()).unwrap();
-    assert_eq!(
-        received["HOME"],
-        serde_json::json!(root.join("harness-profiles/cursor").join(String::from(id)))
+    assert_eq!(received["HOME"], "/configured-cursor-home");
+    assert_eq!(received["PATH"], serde_json::json!(alternate));
+    assert!(
+        !root
+            .join("harness-profiles/cursor")
+            .join(String::from(id))
+            .exists()
     );
     startup.supervisor.unwrap().shutdown().await.unwrap();
 }

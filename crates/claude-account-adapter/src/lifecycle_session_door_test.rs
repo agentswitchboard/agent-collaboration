@@ -2,7 +2,7 @@
 //! dispatches before its worker confirms, a failed start fences every session that
 //! waited on it, and only a restore brings a fenced session back.
 use super::*;
-use crate::{ClaudeCredentialSource, launch_spec::build_launch_spec, test_fixtures::manual_clock};
+use crate::{ClaudeLaunchAuth, launch_spec::build_launch_spec, test_fixtures::manual_clock};
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 use std::path::PathBuf;
@@ -76,14 +76,7 @@ impl Run {
     }
 
     fn spec(&self, epoch: u64, mode: LaunchMode) -> ClaudeLaunchSpec {
-        build_launch_spec(
-            &self.home,
-            epoch_at(epoch),
-            mode,
-            ClaudeCredentialSource::PersonalLogin,
-            Vec::new(),
-        )
-        .unwrap()
+        build_launch_spec(&self.home, epoch_at(epoch), mode, ClaudeLaunchAuth::OAuth).unwrap()
     }
 
     /// Every session's dispatch answer, and the door's, match the model.

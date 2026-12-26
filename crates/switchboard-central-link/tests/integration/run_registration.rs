@@ -47,7 +47,7 @@ async fn send_json(socket: &mut WebSocketStream<TcpStream>, value: serde_json::V
         .unwrap();
 }
 
-async fn pong(socket: &mut WebSocketStream<TcpStream>) {
+pub(super) async fn pong(socket: &mut WebSocketStream<TcpStream>) {
     assert_eq!(text(socket).await, "ping");
     socket.send(Message::Text("pong".into())).await.unwrap();
 }
@@ -485,8 +485,9 @@ async fn registration_backoff_survives_pre_success_redial_and_resets_only_on_reg
         .wait_for(|status| *status == LinkStatus::Connecting)
         .await
         .unwrap();
-    fixture.clock.not_due_check_now(tick(4)).await;
-    fixture.clock.advance(Duration::from_secs(1)).unwrap();
+    // No heartbeat was answered yet, so the pause between connections still grows.
+    fixture.clock.not_due_check_now(tick(5)).await;
+    fixture.clock.advance(Duration::from_secs(2)).unwrap();
     let mut after_success = fixture.accept().await;
     welcome_before_registration(&mut after_success).await;
     let (fourth, _, same_run) = registration_request(&mut after_success).await;
@@ -497,7 +498,7 @@ async fn registration_backoff_survives_pre_success_redial_and_resets_only_on_reg
         .wait_for(|status| *status == failure_status)
         .await
         .unwrap();
-    await_due(&fixture, &mut after_success, 1, 5).await;
+    await_due(&fixture, &mut after_success, 1, 6).await;
     let (fifth, _, same_run) = registration_request(&mut after_success).await;
     assert_ne!(fifth, fourth);
     assert_eq!(same_run, run);

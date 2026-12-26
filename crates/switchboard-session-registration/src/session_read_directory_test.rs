@@ -80,6 +80,7 @@ impl Rig {
         let authority: ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).expect("identity");
         ProviderSessionRecord {
+            account_profile_id: None,
             desired_state: Default::default(),
             antigravity_account_id: None,
             target,

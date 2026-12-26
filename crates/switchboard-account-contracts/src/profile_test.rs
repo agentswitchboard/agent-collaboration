@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    BucketQuotaHealth, CommercialCredentialDelivery, CommercialLeaseOutcome, LocalPrincipalDigest,
-    QuotaWindow,
-};
+use crate::{BucketQuotaHealth, LocalPrincipalDigest, QuotaWindow};
 
 #[test]
 fn account_endpoints_round_trip_only_canonical_ids() {
@@ -23,10 +20,14 @@ fn account_endpoints_round_trip_only_canonical_ids() {
 }
 
 #[test]
-fn commercial_delivery_and_lease_outcome_are_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<CommercialCredentialDelivery>();
-    assert_send_sync::<CommercialLeaseOutcome>();
+fn auth_methods_have_explicit_tags() {
+    for (method, tag) in [
+        (HarnessAuthMethod::OAuth, "oauth"),
+        (HarnessAuthMethod::SetupToken, "setupToken"),
+        (HarnessAuthMethod::ApiKey, "apiKey"),
+    ] {
+        assert_eq!(serde_json::to_value(method).unwrap(), tag);
+    }
 }
 
 #[test]
@@ -40,7 +41,7 @@ fn identifiers_check_version_variant_and_canonical_decoding() {
     assert_eq!(AccountProfileId::try_from(uppercase), Err(InvalidUuidV7));
     assert!(PrincipalSlotId::from_uuid(Uuid::nil()).is_err());
     assert!(CeremonyId::from_uuid(Uuid::from_u128(7 << 76)).is_err());
-    assert!(LeaseId::from_uuid(Uuid::from_u128(1 << 63)).is_err());
+    assert!(ReservationId::from_uuid(Uuid::from_u128(1 << 63)).is_err());
     assert_eq!(DoorEpoch(u64::MAX).next(), None);
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_fixtures::id;
+use crate::test_fixtures::{api_key_profile, oauth_profile};
 
 #[test]
 fn signed_in_lines_yield_the_principal_and_signed_out_lines_yield_none() {
@@ -22,6 +22,8 @@ fn signed_in_lines_yield_the_principal_and_signed_out_lines_yield_none() {
     }
     for signed_out in [
         "Error: not signed in; run 'agy login' to sign in\n",
+        "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in",
+        "Error: not signed in (unrecognized saved credential format); run 'agy login' to sign in",
         "Error: not signed in",
         "not signed in\n",
         "  Error: not signed in  ",
@@ -34,6 +36,9 @@ fn signed_in_lines_yield_the_principal_and_signed_out_lines_yield_none() {
 fn crashes_and_unknown_lines_fail_closed() {
     for bad in [
         "",
+        "Error: could not verify saved credentials: HTTP 502",
+        "Error: not signed in (bad (nested)); run 'agy login' to sign in",
+        "Error: not signed in (bad\nreason); run 'agy login' to sign in",
         "Error: unknown flag",
         "Error: unknown flag: --status",
         "Error: not signed in; unexpected crash",
@@ -57,58 +62,48 @@ fn crashes_and_unknown_lines_fail_closed() {
     }
 }
 
-fn slot() -> PrincipalSlotId {
-    PrincipalSlotId::new_v7(1, [1; 10])
-}
-
 #[test]
-fn mapping_reports_oauth_api_key_signed_out_and_mismatch() {
-    let profile = id(1);
+fn mapping_compares_the_enrolled_digest_and_requires_a_slot() {
+    let mut profile = oauth_profile(1, 1);
+    let first = map_agy_auth_status(Some("Alice@Example.com"), &profile).unwrap();
     let AuthProbeResult::Authenticated {
-        local_digest,
-        auth_mode,
+        ref local_digest,
+        ref auth_mode,
         ..
-    } = map_agy_auth_status(Some("Alice@Example.com"), None, profile, None, Some(slot())).unwrap()
+    } = first
     else {
         panic!("oauth authenticates")
     };
     assert_eq!(auth_mode, "google-oauth");
-    // Case-insensitive identity: the same account in another case is the same principal.
+    profile.local_principal_digest = Some(local_digest.clone());
     assert_eq!(
-        map_agy_auth_status(
-            Some("alice@example.com"),
-            None,
-            profile,
-            Some(&local_digest),
-            Some(slot())
-        )
-        .unwrap(),
-        map_agy_auth_status(Some("Alice@Example.com"), None, profile, None, Some(slot())).unwrap()
+        map_agy_auth_status(Some("alice@example.com"), &profile).unwrap(),
+        first
     );
-    let mismatch = map_agy_auth_status(
-        Some("mallory@example.com"),
-        None,
-        profile,
-        Some(&local_digest),
-        Some(slot()),
-    )
-    .unwrap();
     assert!(matches!(
-        mismatch,
+        map_agy_auth_status(Some("different"), &profile).unwrap(),
         AuthProbeResult::PrincipalMismatch { .. }
     ));
-    let Ok(AuthProbeResult::Authenticated { auth_mode, .. }) =
-        map_agy_auth_status(None, Some("gemini-api-key"), profile, None, Some(slot()))
-    else {
-        panic!("a sealed key authenticates")
-    };
-    assert_eq!(auth_mode, "gemini-api-key");
     assert_eq!(
-        map_agy_auth_status(None, None, profile, None, Some(slot())).unwrap(),
+        map_agy_auth_status(None, &profile).unwrap(),
         AuthProbeResult::SignedOut
     );
+    profile.principal_slot_id = None;
     assert_eq!(
-        map_agy_auth_status(Some("alice@example.com"), None, profile, None, None).unwrap(),
+        map_agy_auth_status(Some("alice@example.com"), &profile).unwrap(),
         AuthProbeResult::Unavailable
     );
+}
+
+#[test]
+fn an_api_key_profile_cannot_adopt_an_oauth_identity() {
+    let profile = api_key_profile(2);
+    assert!(matches!(
+        map_agy_auth_status(Some("oauth-user"), &profile),
+        Err(Error::AuthMethodMismatch)
+    ));
+    assert!(matches!(
+        map_agy_auth_status(None, &profile),
+        Ok(AuthProbeResult::Authenticated { auth_mode, .. }) if auth_mode == "gemini-api-key"
+    ));
 }

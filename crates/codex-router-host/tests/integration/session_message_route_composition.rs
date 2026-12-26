@@ -147,6 +147,7 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
     for target in [&unloaded, &unloaded_cursor] {
         store
             .record_session(&ProviderSessionRecord {
+                account_profile_id: None,
                 desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),

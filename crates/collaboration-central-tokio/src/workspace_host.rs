@@ -392,6 +392,12 @@ impl TokioWorkspaceHost {
             self.push_registry.clone(),
             self.clock.clone(),
         ));
+        let machine_transport =
+            Arc::new(workspace_remote_create::NativeRemoteCreateTransport::new(
+                self.push_registry.clone(),
+                self.clock.clone(),
+            ));
+        let central = central.with_harness_transport(machine_transport.clone());
         let dispatcher = Arc::new(
             OrganizationLinkDispatcher::new(
                 NativeSessionTransactions {
@@ -404,12 +410,7 @@ impl TokioWorkspaceHost {
                 fill_session_secret,
                 Arc::new(crate::native_logging::observe),
             )
-            .with_remote_create_transport(Arc::new(
-                workspace_remote_create::NativeRemoteCreateTransport::new(
-                    self.push_registry.clone(),
-                    self.clock.clone(),
-                ),
-            )),
+            .with_remote_create_transport(machine_transport),
         );
         let central = central.with_person_approval_transactions(dispatcher.clone());
         #[cfg(not(feature = "test-support"))]
@@ -553,6 +554,11 @@ impl TokioWorkspaceHost {
         if matches!(
             call,
             central_link_protocol::MacCall::SessionAdmissionApproved(_)
+                | central_link_protocol::MacCall::ApplyMachineProfilePolicy(_)
+                | central_link_protocol::MacCall::BeginMachineOnboarding(_)
+                | central_link_protocol::MacCall::SubmitMachineOnboardingEnvelope(_)
+                | central_link_protocol::MacCall::CancelMachineOnboarding(_)
+                | central_link_protocol::MacCall::SyncWorkspaceExtensions(_)
         ) {
             return Err(CallFailure::NeverReached);
         }

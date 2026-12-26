@@ -20,7 +20,7 @@ fn pair() -> (AccountProfile, AccountProfile) {
     (first, second)
 }
 
-fn active(boot: &Boot, profile: &AccountProfile) -> u32 {
+pub(super) fn active(boot: &Boot, profile: &AccountProfile) -> u32 {
     let accounts = boot.runtime.harness_accounts().unwrap();
     let load = accounts.controller().load_snapshot_for(profile.profile_id);
     load.unwrap().active_sessions
@@ -54,7 +54,7 @@ async fn create_on(
 }
 
 /// The process ids of every worker ever started under `profile`.
-fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
+pub(super) fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
     let starts = boot
         .root
         .join("accounts/claude")
@@ -67,14 +67,22 @@ fn starts(boot: &Boot, profile: &AccountProfile) -> Vec<String> {
         .collect()
 }
 
-async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
+pub(super) async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
+    load_from(&boot.client, &boot.root, target).await
+}
+
+pub(super) async fn load_from(
+    client: &collaboration_client::CollaborationClient,
+    root: &std::path::Path,
+    target: &Target,
+) -> Result<(), String> {
     let loaded = crate::provider_conversation_submission::submit_provider_load(
-        &boot.client,
+        client,
         ConversationLoadRequest {
             operation_id: OperationId::generate(),
             target: target.clone(),
             generation: None,
-            working_directory: boot.root.to_str().unwrap().to_owned().try_into().unwrap(),
+            working_directory: root.to_str().unwrap().to_owned().try_into().unwrap(),
             requested_by: human(),
             approver: human(),
             requested_policy: ProviderRequestedPolicy {
@@ -86,7 +94,7 @@ async fn load(boot: &Boot, target: &Target) -> Result<(), String> {
     loaded.map(|_| ()).map_err(|error| format!("{error:?}"))
 }
 
-async fn close(boot: &Boot, target: &Target) {
+pub(super) async fn close(boot: &Boot, target: &Target) {
     let operation_id = OperationId::generate();
     boot.client
         .close_provider_conversation(ConversationCloseRequest {
@@ -245,7 +253,13 @@ async fn an_ordinary_load_restores_a_session_its_crashed_worker_lost() {
 /// the session loads where it was pinned.
 #[tokio::test]
 async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_restart() {
-    for closed in [ProfileAdminStatus::Disabled, ProfileAdminStatus::Retired] {
+    for (closed, reason) in [
+        (
+            ProfileAdminStatus::Disabled,
+            "was switched off by its owner",
+        ),
+        (ProfileAdminStatus::Retired, "was removed by its owner"),
+    ] {
         let (first, second) = pair();
         let both = [first.clone(), second.clone()];
         let live = boot(true, &both, Some(owner()), Agent::RejectsUsage).await;
@@ -262,7 +276,8 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
         assert_eq!(starts(&cold, &second).len(), 1);
         assert!(!try_prompt(&cold, &target).await, "{closed:?}");
         let refused = load(&cold, &target).await.unwrap_err();
-        assert!(refused.contains(&format!("{closed:?}")), "{refused}");
+        assert!(refused.contains(reason), "{refused}");
+        assert!(refused.contains("The session stays with it."), "{refused}");
         assert_eq!(starts(&cold, &first).len(), 1, "{closed:?}");
         assert_eq!(active(&cold, &first), 0);
         assert!(turns_under(&cold, &first).is_empty());
@@ -335,6 +350,231 @@ async fn a_closed_delegates_parent_hears_nothing_of_a_later_exhaustion() {
     let [exhausted] = logged(&log, "account pool exhausted").try_into().unwrap();
     assert!(exhausted.contains("affected_sessions=4"), "{exhausted}");
     boot.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn paid_usage_from_acp_payload_stops_the_next_prompt_before_the_worker() {
+    let profile = claude_profile(9, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::RejectsUsage,
+    )
+    .await;
+    let (target, session) = create_claude_session(&live).await;
+    let accounts = live.runtime.harness_accounts().expect("account runtime");
+    for payload in [
+        r#"{"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"overage"}}}"#,
+        r#"{"_meta":{"_claude/rateLimit":{"status":"allowed","isUsingOverage":true,"rateLimitType":"five_hour"}}}"#,
+    ] {
+        accounts
+            .observe_claude_usage_update(&owner(), &session, payload)
+            .await
+            .expect("usage accepted");
+    }
+    assert!(!try_prompt(&live, &target).await);
+    assert!(turns_under(&live, &profile).is_empty());
+    accounts
+        .set_credit_usage_policy(
+            profile.profile_id,
+            switchboard_account_contracts::CreditUsagePolicy::Allow,
+        )
+        .await
+        .expect("allow credits");
+    prompt_and_wait(&live, &target, &profile).await;
+    live.runtime.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn managed_claude_auth_required_reaches_the_agent_and_stays_on_the_page() {
+    let profile = claude_profile(3, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::History,
+    )
+    .await;
+    let (target, _) = create_claude_session(&live).await;
+    std::fs::write(live.root.join("refused-login"), []).unwrap();
+    let check = |message: String| {
+        assert!(
+            message.contains("claude-3")
+                && message.contains("sign in again")
+                && message.contains("Harnesses & accounts"),
+            "{message}"
+        );
+        for private in [
+            "private-provider-text",
+            "proxy-canary",
+            "exhausted",
+            &String::from(profile.profile_id),
+        ] {
+            assert!(!message.contains(private));
+        }
+    };
+    check(prompt_result(&live, &target).await.unwrap_err());
+    std::fs::remove_file(live.root.join("refused-login")).unwrap();
+    check(try_create_target(&live, human()).await.unwrap_err());
+    check(load(&live, &target).await.unwrap_err());
+    check(prompt_result(&live, &target).await.unwrap_err());
+    let status = live
+        .runtime
+        .harness_accounts()
+        .unwrap()
+        .pool_status_snapshot(&claude_scope(&live, &owner()), &owner(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        status.profiles[0].principal_state_tag,
+        ProfilePrincipalStateTag::ReauthRequired
+    );
+    live.stop().await;
+}
+
+async fn save_new_login(boot: &Boot, profile: &AccountProfile) {
+    let controller = boot.runtime.harness_accounts().unwrap().controller();
+    controller.store().save_profile(profile).await.unwrap();
+    controller.sign_in_saved(profile).await;
+}
+
+#[tokio::test]
+async fn managed_claude_same_worker_can_lose_its_login_again_after_a_save() {
+    let (_capture, log) = captured_log();
+    let profile = claude_profile(3, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::History,
+    )
+    .await;
+    let (target, _) = create_claude_session(&live).await;
+    let refused = live.root.join("refused-login");
+    for loss in 1..=2 {
+        std::fs::write(&refused, []).unwrap();
+        let message = prompt_result(&live, &target).await.unwrap_err();
+        assert!(
+            message.contains("claude-3") && message.contains("sign in again"),
+            "{message}"
+        );
+        assert_eq!(logged(&log, "account hook: AccountNeedsSignIn").len(), loss);
+        if loss == 1 {
+            std::fs::remove_file(&refused).unwrap();
+            save_new_login(&live, &profile).await;
+            prompt_and_wait(&live, &target, &profile).await;
+        }
+    }
+    assert_eq!(logged(&log, "account hook: AccountSignedIn").len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(live.root.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn managed_claude_late_refusal_cannot_invalidate_the_new_login() {
+    let (_capture, log) = captured_log();
+    let profile = claude_profile(3, owner());
+    let live = boot(
+        true,
+        std::slice::from_ref(&profile),
+        Some(owner()),
+        Agent::History,
+    )
+    .await;
+    let (target, _) = create_claude_session(&live).await;
+    std::fs::write(live.root.join("refused-login"), []).unwrap();
+    std::fs::write(live.root.join("hold-refusal"), []).unwrap();
+    let mut pending = Box::pin(prompt_result(&live, &target));
+    tokio::select! {
+        early=&mut pending=>panic!("prompt settled before the fixture released it: {early:?}"),
+        ()=wait_for_account_state("the worker to receive the old prompt", async ||live.root.join("refusal-started").is_file())=>{}
+    }
+    save_new_login(&live, &profile).await;
+    std::fs::remove_file(live.root.join("refused-login")).unwrap();
+    std::fs::write(live.root.join("release-refusal"), []).unwrap();
+    let refusal = pending.await.unwrap_err();
+    assert!(
+        refusal.contains("provider authentication is required")
+            && !refusal.contains("sign in again"),
+        "{refusal}"
+    );
+    prompt_and_wait(&live, &target, &profile).await;
+    assert!(logged(&log, "account hook:").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(live.root.join("launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    live.stop().await;
+}
+
+#[tokio::test]
+async fn managed_claude_recovery_preserves_logins_on_a_fresh_database_and_after_a_saved_row() {
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    };
+    let home = HostHome::new();
+    let (first, second) = pair();
+    let roots = [&first, &second].map(|profile| {
+        let dir = home
+            .root
+            .join("accounts/claude")
+            .join(String::from(profile.profile_id));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir.join("config"))
+            .unwrap();
+        fs::write(dir.join("config/login"), profile.label.as_str()).unwrap();
+        dir
+    });
+    let database = home.root.join(HARNESS_ACCOUNTS_DATABASE);
+    assert!(!database.exists());
+    let empty = boot_in(home, true, &[], Some(owner()), Agent::Starts).await;
+    assert!(!empty.available);
+    let home = empty.stop().await;
+    assert!(database.is_file());
+    for (dir, label) in roots.iter().zip(["claude-3", "claude-4"]) {
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            1,
+            "unexpected recovery lock"
+        );
+        assert_eq!(fs::read_dir(dir.join("config")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(dir.join("config/login")).unwrap(),
+            label.as_bytes()
+        );
+    }
+
+    // Recreate the on-disk state of a save interrupted before marker removal.
+    let marker = roots[0].join("sign-in-unsaved");
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&marker)
+        .unwrap();
+    let saved = boot_in(home, true, &[first], Some(owner()), Agent::Starts).await;
+    assert!(saved.available);
+    assert!(!marker.exists());
+    for (dir, label) in roots.iter().zip(["claude-3", "claude-4"]) {
+        assert_eq!(
+            fs::read(dir.join("config/login")).unwrap(),
+            label.as_bytes()
+        );
+    }
+    saved.stop().await;
 }
 
 /// A create waits for the worker it has to start past the Router's own ten seconds, and a

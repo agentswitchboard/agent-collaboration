@@ -198,6 +198,11 @@ pub(crate) fn ending_frame(
         MacCall::MacProbe(_)
         | MacCall::StartScheduleRun(_)
         | MacCall::CreateSession(_)
+        | MacCall::ApplyMachineProfilePolicy(_)
+        | MacCall::BeginMachineOnboarding(_)
+        | MacCall::SubmitMachineOnboardingEnvelope(_)
+        | MacCall::CancelMachineOnboarding(_)
+        | MacCall::SyncWorkspaceExtensions(_)
         | MacCall::SessionAdmissionApproved(_) => {
             Err("received an unrelated call while expecting a holder ending".into())
         }

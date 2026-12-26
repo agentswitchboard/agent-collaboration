@@ -42,6 +42,7 @@ async fn real_create_result_wakes_with_the_adopted_owner_already_live() {
             cwd: rig.root.path().to_owned(),
             scratch_folder: None,
             work_roots: Default::default(),
+            workspace_plugin_paths: Vec::new(),
             mcp_session_auth: None,
         },
         Default::default(),

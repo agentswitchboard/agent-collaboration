@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use switchboard_account_contracts::{
-    AccountHarnessKind, AccountRouterHookEventId, CredentialClass, ExhaustionScope,
+    AccountHarnessKind, AccountRouterHookEventId, ExhaustionScope,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +116,7 @@ fn history(actions: &[Action], reach: &mut ReachTracker) {
     let scope = ExhaustionScope {
         machine_id: machine(1),
         harness: AccountHarnessKind::Codex,
-        eligibility: CredentialClass::Personal {
-            owner_person_id: machine(3).as_str().parse().unwrap(),
-        },
+        owner_person_id: machine(3).as_str().parse().unwrap(),
     };
     let delegates = ["human", "child", "sibling", "offline", "remote"].map(|name| SessionRef {
         machine_id: machine(1),

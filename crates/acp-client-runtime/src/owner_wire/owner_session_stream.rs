@@ -79,11 +79,20 @@ pub(crate) fn live_facts(
 }
 
 #[derive(Default)]
-pub(crate) struct ProjectionBuffer(Mutex<Vec<StreamFact>>);
+pub(crate) struct ProjectionBuffer {
+    facts: Mutex<Vec<StreamFact>>,
+    commands: Option<std::sync::Weak<dyn SessionEventSink>>,
+}
 
 impl ProjectionBuffer {
+    pub(crate) fn with_commands(commands: Option<std::sync::Weak<dyn SessionEventSink>>) -> Self {
+        Self {
+            facts: Mutex::default(),
+            commands,
+        }
+    }
     fn facts(&self) -> MutexGuard<'_, Vec<StreamFact>> {
-        self.0
+        self.facts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -94,6 +103,11 @@ impl ProjectionBuffer {
 }
 
 impl SessionEventSink for ProjectionBuffer {
+    fn publish_command_list(&self, id: &str, names: &[String]) {
+        if let Some(sink) = self.commands.as_ref().and_then(std::sync::Weak::upgrade) {
+            sink.publish_command_list(id, names);
+        }
+    }
     fn publish_skill_view(&self, _: &str, view: SkillView) -> Result<(), EventSinkClosed> {
         self.facts().push(StreamFact::Skills(view));
         Ok(())

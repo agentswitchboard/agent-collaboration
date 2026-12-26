@@ -113,6 +113,7 @@ async fn an_empty_bound_opening_on_a_stopped_writer_offers_only_stop_owner() {
                 registration: switchboard_harness_contracts::CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: std::path::PathBuf::from("/"),
+                    workspace_plugin_paths: Vec::new(),
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,
@@ -160,6 +161,7 @@ async fn a_lost_receipt_and_a_stopped_writer_do_not_offer_same_binding_reopen() 
                 via: RestoreVia::Load,
                 setup: OpenSetup {
                     cwd: std::path::PathBuf::from("/"),
+                    workspace_plugin_paths: Vec::new(),
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,
@@ -261,6 +263,7 @@ async fn the_retired_task_cannot_clean_up_a_reused_opening_stamp() {
                     via: RestoreVia::Load,
                     setup: OpenSetup {
                         cwd: std::path::PathBuf::from("/"),
+                        workspace_plugin_paths: Vec::new(),
                         work_roots: Default::default(),
                         scratch_folder: None,
                         mcp_session_auth: None,
@@ -349,6 +352,7 @@ fn pending_load(
                 via: RestoreVia::Load,
                 setup: OpenSetup {
                     cwd: "/".into(),
+                    workspace_plugin_paths: Vec::new(),
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,

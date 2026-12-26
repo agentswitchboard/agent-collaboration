@@ -1,7 +1,7 @@
 //! Pure parsing of `agy login --status` (verified against agy 1.6.3).
 use crate::AntigravityAdapterError as Error;
 use switchboard_account_contracts::{
-    AccountProfileId, AuthProbeResult, LocalPrincipalDigest, PrincipalSlotId,
+    AccountProfile, AuthProbeResult, HarnessAuthMethod, LocalPrincipalDigest,
 };
 
 const NOT_SIGNED_IN: [&str; 3] = [
@@ -16,11 +16,19 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 /// `agy` 1.6.3 reports `Error: not signed in; run 'agy login' to sign in` on stderr.
-/// Only that line and the two short forms mean signed out. A Google OAuth login
+/// Version 1.6.4 can include one parenthesized reason. A Google OAuth login
 /// yields its principal, and all other output fails closed.
 pub fn parse_agy_login_status(text: &str) -> Result<Option<String>, Error> {
     let line = text.trim();
-    if NOT_SIGNED_IN.contains(&line) {
+    let explained = line
+        .strip_prefix("Error: not signed in (")
+        .and_then(|tail| tail.strip_suffix("); run 'agy login' to sign in"))
+        .is_some_and(|reason| {
+            !reason.trim().is_empty()
+                && !reason.contains(['(', ')', '[', ']'])
+                && !reason.chars().any(char::is_control)
+        });
+    if NOT_SIGNED_IN.contains(&line) || explained {
         return Ok(None);
     }
     let line = line.strip_suffix('.').unwrap_or(line);
@@ -31,34 +39,34 @@ pub fn parse_agy_login_status(text: &str) -> Result<Option<String>, Error> {
         .ok_or_else(|| invalid("not a recognised login status line"))
 }
 
-pub(crate) fn oauth_principal(id: &str) -> zeroize::Zeroizing<String> {
-    zeroize::Zeroizing::new(format!("antigravity:{}", id.to_lowercase()))
-}
-
 fn digest(key: String) -> Result<LocalPrincipalDigest, Error> {
     LocalPrincipalDigest::try_from(key).map_err(|_| invalid("invalid principal"))
 }
 
-/// Map a probed login onto the account vocabulary. A profile that is not signed in
-/// through OAuth but holds its own credential (a sealed personal Gemini API key or an
-/// active commercial lease, named by `profile_credential_mode`) authenticates by it;
-/// its machine-local key names the profile and the mode, never the secret.
+/// Compare against the profile store's enrolled principal. API-key rotation
+/// retains the same local profile identity without deriving an ID from key bytes.
 pub fn map_agy_auth_status(
     signed_in_as: Option<&str>,
-    profile_credential_mode: Option<&str>,
-    profile_id: AccountProfileId,
-    expected: Option<&LocalPrincipalDigest>,
-    slot: Option<PrincipalSlotId>,
+    profile: &AccountProfile,
 ) -> Result<AuthProbeResult, Error> {
-    let (observed, auth_mode) = match (signed_in_as, profile_credential_mode) {
-        (Some(id), _) => (digest(oauth_principal(id).to_string())?, OAUTH_AUTH_MODE),
-        (None, Some(mode)) => (
-            digest(format!("antigravity-{mode}:{}", String::from(profile_id)))?,
-            mode,
+    let (observed, auth_mode) = match (profile.auth_method, signed_in_as) {
+        (HarnessAuthMethod::OAuth, Some(id)) => (
+            digest(format!("antigravity:{}", id.to_lowercase()))?,
+            OAUTH_AUTH_MODE,
         ),
-        (None, None) => return Ok(AuthProbeResult::SignedOut),
+        (HarnessAuthMethod::OAuth, None) => return Ok(AuthProbeResult::SignedOut),
+        (HarnessAuthMethod::ApiKey, None) => (
+            digest(format!(
+                "antigravity-gemini-api-key:{}",
+                String::from(profile.profile_id)
+            ))?,
+            crate::GEMINI_API_KEY_KIND,
+        ),
+        (HarnessAuthMethod::ApiKey, Some(_)) | (HarnessAuthMethod::SetupToken, _) => {
+            return Err(Error::AuthMethodMismatch);
+        }
     };
-    if let Some(expected) = expected
+    if let Some(expected) = &profile.local_principal_digest
         && *expected != observed
     {
         return Ok(AuthProbeResult::PrincipalMismatch {
@@ -66,7 +74,7 @@ pub fn map_agy_auth_status(
             observed,
         });
     }
-    let Some(principal_slot_id) = slot else {
+    let Some(principal_slot_id) = profile.principal_slot_id else {
         return Ok(AuthProbeResult::Unavailable);
     };
     Ok(AuthProbeResult::Authenticated {

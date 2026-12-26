@@ -189,10 +189,10 @@ fn mapped_limits(limits: Value) -> [ProfileQuotaHealth; 2] {
 
 #[test]
 fn credit_observations_and_workspace_limits_reach_selection() {
-    use switchboard_account_contracts::{CredentialClass, PersonId, ProfileAdminStatus};
     use switchboard_account_contracts::{
         CreditUsagePolicy as Policy, ProfileIneligibilityReason as Reason,
     };
+    use switchboard_account_contracts::{HarnessAuthMethod, PersonId, ProfileAdminStatus};
     use switchboard_account_machines::{
         CapacityTier, PrincipalHealth, SelectionCandidate, evaluate_candidate,
     };
@@ -203,9 +203,8 @@ fn credit_observations_and_workspace_limits_reach_selection() {
             profile_id,
             harness: AccountHarnessKind::Codex,
             label: "quota".to_owned().try_into().unwrap(),
-            credential: CredentialClass::Personal {
-                owner_person_id: owner.clone(),
-            },
+            auth_method: HarnessAuthMethod::OAuth,
+            owner_person_id: owner.clone(),
             admin_status: ProfileAdminStatus::Enabled,
             principal: PrincipalHealth::Authenticated,
             runtime_alive: true,

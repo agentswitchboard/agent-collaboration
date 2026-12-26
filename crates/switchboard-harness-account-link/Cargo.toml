@@ -1,0 +1,45 @@
+[package]
+name = "switchboard-harness-account-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+test-support = ["switchboard-credential-custody/test-support"]
+
+[dependencies]
+base64.workspace = true
+central-link-protocol.workspace = true
+fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
+futures-util.workspace = true
+router-clock.workspace = true
+serde_json.workspace = true
+state-machine-core.workspace = true
+switchboard-account-contracts.workspace = true
+switchboard-account-profile-lock.workspace = true
+switchboard-account-controller.workspace = true
+switchboard-account-machines.workspace = true
+switchboard-account-store.workspace = true
+switchboard-credential-custody.workspace = true
+switchboard-workspace-extensions.workspace = true
+switchboard-message-system.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+workspace-ids.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+reach-test-support.workspace = true
+tracing-subscriber.workspace = true
+switchboard-central-link = { workspace = true, features = ["call-lane-test-support"] }
+switchboard-message-system = { workspace = true, features = ["call-lane-test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-credential-custody = { workspace = true, features = ["test-support"] }
+tempfile = "3.27.0"
