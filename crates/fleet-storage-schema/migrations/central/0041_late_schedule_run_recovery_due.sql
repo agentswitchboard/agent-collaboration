@@ -1,7 +1,7 @@
 -- A run's fifteen minutes of tries count from the later of its own mark and the last five-minute
 -- mark before it was recorded (ScheduleRunRecord::first_try_mark). Until now this view counted a
 -- starting run's last recovery from its own mark only, so the store and the run disagreed about a
--- run recorded late, after downtime. No table or row changes.
+-- run recorded late, after downtime.
 DROP VIEW s4b_owner_due_times;
 CREATE VIEW s4b_owner_due_times(work_kind, subject_key, occurrence_ms) AS
 WITH run_times AS (
@@ -49,3 +49,20 @@ owners AS (
 )
 SELECT work_kind, subject_key, occurrence_ms
 FROM owners WHERE occurrence_ms BETWEEN -9223372036854 AND 9223372036854;
+
+-- A late run that is starting right now keeps its published due time in step with the view, or
+-- the engine would find it due at a time the run no longer has and never move it. A run whose
+-- failed work waits for its own next try keeps that time.
+UPDATE engine_due_entries
+SET occurrence_ms = owner.occurrence_ms,
+    effective_due_ms = CASE WHEN effective_due_ms = base_due_ms THEN owner.occurrence_ms
+                            ELSE effective_due_ms END,
+    base_due_ms = owner.occurrence_ms
+FROM s4b_owner_due_times AS owner
+WHERE engine_due_entries.work_kind = 's4b_schedule_run'
+    AND engine_due_entries.entry_role = 'item'
+    AND engine_due_entries.subject_key IN
+        (SELECT run_id FROM automation_schedule_runs WHERE state = 'starting')
+    AND owner.work_kind = 's4b_schedule_run'
+    AND owner.subject_key = engine_due_entries.subject_key
+    AND owner.occurrence_ms <> engine_due_entries.occurrence_ms;

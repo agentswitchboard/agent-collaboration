@@ -27,7 +27,10 @@ struct CentralAway {
 
 impl CentralAway {
     async fn every(seconds: u32) -> Self {
-        let mut connection = store().await;
+        Self::with_store(store().await, seconds).await
+    }
+
+    async fn with_store(mut connection: SqliteConnection, seconds: u32) -> Self {
         let mut ids = SequenceIds(0);
         let mut command = create(
             &session("target"),
@@ -82,6 +85,15 @@ impl CentralAway {
     /// Central reaches the run at the time its own store lists it as due.
     async fn progress(&mut self, run: &ScheduleRunRecord, mac: bool) -> Option<RunStart> {
         let now = self.listed_due(run).await;
+        self.progress_at(run, now, mac).await
+    }
+
+    async fn progress_at(
+        &mut self,
+        run: &ScheduleRunRecord,
+        now: EngineTime,
+        mac: bool,
+    ) -> Option<RunStart> {
         let result = ScheduleService::new(&mut Lent(&mut self.connection))
             .progress_run(
                 &run.run_id,
@@ -144,6 +156,80 @@ impl CentralAway {
 
     async fn latest(&mut self) -> ScheduleRunRecord {
         self.runs().await.remove(0)
+    }
+}
+
+/// The Central history as release 0.1.256 shipped it.
+fn release_0_1_256() -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator::with_migrations(
+        sqlx::migrate!("../fleet-storage-schema/migrations/central")
+            .iter()
+            .filter(|migration| migration.version <= 40)
+            .cloned()
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn an_upgrade_keeps_a_late_start_that_waits_for_its_answer_moving() {
+    // Its next recovery is due on its own, or its failed work waits for a later try.
+    for waits_for_a_later_try in [false, true] {
+        // Arrange: 0.1.256 recorded the 10:00 run seven minutes late and last asked for it at
+        // 10:15, so it published 10:15:50.001 as the last moment, counted from 10:00.
+        let mut away = CentralAway::with_store(database(&release_0_1_256()).await, DAY).await;
+        let due = away.due;
+        away.fire(due, due + TimeDelta::minutes(7), true)
+            .await
+            .expect("seven minutes late still started");
+        let run = away.latest().await;
+        let old_due = due + TimeDelta::milliseconds(950_001);
+        let effective = if waits_for_a_later_try {
+            old_due + TimeDelta::minutes(5)
+        } else {
+            old_due
+        };
+        sqlx::query("UPDATE automation_schedule_runs SET updated_at = ?")
+            .bind(fleet_runtime_ports::stored_values::format_utc_millis(
+                due + TimeDelta::minutes(15),
+            ))
+            .execute(&mut away.connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE engine_due_entries
+             SET occurrence_ms = ?1, base_due_ms = ?1, effective_due_ms = ?2
+             WHERE work_kind = 's4b_schedule_run'",
+        )
+        .bind(old_due.timestamp_millis())
+        .bind(effective.timestamp_millis())
+        .execute(&mut away.connection)
+        .await
+        .unwrap();
+        assert_eq!(away.listed_due(&run).await, old_due);
+
+        // Act
+        sqlx::migrate!("../fleet-storage-schema/migrations/central")
+            .run(&mut away.connection)
+            .await
+            .unwrap();
+
+        // Assert: due one minute after it was last asked for, and the run takes that time.
+        let new_due = due + TimeDelta::minutes(16);
+        assert_eq!(away.listed_due(&run).await, new_due);
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind = 's4b_schedule_run'",
+        )
+        .fetch_one(&mut away.connection)
+        .await
+        .unwrap();
+        let expected = if waits_for_a_later_try {
+            effective
+        } else {
+            new_due
+        };
+        assert_eq!(stored, expected.timestamp_millis());
+        let asked_again = away.progress(&run, true).await.expect("asked for again");
+        assert!(asked_again.recovery);
     }
 }
 

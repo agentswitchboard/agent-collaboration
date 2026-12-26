@@ -182,6 +182,8 @@ fn a_run_recorded_late_keeps_its_retries_at_the_marks_after_it_was_recorded() {
         (1, "2026-12-02T14:10:00Z", false),
         (3, "2026-12-02T14:20:00Z", false),
         (1, "2026-12-02T14:00:00Z", false),
+        // Counted from the 10:00 mark, but before the run existed.
+        (1, "2026-12-02T10:05:00Z", false),
     ] {
         // Act
         let decoded = serde_json::from_value::<ScheduleRunRecord>(stored_late(
@@ -192,6 +194,24 @@ fn a_run_recorded_late_keeps_its_retries_at_the_marks_after_it_was_recorded() {
 
         // Assert
         assert_eq!(decoded.is_ok(), decodes, "retry {retries} at {next}");
+    }
+}
+
+#[test]
+fn a_run_recorded_late_is_not_unconfirmed_before_its_own_fifteen_minutes_are_over() {
+    for (expired, decodes) in [
+        ("2026-12-02T14:15:50Z", false),
+        ("2026-12-02T14:15:50.001Z", true),
+    ] {
+        // Act
+        let decoded = serde_json::from_value::<ScheduleRunRecord>(stored_late(
+            "2026-12-02T14:02:00Z",
+            0,
+            json!({"kind": "startUnconfirmed", "expiredAt": expired}),
+        ));
+
+        // Assert
+        assert_eq!(decoded.is_ok(), decodes, "{expired}");
     }
 }
 

@@ -404,6 +404,7 @@ impl ScheduleRunRecord {
                 // The retry is the one its mark stands for, never after the run's fifteen minutes.
                 // Releases up to 0.1.256 counted a late run's retries from `due_at` too.
                 self.retry_count == *retries_used
+                    && *next_retry_at > self.created_at
                     && [self.first_try_mark(), Some(self.due_at)]
                         .into_iter()
                         .flatten()
@@ -434,11 +435,15 @@ impl ScheduleRunRecord {
                         .checked_add_signed(timeout)
                         .is_some_and(|timeout_at| *timed_out_at >= timeout_at)
             }
-            // The deadline from `due_at` is the earliest one any release has used.
+            // Releases up to 0.1.256 counted from `due_at`, and started no run recorded after that
+            // deadline.
             ScheduleRunState::StartUnconfirmed { expired_at } => {
                 supported_time(*expired_at)
                     && *expired_at <= self.updated_at
-                    && retry_takeup_deadline(self.due_at).is_some_and(|closes| *expired_at > closes)
+                    && retry_takeup_deadline(self.due_at)
+                        .filter(|closes| self.created_at <= *closes)
+                        .or_else(|| self.takeup_deadline())
+                        .is_some_and(|closes| *expired_at > closes)
             }
             ScheduleRunState::Missed { missed_at, .. } => *missed_at >= self.due_at,
         };
