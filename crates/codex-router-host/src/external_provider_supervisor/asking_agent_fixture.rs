@@ -145,6 +145,7 @@ impl AskingAgent {
             .await
             .unwrap();
         let record = ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
