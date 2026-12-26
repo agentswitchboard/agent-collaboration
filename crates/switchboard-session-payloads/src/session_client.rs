@@ -189,3 +189,24 @@ wire_object! {
         pub refused: Option<SettingRefusal>,
     }
 }
+
+wire_string_enum! { #[derive(Copy)] pub enum FileFilter { File, Directory, Any } }
+wire_string_enum! { #[derive(Copy)] pub enum FileKind { File, Directory } }
+wire_string_enum! { #[derive(Copy)] pub enum FileStop { Entries, Time } }
+wire_string_enum! { #[derive(Copy)] pub enum FileRefusal { FolderMissing } }
+wire_object! { pub struct FileEntry { pub path:String, pub kind:FileKind } }
+#[derive(
+    Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum FileResults {
+    Found {
+        entries: Vec<FileEntry>,
+        truncated: bool,
+        #[serde(rename = "stoppedBy", skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<FileStop>,
+    },
+    Refused {
+        refused: FileRefusal,
+    },
+}

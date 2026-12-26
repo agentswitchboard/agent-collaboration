@@ -69,6 +69,7 @@ async fn stage_body(
                 expires_at_ms,
                 verb: StagedVerb::Queue,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("len"))
                     .expect("positive"),
                 sha256_hex: sha256_hex(body.as_bytes()),

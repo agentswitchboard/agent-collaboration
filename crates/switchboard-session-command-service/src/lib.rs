@@ -6,6 +6,7 @@
 
 mod agent_output_correlation;
 mod agent_output_watch;
+mod attachment_upload;
 mod body_range_read;
 mod command_core;
 mod command_observation;
@@ -14,6 +15,7 @@ mod command_service;
 mod command_steps;
 mod command_values;
 mod content_digest;
+mod file_searches;
 mod fork_save;
 mod lifecycle_commands;
 mod prompt_commands;
@@ -40,6 +42,7 @@ pub use command_service::SessionCommandService;
 pub use command_steps::{CommandStep, CommandStepProbe, NoCommandSteps};
 pub use command_values::next_move;
 pub use content_digest::{command_digest, manifest_digest, sha256_hex};
+pub use switchboard_session_ports::SessionFileSearch;
 pub use turn_end_watches::{TurnEndRequests, TurnEndWatches, turn_end_channel};
 
 pub use command_ports::{SavedAdmission, SavedSessionCommand};

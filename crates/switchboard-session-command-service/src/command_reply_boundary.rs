@@ -76,6 +76,17 @@ impl SessionCommandPort for SessionCommandService {
         request: CommandRequest,
     ) -> CommandResponse {
         if request.read_version == Version::V1
+            && let CommandAction::AutoPrompt { parts, .. }
+            | CommandAction::ExplicitStart { parts, .. }
+            | CommandAction::ExplicitSteer { parts, .. }
+            | CommandAction::QueuePrompt { parts, .. } = &request.action
+            && parts
+                .iter()
+                .any(|p| matches!(p, switchboard_session_calls::PromptPart::Attachment { .. }))
+        {
+            return CommandResponse::Refused;
+        }
+        if request.read_version == Version::V1
             && matches!(
                 request.action,
                 CommandAction::CompactSession

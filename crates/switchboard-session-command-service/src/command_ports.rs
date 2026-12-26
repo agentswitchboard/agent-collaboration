@@ -91,6 +91,7 @@ pub struct PromptUserMessage {
 /// A prompt handed to the agent, already verified whole (R79).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentPrompt {
+    pub attachments: Vec<AgentAttachment>,
     pub request_id: RequestId,
     /// The Router's id for the user message it becomes (D44).
     pub item_id: ItemId,
@@ -102,6 +103,12 @@ pub struct AgentPrompt {
     pub user_message: PromptUserMessage,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentAttachment {
+    pub id: switchboard_session_payloads::AttachmentId,
+    pub media_type: String,
+    pub encoded: String,
+}
 impl AgentPrompt {
     /// Match the agent's echo against the whole prompt even when the item shows a preview.
     #[must_use]
@@ -247,6 +254,16 @@ pub enum SavedAdmission {
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn attachment_limits<'a>(
+        &'a self,
+        key: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        Box::pin(async move {
+            self.capabilities_for_client(key, true, false)
+                .await
+                .map(|v| v.attachments)
+        })
+    }
     fn needs_approval(&self, _session: &SessionLogKey, _mode: &str) -> bool {
         true
     }
@@ -272,6 +289,10 @@ pub trait CommandAgentPort: Send + Sync {
                 detail: "Session unavailable".into(),
             })
         })
+    }
+
+    fn file_search(&self) -> Option<&dyn switchboard_session_ports::SessionFileSearch> {
+        None
     }
 
     fn start_agents(

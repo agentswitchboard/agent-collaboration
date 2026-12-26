@@ -8,13 +8,13 @@ pub(super) const READ_CALL_INTEGER_EXCEPTION: &str = "read-call-integer-tokens";
 
 /// The one revision named by the manifest and by every example file it covers.
 /// Advance the number whenever a published type or example changes.
-pub(super) const REVISION: &str = "session-read-contract-v1-r8";
+pub(super) const REVISION: &str = "session-read-contract-v1-r9";
 
 /// The roots whose types this crate owns and whose files this crate's exporter writes.
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
 
 /// The read-call roots `switchboard-session-calls` owns and writes into this directory.
-pub(super) const CALL_ROOTS: [&str; 20] = [
+pub(super) const CALL_ROOTS: [&str; 24] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -35,6 +35,10 @@ pub(super) const CALL_ROOTS: [&str; 20] = [
     "StartOptionsResponse",
     "SettingsChangeRequest",
     "SettingsChangeResponse",
+    "BeginStageRequest",
+    "StageResponse",
+    "FilesFindRequest",
+    "FilesFindResponse",
 ];
 
 /// The read-call roots whose refusals are published beside their examples.
@@ -86,6 +90,7 @@ pub(super) fn manifest() -> Value {
         "StartOptionsRequest",
         "StartOptionsResponse",
         "SettingsChangeResponse",
+        "FilesFindResponse",
     ];
     let address_roots = every_root_except(
         &[
@@ -193,6 +198,8 @@ pub(super) fn manifest() -> Value {
                         "WaitingApprovalsResponse",
                         "CommandRequest",
                         "CommandResponse",
+                        "BeginStageRequest",
+                        "StageResponse",
                     ],
                     UUID_V7_SCHEMA,
                     UUID_V7_READER,
@@ -237,7 +244,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
         manifest.get("revision"),
-        Some(&json!("session-read-contract-v1-r8"))
+        Some(&json!("session-read-contract-v1-r9"))
     );
     assert_eq!(
         manifest.get("roots"),
@@ -266,6 +273,10 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
             "StartOptionsResponse",
             "SettingsChangeRequest",
             "SettingsChangeResponse",
+            "BeginStageRequest",
+            "StageResponse",
+            "FilesFindRequest",
+            "FilesFindResponse",
         ]))
     );
     assert_eq!(

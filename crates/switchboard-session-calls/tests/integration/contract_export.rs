@@ -21,9 +21,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use switchboard_session_calls::session_client::*;
 use switchboard_session_calls::{
-    CommandRequest, CommandResponse, FollowEnd, FollowFrame, FollowRequest, InspectRequest,
-    InspectResponse, LoadResponse, PageRequest, PageResponse, SearchRequest, SearchResponse,
-    WaitingApprovalsRequest, WaitingApprovalsResponse,
+    BeginStageRequest, CommandRequest, CommandResponse, FollowEnd, FollowFrame, FollowRequest,
+    InspectRequest, InspectResponse, LoadResponse, PageRequest, PageResponse, SearchRequest,
+    SearchResponse, StageResponse, WaitingApprovalsRequest, WaitingApprovalsResponse,
 };
 
 use super::read_call_examples::{
@@ -32,10 +32,10 @@ use super::read_call_examples::{
 };
 
 /// Must equal the manifest revision the payloads crate publishes.
-const REVISION: &str = "session-read-contract-v1-r8";
+const REVISION: &str = "session-read-contract-v1-r9";
 
 /// The read-call roots this crate publishes, in manifest order.
-const CALL_ROOTS: [&str; 20] = [
+const CALL_ROOTS: [&str; 24] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -56,6 +56,10 @@ const CALL_ROOTS: [&str; 20] = [
     "StartOptionsResponse",
     "SettingsChangeRequest",
     "SettingsChangeResponse",
+    "BeginStageRequest",
+    "StageResponse",
+    "FilesFindRequest",
+    "FilesFindResponse",
 ];
 
 fn contract_directory() -> PathBuf {
@@ -94,6 +98,10 @@ fn root_schema(root: &str) -> Value {
         "StartOptionsResponse" => schema_for::<StartOptionsResponse>(),
         "SettingsChangeRequest" => schema_for::<SettingsChangeRequest>(),
         "SettingsChangeResponse" => schema_for::<SettingsChangeResponse>(),
+        "BeginStageRequest" => schema_for::<BeginStageRequest>(),
+        "StageResponse" => schema_for::<StageResponse>(),
+        "FilesFindRequest" => schema_for::<FilesFindRequest>(),
+        "FilesFindResponse" => schema_for::<FilesFindResponse>(),
         "InspectRequest" => schema_for::<InspectRequest>(),
         "InspectResponse" => schema_for::<InspectResponse>(),
         "PageRequest" => schema_for::<PageRequest>(),
@@ -134,6 +142,10 @@ fn read_back(root: &str, value: &Value) -> Value {
         "StartOptionsResponse" => round_trip::<StartOptionsResponse>(value),
         "SettingsChangeRequest" => round_trip::<SettingsChangeRequest>(value),
         "SettingsChangeResponse" => round_trip::<SettingsChangeResponse>(value),
+        "BeginStageRequest" => round_trip::<BeginStageRequest>(value),
+        "StageResponse" => round_trip::<StageResponse>(value),
+        "FilesFindRequest" => round_trip::<FilesFindRequest>(value),
+        "FilesFindResponse" => round_trip::<FilesFindResponse>(value),
         "InspectRequest" => round_trip::<InspectRequest>(value),
         "InspectResponse" => round_trip::<InspectResponse>(value),
         "PageRequest" => round_trip::<PageRequest>(value),
@@ -186,6 +198,7 @@ fn all_examples() -> Vec<RootExamples> {
     roots.extend(waiting_and_load_examples());
     roots.extend(super::read_call_examples::saved_control_examples());
     roots.extend(super::read_call_examples::session_client_examples());
+    roots.extend(super::read_call_examples::files_examples());
     roots
 }
 

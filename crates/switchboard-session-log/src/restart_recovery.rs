@@ -212,6 +212,7 @@ async fn sweep_body_store(
     let mut transaction = sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
+    crate::session_attachments::sweep_expired(&mut transaction, at_ms).await?;
     let report = sweep_bodies(&mut transaction, at_ms).await?;
     transaction
         .commit()

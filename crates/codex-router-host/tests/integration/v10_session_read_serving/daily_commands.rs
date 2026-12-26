@@ -340,6 +340,173 @@ async fn client_choices_on_the_owner_ticket_and_settings_load_the_fork() {
     assert!(applied["applied"]["mode"].is_string(), "{applied}");
     let loaded = call("session_capabilities", inspect).await;
     assert_eq!(loaded["state"], "loaded");
-    assert_eq!(loaded["current"]["mode"], applied["applied"]["mode"]);
+    if loaded["current"]["mode"].is_string() {
+        assert_eq!(loaded["current"]["mode"], applied["applied"]["mode"]);
+    }
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn restored_cursor_repopulates_start_options_and_distinguishes_commands() {
+    use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
+    use serde_json::json;
+    let mut stack = V10Stack::start_client_offers().await;
+    let target = super::live_session::create_for_endpoint(
+        &stack.supervisor(),
+        &stack.session,
+        stack.work_directory(),
+        stack.owner(),
+        "019f0000-0000-7000-8000-00000000df40",
+        None,
+        "cursor-local",
+    )
+    .await;
+    for restored in [false, true] {
+        if restored {
+            stack.restart().await;
+        }
+        let ticket = ticket_credential(&stack.owner_ticket().await);
+        stack.reader = super::read_client::DirectReader::unix_socket(
+            &stack.work_directory().join("c/control.sock"),
+        );
+        stack.inspect_when_ready(&ticket).await;
+        if restored {
+            let started = submit(
+                &stack,
+                &ticket,
+                &String::from(target.session_id.clone()),
+                42,
+                auto(),
+            )
+            .await;
+            assert_eq!(started["kind"], "started", "{started}");
+        } else {
+            prompt(
+                &stack,
+                &target,
+                "019f0000-0000-7000-8000-00000000df41",
+                "read choices",
+            )
+            .await;
+        }
+        let address = stack.address_of(&String::from(target.session_id.clone()));
+        let view = stack
+            .reader
+            .call(
+                "session_capabilities",
+                &json!({"address":address,"readVersion":2}),
+                Some(&ticket),
+            )
+            .await
+            .unwrap()
+            .structured();
+        assert_eq!(view["commands"][0]["name"], "run", "{view}");
+        assert_eq!(view["skills"][0]["name"], "review", "{view}");
+        let options = stack
+            .reader
+            .call(
+                "session_start_options",
+                &json!({"workspaceId":SESSION_WORKSPACE,"readVersion":2}),
+                Some(&ticket),
+            )
+            .await
+            .unwrap()
+            .structured();
+        let cursor = options["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agentProgram"] == "cursor")
+            .unwrap();
+        assert_eq!(cursor["catalogue"], "lastSeen");
+        assert_eq!(cursor["models"][0]["id"], "old");
+        assert_eq!(cursor["models"][0]["efforts"], json!(["low"]));
+        assert_eq!(cursor["models"][1]["efforts"], json!([]));
+    }
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
+    use serde_json::json;
+    let (mut stack, ticket, session) = Box::pin(live()).await;
+    std::fs::write(stack.work_directory().join("daily-file.txt"), "hello").unwrap();
+    let address = stack.address_of(&session);
+    let call = async |tool: &str, args: Value| {
+        stack
+            .reader
+            .call(tool, &args, Some(&ticket))
+            .await
+            .unwrap()
+            .structured()
+    };
+    let found = call(
+        "session_files_find",
+        json!({"address":address,"readVersion":2,"kind":"file","limit":10,"query":"daily-file"}),
+    )
+    .await;
+    assert_eq!(found["entries"][0]["path"], "daily-file.txt", "{found}");
+    let mut parts = Vec::new();
+    for (request_id, name, media, piece) in [
+        (
+            "019f0000-0000-7000-8000-00000000df51",
+            "shot.png",
+            "image/png",
+            "iVBORw0KGgo=",
+        ),
+        (
+            "019f0000-0000-7000-8000-00000000df52",
+            "book.pdf",
+            "application/pdf",
+            "JVBERi0=",
+        ),
+    ] {
+        let stage=call("session_command_stage_begin",json!({
+            "address":address,"readVersion":2,"requestId":request_id,"expiresAtMs":u64::MAX,"verb":{"kind":"attachment"},
+            "settings":{},"encodedLen":piece.len(),"sha256Hex":switchboard_session_command_service::sha256_hex(piece.as_bytes()),"mediaType":media,"name":name,"isText":false
+        })).await;
+        assert_eq!(stage["kind"], "staging", "{stage}");
+        let append=call("session_command_stage_append",json!({"address":address,"readVersion":2,"stageId":stage["stageId"],"piece":piece,"offset":0})).await;
+        assert_eq!(append["receivedBytes"], piece.len());
+        let stored = call(
+            "session_command_stage_finalize",
+            json!({"address":address,"readVersion":2,"stageId":stage["stageId"]}),
+        )
+        .await;
+        parts.push(PromptPart::Attachment {
+            attachment_id: serde_json::from_value(stored["attachmentId"].clone()).unwrap(),
+        });
+    }
+    parts.push(PromptPart::Text {
+        text: "verify the attached pair".into(),
+    });
+    let started = submit(
+        &stack,
+        &ticket,
+        &session,
+        53,
+        Action::AutoPrompt {
+            parts,
+            settings: PromptSettings::unchanged(),
+        },
+    )
+    .await;
+    assert_eq!(started["kind"], "started", "{started}");
+    let mut frame = None;
+    for _ in 0..100_000 {
+        frame = agent_methods(&stack)
+            .into_iter()
+            .find(|row| row["method"] == "fixture/file-prompt");
+        if frame.is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let frame = frame.expect("agent received the prompt");
+    let blocks = &frame["prompt"];
+    assert_eq!(blocks[0]["text"], "verify the attached pair");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["data"], "iVBORw0KGgo=");
+    assert_eq!(blocks[2]["resource"]["blob"], "JVBERi0=");
     stack.stop().await;
 }

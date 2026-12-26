@@ -227,6 +227,16 @@ impl V10Stack {
         Self::start_with_sessions(Exposure::LoopbackOnly, StackSessions::DailyCommands).await
     }
 
+    pub(super) async fn start_client_offers() -> Self {
+        let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
+        let mut stack =
+            Self::prepare_sessions(Exposure::LoopbackOnly, StackSessions::DailyCommands, clock)
+                .await;
+        stack.live_agent = Some(stack.work_directory().join("cursor-offers"));
+        stack.start_runtime().await;
+        stack
+    }
+
     async fn start_with_sessions(exposure: Exposure, sessions: StackSessions) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let mut stack = Self::prepare_sessions(exposure, sessions, clock).await;
@@ -456,6 +466,22 @@ impl V10Stack {
             .expect("unavailable provider"),
         ];
         if let Some(receipt) = &self.live_agent {
+            if receipt.ends_with("cursor-offers") {
+                let binding = codex_router_host::ExternalProviderLaunchBinding::cursor(
+                    PathBuf::from("node"),
+                    vec![
+                        BEHAVIOR_AGENT.to_owned(),
+                        receipt
+                            .with_file_name("cursor-offers")
+                            .display()
+                            .to_string(),
+                        "client-offers".into(),
+                        "cursor_login".into(),
+                    ],
+                )
+                .expect("scripted Cursor");
+                return vec![codex_router_host::ExternalProviderStartup::Launch(binding)];
+            }
             let mut binding = codex_router_host::ExternalProviderLaunchBinding::claude(
                 PathBuf::from("node"),
                 vec![

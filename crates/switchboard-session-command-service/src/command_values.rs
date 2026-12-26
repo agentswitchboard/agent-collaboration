@@ -47,6 +47,7 @@ pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
     parts
         .iter()
         .map(|part| match part {
+            AdmittedPart::Attachment { .. } => 0,
             AdmittedPart::Text { text } => text.len(),
             AdmittedPart::ByReference { body_ref, .. } => {
                 usize::try_from(body_ref.full_bytes.get()).unwrap_or(usize::MAX)
@@ -128,16 +129,36 @@ pub(crate) fn message_text(
     Option<switchboard_session_payloads::LargeBodyRef>,
 ) {
     let bound = |text: &str| bounded_head_and_tail(text, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL);
+    let files = parts
+        .iter()
+        .filter(|part| matches!(part, AdmittedPart::Attachment { .. }))
+        .map(AdmittedPart::preview_line)
+        .collect::<Vec<_>>();
     let Some(reference) = parts.iter().find_map(|part| match part {
         AdmittedPart::ByReference { body_ref, .. } => Some(body_ref),
-        AdmittedPart::Text { .. } => None,
+        AdmittedPart::Text { .. } | AdmittedPart::Attachment { .. } => None,
     }) else {
-        return (bound(delivered_text), None);
+        if files.is_empty() {
+            return (bound(delivered_text), None);
+        }
+        return (
+            bound(&format!("{delivered_text}\n{}", files.join("\n"))),
+            None,
+        );
     };
     // A staged preview can be the file name. Only a strict prefix represents cut text.
+    if !files.is_empty() {
+        let text = parts
+            .iter()
+            .map(AdmittedPart::preview_line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return (bound(&text), Some(reference.clone()));
+    }
     let preview: String = parts
         .iter()
         .map(|part| match part {
+            AdmittedPart::Attachment { .. } => "",
             AdmittedPart::Text { text } => text.as_str(),
             AdmittedPart::ByReference { preview, .. } => preview.as_str(),
         })

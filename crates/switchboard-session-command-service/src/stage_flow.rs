@@ -164,7 +164,9 @@ impl CommandCore {
         let now = self.now_ms();
         let stage = self.live_stage(state, admitted, stage_id, now)?;
         let piece_len = u64::try_from(piece.len()).unwrap_or(u64::MAX);
-        if offset != stage.received_bytes()
+        if (matches!(stage.manifest.verb, StagedVerb::Attachment)
+            && (!piece.len().is_multiple_of(4) || !piece.is_ascii()))
+            || offset != stage.received_bytes()
             || piece.len() > switchboard_session_calls::STAGE_PIECE_MAX_BYTES
             || stage.received_bytes().saturating_add(piece_len) > stage.manifest.encoded_len.get()
         {
@@ -249,6 +251,9 @@ impl CommandCore {
                 )
                 .await);
         }
+        let files = self
+            .resolve_attachments(admitted, &manifest.attachments, manifest.read_version)
+            .await?;
         let blob_id = self
             .mint()
             .parse()
@@ -287,6 +292,7 @@ impl CommandCore {
             .map_err(|_| CommandRefusalCode::RecordingBehind)?;
         self.step(CommandStep::BodyFlushed);
         let ask = match &manifest.verb {
+            StagedVerb::Attachment => return Err(CommandRefusalCode::ContentUnsupported),
             StagedVerb::Auto => PromptAsk::Auto,
             StagedVerb::ExplicitStart {
                 expected_idle_state,
@@ -305,7 +311,9 @@ impl CommandCore {
                     request_id: stage.request_id.clone(),
                     digest: stage.digest.clone(),
                     ask,
-                    parts: vec![AdmittedPart::ByReference { body_ref, preview }],
+                    parts: std::iter::once(AdmittedPart::ByReference { body_ref, preview })
+                        .chain(files)
+                        .collect(),
                     model: manifest.settings.model.clone(),
                     mode: manifest.settings.mode.clone(),
                     display_alias: manifest.display_alias.clone(),

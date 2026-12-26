@@ -36,6 +36,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+ignore = "0.4.33"
 switchboard-harness-controller.workspace = true
 switchboard-harness-shared-mechanics.workspace = true
 codex-account-adapter.workspace = true

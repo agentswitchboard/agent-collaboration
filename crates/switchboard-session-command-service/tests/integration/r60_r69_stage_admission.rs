@@ -43,6 +43,7 @@ fn manifest(
         expires_at_ms: rig.now_ms() + 3_600_000,
         verb: StagedVerb::Auto,
         settings: PromptSettings::unchanged(),
+        attachments: Vec::new(),
         encoded_len: NonZeroU64::new(u64::try_from(text.len()).expect("len")).expect("positive"),
         sha256_hex: sha256_hex(text.as_bytes()),
         media_type: "text/plain".into(),

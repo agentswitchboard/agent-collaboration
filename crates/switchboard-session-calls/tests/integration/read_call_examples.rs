@@ -686,3 +686,64 @@ pub(super) fn session_client_examples() -> [RootExamples; 6] {
         },
     ]
 }
+
+pub(super) fn files_examples() -> [RootExamples; 4] {
+    use switchboard_session_calls::{
+        BeginStageRequest, PromptSettings, StageResponse, StagedVerb,
+        session_client::{ClientReply, FileFilter, FileResults, FilesFindRequest},
+    };
+    let read_version = ReadContractVersion::V2;
+    let upload = BeginStageRequest {
+        address: address(),
+        read_version,
+        request_id: OPERATION_ID.parse().unwrap(),
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: 1900000000000,
+        verb: StagedVerb::Attachment,
+        settings: PromptSettings::unchanged(),
+        attachments: Vec::new(),
+        encoded_len: 12.try_into().unwrap(),
+        sha256_hex: "929e08d597feae564ce98003c4a47ff5239a5b93681d186eda3a9871e5b62644"
+            .parse()
+            .unwrap(),
+        media_type: "image/png".into(),
+        name: "shot.png".into(),
+        is_text: false,
+    };
+    let stored = StageResponse::AttachmentStored {
+        attachment_id: RESULT_ID.parse().unwrap(),
+        bytes: 8,
+        expires_at_ms: 1900000600000,
+    };
+    let request = FilesFindRequest {
+        address: address(),
+        read_version,
+        kind: FileFilter::Any,
+        query: "main".into(),
+        limit: 10.try_into().unwrap(),
+    };
+    let response = ClientReply::Answer(FileResults::Found {
+        entries: vec![],
+        truncated: false,
+        stopped_by: None,
+    });
+    [
+        RootExamples {
+            root: "BeginStageRequest",
+            examples: examples(vec![("upload", upload)]),
+        },
+        RootExamples {
+            root: "StageResponse",
+            examples: examples(vec![("stored", stored)]),
+        },
+        RootExamples {
+            root: "FilesFindRequest",
+            examples: examples(vec![("find", request)]),
+        },
+        RootExamples {
+            root: "FilesFindResponse",
+            examples: examples(vec![("empty", response)]),
+        },
+    ]
+}

@@ -55,6 +55,12 @@ pub enum PromptVerb {
     deny_unknown_fields
 )]
 pub enum AdmittedPart {
+    Attachment {
+        attachment_id: switchboard_session_payloads::AttachmentId,
+        media_type: String,
+        name: String,
+        bytes: u64,
+    },
     Text {
         text: String,
     },
@@ -381,6 +387,35 @@ impl CommandEvent {
             WaitingEntryChange::PulledBack => CommandReceiptState::PulledBack,
             WaitingEntryChange::Expired => CommandReceiptState::Expired,
             WaitingEntryChange::Released => CommandReceiptState::Queued,
+        }
+    }
+}
+
+impl AdmittedPart {
+    #[must_use]
+    pub fn preview_line(&self) -> String {
+        match self {
+            Self::Text { text } => text.clone(),
+            Self::ByReference { preview, .. } => preview.clone(),
+            Self::Attachment {
+                media_type,
+                name,
+                bytes,
+                ..
+            } => {
+                let kind = if media_type == "application/pdf" {
+                    "PDF"
+                } else {
+                    "image"
+                };
+                let tenths = bytes.saturating_add(50_000) / 100_000;
+                let size = if *bytes < 1_000_000 {
+                    format!("{bytes} bytes")
+                } else {
+                    format!("{}.{} MB", tenths / 10, tenths % 10)
+                };
+                format!("[{kind}: {name}, {size}]")
+            }
         }
     }
 }

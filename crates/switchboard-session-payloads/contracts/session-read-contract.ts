@@ -1,4 +1,4 @@
-// Generated from the published schemas of session-read-contract-v1-r8. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r9. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
@@ -29,6 +29,8 @@ export type AssistantBody = ({ kind: "message"; text: BoundedText } | { kind: "t
 
 export type AttachmentGeneration = number;
 
+export type AttachmentId = string;
+
 export type AttachmentLimits = { maxBytes: number; maxCount: number; measured: boolean; mediaTypes: Array<string> };
 
 /**
@@ -40,6 +42,11 @@ export type AuthorityWaitingList = { kind: "unavailable" };
  * How an authorized, session-targeted read ended. Each carries the full read address.
  */
 export type AuthorizedSessionEnding = ({ address: SessionReadAddress; kind: "success" } | { address: SessionReadAddress; kind: "startAgain"; reason: StartAgainReason } | { address: SessionReadAddress; kind: "unavailable"; reason: UnavailableReason } | { address: SessionReadAddress; kind: "cancelledOrTimedOut" });
+
+/**
+ * The manifest a stage begins with: everything the receipt will name (R60).
+ */
+export type BeginStageRequest = { address: SessionReadAddress; attachments?: Array<AttachmentId>; displayAlias?: (string | null); encodedLen: number; expiresAtMs: number; isText: boolean; mediaType: string; name: string; readVersion: ReadContractVersion; requestId: RequestId; senderSequence?: (number | null); settings: PromptSettings; sha256Hex: Sha256Hex; verb: StagedVerb };
 
 /**
  * The Router's UUIDv7 for one body kept by reference in the log's file store (R78).
@@ -107,7 +114,7 @@ export type CommandRequest = { action: CommandAction; address: SessionReadAddres
 /**
  * The reply to a command.
  */
-export type CommandResponse = ({ address: SessionReadAddress; ending: CommandEnding; kind: "answered"; requestId: RequestId } | { kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
+export type CommandResponse = ({ attachmentId: AttachmentId; bytes: number; expiresAtMs: number; kind: "attachmentStored" } | { address: SessionReadAddress; ending: CommandEnding; kind: "answered"; requestId: RequestId } | { kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
 
 export type Confirmed = true;
 
@@ -127,7 +134,25 @@ export type FileChangeKind = ({ kind: "added" } | { kind: "changed" } | { kind: 
 
 export type FileDiff = ({ kind: "texts"; new: string; old?: (string | null) } | { kind: "unifiedPatch"; patch: string } | { bytes: DecimalCount; kind: "cut" });
 
+export type FileEntry = { kind: FileKind; path: string };
+
+export type FileFilter = ("file" | "directory" | "any");
+
+export type FileKind = ("file" | "directory");
+
+export type FileLimit = number;
+
 export type FileLocation = { line?: (number | null); path: BoundedText };
+
+export type FileRefusal = "folderMissing";
+
+export type FileResults = ({ entries: Array<FileEntry>; stoppedBy?: (FileStop | null); truncated: boolean } | { refused: FileRefusal });
+
+export type FileStop = ("entries" | "time");
+
+export type FilesFindRequest = { address: SessionReadAddress; kind: FileFilter; limit: FileLimit; query: string; readVersion: ReadContractVersion };
+
+export type FilesFindResponse = (FileResults | ClientEnding);
 
 export type FirstSeenAtMs = number;
 
@@ -336,7 +361,7 @@ export type PlanEntryState = ("pending" | "inProgress" | "completed");
 /**
  * One part of a prompt, in order.
  */
-export type PromptPart = { kind: "text"; text: string };
+export type PromptPart = ({ attachmentId: AttachmentId; kind: "attachment" } | { kind: "text"; text: string });
 
 /**
  * The settings chosen for a prompt, where the request named them (R80).
@@ -346,7 +371,7 @@ export type PromptSettings = { mode?: (string | null); model?: (string | null) }
 /**
  * One part of a pulled-back prompt, in order, as it was admitted (R67, R78).
  */
-export type PulledBackPart = ({ kind: "text"; text: string } | { bodyRef: LargeBodyRef; kind: "byReference"; preview: string });
+export type PulledBackPart = ({ attachmentId: AttachmentId; bytes: number; kind: "attachment"; mediaType: string; name: string } | { kind: "text"; text: string } | { bodyRef: LargeBodyRef; kind: "byReference"; preview: string });
 
 /**
  * What a queue change did.
@@ -501,6 +526,21 @@ export type SettingsChangeResponse = (SettingsChange | ClientEnding);
 export type Sha256Hex = string;
 
 export type SkillsNote = ("agentDoesNotTellThemApart" | "unreadable");
+
+/**
+ * The Router's UUIDv7 for one prompt being sent in pieces (daemon-gateway-tui D18).
+ */
+export type StageId = string;
+
+/**
+ * The reply to begin, append and cancel. "Staging" is not "received" (R60).
+ */
+export type StageResponse = ({ attachmentId: AttachmentId; bytes: number; expiresAtMs: number; kind: "attachmentStored" } | { address: SessionReadAddress; expiresAtMs: number; kind: "staging"; receivedBytes: number; stageId: StageId } | { address: SessionReadAddress; kind: "cancelled"; stageId: StageId } | { kind: "command"; response: CommandResponse });
+
+/**
+ * Which verb a staged prompt is sent with; `Auto` is resolved at finalize (R74).
+ */
+export type StagedVerb = ({ kind: "attachment" } | { kind: "auto" } | { expectedIdleState: ExpectedIdleState; kind: "explicitStart" } | { kind: "explicitSteer"; targetTurnId: TurnId } | { kind: "queue" });
 
 /**
  * Why an authorized reader must take a fresh cut instead of continuing.

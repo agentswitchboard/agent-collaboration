@@ -93,7 +93,7 @@ pub(crate) async fn serve_session_reads(
         InterceptedCall::Read(call) => (&call.id, &call.arguments),
         InterceptedCall::Command { call, .. } => (&call.id, &call.arguments),
     };
-    let requires_v2 = matches!(&call, InterceptedCall::Command { call, .. } if matches!(call.tool, SessionCommandTool::Capabilities | SessionCommandTool::StartOptions | SessionCommandTool::ChangeSettings));
+    let requires_v2 = matches!(&call, InterceptedCall::Command { call, .. } if matches!(call.tool, SessionCommandTool::FilesFind | SessionCommandTool::Capabilities | SessionCommandTool::StartOptions | SessionCommandTool::ChangeSettings));
     let supplied = arguments.get("readVersion");
     let version = supplied
         .and_then(serde_json::Value::as_u64)

@@ -384,6 +384,19 @@ impl MadeUpAgent {
     }
 }
 impl CommandAgentPort for MadeUpAgent {
+    fn attachment_limits<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        ready(Some(
+            switchboard_session_payloads::session_client::AttachmentLimits {
+                media_types: vec!["image/png".into(), "application/pdf".into()],
+                max_bytes: 768 * 1024,
+                max_count: 32,
+                measured: false,
+            },
+        ))
+    }
     fn compact_session<'a>(
         &'a self,
         _: &'a SessionLogKey,

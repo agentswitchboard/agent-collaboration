@@ -26,6 +26,7 @@ const READ_ONLY: &[&str] = &[
     "session_read_waiting_approvals",
     "session_read_load_query",
     "session_capabilities",
+    "session_files_find",
     "session_start_options",
     "session_command_body_range",
     "message_address",
@@ -209,7 +210,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 117);
+    assert_eq!(served.len(), 118);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

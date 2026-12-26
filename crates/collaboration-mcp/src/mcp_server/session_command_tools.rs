@@ -25,8 +25,8 @@ use axum::{body::Body, response::Response};
 use rmcp::model::{RequestId, Tool};
 use serde::Serialize;
 use switchboard_session_calls::session_client::{
-    CapabilitiesRequest, ClientEnding, ClientReply, SessionCapabilities, SettingsChange,
-    SettingsChangeRequest, StartOptions, StartOptionsRequest,
+    CapabilitiesRequest, ClientEnding, ClientReply, FilesFindRequest, FilesFindResponse,
+    SessionCapabilities, SettingsChange, SettingsChangeRequest, StartOptions, StartOptionsRequest,
 };
 use switchboard_session_calls::{
     AppendStagePieceRequest, BeginStageRequest, BodyRangeRequest, BodyRangeResponse,
@@ -55,11 +55,12 @@ pub(crate) enum SessionCommandTool {
     BodyRange,
     Capabilities,
     ChangeSettings,
+    FilesFind,
     StartOptions,
 }
 
 impl SessionCommandTool {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Submit,
         Self::StageBegin,
         Self::StageAppend,
@@ -69,6 +70,7 @@ impl SessionCommandTool {
         Self::BodyRange,
         Self::Capabilities,
         Self::ChangeSettings,
+        Self::FilesFind,
         Self::StartOptions,
     ];
 
@@ -80,6 +82,7 @@ impl SessionCommandTool {
             Self::StageFinalize => "session_command_stage_finalize",
             Self::StageCancel => "session_command_stage_cancel",
             Self::Status => "session_command_status",
+            Self::FilesFind => "session_files_find",
             Self::StartOptions => "session_start_options",
             Self::ChangeSettings => "session_settings_change",
             Self::Capabilities => "session_capabilities",
@@ -183,6 +186,13 @@ pub(crate) async fn answer_command(
     let id = call.id;
     let arguments = call.arguments;
     match call.tool {
+        SessionCommandTool::FilesFind => {
+            let reply = match admitted::<FilesFindRequest>(principal, arguments) {
+                Ok((principal, request)) => commands.find_files(&principal, request).await,
+                Err(ended) => client_ended(ended),
+            };
+            unary(&id, reply).await
+        }
         SessionCommandTool::StartOptions => {
             let reply = match admitted::<StartOptionsRequest>(principal, arguments) {
                 Ok((principal, request)) => commands.start_options(&principal, request).await,
@@ -276,6 +286,10 @@ pub(crate) fn command_tool_catalog() -> Vec<Tool> {
         .into_iter()
         .map(|tool| {
             let (input, output, description) = match tool {
+                SessionCommandTool::FilesFind => (
+                    schema::<FilesFindRequest>(),schema::<FilesFindResponse>(),
+                    "Finds matching relative paths under the session working folder.",
+                ),
                 SessionCommandTool::StartOptions => (
                     schema::<StartOptionsRequest>(),schema::<ClientReply<StartOptions>>(),
                     "Lists this Mac’s startable agents and recent workspace folders.",

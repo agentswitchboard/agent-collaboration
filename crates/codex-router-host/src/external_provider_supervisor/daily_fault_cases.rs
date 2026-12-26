@@ -74,7 +74,7 @@ impl Case<'_> {
             Scenario::ForkFailure(failure) => self.check_fork_failure(failure).await,
             Scenario::RefusedFork => self.refused_registration().await,
             Scenario::HeldFork | Scenario::LateAgent | Scenario::AgentCallerDropped => {
-                self.wait_for_agent(scenario).await
+                Box::pin(self.wait_for_agent(scenario)).await
             }
             Scenario::LateFork
             | Scenario::DroppedLink
@@ -83,7 +83,7 @@ impl Case<'_> {
             Scenario::ChildBindingDeadline
             | Scenario::FinalSaveFailed
             | Scenario::BindingCallerDropped
-            | Scenario::SaveCallerDropped => self.wait_for_local_save(scenario).await,
+            | Scenario::SaveCallerDropped => Box::pin(self.wait_for_local_save(scenario)).await,
             Scenario::ArchiveOffline | Scenario::LostEnd => self.archive(scenario).await,
             Scenario::ForkAfterClose
             | Scenario::ForkAfterArchive
@@ -95,7 +95,7 @@ impl Case<'_> {
             | Scenario::RevokedArchive
             | Scenario::CompactRefusal
             | Scenario::FreshCompactWhileBusy
-            | Scenario::NativeFork => self.check_settlement(scenario).await,
+            | Scenario::NativeFork => Box::pin(self.check_settlement(scenario)).await,
             Scenario::CompactFailure | Scenario::PromptTrace => {
                 super::compaction::check(self, scenario).await
             }

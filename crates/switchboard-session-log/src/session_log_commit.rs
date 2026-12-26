@@ -475,6 +475,7 @@ impl MemberWriter<'_> {
                     history_id,
                     event,
                     command,
+                    self.at_ms,
                 )
                 .await;
             }

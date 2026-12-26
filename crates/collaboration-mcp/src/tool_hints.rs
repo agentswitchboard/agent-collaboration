@@ -78,6 +78,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("schedule_update_timeout", false, true, false),
     ("session_capabilities", true, false, false),
     ("session_settings_change", false, true, true),
+    ("session_files_find", true, false, false),
     ("session_start_options", true, false, false),
     ("session_command_body_range", true, false, false),
     ("session_command_stage_append", false, false, false),

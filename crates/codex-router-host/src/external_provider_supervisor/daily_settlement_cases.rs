@@ -181,7 +181,7 @@ impl Case<'_> {
                 assert!(matches!(answer, Ending::Forked { .. }), "{answer:?}");
             }
             Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => {
-                self.queued_save(scenario).await
+                Box::pin(self.queued_save(scenario)).await
             }
             Scenario::LostRegister => self.lost_register().await,
             Scenario::CloseDrain

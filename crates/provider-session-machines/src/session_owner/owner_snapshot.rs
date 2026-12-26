@@ -67,6 +67,7 @@ impl UnresolvedSettingSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSnapshot {
+    pub settings_catalogue: Option<std::sync::Arc<crate::ProviderSettingsCatalog>>,
     pub owner: OwnerAddress,
     pub lifecycle: SessionLifecycle,
     pub turn: SessionTurn,

@@ -154,7 +154,7 @@ test_visible! {
         pub(crate) completions: tokio::sync::watch::Sender<u64>,
         pub(crate) queued_operations: ProviderQueueOperationRegistry,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
-        pub(crate) latest_catalog_sessions: Mutex<HashMap<EndpointRef, SessionRef>>,
+        pub(crate) latest_catalogs: Arc<StdMutex<HashMap<EndpointRef, provider_session_machines::ProviderSettingsCatalog>>>,
         pub settings_catalogs:
             Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,
         pub started_at_ms: i64,
@@ -549,12 +549,15 @@ impl SupervisorInner {
         target: SessionRef,
         catalog: provider_session_machines::ProviderSettingsCatalog,
     ) {
-        let mut latest = self.latest_catalog_sessions.lock().await;
+        self.latest_catalogs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(target.endpoint.clone(), catalog.clone());
         self.settings_catalogs
             .lock()
             .await
             .insert(target.clone(), catalog);
-        latest.insert(target.endpoint.clone(), target);
+
         #[cfg(any(test, feature = "test-support"))]
         self.catalog_writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

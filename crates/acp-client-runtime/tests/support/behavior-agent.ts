@@ -7,7 +7,8 @@ import { listenForHeldRelease } from "../../../../verification/fixtures/held-rel
 import { requireArgument } from "../../../../verification/fixtures/acp-stdio.ts";
 const receipt = requireArgument(2);
 const compactCase = process.argv[3] ?? "manual";
-const dailyCommands = compactCase === "daily-commands";
+const clientOffers = compactCase === "client-offers";
+const dailyCommands = clientOffers || compactCase === "daily-commands";
 const lifecycleProfile = compactCase === "lifecycle" || dailyCommands;
 const primaryEnter = [
   "primary-enter",
@@ -41,6 +42,7 @@ await agent.initialize("behavior-fixture", {
       : {}),
     promptCapabilities: {
       image: true,
+      ...(dailyCommands ? { embeddedContext: true } : {}),
       ...(workFramesProfile ? { audio: true, embeddedContext: true } : {}),
     },
     _meta: { steering: { supported: true } },
@@ -77,6 +79,18 @@ interface KnownFixtureSession {
   readonly history: RecordedMessage[];
 }
 const knownSessions = new Map<string, KnownFixtureSession>();
+function publishOffers(sessionId: string): void {
+  publishUpdate(
+    {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        { name: "review", description: "Review (skill)" },
+        ...(clientOffers ? [{ name: "run", description: "Run (project)" }] : []),
+      ],
+    },
+    sessionId,
+  );
+}
 function readSessionText(params: unknown, name: string): string | undefined {
   try {
     const value = textField(params, name);
@@ -246,6 +260,14 @@ for (;;) {
     ].includes(String(request.method))
   ) {
     const sessionId = readSessionText(params, "sessionId");
+    if (
+      clientOffers &&
+      sessionId === "session-1" &&
+      !knownSessions.has(sessionId) &&
+      (request.method === "session/load" || request.method === "session/resume")
+    ) {
+      knownSessions.set(sessionId, { cwd: textField(params, "cwd"), phase: "closed", history: [] });
+    }
     const session = sessionId === undefined ? undefined : knownSessions.get(sessionId);
     if (sessionId === undefined || session === undefined) {
       refuseSessionRequest(request);
@@ -282,7 +304,8 @@ for (;;) {
       session.phase = "open";
       // Replay only this Session's actual messages; replay itself is not new history.
       if (request.method === "session/load") replayRecordedMessages(session, sessionId);
-      agent.respond(request, {});
+      if (clientOffers) publishOffers(sessionId);
+      agent.respond(request, clientOffers ? { configOptions: settingsOptions() } : {});
       continue;
     }
     if (
@@ -395,17 +418,13 @@ for (;;) {
             },
           }
         : {}),
-      ...(["settings", "model-catalog", "held-model-catalog"].includes(compactCase) || primaryEnter
+      ...(clientOffers ||
+      ["settings", "model-catalog", "held-model-catalog"].includes(compactCase) ||
+      primaryEnter
         ? { configOptions: settingsOptions() }
         : {}),
     });
-    publishUpdate(
-      {
-        sessionUpdate: "available_commands_update",
-        availableCommands: [{ name: "review", description: "Review (skill)" }],
-      },
-      sessionId,
-    );
+    publishOffers(sessionId);
   } else if (
     request.method === "session/set_config_option" &&
     (["settings", "model-catalog", "held-model-catalog"].includes(compactCase) || primaryEnter)
@@ -442,6 +461,9 @@ for (;;) {
     const prompt = field(params, "prompt");
     const first: unknown = Array.isArray(prompt) ? prompt[0] : undefined;
     const text = field(first, "text");
+    if (dailyCommands && text === "verify the attached pair") {
+      appendFileSync(receipt, JSON.stringify({ method: "fixture/file-prompt", prompt }) + "\n");
+    }
     if (lifecycleProfile) {
       if (text === "hold" && held !== undefined) {
         refuseSessionRequest(request);

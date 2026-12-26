@@ -41,6 +41,7 @@ fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode
             name: row.label.clone(),
         })
         .collect();
+    let current = catalog.effective_settings().model;
     let models = select(ProviderSettingKind::Model)
         .iter()
         .map(|row| {
@@ -48,6 +49,7 @@ fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode
                 ModelReasoning::Select(control) => {
                     control.choices().iter().map(|c| c.value.clone()).collect()
                 }
+                ModelReasoning::Unknown(_) if current.as_ref() != Some(&row.value) => Vec::new(),
                 ModelReasoning::Unknown(_) => select(ProviderSettingKind::Effort)
                     .iter()
                     .map(|c| c.value.clone())
@@ -226,9 +228,25 @@ impl ExternalProviderSupervisor {
 }
 
 impl ExternalProviderSupervisor {
-    pub async fn client_start_agents(&self) -> Vec<StartAgent> {
-        let latest = self.inner.latest_catalog_sessions.lock().await.clone();
-        let catalogs = self.inner.settings_catalogs.lock().await;
+    pub(super) fn observe_client_catalogs(&self) {
+        for endpoint in self.inner.endpoints.keys() {
+            self.install_owner_snapshot_observer(
+                endpoint,
+                std::sync::Arc::new(CatalogObserver {
+                    endpoint: endpoint.clone(),
+                    latest: self.inner.latest_catalogs.clone(),
+                }),
+            );
+        }
+    }
+
+    pub fn client_start_agents(&self) -> Vec<StartAgent> {
+        let latest = self
+            .inner
+            .latest_catalogs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let mut agents: Vec<_> = self
             .inner
             .endpoints
@@ -241,7 +259,7 @@ impl ExternalProviderSupervisor {
                 if agent_program == AgentProgram::Codex {
                     return None;
                 }
-                let catalog = latest.get(endpoint).and_then(|target| catalogs.get(target));
+                let catalog = latest.get(endpoint);
                 let (models, modes) = catalog.map(choices).unwrap_or_default();
                 Some(StartAgent {
                     agent_program,
@@ -267,3 +285,32 @@ impl ExternalProviderSupervisor {
 #[cfg(test)]
 #[path = "session_client_test.rs"]
 mod tests;
+
+struct CatalogObserver {
+    endpoint: collaboration_protocol::EndpointRef,
+    latest: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<collaboration_protocol::EndpointRef, ProviderSettingsCatalog>,
+        >,
+    >,
+}
+impl crate::session_owner_door::SessionOwnerSnapshotObserver for CatalogObserver {
+    fn observe(
+        &self,
+        _: &str,
+        _: u64,
+        previous: &provider_session_machines::session_owner::SessionSnapshot,
+        current: &provider_session_machines::session_owner::SessionSnapshot,
+    ) {
+        if matches!(current.lifecycle, SessionLifecycle::Live { .. })
+            && (previous.lifecycle != current.lifecycle
+                || previous.settings_catalogue != current.settings_catalogue)
+            && let Some(catalog) = &current.settings_catalogue
+        {
+            self.latest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(self.endpoint.clone(), catalog.as_ref().clone());
+        }
+    }
+}

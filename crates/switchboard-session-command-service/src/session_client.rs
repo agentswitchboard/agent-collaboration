@@ -209,7 +209,12 @@ impl SessionCommandService {
                     break;
                 }
                 let expected_model = if setting == ClientSetting::Effort {
-                    let Some(model) = result.current.model.clone() else {
+                    let Some(model) = result
+                        .applied
+                        .model
+                        .clone()
+                        .or_else(|| result.current.model.clone())
+                    else {
                         result.refused = Some(SettingRefusal {
                             setting,
                             reason: SettingReason::NotKnown,
@@ -226,7 +231,13 @@ impl SessionCommandService {
                 }
                 match core
                     .agent
-                    .change_setting(key, &admitted.person, setting, value, expected_model)
+                    .change_setting(
+                        key,
+                        &admitted.person,
+                        setting,
+                        value.clone(),
+                        expected_model,
+                    )
                     .await
                 {
                     Ok(current) => {
@@ -235,13 +246,17 @@ impl SessionCommandService {
                             ClientSetting::Effort => (&mut result.applied.effort, &current.effort),
                             ClientSetting::Mode => (&mut result.applied.mode, &current.mode),
                         };
-                        applied.clone_from(confirmed);
-                        if confirmed.is_none() {
+                        if confirmed
+                            .as_ref()
+                            .is_some_and(|observed| observed != &value)
+                        {
                             result.refused = Some(SettingRefusal {
                                 setting,
-                                reason: SettingReason::NotKnown,
-                                detail: "The agent did not confirm this setting.".into(),
+                                reason: SettingReason::AgentRefused,
+                                detail: "The agent reported a different value.".into(),
                             });
+                        } else {
+                            *applied = Some(value);
                         }
                         result.current = current;
                     }
@@ -258,5 +273,60 @@ impl SessionCommandService {
             }
         }
         self.client_reply(admitted.fence, Some(result))
+    }
+}
+
+impl SessionCommandService {
+    pub async fn find_files(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: switchboard_session_calls::session_client::FilesFindRequest,
+    ) -> GuardedReply<ClientReply<switchboard_session_payloads::session_client::FileResults>> {
+        use switchboard_session_payloads::session_client::{FileRefusal, FileResults};
+        let core = &self.core;
+        if request.read_version != ReadContractVersion::V2
+            || !core.agent.owns_machine(principal.person_id())
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, DRIVE)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let lease = self
+            .searches
+            .start((admitted.log_key.clone(), admitted.person));
+        let Some(folder) = core.agent.working_directory(&admitted.log_key).await else {
+            return self.client_reply(
+                admitted.fence,
+                Some(FileResults::Refused {
+                    refused: FileRefusal::FolderMissing,
+                }),
+            );
+        };
+        if !core.gate.holds(&admitted.fence) {
+            return denied(NotAdmitted::Refused);
+        }
+        let Some(port) = core.agent.file_search() else {
+            return denied(NotAdmitted::Unavailable(
+                UnavailableReason::StoreUnavailable,
+            ));
+        };
+        let response = port
+            .find_files(
+                folder,
+                request.query,
+                request.kind,
+                request.limit.into(),
+                lease.cancelled.clone(),
+            )
+            .await;
+        if lease.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return denied(NotAdmitted::Refused);
+        }
+        self.client_reply(admitted.fence, response)
     }
 }

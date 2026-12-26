@@ -25,7 +25,37 @@ struct AgentWithRunningTurn {
     loaded: std::sync::atomic::AtomicBool,
 }
 
+impl switchboard_session_ports::SessionFileSearch for AgentWithRunningTurn {
+    fn find_files(
+        &self,
+        folder: String,
+        query: String,
+        _: switchboard_session_payloads::session_client::FileFilter,
+        limit: u8,
+        _: Arc<std::sync::atomic::AtomicBool>,
+    ) -> PortCall<'_, Option<switchboard_session_payloads::session_client::FileResults>> {
+        use switchboard_session_payloads::session_client::{FileEntry, FileKind, FileResults};
+        assert_eq!(
+            (folder, query, limit),
+            ("/work".to_owned(), "a".to_owned(), 50)
+        );
+        Box::pin(async {
+            Some(FileResults::Found {
+                entries: vec![FileEntry {
+                    kind: FileKind::File,
+                    path: "a.txt".to_owned(),
+                }],
+                truncated: false,
+                stopped_by: None,
+            })
+        })
+    }
+}
+
 impl CommandAgentPort for AgentWithRunningTurn {
+    fn file_search(&self) -> Option<&dyn switchboard_session_ports::SessionFileSearch> {
+        Some(self)
+    }
     fn owns_machine(&self, person: &workspace_ids::PersonId) -> bool {
         person.as_str() == crate::read_ticket_fixture::OWNER
     }
@@ -70,7 +100,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
                 commands: vec![],
                 skills_note: None,
                 attachments: AttachmentLimits {
-                    media_types: vec![],
+                    media_types: vec!["image/png".into()],
                     max_bytes: 786432,
                     measured: false,
                     max_count: 32,
@@ -122,7 +152,19 @@ impl CommandAgentPort for AgentWithRunningTurn {
                         detail: "effort removed".into(),
                     })
                 }
-                ClientSetting::Mode => panic!("must stop before mode"),
+                ClientSetting::Mode => match value.as_str() {
+                    "silent" => Ok(SessionChoices::default()),
+                    "other" => Ok(SessionChoices {
+                        mode: Some("reported".into()),
+                        ..Default::default()
+                    }),
+                    "unknown" => Err(SettingRefusal {
+                        setting,
+                        reason: SettingReason::NotKnown,
+                        detail: "outcome unknown".into(),
+                    }),
+                    _ => panic!("must stop before mode"),
+                },
             }
         })
     }

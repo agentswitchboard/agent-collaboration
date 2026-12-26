@@ -102,9 +102,32 @@ impl HostSessionCommandAdapter {
             Ok(None) => return PlacementOutcome::NotNow(CommandRefusalCode::HistoryNotRestored),
             Err(_) => return PlacementOutcome::NotNow(CommandRefusalCode::SessionStateChanged),
         };
-        let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
-            return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
-        };
+        let mut contents = Vec::new();
+        if !prompt.text.is_empty() || prompt.attachments.is_empty() {
+            let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
+                return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
+            };
+            contents.push(content);
+        }
+        for file in &prompt.attachments {
+            let block = if file.media_type == "application/pdf" {
+                session_event_model::PromptContent::embedded_blob(
+                    format!("attachment:{}", file.id),
+                    Some(file.media_type.clone()),
+                    file.encoded.clone(),
+                )
+            } else {
+                session_event_model::PromptContent::image(
+                    file.media_type.clone(),
+                    file.encoded.clone(),
+                    None,
+                )
+            };
+            let Ok(content) = block else {
+                return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
+            };
+            contents.push(content);
+        }
         let request = ProviderPromptContentsRequest {
             operation_id: OperationId::generate(),
             input_id: session_event_model::InputId::generate(),
@@ -112,7 +135,7 @@ impl HostSessionCommandAdapter {
             requested_by,
             approver: record.approver,
             input: session_event_model::ProviderTurnInput::Prompt(
-                session_event_model::ProviderSubmission::plain(vec![content]),
+                session_event_model::ProviderSubmission::plain(contents),
             ),
             busy: if steer {
                 PromptBusyPolicy::Send(MessageDelivery::Steer)
@@ -208,10 +231,13 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         })
     }
 
+    fn file_search(&self) -> Option<&dyn switchboard_session_command_service::SessionFileSearch> {
+        Some(self)
+    }
     fn start_agents(
         &self,
     ) -> PortCall<'_, Vec<switchboard_session_payloads::session_client::StartAgent>> {
-        Box::pin(self.supervisor.client_start_agents())
+        Box::pin(std::future::ready(self.supervisor.client_start_agents()))
     }
 
     fn working_directory<'a>(&'a self, session: &'a SessionLogKey) -> PortCall<'a, Option<String>> {

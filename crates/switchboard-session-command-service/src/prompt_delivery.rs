@@ -121,6 +121,19 @@ impl CommandCore {
                 });
             }
         };
+        let attachments = match self.delivery_files(&delivery).await {
+            Ok(files) => files,
+            Err(CommandRefusalCode::RecordingBehind) if !immediate => {
+                return Delivered::TextUnreadable;
+            }
+            Err(_) if !immediate => {
+                return Delivered::Hold {
+                    reason: WaitingReason::ContentUnsupported,
+                    hand_back: None,
+                };
+            }
+            Err(reason) => return Delivered::Answered(unrecorded(reason)),
+        };
         self.step(CommandStep::PromptBodyRead);
         // Check 2 once more: the body read may have outlasted the sender's permission, so it is
         // checked right before the claim is saved and the agent is called.
@@ -186,6 +199,7 @@ impl CommandCore {
         };
         let (message_text, body_ref) = message_text(&delivery.prompt.parts, &text);
         let agent_prompt = AgentPrompt {
+            attachments,
             request_id: request,
             item_id: item_id.clone(),
             text,
@@ -500,6 +514,7 @@ impl CommandCore {
         let mut text = String::new();
         for part in &prompt.parts {
             match part {
+                AdmittedPart::Attachment { .. } => {}
                 AdmittedPart::Text { text: part } => text.push_str(part),
                 AdmittedPart::ByReference { body_ref, .. } => {
                     let read = self

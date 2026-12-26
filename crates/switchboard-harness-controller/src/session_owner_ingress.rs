@@ -82,13 +82,13 @@ impl HarnessCallbackIngress<SessionHarnessPayloads<ExternalProviderApprovalConte
     fn report_skill_view(
         &self,
         session: &HarnessSessionId,
+        generation: SessionGeneration,
         view: ProviderOffers,
     ) -> CallbackAdmission {
-        let Some(owner) = self.owner(&session.0) else {
-            return CallbackAdmission::Ended;
-        };
-        let run = self.current_generation(session);
-        inline_admission(owner.report_event(OwnerEvent::SkillView { run, view }))
+        self.report_live(session, generation, |_| OwnerEvent::SkillView {
+            run: generation,
+            view,
+        })
     }
 
     fn current_generation(&self, session: &HarnessSessionId) -> SessionGeneration {
