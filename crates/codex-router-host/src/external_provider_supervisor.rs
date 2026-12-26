@@ -48,6 +48,7 @@ pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{
 
 mod central_registration_composition;
 mod provider_conversation_backend;
+pub(crate) use provider_conversation_backend::SessionControlRequest;
 mod provider_conversation_create;
 mod provider_full_access_guard;
 #[cfg(test)]

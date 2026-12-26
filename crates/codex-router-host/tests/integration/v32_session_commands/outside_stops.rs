@@ -105,3 +105,88 @@ async fn a_second_stop_of_a_stopping_turn_is_accepted() {
 async fn a_resume_after_the_stop_runs_the_queue_when_the_turn_ends() {
     after_an_outside_stop(Then::Resume).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conversation_close_and_reopen_before_the_watch_sees_the_end_requires_resume() {
+    use collaboration_contracts::ProviderConversationBackend;
+    use collaboration_protocol::{
+        ConversationCloseRequest, ConversationOperationSettlement as Settlement,
+        ConversationOperationWaitOutput as Output, ConversationOperationWaitRequest,
+        ConversationReopenRequest, OperationId, PositiveSeconds,
+    };
+
+    let rig = start(FixtureAgent::Antigravity, 1).await;
+    let session = rig.session(1);
+    let owner = local_owner(person(1));
+    let (_, running) = rig.send(&owner, 1, auto(RUNNING)).await;
+    let (turn, _) = started(&running);
+    rig.until_agent_read("session/prompt", 1).await;
+    let (id, queued) = rig.send(&owner, 1, queue(FIRST)).await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }), "{queued:?}");
+    let before = rig.waiting(&session).await;
+    assert!(
+        matches!(before.as_slice(), [entry] if entry.request_id == id && entry.state == WaitingState::Queued && entry.version == 1)
+    );
+
+    let held = rig.service.hold_command_owner_for_test(&session.key).await;
+    let backend = rig.supervisor.as_ref();
+    let wait = |operation_id| {
+        backend.wait(ConversationOperationWaitRequest {
+            operation_id,
+            timeout_seconds: PositiveSeconds::try_from(30).expect("bound"),
+        })
+    };
+    let close = OperationId::generate();
+    backend
+        .close(ConversationCloseRequest {
+            operation_id: close.clone(),
+            target: session.target.clone(),
+            generation: None,
+            requested_by: session.target.clone().into(),
+            approver: session.target.clone().into(),
+        })
+        .await
+        .expect("close admitted");
+    assert!(matches!(wait(close).await.expect("close settled").output,
+        Output::Available { settlement: Settlement::Closed { target, .. } } if target == session.target));
+    let reopen = OperationId::generate();
+    backend
+        .reopen(ConversationReopenRequest {
+            operation_id: reopen.clone(),
+            target: session.target.clone(),
+            generation: None,
+            requested_by: session.target.clone().into(),
+            approver: session.target.clone().into(),
+        })
+        .await
+        .expect("reopen admitted");
+    assert!(matches!(wait(reopen).await.expect("reopen settled").output,
+        Output::Available { settlement: Settlement::Reopened { target } } if target == session.target));
+    rig.until_turn_end_logged(&session, &turn).await;
+    assert_eq!(rig.waiting(&session).await, before);
+    drop(held);
+
+    let after = loop {
+        let waiting = rig.waiting(&session).await;
+        if waiting != before {
+            break waiting;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert!(
+        matches!(after.as_slice(), [entry] if entry.request_id == id && entry.state == WaitingState::Paused && entry.version == 2),
+        "{after:?}"
+    );
+    assert_eq!(rig.prompted_texts(), [RUNNING]);
+    let (_, resumed) = rig.send(&owner, 1, CommandAction::ResumeQueue).await;
+    assert!(
+        matches!(resumed, CommandEnding::QueueChanged { .. }),
+        "{resumed:?}"
+    );
+    rig.until_agent_read("session/prompt", 2).await;
+    rig.until_owner_idle(&session).await;
+    assert_eq!(rig.prompted_texts(), [RUNNING, FIRST]);
+    assert_eq!(rig.logged_user_items(&session, &id).await.len(), 1);
+    assert!(rig.waiting(&session).await.is_empty());
+    rig.shutdown().await;
+}

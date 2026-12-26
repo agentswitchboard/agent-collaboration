@@ -14,6 +14,57 @@ use collaboration_protocol::{
 };
 use collaboration_protocol::{ConversationReopenRequest, ProviderOperationKind, SessionRef};
 use std::time::Duration;
+
+pub(crate) enum SessionControlRequest {
+    Close(ConversationCloseRequest),
+    Reopen(ConversationReopenRequest),
+}
+
+impl ExternalProviderSupervisor {
+    /// Both front doors use the same admission path. The command owner also
+    /// needs the registrar's answer before any subsequent harness teardown.
+    pub(crate) fn submit_session_control(
+        &self,
+        request: SessionControlRequest,
+        observed: Option<
+            tokio::sync::oneshot::Sender<
+                Result<(), collaboration_protocol::ConversationOperationFailure>,
+            >,
+        >,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        use SessionControlRequest::{Close, Reopen};
+        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
+            return match request {
+                Close(request) => self.controller.close(request),
+                Reopen(request) => self.controller.reopen(request),
+            };
+        };
+        let (operation, kind) = match &request {
+            Close(request) => (
+                request.operation_id.clone(),
+                ProviderOperationKind::ConversationClose,
+            ),
+            Reopen(request) => (
+                request.operation_id.clone(),
+                ProviderOperationKind::ConversationReopen,
+            ),
+        };
+        let save = move |target, actor| async move {
+            let result = registrar
+                .save_session_control(operation, &target, &actor, kind)
+                .await;
+            if let Some(observed) = observed {
+                let _ = observed.send(result.clone());
+            }
+            result
+        };
+        match request {
+            Close(request) => self.controller.close_with_authority(request, save),
+            Reopen(request) => self.controller.reopen_with_authority(request, save),
+        }
+    }
+}
+
 impl ProviderConversationBackend for ExternalProviderSupervisor {
     fn create(
         &self,
@@ -69,21 +120,7 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationCloseRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
-            return self.controller.close(request);
-        };
-        let operation = request.operation_id.clone();
-        self.controller
-            .close_with_authority(request, move |target, actor| async move {
-                registrar
-                    .save_session_control(
-                        operation,
-                        &target,
-                        &actor,
-                        ProviderOperationKind::ConversationClose,
-                    )
-                    .await
-            })
+        self.submit_session_control(SessionControlRequest::Close(request), None)
     }
 
     fn live_binding(&self, target: &SessionRef) -> Option<ProviderBindingIdentity> {
@@ -94,21 +131,7 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationReopenRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
-            return self.controller.reopen(request);
-        };
-        let operation = request.operation_id.clone();
-        self.controller
-            .reopen_with_authority(request, move |target, actor| async move {
-                registrar
-                    .save_session_control(
-                        operation,
-                        &target,
-                        &actor,
-                        ProviderOperationKind::ConversationReopen,
-                    )
-                    .await
-            })
+        self.submit_session_control(SessionControlRequest::Reopen(request), None)
     }
 
     fn inspect_session(

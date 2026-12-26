@@ -315,11 +315,16 @@ impl CommandCore {
         if !self.writer.readiness().is_ready() {
             return Err(NotAdmitted::Unavailable(UnavailableReason::Recovering));
         }
-        let entry = self
-            .directory
-            .history(&address.session_id)
-            .await
-            .ok_or(NotAdmitted::Refused)?;
+        let (entry, history_only) = match self.directory.locate(&address.session_id).await {
+            Some(entry) => (entry, false),
+            None => (
+                self.directory
+                    .history(&address.session_id)
+                    .await
+                    .ok_or(NotAdmitted::Refused)?,
+                true,
+            ),
+        };
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
@@ -329,7 +334,10 @@ impl CommandCore {
                 ));
             }
         };
-        if entry.workspace_id != head.workspace_id {
+        // A live log can have been bound since its directory entry was created.
+        // History alone requires a matching, nonempty archived workspace.
+        if history_only && (entry.workspace_id.is_none() || entry.workspace_id != head.workspace_id)
+        {
             return Err(NotAdmitted::Refused);
         }
         let fence =

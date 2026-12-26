@@ -484,13 +484,17 @@ async fn run_driver(scenario: DriverScenario) {
             assert_eq!(archived_entry.log_key, key);
             assert_eq!(archived_entry.attachment_generation, generation);
             assert_eq!(send(request.clone()).await, archived);
-            assert!(matches!(
-                send(command(Action::CompactSession)).await,
-                Ending::Refused {
-                    reason: Reason::SessionEnded,
-                    ..
-                }
-            ));
+            let compact = send(command(Action::CompactSession)).await;
+            assert!(
+                matches!(
+                    compact,
+                    Ending::Refused {
+                        reason: Reason::SessionArchived,
+                        ..
+                    }
+                ),
+                "{compact:?}"
+            );
             let status = service
                 .query_request_status(
                     &driver,

@@ -171,6 +171,12 @@ async fn close_keeps_three_waiting_prompts_paused_through_the_real_turn_end() {
             .all(|entry| entry.state == switchboard_session_log::WaitingState::Paused)
     );
     assert_eq!(rig.prompted_texts(), vec![RUNNING]);
+    let (_, reopened) = rig.send(&owner, 1, CommandAction::ReopenSession).await;
+    assert!(
+        matches!(reopened, CommandEnding::Reopened { .. }),
+        "{reopened:?}"
+    );
+    assert_eq!(rig.waiting(&session).await, waiting);
     let (_, sent) = rig.send(&owner, 1, auto("after close")).await;
     let (turn, _) = started(&sent);
     rig.until_turn_end_logged(&session, &turn).await;

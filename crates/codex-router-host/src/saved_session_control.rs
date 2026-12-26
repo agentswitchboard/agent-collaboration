@@ -1,10 +1,11 @@
 //! Bridge a fenced command to the same saved control used by the conversation API.
 use super::{HostSessionCommandAdapter, SessionLogKey, provider_session};
+use crate::external_provider_supervisor::SessionControlRequest;
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationOperationFailure,
-    ConversationOperationFailureKind as Kind, ConversationOperationWaitRequest,
+    ConversationOperationFailureKind as Kind, ConversationOperationSettlement as Settlement,
+    ConversationOperationWaitOutput as Output, ConversationOperationWaitRequest,
     ConversationReopenRequest, OperationId, PositiveSeconds, ProviderOperationEffect,
-    ProviderOperationKind,
 };
 use switchboard_session_command_service::{ControlOutcome, SessionControl};
 use switchboard_session_payloads::CommandRefusalCode as Reason;
@@ -32,74 +33,69 @@ impl HostSessionCommandAdapter {
         let Some(target) = provider_session(session) else {
             return ControlOutcome::Refused(Reason::HistoryNotRestored);
         };
-        let Some(registrar) = self.supervisor.registration_slot().get().cloned() else {
-            return ControlOutcome::Refused(Reason::SessionStateChanged);
-        };
         let operation_id = OperationId::generate();
-        let operation = operation_id.clone();
-        let kind = match change {
-            SessionControl::Close => ProviderOperationKind::ConversationClose,
-            SessionControl::Reopen => ProviderOperationKind::ConversationReopen,
-        };
-        // Admission checked the person's drive fence. Central knows the Mac operator,
-        // while the command receipt retains the person who requested the change.
+        // Central sees the Mac operator. The receipt names the driver whose fence was checked.
         let requested_by = self.local_owner.clone();
         let approver = requested_by.clone();
+        let request = match change {
+            SessionControl::Close => SessionControlRequest::Close(ConversationCloseRequest {
+                operation_id: operation_id.clone(),
+                target: target.clone(),
+                generation: None,
+                requested_by,
+                approver,
+            }),
+            SessionControl::Reopen => SessionControlRequest::Reopen(ConversationReopenRequest {
+                operation_id: operation_id.clone(),
+                target: target.clone(),
+                generation: None,
+                requested_by,
+                approver,
+            }),
+        };
         let (send, mut saved) = tokio::sync::oneshot::channel();
-        let save = move |target, actor| async move {
-            let result = registrar
-                .save_session_control(operation, &target, &actor, kind)
-                .await;
-            let _ = send.send(match &result {
-                Ok(()) => ControlOutcome::Saved,
-                Err(failure) => control_failure(failure),
-            });
-            result
-        };
-        let submission = match change {
-            SessionControl::Close => {
-                self.supervisor
-                    .close_with_authority(
-                        ConversationCloseRequest {
-                            operation_id: operation_id.clone(),
-                            target,
-                            generation: None,
-                            requested_by,
-                            approver,
-                        },
-                        save,
-                    )
-                    .await
-            }
-            SessionControl::Reopen => {
-                self.supervisor
-                    .reopen_with_authority(
-                        ConversationReopenRequest {
-                            operation_id: operation_id.clone(),
-                            target,
-                            generation: None,
-                            requested_by,
-                            approver,
-                        },
-                        save,
-                    )
-                    .await
-            }
-        };
-        if let Err(failure) = submission {
+        if let Err(failure) = self
+            .supervisor
+            .submit_session_control(request, Some(send))
+            .await
+        {
             return control_failure(&failure);
         }
         let Ok(timeout_seconds) = PositiveSeconds::try_from(30_u32) else {
             return ControlOutcome::Lost;
         };
-        // Give the owner time to drain. Once saved, an agent-side refusal cannot undo the close.
-        let _ = self
+        let result = self
             .supervisor
             .wait(ConversationOperationWaitRequest {
                 operation_id,
                 timeout_seconds,
             })
             .await;
-        saved.try_recv().unwrap_or(ControlOutcome::Lost)
+        // Once saved, an agent-side refusal cannot undo the change. Without
+        // a registrar the operation itself must confirm this target and action.
+        if let Ok(answer) = saved.try_recv() {
+            return match answer {
+                Ok(()) => ControlOutcome::Saved,
+                Err(failure) => control_failure(&failure),
+            };
+        }
+        match result {
+            Err(failure) => control_failure(&failure),
+            Ok(reply) => match (change, reply.output) {
+                (
+                    SessionControl::Close,
+                    Output::Available {
+                        settlement: Settlement::Closed { target: actual, .. },
+                    },
+                )
+                | (
+                    SessionControl::Reopen,
+                    Output::Available {
+                        settlement: Settlement::Reopened { target: actual },
+                    },
+                ) if actual == target => ControlOutcome::Saved,
+                _ => ControlOutcome::Lost,
+            },
+        }
     }
 }
