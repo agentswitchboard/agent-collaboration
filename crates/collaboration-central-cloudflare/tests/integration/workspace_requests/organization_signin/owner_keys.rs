@@ -139,3 +139,67 @@ async fn workerd_owner_checks_passkey_before_cold_ledger_sync() -> Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+async fn workerd_evicts_central_immediately_after_a_refused_call() -> Result<()> {
+    let mut failures = Vec::new();
+
+    // 1. One refused call to the key ledger (503 during automatic genesis staging).
+    let ledger_outcome = run_on(Fixture::new_evictable(&ticket_keks()).await, async |host| {
+        host.custody("ledger", "set-ledger-unavailable", &json!(true))
+            .await?;
+        host.stamp_organization().await?;
+        let refused_calls: u32 =
+            serde_json::from_value(host.custody("ledger", "refused-calls", &json!({})).await?)?;
+        if refused_calls < 1 {
+            return Err(format!("expected refused ledger call, got {refused_calls}").into());
+        }
+        host.custody("ledger", "set-ledger-unavailable", &json!(false))
+            .await?;
+        evict_at_current_time(host).await
+    })
+    .await;
+    if let Err(err) = ledger_outcome {
+        failures.push(format!("ledger_refused: {err}"));
+    }
+
+    // 2. One refused call to a workspace store (HTTP 503 via cloudflare_transport::object_exchange).
+    // The store refuses before it reads the request. An answer left open is freed only when the
+    // garbage collector runs, so without the repair both cases can still pass by luck.
+    let workspace_outcome = run_on(Fixture::new_evictable(&ticket_keks()).await, async |host| {
+        let reply: std::result::Result<central_storage::StoreReply, central_storage::StoreFailure> =
+            host.inner
+                .runtime()
+                .await
+                .control(
+                    "store-refused",
+                    &json!({
+                        "workspace": "019f0000-0000-7000-8000-00000000d2aa",
+                        "call": {
+                            "kind": "read",
+                            "call": { "sql": "SELECT 1", "args": [] }
+                        }
+                    }),
+                )
+                .await?;
+        if reply != Err(central_storage::StoreFailure::AnswerLost) {
+            return Err(
+                format!("expected AnswerLost from refused workspace store, got {reply:?}").into(),
+            );
+        }
+        evict_at_current_time(host).await
+    })
+    .await;
+    if let Err(err) = workspace_outcome {
+        failures.push(format!("workspace_store_refused: {err}"));
+    }
+
+    if !failures.is_empty() {
+        return Err(format!(
+            "eviction failed after refused call(s): {}",
+            failures.join("; ")
+        )
+        .into());
+    }
+    Ok(())
+}
