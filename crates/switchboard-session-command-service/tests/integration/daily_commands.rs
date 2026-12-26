@@ -1,4 +1,6 @@
-use crate::support::command_rig::{Rig, driver, interrupt, person, queue, steer, turn, workspace};
+use crate::support::command_rig::{
+    Rig, auto, driver, interrupt, person, queue, steer, turn, workspace,
+};
 use std::sync::{Arc, atomic::Ordering::SeqCst};
 use switchboard_session_calls::{CommandAction as Action, CommandEnding as Ending};
 use switchboard_session_payloads::CommandRefusalCode as Reason;
@@ -73,6 +75,82 @@ async fn an_unsettled_stop_fences_compaction() {
         "{answer:?}"
     );
     assert_eq!(rig.agent.daily.compact.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn lost_archive_before_effect_allows_a_new_prompt_after_the_stop_settles() {
+    stop_after_lost_archive(false).await;
+}
+
+#[tokio::test]
+async fn lost_archive_after_effect_keeps_the_session_archived_after_the_turn_ends() {
+    stop_after_lost_archive(true).await;
+}
+
+async fn stop_after_lost_archive(applied: bool) {
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("lost-archive", Some(&workspace(1))).await;
+    let request = |action| rig.command(&session, &rig.new_request_id(), action);
+    let first = rig.ending(&sender, request(auto("first"))).await;
+    let Ending::Started { turn_id, .. } = first else {
+        panic!("expected a running turn, got {first:?}");
+    };
+    *rig.central.lost_end.lock().expect("script") = Some(applied);
+    let archive = rig.ending(&sender, request(Action::ArchiveSession)).await;
+    assert!(
+        matches!(archive, Ending::MayHaveHappened { .. }),
+        "{archive:?}"
+    );
+    assert_eq!(rig.central.ends.load(SeqCst), 1);
+
+    let calls = rig.agent.call_count();
+    let stop = rig.ending(&sender, request(interrupt(&turn_id))).await;
+    if applied {
+        assert!(
+            matches!(
+                stop,
+                Ending::Refused {
+                    reason: Reason::SessionArchived,
+                    ..
+                }
+            ),
+            "{stop:?}"
+        );
+        // Central's effect already ended the turn. Deliver its notification now.
+        assert!(rig.agent.running().is_none());
+        rig.service.turn_ended(&session.key, &turn_id).await;
+    } else {
+        assert!(
+            matches!(&stop, Ending::StopRequested { turn_id: stopped, .. } if stopped == &turn_id),
+            "{stop:?}"
+        );
+        assert_eq!(rig.end_turn(&session).await, turn_id);
+    }
+
+    let next = request(auto("next"));
+    let answer = rig.ending(&sender, next.clone()).await;
+    if applied {
+        assert!(
+            matches!(
+                answer,
+                Ending::Refused {
+                    reason: Reason::SessionArchived,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(rig.agent.call_count(), calls);
+        assert!(rig.agent.running().is_none());
+    } else {
+        assert!(
+            matches!(&answer, Ending::Started { turn_id: started, .. }
+            if *started != turn_id && rig.agent.running().as_ref() == Some(started)),
+            "{answer:?}"
+        );
+        assert_eq!(rig.agent.prompt_calls_for(&next.request_id), 1);
+    }
 }
 
 #[tokio::test]

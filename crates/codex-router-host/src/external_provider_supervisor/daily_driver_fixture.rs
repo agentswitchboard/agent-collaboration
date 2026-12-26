@@ -25,7 +25,7 @@ pub(super) fn script(
     use DriverScenario::Case;
     let steps=match scenario{
         Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
-        Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl)=>setup,
+        Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl|Scenario::LoadDuringClose(_))=>setup,
         Case(Scenario::ManagedLostPlacement)=>setup.expect_recorded_request("close", "session/close", json!({"sessionId":"main-session"}),path).respond("close",json!({})),
         DriverScenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
             .respond("fork",json!({"sessionId":"child-session","modes":modes}))

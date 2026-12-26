@@ -53,18 +53,24 @@ impl From<Delivered> for QueuedDelivery {
     }
 }
 
-impl CommandCore {
+impl OwnerState {
     /// The first observation after restart inherits the restart pause. Thereafter
     /// even a close and reopen between two reads must cancel automatic releases.
+    fn saw_new_closure(&mut self, count: u64) -> bool {
+        self.closures_seen
+            .replace(count)
+            .is_some_and(|seen| count > seen)
+    }
+}
+
+impl CommandCore {
     pub(crate) async fn observe_closures(
         &self,
         state: &mut OwnerState,
         key: &SessionLogKey,
         count: u64,
     ) -> bool {
-        let unseen = state.closures_seen.is_some_and(|seen| count > seen);
-        state.closures_seen = Some(count);
-        !unseen || self.park_closed_queue(state, key).await
+        !state.saw_new_closure(count) || self.park_closed_queue(state, key).await
     }
 
     /// A close from another door has no command receipt here. Park once at the
@@ -74,18 +80,29 @@ impl CommandCore {
         state: &mut OwnerState,
         log_key: &SessionLogKey,
     ) -> bool {
-        state.authority_wait = None;
-        state.after_stop = AfterStop::Pause;
-        state.started_after_stop = None;
-        state.pause_owed = Some(QueuePauseReason::UserInterrupt);
         self.writer.wait_for_recording(log_key);
-        if self.writer.recording_health(log_key).is_behind()
-            || self.flush_owed_pause(state, log_key).await.is_err()
-        {
+        if self.pause_for_closure(state, log_key).await.is_err() {
             return false;
         }
         self.writer.clear_recording_wait(log_key);
         true
+    }
+
+    /// The caller owns the recording wait for its entire operation. A dispatch
+    /// can still need a recovery wake after this pause has been saved.
+    async fn pause_for_closure(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+    ) -> Result<(), RecordingBlocked> {
+        state.authority_wait = None;
+        state.after_stop = AfterStop::Pause;
+        state.started_after_stop = None;
+        state.pause_owed = Some(QueuePauseReason::UserInterrupt);
+        if self.writer.recording_health(log_key).is_behind() {
+            return Err(RecordingBlocked);
+        }
+        self.flush_owed_pause(state, log_key).await.map(|_| ())
     }
 
     /// Only an explicit release can reload a session. A failed restore must
@@ -554,16 +571,13 @@ impl CommandCore {
                 .await
             {
                 Ok((_, closed_count)) => {
-                    if !self.observe_closures(state, log_key, closed_count).await {
-                        return Err(RecordingBlocked);
+                    if state.saw_new_closure(closed_count) {
+                        self.pause_for_closure(state, log_key).await?;
                     }
                     None
                 }
                 Err(CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived) => {
-                    if !self.park_closed_queue(state, log_key).await {
-                        return Err(RecordingBlocked);
-                    }
-                    return Ok(());
+                    return self.pause_for_closure(state, log_key).await;
                 }
                 Err(CommandRefusalCode::RecordingBehind) => {
                     Some(CommandRefusalCode::SessionStateChanged)

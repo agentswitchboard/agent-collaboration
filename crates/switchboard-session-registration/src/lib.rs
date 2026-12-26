@@ -137,6 +137,10 @@ pub struct ProviderSessionRegistration {
     #[cfg(any(test, feature = "test-support"))]
     before_archive: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
+    before_close_mirror: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    after_close_save: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
     before_end_delivery: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
     end_waiting_for_link: tokio::sync::watch::Sender<Option<SessionRef>>,
@@ -261,6 +265,10 @@ impl ProviderSessionRegistration {
             after_credential_delete: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_archive: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_close_mirror: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            after_close_save: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_end_delivery: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]

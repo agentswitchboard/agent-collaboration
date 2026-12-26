@@ -1,6 +1,8 @@
 //! Non-message commands. Only a confirmed effect earns a terminal receipt.
 use crate::command_core::{Admitted, AfterStop, CommandCore, EffectCheck, OwnerState};
-use crate::command_ports::{CommandSender, CompactOutcome, ControlOutcome, SessionControl};
+use crate::command_ports::{
+    AgentLiveState, ArchiveOutcome, CommandSender, CompactOutcome, ControlOutcome, SessionControl,
+};
 use crate::command_steps::CommandStep;
 use crate::command_values::{QueueTrigger, command, unrecorded};
 use switchboard_session_calls::CommandEnding;
@@ -19,6 +21,24 @@ impl Admitted {
         }
     }
 }
+impl OwnerState {
+    /// A confirmed close or End has already parked this turn's queue.
+    /// Its later turn-end notification must not pause a new release.
+    fn settle_closed_turn(&mut self, live: Option<AgentLiveState>) {
+        let stopped = self.stop_fence.take();
+        let closing_turn = live
+            .as_ref()
+            .and_then(|snapshot| snapshot.running_turn().cloned())
+            .or(stopped)
+            .or_else(|| live.and_then(|snapshot| snapshot.last_ended.map(|(turn, _)| turn)));
+        if let Some(turn) = closing_turn {
+            self.settled_turn = Some(turn);
+        }
+        self.after_stop = AfterStop::Pause;
+        self.pause_owed = None;
+    }
+}
+
 impl CommandCore {
     pub(crate) async fn claim_action(
         &self,
@@ -306,30 +326,21 @@ impl CommandCore {
         }
         state.authority_wait = None;
         state.started_after_stop = None;
-        // The close has already parked this turn's queue, even for a stop from another client.
-        let closing_turn = live
-            .as_ref()
-            .and_then(|snapshot| snapshot.running_turn().cloned())
-            .or(state.stop_fence.take())
-            .or_else(|| live.and_then(|snapshot| snapshot.last_ended.map(|(turn, _)| turn)));
-        if let Some(turn) = closing_turn {
-            state.settled_turn = Some(turn);
-        }
-        state.after_stop = AfterStop::Pause;
-        state.pause_owed = None;
         if archive {
-            use crate::ArchiveOutcome;
-            return match self.central.end_session(key, admitted.generation).await {
-                Ok(ArchiveOutcome::Archived) => {
-                    self.finish_archive(state, admitted, id, claim).await
-                }
-                Ok(ArchiveOutcome::EndedElsewhere) => {
+            let Ok(outcome) = self.central.end_session(key, admitted.generation).await else {
+                // The turn may still be running. Only its real end can settle a later stop.
+                return unknown;
+            };
+            state.settle_closed_turn(live);
+            return match outcome {
+                ArchiveOutcome::Archived => self.finish_archive(state, admitted, id, claim).await,
+                ArchiveOutcome::EndedElsewhere => {
                     self.end_claimed_before_effect(admitted, id, Reason::SessionEnded)
                         .await
                 }
-                Err(_) => unknown,
             };
         }
+        state.settle_closed_turn(live);
         self.finish_action(admitted, id)
             .await
             .map_or(unknown, |event_number| CommandEnding::Closed {

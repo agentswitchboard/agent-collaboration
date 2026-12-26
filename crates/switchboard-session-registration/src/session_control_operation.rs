@@ -25,6 +25,26 @@ impl SessionCloseReopenError {
 }
 
 impl ProviderSessionRegistration {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_before_close_mirror_for_test(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.before_close_mirror.hold()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_after_close_save_for_test(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.after_close_save.hold()
+    }
+
     /// Resolve both managed records and admitted interactive credentials. The
     /// save still verifies the binding and caller against the current link.
     #[expect(
@@ -70,10 +90,14 @@ impl ProviderSessionRegistration {
             ProviderIdentity::Session(session) => SessionControlCaller::Session(session),
         };
         let result = match kind {
-            ProviderOperationKind::ConversationClose => self
-                .close_registered_session(target, caller)
-                .await
-                .map(|_| ()),
+            ProviderOperationKind::ConversationClose => {
+                let saved = self.close_registered_session(target, caller).await;
+                #[cfg(any(test, feature = "test-support"))]
+                if saved.is_ok() {
+                    self.after_close_save.reached().await;
+                }
+                saved.map(|_| ())
+            }
             ProviderOperationKind::ConversationReopen => self
                 .reopen_registered_session(target, caller)
                 .await

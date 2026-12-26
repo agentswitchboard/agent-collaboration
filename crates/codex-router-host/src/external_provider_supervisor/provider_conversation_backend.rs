@@ -33,6 +33,7 @@ impl ExternalProviderSupervisor {
         let registrar = self.services.central_start_admission.get()?.clone();
         let hub = self.services.owner_hub.clone();
         let release = self.services.release_codex.get().cloned();
+        let close_provider = self.controller.reversible_close_callback();
         self.services
             .operation_tasks
             .spawn(async move {
@@ -45,6 +46,7 @@ impl ExternalProviderSupervisor {
                                 release(target);
                             }
                         },
+                        Some(&close_provider),
                         Some(&hub),
                     )
                     .await

@@ -18,6 +18,9 @@ use switchboard_session_store_contracts::{
 };
 use tokio_util::task::TaskTracker;
 
+pub type SavedProviderClose =
+    dyn Fn(SessionRef) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync;
+
 #[derive(Clone, Copy)]
 pub enum SavedSessionChange {
     Close,
@@ -30,14 +33,21 @@ impl SavedSessionChange {
         self,
         target: &SessionRef,
         save: impl Future<Output = Result<(), SaveError>>,
-        release: impl FnOnce(&SessionRef),
+        release_codex: impl FnOnce(&SessionRef),
+        close_provider: Option<&SavedProviderClose>,
         hub: Option<&switchboard_session_events::ProviderSessionEventHub>,
     ) -> Result<(), SaveError> {
         use session_event_model::SessionState;
         save.await?;
         let state = match self {
             Self::Close => {
-                release(target);
+                release_codex(target);
+                // A worker could have loaded during the save. The reconciliation
+                // callback rechecks the binding and owns publication after release.
+                if let Some(close) = close_provider {
+                    close(target.clone()).await;
+                    return Ok(());
+                }
                 SessionState::Closed
             }
             Self::Reopen => SessionState::Unloaded,
@@ -79,6 +89,7 @@ pub trait SavedSessionControlPort: Send + Sync {
 #[derive(Clone)]
 pub struct SavedSessionControl {
     pub port: Arc<dyn SavedSessionControlPort>,
+    pub close_provider: Option<Arc<SavedProviderClose>>,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
     pub tasks: TaskTracker,
     pub hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
@@ -306,6 +317,7 @@ impl ConversationOperations {
                             .port
                             .change(change, pending.clone(), target.clone(), requested_by),
                         |target| control.port.release(target),
+                        control.close_provider.as_deref(),
                         control.hub.as_deref(),
                     )
                     .await;

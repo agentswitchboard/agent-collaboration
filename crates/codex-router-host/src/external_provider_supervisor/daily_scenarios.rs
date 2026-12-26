@@ -15,6 +15,7 @@ impl DriverScenario {
                 Scenario::ManagedFork
                     | Scenario::ManagedCompact
                     | Scenario::ManagedColdControl
+                    | Scenario::LoadDuringClose(_)
                     | Scenario::ManagedLostPlacement
             )
         )
@@ -28,6 +29,7 @@ pub(super) enum Scenario {
     ManagedFork,
     ManagedCompact,
     ManagedColdControl,
+    LoadDuringClose(super::unbound_close::ClosePath),
     ManagedLostPlacement,
     ForkAfterArchive,
     ForkAfterClose,

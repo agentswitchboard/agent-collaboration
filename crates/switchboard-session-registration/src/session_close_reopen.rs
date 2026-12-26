@@ -124,6 +124,7 @@ impl ProviderSessionRegistration {
         if stored_session_ref(&credential).as_ref() != Some(target) {
             return Err(Failure::NoSuchSession);
         }
+        // Without a provider session record there is no prompt queue to fence across a close.
         Ok(Some((credential_state(credential.desired_state), 0)))
     }
 
@@ -425,6 +426,8 @@ impl ProviderSessionRegistration {
             CloseFleetSessionReply::NotAuthorized {} => return Err(Failure::NotAuthorized),
             CloseFleetSessionReply::NoSuchSession {} => return Err(Failure::NoSuchSession),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        self.before_close_mirror.reached().await;
         self.mirror_session_state(&link, &binding, closed_state(&time)?)
             .await?;
         self.session_controls.committed(target);

@@ -65,6 +65,7 @@ impl Case<'_> {
 
     pub async fn check(&mut self, scenario: Scenario) {
         match scenario {
+            Scenario::LoadDuringClose(path) => self.load_during_close(path).await,
             Scenario::ManagedFork
             | Scenario::ManagedCompact
             | Scenario::ManagedColdControl

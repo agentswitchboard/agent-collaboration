@@ -63,6 +63,8 @@ mod fork_waits;
 mod managed;
 #[path = "daily_settlement_cases.rs"]
 mod settlement;
+#[path = "daily_unbound_close.rs"]
+mod unbound_close;
 use daily_driver_fixture::{reattach_at_seven, script};
 #[tokio::test]
 async fn register_answer_after_the_caller_deadline_keeps_the_child() {

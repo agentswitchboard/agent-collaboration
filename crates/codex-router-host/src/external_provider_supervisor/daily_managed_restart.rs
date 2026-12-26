@@ -43,6 +43,9 @@ fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProv
     let start=AcpFixtureScript::new()
         .expect_request("init","initialize",json!({}))
         .respond("init",json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true},"sessionCapabilities":{"fork":{},"close":{},"additionalDirectories":{}}}}));
+    if let DriverScenario::Case(Scenario::LoadDuringClose(case)) = scenario {
+        return case.script(start, modes, path);
+    }
     if matches!(scenario, DriverScenario::Case(Scenario::ManagedColdControl)) {
         return start
             .record_diagnostics(path.with_extension("error"))

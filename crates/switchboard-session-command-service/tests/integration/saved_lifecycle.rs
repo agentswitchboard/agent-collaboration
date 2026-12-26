@@ -458,10 +458,10 @@ async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
                             ));
                             accepted.push(request.request_id);
                         }
-                        Step::Prompt => assert!(matches!(
-                            answer,
-                            Ending::Started { .. } | Ending::Steered { .. }
-                        )),
+                        Step::Prompt => assert!(
+                            matches!(answer, Ending::Started { .. } | Ending::Steered { .. }),
+                            "{answer:?}"
+                        ),
                         Step::Compact => assert!(matches!(
                             answer,
                             Ending::CompactionStarted { .. }
