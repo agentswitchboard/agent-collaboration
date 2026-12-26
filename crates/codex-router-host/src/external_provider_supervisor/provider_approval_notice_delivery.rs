@@ -461,10 +461,9 @@ impl crate::external_provider_supervisor::HostSupervisor {
         run: ParentRun,
         placement: NoticePlacement,
         text: String,
-    ) -> DrainSettlement {
+    ) -> SubmissionEnding {
         self.submit_observed_notice(target, run, placement, text)
             .await
-            .settlement
     }
 
     async fn submit_observed_notice(

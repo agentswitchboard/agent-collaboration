@@ -10,10 +10,12 @@
 //! every change, with an order counter: reports can overtake each other, and an
 //! older one is ignored.
 //!
-//! A message the run surely did not take is kept, and tried again only once the
-//! open asks came down to none again or a turn ended. Neither can follow from
-//! the refused attempt itself, so a refusing run is never asked in a loop. A
-//! message the run took, or may have taken, is done.
+//! A message the run surely did not take is kept, and tried again once the open
+//! asks came down to none again or a turn ended. An idle run may see neither, so
+//! there the cause of the refusal can end it too: an earlier send of the session
+//! that still held it is over, or a run busy with work of its own changed. None
+//! of these follows from the refused attempt itself, so a refusing run is never
+//! asked in a loop. A message the run took, or may have taken, is done.
 //!
 //! Notes belong to one run. A replaced run's notes are dropped, never moved to
 //! its replacement. Nothing here is durable.
@@ -115,6 +117,13 @@ pub enum AttemptEnding {
     PerhapsTaken,
     /// The run surely did not take it.
     NotTaken,
+    /// It was not sent: an earlier send of the session still holds it. The run
+    /// doesn't show when that is over.
+    HeldByEarlierSend,
+    /// It was not sent: the run was busy with work of its own, or no longer
+    /// stood where the message was meant to go. Its owner took nothing in, so
+    /// the attempt itself did not change the run.
+    RunBusy,
 }
 
 /// Whether keeping a note calls for a new watcher.
@@ -130,17 +139,45 @@ pub enum NoteKept {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Gate {
     Open,
-    /// An attempt was refused while the run stood at `at`.
-    ShutUntilTurnEnds {
+    /// An attempt was refused while the run stood at `at`. The end of a turn
+    /// opens it, and so does `also`.
+    Shut {
         at: RunView,
+        also: Option<Reopens>,
     },
+}
+
+/// What ends the cause of a refusal, besides the end of a turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reopens {
+    HoldReleased,
+    RunChanged,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Attempt {
     at: RunView,
-    /// The open asks came down to none after this attempt began.
-    asks_cleared_since: bool,
+    /// What was reported after this attempt began.
+    asks_cleared: bool,
+    hold_released: bool,
+    run_changed: bool,
+}
+
+impl Attempt {
+    /// The gate behind a refusal whose cause ends with `also`. What was already
+    /// reported while the attempt was out counts.
+    const fn gate_after_refusal(self, also: Option<Reopens>) -> Gate {
+        let already = match also {
+            None => false,
+            Some(Reopens::HoldReleased) => self.hold_released,
+            Some(Reopens::RunChanged) => self.run_changed,
+        };
+        if self.asks_cleared || already {
+            Gate::Open
+        } else {
+            Gate::Shut { at: self.at, also }
+        }
+    }
 }
 
 struct RunNotes<Run, Note> {
@@ -195,7 +232,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Note> UnansweredAskNotes<Key, Run, Note>
         if open == 0 {
             notes.gate = Gate::Open;
             if let Some(attempt) = &mut notes.attempt {
-                attempt.asks_cleared_since = true;
+                attempt.asks_cleared = true;
             }
         }
     }
@@ -230,7 +267,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Note> UnansweredAskNotes<Key, Run, Note>
             notes.watched = false;
             return WatcherStep::Stop;
         }
-        if let Gate::ShutUntilTurnEnds { at } = notes.gate
+        if let Gate::Shut { at, .. } = notes.gate
             && turn_ended_since(at, view)
         {
             notes.gate = Gate::Open;
@@ -240,7 +277,9 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Note> UnansweredAskNotes<Key, Run, Note>
         }
         notes.attempt = Some(Attempt {
             at: view,
-            asks_cleared_since: false,
+            asks_cleared: false,
+            hold_released: false,
+            run_changed: false,
         });
         WatcherStep::Send {
             batch: std::mem::take(&mut notes.waiting),
@@ -265,15 +304,41 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Note> UnansweredAskNotes<Key, Run, Note>
         let Some(attempt) = notes.attempt.take() else {
             return;
         };
-        match ending {
-            AttemptEnding::PerhapsTaken => {}
-            AttemptEnding::NotTaken => {
-                let arrived = std::mem::take(&mut notes.waiting);
-                notes.waiting = batch.merge(arrived);
-                if !attempt.asks_cleared_since {
-                    notes.gate = Gate::ShutUntilTurnEnds { at: attempt.at };
-                }
+        let also = match ending {
+            AttemptEnding::PerhapsTaken => return,
+            AttemptEnding::NotTaken => None,
+            AttemptEnding::HeldByEarlierSend => Some(Reopens::HoldReleased),
+            // Inside a turn its end is what the message waits for.
+            AttemptEnding::RunBusy if attempt.at.turn.is_some() => None,
+            AttemptEnding::RunBusy => Some(Reopens::RunChanged),
+        };
+        let arrived = std::mem::take(&mut notes.waiting);
+        notes.waiting = batch.merge(arrived);
+        notes.gate = attempt.gate_after_refusal(also);
+    }
+
+    /// A send that held the session is over. It may have been another one's.
+    pub fn hold_released(&mut self, key: &Key, run: Run) {
+        self.reopen(key, run, Reopens::HoldReleased);
+    }
+
+    /// The run changed since its watcher last looked at it.
+    pub fn run_changed(&mut self, key: &Key, run: Run) {
+        self.reopen(key, run, Reopens::RunChanged);
+    }
+
+    fn reopen(&mut self, key: &Key, run: Run, reported: Reopens) {
+        let Some(notes) = self.sessions.get_mut(key).filter(|notes| notes.run == run) else {
+            return;
+        };
+        if let Some(attempt) = &mut notes.attempt {
+            match reported {
+                Reopens::HoldReleased => attempt.hold_released = true,
+                Reopens::RunChanged => attempt.run_changed = true,
             }
+        }
+        if matches!(notes.gate, Gate::Shut { also: Some(also), .. } if also == reported) {
+            notes.gate = Gate::Open;
         }
     }
 

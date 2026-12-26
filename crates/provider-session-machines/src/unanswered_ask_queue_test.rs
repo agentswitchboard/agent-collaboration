@@ -205,6 +205,47 @@ fn a_replaced_run_is_told_nothing_and_a_late_note_for_it_is_stale() {
     );
 }
 
+#[test]
+fn an_idle_run_is_tried_again_when_the_cause_of_the_refusal_is_over() {
+    let idle = RunView {
+        turn: None,
+        last_ended: Some(turn(1)),
+        takes_message: true,
+    };
+    type Report = fn(&mut Notes);
+    let released: Report = |notes| notes.hold_released(&SESSION, FIRST_RUN);
+    let changed: Report = |notes| notes.run_changed(&SESSION, FIRST_RUN);
+    for (ending, other, end_of_cause) in [
+        (AttemptEnding::HeldByEarlierSend, changed, released),
+        (AttemptEnding::RunBusy, released, changed),
+    ] {
+        for during_the_attempt in [false, true] {
+            // Arrange
+            let mut notes = Notes::default();
+            let _kept = notes.ask_ended(&SESSION, FIRST_RUN, 1);
+            let (batch, _) = sent(notes.next_step(&SESSION, FIRST_RUN, idle));
+
+            // Act
+            other(&mut notes);
+            if during_the_attempt {
+                end_of_cause(&mut notes);
+                notes.settle(&SESSION, FIRST_RUN, batch, ending);
+            } else {
+                notes.settle(&SESSION, FIRST_RUN, batch, ending);
+                other(&mut notes);
+                let waits = notes.next_step(&SESSION, FIRST_RUN, idle);
+                assert_eq!(waits, WatcherStep::Wait, "{ending:?}");
+                end_of_cause(&mut notes);
+            }
+
+            // Assert
+            let (batch, placement) = sent(notes.next_step(&SESSION, FIRST_RUN, idle));
+            assert_eq!(batch.listed(), [1]);
+            assert_eq!(placement, MessagePlacement::NewTurn);
+        }
+    }
+}
+
 /// What the generated histories must have reached for their invariants to mean
 /// something.
 #[derive(Debug, Default)]
@@ -214,6 +255,9 @@ struct Reached {
     replaced_with_notes: usize,
     ended_with_notes: usize,
     held_back: usize,
+    held_when_tried: usize,
+    released_during_the_try: usize,
+    busy_when_idle: usize,
     into_turn: usize,
     new_turn: usize,
     counted_past_the_list: usize,
@@ -227,6 +271,8 @@ struct Agent {
     last_ended: Option<u128>,
     /// No cancel, setting change or queued prompt is in the way.
     takes_message: bool,
+    /// An earlier send holds the session, which its view doesn't show.
+    held: bool,
     next_ask: u32,
     next_turn: u128,
     order: u64,
@@ -269,6 +315,9 @@ fn generated_histories_tell_each_ask_once_and_lose_none() {
     assert!(reached.replaced_with_notes > 0, "{reached:?}");
     assert!(reached.ended_with_notes > 0, "{reached:?}");
     assert!(reached.held_back > 0, "{reached:?}");
+    assert!(reached.held_when_tried > 0, "{reached:?}");
+    assert!(reached.released_during_the_try > 0, "{reached:?}");
+    assert!(reached.busy_when_idle > 0, "{reached:?}");
     assert!(reached.into_turn > 0, "{reached:?}");
     assert!(reached.new_turn > 0, "{reached:?}");
     assert!(reached.counted_past_the_list > 0, "{reached:?}");
@@ -283,6 +332,7 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
         turn: Some(1),
         last_ended: None,
         takes_message: true,
+        held: false,
         next_ask: 0,
         next_turn: 2,
         order: 0,
@@ -295,13 +345,13 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
     let mut told = BTreeSet::new();
     let mut told_count = 0;
     let mut out: Option<Attempted> = None;
-    // A refusal happened, and nothing since may start another attempt.
-    let mut must_not_retry = false;
+    // Why the last attempt was refused, until something ends that cause.
+    let mut refused_for: Option<AttemptEnding> = None;
     let steps = case.draw(gs::integers::<usize>().min_value(1).max_value(120));
 
     // Act
     for _ in 0..steps {
-        match case.draw(gs::integers::<u8>().max_value(10)) {
+        match case.draw(gs::integers::<u8>().max_value(13)) {
             0 | 1 => {
                 let burst = if case.draw(gs::booleans()) { 1 } else { 5 };
                 for _ in 0..burst {
@@ -329,13 +379,13 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
                     let at = case.draw(
                         gs::integers::<usize>().max_value(agent.counts.len().saturating_sub(1)),
                     );
-                    deliver_count(&mut notes, &mut agent, at, &mut must_not_retry, reached);
+                    deliver_count(&mut notes, &mut agent, at, &mut refused_for, reached);
                 }
             }
             6 => {
                 if let Some(turn) = agent.turn.take() {
                     agent.last_ended = Some(turn);
-                    must_not_retry = false;
+                    refused_for = None;
                 } else {
                     agent.turn = Some(agent.next_turn);
                     agent.next_turn += 1;
@@ -363,16 +413,28 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
                     agent.open.clear();
                     agent.turn = None;
                     agent.last_ended = None;
+                    agent.held = false;
                     if !closed {
                         agent.count();
                     }
                     ended.clear();
                     told.clear();
                     told_count = 0;
-                    must_not_retry = false;
+                    refused_for = None;
                 }
             }
             8 => agent.takes_message = !agent.takes_message,
+            9 if !agent.held => agent.held = true,
+            9 => {
+                agent.held = false;
+                if out.is_some() {
+                    reached.released_during_the_try += 1;
+                }
+                release(&mut notes, &agent, &mut refused_for);
+            }
+            // Another session's send is over: it may only cost a try.
+            10 => release(&mut notes, &agent, &mut refused_for),
+            11 => run_changed(&mut notes, &agent, &mut refused_for),
             _ => {
                 if let Some(attempt) = out.take() {
                     let live = attempt.run == agent.run;
@@ -387,7 +449,7 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
                         &agent,
                         &ended,
                         &mut told,
-                        &mut must_not_retry,
+                        &mut refused_for,
                         reached,
                     );
                 }
@@ -404,10 +466,21 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
         notes.settle(&SESSION, attempt.run, attempt.batch, attempt.ending);
     }
     agent.takes_message = true;
-    agent.open.clear();
-    agent.count();
+    if !agent.open.is_empty() {
+        agent.open.clear();
+        agent.count();
+    }
     while !agent.counts.is_empty() {
-        deliver_count(&mut notes, &mut agent, 0, &mut must_not_retry, reached);
+        deliver_count(&mut notes, &mut agent, 0, &mut refused_for, reached);
+    }
+    // Only the end of the refusal's own cause: nothing else comes to an idle run.
+    match refused_for {
+        None | Some(AttemptEnding::PerhapsTaken) => {}
+        Some(AttemptEnding::HeldByEarlierSend) => release(&mut notes, &agent, &mut refused_for),
+        Some(AttemptEnding::RunBusy) => run_changed(&mut notes, &agent, &mut refused_for),
+        Some(AttemptEnding::NotTaken) => {
+            agent.last_ended = agent.turn.take().or(Some(agent.next_turn));
+        }
     }
     if let WatcherStep::Send { batch, .. } = notes.next_step(&SESSION, agent.run, agent.view()) {
         for id in batch.listed() {
@@ -423,11 +496,25 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
     );
 }
 
+fn release(notes: &mut Notes, agent: &Agent, refused_for: &mut Option<AttemptEnding>) {
+    notes.hold_released(&SESSION, agent.run);
+    if *refused_for == Some(AttemptEnding::HeldByEarlierSend) {
+        *refused_for = None;
+    }
+}
+
+fn run_changed(notes: &mut Notes, agent: &Agent, refused_for: &mut Option<AttemptEnding>) {
+    notes.run_changed(&SESSION, agent.run);
+    if *refused_for == Some(AttemptEnding::RunBusy) {
+        *refused_for = None;
+    }
+}
+
 fn deliver_count(
     notes: &mut Notes,
     agent: &mut Agent,
     at: usize,
-    must_not_retry: &mut bool,
+    refused_for: &mut Option<AttemptEnding>,
     reached: &mut Reached,
 ) {
     let (run, open, order) = agent.counts.remove(at);
@@ -436,7 +523,7 @@ fn deliver_count(
     } else {
         agent.newest_delivered = order;
         if open == 0 && run == agent.run {
-            *must_not_retry = false;
+            *refused_for = None;
         }
     }
     notes.open_asks(&SESSION, run, open, order);
@@ -448,7 +535,7 @@ fn attempt(
     agent: &Agent,
     ended: &BTreeSet<u32>,
     told: &mut BTreeSet<u32>,
-    must_not_retry: &mut bool,
+    refused_for: &mut Option<AttemptEnding>,
     reached: &mut Reached,
 ) -> Option<Attempted> {
     let WatcherStep::Send { batch, placement } = notes.next_step(&SESSION, agent.run, agent.view())
@@ -459,7 +546,7 @@ fn attempt(
         return None;
     };
     assert!(agent.takes_message, "sent while the run takes no message");
-    assert!(!*must_not_retry, "retried with nothing changed");
+    assert_eq!(*refused_for, None, "retried with nothing changed");
     assert!(batch.listed().len() <= MAX_LISTED_NOTES);
     assert!(
         batch.listed().iter().all(|id| ended.contains(id)),
@@ -472,25 +559,40 @@ fn attempt(
     if batch.more() > 0 {
         reached.counted_past_the_list += 1;
     }
-    // The agent refuses while an ask is open, whatever was reported of it, and
-    // sometimes for its own reasons.
-    let refuses = !agent.open.is_empty() || case.draw(gs::integers::<u8>().max_value(3)) == 0;
-    let ending = if refuses {
-        if !agent.open.is_empty() {
-            reached.refused_by_an_unreported_ask += 1;
-        }
-        *must_not_retry = true;
+    // The session is held or busy, or the agent refuses: while an ask is open,
+    // whatever was reported of it, and sometimes for its own reasons.
+    let ending = if agent.held {
+        reached.held_when_tried += 1;
+        AttemptEnding::HeldByEarlierSend
+    } else if !agent.open.is_empty() {
+        reached.refused_by_an_unreported_ask += 1;
         AttemptEnding::NotTaken
     } else {
-        for id in batch.listed() {
-            assert!(told.insert(*id), "ask {id} told twice");
+        match case.draw(gs::integers::<u8>().max_value(7)) {
+            0 => AttemptEnding::NotTaken,
+            1 => AttemptEnding::RunBusy,
+            _ => AttemptEnding::PerhapsTaken,
         }
-        AttemptEnding::PerhapsTaken
+    };
+    *refused_for = match ending {
+        AttemptEnding::PerhapsTaken => {
+            for id in batch.listed() {
+                assert!(told.insert(*id), "ask {id} told twice");
+            }
+            None
+        }
+        // Inside a turn only its end counts.
+        AttemptEnding::RunBusy if agent.turn.is_some() => Some(AttemptEnding::NotTaken),
+        AttemptEnding::RunBusy => {
+            reached.busy_when_idle += 1;
+            Some(AttemptEnding::RunBusy)
+        }
+        AttemptEnding::HeldByEarlierSend | AttemptEnding::NotTaken => Some(ending),
     };
     Some(Attempted {
         run: agent.run,
         batch,
-        taken: !refuses,
+        taken: ending == AttemptEnding::PerhapsTaken,
         ending,
     })
 }

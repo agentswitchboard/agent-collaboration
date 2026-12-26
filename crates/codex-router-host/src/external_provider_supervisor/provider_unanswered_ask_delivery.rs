@@ -43,6 +43,12 @@ use crate::{
 /// Runs of one session in the order they began.
 type RunOrder = (OwnerIncarnation, SessionGeneration);
 
+type LiveSession = (
+    SessionRef,
+    watch::Receiver<SessionSnapshot>,
+    watch::Receiver<u64>,
+);
+
 type Notes = UnansweredAskNotes<String, RunOrder, UnansweredAsk>;
 
 /// One endpoint connection's unanswered asks.
@@ -55,16 +61,27 @@ struct EndpointNotes {
     notes: Mutex<Notes>,
     /// Wakes the watchers after a report, which no session snapshot shows.
     reported: watch::Sender<()>,
+    /// How each attempt ended, once the policy has it.
+    #[cfg(test)]
+    settled: watch::Sender<Vec<AttemptEnding>>,
 }
 
 impl HostSupervisor {
     /// The sink for one endpoint connection.
     pub(crate) fn unanswered_ask_sink(supervisor: Weak<Self>) -> Arc<dyn UnansweredAskSink> {
-        Arc::new(UnansweredAskDelivery(Arc::new(EndpointNotes {
+        Arc::new(UnansweredAskDelivery::of(supervisor))
+    }
+}
+
+impl UnansweredAskDelivery {
+    fn of(supervisor: Weak<HostSupervisor>) -> Self {
+        Self(Arc::new(EndpointNotes {
             supervisor,
             notes: Mutex::default(),
             reported: watch::Sender::new(()),
-        })))
+            #[cfg(test)]
+            settled: watch::Sender::default(),
+        }))
     }
 }
 
@@ -100,14 +117,24 @@ impl UnansweredAskDelivery {
     }
 
     /// Watches `run` until its notes are told or the run is gone. It looks again
-    /// only after the run or its open asks changed.
+    /// only after the run or its open asks changed, or a send that held the
+    /// session is over, which neither of them shows.
     async fn tell_when_ready(self, session: String, run: RunOrder) {
         let mut reported = self.0.reported.subscribe();
-        let Some((target, mut snapshots)) = self.live_session(&session, run) else {
+        let Some((target, mut snapshots, mut releases)) = self.live_session(&session, run) else {
             return self.notes().discard(&session, run);
         };
         loop {
             reported.borrow_and_update();
+            // Both are seen here, before a submission, so what happens during one is
+            // reported once it has settled.
+            if releases.has_changed().unwrap_or(false) {
+                releases.borrow_and_update();
+                self.notes().hold_released(&session, run);
+            }
+            if snapshots.has_changed().unwrap_or(false) {
+                self.notes().run_changed(&session, run);
+            }
             let snapshot = snapshots.borrow_and_update().clone();
             let Some(view) = run_view(&snapshot, run) else {
                 return self.notes().discard(&session, run);
@@ -116,11 +143,18 @@ impl UnansweredAskDelivery {
             match step {
                 WatcherStep::Stop => return,
                 WatcherStep::Wait => {
-                    let gone = tokio::select! {
-                        changed = snapshots.changed() => changed.is_err(),
-                        changed = reported.changed() => changed.is_err(),
+                    let watched = tokio::select! {
+                        changed = snapshots.changed() => {
+                            self.notes().run_changed(&session, run);
+                            changed
+                        }
+                        changed = releases.changed() => {
+                            self.notes().hold_released(&session, run);
+                            changed
+                        }
+                        changed = reported.changed() => changed,
                     };
-                    if gone {
+                    if watched.is_err() {
                         return self.notes().discard(&session, run);
                     }
                 }
@@ -128,24 +162,25 @@ impl UnansweredAskDelivery {
                     let text = correction_message(batch.listed(), batch.more());
                     let ending = self.send(&target, &snapshot, run.1, placement, text).await;
                     self.notes().settle(&session, run, batch, ending);
+                    #[cfg(test)]
+                    self.0.settled.send_modify(|settled| settled.push(ending));
                 }
             }
         }
     }
 
-    /// The live session of `run` and its snapshots, never loading one.
-    fn live_session(
-        &self,
-        session: &str,
-        run: RunOrder,
-    ) -> Option<(SessionRef, watch::Receiver<SessionSnapshot>)> {
+    /// The live session of `run`, its snapshots and the releases of its endpoint's
+    /// sends, never loading one.
+    fn live_session(&self, session: &str, run: RunOrder) -> Option<LiveSession> {
         let id = SessionId::try_from(session.to_owned()).ok()?;
-        self.0
-            .supervisor
-            .upgrade()?
+        let supervisor = self.0.supervisor.upgrade()?;
+        supervisor
             .session_snapshots_for_id(id)
             .find(|(_, _, snapshot)| run_view(snapshot, run).is_some())
-            .map(|(target, snapshots, _)| (target, snapshots))
+            .map(|(target, snapshots, _)| {
+                let releases = supervisor.dispatch_eligibility(&target.endpoint);
+                (target, snapshots, releases)
+            })
     }
 
     async fn send(
@@ -167,11 +202,15 @@ impl UnansweredAskDelivery {
             MessagePlacement::IntoTurn(turn) => NoticePlacement::Steer(turn),
             MessagePlacement::NewTurn => NoticePlacement::Direct,
         };
-        match supervisor
+        let ending = supervisor
             .submit_text_on_observed_run(target, run, placement, text)
-            .await
-        {
+            .await;
+        match ending.settlement {
             DrainSettlement::Accepted | DrainSettlement::Uncertain => AttemptEnding::PerhapsTaken,
+            DrainSettlement::BusyRace if ending.wait_for_hold_release => {
+                AttemptEnding::HeldByEarlierSend
+            }
+            DrainSettlement::BusyRace if ending.run_was_busy => AttemptEnding::RunBusy,
             DrainSettlement::BusyRace | DrainSettlement::Definite | DrainSettlement::Terminal => {
                 AttemptEnding::NotTaken
             }

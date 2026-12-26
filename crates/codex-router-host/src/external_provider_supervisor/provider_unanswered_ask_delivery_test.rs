@@ -5,8 +5,15 @@
 
 use std::{path::Path, sync::Arc};
 
+use acp_client_runtime::{
+    UnansweredAskKind,
+    approval_bridge::{AskingRun, NoAnswerReason, UnansweredAsk, UnansweredAskSink as _},
+};
 use approval_request_protocol::{HolderEnding, ProviderCancellation, QuestionAnswer};
-use provider_session_machines::session_turn_machine::SessionTurn;
+use collaboration_protocol::OperationId;
+use provider_session_machines::{
+    session_turn_machine::SessionTurn, unanswered_ask_queue::AttemptEnding,
+};
 use serde_json::json;
 use switchboard_approval_ports::{
     LocalApprovalRefusal, MacWaitCause, ProviderAskEnding, ReplyKind, ReplyableStopCause,
@@ -16,6 +23,7 @@ use super::super::asking_agent_fixture::{
     AGY_ASK_OPEN, AskingAgent, SESSION, agy, answered, cancelled, denied, is_idle, permission,
     prompt, timed_out, working_agent,
 };
+use super::UnansweredAskDelivery;
 use crate::provider_test_support::AcpFixtureScript;
 
 fn correction_of(titled: &str, did_not_run: &str) -> String {
@@ -315,4 +323,79 @@ async fn claude_reads_the_reason_in_the_answer_and_gets_no_message() {
     // Assert
     let root = agent.finish().await;
     assert!(!root.path().join("told").exists());
+}
+
+#[tokio::test]
+async fn an_idle_session_still_held_by_its_last_send_is_told_once_that_is_over() {
+    // Arrange: the turn is over, and a send of the session still holds it.
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .expect_request(
+                    "correction",
+                    "session/prompt",
+                    prompt(&correction_of(
+                        "approval request \"Run tests\"",
+                        " It did not run.",
+                    )),
+                )
+                .write_marker(&root.join("told"))
+                .respond("correction", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    agent.until(is_idle).await;
+    agent
+        .supervisor
+        .wait_until_no_send_holds(&agent.target)
+        .await;
+    let held = agent
+        .supervisor
+        .hold_pending_dispatch_for_test(&agent.target, OperationId::generate());
+    let first = agent.snapshots.borrow().last_live_turn.clone().unwrap();
+    let delivery = UnansweredAskDelivery::of(Arc::downgrade(&agent.supervisor));
+    let mut settled = delivery.0.settled.subscribe();
+
+    // Act: the idle try is refused, and only then the hold goes.
+    let run = AskingRun {
+        provider_session_id: SESSION.to_owned(),
+        incarnation: agent.snapshots.borrow().owner.incarnation,
+        generation: first.generation,
+    };
+    delivery.ask_ended_without_answer(
+        run,
+        UnansweredAsk {
+            kind: UnansweredAskKind::Permission,
+            title: "Run tests".to_owned(),
+            reason: NoAnswerReason::TimedOut,
+        },
+    );
+    let refused = settled
+        .wait_for(|settled| !settled.is_empty())
+        .await
+        .unwrap()
+        .clone();
+    agent.let_an_early_message_through().await;
+    assert_eq!(
+        settled.borrow().len(),
+        1,
+        "it does not ask again while held"
+    );
+    assert_eq!(refused, [AttemptEnding::HeldByEarlierSend]);
+    drop(held);
+
+    // Assert: a second turn carried it.
+    agent
+        .until(|snapshot| {
+            is_idle(snapshot)
+                && snapshot
+                    .last_live_turn
+                    .as_ref()
+                    .is_some_and(|ended| ended.turn != first.turn)
+        })
+        .await;
+    let root = agent.finish().await;
+    assert!(root.path().join("told").is_file());
 }
