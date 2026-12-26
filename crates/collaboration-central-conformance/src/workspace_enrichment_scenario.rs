@@ -228,7 +228,7 @@ pub async fn check_missing_creator(
             // D111 fences even a confirmed attachment with one guarded no-op UPDATE.
             assert_eq!(writes, 1);
             assert_eq!(transactions, standings);
-            assert_eq!(alarms, 1, "the existing end-of-event alarm publication");
+            assert_eq!(alarms, 0, "a read leaves the stored alarm alone");
             assert_binding_state(&read_central, &reader.1, "confirmed").await?;
         }
     }

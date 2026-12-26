@@ -186,6 +186,31 @@ impl ApprovalLinkFixture for Fixture {
         )
     }
 
+    async fn observe_approval_passes(
+        &self,
+        seconds: u64,
+        mut inspect: impl AsyncFnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        let runtime = self.runtime();
+        let mut holds = Vec::new();
+        for pass in ["1", "2"] {
+            holds.push(runtime.hold_engine("beforeDueContinuation", pass).await);
+        }
+        self.advance(seconds).await?;
+        let drive = self.observe_due_alarm();
+        tokio::pin!(drive);
+        for (index, hold) in holds.into_iter().enumerate() {
+            tokio::select! {
+                result=&mut drive=>{ result?;return Err("approval drive returned before both passes".into()); }
+                ()=runtime.until_held_engine(hold)=>{}
+            }
+            let observed = inspect(index + 1).await;
+            runtime.release_engine(hold).await;
+            observed?;
+        }
+        drive.await
+    }
+
     async fn observe_due_alarm(&self) -> Result<()> {
         let runtime = self.runtime();
         if runtime.dispatch_due_alarm().await?.is_none() {

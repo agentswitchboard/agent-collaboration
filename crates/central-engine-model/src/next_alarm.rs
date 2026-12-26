@@ -10,10 +10,7 @@ pub const LAST_ALARM_GRID_UNIX_MILLIS: i64 =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AlarmInputs {
     pub now: EngineTime,
-    pub last_batch_start: Option<EngineTime>,
-    pub leftovers_beyond_cap: bool,
     pub earliest_on_grid_due: Option<EngineTime>,
-    pub earliest_legacy_due: Option<EngineTime>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,42 +46,13 @@ pub fn next_five_minute_mark(now: EngineTime) -> Result<EngineTime, AlarmDecisio
 }
 
 /// Combine pending times after an event; an idle object has no alarm.
-pub fn next_alarm(inputs: &AlarmInputs, policy: &DueBatchPolicy) -> AlarmDecision {
-    if inputs.earliest_on_grid_due.is_none() && inputs.earliest_legacy_due.is_none() {
+pub fn next_alarm(inputs: &AlarmInputs, _policy: &DueBatchPolicy) -> AlarmDecision {
+    let Some(wanted) = inputs.earliest_on_grid_due else {
         return AlarmDecision::Clear;
-    }
-    if !supported_time(inputs.now)
-        || [inputs.earliest_on_grid_due, inputs.earliest_legacy_due]
-            .into_iter()
-            .flatten()
-            .any(|due| !supported_time(due))
-    {
+    };
+    if !supported_time(inputs.now) || !supported_time(wanted) {
         return AlarmDecision::Unpublishable;
     }
-    let floor = match inputs.last_batch_start {
-        Some(start) => match start
-            .checked_add_signed(policy.spacing)
-            .filter(|time| supported_time(*time))
-        {
-            Some(floor) => Some(floor),
-            None => return AlarmDecision::Unpublishable,
-        },
-        None => None,
-    };
-    let wanted = if inputs.leftovers_beyond_cap {
-        match floor {
-            Some(floor) => floor,
-            None => return AlarmDecision::Unpublishable,
-        }
-    } else {
-        // At least one input is present, as established above.
-        match (inputs.earliest_on_grid_due, inputs.earliest_legacy_due) {
-            (Some(grid), Some(legacy)) => grid.min(legacy),
-            (Some(due), None) | (None, Some(due)) => due,
-            (None, None) => return AlarmDecision::Clear,
-        }
-    };
-    let wanted = floor.map_or(wanted, |floor| wanted.max(floor));
     if wanted <= inputs.now {
         next_five_minute_mark(inputs.now).map_or(AlarmDecision::Unpublishable, AlarmDecision::SetAt)
     } else {

@@ -194,6 +194,67 @@ async fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
     );
 }
 
+async fn notice_mark_report(
+    stack: &JoinedBoardStack,
+    due: Timestamp,
+    mark: Timestamp,
+    probed: &Mutex<Vec<(Timestamp, String)>>,
+    events: &[CustodyTaskEvent],
+) -> String {
+    let central = stack.central_fixture();
+    let runtime = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .unwrap();
+    let engine = runtime.runtime();
+    let notices = central_notices(stack).await;
+    let windows = stack
+        .read_central("SELECT window_id, recipient_actor, due_at FROM mail_notification_windows")
+        .await;
+    let attempts = stack.read_central(FAILED_NOTICE_ATTEMPTS).await;
+    let scan = stack
+        .mac_inbox()
+        .await
+        .scan_board_notice_handoffs()
+        .await
+        .unwrap();
+    let waiting: Vec<_> = scan
+        .healthy
+        .iter()
+        .filter(|row| row.handoff == BoardNoticeHandoff::Waiting)
+        .map(|row| (row.target.session_id.as_str(), row.message_id.as_str()))
+        .collect();
+    let sessions: Vec<_> = probed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| *at == mark)
+        .map(|(_, session)| session.clone())
+        .collect();
+    let batch_starts: Vec<_> = engine
+        .due_batch_starts()
+        .into_iter()
+        .filter(|start| *start >= due.timestamp_millis())
+        .collect();
+    let units: Vec<_> = engine
+        .due_unit_starts()
+        .into_iter()
+        .filter(|unit| unit.batch_start_unix_millis == mark.timestamp_millis())
+        .map(|unit| (unit.machine_kind, unit.subject_key))
+        .collect();
+    format!(
+        "{mark} Central notices={notices:?} windows(id,recipient,due)={windows:?} \
+         attempts(id,state,failure)={attempts:?} batch_starts_since_due_ms={batch_starts:?} \
+         units={units:?} \
+         window_invocations={} alarm={:?} failures={:?} Mac probed={sessions:?} \
+         waiting(session,message)={waiting:?} events={events:?}",
+        engine.legacy_unit_invocations().windows,
+        engine.statement_host().published_alarm(),
+        engine.alarm_failures(),
+    )
+}
+
 #[tokio::test]
 async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_notice_delivery() {
     let mut handed_store = None;
@@ -316,6 +377,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let mut at_default = None;
     let mut settled_delivery_mark = None;
     let mut events = Vec::new();
+    let mut mark_reports = Vec::new();
     while mark <= chosen.timestamp() + 5 * 60 {
         let (rounds, schedule) = if mark < chosen.timestamp() {
             (NOTHING_DUE_ROUNDS, ReceiptSchedule::WholeMinutesOnly)
@@ -361,8 +423,14 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
                 }
             }
         }
+        let first_event = events.len();
         while let Ok(event) = stack.mac.events.try_recv() {
             events.push(event);
+        }
+        if mark >= chosen.timestamp() {
+            mark_reports.push(
+                notice_mark_report(&stack, chosen, mark_ts, &probed, &events[first_event..]).await,
+            );
         }
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
@@ -373,8 +441,12 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         mark += 60;
     }
 
-    let delivery_mark_secs =
-        settled_delivery_mark.expect("Central must record Delivered and Mac must defer NEIGHBOUR");
+    let delivery_mark_secs = settled_delivery_mark.unwrap_or_else(|| {
+        panic!(
+            "Central must record Delivered and Mac must defer NEIGHBOUR (due {chosen})\n{}",
+            mark_reports.join("\n")
+        )
+    });
     // Let any remaining in-flight yields on `delivery_mark_secs` finish before seeding faults.
     for _ in 0..NOTHING_DUE_ROUNDS {
         for _ in 0..YIELDS_PER_ROUND {

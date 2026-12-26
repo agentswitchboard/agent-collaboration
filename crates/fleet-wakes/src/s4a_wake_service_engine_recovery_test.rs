@@ -25,13 +25,17 @@ pub(super) fn expiry(
         },
         expect: RowExpectation::Exactly(1),
     }];
-    statements.extend(fleet_engine::plan_due_table_change(
-        &fleet_engine::DueTableChange::RemoveItem(fleet_engine::DueItemKey {
-            kind: fleet_engine::DueKind::SystemMessageExpiry,
-            subject: central_engine_model::InstanceKey(message.to_string()),
-        }),
-        now,
-    )?);
+    statements.extend(
+        fleet_engine::plan_due_table_change(
+            &fleet_engine::DueTableChange::RemoveItem(fleet_engine::DueItemKey {
+                kind: fleet_engine::DueKind::SystemMessageExpiry,
+                subject: central_engine_model::InstanceKey(message.to_string()),
+            }),
+            now,
+        )?
+        .into_batch()
+        .statements,
+    );
     Ok(statements)
 }
 

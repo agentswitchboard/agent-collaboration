@@ -320,10 +320,7 @@ impl TokioWorkspaceHost {
                 clock.clone(),
                 ids.clone(),
             ))
-            .with_engine_publication(
-                clock.clone(),
-                fleet_runtime::engine_alarm_decider(due_batches.clone()),
-            ),
+            .with_engine_publication(clock.clone(), fleet_runtime::engine_alarm_decider()),
         );
         #[cfg(feature = "test-support")]
         if let Some(fault) = self
@@ -334,6 +331,7 @@ impl TokioWorkspaceHost {
         {
             storage.inject_engine_read_fault(fault);
         }
+        let alarm_owner = fleet_engine::AlarmOwner::default();
         let central = WorkspaceRuntime::new(
             FleetRuntime::open(
                 organization.clone(),
@@ -350,6 +348,14 @@ impl TokioWorkspaceHost {
                 clock.clone(),
             )),
         )
+        .with_alarm_owner(&alarm_owner)
+        .with_alarm_owner_retry()
+        .with_pass_yield(|| {
+            Box::pin(async {
+                tokio::task::yield_now().await;
+                Ok(())
+            })
+        })
         .with_organization_roster_recorder(self.fleet_registry.clone())
         .with_s4a_wake_transactions(Arc::new(NativeS4aWakeTransactions::new(storage.clone(), {
             let registry = self.push_registry.clone();
@@ -457,6 +463,7 @@ impl TokioWorkspaceHost {
         ending_transport.install_runtime(&central);
         Box::pin(central.recover_cold_alarm()).await?;
         self.alarms.lock().await.push(WorkspaceAlarmOwner::start(
+            alarm_owner,
             central.clone(),
             self.clock.clone(),
         ));
@@ -558,25 +565,51 @@ impl TokioWorkspaceHost {
         finish_mac_call::<R>(target, pending.wait(self.clock.as_ref()).await?)
     }
 
+    pub(crate) fn after_http_flush(
+        self: &Arc<Self>,
+        organization: OrganizationId,
+        after: fleet_engine::AfterReply,
+    ) {
+        let host = self.clone();
+        self.approval_deadline_tasks.schedule(Box::pin(async move {
+            let runtime = host.orgs.lock().await.get(&organization).cloned();
+            if let Some(runtime) = runtime {
+                runtime.reply_accepted(after).await;
+            }
+        }));
+    }
+
+    pub(crate) fn after_write(
+        &self,
+        runtime: &Arc<WorkspaceRuntime<ObjectStorage, TokioWorkspaceStores>>,
+        after: Option<fleet_engine::AfterReply>,
+    ) {
+        let Some(after) = after else { return };
+        let runtime = runtime.clone();
+        self.approval_deadline_tasks.schedule(Box::pin(async move {
+            runtime.reply_accepted(after).await;
+        }));
+    }
+
     pub async fn request(
         &self,
         caller: &WorkspaceCaller,
         request: WorkspaceRequest,
     ) -> Result<WorkspaceReply, StoreFailure> {
-        self.central(caller.organization_id())
-            .await?
-            .request(caller, request)
-            .await
+        let runtime = self.central(caller.organization_id()).await?;
+        let reply = runtime.request_answer(caller, request).await;
+        self.after_write(&runtime, reply.after_reply);
+        reply.answer
     }
     pub async fn request_central(
         &self,
         caller: &WorkspaceCaller,
         request: CentralMailRequest,
     ) -> Result<CentralMailResult, StoreFailure> {
-        self.central(caller.organization_id())
-            .await?
-            .request_central(caller, request)
-            .await
+        let runtime = self.central(caller.organization_id()).await?;
+        let reply = runtime.request_central_answer(caller, request).await;
+        self.after_write(&runtime, reply.after_reply);
+        reply.answer
     }
     pub async fn signin_live_organizations(&self) -> Vec<OrganizationId> {
         self.orgs.lock().await.keys().cloned().collect()

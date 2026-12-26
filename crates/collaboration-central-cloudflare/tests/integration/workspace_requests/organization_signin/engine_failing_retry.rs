@@ -41,8 +41,8 @@ async fn a_corrupt_failing_wake_waits_for_its_next_try_before_its_second_failure
     engine.after_event().await;
     assert_failing(&engine, &wake, next_try).await;
 
-    // After the next try (and the 30 s floor) it fails again and retires.
-    engine.set(next_try + chrono::Duration::seconds(30));
+    // At the next try it fails again and retires.
+    engine.set(next_try);
     engine.after_event().await;
     assert_eq!(
         engine.record("wake_timer", &wake).await[0][..3],
@@ -52,8 +52,7 @@ async fn a_corrupt_failing_wake_waits_for_its_next_try_before_its_second_failure
 }
 
 /// The stateful test's shrunk sequence: create, corrupt, advance 13 minutes,
-/// restart. A crashed object starts with an empty in-memory floor, so a second
-/// batch runs in the same 30 s, inside the look-ahead before the next try.
+/// restart. A pass inside look-ahead must still honor the exact retry time.
 #[tokio::test]
 async fn a_restart_inside_the_look_ahead_does_not_retire_a_failing_wake_early() {
     let engine = EngineOrg::new().await;

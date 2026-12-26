@@ -75,13 +75,23 @@ fn refusal(reason: RefusalReason) -> Result<PersonBoardRefusalReason, StoreFailu
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_person_post_to_thread(
         &self,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         request: Envelope<OrganizationId, PostToThread>,
     ) -> Result<PersonLinkReply, StoreFailure> {
         let workspace = request.body.workspace_id.clone();
-        let workspace_turn = self.execution.workspace_turns().take(&workspace).await;
-        let central_turn = self.execution.take_central_turn().await;
+        let workspace_turn = self
+            .execution
+            .workspace_turns()
+            .take(&workspace)
+            .await
+            .before_reply(&completed.turns);
+        let central_turn = self
+            .execution
+            .take_central_turn()
+            .await
+            .before_reply(&completed.turns);
         let Some((organization, person, now)) = self.board_link_standing(connection).await? else {
             return Ok(PersonLinkReply::Reconnect);
         };
@@ -124,7 +134,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             answer => answer,
         };
         drop(workspace_turn);
-        let _ = self.after_event().await;
+        completed.committed = true;
         committed_write_reply::<PostToThreadRpc>(correlation, request.target, answer)
     }
 

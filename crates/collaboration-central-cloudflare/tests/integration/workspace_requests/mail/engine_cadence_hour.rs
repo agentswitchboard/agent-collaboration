@@ -53,8 +53,7 @@ async fn an_hour_without_traffic_wakes_only_when_work_is_due_and_each_time_once(
         vec![],
     )
     .await;
-    // The last setup due batch starts at 10:01:45, so the 10:02:15 backstop
-    // set before the final setup write sits exactly on its 30 s floor.
+    // The later write must preserve the 10:02:15 drain backstop.
     set_now(&fixture, at(start, 1, 45, 0));
     fixture.caller = super::super::support::fresh_auth(&fixture.host, &fixture.caller);
     assert!(matches!(

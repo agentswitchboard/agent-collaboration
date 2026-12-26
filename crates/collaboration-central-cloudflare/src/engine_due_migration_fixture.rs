@@ -25,6 +25,7 @@ pub(super) enum MigrationCommand {
     /// 0001..=0027 with two workspaces and no membership (DEL-04 V6).
     SeedBeforeWorkspaceMembers,
     SeedBeforeOpenNoticeIndexes,
+    SeedReleaseDue,
     UpgradeOpenNoticeIndexes,
     SeedDueViews,
     UpgradeDueViews,
@@ -57,6 +58,7 @@ pub(super) async fn run(
             Some(fleet_storage_schema::workspace_migrations::LAST_VERSION_BEFORE_MEMBERS)
         }
         MigrationCommand::SeedBeforeOpenNoticeIndexes => Some(38),
+        MigrationCommand::SeedReleaseDue => Some(37),
         MigrationCommand::SeedCurrent | MigrationCommand::UpgradeOpenNoticeIndexes => {
             Some(i64::MAX)
         }
@@ -90,6 +92,13 @@ pub(super) async fn run(
                 | MigrationCommand::UpgradeOpenNoticeIndexes
         ) {
             let seed_statements: &[(&'static str, u64)] = match command {
+                MigrationCommand::SeedReleaseDue => &[
+                    (STAMP, 1),
+                    (
+                        collaboration_central_conformance::due_drain_scenarios::SEED_RELEASE_DUE,
+                        26,
+                    ),
+                ],
                 MigrationCommand::SeedBeforeOpenNoticeIndexes => &[
                     (STAMP, 1),
                     (notices::OPEN_WINDOW, 1),
@@ -151,10 +160,7 @@ pub(super) async fn run(
         let times = statement_store::engine_alarm_inputs(connection)
             .await
             .map_err(|failure| failure.to_string())?;
-        Some([
-            times.earliest_on_grid_due_unix_millis,
-            times.earliest_legacy_due_unix_millis,
-        ])
+        Some([times.earliest_on_grid_due_unix_millis, None::<i64>])
     } else if views.rows.is_empty() {
         None
     } else {

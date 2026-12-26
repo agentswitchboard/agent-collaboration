@@ -54,9 +54,11 @@ async fn interval_catches_up_once_and_after_finishes() {
         panic!("after refused")
     };
     // The first interval occurrence is the request's grid anchor itself.
-    fixture.clock.0.store(
-        (start + chrono::Duration::seconds(30)).timestamp_millis(),
-        std::sync::atomic::Ordering::SeqCst,
+    assert!(
+        runtime
+            .control::<bool>("until-reply-drains-settle", &())
+            .await
+            .unwrap()
     );
     runtime.after_event().await.unwrap();
     let anchored = runtime

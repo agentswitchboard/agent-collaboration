@@ -419,15 +419,13 @@ async fn system_expiry_failure_updates_projection_through_retirement_and_admin_r
     engine
         .raw("DROP TRIGGER reject_notice_expiry", vec![])
         .await;
-    assert_eq!(
-        engine.retry(&attempt).await,
-        serde_json::json!({"result":"engineRetried"})
-    );
-    assert!(engine.record(KIND, key).await.is_empty());
-    assert_expiry_projection(&engine, key, expiry, Some(expiry), expiry).await;
-
-    engine.set(next_try + chrono::Duration::seconds(30));
-    engine.after_event().await;
+    let reply = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(engine.record(KIND, key).await.is_empty());
+            assert_expiry_projection(&engine, key, expiry, Some(expiry), expiry).await;
+        })
+        .await;
+    assert_eq!(reply, serde_json::json!({"result":"engineRetried"}));
     assert_eq!(
         engine
             .rows(

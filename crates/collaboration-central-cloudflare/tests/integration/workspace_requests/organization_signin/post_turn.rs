@@ -1,5 +1,5 @@
 use super::support::{DIGEST, Fixture, ORG, PROVISION};
-use central_storage::StoreFailure;
+use central_storage::{SqlValue, StoreFailure};
 use collaboration_central_conformance::signin_fixtures as signed;
 use serde_json::json;
 
@@ -17,6 +17,16 @@ async fn reached_stamp_calls_keep_their_wire_answers_when_post_turn_publication_
         signed::digest(&first),
         signed::NOW_SECONDS - 60 + signed::LIFETIME_SECONDS,
     );
+    // Work due in an hour: each reply must see that an alarm covers it.
+    fixture
+        .execute(
+            "INSERT INTO engine_due_entries(due_entry_id,work_kind,entry_role,subject_key,occurrence_ms,base_due_ms,effective_due_ms,created_at,updated_at)
+             VALUES ('019f0000-0000-7000-8000-00000000d253','wake_timer','item','019f0000-0000-7000-8000-00000000d254',?1,?1,?1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+            vec![SqlValue::Integer(
+                ((signed::NOW_SECONDS + 3_600) * 1_000).try_into().unwrap(),
+            )],
+        )
+        .await;
     for (path, body, status, bytes) in [
         (
             PROVISION,
@@ -75,6 +85,13 @@ async fn reached_stamp_calls_keep_their_wire_answers_when_post_turn_publication_
             attempts + 1
         );
         let retained = fixture.counts().await;
+        // Without its alarm the reply has to publish one, and that publication fails.
+        assert!(
+            runtime
+                .control::<bool>("raw-drop-alarm", &())
+                .await
+                .unwrap()
+        );
         assert!(
             runtime
                 .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)

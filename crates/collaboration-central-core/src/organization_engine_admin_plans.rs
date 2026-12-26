@@ -252,15 +252,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         let FreshEngineOperation {
             operation,
             actor,
-            mut statements,
+            statements,
             cutoff,
         } = fresh;
+        let mut statements = fleet_engine::DueWritePlan::from(statements);
         let result = match FleetEngine::new(self)
             .plan_retired_attempt_retry(&KIND_REGISTRY, command.attempt_id, now)
             .await?
         {
             Ok(retry) => {
-                statements.extend(retry);
+                statements.append(retry);
+                statements.require_recompute();
                 EngineAdminResult::EngineRetried {}
             }
             Err(reason) => refusal(reason),
@@ -273,15 +275,11 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             &now.to_rfc3339(),
             &cutoff,
         )?);
+        let batch = statements.into_batch();
         Ok(EngineAdminPlan {
-            alarm: match result {
-                EngineAdminResult::EngineRetried {} => {
-                    AlarmUpdate::Engine(central_storage::EngineAlarmPlan::Recompute)
-                }
-                _ => AlarmUpdate::Unchanged,
-            },
+            alarm: batch.alarm,
             result,
-            statements,
+            statements: batch.statements,
             committed: false,
         })
     }

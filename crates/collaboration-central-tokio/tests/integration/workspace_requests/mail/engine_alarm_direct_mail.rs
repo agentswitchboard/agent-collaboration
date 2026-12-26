@@ -29,10 +29,7 @@ async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() 
         .runtime()
         .pause_points()
         .hold_engine(PausePoint::BeforeEngineFailureWrite, rejected.as_str());
-    central
-        .runtime()
-        .statement_host()
-        .fail_next_alarm_batch(StoreFailure::Unavailable);
+
     fixture
         .set_utc(mark + chrono::Duration::milliseconds(500))
         .await;
@@ -42,6 +39,10 @@ async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() 
     });
     marked.until_held().await;
     charged.until_held().await;
+    central
+        .runtime()
+        .statement_host()
+        .fail_next_alarm_batch(StoreFailure::Unavailable);
     marked.release();
     charged.release();
     assert_eq!(
@@ -113,7 +114,7 @@ async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() 
     assert_eq!(attempt().await, owed);
 
     // The next engine alarm completion republishes the due retry without spending it early.
-    fixture.set_utc(mark + chrono::Duration::seconds(31)).await;
+    // A new event can recheck the retry immediately.
     central.after_event().await.unwrap();
     assert_eq!(alarm_ms(&central), Some(retry_mark.timestamp_millis()));
     assert_eq!(attempt().await, owed);

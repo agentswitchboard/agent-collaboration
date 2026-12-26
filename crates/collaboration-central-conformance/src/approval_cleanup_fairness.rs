@@ -18,25 +18,33 @@ pub async fn tied_cleanup_work_yields_the_approval_lane(
 ) -> Result<()> {
     let (target, waiting, deadline_mark) = prepare(fixture, 250, false).await?;
     let first = deadline_mark - 2 * MARK_SECONDS;
-    apply_mark(fixture, first).await?;
-    count(
-        fixture,
-        "SELECT count(*) FROM approval_erased_requests",
-        250,
-    )
-    .await?;
-    count(fixture, "SELECT count(*) FROM approval_router_runs WHERE enrollment_cleanup_ms IS NOT NULL AND enrollment_cleanup_due_ms IS NULL", 250).await?;
+    let seconds = u64::try_from(first - fixture.now_seconds())?;
+    let parked = "SELECT count(*) FROM approval_router_runs WHERE enrollment_cleanup_ms IS NOT NULL AND enrollment_cleanup_due_ms IS NULL";
+    let scheduled =
+        "SELECT count(*) FROM approval_router_runs WHERE enrollment_cleanup_due_ms IS NOT NULL";
+    fixture
+        .observe_approval_passes(seconds, async |pass| {
+            let (markers, query) = match pass {
+                1 => (250, parked),
+                2 => (0, scheduled),
+                other => return Err(format!("unexpected cleanup pass {other}").into()),
+            };
+            count(
+                fixture,
+                "SELECT count(*) FROM approval_erased_requests",
+                markers,
+            )
+            .await?;
+            count(fixture, query, 250).await
+        })
+        .await?;
     apply_mark(fixture, first + MARK_SECONDS).await?;
-    count(fixture, "SELECT count(*) FROM approval_erased_requests", 0).await?;
-    count(
-        fixture,
-        "SELECT count(*) FROM approval_router_runs WHERE enrollment_cleanup_due_ms IS NOT NULL",
-        250,
-    )
-    .await?;
     apply_mark(fixture, deadline_mark).await?;
     require_end(fixture, &waiting).await?;
-    apply_mark(fixture, deadline_mark + MARK_SECONDS).await?;
+    // Both cleanup lanes have yielded before the approval deadline. Advance
+    // through the former final cleanup mark without manufacturing an alarm.
+    fixture.advance(u64::try_from(MARK_SECONDS)?).await?;
+    require_end(fixture, &waiting).await?;
     count(
         fixture,
         "SELECT count(*) FROM approval_router_runs WHERE enrollment_cleanup_ms IS NOT NULL",

@@ -40,5 +40,5 @@ pub trait NoticeMailbox: Sync {
         items: Vec<NoticeItem>,
         source: NoticeSource,
         now: Timestamp,
-    ) -> Result<(Vec<GuardedStatement>, MailDeliveryReady), StoreFailure>;
+    ) -> Result<(fleet_engine::DueWritePlan, MailDeliveryReady), StoreFailure>;
 }

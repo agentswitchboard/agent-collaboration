@@ -291,8 +291,16 @@ pub(crate) async fn read_timed_due_entries(
 pub(crate) async fn engine_alarm_inputs(
     connection: &DoConnection,
 ) -> Result<EngineAlarmTimes, StoreFailure> {
-    fleet_engine::read_alarm_inputs(&mut WorkerExecutorLender::from_storage_executor(connection))
-        .await
+    let mut lender = WorkerExecutorLender::from_storage_executor(connection);
+    let times = fleet_engine::read_alarm_inputs(&mut lender).await?;
+    #[cfg(feature = "test-support")]
+    worker::console_log!(
+        "Central due candidate SELECTs: {}",
+        lender
+            .read_dispatches
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    Ok(times)
 }
 
 async fn run_in_transaction(
