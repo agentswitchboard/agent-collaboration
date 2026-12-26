@@ -404,7 +404,13 @@ async fn mark_finished_waits_for_handover_even_when_another_timer_waits_for_the_
     // Act: move to the second mark with handover held inside its readiness check.
     let ready_gate = running.sender.hold_next_ready();
     running.to_next_mark().await;
-    ready_gate.entered.notified().await;
+    tokio::select! {
+        biased;
+        () = ready_gate.entered.notified() => {}
+        () = running.mark_finished() => {
+            panic!("handover finished the mark without asking the session")
+        }
+    }
     // A timer has checked the third mark while handover is still in the second one: the
     // sending task's, or handover's own limit for this visit. The old clock-only wait took
     // any of them, so it returns now with nothing offered yet.
