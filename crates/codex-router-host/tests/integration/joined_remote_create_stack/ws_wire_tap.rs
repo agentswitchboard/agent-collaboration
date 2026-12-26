@@ -1,6 +1,6 @@
 //! A loopback WebSocket tap in front of Central's machine link (`approvals/DEL-15` V14): a Mac
-//! dials the tap, the tap dials Central with the same path and bearer, and every link frame is
-//! relayed unchanged in both directions while it is recorded. A case reads, on the wire itself,
+//! dials the tap, the tap dials Central with the same path, bearer and vocabulary number, and
+//! every link frame is relayed unchanged in both directions while it is recorded. A case reads, on the wire itself,
 //! which call each correlation carried, what answered it, and how many physical connections and
 //! run registrations the Mac made. WebSocket control frames are answered at each hop; the link's
 //! own heartbeat is a text frame and is relayed like any other.
@@ -12,8 +12,8 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, MacCall, MacCallKind,
-    MacCallReply, TokenRenewalResult, TypedCallResult, decode_text,
+    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, MAC_VOCABULARY_HEADER,
+    MacCall, MacCallKind, MacCallReply, TokenRenewalResult, TypedCallResult, decode_text,
     session_create_rpc::{CreateSessionTarget, ExecuteCreateSession},
 };
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -403,8 +403,8 @@ async fn accept(
     }
 }
 
-/// Completes the Mac's upgrade, dials Central with the same path and bearer, and relays until
-/// either side closes. A refused upstream dial closes the Mac's socket.
+/// Completes the Mac's upgrade, dials Central with the same path, bearer and vocabulary
+/// number, and relays until either side closes. A refused upstream dial closes the Mac's socket.
 async fn relay(
     socket: TcpStream,
     upstream: String,
@@ -413,6 +413,7 @@ async fn relay(
 ) {
     let mut path = None;
     let mut bearer: Option<HeaderValue> = None;
+    let mut vocabulary: Option<HeaderValue> = None;
     #[expect(
         clippy::result_large_err,
         reason = "tungstenite's server handshake callback fixes this signature"
@@ -420,6 +421,7 @@ async fn relay(
     let recorded = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         path = Some(request.uri().path().to_owned());
         bearer = request.headers().get(AUTHORIZATION).cloned();
+        vocabulary = request.headers().get(MAC_VOCABULARY_HEADER).cloned();
         Ok(response)
     };
     let Ok(mut router) = tokio_tungstenite::accept_hdr_async(socket, recorded).await else {
@@ -431,6 +433,11 @@ async fn relay(
     };
     if let Some(bearer) = bearer {
         request.headers_mut().insert(AUTHORIZATION, bearer);
+    }
+    if let Some(vocabulary) = vocabulary {
+        request
+            .headers_mut()
+            .insert(MAC_VOCABULARY_HEADER, vocabulary);
     }
     let Ok((mut central, _)) = tokio_tungstenite::connect_async(request).await else {
         let _ = router.close(None).await;

@@ -238,8 +238,13 @@ async fn observe_carrier(
     mut observation: CarrierObservation,
 ) -> CentralWireCounts {
     let mut authorization = None;
+    let mut vocabulary = None;
     let mut mac = accept_hdr_async(incoming, |request: &Request, response: Response| {
         authorization = request.headers().get(AUTHORIZATION).cloned();
+        vocabulary = request
+            .headers()
+            .get(central_link_protocol::MAC_VOCABULARY_HEADER)
+            .cloned();
         Ok(response)
     })
     .await
@@ -248,6 +253,11 @@ async fn observe_carrier(
     request
         .headers_mut()
         .insert(AUTHORIZATION, authorization.unwrap());
+    if let Some(vocabulary) = vocabulary {
+        request
+            .headers_mut()
+            .insert(central_link_protocol::MAC_VOCABULARY_HEADER, vocabulary);
+    }
     let (mut central, _) = connect_async(request).await.unwrap();
     let mut counts = CentralWireCounts::default();
     loop {
