@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn close_drains_only_the_notice_and_preserves_the_accepted_body_across_restart() {
-    use switchboard_machine_core_store::{DirectHandoff, NotSeenReason};
+    use switchboard_machine_core_store::{DirectHandoff, HandoffReceiptState, NotSeenReason};
     use workspace_ids::AdmittedLocalSession;
     use workspace_model::central_mail::MessageBody;
 
@@ -27,7 +27,8 @@ async fn close_drains_only_the_notice_and_preserves_the_accepted_body_across_res
         matches!(&original[0].body, MessageBody::Direct { body, .. } if body.as_str() == "kept before close")
     );
 
-    for _ in 0..2 {
+    let mut observer = InboxStore::new(MachineLocalStore::open(&path).await.unwrap());
+    for read in 0..2 {
         calls
             .stop_waiting_notices_for_closed_session(target.clone())
             .await
@@ -39,6 +40,16 @@ async fn close_drains_only_the_notice_and_preserves_the_accepted_body_across_res
                 .unwrap()
                 .is_empty()
         );
+        if read == 0 {
+            let retained = observer.scan_direct_handoffs().await.unwrap();
+            assert_eq!(retained.healthy.len(), 1);
+            assert_eq!(
+                retained.healthy[0].handoff,
+                DirectHandoff::NotSeen {
+                    reason: Some(NotSeenReason::SessionClosed)
+                }
+            );
+        }
         assert_eq!(
             calls
                 .read_inbox(caller.clone(), 20)
@@ -51,6 +62,7 @@ async fn close_drains_only_the_notice_and_preserves_the_accepted_body_across_res
     group.request_stop();
     group.join().await.unwrap();
     drop(calls);
+    drop(observer);
 
     // A newly opened worker sees the same SQLite custody but updated session standing.
     let directory = Arc::new(ScriptedDirectory(Mutex::new(
@@ -83,6 +95,16 @@ async fn close_drains_only_the_notice_and_preserves_the_accepted_body_across_res
     let replacement = new_connection(clock.clone());
     let frame = inbox.prepare_receipts(&replacement).await.unwrap().unwrap();
     let (correlation, receipts) = decode_receipts(&frame);
+    assert_eq!(
+        receipts
+            .iter()
+            .filter(|receipt| {
+                receipt.message_id.as_str() == FIRST_MESSAGE
+                    && matches!(receipt.kind, ReceiptKind::Seen { .. })
+            })
+            .count(),
+        1
+    );
     let refused = receipts
         .iter()
         .find(|receipt| receipt.message_id.as_str() == SECOND_MESSAGE)
@@ -135,12 +157,13 @@ async fn close_drains_only_the_notice_and_preserves_the_accepted_body_across_res
     );
     let retained = store.scan_direct_handoffs().await.unwrap();
     assert_eq!(retained.healthy.len(), 1);
-    assert_eq!(
+    assert!(matches!(
         retained.healthy[0].handoff,
-        DirectHandoff::NotSeen {
-            reason: Some(NotSeenReason::SessionClosed)
+        DirectHandoff::Seen {
+            receipt: HandoffReceiptState::Recorded,
+            ..
         }
-    );
+    ));
     assert!(
         store
             .scan_waiting_notice_handoffs()

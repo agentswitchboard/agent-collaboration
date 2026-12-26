@@ -179,8 +179,7 @@ impl StoredDelivery {
     }
 
     /// The session can read a message for the 60 days it is kept, also when no
-    /// notice of it reached the session in time (owner). Reading it is not
-    /// Seen, so the sender is still told what the handover state says.
+    /// notice of it reached the session in time (owner).
     fn shown_in_inbox(&self) -> bool {
         match self.direct_handoff() {
             // Its sender is told Refused and that nothing was kept, so the
@@ -295,6 +294,26 @@ impl InboxStore {
             healthy,
             corrupt_rows,
         })
+    }
+
+    /// The handover rows of the direct messages among `message_ids` that are
+    /// addressed to `target`, found by primary key. Each stored row comes once.
+    pub async fn direct_handoffs_among(
+        &mut self,
+        target: &SessionRef,
+        message_ids: &[MessageId],
+    ) -> Result<StoreScan<Vec<DirectHandoffRow>>, InboxStoreError> {
+        let ids = serde_json::to_string(message_ids)?;
+        let rows = indexed_inbox_rows!(receipt_answer, ids)
+            .fetch_all(&mut self.store.connection)
+            .await?;
+        let scan: StoreScan<Vec<_>> = rows.into_iter().map(InboxRow::decode).collect();
+        Ok(scan.map_healthy(|rows| {
+            rows.into_iter()
+                .filter_map(StoredDelivery::into_direct_handoff)
+                .filter(|row| &row.target == target)
+                .collect()
+        }))
     }
 
     /// Checks the owed-receipts index for any outstanding handoff receipt. Only tests call this today.

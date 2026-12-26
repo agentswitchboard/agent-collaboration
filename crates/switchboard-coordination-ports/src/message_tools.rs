@@ -224,8 +224,8 @@ pub enum MessageToolRefusal {
 pub const DEFAULT_INBOX_LIMIT: u16 = 20;
 pub const MAX_INBOX_LIMIT: u16 = 100;
 
-/// A CLI or MCP caller asks for their inbox. Reading never marks a message
-/// Seen; only a notice written into the session does (messages/D11).
+/// A CLI or MCP caller asks for their inbox. A direct message the caller
+/// receives this way is Seen (messages/D11).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MessageInboxArguments {
@@ -238,8 +238,8 @@ pub struct MessageInboxArguments {
     pub link: Option<String>,
 }
 
-/// The message unit returns the messages still shown to the caller: expired
-/// messages that never reached the session and refused notices are left out.
+/// The message unit returns the messages kept for the caller; a message whose
+/// notice was refused is left out.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MessageInboxPage {

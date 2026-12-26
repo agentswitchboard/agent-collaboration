@@ -21,7 +21,7 @@ pub const UNKNOWN_SESSION_ADMIT_NEXT_STEP: &str = "Check SWITCHBOARD_SESSION_ID 
 pub const MESSAGE_CLI_HELP: &str = "  message send --to PAIR_JSON --body TEXT [--request-id UUID] [--json]\n  message status --request-id UUID [--json]\n  message inbox [--limit N | --message-id UUID | --link ROUTER_LINK] [--json]\n";
 pub const MESSAGE_SEND_DESCRIPTION: &str = "Sends one direct message to an exact machineId and sessionId. Report your own harness session ID as callerSessionId. An outbox receipt confirms this Mac kept the write for a scheduled send.";
 pub const MESSAGE_STATUS_DESCRIPTION: &str = "Checks your original write by requestId. Report your own harness session ID as callerSessionId. A write accepted by central also shows the current delivery observation.";
-pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct and wake messages newest first (20 by default), or retrieves one retained message by messageId or Router link. Use limit only for the recent page. Messages stay readable for 60 days, also when no notice reached your session in time; a message whose notice was refused is hidden. Reading does not mark a message seen. Report your own harness session ID as callerSessionId.";
+pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct and wake messages newest first (20 by default), or retrieves one retained message by messageId or Router link. Use limit only for the recent page. Messages stay readable for 60 days, also when no notice reached your session in time; a message whose notice was refused is hidden. Reading a message tells its sender that it was seen. Report your own harness session ID as callerSessionId.";
 
 /// The caller's address as compact JSON, ready to paste into `--to`, or the refusal.
 pub fn message_address_text(result: &MessageToolResult<MessageAddress>) -> String {
@@ -152,7 +152,7 @@ fn status_words(status: MessageStatus) -> &'static str {
             "Central has no delivery confirmation from the recipient's Mac."
         }
         MessageStatus::Delivered { .. } => "Delivered to the recipient's Mac.",
-        MessageStatus::Seen { .. } => "Seen: the recipient session was told.",
+        MessageStatus::Seen { .. } => "Seen: the recipient session was told or has read it.",
         MessageStatus::Refused { reason } => match reason {
             workspace_model::central_mail::MessageRefusal::SessionClosed => {
                 "Refused by the recipient's Mac: session closed."

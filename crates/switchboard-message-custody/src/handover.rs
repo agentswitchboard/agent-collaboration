@@ -39,15 +39,17 @@ impl StateTag for Handoff {
     }
 
     /// Seen and a refused notice settle once central answers the receipt
-    /// they owe. NotKnown stays readable and is never offered again; central
-    /// settles it at its deadline as delivered, not seen.
+    /// they owe. NotSeen and NotKnown are never offered again, but the message
+    /// stays readable, and the session reading it still makes it Seen.
     fn is_terminal(&self) -> bool {
         match self.phase {
-            DirectHandoff::NotSeen { .. } | DirectHandoff::NotKnown => true,
             DirectHandoff::NoticeRefused { receipt, .. } | DirectHandoff::Seen { receipt, .. } => {
                 !matches!(receipt, HandoffReceiptState::Owed)
             }
-            DirectHandoff::Waiting | DirectHandoff::Writing { .. } => false,
+            DirectHandoff::Waiting
+            | DirectHandoff::Writing { .. }
+            | DirectHandoff::NotSeen { .. }
+            | DirectHandoff::NotKnown => false,
         }
     }
 }
@@ -96,6 +98,10 @@ pub enum HandoffEvent {
         now: Timestamp,
     },
     RecoverWriting,
+    /// The session the message is for received its text from its inbox.
+    ReadBySession {
+        now: Timestamp,
+    },
     /// Central answered the Seen or notice-refusal receipt the row owes.
     ReceiptAnswered {
         result: ReceiptResult,
@@ -110,6 +116,7 @@ impl EventTag for HandoffEvent {
             Self::Cutoff { .. } => "Cutoff",
             Self::WriteFinished { .. } => "WriteFinished",
             Self::RecoverWriting => "RecoverWriting",
+            Self::ReadBySession { .. } => "ReadBySession",
             Self::ReceiptAnswered { .. } => "ReceiptAnswered",
         }
     }
@@ -163,7 +170,8 @@ impl StateMachine for DirectHandoffMachine {
     fn transition(state: &Handoff, event: HandoffEvent) -> StateMachineResult<Self> {
         use DirectHandoff::{NotKnown, NotSeen, NoticeRefused, Seen, Waiting, Writing};
         use HandoffEvent::{
-            Cutoff, EligibleAtMark, ReceiptAnswered, RecoverWriting, SessionClosed, WriteFinished,
+            Cutoff, EligibleAtMark, ReadBySession, ReceiptAnswered, RecoverWriting, SessionClosed,
+            WriteFinished,
         };
         use HandoffReceiptState::{Owed, Recorded, Rejected};
 
@@ -196,8 +204,7 @@ impl StateMachine for DirectHandoffMachine {
                 if active != attempt {
                     return Err(TransitionError::Stale);
                 }
-                // messages/D11: a notice written into the session before expiry
-                // is the only way a message becomes Seen.
+                // A notice counts only when it was written before expiry.
                 match outcome {
                     NoticeWriteOutcome::Written { taken_at } if taken_at < state.expires_at => {
                         seen(taken_at)
@@ -230,6 +237,9 @@ impl StateMachine for DirectHandoffMachine {
                 }
             }
             (Writing { .. }, RecoverWriting) => (NotKnown, vec![]),
+            // "inbox to session sent is seen" (owner, messages/D11): the text itself
+            // reached the session, so no notice is owed and expiry does not matter.
+            (Waiting | NotKnown | NotSeen { .. }, ReadBySession { now }) => seen(now),
             (
                 Seen {
                     completed_at,
@@ -262,10 +272,12 @@ impl StateMachine for DirectHandoffMachine {
             ) => {
                 return Err(TransitionError::Stale);
             }
+            // An outstanding attempt keeps its own evidence, and a settled row its answer.
             (
                 Writing { .. } | NotKnown | NotSeen { .. } | NoticeRefused { .. } | Seen { .. },
                 SessionClosed,
             )
+            | (Writing { .. } | NoticeRefused { .. } | Seen { .. }, ReadBySession { .. })
             | (Waiting, RecoverWriting)
             | (Writing { .. }, EligibleAtMark { .. })
             | (NotKnown, EligibleAtMark { .. } | Cutoff { .. } | RecoverWriting)
@@ -296,17 +308,20 @@ impl StateMachine for DirectHandoffMachine {
 
     fn transitions() -> &'static [Transition] {
         const TRANSITIONS: &[Transition] = &[
-            edge("Waiting", "SessionClosed", "NotSeen", true),
+            edge("Waiting", "SessionClosed", "NotSeen", false),
             edge("Waiting", "EligibleAtMark", "Writing", false),
-            edge("Waiting", "EligibleAtMark", "NotSeen", true),
-            edge("Waiting", "Cutoff", "NotSeen", true),
+            edge("Waiting", "EligibleAtMark", "NotSeen", false),
+            edge("Waiting", "Cutoff", "NotSeen", false),
+            edge("Waiting", "ReadBySession", "Seen", false),
             edge("Writing", "Cutoff", "Writing", false),
             edge("Writing", "WriteFinished", "Waiting", false),
-            edge("Writing", "WriteFinished", "NotSeen", true),
+            edge("Writing", "WriteFinished", "NotSeen", false),
             edge("Writing", "WriteFinished", "NoticeRefused", false),
             edge("Writing", "WriteFinished", "Seen", false),
-            edge("Writing", "WriteFinished", "NotKnown", true),
-            edge("Writing", "RecoverWriting", "NotKnown", true),
+            edge("Writing", "WriteFinished", "NotKnown", false),
+            edge("Writing", "RecoverWriting", "NotKnown", false),
+            edge("NotKnown", "ReadBySession", "Seen", false),
+            edge("NotSeen", "ReadBySession", "Seen", false),
             edge("Seen", "ReceiptAnswered", "Seen", true),
             edge("NoticeRefused", "ReceiptAnswered", "NoticeRefused", true),
         ];
