@@ -139,7 +139,7 @@ async fn a_drive_granted_ticket_reaches_the_command_owner_as_itself_and_renames_
     .expect("drive principal");
     let rename = CommandRequest {
         address: session.address().clone(),
-        read_version: switchboard_session_calls::ReadContractVersion::FIRST,
+        read_version: switchboard_session_calls::ReadContractVersion::SERVED,
         request_id: v7(0x5301).parse().expect("request id"),
         display_alias: None,
         sender_sequence: None,

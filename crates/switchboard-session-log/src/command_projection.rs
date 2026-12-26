@@ -446,6 +446,10 @@ async fn apply_command(
                     None,
                 )
                 .await?;
+            if matches!(receipt.action, ReceiptAction::Archive) {
+                sqlx::query("UPDATE session_command_receipts SET archive_request=1 WHERE session_log_id=? AND request_id=?")
+                    .bind(scope.session_log_id).bind(request_id).execute(&mut *scope.connection).await.map_err(SessionLogStoreError::from_sqlx)?;
+            }
             scope.advance_sender(receipt).await
         }
         CommandEvent::Queued {

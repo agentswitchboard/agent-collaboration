@@ -70,15 +70,23 @@ function writeSchemaSource(directory: string): void {
   writeFileSync(join(v1, "client.rs"), `pub enum SessionUpdate {\n${variants.join("\n")}\n}\n`);
 }
 
-function fixture(root: string): ControlPlan {
-  const repository = join(root, "repo");
-  mkdirSync(repository);
-  const router = join(root, "codex-router");
-  writeFileSync(router, "router-binary");
+function writeSchemaPins(repository: string): void {
   writeFileSync(
     join(repository, "Cargo.lock"),
     '[[package]]\nname = "agent-client-protocol-schema"\nversion = "1.9.1"\n',
   );
+  writeFileSync(
+    join(repository, "Cargo.toml"),
+    '[workspace.dependencies]\nagent-client-protocol-schema = { version = "=1.9.1", features = ["unstable_session_fork"] }\n',
+  );
+}
+
+function fixture(root: string): ControlPlan {
+  const repository = join(root, "repo");
+  mkdirSync(repository);
+  writeSchemaPins(repository);
+  const router = join(root, "codex-router");
+  writeFileSync(router, "router-binary");
   const git = (...args: string[]): string =>
     execFileSync("git", ["-C", repository, ...args], { encoding: "utf8" }).trim();
   git("init", "-q");
@@ -95,7 +103,7 @@ function fixture(root: string): ControlPlan {
     "-c",
     `core.hooksPath=${hooks}`,
   ];
-  git(...local, "add", "Cargo.lock");
+  git(...local, "add", "Cargo.lock", "Cargo.toml");
   git(...local, "commit", "-qm", "fixture");
   const sourceHead = git("rev-parse", "HEAD");
   const manifest = join(root, "manifest.json");

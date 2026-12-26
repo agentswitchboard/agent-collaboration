@@ -233,8 +233,8 @@ outbound-tls-peer-test-support = { path = "crates/outbound-tls-peer-test-support
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }
 aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
-agent-client-protocol = "=2.2.0"
-agent-client-protocol-schema = "=1.9.1"
+agent-client-protocol = { version = "=2.2.0", features = ["unstable_session_fork"] }
+agent-client-protocol-schema = { version = "=1.9.1", features = ["unstable_session_fork"] }
 vendor-protocol = { path = "crates/vendor-protocol", version = "0.1.156" }
 croner = { version = "=4.0.0", default-features = false, features = ["jiff"] }
 # Neither jiff line reads the host's zoneinfo or bundles its own database: every zone comes

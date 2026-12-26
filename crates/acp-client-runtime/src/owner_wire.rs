@@ -30,6 +30,7 @@ pub use prompt_terminal::TerminalAdmission;
 use prompt_terminal::{PromptTerminalSender, prompt_terminal_channel};
 pub use turn_quota::{QuotaFuture, TurnQuotaInspector};
 mod writer_reply_signals;
+pub(crate) use writer_reply_signals::WriterReplySignals;
 
 use crate::acp_transport::{
     AcpTransport, CallbackKind, CallbackResolution, SlotEvidence, TransportRefusal, TransportRun,

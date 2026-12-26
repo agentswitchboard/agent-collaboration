@@ -1,0 +1,332 @@
+//! Open the last released registration layout with the archive-generation migration.
+use collaboration_protocol::{
+    EndpointRef, ProviderIdentity, ProviderRequestedPolicy, RouterAccess, SessionRef,
+};
+use sqlx::{
+    Connection, SqliteConnection,
+    migrate::Migrator,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode},
+};
+use std::{borrow::Cow, path::Path};
+use switchboard_session_store::{ProviderOperationStore, ProviderOperationStoreError};
+use switchboard_session_store_contracts::{
+    ProviderRegistrationAttachment, ProviderRegistrationCreator, ProviderRegistrationLaunch,
+    ProviderRegistrationState as State, ProviderSessionBinding, ProviderSessionEnding,
+    ProviderSessionRecord, ProviderSessionResumeInputs, SessionDesiredState, StoredEndCause,
+    StoredHarness, StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
+};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+const SERVICE: &str = "019abcde-f001-7a23-8b45-6789abcdef20";
+const REGISTERED: &str = "019abcde-f001-7a23-8b45-6789abcdef25";
+const FINISHED: &str = "019abcde-f001-7a23-8b45-6789abcdef26";
+const REVOKED: &str = "019abcde-f001-7a23-8b45-6789abcdef27";
+
+// v0.1.256 switchboard-session-store/src/provider_session_registration.rs stores the
+// attachment and launch with snake_case keys. provider_registration_facts.rs supplies
+// the tagged session kind, harness, settlement, cause and canonical millisecond time.
+const ATTACHMENT: &str = r#"{"machine_id":"019abcde-f001-7a23-8b45-6789abcdef21","organization_id":"019abcde-f001-7a23-8b45-6789abcdef22","enrollment_id":"019abcde-f001-7a23-8b45-6789abcdef23","workspace_id":"019abcde-f001-7a23-8b45-6789abcdef24"}"#;
+const LAUNCH: &str = r#"{"agent_program":"claude","session_kind":{"kind":"ordinary"},"creator":{"kind":"router_operator"}}"#;
+const ENDED_FOR_GOOD: &str =
+    r#"{"state":"ended","cause":{"kind":"endedForGood"},"time":"2026-12-23T12:00:00.000Z"}"#;
+const ENDED_REVOKED: &str =
+    r#"{"state":"ended","cause":{"kind":"revoked"},"time":"2026-12-23T12:00:00.000Z"}"#;
+
+async fn write_released_rows(path: &Path) -> TestResult<Vec<i64>> {
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .journal_mode(SqliteJournalMode::Wal),
+    )
+    .await?;
+    let released = Migrator {
+        migrations: Cow::Owned(
+            sqlx::migrate!("./migrations")
+                .iter()
+                .filter(|m| m.version <= 202612230001)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    released.run(&mut db).await?;
+
+    // v0.1.256 provider_session_registration_store.rs writes the phase and clears
+    // the launch on registration or settlement. provider_session_record.rs writes
+    // the unregistered row. Policy and human JSON follow collaboration-protocol/src/
+    // access_contract.rs, provider_conversation_contract.rs and provider_identity.rs.
+    for (id, phase, launch, central, settlement) in [
+        ("launched", Some("launched"), Some(LAUNCH), None, None),
+        (
+            "registered",
+            Some("registered"),
+            None,
+            Some(REGISTERED),
+            None,
+        ),
+        (
+            "finished",
+            Some("ended"),
+            None,
+            Some(FINISHED),
+            Some(ENDED_FOR_GOOD),
+        ),
+        (
+            "revoked",
+            Some("ended"),
+            None,
+            Some(REVOKED),
+            Some(ENDED_REVOKED),
+        ),
+        ("legacy", None, None, None, None),
+        // Deliberate damage: the registered phase requires its Central id.
+        ("damaged", Some("registered"), None, None, None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO provider_session_records (
+                target_service_id, target_endpoint_id, target_session_id, working_directory,
+                requested_policy_json, created_by_json, approver_json, updated_at_ms,
+                requested_mode, registration_phase, registration_attachment_json,
+                registration_launch_json, central_session_id, central_settlement_json
+            ) VALUES (?, 'claude-local', ?, '/fixture/project', '{"access":"write-restricted"}',
+                '{"humanId":"creator"}', '{"humanId":"approver"}', 1798027200000,
+                'default', ?, ?, ?, ?, ?)"#,
+        )
+        .bind(SERVICE)
+        .bind(id)
+        .bind(phase)
+        .bind(phase.map(|_| ATTACHMENT))
+        .bind(launch)
+        .bind(central)
+        .bind(settlement)
+        .execute(&mut db)
+        .await?;
+    }
+    let versions = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+        .fetch_all(&mut db)
+        .await?;
+    db.close().await?;
+    Ok(versions)
+}
+
+fn target(id: &str) -> TestResult<SessionRef> {
+    Ok(SessionRef {
+        endpoint: EndpointRef {
+            service_id: SERVICE.to_owned().try_into()?,
+            endpoint_id: "claude-local".to_owned().try_into()?,
+        },
+        session_id: id.to_owned().try_into()?,
+    })
+}
+
+fn expected_states() -> TestResult<[(&'static str, State); 5]> {
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse()?,
+        organization_id: "019abcde-f001-7a23-8b45-6789abcdef22".parse()?,
+        enrollment_id: "019abcde-f001-7a23-8b45-6789abcdef23".parse()?,
+        workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse()?,
+    };
+    let ended = |id: &str, cause| -> TestResult<State> {
+        Ok(State::Ended {
+            attachment: attachment.clone(),
+            ending: ProviderSessionEnding::Settled {
+                central_session_id: id.parse()?,
+                settlement: StoredSessionSettlement::Ended {
+                    cause,
+                    time: "2026-12-23T12:00:00.000Z".to_owned().try_into()?,
+                },
+            },
+        })
+    };
+    Ok([
+        (
+            "launched",
+            State::Launched {
+                attachment: attachment.clone(),
+                launch: ProviderRegistrationLaunch {
+                    agent_program: StoredHarness::Claude,
+                    creator: ProviderRegistrationCreator::RouterOperator,
+                    session_kind: StoredSessionKind::Ordinary {},
+                },
+            },
+        ),
+        (
+            "registered",
+            State::Registered {
+                attachment: attachment.clone(),
+                binding: ProviderSessionBinding::new(REGISTERED.parse()?),
+            },
+        ),
+        (
+            "finished",
+            ended(FINISHED, StoredEndCause::EndedForGood {})?,
+        ),
+        ("revoked", ended(REVOKED, StoredEndCause::Revoked {})?),
+        ("legacy", State::Legacy),
+    ])
+}
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Report the exact registration or visibility mismatch."
+)]
+async fn released_registrations_keep_their_state_without_inventing_an_archive_generation()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let versions = write_released_rows(&path).await?;
+    assert_eq!(
+        versions,
+        [
+            202609200001,
+            202609240001,
+            202609240002,
+            202609250001,
+            202611170001,
+            202612030001,
+            202612040001,
+            202612110001,
+            202612220001,
+            202612230001,
+        ]
+    );
+    let mut store = ProviderOperationStore::open(&path).await?;
+
+    let damaged = target("damaged")?;
+    assert!(matches!(
+        store.provider_registration_state(&damaged).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    assert!(matches!(
+        store.session_target(&"damaged".parse()?).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+    assert!(matches!(
+        store.session_record(&damaged).await,
+        Err(ProviderOperationStoreError::InvalidRecord)
+    ));
+
+    for (id, expected) in expected_states()? {
+        let target = target(id)?;
+        let desired = if id == "finished" {
+            switchboard_session_store_contracts::SessionDesiredState::Archived
+        } else {
+            switchboard_session_store_contracts::SessionDesiredState::Open
+        };
+        assert_eq!(
+            store.session_desired_state_by_id(&id.parse()?).await?,
+            Some(desired)
+        );
+        assert_eq!(
+            store
+                .session_state_with_closures_by_id(&id.parse()?)
+                .await?,
+            Some((desired, 0))
+        );
+        let readable =
+            matches!(expected, State::Legacy | State::Registered { .. }) || id == "finished";
+        assert_eq!(
+            store.provider_registration_state(&target).await?,
+            Some(expected),
+            "{id}"
+        );
+        let record = ProviderSessionRecord {
+            desired_state: desired,
+            target: target.clone(),
+            antigravity_account_id: None,
+            working_directory: "/fixture/project".to_owned().try_into()?,
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: ProviderIdentity::try_human("creator".into())?,
+            approver: ProviderIdentity::try_human("approver".into())?,
+            updated_at_ms: 1798027200000,
+            resume: ProviderSessionResumeInputs {
+                requested_mode: Some("default".into()),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            store.session_record(&target).await?,
+            readable.then_some(record),
+            "{id}"
+        );
+        assert!(
+            store.archived_session(&id.parse()?).await?.is_none(),
+            "{id}"
+        );
+        assert!(!store.awaiting_settlement(&target).await?, "{id}");
+    }
+    let parent = target("registered")?;
+    let id = "registered".parse()?;
+    let Some(State::Registered {
+        attachment,
+        binding,
+    }) = store.provider_registration_state(&parent).await?
+    else {
+        return Err("missing registered parent".into());
+    };
+    for (state, count) in [
+        (SessionDesiredState::Closed { closed_at_ms: 1 }, 1),
+        (SessionDesiredState::Closed { closed_at_ms: 2 }, 1),
+        (SessionDesiredState::Open, 1),
+        (SessionDesiredState::Closed { closed_at_ms: 3 }, 2),
+        (SessionDesiredState::Open, 2),
+    ] {
+        assert!(
+            store
+                .set_session_desired_state(&parent, state, 1798027200001)
+                .await?
+        );
+        assert_eq!(
+            store.session_state_with_closures_by_id(&id).await?,
+            Some((state, count))
+        );
+    }
+    let generation = workspace_ids::AttachmentGeneration::try_from(7_u64)?;
+    store
+        .save_attachment_generation(
+            &parent,
+            &attachment,
+            &binding.central_session_id,
+            generation,
+            1798027200002,
+        )
+        .await?;
+    let ending = ProviderSessionEnding::Settled {
+        central_session_id: binding.central_session_id,
+        settlement: StoredSessionSettlement::Ended {
+            cause: StoredEndCause::EndedForGood {},
+            time: StoredSessionTime::try_from("2026-12-24T11:20:00.000Z".to_owned())?,
+        },
+    };
+    assert!(
+        store
+            .settle_provider_registration(&parent, &attachment, &ending, 1798027200003)
+            .await?
+    );
+    store.close().await?;
+    let mut reopened = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        reopened.session_state_with_closures_by_id(&id).await?,
+        Some((SessionDesiredState::Archived, 2))
+    );
+    assert_eq!(
+        reopened
+            .session_record(&parent)
+            .await?
+            .ok_or("missing archive")?
+            .desired_state,
+        SessionDesiredState::Archived
+    );
+    let history = reopened
+        .archived_session(&id)
+        .await?
+        .ok_or("missing history")?;
+    assert_eq!((history.target, history.generation), (parent, generation));
+    reopened.close().await?;
+    Ok(())
+}

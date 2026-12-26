@@ -378,6 +378,45 @@ impl EndpointDoorPoolPort for ManagedDoors {
             }
         })
     }
+    fn fork_worker<'a>(
+        &'a self,
+        builder: DoorBuilder,
+        target: &'a SessionRef,
+        operation: &'a OperationId,
+        account: Option<Uuid>,
+    ) -> BoxFuture<'a, DoorResult<(Door, Option<ports::DispatchLease>)>> {
+        Box::pin(async move {
+            if let Some(topology) = self.claude() {
+                let refusal = |error| claude_failure(&error, operation, target);
+                let session = topology.session(target).map_err(refusal)?;
+                let spawner = ClaudeSpawner {
+                    builder: &builder,
+                    topology,
+                    approvals: self.approvals.clone(),
+                };
+                let (door, reservation) = topology
+                    .pool
+                    .fork_worker(&session, &spawner)
+                    .await
+                    .map_err(refusal)?;
+                let lease = reservation
+                    .map(|guard| Box::new(ForkLease { _guard: guard }) as ports::DispatchLease);
+                return Ok((door.0, lease));
+            }
+            let refusal = |error| pool_failure(error, operation, Some(target.clone()));
+            let id = account.ok_or_else(|| refusal(PoolError::Unavailable))?;
+            let pool = self.pool().ok_or_else(|| refusal(PoolError::Unavailable))?;
+            let lease = pool.dispatch_lease(id).await.map_err(refusal)?;
+            let door = self
+                .account_door(builder, id, &lease)
+                .await
+                .map_err(refusal)?;
+            Ok((
+                door,
+                Some(Box::new(Lease { _lease: lease }) as ports::DispatchLease),
+            ))
+        })
+    }
     fn passive<'a>(
         &'a self,
         target: &'a SessionRef,
@@ -518,6 +557,10 @@ impl EndpointDoorPoolPort for ManagedDoors {
         }
     }
 }
+struct ForkLease {
+    _guard: switchboard_account_controller::ReservationGuard,
+}
+impl ports::DispatchLeaseHandle for ForkLease {}
 pub(crate) struct Lease {
     pub(crate) _lease: DispatchLease,
 }

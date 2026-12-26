@@ -40,7 +40,7 @@ async fn request(
                 selector,
                 max_bytes: NonZeroU32::new(bytes).expect("budget"),
                 limit: NonZeroU32::new(count).expect("count"),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

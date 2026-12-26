@@ -322,7 +322,7 @@ fn session_new_response(harness: &RouteHarness, id: u64) -> Value {
             "approver":{"kind":"human","humanId":"owner"}
         },
         "sessionProfile":{"capabilities":{
-            "load":false,"resume":false,"close":false,"list":false,"steer":false,"queue":null,
+            "load":false,"resume":false,"close":false,"list":false,"fork":false,"steer":false,"queue":null,
             "modes":false,"configOptions":false,"elicitation":false,"usage":false,
             "promptContent":{"image":false,"audio":false,"embeddedContext":false},
             "authStatus":{"kind":"notReported"}

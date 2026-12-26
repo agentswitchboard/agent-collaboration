@@ -28,6 +28,7 @@ pub(crate) enum PromptAsk {
 
 /// A new prompt, admitted and checked for order, about to be decided.
 pub(crate) struct NewPrompt {
+    pub(crate) closed_count: u64,
     pub(crate) request_id: String,
     pub(crate) digest: Sha256Hex,
     pub(crate) ask: PromptAsk,
@@ -195,6 +196,7 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
         }
         CommandRefusalCode::PromptTooLarge => CommandNextMove::SendInPieces,
         CommandRefusalCode::RequestIdConflict
+        | CommandRefusalCode::ForkUnavailable
         | CommandRefusalCode::RequestRetired
         | CommandRefusalCode::RequestExpired
         | CommandRefusalCode::StageRetired
@@ -207,7 +209,10 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
         | CommandRefusalCode::SessionClosed
         | CommandRefusalCode::SessionArchived
         | CommandRefusalCode::PermissionWithdrawn
+        | CommandRefusalCode::ForkRefused
         | CommandRefusalCode::ForkUnsupported
+        | CommandRefusalCode::CompactUnsupported
+        | CommandRefusalCode::SessionEnded
         | CommandRefusalCode::RewindUnsupported
         | CommandRefusalCode::EmptyTitle
         | CommandRefusalCode::AgentRenameUnsupported

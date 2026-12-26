@@ -174,14 +174,19 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
         command: SavedSessionCommand,
     ) -> Result<(), ConversationOperationFailure> {
-        let record = self
+        let state = self
             .within_admission(deadline, operation, Some(target), async {
-                self.inner.store.lock().await.session_record(target).await
+                self.inner
+                    .store
+                    .lock()
+                    .await
+                    .session_state_for_target(target)
+                    .await
             })
             .await?
             .map_err(|_| unavailable_failure(operation.clone(), Some(target.clone())))?;
-        if let Some(record) = record {
-            if let Err(reason) = record.desired_state.authorize(command) {
+        if let Some((state, _)) = state {
+            if let Err(reason) = state.authorize(command) {
                 return Err(failure(
                     match reason {
                         SessionCommandRefusal::Closed => {

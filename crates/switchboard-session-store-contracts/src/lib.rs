@@ -23,5 +23,7 @@ pub use provider_session_registration::{
     StoredSessionKind, StoredSessionSettlement, StoredSessionTime,
 };
 pub use session_command_gate::{SavedSessionCommand, SessionCommandRefusal, SessionDesiredState};
-pub use session_store::{SessionStore, SessionStoreGuard, SessionStoreReadPort, StoreFuture};
+pub use session_store::{
+    ArchivedSession, SessionStore, SessionStoreGuard, SessionStoreReadPort, StoreFuture,
+};
 pub use session_store_error::SessionStoreError;

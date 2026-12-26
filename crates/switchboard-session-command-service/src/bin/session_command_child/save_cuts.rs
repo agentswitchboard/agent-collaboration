@@ -44,7 +44,8 @@ pub fn follow_step(step: CommandStep) {
         | CommandStep::QueueRecordingFailed
         | CommandStep::TitleFlushed
         | CommandStep::ForkAnswered
-        | CommandStep::ForkRegistered => {}
+        | CommandStep::ForkRegistered
+        | CommandStep::ForkReceiptChecked => {}
     }
 }
 

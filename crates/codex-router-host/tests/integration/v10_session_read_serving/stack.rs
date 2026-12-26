@@ -99,6 +99,7 @@ pub(super) enum Exposure {
 pub(super) enum StackSessions {
     Saved,
     SavedAndLiveAgent,
+    DailyCommands,
     InteractiveOnly,
 }
 
@@ -222,6 +223,10 @@ impl V10Stack {
         Self::start_with_sessions(Exposure::LoopbackOnly, StackSessions::SavedAndLiveAgent).await
     }
 
+    pub(super) async fn start_daily() -> Self {
+        Self::start_with_sessions(Exposure::LoopbackOnly, StackSessions::DailyCommands).await
+    }
+
     async fn start_with_sessions(exposure: Exposure, sessions: StackSessions) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let mut stack = Self::prepare_sessions(exposure, sessions, clock).await;
@@ -244,7 +249,13 @@ impl V10Stack {
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .expect("private root");
-        let (enrolled, machine) = enroll_mac(&central, root.path(), clock.clone(), None).await;
+        let (enrolled, machine) = enroll_mac(
+            &central,
+            root.path(),
+            clock.clone(),
+            matches!(sessions, StackSessions::DailyCommands).then(|| OWNER.parse().expect("owner")),
+        )
+        .await;
         Self::prepare(exposure, sessions, clock, central, root, enrolled, machine).await
     }
 
@@ -299,7 +310,9 @@ impl V10Stack {
                 .seed_interactive_only(&collaboration, &service_id, clock.as_ref())
                 .await
                 .expect("interactive credential without a provider record"),
-            StackSessions::Saved | StackSessions::SavedAndLiveAgent => seed_registered_session(
+            StackSessions::Saved
+            | StackSessions::SavedAndLiveAgent
+            | StackSessions::DailyCommands => seed_registered_session(
                 &collaboration,
                 &service_id,
                 SEEDED_SESSION,
@@ -346,8 +359,11 @@ impl V10Stack {
             owner_human,
             proofs,
             tailscale,
-            live_agent: matches!(sessions, StackSessions::SavedAndLiveAgent)
-                .then(|| root.path().join("agent-receipt")),
+            live_agent: match sessions {
+                StackSessions::DailyCommands => Some(root.path().join("daily-commands")),
+                StackSessions::SavedAndLiveAgent => Some(root.path().join("agent-receipt")),
+                _ => None,
+            },
             _root: root,
         }
     }
@@ -445,7 +461,12 @@ impl V10Stack {
                 vec![
                     BEHAVIOR_AGENT.to_owned(),
                     receipt.display().to_string(),
-                    "lifecycle".to_owned(),
+                    if receipt.ends_with("daily-commands") {
+                        "daily-commands"
+                    } else {
+                        "lifecycle"
+                    }
+                    .to_owned(),
                 ],
             )
             .expect("live agent launch");
@@ -594,7 +615,7 @@ impl V10Stack {
     pub(super) async fn inspect(&self, credential: Option<&str>) -> ReadAnswer {
         let request = InspectRequest {
             address: self.address(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         };
         self.reader
             .call(

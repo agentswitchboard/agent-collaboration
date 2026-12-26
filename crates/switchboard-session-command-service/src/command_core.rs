@@ -129,6 +129,8 @@ pub(crate) struct OwnerState {
     pub(crate) stages: BTreeMap<String, Stage>,
     /// A release renews only the sender's entries, and only until restart.
     pub(crate) renewals: BTreeMap<String, switchboard_session_log::QueuedAuthority>,
+    /// A restart begins with a paused queue and no observation yet.
+    pub(crate) closures_seen: Option<u64>,
     pub(crate) authority_wait: Option<AuthorityWait>,
 }
 
@@ -189,6 +191,8 @@ pub(crate) struct UnrecordedStop {
 }
 
 pub(crate) struct CommandCore {
+    pub(crate) fork_tasks: tokio_util::task::TaskTracker,
+    pub(crate) fork_stop: tokio_util::sync::CancellationToken,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) directory: Arc<dyn ReadSessionDirectory>,
     pub(crate) gate: Arc<RevocationGate>,
@@ -209,7 +213,9 @@ pub(crate) struct CommandCore {
 }
 
 /// A command for a session the caller may act on, admitted in the one order.
+#[derive(Clone)]
 pub(crate) struct Admitted {
+    pub(crate) generation: workspace_ids::AttachmentGeneration,
     pub(crate) log_key: SessionLogKey,
     pub(crate) head: SessionLogHead,
     pub(crate) fence: ReleaseFence,
@@ -232,8 +238,13 @@ pub(crate) const READ_AND_DRIVE: &[WorkspaceSessionPermission] = &[
 ];
 
 impl CommandCore {
-    pub(crate) fn new(parts: CommandServiceParts) -> Self {
+    pub(crate) fn new(
+        parts: CommandServiceParts,
+        fork_stop: tokio_util::sync::CancellationToken,
+    ) -> Self {
         Self {
+            fork_tasks: tokio_util::task::TaskTracker::new(),
+            fork_stop,
             writer: parts.writer,
             directory: parts.directory,
             gate: parts.gate,
@@ -300,17 +311,22 @@ impl CommandCore {
         version: ReadContractVersion,
         needed: &[WorkspaceSessionPermission],
     ) -> Result<Admitted, NotAdmitted> {
-        if version != ReadContractVersion::FIRST || address.machine_id != self.machine_id {
+        if !version.is_served() || address.machine_id != self.machine_id {
             return Err(NotAdmitted::Refused);
         }
         if !self.writer.readiness().is_ready() {
             return Err(NotAdmitted::Unavailable(UnavailableReason::Recovering));
         }
-        let entry = self
-            .directory
-            .locate(&address.session_id)
-            .await
-            .ok_or(NotAdmitted::Refused)?;
+        let (entry, history_only) = match self.directory.locate(&address.session_id).await {
+            Some(entry) => (entry, false),
+            None => (
+                self.directory
+                    .history(&address.session_id)
+                    .await
+                    .ok_or(NotAdmitted::Refused)?,
+                true,
+            ),
+        };
         let head = match self.writer.head(&entry.log_key).await {
             Ok(Some(head)) => head,
             Ok(None) => return Err(NotAdmitted::Refused),
@@ -320,6 +336,12 @@ impl CommandCore {
                 ));
             }
         };
+        // A live log can have been bound since its directory entry was created.
+        // History alone requires a matching, nonempty archived workspace.
+        if history_only && (entry.workspace_id.is_none() || entry.workspace_id != head.workspace_id)
+        {
+            return Err(NotAdmitted::Refused);
+        }
         let fence =
             authorize_session_for(principal, head.workspace_id.as_ref(), &self.gate, needed)
                 .ok_or(NotAdmitted::Refused)?;
@@ -327,6 +349,7 @@ impl CommandCore {
             return Err(NotAdmitted::Refused);
         }
         Ok(Admitted {
+            generation: entry.attachment_generation,
             log_key: entry.log_key,
             head,
             fence,

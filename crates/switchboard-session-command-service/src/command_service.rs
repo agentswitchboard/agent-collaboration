@@ -10,15 +10,13 @@ use switchboard_session_calls::{
     FinalizeStageRequest, INLINE_PROMPT_MAX_BYTES, PromptPart, RequestStatusRequest,
     RequestStatusResponse, StageResponse,
 };
-use switchboard_session_log::{AdmittedPart, QueueChangeKind, SessionLogKey};
-use switchboard_session_payloads::{
-    CommandReceiptState, CommandRefusalCode, Item, ItemOrder, Sha256Hex, TurnId,
-};
+use switchboard_session_log::{AdmittedPart, QueueChangeKind};
+use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
-use tokio_util::sync::CancellationToken;
+#[path = "command_decision.rs"]
+mod command_decision;
 use workspace_ids::SessionReadAddress;
 
-use crate::agent_output_correlation::{RecordedPlacement, steered_into};
 use crate::command_core::{
     Admitted, CommandCore, CommandServiceParts, DRIVE, NotAdmitted, OwnerState, READ_AND_DRIVE,
 };
@@ -45,131 +43,25 @@ struct NewRequest<'request> {
 impl SessionCommandService {
     #[must_use]
     pub fn new(parts: CommandServiceParts) -> Self {
+        Self::with_shutdown(parts, tokio_util::sync::CancellationToken::new())
+    }
+
+    /// Cancel forks as soon as the Host starts shutting down, before joining callers.
+    #[must_use]
+    pub fn with_shutdown(
+        parts: CommandServiceParts,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> Self {
         Self {
-            core: Arc::new(CommandCore::new(parts)),
+            core: Arc::new(CommandCore::new(parts, shutdown.child_token())),
         }
     }
 
-    /// The hub saw `turn_id` end in `session`: a stop it settles parks the queue (D37), an
-    /// ordinary end runs the next waiting prompt (R66).
-    pub async fn turn_ended(&self, session: &SessionLogKey, turn_id: &TurnId) {
-        let owner = self.core.owner(session);
-        let mut state = owner.lock().await;
-        self.core.turn_ended(&mut state, session, turn_id).await;
-    }
-
-    /// Runs the next waiting prompt if it may run now, as after recording caught up (D41).
-    pub async fn dispatch_waiting(&self, session: &SessionLogKey) {
-        let owner = self.core.owner(session);
-        let mut state = owner.lock().await;
-        self.dispatch_waiting_locked(&mut state, session).await;
-    }
-
-    pub(crate) async fn dispatch_waiting_locked(
-        &self,
-        state: &mut OwnerState,
-        session: &SessionLogKey,
-    ) {
-        // A lagged watcher may have missed the fenced turn's end. Only a
-        // snapshot naming a different turn (or idle) proves it has settled.
-        if let Some(turn) = state.stop_fence.clone() {
-            if self
-                .core
-                .agent
-                .live_state(session)
-                .await
-                .is_some_and(|live| live.running_turn() != Some(&turn))
-            {
-                self.core.turn_ended(state, session, &turn).await;
-            }
-            return;
-        }
-        self.core
-            .dispatch_queue(state, session, crate::command_values::QueueTrigger::Next)
-            .await;
-    }
-
-    /// The agent's first output carrying `request_id` arrived (R62).
-    pub async fn agent_output_seen(&self, session: &SessionLogKey, request_id: &str) {
-        let owner = self.core.owner(session);
-        let _state = owner.lock().await;
-        self.core.output_seen(session, request_id).await;
-    }
-
-    /// The agent's own output was placed at `place` on `turn_id` (R62): every placed prompt
-    /// it is the first answering output of is seen at the agent. Placement alone never is.
-    pub async fn agent_output_placed(
-        &self,
-        session: &SessionLogKey,
-        turn_id: &TurnId,
-        place: ItemOrder,
-    ) {
-        for request_id in self
-            .core
-            .outputs
-            .agent_output(session, turn_id, place.get())
-        {
-            self.agent_output_seen(session, &request_id).await;
-        }
-    }
-
-    /// The hub's typed view of `session` was attached anew holding `view`, the first time in
-    /// this Router run or after a reset (R62). Every prompt the log still reads as placed is
-    /// awaited again, so one placed before a restart is seen at its first answering output
-    /// after it, and every awaited steer is anchored to the view's new numbering. Call it
-    /// before telling the owner any output the view holds. When the log cannot be read, only
-    /// the prompts already awaited in this run are anchored again.
-    pub async fn agent_output_attached(&self, session: &SessionLogKey, view: &[Item]) {
-        let recorded = self
-            .core
-            .writer
-            .placed_unseen_prompts(session)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|prompt| RecordedPlacement {
-                steered: steered_into(&prompt.verb, &prompt.turn_id),
-                request_id: prompt.request_id,
-                turn: prompt.turn_id,
-                user_item: prompt.user_item_id,
-            })
-            .collect();
-        let places = view
-            .iter()
-            .map(|item| (item.id.clone(), item.order.get()))
-            .collect::<Vec<_>>();
-        self.core.outputs.view_attached(session, recorded, &places);
-    }
-
-    /// Publishes every title Central's list does not yet match (R75).
-    pub async fn publish_pending_titles(&self) {
-        self.core.publish_pending_titles().await;
-    }
-
-    /// Retries unmatched titles on the injected clock until shutdown (R75).
-    pub async fn run_title_publisher(self, shutdown: CancellationToken) {
-        loop {
-            self.core.publish_pending_titles().await;
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => return,
-                () = self.core.clock.sleep_for(self.core.limits.title_retry_interval) => {}
-            }
-        }
-    }
-
-    /// Sweeps expired stages from every session on the injected clock until shutdown, so an
-    /// abandoned stage's room and body are given back though nobody calls on it again
-    /// (R60, M19).
-    pub async fn run_stage_sweeper(self, shutdown: CancellationToken) {
-        loop {
-            self.core.sweep_expired_stages();
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => return,
-                () = self.core.clock.sleep_for(self.core.limits.stage_sweep_interval) => {}
-            }
-        }
+    /// Stop and drain outstanding forks before the Host releases its providers and writer.
+    pub async fn stop_forks(&self) {
+        self.core.fork_stop.cancel();
+        self.core.fork_tasks.close();
+        self.core.fork_tasks.wait().await;
     }
 
     async fn admitted(
@@ -315,174 +207,6 @@ impl SessionCommandService {
         }
         None
     }
-
-    async fn decide(
-        &self,
-        state: &mut OwnerState,
-        admitted: &Admitted,
-        request: CommandRequest,
-    ) -> CommandEnding {
-        let request_id = request.request_id.to_string();
-        let digest = command_digest(&request);
-        if let Some(answer) = self.repeat(state, admitted, &request_id, &digest).await {
-            return answer;
-        }
-        // The Host command adapter has no native fork. Preserve its capability
-        // answer without loading or writing to the saved original (D217).
-        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
-            return unrecorded(match (reason, &request.action) {
-                (
-                    CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived,
-                    CommandAction::ForkSession { .. },
-                ) => CommandRefusalCode::ForkUnsupported,
-                _ => reason,
-            });
-        }
-        let is_prompt = matches!(
-            request.action,
-            CommandAction::AutoPrompt { .. }
-                | CommandAction::ExplicitStart { .. }
-                | CommandAction::ExplicitSteer { .. }
-                | CommandAction::QueuePrompt { .. }
-        );
-        let new = NewRequest {
-            request_id: &request_id,
-            digest: &digest,
-            expires_at_ms: request.expires_at_ms,
-            sender_sequence: request
-                .sender_sequence
-                .filter(|_| is_prompt)
-                .map(std::num::NonZeroU64::get),
-            accepted_while_behind: matches!(request.action, CommandAction::InterruptTurn { .. }),
-        };
-        if let Some(refused) = self.admit_new(admitted, &new).await {
-            return refused;
-        }
-        let core = &self.core;
-        let prompt = |parts: Vec<PromptPart>,
-                      settings: Option<switchboard_session_calls::PromptSettings>,
-                      ask| {
-            let encoded_bytes = parts
-                .iter()
-                .map(|PromptPart::Text { text }| text.len())
-                .sum::<usize>();
-            let settings =
-                settings.unwrap_or_else(switchboard_session_calls::PromptSettings::unchanged);
-            NewPrompt {
-                request_id: request_id.clone(),
-                digest: digest.clone(),
-                ask,
-                parts: parts
-                    .into_iter()
-                    .map(|PromptPart::Text { text }| AdmittedPart::Text { text })
-                    .collect(),
-                model: settings.model,
-                mode: settings.mode,
-                display_alias: request.display_alias.clone(),
-                sender_sequence: new.sender_sequence,
-                expires_at_ms: request.expires_at_ms,
-                encoded_bytes,
-            }
-        };
-        let new_prompt = match request.action.clone() {
-            CommandAction::AutoPrompt { parts, settings } => {
-                Some(prompt(parts, Some(settings), PromptAsk::Auto))
-            }
-            CommandAction::ExplicitStart {
-                parts,
-                settings,
-                expected_idle_state,
-            } => Some(prompt(
-                parts,
-                Some(settings),
-                PromptAsk::Start(expected_idle_state),
-            )),
-            CommandAction::ExplicitSteer {
-                parts,
-                target_turn_id,
-            } => Some(prompt(parts, None, PromptAsk::Steer(target_turn_id))),
-            CommandAction::QueuePrompt { parts, settings } => {
-                Some(prompt(parts, Some(settings), PromptAsk::Queue))
-            }
-            _ => None,
-        };
-        if let Some(new_prompt) = new_prompt {
-            if new_prompt.encoded_bytes > INLINE_PROMPT_MAX_BYTES {
-                return unrecorded(CommandRefusalCode::PromptTooLarge);
-            }
-            return core.decide_prompt(state, admitted, new_prompt).await;
-        }
-        let named =
-            |target: workspace_ids::RequestId, version: std::num::NonZeroU32, change| EntryChange {
-                target,
-                expected_version: version.get(),
-                change,
-            };
-        match request.action {
-            CommandAction::SendQueuedNow {
-                target_request_id,
-                expected_version,
-            } => {
-                let change = named(
-                    target_request_id,
-                    expected_version,
-                    QueueChangeKind::SendNow,
-                );
-                core.change_entry(state, admitted, &request_id, &digest, change)
-                    .await
-            }
-            CommandAction::DeleteQueued {
-                target_request_id,
-                expected_version,
-            } => {
-                let change = named(target_request_id, expected_version, QueueChangeKind::Delete);
-                core.change_entry(state, admitted, &request_id, &digest, change)
-                    .await
-            }
-            CommandAction::PullBackQueued {
-                target_request_id,
-                expected_version,
-            } => {
-                let change = named(
-                    target_request_id,
-                    expected_version,
-                    QueueChangeKind::PullBack,
-                );
-                core.change_entry(state, admitted, &request_id, &digest, change)
-                    .await
-            }
-            CommandAction::ResumeQueue => {
-                core.resume_queue(state, admitted, &request_id, &digest)
-                    .await
-            }
-            CommandAction::InterruptTurn { target_turn_id } => {
-                core.interrupt(state, admitted, &request_id, &digest, &target_turn_id)
-                    .await
-            }
-            CommandAction::RenameSession { title } => {
-                core.rename(admitted, &request_id, &digest, &title).await
-            }
-            CommandAction::ForkSession { cut_item_id } => {
-                core.fork(admitted, &request_id, &digest, cut_item_id.as_ref())
-                    .await
-            }
-            CommandAction::RewindSession => {
-                core.refuse(
-                    admitted,
-                    &request_id,
-                    &digest,
-                    CommandRefusalCode::RewindUnsupported,
-                )
-                .await
-            }
-            CommandAction::AutoPrompt { .. }
-            | CommandAction::ExplicitStart { .. }
-            | CommandAction::ExplicitSteer { .. }
-            | CommandAction::QueuePrompt { .. } => {
-                unrecorded(CommandRefusalCode::ContentUnsupported)
-            }
-        }
-    }
 }
 
 fn answered(
@@ -497,8 +221,11 @@ fn answered(
     }
 }
 
-impl SessionCommandPort for SessionCommandService {
-    async fn submit_command(
+#[path = "command_reply_boundary.rs"]
+mod command_reply_boundary;
+
+impl SessionCommandService {
+    async fn submit_command_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: CommandRequest,
@@ -519,14 +246,14 @@ impl SessionCommandPort for SessionCommandService {
             Err(response) => return *response,
         };
         let owner = self.core.owner(&admitted.log_key);
-        let mut state = owner.lock().await;
+        let state = owner.lock_owned().await;
         let address = request.address.clone();
         let request_id = request.request_id.clone();
-        let ending = self.decide(&mut state, &admitted, request).await;
+        let ending = self.decide(state, &admitted, request).await;
         answered(&address, request_id, ending)
     }
 
-    async fn begin_stage(
+    async fn begin_stage_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: BeginStageRequest,
@@ -562,7 +289,12 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
         }
-        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+        if let Err(reason) = self
+            .core
+            .agent
+            .check_saved_state(&admitted.log_key, stage_command(&request.verb))
+            .await
+        {
             return command(unrecorded(reason));
         }
         // R60: an open stage binds its request id to its sender and manifest. The same begin
@@ -594,7 +326,7 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
-    async fn append_stage_piece(
+    async fn append_stage_piece_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: AppendStagePieceRequest,
@@ -621,7 +353,12 @@ impl SessionCommandPort for SessionCommandService {
             .get(request.stage_id.as_str())
             .map(crate::command_values::Stage::expires_at_ms);
         if let Some(request_id) = request_id.as_ref()
-            && let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await
+            && let Some(stage) = state.stages.get(request.stage_id.as_str())
+            && let Err(reason) = self
+                .core
+                .agent
+                .check_saved_state(&admitted.log_key, stage_command(&stage.manifest.verb))
+                .await
         {
             return StageResponse::Command {
                 response: answered(&request.address, request_id.clone(), unrecorded(reason)),
@@ -659,7 +396,7 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
-    async fn finalize_stage(
+    async fn finalize_stage_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: FinalizeStageRequest,
@@ -681,6 +418,7 @@ impl SessionCommandPort for SessionCommandService {
         };
         let request_text = request_id.to_string();
         let digest = stage.digest();
+        let command_kind = stage_command(&stage.manifest.verb);
         // R69: the stage's own sequence and expiry are checked under the owner before the
         // stage is consumed, as an inline prompt's are.
         let sender_sequence = stage
@@ -709,9 +447,15 @@ impl SessionCommandPort for SessionCommandService {
             self.core.take_stage(&mut state, request.stage_id.as_str());
             return answered(&request.address, request_id, answer);
         }
-        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
-            return answered(&request.address, request_id, unrecorded(reason));
-        }
+        let closed_count = match self
+            .core
+            .agent
+            .check_saved_state(&admitted.log_key, command_kind)
+            .await
+        {
+            Ok((_, count)) => count,
+            Err(reason) => return answered(&request.address, request_id, unrecorded(reason)),
+        };
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             // Out of order keeps the stage, so the sender sends the missing prompt first and
             // finalizes again before it expires; a refusal on record spends the request id,
@@ -729,7 +473,7 @@ impl SessionCommandPort for SessionCommandService {
         }
         let ending = match self
             .core
-            .finalize_stage(&mut state, &admitted, &request.stage_id)
+            .finalize_stage(&mut state, &admitted, &request.stage_id, closed_count)
             .await
         {
             Ok(ending) => ending,
@@ -738,7 +482,7 @@ impl SessionCommandPort for SessionCommandService {
         answered(&request.address, request_id, ending)
     }
 
-    async fn cancel_stage(
+    async fn cancel_stage_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: CancelStageRequest,
@@ -771,7 +515,7 @@ impl SessionCommandPort for SessionCommandService {
         }
     }
 
-    async fn query_request_status(
+    async fn query_request_status_inner(
         &self,
         principal: &VerifiedReadPrincipal,
         request: RequestStatusRequest,
@@ -804,17 +548,13 @@ impl SessionCommandPort for SessionCommandService {
             None => RequestStatusResponse::Refused,
         }
     }
+}
 
-    /// The reply as prepared: a server that sends it over a network hands it over through
-    /// [`SessionCommandService::read_body_range_guarded`]'s barrier instead.
-    async fn read_body_range(
-        &self,
-        principal: &VerifiedReadPrincipal,
-        request: BodyRangeRequest,
-    ) -> BodyRangeResponse {
-        self.read_body_range_guarded(principal, request)
-            .await
-            .into_parts()
-            .0
+fn stage_command(verb: &switchboard_session_calls::StagedVerb) -> crate::SavedSessionCommand {
+    use switchboard_session_calls::StagedVerb;
+    match verb {
+        StagedVerb::Auto | StagedVerb::ExplicitStart { .. } => crate::SavedSessionCommand::Prompt,
+        StagedVerb::ExplicitSteer { .. } => crate::SavedSessionCommand::Steer,
+        StagedVerb::Queue => crate::SavedSessionCommand::Queue,
     }
 }

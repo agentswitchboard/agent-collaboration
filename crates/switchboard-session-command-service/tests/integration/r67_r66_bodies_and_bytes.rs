@@ -61,7 +61,7 @@ async fn stage_body(
             principal,
             BeginStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id: request_id.clone(),
                 display_alias: Some("row-staged".into()),
                 sender_sequence: None,
@@ -91,7 +91,7 @@ async fn stage_body(
             principal,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset: 0,
                 piece: body.to_owned(),
@@ -108,7 +108,7 @@ async fn stage_body(
             principal,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )
@@ -132,7 +132,7 @@ async fn read_whole_body(
             principal,
             BodyRangeRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 blob_id: blob_id.clone(),
                 offset: 0,
                 max_bytes: NonZeroU32::new(4096).expect("positive"),
@@ -593,5 +593,65 @@ async fn every_sessions_waiting_prompts_together_stay_under_the_global_cap() {
         rig.writer.total_waiting_bytes().await.expect("total"),
         4096,
         "only the first session's two bodies wait"
+    );
+}
+
+#[tokio::test]
+async fn archive_releases_a_queued_body_only_after_its_failure_is_durable() {
+    use sqlx::Connection as _;
+    let rig = Rig::open().await;
+    let who = driver(person(1), &workspace(1));
+    let session = rig.add_session("archived", Some(&workspace(1))).await;
+    rig.agent.begin_turn("busy".parse().expect("turn"));
+    let (id, answer) = stage(&rig, &who, &session, &two_kib_body(1)).await;
+    assert!(matches!(answer, CommandEnding::Queued { .. }));
+    let blob = waiting_body(&rig, &session).await;
+    let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
+        .await
+        .expect("open");
+    sqlx::query("CREATE TRIGGER require_saved_ending BEFORE UPDATE OF released ON session_body_blobs
+       WHEN NEW.released=1 AND NOT EXISTS (SELECT 1 FROM session_command_receipts
+       WHERE session_log_id=NEW.session_log_id AND request_id=NEW.request_id AND receipt_state='failedBeforeEffect')
+       BEGIN SELECT RAISE(ABORT, 'release before ending'); END").execute(&mut conn).await.expect("guard");
+    conn.close().await.expect("close");
+    rig.central.refuse_registrations(true);
+    let archive = || {
+        rig.command(
+            &session,
+            &rig.new_request_id(),
+            CommandAction::ArchiveSession,
+        )
+    };
+    assert!(matches!(
+        rig.ending(&who, archive()).await,
+        CommandEnding::MayHaveHappened { .. }
+    ));
+    assert!(matches!(
+        rig.writer
+            .read_body_blob(&session.key, &blob, 0, None)
+            .await
+            .expect("read"),
+        BodyBlobRead::Bytes { .. }
+    ));
+    rig.central.refuse_registrations(false);
+    assert!(matches!(
+        rig.ending(&who, archive()).await,
+        CommandEnding::Archived { .. }
+    ));
+    assert_eq!(
+        rig.writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .expect("read")
+            .expect("receipt")
+            .refusal,
+        Some(CommandRefusalCode::SessionArchived)
+    );
+    assert_eq!(
+        rig.writer
+            .read_body_blob(&session.key, &blob, 0, None)
+            .await
+            .expect("read"),
+        BodyBlobRead::Released
     );
 }

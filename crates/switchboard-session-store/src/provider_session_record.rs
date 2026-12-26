@@ -279,6 +279,56 @@ impl ProviderOperationStore {
         Ok(())
     }
 
+    /// Work admission preserves the exact record's visibility and validation
+    /// while reading closure and settlement information in the same snapshot.
+    pub async fn session_state_for_target(
+        &mut self,
+        target: &SessionRef,
+    ) -> Result<Option<(SessionDesiredState, u64)>, ProviderOperationStoreError> {
+        let service = String::from(target.endpoint.service_id.clone());
+        let endpoint = String::from(target.endpoint.endpoint_id.clone());
+        let id = String::from(target.session_id.clone());
+        let Some(row) = sqlx::query_file!(
+            "src/queries/session_state_for_target.sql",
+            service,
+            endpoint,
+            id
+        )
+        .fetch_optional(&mut self.connection)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let (state, count) = session_desired_state::decode_work_state(
+            &row.desired_state,
+            row.closed_at_ms,
+            row.closed_count,
+            row.registration_phase.as_deref(),
+            row.attachment_generation,
+        )?;
+        let record = ExactSessionRow {
+            desired_state: row.desired_state,
+            closed_at_ms: row.closed_at_ms,
+            working_directory: row.working_directory,
+            requested_policy_json: row.requested_policy_json,
+            created_by_json: row.created_by_json,
+            approver_json: row.approver_json,
+            updated_at_ms: row.updated_at_ms,
+            requested_mode: row.requested_mode,
+            work_roots_json: row.work_roots_json,
+            scratch_folder: row.scratch_folder,
+            antigravity_account_id: row.antigravity_account_id,
+            registration_phase: row.registration_phase,
+            registration_attachment_json: row.registration_attachment_json,
+            registration_launch_json: row.registration_launch_json,
+            central_session_id: row.central_session_id,
+            central_settlement_json: row.central_settlement_json,
+        };
+        Ok(record
+            .decode(target, state, self.registration_read_scope.as_ref())?
+            .map(|record| (record.desired_state, count)))
+    }
+
     pub async fn session_record(
         &mut self,
         target: &SessionRef,
@@ -286,7 +336,7 @@ impl ProviderOperationStore {
         let target_service_id = String::from(target.endpoint.service_id.clone());
         let target_endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let target_session_id = String::from(target.session_id.clone());
-        let row = sqlx::query!(
+        let row = sqlx::query_as!(ExactSessionRow,
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
                     desired_state,closed_at_ms,
                     requested_mode,work_roots_json,scratch_folder,antigravity_account_id,
@@ -302,46 +352,7 @@ impl ProviderOperationStore {
         .await?;
         let Some(row) = row else { return Ok(None) };
         let desired_state = decode_desired_state(&row.desired_state, row.closed_at_ms)?;
-        if !(StoredProviderRegistration {
-            registration_phase: row.registration_phase,
-            registration_attachment_json: row.registration_attachment_json,
-            registration_launch_json: row.registration_launch_json,
-            central_session_id: row.central_session_id,
-            central_settlement_json: row.central_settlement_json,
-        })
-        .allows_session_read(target, self.registration_read_scope.as_ref())?
-        {
-            return Ok(None);
-        }
-        let record = {
-            let working_directory = ProviderWorkingDirectory::try_from(row.working_directory)
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
-            let requested_policy = serde_json::from_str(&row.requested_policy_json)
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
-            let created_by = serde_json::from_str(&row.created_by_json)
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
-            let approver = serde_json::from_str(&row.approver_json)
-                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
-            let record = ProviderSessionRecord {
-                desired_state,
-                antigravity_account_id: decode_pin(row.antigravity_account_id)?,
-                target: target.clone(),
-                working_directory,
-                requested_policy,
-                created_by,
-                approver,
-                updated_at_ms: row.updated_at_ms,
-                resume: StoredResumeInputs {
-                    requested_mode: row.requested_mode,
-                    work_roots_json: row.work_roots_json,
-                    scratch_folder: row.scratch_folder,
-                }
-                .decode()?,
-            };
-            record.validate()?;
-            record
-        };
-        Ok(Some(record))
+        row.decode(target, desired_state, self.registration_read_scope.as_ref())
     }
 
     /// The durable provider inventory is the source for every front door's
@@ -384,6 +395,75 @@ impl ProviderOperationStore {
             tracing::error!(agent_program = ?target_endpoint_id, count, ?skipped_ids, "skipping unreadable provider sessions");
         }
         Ok(sessions)
+    }
+}
+
+struct ExactSessionRow {
+    desired_state: String,
+    closed_at_ms: Option<i64>,
+    working_directory: String,
+    requested_policy_json: String,
+    created_by_json: String,
+    approver_json: String,
+    updated_at_ms: i64,
+    requested_mode: Option<String>,
+    work_roots_json: Option<String>,
+    scratch_folder: Option<String>,
+    antigravity_account_id: Option<String>,
+    registration_phase: Option<String>,
+    registration_attachment_json: Option<String>,
+    registration_launch_json: Option<String>,
+    central_session_id: Option<String>,
+    central_settlement_json: Option<String>,
+}
+
+impl ExactSessionRow {
+    fn decode(
+        self,
+        target: &SessionRef,
+        desired_state: SessionDesiredState,
+        scope: Option<&crate::provider_session_registration::RegistrationReadScope>,
+    ) -> Result<Option<ProviderSessionRecord>, ProviderOperationStoreError> {
+        if !(StoredProviderRegistration {
+            registration_phase: self.registration_phase,
+            registration_attachment_json: self.registration_attachment_json,
+            registration_launch_json: self.registration_launch_json,
+            central_session_id: self.central_session_id,
+            central_settlement_json: self.central_settlement_json,
+        })
+        .allows_session_read(target, scope)?
+        {
+            return Ok(None);
+        }
+        let record = {
+            let working_directory = ProviderWorkingDirectory::try_from(self.working_directory)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+            let requested_policy = serde_json::from_str(&self.requested_policy_json)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+            let created_by = serde_json::from_str(&self.created_by_json)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+            let approver = serde_json::from_str(&self.approver_json)
+                .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
+            let record = ProviderSessionRecord {
+                desired_state,
+                antigravity_account_id: decode_pin(self.antigravity_account_id)?,
+                target: target.clone(),
+                working_directory,
+                requested_policy,
+                created_by,
+                approver,
+                updated_at_ms: self.updated_at_ms,
+                resume: StoredResumeInputs {
+                    requested_mode: self.requested_mode,
+                    work_roots_json: self.work_roots_json,
+                    scratch_folder: self.scratch_folder,
+                }
+                .decode()?,
+            };
+            record.validate()?;
+            record
+        };
+        Ok(Some(record))
     }
 }
 

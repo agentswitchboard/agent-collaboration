@@ -8,6 +8,7 @@ use super::{
 };
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{EndSessionTarget, RouterEndCause};
+use std::time::Duration;
 use switchboard_message_system::RegisteredWorkLink;
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationState, ProviderSessionEnding,
@@ -15,15 +16,23 @@ use switchboard_session_store_contracts::{
 use tokio_util::sync::CancellationToken;
 
 impl ProviderSessionRegistration {
+    /// Observe the decision to wait for an eligible link without holding up the End.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observe_end_link_wait_for_test(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<SessionRef>> {
+        self.end_waiting_for_link.subscribe()
+    }
+
     pub(super) async fn resolve_live_initial(
         &self,
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
-        registration: Result<(), RegisterFailure>,
+        registration: Result<workspace_ids::CentralSessionId, RegisterFailure>,
         stopped: &CancellationToken,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<workspace_ids::CentralSessionId, RegistrationFailure> {
         let duty = match registration {
-            Ok(()) => return Ok(()),
+            Ok(id) => return Ok(id),
             Err(RegisterFailure::Refused(failure)) => return Err(failure),
             Err(RegisterFailure::KeyUnavailableBeforeSend) => {
                 return Err(RegistrationFailure::Store);
@@ -58,7 +67,7 @@ impl ProviderSessionRegistration {
                             .reopen_session_credential_by_central_id(&expected.central_session_id)
                             .await;
                         match cred {
-                            Ok(Some(_)) => return Ok(()),
+                            Ok(Some(_)) => return Ok(expected.central_session_id),
                             Ok(None) => {
                                 break RegistrationEndDuty::UncommittedBinding(
                                     expected.central_session_id,
@@ -89,7 +98,7 @@ impl ProviderSessionRegistration {
         Err(failure)
     }
 
-    async fn finish_live_end(
+    pub(super) async fn finish_live_end(
         &self,
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
@@ -114,6 +123,25 @@ impl ProviderSessionRegistration {
                 ProviderSessionEnding::Unbound,
             ),
         };
+        // Only shutdown cancels this duty, including a blocked local write.
+        tokio::select! {
+            biased;
+            () = stopped.cancelled() => Err(RegistrationFailure::LinkChanged),
+            () = self.resolve_end(target, attachment, excluded_link, end_target, enrollment_ending) => Ok(()),
+        }
+    }
+
+    async fn resolve_end(
+        &self,
+        target: &SessionRef,
+        attachment: &ProviderRegistrationAttachment,
+        excluded_link: Option<RegisteredWorkLink>,
+        end_target: EndSessionTarget,
+        enrollment_ending: ProviderSessionEnding,
+    ) {
+        let mut retry_link = None;
+        let mut attempts = 0;
+        let mut local_delay = LIVE_REGISTRATION_RETRY;
         loop {
             let current = self.registered_link().ok();
             let enrollment_already_ended = self.exact_enrollment_ended(attachment);
@@ -122,20 +150,48 @@ impl ProviderSessionRegistration {
             let eligible = current
                 .as_ref()
                 .filter(|link| Some(*link) != excluded_link.as_ref());
-            let settle = self.try_end_live_launch(
-                target,
-                attachment,
-                &end_target,
-                &enrollment_ending,
-                eligible,
-            );
-            tokio::select! {
-                biased;
-                () = stopped.cancelled() => return Err(RegistrationFailure::LinkChanged),
-                finished = settle => if finished { return Ok(()); },
-            }
-
-            let deadline = self.clock.monotonic_now().after(LIVE_REGISTRATION_RETRY);
+            let delay = match self
+                .try_end_live_launch(
+                    target,
+                    attachment,
+                    &end_target,
+                    &enrollment_ending,
+                    eligible,
+                )
+                .await
+            {
+                EndProgress::Finished => return,
+                EndProgress::RetryLocal => {
+                    let wait = local_delay;
+                    local_delay = (local_delay * 2).min(Duration::from_secs(60));
+                    Some(wait)
+                }
+                EndProgress::WaitForLink => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if eligible.is_none() {
+                        let _notified = self.end_waiting_for_link.send(Some(target.clone()));
+                    }
+                    None
+                }
+                EndProgress::Unanswered => {
+                    if retry_link.as_ref() != eligible {
+                        attempts = 0;
+                        retry_link = eligible.cloned();
+                    }
+                    attempts += 1;
+                    match attempts {
+                        1 => Some(LIVE_REGISTRATION_RETRY),
+                        2 => Some(LIVE_REGISTRATION_RETRY * 2),
+                        3 => Some(LIVE_REGISTRATION_RETRY * 4),
+                        _ => {
+                            tracing::warn!(
+                                "End still unanswered after four attempts, waiting for a new registered link"
+                            );
+                            None
+                        }
+                    }
+                }
+            };
             let ready = async {
                 match self
                     .calls
@@ -149,11 +205,14 @@ impl ProviderSessionRegistration {
                     _ => std::future::pending().await,
                 }
             };
-            tokio::select! {
-                biased;
-                () = stopped.cancelled() => return Err(RegistrationFailure::LinkChanged),
-                () = ready => {},
-                () = self.clock.sleep_until(deadline) => {},
+            if let Some(wait) = delay {
+                tokio::select! {
+                    biased;
+                    () = ready => {},
+                    () = self.clock.sleep_until(self.clock.monotonic_now().after(wait)) => {},
+                }
+            } else {
+                ready.await;
             }
         }
     }
@@ -165,7 +224,7 @@ impl ProviderSessionRegistration {
         end_target: &EndSessionTarget,
         enrollment_ending: &ProviderSessionEnding,
         current: Option<&RegisteredWorkLink>,
-    ) -> bool {
+    ) -> EndProgress {
         let mut store = self.store.lock().await;
         match store.provider_registration_state(target).await {
             Ok(Some(ProviderRegistrationState::Launched {
@@ -181,11 +240,23 @@ impl ProviderSessionRegistration {
                         session_id,
                         attachment_generation: _,
                     } if session_id == &binding.central_session_id
-                ) => {}
+                ) =>
+            {
+                if self
+                    .credentials
+                    .lock()
+                    .await
+                    .delete_session_credential(&binding.central_session_id)
+                    .await
+                    .is_err()
+                {
+                    return EndProgress::RetryLocal;
+                }
+            }
             // The duty only owns the original launched row or its committed binding
             // whose credential could not be verified in credentials.sqlite.
-            Ok(_) => return true,
-            Err(_) => return false,
+            Ok(_) => return EndProgress::Finished,
+            Err(_) => return EndProgress::RetryLocal,
         }
         if self.exact_enrollment_ended(attachment)
             || current.is_some_and(|link| replacement_for(attachment, link))
@@ -205,22 +276,44 @@ impl ProviderSessionRegistration {
             if ok {
                 self.forget_registration(target);
             }
-            return ok;
+            return if ok {
+                EndProgress::Finished
+            } else {
+                EndProgress::RetryLocal
+            };
         }
         drop(store);
-        if let Some(link) = current.filter(|link| attachment_uses_link(attachment, link)) {
-            return self
-                .end(
-                    link,
-                    target,
-                    attachment,
-                    end_target.clone(),
-                    RouterEndCause::GivenUp {},
-                )
+        let Some(link) = current.filter(|link| attachment_uses_link(attachment, link)) else {
+            return EndProgress::WaitForLink;
+        };
+        let Ok(ending) = self
+            .request_end(
+                link,
+                target,
+                attachment,
+                end_target.clone(),
+                RouterEndCause::GivenUp {},
+            )
+            .await
+        else {
+            return EndProgress::Unanswered;
+        };
+        // Once Central has answered, retry only the durable local transition.
+        let mut delay = LIVE_REGISTRATION_RETRY;
+        loop {
+            match self
+                .settle_central_ending(target, attachment, &ending)
                 .await
-                .is_ok();
+            {
+                Ok(_) | Err(RegistrationFailure::Authority) => return EndProgress::Finished,
+                Err(_) => {
+                    self.clock
+                        .sleep_until(self.clock.monotonic_now().after(delay))
+                        .await;
+                    delay = (delay * 2).min(Duration::from_secs(60));
+                }
+            }
         }
-        false
     }
 
     fn exact_enrollment_ended(&self, attachment: &ProviderRegistrationAttachment) -> bool {
@@ -229,3 +322,14 @@ impl ProviderSessionRegistration {
             .is_some_and(|ending| attachment_uses_enrollment(attachment, &ending))
     }
 }
+
+enum EndProgress {
+    Finished,
+    RetryLocal,
+    WaitForLink,
+    Unanswered,
+}
+
+#[cfg(test)]
+#[path = "provider_live_save_resolution_test.rs"]
+mod tests;

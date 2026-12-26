@@ -16,10 +16,30 @@ use crate::{
     },
 };
 
-const RELEASE_VERSIONS: [i64; 3] = [20261207000000, 20261208000000, 20261210000000];
+// v0.1.256, in the order already applied on an upgraded Mac.
+const RELEASE_VERSIONS: [i64; 5] = [
+    20261207000000,
+    20261208000000,
+    20261210000000,
+    20261224000000,
+    20261224010000,
+];
 
 #[path = "schema_upgrade_moved_item_test.rs"]
 mod moved_item;
+
+#[test]
+fn new_session_log_migrations_follow_the_entire_shipped_chain() {
+    let versions: Vec<_> = super::MIGRATOR.iter().map(|m| m.version).collect();
+    assert!(
+        versions.starts_with(&RELEASE_VERSIONS),
+        "v0.1.256 must remain the prefix of {versions:?}"
+    );
+    assert!(
+        versions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{versions:?}"
+    );
+}
 
 async fn check_schema(store: &mut SessionLogStore, expected: &Migrator, indexes: &[&str]) {
     let versions: Vec<i64> =
@@ -33,7 +53,8 @@ async fn check_schema(store: &mut SessionLogStore, expected: &Migrator, indexes:
     );
     let present: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN \
-         ('idx_session_titles_unpublished', 'session_events_by_item') ORDER BY name",
+         ('completed_archive', 'idx_session_titles_unpublished', 'session_events_by_item', \
+          'session_receipts_by_state') ORDER BY name",
     )
     .fetch_all(store.connection.get().await.expect("writer connection"))
     .await
@@ -381,13 +402,13 @@ impl FilledLog {
 }
 
 #[tokio::test]
-async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgrade() {
+async fn a_store_filled_under_0_1_256_migrations_keeps_every_row_after_the_upgrade() {
     let folder = tempfile::tempdir().expect("log directory");
     let path = folder.path().join(SESSION_LOG_FILE_NAME);
     let release = Migrator::with_migrations(
         super::MIGRATOR
             .iter()
-            .filter(|migration| migration.version <= 20261210000000)
+            .filter(|migration| RELEASE_VERSIONS.contains(&migration.version))
             .cloned()
             .collect(),
     );
@@ -399,7 +420,12 @@ async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgra
         .await
         .expect("release schema");
     let fixture = FilledLog::fill(&mut store).await;
-    check_schema(&mut store, &release, &[]).await;
+    check_schema(
+        &mut store,
+        &release,
+        &["idx_session_titles_unpublished", "session_events_by_item"],
+    )
+    .await;
     let before = fixture.read(&mut store).await;
     assert!(before.prior_standing.replaced);
     assert_eq!(before.prior_events.len(), 1);
@@ -414,7 +440,7 @@ async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgra
         before.moved.items[0].item,
         assistant_message("named", 12, "second")
     );
-    // In 0.1.254 the row determines the cursor place. Each body retains its event's order.
+    // The carried-forward row determines the cursor place. Each body retains its event's order.
     assert_eq!(
         before.moved_pages,
         [
@@ -495,7 +521,12 @@ async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgra
     );
     store.close().await.expect("close release log");
 
-    let indexes = ["idx_session_titles_unpublished", "session_events_by_item"];
+    let indexes = [
+        "completed_archive",
+        "idx_session_titles_unpublished",
+        "session_events_by_item",
+        "session_receipts_by_state",
+    ];
     let mut upgraded = SessionLogStore::open(&path).await.expect("upgrade");
     check_schema(&mut upgraded, &super::MIGRATOR, &indexes).await;
     assert_eq!(fixture.read(&mut upgraded).await, before);

@@ -48,6 +48,12 @@ impl ReadSchedule {
 }
 type Scope = (Target, ProviderRegistrationAttachment, CentralSessionId);
 impl SessionStoreReadPort for ReadSchedule {
+    fn archived_session<'a>(
+        &'a self,
+        _: &'a SessionId,
+    ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
+        Box::pin(async { Ok(None) })
+    }
     fn session_desired_state_by_id<'a>(
         &'a self,
         id: &'a SessionId,

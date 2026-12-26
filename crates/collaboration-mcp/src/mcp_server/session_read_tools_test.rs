@@ -86,7 +86,7 @@ impl FollowRig {
             address: self.session.address().clone(),
             start: FollowStart::BaselineAsOf { as_of: None },
             max_bytes: max_bytes.try_into().expect("budget"),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         }
     }
 

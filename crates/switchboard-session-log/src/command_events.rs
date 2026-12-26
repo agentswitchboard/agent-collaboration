@@ -73,6 +73,10 @@ pub enum AdmittedPart {
     deny_unknown_fields
 )]
 pub enum ReceiptAction {
+    Compact,
+    Close,
+    Reopen,
+    Archive,
     Prompt {
         prompt: AdmittedPrompt,
     },

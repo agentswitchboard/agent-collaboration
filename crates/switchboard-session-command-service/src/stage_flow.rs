@@ -226,6 +226,7 @@ impl CommandCore {
         state: &mut OwnerState,
         admitted: &Admitted,
         stage_id: &StageId,
+        closed_count: u64,
     ) -> Result<CommandEnding, CommandRefusalCode> {
         let now = self.now_ms();
         if self.live_stage(state, admitted, stage_id, now).is_err() {
@@ -300,6 +301,7 @@ impl CommandCore {
                 state,
                 admitted,
                 NewPrompt {
+                    closed_count,
                     request_id: stage.request_id.clone(),
                     digest: stage.digest.clone(),
                     ask,

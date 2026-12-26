@@ -87,7 +87,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         address: address.clone(),
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request");
     let mut follow = stack
@@ -171,7 +171,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
         selector: PageSelector::Newest,
         limit: limit(20),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request");
     let page = stack
@@ -196,7 +196,7 @@ async fn a_live_turns_items_reach_a_follower_a_page_and_search_under_one_id_each
             words: "before".parse().expect("words"),
         },
         limit: limit(10),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("search request");
     let search = stack
@@ -436,7 +436,7 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
             address: address.clone(),
             start,
             max_bytes: limit(1 << 20),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
         .expect("follow request")
     };
@@ -529,7 +529,7 @@ async fn reattaching_at_the_last_saved_position_resumes_without_repeat_or_loss()
         selector: PageSelector::Newest,
         limit: limit(64),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request");
     let answer = stack

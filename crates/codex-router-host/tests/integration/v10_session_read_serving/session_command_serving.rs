@@ -27,7 +27,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
 
     let rename = serde_json::to_value(CommandRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: RENAME_REQUEST.parse().expect("request id"),
         display_alias: None,
         sender_sequence: None,
@@ -52,7 +52,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
 
     let status = serde_json::to_value(RequestStatusRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: RENAME_REQUEST.parse().expect("request id"),
     })
     .expect("status request");
@@ -69,7 +69,7 @@ async fn a_central_issued_ticket_drives_a_workspace_session_through_the_host() {
 
     let range = serde_json::to_value(BodyRangeRequest {
         address,
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         blob_id: "019f0000-0000-7000-8000-00000000b10b"
             .parse()
             .expect("blob id"),
@@ -131,7 +131,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
         "session_command_body_range",
         json!(BodyRangeRequest {
             address: stack.address(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             blob_id: "019f0000-0000-7000-8000-00000000b10b"
                 .parse()
                 .expect("blob"),
@@ -150,7 +150,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
     let rename_body = |id: &str| {
         json!(CommandRequest {
             address: stack.address(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             request_id: id.parse().expect("request"),
             display_alias: None,
             sender_sequence: None,
@@ -166,7 +166,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
         "session_command_stage_begin",
         json!(BeginStageRequest {
             address: stack.address(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             request_id: "019f0000-0000-7000-8000-00000000c0df"
                 .parse()
                 .expect("request"),
@@ -196,7 +196,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
                 "session_command_status",
                 &json!(RequestStatusRequest {
                     address: stack.address(),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                     request_id: RENAME_REQUEST.parse().expect("request"),
                 }),
                 Some(&drive),
@@ -238,7 +238,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
                 "session_command_status",
                 &json!(RequestStatusRequest {
                     address: stack.address(),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                     request_id: "019f0000-0000-7000-8000-00000000c0e0"
                         .parse()
                         .expect("request"),

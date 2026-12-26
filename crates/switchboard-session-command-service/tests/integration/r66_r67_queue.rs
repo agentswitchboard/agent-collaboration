@@ -349,3 +349,68 @@ async fn after_a_stop_the_queue_parks_and_send_now_releases_only_the_named_entry
         "resume runs the first"
     );
 }
+
+#[tokio::test]
+async fn a_refused_close_restores_only_the_entry_released_from_a_paused_queue() {
+    use switchboard_session_command_service::ControlOutcome;
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = running_session(&rig, "mixed").await;
+    let first = queue_one(&rig, &session, "parked").await;
+    let second = queue_one(&rig, &session, "released").await;
+    let stop = rig.command(
+        &session,
+        &rig.new_request_id(),
+        interrupt(&turn("turn-running")),
+    );
+    assert!(matches!(
+        rig.ending(&sender, stop).await,
+        CommandEnding::StopRequested { .. }
+    ));
+    rig.end_turn(&session).await;
+    let parked = rig.waiting(&session).await;
+    assert_eq!(parked.len(), 2);
+    assert!(
+        parked
+            .iter()
+            .all(|entry| entry.state == WaitingState::Paused)
+    );
+    rig.agent.begin_turn(turn("busy"));
+    let release = rig.command(
+        &session,
+        &rig.new_request_id(),
+        change(&second, parked[1].version, "send"),
+    );
+    assert!(matches!(
+        rig.ending(&sender, release).await,
+        CommandEnding::QueueChanged {
+            change: QueueChange::Released,
+            ..
+        }
+    ));
+    let states = |entries: Vec<switchboard_session_log::WaitingEntry>| {
+        entries
+            .into_iter()
+            .map(|entry| (entry.request_id, entry.state))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        (first, WaitingState::Paused),
+        (second, WaitingState::Queued),
+    ];
+    assert_eq!(states(rig.waiting(&session).await), expected);
+    *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+        switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+    ));
+    let close = rig.command(&session, &rig.new_request_id(), CommandAction::CloseSession);
+    assert!(matches!(
+        rig.ending(&sender, close).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::PermissionWithdrawn,
+            ..
+        }
+    ));
+    assert_eq!(states(rig.waiting(&session).await), expected);
+    assert_eq!(states(rig.rebuilt(&session).await), expected);
+    assert!(started_request(&rig).is_empty());
+}

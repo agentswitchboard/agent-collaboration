@@ -75,6 +75,25 @@ pub struct OpenSetup {
     pub mcp_session_auth: Option<McpSessionAuth>,
 }
 
+/// A fork reuses the source connection but receives its own opening credentials.
+pub struct ForkOpening {
+    pub parent: HarnessSessionId,
+    pub setup: OpenSetup,
+    pub mode: String,
+}
+
+pub enum ForkReply {
+    Created(HarnessSessionId),
+    Unsupported,
+    /// Admission or delivery failed before the request reached the agent.
+    NotAsked,
+    /// The agent created a copy, but registration could not keep it.
+    NotKept,
+    /// A definite refusal, with no retained session.
+    Refused,
+    Lost,
+}
+
 /// Settings requested for the new session. A harness may need these before it can open.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RequestedProviderSettings {

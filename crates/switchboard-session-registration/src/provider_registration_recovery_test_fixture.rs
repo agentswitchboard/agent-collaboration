@@ -348,6 +348,13 @@ impl RegistrationFixture {
         .await
     }
 
+    pub(super) fn expire_unanswered_call(&self) -> Option<CentralCall> {
+        self.lane
+            .leave_unanswered_for_test(&self.attempt, self.clock.clone(), || {
+                self.clock.advance(super::CALL_BUDGET).unwrap();
+            })
+    }
+
     pub(super) fn settle_parent(&self, call: &CentralCall) -> CentralCallReply {
         let CentralCall::EndFleetSession(call) = call else {
             panic!("expected EndFleetSession")

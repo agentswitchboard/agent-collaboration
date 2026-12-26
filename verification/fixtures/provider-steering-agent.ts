@@ -39,6 +39,7 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 //     that did not apply it, and later changes apply at once.
 const sendRaceBehaviourNames = [
   "no-steering",
+  "cursor-login",
   "first-steer-ends-turn",
   "first-steer-unknown",
   "first-steer-before-turn-end",
@@ -125,12 +126,21 @@ async function initializeSendRace(
   behaviours: ReadonlySet<SendRaceBehaviour>,
 ): Promise<void> {
   await agent.initialize("send-race-fixture", {
+    ...(behaviours.has("cursor-login")
+      ? { authMethods: [{ id: "cursor_login", name: "Cursor login" }] }
+      : {}),
     agentCapabilities: {
       promptCapabilities: { image: true },
       ...(behaviours.has("replay-on-load") ? { loadSession: true } : {}),
     },
     ...(behaviours.has("no-steering") ? {} : { _meta: { steering: { supported: true } } }),
   });
+  if (behaviours.has("cursor-login")) {
+    const auth = await agent.read("authenticate");
+    assert.equal(field(auth.params, "methodId"), "cursor_login");
+    agent.respond(auth, {});
+    agent.respond(await agent.read("cursor/list_available_models"), { models: [] });
+  }
 }
 
 async function serveSendRace(receiptPath: string, names: readonly string[]): Promise<void> {

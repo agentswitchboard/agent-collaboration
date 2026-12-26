@@ -368,6 +368,13 @@ impl ProviderSessionRegistration {
                 }
             }
             StartupDuty::Validate(binding) => {
+                // If a previous run already received the settlement, catch-up
+                // owns the remaining local work, even if the secret is gone.
+                match self.store.lock().await.awaiting_settlement(target).await {
+                    Ok(true) => return None,
+                    Err(_) => return Some(duty.clone()),
+                    Ok(false) => {}
+                }
                 match self.open_binding(target, attachment, binding).await {
                     Ok(_) => {
                         self.read_custody.checked(target);
@@ -561,20 +568,12 @@ impl ProviderSessionRegistration {
                         central_session_id: session.central_session_id.clone(),
                         settlement,
                     };
-                    // Reopen must see either the registered credential or the
-                    // saved ending, never the gap between the two store writes.
                     let lease = self.session_controls.explicit(target).await;
-                    self.delete_credential_for(target, Some(&session.central_session_id))
-                        .await;
                     let settled = self
-                        .store
-                        .lock()
-                        .await
-                        .settle_provider_registration(target, attachment, &ending, self.now_ms())
+                        .settle_central_ending(target, attachment, &ending)
                         .await;
                     drop(lease);
                     if matches!(settled, Ok(true)) {
-                        self.forget_registration(target);
                         close_local(target.clone()).await;
                     }
                     candidates.remove(&session.central_session_id);

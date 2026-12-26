@@ -209,6 +209,12 @@ wire_string_enum! {
         PermissionWithdrawn,
         /// The agent cannot fork (R76).
         ForkUnsupported,
+        CompactUnsupported,
+        SessionEnded,
+        /// The Router could not create or keep the copy. A new request may succeed.
+        ForkUnavailable,
+        /// The agent or Central refused the new session.
+        ForkRefused,
         /// No agent can rewind in M4 (R77).
         RewindUnsupported,
         /// An empty title would be made up automatically; name it (R75).
@@ -230,6 +236,58 @@ wire_string_enum! {
         BodyHashMismatch,
         /// The named queued entry does not exist.
         UnknownEntry,
+    }
+}
+
+impl CommandRefusalCode {
+    /// The version 1 follower rejects a receipt containing an unknown refusal.
+    #[must_use]
+    pub const fn known_to_v1(self) -> bool {
+        self.v1_mapping().0
+    }
+
+    /// The required reason for an older command reader. An operation with
+    /// no version-one counterpart must be refused at the outer boundary.
+    #[must_use]
+    pub const fn for_v1_command(self) -> Option<Self> {
+        self.v1_mapping().1
+    }
+
+    const fn v1_mapping(self) -> (bool, Option<Self>) {
+        match self {
+            Self::CompactUnsupported => (false, None),
+            Self::SessionClosed | Self::SessionEnded | Self::SessionArchived => {
+                (false, Some(Self::HistoryNotRestored))
+            }
+            Self::ForkUnavailable | Self::ForkRefused => (false, Some(Self::ForkUnsupported)),
+            Self::RequestIdConflict
+            | Self::RequestRetired
+            | Self::RequestExpired
+            | Self::OutOfOrder
+            | Self::StateExpired
+            | Self::SessionStateChanged
+            | Self::TurnRunning
+            | Self::NoRunningTurn
+            | Self::TurnEnded
+            | Self::SteerUnsupported
+            | Self::QueueFull
+            | Self::VersionMismatch
+            | Self::TurnAlreadyEnded
+            | Self::RecordingBehind
+            | Self::StopNotSettled
+            | Self::PermissionWithdrawn
+            | Self::ForkUnsupported
+            | Self::RewindUnsupported
+            | Self::EmptyTitle
+            | Self::AgentRenameUnsupported
+            | Self::ContentUnsupported
+            | Self::PromptTooLarge
+            | Self::StageRetired
+            | Self::StageMismatch
+            | Self::HistoryNotRestored
+            | Self::BodyHashMismatch
+            | Self::UnknownEntry => (true, Some(self)),
+        }
     }
 }
 

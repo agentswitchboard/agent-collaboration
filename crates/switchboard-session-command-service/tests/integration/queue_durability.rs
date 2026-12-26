@@ -19,6 +19,8 @@ mod authority;
 mod handback;
 #[path = "queue_histories.rs"]
 mod histories;
+#[path = "queue_lifecycle.rs"]
+mod lifecycle;
 #[path = "queue_recording.rs"]
 mod recording;
 #[path = "queue_recovery.rs"]
