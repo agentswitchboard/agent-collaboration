@@ -1,7 +1,9 @@
 //! Registered in-memory calls for tests that drive the lane without a socket.
+use central_link_protocol::{CentralCallReply, TypedCallResult};
+
 use super::{
-    Arc, CentralCall, CentralCallHandle, CentralCallReply, ConnectionAttempt, RuntimeClock,
-    TypedCallResult, WireWriteFence, WorkLinkEnrollment,
+    Arc, CentralCall, CentralCallHandle, ConnectionAttempt, RuntimeClock, WireWriteFence,
+    WorkLinkEnrollment,
 };
 
 impl CentralCallHandle {
@@ -66,6 +68,16 @@ impl CentralCallHandle {
     ) -> Option<CentralCall> {
         self.settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
             reason: central_link_protocol::LinkCallRefusal::UnknownCall,
+        })
+    }
+
+    pub fn refuse_central_fault_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Option<CentralCall> {
+        self.settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
+            reason: central_link_protocol::LinkCallRefusal::CentralFault,
         })
     }
 

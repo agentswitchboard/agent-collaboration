@@ -44,3 +44,22 @@ fn create_requires_an_end_and_refuses_a_zero_timeout() {
     .unwrap();
     assert!(invalid.operation.prepare(None).is_err());
 }
+
+#[test]
+fn schedule_central_busy_prints_expected_text_json_and_exit_code() {
+    let refusal = super::ScheduleToolResult::<super::ScheduleAnswer>::Refused(
+        super::ScheduleToolRefusal::CentralBusy,
+    );
+    assert_eq!(
+        super::schedule_answer_text(&refusal),
+        "Central is busy. Nothing was sent. Try again."
+    );
+    assert_eq!(
+        serde_json::to_value(&refusal).unwrap(),
+        serde_json::json!({"kind": "refused", "value": {"kind": "centralBusy"}})
+    );
+    assert_eq!(
+        super::report_refusal(super::ScheduleToolRefusal::CentralBusy, false, 3),
+        3
+    );
+}

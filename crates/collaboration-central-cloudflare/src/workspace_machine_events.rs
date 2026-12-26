@@ -4,7 +4,9 @@ use super::{
     CentralObject, IncomingRequests, MachineRequestResult, OrgRuntime, close_enrollment_sockets,
     send,
 };
-use central_link_protocol::{DataFrame, ReceiptResult, ReplyPayload, RequestStatusAnswer};
+use central_link_protocol::{
+    DataFrame, EgressReader, MacVocabulary, ReceiptResult, ReplyPayload, RequestStatusAnswer,
+};
 use collaboration_central_core::{
     MachineLinkRequestAuthority, MailReceiptBatchSettlement, RenewalTermination,
 };
@@ -17,6 +19,7 @@ impl CentralObject {
         runtime: &std::sync::Arc<OrgRuntime>,
         socket: WebSocket,
         attachment: MachineConnectionAttachment,
+        vocabulary: MacVocabulary,
         requests: IncomingRequests,
     ) -> Result<()> {
         match requests {
@@ -41,6 +44,7 @@ impl CentralObject {
                         runtime,
                         &socket,
                         &attachment,
+                        vocabulary,
                         correlation_id,
                         request,
                     )
@@ -50,6 +54,7 @@ impl CentralObject {
                         runtime,
                         &socket,
                         &attachment,
+                        vocabulary,
                         correlation_id,
                         None,
                     )
@@ -64,6 +69,7 @@ impl CentralObject {
                     runtime,
                     &socket,
                     &attachment,
+                    vocabulary,
                     correlation_id,
                     request,
                 )
@@ -107,6 +113,7 @@ impl CentralObject {
                         correlation_id,
                         results,
                     },
+                    EgressReader::Mac(vocabulary),
                 )?;
                 self.after_write(runtime, response.after_reply);
                 Ok(())
@@ -140,6 +147,7 @@ impl CentralObject {
                         correlation_id,
                         result: Box::new(result),
                     },
+                    EgressReader::Mac(vocabulary),
                 )
             }
             IncomingRequests::Renewal {
@@ -171,6 +179,7 @@ impl CentralObject {
                             correlation_id,
                             result,
                         },
+                        EgressReader::Mac(vocabulary),
                     )
                 };
                 // Release deferred units before recovery can wait for a live offer.
@@ -231,14 +240,22 @@ impl CentralObject {
                             .pause_points()
                             .reached_central(fleet_runtime::PausePoint::BeforeLinkReplyWrite)
                             .await;
-                        self.send_reply_and_close_if_lapsed(&socket, &request, *reply, None)?;
+                        self.send_reply_and_close_if_lapsed(
+                            &socket, vocabulary, &request, *reply, None,
+                        )?;
                         self.after_write(runtime, after);
                         Ok(())
                     }
                     // The request is answered before the close, as on the native host.
                     MachineRequestResult::AuthorityRefused(cause, after) => {
                         let reply = ReplyPayload::authority_refused(request.payload(), cause);
-                        self.send_reply_and_close_if_lapsed(&socket, &request, reply, Some(cause))?;
+                        self.send_reply_and_close_if_lapsed(
+                            &socket,
+                            vocabulary,
+                            &request,
+                            reply,
+                            Some(cause),
+                        )?;
                         self.after_write(runtime, after);
                         Ok(())
                     }
@@ -287,6 +304,7 @@ impl CentralObject {
                         .await;
                     self.send_reply_and_close_if_lapsed(
                         &socket,
+                        vocabulary,
                         request,
                         reply,
                         close_after_reply,

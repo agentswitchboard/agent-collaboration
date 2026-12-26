@@ -435,6 +435,7 @@ impl WelcomeMailPump {
                     &snapshot.authority,
                     message_id,
                     &mut snapshot.mail_offers,
+                    snapshot.mac_vocabulary,
                 )
                 .await;
             if !socket_open(socket) {

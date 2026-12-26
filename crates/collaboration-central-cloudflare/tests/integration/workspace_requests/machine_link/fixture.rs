@@ -384,6 +384,10 @@ impl ConnectedLink {
             .client
             .get(fixture.link_url(ORGANIZATION))
             .bearer_auth(&fixture.token)
+            .header(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                central_link_protocol::MacVocabulary::CURRENT.header_value(),
+            )
             .upgrade()
             .send()
             .await?
