@@ -1,13 +1,19 @@
 use super::*;
 use sqlx::{Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions};
 use switchboard_account_contracts::{
-    AdapterPortError::Unavailable, PrincipalSlotId, ProjectionId, ProjectionReport, ProjectionState,
+    AdapterPortError::Unavailable, CreditUsagePolicy, PrincipalSlotId, ProjectionId,
+    ProjectionReport, ProjectionState,
 };
 use switchboard_account_store::ProfileProjection;
 
 #[tokio::test]
 async fn released_account_stores_keep_profiles_history_and_unreadable_records() {
-    for (last, versions) in [(202612220001_i64, 1_i64), (202612230001, 2)] {
+    let starts = [
+        (202612220001_i64, 1_i64), // 0.1.253
+        (202612230001, 2),         // 0.1.254
+        (202612230002, 3),         // 0.1.255 and 0.1.256
+    ];
+    for (last, versions) in starts {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HARNESS_ACCOUNTS_DATABASE);
         let options = SqliteConnectOptions::new()
@@ -45,6 +51,11 @@ async fn released_account_stores_keep_profiles_history_and_unreadable_records() 
         let damaged = AccountProfileId::new_v7(2, [3; 10]);
         let organization = AccountProfileId::new_v7(2, [4; 10]);
         let workspace = String::from(AccountProfileId::new_v7(2, [5; 10]));
+        // Releases without the column get the default at the upgrade.
+        let stores_credit_policy = last >= 202612230002;
+        if stores_credit_policy {
+            bound.credit_usage_policy = CreditUsagePolicy::Allow;
+        }
         let owner = bound.owner_person_id.as_str();
         sqlx::query("INSERT INTO account_profiles
             (id,harness,label,home_kind,credential_class,owner_person_id,organization_id,workspace_id,
@@ -59,6 +70,18 @@ async fn released_account_stores_keep_profiles_history_and_unreadable_records() 
             .bind(String::from(damaged)).bind(owner)
             .bind(String::from(organization)).bind(&workspace)
             .execute(&mut db).await.unwrap();
+        if stores_credit_policy {
+            for (id, policy) in [(bound.profile_id, "allow"), (plain.profile_id, "disallow")] {
+                let stored =
+                    sqlx::query("UPDATE account_profiles SET credit_usage_policy=? WHERE id=?")
+                        .bind(policy)
+                        .bind(String::from(id))
+                        .execute(&mut db)
+                        .await
+                        .unwrap();
+                assert_eq!(stored.rows_affected(), 1);
+            }
+        }
 
         let mut history = Vec::new();
         for (at, remaining) in [(3_i64, 8000_u32), (4, 6300)] {
