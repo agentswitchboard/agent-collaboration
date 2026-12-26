@@ -319,9 +319,7 @@ async fn idle_close_while_dispatch_is_blocked(reason: BlockedBy) {
         "{after:?}"
     );
     assert_eq!(rig.prompted_texts(), [RUNNING]);
-    let (_, resumed) = rig
-        .send(&local_owner(person(1)), 1, CommandAction::ResumeQueue)
-        .await;
+    let (_, resumed) = rig.send(&sender, 1, CommandAction::ResumeQueue).await;
     assert!(
         matches!(resumed, CommandEnding::QueueChanged { .. }),
         "{resumed:?}"
