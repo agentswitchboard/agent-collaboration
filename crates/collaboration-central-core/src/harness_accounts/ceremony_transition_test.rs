@@ -51,11 +51,21 @@ fn completed_survives_every_following_report_cancel_deadline_and_restart() {
         .collect();
     let mut reached = ReachTracker::new(&labels);
     hegel::Hegel::new(|case| {
-        let (start, from) = STARTS[case.draw(gs::integers::<usize>().max_value(STARTS.len() - 1))];
-        let mut state = start;
-        let complete_at = case.draw(gs::integers::<u8>().max_value(15));
+        // A third of the histories begin with the normal path, which free steps seldom take.
+        let normal = case.draw(gs::integers::<u8>().max_value(2)) == 0;
+        let last_start = if normal { 1 } else { STARTS.len() - 1 };
+        let start = case.draw(gs::integers::<usize>().max_value(last_start));
+        let first: &[usize] = match (normal, start) {
+            (true, 0) => &[0, 1],
+            (true, _) => &[1],
+            (false, _) => &[],
+        };
+        let (mut state, from) = STARTS[start];
+        let complete_at = first.len() + case.draw(gs::integers::<usize>().max_value(15));
         for n in 0..32 {
-            let number = if n == complete_at {
+            let number = if let Some(step) = first.get(n) {
+                *step
+            } else if n == complete_at {
                 2
             } else {
                 case.draw(gs::integers::<usize>().max_value(FOLLOWERS.len() - 1))
@@ -80,7 +90,8 @@ fn completed_survives_every_following_report_cancel_deadline_and_restart() {
         }
         reached.mark(from);
     })
-    .settings(hegel::Settings::new().test_cases(300))
+    .settings(hegel::Settings::new().test_cases(900))
     .run();
+    eprintln!("{reached:?}");
     reached.assert_all_reached();
 }

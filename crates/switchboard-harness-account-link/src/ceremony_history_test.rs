@@ -78,6 +78,32 @@ const REACHED: [&str; 9] = [
     "a saved account was checked",
 ];
 
+#[derive(Clone, Copy)]
+enum Step {
+    SendCode,
+    Cancel,
+    Replace,
+    LetTimeRunOut,
+    /// The program answers the code it has, or the next one at once.
+    Release,
+    ReleaseAndWait,
+    Fail,
+    LoseTheLink,
+}
+
+/// Each step as often as it is named here.
+const FREE_STEPS: [Step; 9] = [
+    Step::SendCode,
+    Step::SendCode,
+    Step::Cancel,
+    Step::Replace,
+    Step::LetTimeRunOut,
+    Step::Release,
+    Step::ReleaseAndWait,
+    Step::Fail,
+    Step::LoseTheLink,
+];
+
 #[test]
 fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -86,10 +112,20 @@ fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
         .expect("runtime");
     let mut reached = ReachTracker::new(&REACHED);
     hegel::Hegel::new(|case| {
-        let actions: Vec<_> = (0..case.draw(gs::integers::<u8>().min_value(2).max_value(10)))
-            .map(|_| case.draw(gs::integers::<u8>().max_value(7)))
-            .collect();
-        runtime.block_on(run(&actions, &mut reached));
+        let mut steps = Vec::new();
+        // What comes after a save is seldom met by free steps, so a third of the histories
+        // begin with a sign-in that is saved and then cancelled or replaced.
+        match case.draw(gs::integers::<u8>().max_value(5)) {
+            0 => steps.extend([Step::SendCode, Step::ReleaseAndWait, Step::Cancel]),
+            1 => steps.extend([Step::SendCode, Step::ReleaseAndWait, Step::Replace]),
+            _ => {}
+        }
+        for _ in 0..case.draw(gs::integers::<u8>().min_value(2).max_value(10)) {
+            steps.push(
+                FREE_STEPS[case.draw(gs::integers::<usize>().max_value(FREE_STEPS.len() - 1))],
+            );
+        }
+        runtime.block_on(run(&steps, &mut reached));
     })
     .settings(hegel::Settings::new().test_cases(300))
     .run();
@@ -97,19 +133,19 @@ fn generated_ceremonies_leave_no_child_or_discarded_saved_profile() {
     reached.assert_all_reached();
 }
 
-async fn run(actions: &[u8], reached: &mut ReachTracker) {
+async fn run(steps: &[Step], reached: &mut ReachTracker) {
     let mut f = Fixture::new().await;
     let mut challenge = f.start(1).await;
     // The serial numbers of the last sign-in begun and of the one `challenge` belongs to.
     let (mut begun, mut told) = (1, 1);
     let mut ended_by_person = Vec::new();
-    for action in actions {
+    for step in steps {
         let open = f.active().filter(Active::is_open);
-        match action {
-            0 | 1 => {
+        match step {
+            Step::SendCode => {
                 let _ = f.send_code(&challenge).await;
             }
-            2 => {
+            Step::Cancel => {
                 let after_save = f.saved(told);
                 let reply = f
                     .account
@@ -129,7 +165,7 @@ async fn run(actions: &[u8], reached: &mut ReachTracker) {
                     ended_by_person.push((told, "cancelled"));
                 }
             }
-            3 => {
+            Step::Replace => {
                 begun += 1;
                 let request = f.begin(begun);
                 let ceremony = request.ceremony_id.clone();
@@ -154,7 +190,7 @@ async fn run(actions: &[u8], reached: &mut ReachTracker) {
                     }
                 }
             }
-            4 => {
+            Step::LetTimeRunOut => {
                 f.clock.advance(Duration::from_secs(11)).expect("deadline");
                 if open.is_some_and(|active| {
                     active.serial == told
@@ -167,12 +203,12 @@ async fn run(actions: &[u8], reached: &mut ReachTracker) {
                     ended_by_person.push((told, "expired before a code"));
                 }
             }
-            5 => f.controls.release.notify_one(),
-            6 => {
+            Step::Release | Step::ReleaseAndWait => f.controls.release.notify_one(),
+            Step::Fail => {
                 f.controls.failed.store(true, Ordering::SeqCst);
                 f.controls.release.notify_one();
             }
-            _ => {
+            Step::LoseTheLink => {
                 f.account.registration(None);
                 tokio::task::yield_now().await;
                 f.account.registration(Some(f.registration.clone()));
@@ -187,9 +223,8 @@ async fn run(actions: &[u8], reached: &mut ReachTracker) {
                 }
             }
         }
-        // The program answers a code it has. Its answer is waited for half of the time, so the
-        // other steps also meet a save on its way.
-        if *action == 5 && actions.len().is_multiple_of(2) {
+        // Without this wait the other steps also meet a save on its way.
+        if matches!(step, Step::ReleaseAndWait) {
             let verifying = f
                 .active()
                 .filter(|active| matches!(active.state, State::Verifying { .. }));

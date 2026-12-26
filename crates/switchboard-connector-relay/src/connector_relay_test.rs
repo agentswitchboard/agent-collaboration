@@ -551,11 +551,18 @@ fn no_call_goes_out_twice_or_with_another_sessions_token() {
 }
 
 fn any_order(case: &hegel::TestCase, reached: &mut ReachTracker) {
-    let steps = case.draw(gs::vecs(gs::integers::<u8>().max_value(12)).max_size(30));
+    // Free steps seldom meet a request under way, so half of the histories begin with a call that
+    // waits for its token (12) and then the end of its session (5) or a new run (6).
+    let mut steps = match case.draw(gs::integers::<u8>().max_value(3)) {
+        0 => vec![12, 5],
+        1 => vec![12, 6],
+        _ => Vec::new(),
+    };
+    steps.extend(case.draw(gs::vecs(gs::integers::<u8>().max_value(12)).max_size(30)));
     let picks = case.draw(
         gs::vecs(gs::integers::<u8>().max_value(2))
-            .min_size(30)
-            .max_size(30),
+            .min_size(32)
+            .max_size(32),
     );
     tokio::runtime::Builder::new_current_thread()
         .build()
