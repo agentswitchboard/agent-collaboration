@@ -176,22 +176,16 @@ impl ExternalProviderSupervisor {
     ) -> Result<(), ConversationOperationFailure> {
         let state = self
             .within_admission(deadline, operation, Some(target), async {
-                let id = String::from(target.session_id.clone())
-                    .try_into()
-                    .map_err(|_| {
-                        switchboard_session_store_contracts::SessionStoreError::InvalidIdentity
-                    })?;
-                let mut store = self.inner.store.lock().await;
-                let state = store.session_desired_state_by_id(&id).await?;
-                // Keep the exact endpoint and enrollment visibility check on the same guard.
-                store
-                    .session_record(target)
+                self.inner
+                    .store
+                    .lock()
                     .await
-                    .map(|record| record.and(state))
+                    .session_state_for_target(target)
+                    .await
             })
             .await?
             .map_err(|_| unavailable_failure(operation.clone(), Some(target.clone())))?;
-        if let Some(state) = state {
+        if let Some((state, _)) = state {
             if let Err(reason) = state.authorize(command) {
                 return Err(failure(
                     match reason {

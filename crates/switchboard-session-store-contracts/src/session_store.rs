@@ -126,6 +126,11 @@ pub trait SessionStoreGuard: Send {
         desired_state: SessionDesiredState,
         updated_at_ms: i64,
     ) -> StoreFuture<'call, bool>;
+    /// The visible exact target's state and close count for work admission.
+    fn session_state_for_target<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+    ) -> StoreFuture<'call, Option<(SessionDesiredState, u64)>>;
     fn session_desired_state_by_id<'call>(
         &'call mut self,
         session_id: &'call SessionId,

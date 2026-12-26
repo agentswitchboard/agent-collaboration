@@ -258,17 +258,10 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                         _ => CommandRefusalCode::RecordingBehind,
                     })?
             } else {
-                let id = String::from(target.session_id.clone())
-                    .try_into()
-                    .map_err(|_| CommandRefusalCode::HistoryNotRestored)?;
-                let mut store = self.restore_store.lock().await;
-                store
-                    .session_record(&target)
+                self.restore_store
+                    .lock()
                     .await
-                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
-                    .ok_or(CommandRefusalCode::HistoryNotRestored)?;
-                store
-                    .session_state_with_closures_by_id(&id)
+                    .session_state_for_target(&target)
                     .await
                     .map_err(|_| CommandRefusalCode::RecordingBehind)?
             };

@@ -158,6 +158,18 @@ impl SessionStoreGuard for LockedProviderOperationStore {
         })
     }
 
+    fn session_state_for_target<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+    ) -> StoreFuture<'call, Option<(SessionDesiredState, u64)>> {
+        Box::pin(async move {
+            self.0
+                .session_state_for_target(target)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn session_desired_state_by_id<'call>(
         &'call mut self,
         session_id: &'call SessionId,
