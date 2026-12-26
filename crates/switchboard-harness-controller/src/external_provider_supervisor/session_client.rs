@@ -106,7 +106,40 @@ fn actions(
     }
 }
 
+fn attachment_limits(report: Option<&session_event_model::CapabilityReport>) -> AttachmentLimits {
+    let mut media_types = Vec::new();
+    if report.is_some_and(|c| c.prompt_content.image) {
+        media_types
+            .extend(["image/png", "image/jpeg", "image/gif", "image/webp"].map(String::from));
+    }
+    if report.is_some_and(|c| c.prompt_content.embedded_context) {
+        media_types.push("application/pdf".to_owned());
+    }
+    AttachmentLimits {
+        media_types,
+        max_bytes: 768 * 1024,
+        measured: false,
+        max_count: 32,
+    }
+}
+
 impl ExternalProviderSupervisor {
+    /// Missing evidence cannot establish that a live agent refuses a file.
+    pub fn live_attachment_limits(
+        &self,
+        target: &collaboration_protocol::SessionRef,
+    ) -> Option<AttachmentLimits> {
+        let owner = self.owner_session_snapshot(target)?;
+        if !matches!(owner.lifecycle, SessionLifecycle::Live { .. }) {
+            return None;
+        }
+        owner
+            .projection
+            .capabilities
+            .as_ref()
+            .map(|report| attachment_limits(Some(report)))
+    }
+
     pub async fn client_capabilities(
         &self,
         record: ProviderSessionRecord,
@@ -145,7 +178,6 @@ impl ExternalProviderSupervisor {
         let mut skills = Vec::new();
         let mut commands = Vec::new();
         let mut skills_note = None;
-        let mut media_types = Vec::new();
         let mut compact = false;
         let mut catalog = None;
         let report = snapshot
@@ -186,15 +218,8 @@ impl ExternalProviderSupervisor {
                     input_hint: row.input_hint.clone(),
                 })
                 .collect();
-            if report.is_some_and(|c| c.prompt_content.image) {
-                media_types.extend(
-                    ["image/png", "image/jpeg", "image/gif", "image/webp"].map(String::from),
-                );
-            }
-            if report.is_some_and(|c| c.prompt_content.embedded_context) {
-                media_types.push("application/pdf".to_owned());
-            }
         }
+        let attachments = attachment_limits(report);
         let (models, modes) = catalog.as_ref().map(choices).unwrap_or_default();
         let can = actions(
             driver,
@@ -203,7 +228,7 @@ impl ExternalProviderSupervisor {
             state,
             report,
             compact,
-            !media_types.is_empty(),
+            !attachments.media_types.is_empty(),
         );
         Some(SessionCapabilities {
             agent_program,
@@ -216,12 +241,7 @@ impl ExternalProviderSupervisor {
             skills,
             commands,
             skills_note,
-            attachments: AttachmentLimits {
-                media_types,
-                max_bytes: 768 * 1024,
-                measured: false,
-                max_count: 32,
-            },
+            attachments,
             can,
         })
     }

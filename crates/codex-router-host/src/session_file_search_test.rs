@@ -66,11 +66,90 @@ fn search_respects_ignore_files_names_links_depth_and_order() {
 #[test]
 fn search_stops_at_fifty_thousand_entries() {
     let dir = tempfile::tempdir().unwrap();
+    let branch = dir.path().join("deep/branch");
+    fs::create_dir_all(&branch).unwrap();
     for n in 0..100_000 {
-        fs::File::create(dir.path().join(format!("file-{n}"))).unwrap();
+        fs::File::create(branch.join(format!("file-{n}"))).unwrap();
     }
+    fs::write(dir.path().join("first"), "top level").unwrap();
     let result = search(dir.path(), "f", FileFilter::Any, 100, || false);
     assert!(
-        matches!(result,FileResults::Found{entries,truncated:true,stopped_by:Some(FileStop::Entries)} if entries.len()==100)
+        matches!(result,FileResults::Found{entries,truncated:true,stopped_by:Some(FileStop::Entries)} if entries.len()==100 && entries.iter().any(|e|e.path=="first"))
+    );
+}
+
+#[test]
+fn nested_folder_inherits_repo_rules_and_siblings_keep_private_overrides() {
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join(".gitignore"), "above.txt\n").unwrap();
+    let repo = outside.path().join("repo");
+    let project = repo.join("packages/app");
+    for branch in ["one", "two"] {
+        let folder = project.join(branch);
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["local.txt", "global.txt", "middle.txt", "other.txt"] {
+            fs::write(folder.join(name), "").unwrap();
+        }
+    }
+    fs::write(repo.join(".git"), "gitdir: elsewhere").unwrap();
+    fs::write(
+        repo.join(".gitignore"),
+        "/packages/app/**/global.txt\nother.txt\n",
+    )
+    .unwrap();
+    fs::write(repo.join("packages/.gitignore"), "middle.txt\n").unwrap();
+    fs::write(project.join("one/.gitignore"), "local.txt\n!other.txt\n").unwrap();
+    fs::write(project.join("above.txt"), "").unwrap();
+    let FileResults::Found {
+        entries,
+        truncated: false,
+        ..
+    } = search(&project, "txt", FileFilter::File, 100, || false)
+    else {
+        panic!("complete walk")
+    };
+    let names = entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["above.txt", "one/other.txt", "two/local.txt"]);
+}
+
+#[tokio::test]
+async fn walk_returns_the_top_level_at_300_ms_before_the_hang_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    // Whatever order read_dir returns, a depth-first traversal would enter at
+    // least one of these nonempty branches before finishing the first level.
+    for branch in ["one", "two"] {
+        let folder = dir.path().join(branch);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("file"), "").unwrap();
+    }
+    fs::write(dir.path().join("front"), "").unwrap();
+    let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let worker_clock = clock.clone();
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let result = search_on_worker(
+        clock,
+        dir.path().display().to_string(),
+        "f".into(),
+        FileFilter::File,
+        10,
+        move || {
+            // One folder check and three child checks, then the next folder.
+            if polls.fetch_add(1, Ordering::Relaxed) == 4 {
+                worker_clock.advance(Duration::from_millis(300)).unwrap();
+            }
+            false
+        },
+    )
+    .await;
+    assert_eq!(
+        result,
+        Some(FileResults::Found {
+            entries: vec![FileEntry {
+                path: "front".into(),
+                kind: FileKind::File
+            }],
+            truncated: true,
+            stopped_by: Some(FileStop::Time)
+        })
     );
 }

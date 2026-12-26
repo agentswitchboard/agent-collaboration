@@ -410,7 +410,8 @@ impl AdmittedPart {
                 };
                 let tenths = bytes.saturating_add(50_000) / 100_000;
                 let size = if *bytes < 1_000_000 {
-                    format!("{bytes} bytes")
+                    let kb = ((bytes + 500) / 1000).max(1);
+                    format!("{kb} KB")
                 } else {
                     format!("{}.{} MB", tenths / 10, tenths % 10)
                 };

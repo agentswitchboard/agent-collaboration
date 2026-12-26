@@ -428,16 +428,39 @@ async fn restored_cursor_repopulates_start_options_and_distinguishes_commands() 
 
 #[tokio::test]
 async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
-    use serde_json::json;
     let (mut stack, ticket, session) = Box::pin(live()).await;
-    std::fs::write(stack.work_directory().join("daily-file.txt"), "hello").unwrap();
-    let address = stack.address_of(&session);
+    verify_file_delivery(&stack, &ticket, &session, false).await;
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn upload_to_a_saved_fork_restores_before_staging_and_delivers_over_acp() {
+    let (mut stack, ticket, parent) = Box::pin(live()).await;
+    let fork = submit(
+        &stack,
+        &ticket,
+        &parent,
+        54,
+        Action::ForkSession { cut_item_id: None },
+    )
+    .await;
+    assert_eq!(fork["kind"], "forked");
+    let session = fork["child"]["sessionId"].as_str().unwrap();
+    verify_file_delivery(&stack, &ticket, session, true).await;
+    stack.stop().await;
+}
+
+async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, cold: bool) {
+    use serde_json::json;
+    std::fs::write(stack.work_directory().join("daily-file.txt"), "hello")
+        .expect("create searchable file");
+    let address = stack.address_of(session);
     let call = async |tool: &str, args: Value| {
         stack
             .reader
-            .call(tool, &args, Some(&ticket))
+            .call(tool, &args, Some(ticket))
             .await
-            .unwrap()
+            .expect("ticketed session tool")
             .structured()
     };
     let found = call(
@@ -446,6 +469,12 @@ async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
     )
     .await;
     assert_eq!(found["entries"][0]["path"], "daily-file.txt", "{found}");
+    let inspect = json!({"address":address,"readVersion":2});
+    if cold {
+        let before = call("session_capabilities", inspect.clone()).await;
+        assert_eq!(before["state"], "notLoaded");
+        assert_eq!(before["can"]["attach"]["no"], "notLoaded");
+    }
     let mut parts = Vec::new();
     for (request_id, name, media, piece) in [
         (
@@ -466,6 +495,11 @@ async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
             "settings":{},"encodedLen":piece.len(),"sha256Hex":switchboard_session_command_service::sha256_hex(piece.as_bytes()),"mediaType":media,"name":name,"isText":false
         })).await;
         assert_eq!(stage["kind"], "staging", "{stage}");
+        if cold && parts.is_empty() {
+            let loaded = call("session_capabilities", inspect.clone()).await;
+            assert_eq!(loaded["state"], "loaded");
+            assert_eq!(loaded["can"]["attach"]["yes"], true);
+        }
         let append=call("session_command_stage_append",json!({"address":address,"readVersion":2,"stageId":stage["stageId"],"piece":piece,"offset":0})).await;
         assert_eq!(append["receivedBytes"], piece.len());
         let stored = call(
@@ -474,16 +508,17 @@ async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
         )
         .await;
         parts.push(PromptPart::Attachment {
-            attachment_id: serde_json::from_value(stored["attachmentId"].clone()).unwrap(),
+            attachment_id: serde_json::from_value(stored["attachmentId"].clone())
+                .expect("stored attachment ID"),
         });
     }
     parts.push(PromptPart::Text {
         text: "verify the attached pair".into(),
     });
     let started = submit(
-        &stack,
-        &ticket,
-        &session,
+        stack,
+        ticket,
+        session,
         53,
         Action::AutoPrompt {
             parts,
@@ -494,7 +529,7 @@ async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
     assert_eq!(started["kind"], "started", "{started}");
     let mut frame = None;
     for _ in 0..100_000 {
-        frame = agent_methods(&stack)
+        frame = agent_methods(stack)
             .into_iter()
             .find(|row| row["method"] == "fixture/file-prompt");
         if frame.is_some() {
@@ -508,5 +543,4 @@ async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["data"], "iVBORw0KGgo=");
     assert_eq!(blocks[2]["resource"]["blob"], "JVBERi0=");
-    stack.stop().await;
 }

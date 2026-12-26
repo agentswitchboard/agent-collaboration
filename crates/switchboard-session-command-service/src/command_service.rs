@@ -288,7 +288,7 @@ impl SessionCommandService {
         };
         self.core
             .purge_expired_stages(&mut state, &admitted.log_key);
-        if let Some(reply) = self.core.attachment_begin(&admitted, &request).await {
+        if let Some(reply) = self.core.repeated_upload(&admitted, &request).await {
             return reply.unwrap_or_else(|reason| command(unrecorded(reason)));
         }
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
@@ -321,6 +321,13 @@ impl SessionCommandService {
         };
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             return command(refused);
+        }
+        if matches!(
+            request.verb,
+            switchboard_session_calls::StagedVerb::Attachment
+        ) && let Err(reason) = self.core.prepare_upload(&admitted, &request).await
+        {
+            return command(unrecorded(reason));
         }
         match self
             .core

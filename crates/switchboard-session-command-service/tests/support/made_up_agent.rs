@@ -70,6 +70,7 @@ struct AgentScript {
     saved_refusal: Option<CommandRefusalCode>,
     reachable: bool,
     loaded: bool,
+    attachment_limits: Option<switchboard_session_payloads::session_client::AttachmentLimits>,
     running: Option<TurnId>,
     cancelling: bool,
     last_end: Option<(TurnId, TurnEnding)>,
@@ -124,6 +125,14 @@ impl MadeUpAgent {
                 saved_refusal: None,
                 reachable: true,
                 loaded: true,
+                attachment_limits: Some(
+                    switchboard_session_payloads::session_client::AttachmentLimits {
+                        media_types: vec!["image/png".into(), "application/pdf".into()],
+                        max_bytes: 768 * 1024,
+                        max_count: 32,
+                        measured: false,
+                    },
+                ),
                 running: None,
                 cancelling: false,
                 last_end: None,
@@ -176,6 +185,13 @@ impl MadeUpAgent {
             fork,
             compact: false,
         };
+    }
+
+    pub fn set_attachment_limits(
+        &self,
+        limits: Option<switchboard_session_payloads::session_client::AttachmentLimits>,
+    ) {
+        self.script().attachment_limits = limits;
     }
 
     pub fn set_loaded(&self, loaded: bool) {
@@ -388,14 +404,12 @@ impl CommandAgentPort for MadeUpAgent {
         &'a self,
         _: &'a SessionLogKey,
     ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
-        ready(Some(
-            switchboard_session_payloads::session_client::AttachmentLimits {
-                media_types: vec!["image/png".into(), "application/pdf".into()],
-                max_bytes: 768 * 1024,
-                max_count: 32,
-                measured: false,
-            },
-        ))
+        let script = self.script();
+        ready(if script.loaded {
+            script.attachment_limits.clone()
+        } else {
+            None
+        })
     }
     fn compact_session<'a>(
         &'a self,

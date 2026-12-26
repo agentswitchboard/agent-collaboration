@@ -37,10 +37,13 @@ fn matches_media(media: &str, body: &[u8]) -> bool {
         _ => false,
     }
 }
-fn check_manifest(m: &BeginStageRequest, limits: &AttachmentLimits) -> Result<(), Code> {
+fn check_file_description(m: &BeginStageRequest) -> Result<(), Code> {
     if m.is_text
         || !m.attachments.is_empty()
-        || !limits.media_types.contains(&m.media_type)
+        || !matches!(
+            m.media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
+        )
         || m.name.is_empty()
         || m.name.len() > 200
         || matches!(m.name.as_str(), "." | "..")
@@ -48,6 +51,13 @@ fn check_manifest(m: &BeginStageRequest, limits: &AttachmentLimits) -> Result<()
         || m.name.chars().any(char::is_control)
         || !m.encoded_len.get().is_multiple_of(4)
     {
+        return Err(Code::ContentUnsupported);
+    }
+    Ok(())
+}
+
+fn check_limits(m: &BeginStageRequest, limits: &AttachmentLimits) -> Result<(), Code> {
+    if !limits.media_types.contains(&m.media_type) {
         return Err(Code::ContentUnsupported);
     }
     if m.encoded_len.get() > limits.max_bytes.div_ceil(3) * 4 {
@@ -61,10 +71,10 @@ impl CommandCore {
         self.agent
             .attachment_limits(key)
             .await
-            .ok_or(Code::ContentUnsupported)
+            .ok_or(Code::HistoryNotRestored)
     }
 
-    pub(crate) async fn attachment_begin(
+    pub(crate) async fn repeated_upload(
         &self,
         a: &Admitted,
         m: &BeginStageRequest,
@@ -99,11 +109,25 @@ impl CommandCore {
             }
             Ok(None) => {}
         }
-        self.file_limits(&a.log_key)
-            .await
-            .and_then(|limits| check_manifest(m, &limits))
-            .err()
-            .map(Err)
+        None
+    }
+
+    /// Only a new, admitted upload may cause a saved session to load.
+    pub(crate) async fn prepare_upload(
+        &self,
+        admitted: &Admitted,
+        manifest: &BeginStageRequest,
+    ) -> Result<(), Code> {
+        check_file_description(manifest)?;
+        let live = self.agent.live_state(&admitted.log_key).await;
+        if !self.gate.holds(&admitted.fence) {
+            return Err(Code::PermissionWithdrawn);
+        }
+        if let Some(reason) = self.restore_if_unloaded(admitted, live.as_ref()).await {
+            return Err(reason);
+        }
+        let limits = self.file_limits(&admitted.log_key).await?;
+        check_limits(manifest, &limits)
     }
     pub(crate) async fn finish_attachment(
         &self,
@@ -119,7 +143,8 @@ impl CommandCore {
             .ok_or(Code::StageRetired)?;
         let limits = self.file_limits(&a.log_key).await?;
         let m = &stage.manifest;
-        check_manifest(m, &limits)?;
+        check_file_description(m)?;
+        check_limits(m, &limits)?;
         if stage.received_bytes() != m.encoded_len.get() || sha256_hex(&stage.body) != m.sha256_hex
         {
             return Err(Code::StageMismatch);
@@ -214,7 +239,7 @@ impl CommandCore {
                 .prompt_attachment(&d.log_key, &d.sender, attachment_id, claim)
                 .await
                 .map_err(|_| Code::RecordingBehind)?
-                .ok_or(Code::ContentUnsupported)?;
+                .ok_or(Code::BodyHashMismatch)?;
             if row.part != *part
                 || u64::try_from(row.body.len()).ok() != Some(*bytes)
                 || Sha512::digest(&row.body).to_vec() != row.hash

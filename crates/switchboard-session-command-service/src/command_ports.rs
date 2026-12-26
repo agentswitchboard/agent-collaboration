@@ -261,6 +261,9 @@ pub trait CommandAgentPort: Send + Sync {
         Box::pin(async move {
             self.capabilities_for_client(key, true, false)
                 .await
+                .filter(|v| {
+                    v.state == switchboard_session_payloads::session_client::AgentLoadState::Loaded
+                })
                 .map(|v| v.attachments)
         })
     }

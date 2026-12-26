@@ -5,7 +5,9 @@ use super::{
     FinalizeStageRequest, RequestStatusRequest, RequestStatusResponse, SessionCommandPort,
     SessionCommandService, StageResponse, VerifiedReadPrincipal,
 };
-use switchboard_session_calls::{ReadContractVersion as Version, RequestStatusOutcome};
+use switchboard_session_calls::{
+    PulledBackPart, QueueChange, ReadContractVersion as Version, RequestStatusOutcome,
+};
 
 fn command_reply(version: Version, mut reply: CommandResponse) -> CommandResponse {
     use CommandEnding as End;
@@ -22,6 +24,12 @@ fn command_reply(version: Version, mut reply: CommandResponse) -> CommandRespons
                     return CommandResponse::Refused;
                 };
                 *reason = known;
+            }
+            End::QueueChanged {
+                change: QueueChange::PulledBack { parts },
+                ..
+            } => {
+                parts.retain(|part| !matches!(part, PulledBackPart::Attachment { .. }));
             }
             End::Received { .. }
             | End::Queued { .. }

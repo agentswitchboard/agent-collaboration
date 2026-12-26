@@ -126,6 +126,15 @@ impl CommandCore {
             Err(CommandRefusalCode::RecordingBehind) if !immediate => {
                 return Delivered::TextUnreadable;
             }
+            Err(CommandRefusalCode::HistoryNotRestored) if !immediate => {
+                return Delivered::AgentUnavailable;
+            }
+            Err(CommandRefusalCode::BodyHashMismatch) if !immediate => {
+                return Delivered::Hold {
+                    reason: WaitingReason::TextDamaged,
+                    hand_back: None,
+                };
+            }
             Err(_) if !immediate => {
                 return Delivered::Hold {
                     reason: WaitingReason::ContentUnsupported,

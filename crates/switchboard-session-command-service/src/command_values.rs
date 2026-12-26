@@ -101,6 +101,7 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
+    AgentUnavailable,
     HandBackOwed(Vec<SessionLogEventPayload>),
     TextUnreadable,
     Hold {

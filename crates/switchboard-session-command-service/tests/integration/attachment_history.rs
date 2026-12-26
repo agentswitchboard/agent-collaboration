@@ -15,9 +15,9 @@ use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 
 const RAW: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff";
 
-async fn upload(rig: &Rig, s: &TestSession, sender: &VerifiedReadPrincipal) -> AttachmentId {
+fn begin_image(rig: &Rig, s: &TestSession) -> BeginStageRequest {
     let piece = STANDARD.encode(RAW);
-    let mut begin = BeginStageRequest {
+    BeginStageRequest {
         address: s.address.clone(),
         read_version: Version::V2,
         request_id: rig.new_request_id(),
@@ -35,7 +35,12 @@ async fn upload(rig: &Rig, s: &TestSession, sender: &VerifiedReadPrincipal) -> A
         media_type: "image/png".into(),
         name: "image.png".into(),
         is_text: false,
-    };
+    }
+}
+
+async fn upload(rig: &Rig, s: &TestSession, sender: &VerifiedReadPrincipal) -> AttachmentId {
+    let piece = STANDARD.encode(RAW);
+    let mut begin = begin_image(rig, s);
     let StageResponse::Staging { stage_id, .. } =
         rig.service.begin_stage(sender, begin.clone()).await
     else {
@@ -148,7 +153,7 @@ async fn history(branch: u8) {
                 .user_message
                 .text
                 .text()
-                .contains("[image: image.png, 10 bytes]")
+                .contains("[image: image.png, 1 KB]")
         );
     } else {
         let running = turn("working");
@@ -268,4 +273,207 @@ fn generated_attachment_histories() {
     for branch in 0..=6 {
         assert!(counts.get(&branch).is_some_and(|n| *n >= 1));
     }
+}
+
+#[tokio::test]
+async fn only_new_authorized_uploads_restore_history() {
+    use crate::support::command_rig::reader;
+    use switchboard_session_command_service::RestoreOutcome;
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("cold", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    rig.agent.set_loaded(false);
+    rig.agent.set_restore(RestoreOutcome::NotExact);
+    let manifest = begin_image(&rig, &session);
+    let mut old = manifest.clone();
+    old.read_version = Version::V1;
+    let denied = rig
+        .service
+        .begin_stage(&reader(person(1), &w), manifest.clone())
+        .await;
+    assert!(matches!(
+        denied,
+        StageResponse::Command {
+            response: CommandResponse::Refused
+        }
+    ));
+    assert!(matches!(
+        rig.service.begin_stage(&sender, old).await,
+        StageResponse::Command { .. }
+    ));
+    assert_eq!(rig.agent.call_count(), 0);
+    let failed = rig.service.begin_stage(&sender, manifest.clone()).await;
+    assert!(
+        matches!(
+            failed,
+            StageResponse::Command {
+                response: CommandResponse::Answered {
+                    ending: End::Refused {
+                        reason: Code::HistoryNotRestored,
+                        ..
+                    },
+                    ..
+                }
+            }
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(rig.agent.call_count(), 1);
+    rig.agent.set_restore(RestoreOutcome::Restored);
+    let StageResponse::Staging { stage_id, .. } =
+        rig.service.begin_stage(&sender, manifest.clone()).await
+    else {
+        panic!("restore")
+    };
+    assert_eq!(rig.agent.call_count(), 2);
+    rig.agent.set_loaded(false);
+    assert!(
+        matches!(rig.service.begin_stage(&sender,manifest.clone()).await,StageResponse::Staging{stage_id:again,..} if again==stage_id)
+    );
+    assert_eq!(rig.agent.call_count(), 2);
+    rig.agent.set_loaded(true);
+    let address = session.address.clone();
+    let read_version = Version::V2;
+    let piece = STANDARD.encode(RAW);
+    rig.service
+        .append_stage_piece(
+            &sender,
+            AppendStagePieceRequest {
+                stage_id: stage_id.clone(),
+                address: address.clone(),
+                read_version,
+                offset: 0,
+                piece,
+            },
+        )
+        .await;
+    let stored = rig
+        .service
+        .finalize_stage(
+            &sender,
+            FinalizeStageRequest {
+                stage_id,
+                address,
+                read_version,
+            },
+        )
+        .await;
+    let CommandResponse::AttachmentStored { attachment_id, .. } = stored else {
+        panic!("stored")
+    };
+    rig.agent.set_loaded(false);
+    let answer = rig.service.begin_stage(&sender, manifest).await;
+    assert!(
+        matches!(answer,StageResponse::AttachmentStored{attachment_id:id,..} if id==attachment_id)
+    );
+    assert_eq!(rig.agent.call_count(), 2);
+}
+
+#[tokio::test]
+async fn queued_files_wait_for_the_agent_but_unsupported_files_are_held() {
+    use switchboard_session_payloads::{WaitingReason as Why, session_client::AttachmentLimits};
+    let limits = |max_bytes| AttachmentLimits {
+        media_types: vec!["image/png".into()],
+        max_bytes,
+        max_count: 32,
+        measured: false,
+    };
+    for (loaded, report, expected) in [
+        (false, Some(limits(100)), Why::AgentGone),
+        (true, None, Why::AgentGone),
+        (true, Some(limits(9)), Why::ContentUnsupported),
+        (
+            true,
+            Some(AttachmentLimits {
+                media_types: Vec::new(),
+                ..limits(100)
+            }),
+            Why::ContentUnsupported,
+        ),
+    ] {
+        let rig = Rig::open().await;
+        let w = workspace(1);
+        let session = rig.add_session("waiting", Some(&w)).await;
+        let sender = driver(person(1), &w);
+        let id = upload(&rig, &session, &sender).await;
+        rig.agent.begin_turn(turn("running"));
+        let request = rig.new_request_id();
+        assert!(matches!(
+            rig.ending(&sender, rig.command(&session, &request, action(&id, true)))
+                .await,
+            End::Queued { .. }
+        ));
+        rig.agent.set_loaded(loaded);
+        rig.agent.set_attachment_limits(report);
+        rig.end_turn(&session).await;
+        let waiting = rig.waiting(&session).await;
+        let [entry] = waiting.as_slice() else {
+            panic!("queue lost")
+        };
+        assert_eq!(entry.hold_reason, Some(expected));
+        assert_eq!(rig.agent.prompt_calls_for(&request), 0);
+        assert_eq!(entry.cannot_be_sent(), expected == Why::ContentUnsupported);
+        if expected == Why::AgentGone {
+            rig.agent.set_attachment_limits(Some(limits(100)));
+            rig.ending(
+                &sender,
+                rig.command(&session, &rig.new_request_id(), Action::ResumeQueue),
+            )
+            .await;
+            assert!(rig.waiting(&session).await.is_empty());
+            assert_eq!(rig.agent.prompt_calls_for(&request), 1);
+        }
+        rig.close().await;
+    }
+}
+
+#[tokio::test]
+async fn resume_after_restart_restores_and_delivers_the_original_file_once() {
+    use crate::support::made_up_agent::AgentCall;
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("restored", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    let id = upload(&rig, &session, &sender).await;
+    let request = rig.new_request_id();
+    rig.agent.begin_turn(turn("working"));
+    let queued = rig
+        .ending(&sender, rig.command(&session, &request, action(&id, true)))
+        .await;
+    assert!(matches!(queued, End::Queued { .. }));
+    let rig = rig.restart().await;
+    rig.agent.end_turn().expect("old turn");
+    rig.agent.set_loaded(false);
+    let waiting = rig.waiting(&session).await;
+    assert!(
+        matches!(waiting.as_slice(),[entry] if entry.hold_reason==Some(switchboard_session_payloads::WaitingReason::Restarted))
+    );
+    let resume = rig.command(&session, &rig.new_request_id(), Action::ResumeQueue);
+    let answer = rig.ending(&sender, resume.clone()).await;
+    assert!(matches!(
+        answer,
+        End::QueueChanged {
+            change: QueueChange::Resumed,
+            ..
+        }
+    ));
+    assert_eq!(answer, rig.ending(&sender, resume).await);
+    assert!(matches!(
+        rig.agent.calls().first(),
+        Some(AgentCall::Restore)
+    ));
+    assert_eq!(rig.agent.prompt_calls_for(&request), 1);
+    let sent = rig.agent.prompt_for(&request).expect("placed");
+    let [image] = sent.attachments.as_slice() else {
+        panic!("missing file")
+    };
+    assert_eq!(image.id, id);
+    assert_eq!(STANDARD.decode(&image.encoded).expect("bytes"), RAW);
+    assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+        0
+    );
+    rig.close().await;
 }

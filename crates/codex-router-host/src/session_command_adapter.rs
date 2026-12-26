@@ -257,6 +257,15 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         self.owner_person.as_ref() == Some(person)
     }
 
+    fn attachment_limits<'a>(
+        &'a self,
+        key: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        let limits = provider_session(key)
+            .and_then(|target| self.supervisor.live_attachment_limits(&target));
+        Box::pin(std::future::ready(limits))
+    }
+
     fn capabilities_for_client<'a>(
         &'a self,
         session: &'a SessionLogKey,
