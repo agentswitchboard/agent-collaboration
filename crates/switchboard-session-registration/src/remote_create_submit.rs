@@ -14,7 +14,7 @@ use collaboration_protocol::{
 };
 use fleet_identity_protocol::HarnessKind;
 use router_clock::RuntimeClock;
-use switchboard_message_system::{CentralWorkOutcome, CentralWorkPort};
+use switchboard_message_system::{CallNotReached, CentralWorkOutcome, CentralWorkPort};
 use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::{
@@ -249,14 +249,21 @@ impl ProviderSessionRegistration {
                 op_id,
                 endpoint,
             )),
-            CentralWorkOutcome::RefusedByLink(_) | CentralWorkOutcome::NotReached(_) => {
-                Err(remote_failure(
-                    ConversationOperationFailureKind::Unavailable,
-                    "Central link unavailable while creating remote session",
-                    op_id,
-                    endpoint,
-                ))
-            }
+            CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => Err(remote_failure(
+                ConversationOperationFailureKind::Unavailable,
+                "Central is busy. Nothing was sent. Try again.",
+                op_id,
+                endpoint,
+            )),
+            CentralWorkOutcome::RefusedByLink(_)
+            | CentralWorkOutcome::NotReached(
+                CallNotReached::InvalidFrame | CallNotReached::Ended(_),
+            ) => Err(remote_failure(
+                ConversationOperationFailureKind::Unavailable,
+                "Central link unavailable while creating remote session",
+                op_id,
+                endpoint,
+            )),
         }
     }
 }

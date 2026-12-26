@@ -10,8 +10,8 @@ use super::workspace_socket_attachment::{
 use super::{CentralObject, OrgRuntime, OrganizationId};
 use crate::{cloudflare_transport, object_location::ObjectAddress};
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, MacCall, MacCallAddress, MacCallReply, MacLinkRpc,
-    TypedCallResult,
+    CentralCall, CorrelationId, DataFrame, EgressReader, MacCall, MacCallAddress, MacCallReply,
+    MacLinkRpc, MacVocabulary, TypedCallResult,
 };
 use collaboration_central_core::{
     MacCallResult, TYPED_LINK_CALL_TIMEOUT, TypedCallCarrier, TypedCentralCallDispatch,
@@ -180,6 +180,7 @@ impl CentralObject {
         runtime: &OrgRuntime,
         socket: &WebSocket,
         authority: &MachineConnectionAttachment,
+        vocabulary: MacVocabulary,
         correlation_id: CorrelationId,
         request: Option<CentralCall>,
     ) -> worker::Result<()> {
@@ -263,7 +264,7 @@ impl CentralObject {
             }
         }
         drop(turn);
-        self.send_central_call_result(socket, correlation_id, dispatched.result)?;
+        self.send_central_call_result(socket, vocabulary, correlation_id, dispatched.result)?;
         if let Some(completion) = dispatched.completion {
             self.pending_mac_calls
                 .run_socket_completion(&self.state, socket, completion);
@@ -278,6 +279,7 @@ impl CentralObject {
         runtime: &OrgRuntime,
         socket: &WebSocket,
         authority: &MachineConnectionAttachment,
+        vocabulary: MacVocabulary,
         correlation_id: CorrelationId,
         request: central_link_protocol::fixture_central_probe::ProbeRequestEnvelope,
     ) -> worker::Result<()> {
@@ -297,6 +299,7 @@ impl CentralObject {
             }
             Ok(TypedCallResult::Refused { reason }) => self.send_central_call_result(
                 socket,
+                vocabulary,
                 correlation_id,
                 Box::new(TypedCallResult::Refused { reason }),
             ),
@@ -307,6 +310,7 @@ impl CentralObject {
     fn send_central_call_result(
         &self,
         socket: &WebSocket,
+        vocabulary: MacVocabulary,
         correlation_id: CorrelationId,
         result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
     ) -> worker::Result<()> {
@@ -327,7 +331,7 @@ impl CentralObject {
                 "fixture typed refusal send failed".into(),
             ))
         } else {
-            send(socket, frame)
+            send(socket, frame, EgressReader::Mac(vocabulary))
         };
         if let Some(cause) = lapsed {
             let closed = self.close_machine_authority(socket, cause);

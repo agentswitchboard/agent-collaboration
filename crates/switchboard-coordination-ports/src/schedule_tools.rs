@@ -85,6 +85,8 @@ pub enum ScheduleToolRefusal {
     UnexpectedReply,
     /// The request left this Mac and its answer was lost.
     AnswerLost(LostAnswer),
+    /// The Central call lane stayed full until this call's deadline; nothing was sent.
+    CentralBusy,
     TransportUnavailable,
     /// Central refused or could not finish the operation.
     Operation(Box<ScheduleOperationError>),

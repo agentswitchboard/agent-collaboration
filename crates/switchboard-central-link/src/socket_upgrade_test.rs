@@ -96,3 +96,53 @@ async fn oversized_bearer_fails_before_the_http_upgrade() {
         "an oversized bearer must fail locally before opening the HTTP upgrade"
     );
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn dial_sends_current_mac_vocabulary_header() {
+    use central_link_protocol::{MAC_VOCABULARY_HEADER, MacVocabulary, MachineTokenText};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::{DialAddress, DialFailure};
+    use crate::wire_write_fence::default_http_connector;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dial =
+        DialAddress::test_loopback(&format!("ws://{}/fixture", listener.local_addr().unwrap()))
+            .unwrap();
+    let peer = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "peer closed before sending HTTP upgrade headers");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        String::from_utf8(request).unwrap()
+    });
+    let token = MachineTokenText::try_from("fixture-bearer-token".to_owned()).unwrap();
+    let clock = std::sync::Arc::new(router_clock::ManualClock::new(
+        "2030-01-01T00:00:00Z".parse().unwrap(),
+    ));
+    let outcome = dial.dial(&token, clock, &default_http_connector).await;
+    assert!(matches!(outcome, Err(DialFailure::InvalidAddress)));
+    let raw_request = peer.await.unwrap();
+    let expected = format!(
+        "{MAC_VOCABULARY_HEADER}: {}",
+        MacVocabulary::CURRENT.header_value()
+    );
+    assert!(
+        raw_request
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case(&expected)),
+        "expected `{expected}` in Mac upgrade request, got:\n{raw_request}"
+    );
+}
