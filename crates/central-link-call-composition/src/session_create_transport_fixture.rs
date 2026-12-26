@@ -110,11 +110,29 @@ impl OrganizationApprovalTransactions for StoreTx {
 pub(super) struct DummyApprovalTransport;
 
 impl ApprovalDeliveryTransport for DummyApprovalTransport {
+    fn observe(&self, _observation: fleet_contracts::CentralObservation) {}
+
+    fn rounds_for(
+        &self,
+        _: &MacCallAddress,
+        _: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<crate::SocketApprovalRounds>> {
+        None
+    }
+    fn wait_for_retry(&self) -> LinkCallCompletion {
+        panic!("offline fixture cannot retry")
+    }
     fn offer_notice(
         &self,
         _notice: CommittedApprovalNotice,
-    ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send + 'static>>
-    {
+        _: crate::ApprovalTry,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<ApprovalMacCall<crate::NoticeAnswer>, CallFailure>>
+                + Send
+                + 'static,
+        >,
+    > {
         Box::pin(async { Err(CallFailure::NeverReached) })
     }
 
@@ -122,6 +140,7 @@ impl ApprovalDeliveryTransport for DummyApprovalTransport {
         &self,
         _target: ApprovalHolderTarget,
         _request_id: ApprovalRequestId,
+        _: crate::ApprovalTry,
     ) -> Pin<
         Box<
             dyn Future<Output = Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>
