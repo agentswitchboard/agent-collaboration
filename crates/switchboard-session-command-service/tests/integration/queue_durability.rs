@@ -19,6 +19,8 @@ mod authority;
 mod handback;
 #[path = "queue_histories.rs"]
 mod histories;
+#[path = "queue_interleavings.rs"]
+mod interleavings;
 #[path = "queue_lifecycle.rs"]
 mod lifecycle;
 #[path = "queue_recording.rs"]
@@ -239,6 +241,21 @@ async fn check_failure(failure: Failure) {
     } else if failure != Failure::BodyReadWithWritableLog {
         alter_log(&rig, "DROP TRIGGER refuse_ending").await;
     }
+    if matches!(
+        failure,
+        Failure::BodyUnavailable | Failure::BodyReadWithWritableLog
+    ) {
+        for _ in 0..2_000 {
+            rig.clock
+                .advance(switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL)
+                .expect("advance");
+            tokio::task::yield_now().await;
+            if !rig.writer.recording_health(&session.key).is_behind() {
+                break;
+            }
+        }
+        assert!(!rig.writer.recording_health(&session.key).is_behind());
+    }
     rig.agent.set_placement(Placement::Place);
     rig.service.dispatch_waiting(&session.key).await;
     rig.service.dispatch_waiting(&session.key).await;
@@ -253,7 +270,7 @@ async fn check_failure(failure: Failure) {
     );
     assert_eq!(
         rig.agent.prompt_calls_for(&next),
-        usize::from(!delivered && claimed),
+        usize::from(failure == Failure::AgentRefused),
         "{failure:?}"
     );
     if delivered {
@@ -450,7 +467,7 @@ async fn failed_stop_pause_is_retried_before_any_automatic_start() {
 }
 
 #[tokio::test]
-async fn failed_authority_pause_must_survive_reconnection() {
+async fn unavailable_authority_never_writes_a_pause() {
     let rig = Rig::open().await;
     let session = rig.add_session("authority", Some(&workspace(1))).await;
     rig.agent.begin_turn(turn("busy"));
@@ -467,7 +484,7 @@ async fn failed_authority_pause_must_survive_reconnection() {
     );
     rig.service.dispatch_waiting(&session.key).await;
     let commands = crate::support::command_rig::saved_commands(&rig.path, "authority").await;
-    assert!(commands.iter().any(|event| matches!(
+    assert!(!commands.iter().any(|event| matches!(
         event,
         switchboard_session_log::CommandEvent::QueuePaused { .. }
     )));

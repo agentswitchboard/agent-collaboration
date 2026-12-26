@@ -221,6 +221,15 @@ impl HealthState {
         }
     }
 
+    /// A failed body read can be the only operation on an otherwise idle file.
+    pub(crate) fn body_read_failed(&mut self, trouble: RecordingBehindReason) -> bool {
+        if self.store_trouble.is_some() {
+            return false;
+        }
+        self.store_trouble = Some(trouble);
+        true
+    }
+
     pub(crate) fn store_trouble(&self) -> Option<RecordingBehindReason> {
         self.store_trouble
     }
@@ -228,7 +237,11 @@ impl HealthState {
     /// The lock probe alone cannot prove there is space for a waiting save.
     pub(crate) fn can_probe(&self) -> bool {
         match self.store_trouble {
-            Some(RecordingBehindReason::Busy) => true,
+            Some(
+                RecordingBehindReason::Busy
+                | RecordingBehindReason::Unavailable
+                | RecordingBehindReason::Damaged,
+            ) => true,
             Some(RecordingBehindReason::Full) => self.is_idle(),
             _ => false,
         }

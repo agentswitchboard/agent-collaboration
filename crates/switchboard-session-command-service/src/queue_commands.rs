@@ -11,7 +11,7 @@ use switchboard_session_payloads::{
     CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId, WaitingReason,
 };
 
-use crate::command_core::{Admitted, AfterStop, AuthorityWait, CommandCore, OwnerState};
+use crate::command_core::{Admitted, AfterStop, CommandCore, OwnerState};
 use crate::command_ports::{AgentLiveState, TurnEnding};
 use crate::command_steps::CommandStep;
 use crate::command_values::{
@@ -22,6 +22,7 @@ use crate::saved_answer::composer_parts;
 pub(crate) struct RecordingBlocked;
 
 enum QueuedDelivery {
+    HandBackOwed(Vec<switchboard_session_log::SessionLogEventPayload>),
     TextUnreadable,
     HandedBack {
         reason: CommandRefusalCode,
@@ -42,6 +43,7 @@ enum QueuedDelivery {
 impl From<Delivered> for QueuedDelivery {
     fn from(delivered: Delivered) -> Self {
         match delivered {
+            Delivered::HandBackOwed(events) => Self::HandBackOwed(events),
             Delivered::TextUnreadable => Self::TextUnreadable,
             Delivered::HandedBack { paused, reason } => Self::HandedBack { paused, reason },
             Delivered::Hold { reason, hand_back } => Self::Hold { reason, hand_back },
@@ -87,10 +89,11 @@ impl CommandCore {
     ) -> bool {
         self.writer.wait_for_recording(log_key);
         if self.pause_for_closure(state, log_key).await.is_err() {
+            self.report_wait(log_key, Some(WaitingReason::RecordingBehind));
             return false;
         }
         self.writer.clear_recording_wait(log_key);
-        self.report_wait(log_key, state, None);
+        self.report_wait(log_key, None);
         true
     }
 
@@ -283,7 +286,15 @@ impl CommandCore {
         else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
-        state.authority_wait = None;
+        if change != QueueChangeKind::SendNow
+            && !waiting
+                .entries
+                .iter()
+                .any(|other| other.request_id != *target && other.state == WaitingState::Queued)
+        {
+            state.authority_wait = None;
+            self.report_wait(&admitted.log_key, None);
+        }
         self.step(CommandStep::QueueChangeFlushed);
         let event_number = saved.events.last().map_or(0, |event| event.event_number);
         let answer = match change {
@@ -307,6 +318,7 @@ impl CommandCore {
                 state.renewals.extend(renewals);
                 state.accept_release(snapshot.as_ref());
                 if state.stop_fence.is_some() {
+                    self.report_wait(&admitted.log_key, Some(WaitingReason::StopSettling));
                     state
                         .after_stop
                         .remember_release(target.as_str(), request_id);
@@ -514,45 +526,6 @@ impl CommandCore {
         Ok(released)
     }
 
-    /// A ready feed releases exactly the entries the outage parked. This is
-    /// never a human resume: it cannot renew authority or restore an agent.
-    async fn release_after_sync(
-        &self,
-        state: &mut OwnerState,
-        log_key: &SessionLogKey,
-    ) -> Result<bool, RecordingBlocked> {
-        let Some(wait) = &state.authority_wait else {
-            return Ok(true);
-        };
-        if !self.gate.ready_since(wait.ready_count) {
-            return Ok(false);
-        }
-        let changes = wait
-            .entries
-            .iter()
-            .map(|target| {
-                self.writer.new_command_event(
-                    target.as_str(),
-                    command(CommandEvent::EntryChanged {
-                        target_request_id: target.clone(),
-                        change: WaitingEntryChange::Released,
-                    }),
-                )
-            })
-            .collect();
-        if self
-            .writer
-            .commit_events(log_key.clone(), None, changes)
-            .await
-            .is_err()
-        {
-            return Err(RecordingBlocked);
-        }
-        state.authority_wait = None;
-        self.step(CommandStep::QueueChangeFlushed);
-        Ok(true)
-    }
-
     /// Runs the named waiting entry, or the first queued one, when the session is idle, no
     /// stop is unsettled and recording is current (R66, R68, D41). Entries that may not run
     /// stay waiting, including any whose sender may no longer drive (R70).
@@ -569,7 +542,7 @@ impl CommandCore {
         let reason = outcome
             .as_ref()
             .map_or(Some(WaitingReason::RecordingBehind), |result| *result);
-        self.report_wait(log_key, state, reason);
+        self.report_wait(log_key, reason);
         if !matches!(
             reason,
             Some(WaitingReason::RecordingBehind | WaitingReason::TextUnreadable)
@@ -646,10 +619,7 @@ impl CommandCore {
                 return Err(RecordingBlocked);
             }
             self.flush_pending_hold(state, log_key).await?;
-            if state.pause_owed.is_some()
-                && !self.flush_owed_pause(state, log_key).await?
-                && state.authority_wait.is_none()
-            {
+            if state.pause_owed.is_some() && !self.flush_owed_pause(state, log_key).await? {
                 return Ok(None);
             }
             if state.stop_fence.is_some() {
@@ -682,9 +652,13 @@ impl CommandCore {
             if live.is_some_and(|live| live.running_turn().is_some()) {
                 return Ok(Some(WaitingReason::TurnRunning));
             }
-            if !self.release_after_sync(state, log_key).await? {
+            if state
+                .authority_wait
+                .is_some_and(|seen| !self.gate.ready_since(seen))
+            {
                 return Ok(Some(WaitingReason::CentralUnavailable));
             }
+            state.authority_wait = None;
             let waiting = self
                 .writer
                 .waiting_prompts(log_key)
@@ -727,6 +701,10 @@ impl CommandCore {
                 // The turn may have ended, or the log caught up, before the hand-back was
                 // saved, and then nothing wakes this queue again. The top of the loop looks
                 // at both anew: it waits if one still holds, else tries this entry once more.
+                QueuedDelivery::HandBackOwed(events) => {
+                    state.pending_hold = Some((entry.request_id.clone(), events));
+                    return Err(RecordingBlocked);
+                }
                 QueuedDelivery::TextUnreadable => return Ok(Some(WaitingReason::TextUnreadable)),
                 QueuedDelivery::HandedBack {
                     reason:
@@ -778,21 +756,9 @@ impl CommandCore {
                     return Err(RecordingBlocked);
                 }
                 QueuedDelivery::PauseForAuthority { saved, retry_after } => {
-                    state.authority_wait = retry_after.map(|ready_count| AuthorityWait {
-                        ready_count,
-                        entries: waiting
-                            .entries
-                            .iter()
-                            .filter(|e| e.state == WaitingState::Queued)
-                            .map(|e| e.request_id.clone())
-                            .collect(),
-                    });
-                    if !saved {
-                        state.pause_owed = Some(if retry_after.is_some() {
-                            QueuePauseReason::AuthorityUnavailable
-                        } else {
-                            QueuePauseReason::ConfirmationNeeded
-                        });
+                    state.authority_wait = retry_after;
+                    if !saved && retry_after.is_none() {
+                        state.pause_owed = Some(QueuePauseReason::ConfirmationNeeded);
                         self.flush_owed_pause(state, log_key).await?;
                     }
                     return Ok(retry_after.map(|_| WaitingReason::CentralUnavailable));

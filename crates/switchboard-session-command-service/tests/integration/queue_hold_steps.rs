@@ -25,118 +25,249 @@ pub(crate) const HOLDS: [Hold; 4] = [
     Hold::Uncertain,
 ];
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct HoldStep {
     pub kind: Hold,
-    seed: u8,
-    delete: bool,
-    resume: bool,
+    pub seed: u8,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum Edit {
+    Delete,
+    Pull,
+    Send,
+}
+
+pub(crate) struct HeldPrompt {
+    pub id: RequestId,
+    pub neighbour: RequestId,
+    pub kind: Hold,
+    pub removed: bool,
+    part: AdmittedPart,
+    receipt: switchboard_session_log::StoredReceipt,
+}
+
+impl Hold {
+    pub fn reason(self) -> WaitingReason {
+        match self {
+            Self::Unsupported => WaitingReason::ContentUnsupported,
+            Self::Damaged => WaitingReason::TextDamaged,
+            Self::Uncertain => WaitingReason::MayHaveBeenSent,
+            Self::Withdrawn => WaitingReason::SenderMayNotDrive,
+        }
+    }
+}
 impl HoldStep {
     pub fn draw(case: &hegel::TestCase) -> Self {
         use hegel::generators as gs;
         Self {
             kind: case.draw(gs::sampled_from(HOLDS.to_vec())),
             seed: case.draw(gs::integers::<u8>()),
-            delete: case.draw(gs::booleans()),
-            resume: case.draw(gs::booleans()),
         }
     }
 
-    /// Returns the id exactly when the agent was asked, even if the answer was lost.
-    pub async fn exercise(self, rig: &Rig, session: &TestSession) -> Option<RequestId> {
-        let sender = driver(person(4), &workspace(1));
+    /// Stage a failure beside an ordinary prompt. Both stay in the generated
+    /// session, under the same subsequent lifecycle and command sequence.
+    pub async fn exercise(self, rig: &Rig, session: &TestSession) -> HeldPrompt {
+        use crate::support::command_rig::{interrupt, queue};
         let actor = driver(person(1), &workspace(1));
-        rig.agent.begin_turn(turn("before-hold"));
+        let author = if self.kind == Hold::Withdrawn { 4 } else { 1 };
+        let sender = driver(person(author), &workspace(1));
+        if rig.agent.running().is_none() {
+            rig.agent
+                .begin_turn(turn(&format!("hold-{}", rig.new_request_id())));
+        }
         let (id, answer) = stage(rig, &sender, session, &two_kib_body(self.seed)).await;
-        assert!(matches!(answer, CommandEnding::Queued { .. }));
-        let original = rig.waiting(session).await.remove(0);
-        let [AdmittedPart::ByReference { body_ref, preview }] = original.prompt.parts.as_slice()
-        else {
-            panic!("staged body")
+        assert!(matches!(answer, CommandEnding::Queued { .. }), "{answer:?}");
+        let neighbour = rig.new_request_id();
+        let queued = rig
+            .ending(&actor, rig.command(session, &neighbour, queue("waits")))
+            .await;
+        assert!(matches!(queued, CommandEnding::Queued { .. }));
+        let busy = rig.agent.running().expect("running");
+        let stop = rig.command(session, &rig.new_request_id(), interrupt(&busy));
+        assert!(matches!(
+            rig.ending(&actor, stop).await,
+            CommandEnding::StopRequested { .. }
+        ));
+        rig.end_turn(session).await;
+        let original = rig
+            .waiting(session)
+            .await
+            .into_iter()
+            .find(|e| e.request_id == id)
+            .expect("queued");
+        let [part @ AdmittedPart::ByReference { .. }] = original.prompt.parts.as_slice() else {
+            panic!("paste")
         };
-        let (expected, called) = match self.kind {
-            Hold::Unsupported => {
-                rig.agent
-                    .answer_next([Placement::Refuse(CommandRefusalCode::ContentUnsupported)]);
-                (WaitingReason::ContentUnsupported, true)
-            }
-            Hold::Withdrawn => {
-                rig.gate.record_person(&person(4), 2, Some(false));
-                (WaitingReason::SenderMayNotDrive, false)
-            }
+        match self.kind {
+            Hold::Unsupported => rig
+                .agent
+                .answer_next([Placement::Refuse(CommandRefusalCode::ContentUnsupported)]),
+            Hold::Withdrawn => rig.gate.record_person(&person(4), 2, Some(false)),
             Hold::Damaged => {
                 let mut db = SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
                     .await
                     .expect("fixture");
-                let result = sqlx::query(
-                    "UPDATE session_body_blobs SET body=zeroblob(full_bytes) WHERE request_id=?",
-                )
-                .bind(id.as_str())
-                .execute(&mut db)
-                .await
-                .expect("damage");
-                assert_eq!(result.rows_affected(), 1);
+                assert_eq!(
+                    sqlx::query(
+                        "UPDATE session_body_blobs SET body=zeroblob(full_bytes) WHERE request_id=?"
+                    )
+                    .bind(id.as_str())
+                    .execute(&mut db)
+                    .await
+                    .expect("damage")
+                    .rows_affected(),
+                    1
+                );
                 db.close().await.expect("close");
-                (WaitingReason::TextDamaged, false)
             }
-            Hold::Uncertain => {
-                rig.agent.answer_next([Placement::Lost]);
-                (WaitingReason::MayHaveBeenSent, true)
-            }
-        };
-        rig.end_turn(session).await;
-        if rig.agent.running().is_some() {
-            rig.end_turn(session).await;
+            Hold::Uncertain => rig.agent.answer_next([Placement::Lost]),
         }
-        let held = rig.waiting(session).await;
-        assert_eq!(held, rig.rebuilt(session).await);
+        let send = CommandAction::SendQueuedNow {
+            target_request_id: id.clone(),
+            expected_version: version(original.version),
+        };
+        assert!(matches!(
+            rig.ending(&actor, rig.command(session, &rig.new_request_id(), send))
+                .await,
+            CommandEnding::QueueChanged {
+                change: QueueChange::Released,
+                ..
+            }
+        ));
+        let receipt = rig
+            .writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .expect("read")
+            .expect("receipt");
+        let prompt = HeldPrompt {
+            id,
+            neighbour,
+            kind: self.kind,
+            part: part.clone(),
+            receipt,
+            removed: false,
+        };
+        let waiting = rig.waiting(session).await;
         assert!(
-            matches!(&held[..],[entry] if entry.request_id==id && entry.prompt==original.prompt && entry.state==WaitingState::Paused && entry.hold_reason==Some(expected))
+            waiting
+                .iter()
+                .any(|e| e.request_id == prompt.neighbour && e.state == WaitingState::Paused)
         );
-        if self.resume {
-            let command = rig.command(session, &rig.new_request_id(), CommandAction::ResumeQueue);
-            assert!(matches!(
-                rig.ending(&actor, command).await,
-                CommandEnding::QueueChanged {
-                    change: QueueChange::Resumed,
-                    ..
-                }
-            ));
-            assert_eq!(rig.waiting(session).await, held);
-        }
-        assert_eq!(rig.agent.prompt_calls_for(&id), usize::from(called));
-        let expected_version = version(held.first().expect("held prompt").version);
-        let action = if self.delete {
-            CommandAction::DeleteQueued {
-                target_request_id: id.clone(),
-                expected_version,
-            }
+        assert_eq!(waiting, rig.rebuilt(session).await);
+        prompt.check(rig, session, &waiting, false).await;
+        prompt
+    }
+}
+
+impl HeldPrompt {
+    pub fn called(&self) -> bool {
+        matches!(self.kind, Hold::Uncertain | Hold::Unsupported)
+    }
+    pub async fn check(
+        &self,
+        rig: &Rig,
+        session: &TestSession,
+        entries: &[switchboard_session_log::WaitingEntry],
+        archived: bool,
+    ) {
+        let entry = entries.iter().find(|e| e.request_id == self.id);
+        if self.removed || archived {
+            assert!(entry.is_none(), "removed prompt reappeared");
         } else {
-            CommandAction::PullBackQueued {
-                target_request_id: id.clone(),
+            let held = entry.expect("accepted prompt disappeared");
+            assert_eq!(held.hold_reason, Some(self.kind.reason()));
+            assert_eq!(held.state, WaitingState::Paused);
+            assert_eq!(held.prompt.parts, std::slice::from_ref(&self.part));
+        }
+        assert_eq!(
+            rig.agent.prompt_calls_for(&self.id),
+            usize::from(self.called()),
+            "unexpected automatic retry"
+        );
+        if self.kind == Hold::Uncertain {
+            let receipt = rig
+                .writer
+                .receipt(&session.key, self.id.as_str())
+                .await
+                .expect("read")
+                .expect("claim");
+            assert_eq!(
+                receipt.state,
+                switchboard_session_payloads::CommandReceiptState::Claimed
+            );
+            assert_eq!(receipt, self.receipt);
+        }
+    }
+
+    pub async fn edit(&mut self, rig: &Rig, session: &TestSession, edit: Edit) {
+        let held = rig
+            .waiting(session)
+            .await
+            .into_iter()
+            .find(|e| e.request_id == self.id)
+            .expect("listed");
+        let expected_version = version(held.version);
+        let target_request_id = self.id.clone();
+        let action = match edit {
+            Edit::Delete => CommandAction::DeleteQueued {
+                target_request_id,
                 expected_version,
-            }
+            },
+            Edit::Pull => CommandAction::PullBackQueued {
+                target_request_id,
+                expected_version,
+            },
+            Edit::Send => CommandAction::SendQueuedNow {
+                target_request_id,
+                expected_version,
+            },
         };
-        let answer = rig
+        let actor = driver(person(1), &workspace(1));
+        let reply = rig
             .ending(&actor, rig.command(session, &rig.new_request_id(), action))
             .await;
-        if self.delete {
-            assert!(matches!(
-                answer,
+        match edit {
+            Edit::Delete => assert!(matches!(
+                reply,
                 CommandEnding::QueueChanged {
                     change: QueueChange::Deleted,
                     ..
                 }
-            ));
-        } else {
-            assert!(
-                matches!(answer,CommandEnding::QueueChanged {change: QueueChange::PulledBack {parts},..} if parts == [switchboard_session_calls::PulledBackPart::ByReference{body_ref:body_ref.clone(),preview:preview.clone()}])
-            );
+            )),
+            Edit::Pull => {
+                let AdmittedPart::ByReference { preview, body_ref } = &self.part else {
+                    panic!("body")
+                };
+                assert!(
+                    matches!(reply,CommandEnding::QueueChanged{change:QueueChange::PulledBack{parts},..} if parts==[switchboard_session_calls::PulledBackPart::ByReference{preview:preview.clone(),body_ref:body_ref.clone()}])
+                );
+            }
+            Edit::Send => {
+                assert_eq!(self.kind, Hold::Uncertain);
+                assert!(matches!(
+                    reply,
+                    CommandEnding::Refused {
+                        reason: CommandRefusalCode::SessionStateChanged,
+                        ..
+                    }
+                ));
+                return;
+            }
         }
-        assert!(rig.waiting(session).await.is_empty());
-        assert!(rig.rebuilt(session).await.is_empty());
-        called.then_some(id)
+        self.removed = true;
+    }
+}
+
+pub(crate) fn idle_progress(rig: &Rig, entries: &[switchboard_session_log::WaitingEntry]) {
+    if rig.agent.running().is_none() {
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.state == WaitingState::Paused),
+            "idle session left runnable work"
+        );
     }
 }

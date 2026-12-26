@@ -527,3 +527,114 @@ async fn a_handed_back_prompt_waits_again_for_every_reader() {
         );
     }
 }
+
+#[tokio::test]
+async fn v1_keeps_literal_receipts_for_new_queue_events() {
+    use switchboard_session_log::{QueuePauseReason, WaitingEntryChange};
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("old", Some(&shared), true).await;
+    let driver = ticket_driver(person(2), &[&shared]);
+    let history = rig
+        .writer
+        .head(&session.key)
+        .await
+        .expect("read")
+        .expect("head")
+        .history_id;
+    let mut follow = rig
+        .connect()
+        .follow(
+            &driver,
+            FollowRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::V1,
+                max_bytes: limit(1 << 20),
+                start: FollowStart::AfterPosition {
+                    position: SessionPosition::SavedHistory {
+                        history_id: history.as_str().parse().expect("history"),
+                        event: 0.into(),
+                    },
+                },
+            },
+        )
+        .await;
+    let mut behind = queued_prompt_at(2, "after", "row-4", WaitingState::Paused);
+    let SessionLogEventPayload::Command {
+        command: CommandEvent::Queued { waiting_reason, .. },
+    } = &mut behind
+    else {
+        panic!("queued")
+    };
+    *waiting_reason = Some(WaitingReason::BehindHeld);
+    let event = |command| SessionLogEventPayload::Command { command };
+    for (index, (request, payload, state)) in [
+        (QUEUED, queued_prompt(), "queued"),
+        (
+            "",
+            event(CommandEvent::QueuePaused {
+                reason: QueuePauseReason::SessionClosed,
+                waiting_reason: Some(WaitingReason::SessionClosed),
+            }),
+            "paused",
+        ),
+        (NEXT, behind, "paused"),
+        (
+            QUEUED,
+            event(CommandEvent::EntryChanged {
+                target_request_id: QUEUED.parse().expect("id"),
+                change: WaitingEntryChange::Released,
+            }),
+            "queued",
+        ),
+        (
+            QUEUED,
+            event(CommandEvent::EntryChanged {
+                target_request_id: QUEUED.parse().expect("id"),
+                change: WaitingEntryChange::Held {
+                    reason: WaitingReason::ContentUnsupported,
+                },
+            }),
+            "paused",
+        ),
+        (
+            NEXT,
+            event(CommandEvent::EntryChanged {
+                target_request_id: NEXT.parse().expect("id"),
+                change: WaitingEntryChange::Released,
+            }),
+            "queued",
+        ),
+        (
+            NEXT,
+            event(CommandEvent::Claimed {
+                turn_id: None,
+                admission_id: "unknown".into(),
+            }),
+            "claimed",
+        ),
+        (
+            NEXT,
+            event(CommandEvent::EntryChanged {
+                target_request_id: NEXT.parse().expect("id"),
+                change: WaitingEntryChange::Held {
+                    reason: WaitingReason::MayHaveBeenSent,
+                },
+            }),
+            "claimed",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.save_command(&session, request, vec![payload]).await;
+        let ordinal = index + 1;
+        let id = history.as_str();
+        let frozen = format!(
+            r#"{{"kind":"event","ordinal":{ordinal},"position":{{"kind":"savedHistory","historyId":"{id}","event":"{ordinal}"}},"record":{{"formatVersion":1,"encoding":"plainJson","requestId":"{request}","payload":{{"kind":"receiptStatus","status":{{"state":"{state}"}}}}}}}}"#
+        );
+        let frame = follow.next_frame().await.expect("receipt");
+        assert_eq!(serde_json::to_vec(&frame).expect("wire"), frozen.as_bytes());
+    }
+}

@@ -215,7 +215,6 @@ impl CommandCore {
                 state.after_stop = AfterStop::Pause;
                 self.report_wait(
                     &admitted.log_key,
-                    state,
                     Some(switchboard_session_payloads::WaitingReason::StopSettling),
                 );
             }
@@ -275,11 +274,8 @@ impl CommandCore {
                                 .borrow()
                                 .as_ref()
                                 .and_then(|wait| {
-                                    wait.for_entry(
-                                        &entry.request_id,
-                                        entry.state
-                                            == switchboard_session_log::WaitingState::Queued,
-                                    )
+                                    (entry.state == switchboard_session_log::WaitingState::Queued)
+                                        .then_some(wait.reason)
                                 })
                         })
                     })

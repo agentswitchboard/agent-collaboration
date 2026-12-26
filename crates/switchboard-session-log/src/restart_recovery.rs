@@ -98,6 +98,15 @@ async fn recover_uncertain_prompts(
             }
             Err(error) => return Err(error),
         }
+        match crate::command_projection::claim_was_held(scope.connection, &session, &id).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(SessionLogStoreError::Decode(_)) => {
+                unreadable = unreadable.saturating_add(1);
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
         let Ok(target_request_id) = id.parse() else {
             unreadable = unreadable.saturating_add(1);
             continue;

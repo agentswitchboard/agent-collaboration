@@ -672,7 +672,7 @@ async fn a_directory_commit_settles_a_pending_ending_without_a_log_write() {
 }
 
 #[tokio::test]
-async fn a_body_read_failure_wakes_on_the_next_successful_session_save() {
+async fn a_body_read_failure_wakes_on_the_existing_store_probe() {
     let rig = Rig::open().await;
     let watches = Watches::start(&rig);
     let session = rig.add_session("unreadable", Some(&workspace(1))).await;
@@ -688,14 +688,40 @@ async fn a_body_read_failure_wakes_on_the_next_successful_session_save() {
     .await;
     rig.end_turn(&session).await;
     assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    let head = rig.newest(&session).await;
+    for _ in 0..4 {
+        rig.clock
+            .advance(BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("probe while unreadable");
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.newest(&session).await, head);
+        assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+        assert_eq!(
+            rig.waiting(&session)
+                .await
+                .first()
+                .expect("waiting")
+                .hold_reason,
+            None
+        );
+    }
     super::alter_log(
         &rig,
         "ALTER TABLE session_body_blobs RENAME COLUMN hidden_size TO full_bytes",
     )
     .await;
-    save_title(&rig, &session).await.expect("writer caught up");
-    while rig.agent.running().is_none() {
-        tokio::task::yield_now().await;
+    for _ in 0..2000 {
+        rig.clock
+            .advance(BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("advance");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        if rig.agent.running().is_some() {
+            break;
+        }
     }
     assert_eq!(rig.agent.prompt_for(&id).expect("delivered").text, body);
     assert_eq!(rig.agent.prompt_calls_for(&id), 1);

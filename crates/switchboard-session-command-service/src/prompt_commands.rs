@@ -145,7 +145,7 @@ impl CommandCore {
                 }
                 ending
             }
-            Delivered::TextUnreadable => {
+            Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
                 crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
             }
             Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
@@ -280,7 +280,7 @@ impl CommandCore {
             }
             return match result {
                 Delivered::Answered(ending) => ending,
-                Delivered::TextUnreadable => {
+                Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
                     crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
                 }
                 Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
@@ -356,10 +356,9 @@ impl CommandCore {
                 None
             };
             if reason.is_some() {
-                self.report_wait(&admitted.log_key, state, reason);
+                self.report_wait(&admitted.log_key, reason);
             }
         }
-        state.authority_wait = None;
         // If the earlier pause is still owed, its eventual queue-wide save
         // must release this later arrival in the same transaction.
         if follows_new_start

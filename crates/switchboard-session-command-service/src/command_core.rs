@@ -138,7 +138,8 @@ pub(crate) struct OwnerState {
     pub(crate) renewals: BTreeMap<String, switchboard_session_log::QueuedAuthority>,
     /// A restart begins with a paused queue and no observation yet.
     pub(crate) closures_seen: Option<u64>,
-    pub(crate) authority_wait: Option<AuthorityWait>,
+    /// Last ready epoch observed while the sender could not be checked.
+    pub(crate) authority_wait: Option<u64>,
 }
 
 impl OwnerState {
@@ -180,12 +181,6 @@ impl OwnerState {
         self.authority_wait = None;
         self.pause_owed = Some(switchboard_session_log::QueuePauseReason::UserInterrupt);
     }
-}
-
-/// Only entries runnable before this outage may be released on reconnect.
-pub(crate) struct AuthorityWait {
-    pub(crate) ready_count: u64,
-    pub(crate) entries: Vec<workspace_ids::RequestId>,
 }
 
 /// A stop sent once while the disk could not write (D46): who sent it, what it said and the
@@ -328,17 +323,9 @@ impl CommandCore {
     pub(crate) fn report_wait(
         &self,
         key: &SessionLogKey,
-        state: &OwnerState,
         reason: Option<switchboard_session_payloads::WaitingReason>,
     ) {
-        let next = reason.map(|reason| switchboard_session_read_service::PassingWait {
-            reason,
-            parked: state
-                .authority_wait
-                .as_ref()
-                .map(|wait| wait.entries.clone())
-                .unwrap_or_default(),
-        });
+        let next = reason.map(|reason| switchboard_session_read_service::PassingWait { reason });
         self.waiting_updates(key).send_if_modified(|current| {
             if *current == next {
                 return false;

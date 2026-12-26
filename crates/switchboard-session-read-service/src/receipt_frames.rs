@@ -47,8 +47,8 @@ impl ReceiptDetail {
                 .collect();
         } else if let Some(wait) = wait {
             for entry in std::sync::Arc::make_mut(&mut cut.waiting) {
-                if entry.reason.is_none() {
-                    entry.reason = wait.for_entry(&entry.request_id, entry.state == State::Queued);
+                if entry.reason.is_none() && entry.state == State::Queued {
+                    entry.reason = Some(wait.reason);
                 }
             }
         }

@@ -481,28 +481,114 @@ async fn a_driver_pin_does_not_lend_its_version_or_rights_to_a_continuation() {
         WaitingPromptState::MayHaveBeenSent,
     );
     second.reason = Some(WaitingReason::MayHaveBeenSent);
-    let pin = with_queue(
-        newest_page(&connection, &driver, &session, 1).await,
-        &[first.clone(), second.clone()],
-    );
+    let bad = "019f0000-0000-7000-8000-000000000103";
+    rig.save_command(
+        &session,
+        bad,
+        vec![queued_prompt_at(
+            3,
+            "damaged",
+            "row-5",
+            WaitingState::Queued,
+        )],
+    )
+    .await;
+    use sqlx::Connection as _;
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(rig.log_path()),
+    )
+    .await
+    .expect("fixture");
+    sqlx::query("UPDATE session_waiting_prompts SET entry_version=0 WHERE request_id=?")
+        .bind(bad)
+        .execute(&mut db)
+        .await
+        .expect("damage");
+    db.close().await.expect("close");
+    let page = newest_page(&connection, &driver, &session, 1).await;
+    assert!(matches!(&page,SessionCallResponse::Ok{unreadable_waiting:Some(n),..} if n.get()==1));
+    let pin = with_queue(page, &[first.clone(), second.clone()]);
     for (principal, version, detailed) in [
         (&driver, ReadContractVersion::V1, false),
         (&reader, ReadContractVersion::V2, false),
         (&driver, ReadContractVersion::V2, true),
     ] {
-        let mut request = page_request(
-            &session,
+        let expected = if detailed {
+            vec![first.clone(), second.clone()]
+        } else {
+            vec![first_entry(2, WaitingPromptState::Paused)]
+        };
+        for selector in [
             PageSelector::OlderThan {
                 pin_id: pin.pin_id.clone(),
                 before: 2.into(),
             },
-        );
-        request.read_version = version;
-        let response = connection.page(principal, request).await;
-        if detailed {
-            with_queue(response, &[first.clone(), second.clone()]);
-        } else {
-            with_queue(response, &[first_entry(2, WaitingPromptState::Paused)]);
+            PageSelector::NewerThan {
+                pin_id: pin.pin_id.clone(),
+                after: 2.into(),
+            },
+        ] {
+            let mut request = page_request(&session, selector);
+            request.read_version = version;
+            let response = connection.page(principal, request).await;
+            check_disclosure(
+                &response,
+                detailed,
+                serde_json::to_value(&response).expect("wire"),
+            );
+            with_queue(response, &expected);
         }
+        let approvals = connection
+            .waiting_approvals(
+                principal,
+                WaitingApprovalsRequest {
+                    address: session.address.clone(),
+                    pin_id: pin.pin_id.clone(),
+                    read_version: version,
+                },
+            )
+            .await;
+        check_disclosure(
+            &approvals,
+            detailed,
+            serde_json::to_value(&approvals).expect("wire"),
+        );
+        with_queue(approvals, &expected);
+        let inspected = connection
+            .inspect(
+                principal,
+                InspectRequest {
+                    address: session.address.clone(),
+                    read_version: version,
+                },
+            )
+            .await;
+        check_disclosure(
+            &inspected,
+            detailed,
+            serde_json::to_value(&inspected).expect("wire"),
+        );
+        with_queue(inspected, &expected);
+    }
+}
+
+fn check_disclosure<T>(response: &SessionCallResponse<T>, detailed: bool, wire: serde_json::Value) {
+    let SessionCallResponse::Ok {
+        unreadable_waiting,
+        waiting_prompts,
+        ..
+    } = response
+    else {
+        panic!("expected list")
+    };
+    assert_eq!(
+        unreadable_waiting.map(std::num::NonZeroU32::get),
+        detailed.then_some(1)
+    );
+    if !detailed {
+        let expected=br#"[{"requestId":"019f0000-0000-7000-8000-000000000101","version":2,"order":1,"state":"paused","preview":{"text":"run the tests next","cut":false},"displayAlias":"row-3"}]"#;
+        assert_eq!(serde_json::to_vec(waiting_prompts).expect("list"), expected);
+
+        assert!(wire.get("unreadableWaiting").is_none());
     }
 }

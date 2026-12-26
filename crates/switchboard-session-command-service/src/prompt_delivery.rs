@@ -36,12 +36,15 @@ fn waiting_refusal(code: CommandRefusalCode, repeated: bool) -> UnsentWait {
     use CommandRefusalCode as Code;
     use UnsentWait::{Hold, Return};
     match code {
-        Code::TurnRunning | Code::SessionStateChanged if !repeated => Return(None),
-        Code::RecordingBehind | Code::SessionArchived | Code::SessionEnded => Return(None),
-        Code::SessionClosed => Return(Some(QueuePauseReason::SessionClosed)),
-        Code::TurnRunning | Code::SessionStateChanged | Code::HistoryNotRestored => {
-            Return(Some(QueuePauseReason::AgentUnavailable))
+        Code::TurnRunning | Code::SessionStateChanged | Code::RecordingBehind if !repeated => {
+            Return(None)
         }
+        Code::SessionArchived | Code::SessionEnded => Return(None),
+        Code::SessionClosed => Return(Some(QueuePauseReason::SessionClosed)),
+        Code::TurnRunning
+        | Code::SessionStateChanged
+        | Code::RecordingBehind
+        | Code::HistoryNotRestored => Return(Some(QueuePauseReason::AgentUnavailable)),
         Code::PermissionWithdrawn => Hold(WaitingReason::SenderMayNotDrive),
         Code::BodyHashMismatch => Hold(WaitingReason::TextDamaged),
         Code::ContentUnsupported => Hold(WaitingReason::ContentUnsupported),
@@ -319,11 +322,11 @@ impl CommandCore {
             }));
         }
         if self
-            .save(&delivery.log_key, &delivery.request_id, events)
+            .save(&delivery.log_key, &delivery.request_id, events.clone())
             .await
             .is_err()
         {
-            return Delivered::Answered(unrecorded(reason));
+            return Delivered::HandBackOwed(events);
         }
         self.step(CommandStep::QueueChangeFlushed);
         Delivered::HandedBack {
@@ -405,8 +408,7 @@ impl CommandCore {
         })
     }
 
-    /// Before the claim an authority pause is owed. After it the claim and
-    /// the queue must go back to waiting in the same save.
+    /// A claim and any required confirmation pause go back in the same save.
     async fn stop_unless_effect_allowed(
         &self,
         delivery: &Delivery<'_>,
@@ -434,7 +436,7 @@ impl CommandCore {
                 tracing::warn!(
                     ?permission,
                     claimed,
-                    "waiting prompt paused by authority check"
+                    "waiting prompt blocked by authority check"
                 );
                 if claimed {
                     let result = self
@@ -443,11 +445,9 @@ impl CommandCore {
                             order,
                             version,
                             CommandRefusalCode::SessionStateChanged,
-                            Some(if retry_after.is_some() {
-                                QueuePauseReason::AuthorityUnavailable
-                            } else {
-                                QueuePauseReason::ConfirmationNeeded
-                            }),
+                            retry_after
+                                .is_none()
+                                .then_some(QueuePauseReason::ConfirmationNeeded),
                         )
                         .await;
                     if !matches!(result, Delivered::HandedBack { .. }) {

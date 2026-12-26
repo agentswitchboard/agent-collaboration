@@ -47,6 +47,7 @@ impl Schedule {
                 self.run_checked(
                     Step::Withdraw {
                         only_when_waiting: true,
+                        deny: true,
                     },
                     reach,
                 )
@@ -67,6 +68,10 @@ impl Schedule {
         }
         for _ in 0..=self.model.queue.len() {
             if !self.model.waits(target) {
+                return;
+            }
+            if self.model.blocked.contains(target) {
+                assert_eq!(self.rig.agent.prompt_calls_for(target), 0);
                 return;
             }
             if self.model.any_paused() && self.rig.agent.running().is_none() {

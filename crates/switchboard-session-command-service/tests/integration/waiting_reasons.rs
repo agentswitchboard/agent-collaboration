@@ -120,20 +120,7 @@ async fn check_reason(why: Why) {
     let (rig, session, id) = Box::pin(cause(why)).await;
     let who = driver(person(1), &workspace(1));
     let limited = reader(person(2), &workspace(1));
-    let connection = SessionReadService::with_waiting_reasons(
-        ReadServiceParts {
-            writer: rig.writer.clone(),
-            directory: rig.directory.clone(),
-            disclosure: Arc::new(NoApprovals),
-            gate: rig.gate.clone(),
-            clock: rig.clock.clone(),
-            machine_id: MACHINE.parse().expect("machine id"),
-            router_run_id: RUN.parse().expect("run id"),
-            limits: Default::default(),
-        },
-        Some(Arc::new(rig.service.clone())),
-    )
-    .connect();
+    let connection = read_connection(&rig);
     let head = rig
         .writer
         .head(&session.key)
@@ -190,7 +177,8 @@ async fn check_reason(why: Why) {
                 Why::TurnRunning
                 | Why::StopSettling
                 | Why::RecordingBehind
-                | Why::TextUnreadable => WaitingPromptState::Queued,
+                | Why::TextUnreadable
+                | Why::CentralUnavailable => WaitingPromptState::Queued,
                 _ => WaitingPromptState::Paused,
             };
             assert_eq!(shown.state, expected, "{why:?}");
@@ -277,5 +265,139 @@ async fn each_wait_is_visible_only_at_the_admitted_version_and_rights() {
         Why::MayHaveBeenSent,
     ] {
         Box::pin(check_reason(why)).await;
+    }
+}
+
+fn read_connection(rig: &Rig) -> switchboard_session_read_service::ReadConnection {
+    SessionReadService::with_waiting_reasons(
+        ReadServiceParts {
+            writer: rig.writer.clone(),
+            directory: rig.directory.clone(),
+            disclosure: Arc::new(NoApprovals),
+            gate: rig.gate.clone(),
+            clock: rig.clock.clone(),
+            machine_id: MACHINE.parse().expect("machine id"),
+            router_run_id: RUN.parse().expect("run id"),
+            limits: Default::default(),
+        },
+        Some(Arc::new(rig.service.clone())),
+    )
+    .connect()
+}
+
+#[tokio::test]
+async fn every_passing_reason_invalidates_an_open_driver_view() {
+    use central_link_protocol::ticket_authority_feed::AuthorityFloor;
+    for why in [
+        Why::TurnRunning,
+        Why::StopSettling,
+        Why::RecordingBehind,
+        Why::CentralUnavailable,
+        Why::TextUnreadable,
+    ] {
+        let rig = Rig::open().await;
+        let space = workspace(1);
+        let session = rig.add_session("signal", Some(&space)).await;
+        let sender = driver(person(1), &space);
+        let busy = turn("running");
+        rig.agent.begin_turn(busy.clone());
+        if why != Why::TurnRunning {
+            let (_, answer) = stage(&rig, &sender, &session, &two_kib_body(3)).await;
+            assert!(matches!(answer, CommandEnding::Queued { .. }));
+        }
+        if why == Why::CentralUnavailable {
+            // Keep the observing driver admitted while the queued sender lacks a floor.
+            let mut partial = snapshot(fixture_feed_epoch());
+            partial.floors.retain(|floor|!matches!(floor,AuthorityFloor::Person{person_id,..} if *person_id==person(1)));
+            sync(&rig.feed, partial);
+        }
+        let observer = driver(person(2), &space);
+        let connection = read_connection(&rig);
+        let mut stream = connection
+            .follow(
+                &observer,
+                FollowRequest {
+                    address: session.address.clone(),
+                    read_version: Version::V2,
+                    max_bytes: NonZeroU32::new(1 << 20).expect("limit"),
+                    start: FollowStart::BaselineAsOf { as_of: None },
+                },
+            )
+            .await;
+        assert!(matches!(
+            stream.next_frame().await,
+            Some(FollowFrame::Baseline { .. })
+        ));
+        match why {
+            Why::TurnRunning => {
+                let request = rig.command(&session, &rig.new_request_id(), queue("queued"));
+                assert!(matches!(
+                    rig.ending(&sender, request).await,
+                    CommandEnding::Queued { .. }
+                ));
+            }
+            Why::StopSettling => {
+                let request = rig.command(&session, &rig.new_request_id(), interrupt(&busy));
+                assert!(matches!(
+                    rig.ending(&sender, request).await,
+                    CommandEnding::StopRequested { .. }
+                ));
+            }
+            Why::TextUnreadable => {
+                let mut db = SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
+                    .await
+                    .expect("fixture");
+                sqlx::query(
+                    "ALTER TABLE session_body_blobs RENAME COLUMN full_bytes TO missing_size",
+                )
+                .execute(&mut db)
+                .await
+                .expect("fault");
+                db.close().await.expect("close");
+                rig.end_turn(&session).await;
+            }
+            Why::RecordingBehind => {
+                rig.agent.refuse_new_work(Code::RecordingBehind);
+                rig.end_turn(&session).await;
+            }
+            Why::CentralUnavailable => {
+                rig.end_turn(&session).await;
+            }
+            other => panic!("expected a passing reason {other:?}"),
+        }
+        let signal = async {
+            loop {
+                match stream.next_frame().await {
+                    Some(frame @ FollowFrame::WaitingListChanged { .. }) => return frame,
+                    Some(FollowFrame::Event { record, .. }) => {
+                        if let SessionEventPayload::ReceiptStatus { status } = record.payload {
+                            assert_eq!(status.waiting_reason, None);
+                        }
+                    }
+                    other => panic!("lost signal {why:?}: {other:?}"),
+                }
+            }
+        };
+        let frame = tokio::select! {
+            hint=signal=>hint,
+            ()=async {for _ in 0..100_000 {tokio::task::yield_now().await;}}=>panic!("no signal for {why:?}"),
+        };
+        let hint = serde_json::to_value(frame).expect("encode");
+        assert_eq!(hint.as_object().expect("frame").len(), 2);
+        assert_eq!(hint["kind"], "waitingListChanged");
+        assert!(hint["ordinal"].as_u64().is_some());
+        let response = connection
+            .inspect(
+                &observer,
+                InspectRequest {
+                    address: session.address.clone(),
+                    read_version: Version::V2,
+                },
+            )
+            .await;
+        assert!(
+            matches!(response,SessionCallResponse::Ok{waiting_prompts,..} if matches!(&waiting_prompts[..],[entry] if entry.reason==Some(why) && entry.state==WaitingPromptState::Queued)),
+            "{why:?}"
+        );
     }
 }

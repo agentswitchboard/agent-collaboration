@@ -7,7 +7,7 @@ use super::{
 use switchboard_session_payloads::CommandReceiptState;
 
 #[tokio::test]
-async fn a_second_recording_delay_waits_for_recovery_without_a_manual_release() {
+async fn a_second_agent_recording_delay_needs_a_manual_release() {
     for twice in [false, true] {
         let rig = Rig::open().await;
         let (session, ids) = waiting_pastes(&rig, 2).await;
@@ -22,13 +22,13 @@ async fn a_second_recording_delay_waits_for_recovery_without_a_manual_release() 
             let waiting = rig.waiting(&session).await;
             assert_eq!(waiting, rig.rebuilt(&session).await);
             assert!(
-                waiting
-                    .iter()
-                    .all(|e| e.state == switchboard_session_log::WaitingState::Queued
-                        && e.hold_reason.is_none())
+                waiting.iter().all(|e| e.hold_reason
+                    == Some(switchboard_session_payloads::WaitingReason::AgentGone))
             );
-            assert_eq!(waiting.first().expect("first").version, 3);
+            assert_eq!(waiting.first().expect("first").version, 4);
             rig.service.dispatch_waiting(&session.key).await;
+            check_pastes(&rig, &session, &ids, None).await;
+            issue(&rig, &session, CommandAction::ResumeQueue).await;
         }
         for (seed, id) in (0..2).zip(&ids) {
             assert_eq!(

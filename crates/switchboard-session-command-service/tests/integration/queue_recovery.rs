@@ -42,6 +42,16 @@ pub(super) async fn check_pastes(
     ids: &[RequestId],
     sent: Option<&RequestId>,
 ) {
+    check_pastes_with_runnable(rig, session, ids, sent, &[]).await;
+}
+
+pub(super) async fn check_pastes_with_runnable(
+    rig: &Rig,
+    session: &TestSession,
+    ids: &[RequestId],
+    sent: Option<&RequestId>,
+    runnable: &[RequestId],
+) {
     let waiting = rig.waiting(session).await;
     assert_eq!(waiting, rig.rebuilt(session).await);
     let mut entries = waiting.iter();
@@ -54,7 +64,14 @@ pub(super) async fn check_pastes(
             assert_eq!(rig.agent.prompt_calls_for(id), 0);
             let entry = entries.next().expect("still waiting");
             assert_eq!(entry.request_id, *id);
-            assert_eq!(entry.state, WaitingState::Paused);
+            assert_eq!(
+                entry.state,
+                if runnable.contains(id) {
+                    WaitingState::Queued
+                } else {
+                    WaitingState::Paused
+                }
+            );
             let [AdmittedPart::ByReference { body_ref, .. }] = entry.prompt.parts.as_slice() else {
                 panic!("missing reference")
             };
@@ -320,15 +337,15 @@ impl CommandStepProbe for LoseAuthority {
 }
 
 #[tokio::test]
-async fn losing_central_after_claim_parks_instead_of_withdrawing() {
+async fn losing_central_after_claim_hands_back_without_parking() {
     for count in [1, 3] {
         let probe = Arc::new(LoseAuthority::default());
         let rig = Rig::open_with_steps(probe.clone()).await;
         let (session, ids) = waiting_pastes(&rig, count).await;
         assert!(probe.0.set(rig.gate.clone()).is_ok());
         rig.end_turn(&session).await;
-        check_pastes(&rig, &session, &ids, None).await;
-        use switchboard_session_log::{CommandEvent, QueuePauseReason, SessionLogEventPayload};
+        check_pastes_with_runnable(&rig, &session, &ids, None, &ids).await;
+        use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
         let first = ids.first().expect("first");
         let events = rig
             .writer
@@ -338,9 +355,9 @@ async fn losing_central_after_claim_parks_instead_of_withdrawing() {
         assert!(matches!(
             events.last().map(|event| &event.record.payload),
             Some(SessionLogEventPayload::Command {
-                command: CommandEvent::QueuePaused {
-                    waiting_reason: None,
-                    reason: QueuePauseReason::AuthorityUnavailable
+                command: CommandEvent::HandedBack {
+                    entry_version: 2,
+                    ..
                 }
             })
         ));

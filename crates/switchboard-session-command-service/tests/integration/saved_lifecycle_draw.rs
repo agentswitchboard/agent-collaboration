@@ -62,5 +62,15 @@ pub(super) fn next(case: &hegel::TestCase, state: State, running: bool, waiting:
     if waiting {
         choices.extend([SendNow; 18]);
     }
+    if state == State::Open {
+        use crate::queue_hold_steps::{Edit, HoldStep};
+        choices.extend([Step::Hold(HoldStep::draw(case)); 12]);
+        if waiting {
+            // Give removal of a held entry the same weight as a named release.
+            choices.extend([Step::Edit(Edit::Pull); 9]);
+            choices.extend([Step::Edit(Edit::Delete); 9]);
+            choices.extend([Step::Edit(Edit::Send); 3]);
+        }
+    }
     case.draw(gs::sampled_from(choices))
 }

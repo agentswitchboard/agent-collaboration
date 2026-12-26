@@ -270,14 +270,19 @@ impl CommandCore {
             .filter(|entry| entry.state == WaitingState::Queued)
             .map(|entry| entry.request_id)
             .collect();
+        let pause = if archive {
+            QueuePauseReason::UserInterrupt
+        } else {
+            QueuePauseReason::SessionClosed
+        };
         if waiting.has_queued
             && self
                 .save(
                     key,
                     "",
                     vec![command(CommandEvent::QueuePaused {
-                        reason: QueuePauseReason::SessionClosed,
-                        waiting_reason: QueuePauseReason::SessionClosed.waiting_reason(),
+                        reason: pause,
+                        waiting_reason: pause.waiting_reason(),
                     })],
                 )
                 .await
@@ -342,7 +347,7 @@ impl CommandCore {
             };
         }
         state.settle_closed_turn(live);
-        self.report_wait(key, state, None);
+        self.report_wait(key, None);
         self.finish_action(admitted, id)
             .await
             .map_or(unknown, |event_number| CommandEnding::Closed {
@@ -391,29 +396,51 @@ impl CommandCore {
             .map_err(|_| RecordingBlocked)?;
 
         // The startup sweep reclaims bodies we cannot identify from damaged entries.
-        let readable = entries
-            .entries
-            .into_iter()
-            .map(|entry| (entry.request_id.to_string(), Some(entry.prompt.parts)));
+        let readable = entries.entries.into_iter().map(|entry| {
+            (
+                entry.request_id.to_string(),
+                Some((entry.prompt.parts, entry.hold_reason)),
+            )
+        });
         let damaged = entries
             .unreadable_request_ids
             .into_iter()
             .map(|id| (id, None));
-        for (request_id, parts) in readable.chain(damaged) {
-            let ending = command(CommandEvent::Ended {
-                outcome: CommandEndOutcome::FailedBeforeEffect { reason },
-            });
+        for (request_id, entry) in readable.chain(damaged) {
+            let uncertain = match &entry {
+                Some((_, reason)) => {
+                    *reason == Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+                }
+                None => self
+                    .writer
+                    .receipt(key, &request_id)
+                    .await
+                    .map_err(|_| RecordingBlocked)?
+                    .is_some_and(|receipt| {
+                        receipt.state == switchboard_session_payloads::CommandReceiptState::Claimed
+                    }),
+            };
+            let ending = if uncertain {
+                command(CommandEvent::EntryChanged {
+                    target_request_id: request_id.parse().map_err(|_| RecordingBlocked)?,
+                    change: WaitingEntryChange::Cancelled,
+                })
+            } else {
+                command(CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                })
+            };
             if self.save(key, &request_id, vec![ending]).await.is_err() {
                 return Err(RecordingBlocked);
             }
             state.renewals.remove(&request_id);
-            if let Some(parts) = parts {
+            if let Some((parts, _)) = entry {
                 self.release_bodies(&parts).await;
             }
         }
 
         state.authority_wait = None;
-        self.report_wait(key, state, None);
+        self.report_wait(key, None);
         Ok(())
     }
 }

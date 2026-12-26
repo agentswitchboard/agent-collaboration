@@ -122,6 +122,55 @@ pub(crate) async fn queued_order(
     })
 }
 
+/// The claimed receipt outlives removal of an uncertain prompt. Its own hold
+/// event records that recovery already returned it to the person once.
+pub(crate) async fn claim_was_held(
+    connection: &mut SqliteConnection,
+    session: &str,
+    request: &str,
+) -> Result<bool, SessionLogStoreError> {
+    let events = sqlx::query(
+        "SELECT e.format_version,e.encoding,e.event_kind,e.body
+         FROM session_command_receipts r
+         JOIN session_events claim ON claim.event_id=r.latest_event_id
+         JOIN session_events e ON e.history_id=r.history_id AND e.request_id=r.request_id
+         WHERE r.session_log_id=? AND r.request_id=? AND e.event_number>claim.event_number
+         AND e.event_kind='command'",
+    )
+    .bind(session)
+    .bind(request)
+    .fetch_all(connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    let codec = crate::SessionLogCodec::production();
+    for row in events {
+        let record = codec
+            .decode(
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                request.to_owned(),
+                row.get(3),
+            )
+            .map_err(SessionLogStoreError::Decode)?;
+        if let SessionLogEventPayload::Command {
+            command:
+                CommandEvent::EntryChanged {
+                    target_request_id,
+                    change:
+                        WaitingEntryChange::Held {
+                            reason: WaitingReason::MayHaveBeenSent,
+                        },
+                },
+        } = record.payload
+            && target_request_id.as_str() == request
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Only a saved hand-back allows another claim after a claim (R61).
 pub(crate) async fn check_command(
     connection: &mut SqliteConnection,
@@ -171,7 +220,8 @@ pub(crate) async fn check_command(
             || *entry_version < 2
             || *queue_order == 0
             || queued_order(connection, &session_log_id, request_id).await? != Some(*queue_order)
-            || is_waiting(connection, &session_log_id, request_id).await?)
+            || is_waiting(connection, &session_log_id, request_id).await?
+            || claim_was_held(connection, &session_log_id, request_id).await?)
     {
         return Ok(Err(SessionLogEventRefusal::NotClaimable));
     }
@@ -214,6 +264,7 @@ pub(crate) async fn check_command(
             }
         ) {
             if listed
+                || claim_was_held(connection, &session_log_id, target).await?
                 || request_id != target
                 || state != CommandReceiptState::Claimed
                 || queued_order(connection, &session_log_id, target)
@@ -705,7 +756,14 @@ async fn apply_command(
                 }
                 WaitingEntryChange::Cancelled
                 | WaitingEntryChange::PulledBack
-                | WaitingEntryChange::Expired => scope.remove_waiting(target).await?,
+                | WaitingEntryChange::Expired => {
+                    scope.remove_waiting(target).await?;
+                    if receipt_state(scope.connection, scope.session_log_id, target).await?
+                        == Some(CommandReceiptState::Claimed)
+                    {
+                        return Ok(());
+                    }
+                }
             }
             scope
                 .set_state(target, CommandEvent::entry_state(*change), None, None)

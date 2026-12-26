@@ -405,8 +405,12 @@ async fn a_failed_pause_rolls_back_the_hand_back_and_keeps_the_claim_and_bytes()
     );
     alter_log(&rig, REPAIR_PAUSE).await;
     rig.service.dispatch_waiting(&session.key).await;
-    assert_eq!(rig.agent.prompt_calls_for(&next), 1);
-    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&next), 0);
+    let waiting = rig.waiting(&session).await;
+    assert_eq!(waiting, rig.rebuilt(&session).await);
+    assert!(
+        matches!(waiting.as_slice(),[a,b] if a.request_id==id && b.request_id==next && [a,b].iter().all(|e| e.hold_reason==Some(switchboard_session_payloads::WaitingReason::AgentGone)))
+    );
     assert_eq!(rig.agent.prompt_calls_for(&id), 0);
     assert!(
         matches!(rig.writer.read_body_blob(&session.key, &blob, 0, None).await.expect("body"),

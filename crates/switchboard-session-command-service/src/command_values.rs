@@ -100,6 +100,7 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
+    HandBackOwed(Vec<SessionLogEventPayload>),
     TextUnreadable,
     Hold {
         reason: switchboard_session_payloads::WaitingReason,
@@ -111,7 +112,7 @@ pub(crate) enum Delivered {
         reason: CommandRefusalCode,
         paused: Option<QueuePauseReason>,
     },
-    /// A saved hand-back already includes the pause. Otherwise the owner owes it.
+    /// Only changed rights pause the queue. An incomplete feed just waits for ready.
     PauseForAuthority {
         saved: bool,
         retry_after: Option<u64>,
