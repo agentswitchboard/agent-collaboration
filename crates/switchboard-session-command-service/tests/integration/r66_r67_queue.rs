@@ -469,3 +469,93 @@ async fn thirty_two_unsendable_prompts_fill_the_queue_until_one_is_explicitly_re
         assert_eq!(rig.agent.prompt_calls_for(id), if at == 7 { 2 } else { 1 });
     }
 }
+
+#[tokio::test]
+async fn recovered_claims_above_capacity_remain_accessible_until_taken_back_or_deleted() {
+    use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let session = running_session(&rig, "overflow").await;
+    let mut ids = Vec::new();
+    // Earlier writers reused the vacated place while the claim remained uncertain.
+    for index in 0..34 {
+        let id = queue_one(&rig, &session, &format!("keep {index}")).await;
+        if index < 2 {
+            let claim = rig.writer.new_command_event(
+                id.as_str(),
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::Claimed {
+                        turn_id: None,
+                        admission_id: format!("admitted-{index}"),
+                    },
+                },
+            );
+            rig.writer
+                .commit_events(session.key.clone(), None, vec![claim])
+                .await
+                .expect("claim");
+        }
+        ids.push(id);
+    }
+    rig.agent.end_turn();
+    let rig = rig.restart().await;
+    let sender = driver(person(1), &workspace(1));
+    for (removed, action) in ["pull", "delete"].into_iter().enumerate() {
+        let current = rig.waiting(&session).await;
+        assert_eq!(current.len(), 34 - removed);
+        assert_eq!(current, rig.rebuilt(&session).await);
+        let cut = rig
+            .writer
+            .capture_position(&session.key)
+            .await
+            .expect("read")
+            .expect("log");
+        assert_eq!(cut.waiting.len(), 32);
+        assert_eq!(cut.unreadable_request_ids.len(), 2 - removed);
+        let first = cut.waiting.first().expect("recovered claim");
+        assert_eq!(first.request_id, ids[removed]);
+        assert_eq!(first.hold_reason, Some(WaitingReason::MayHaveBeenSent));
+        let request = rig.command(&session, &rig.new_request_id(), queue("over capacity"));
+        assert!(matches!(
+            rig.ending(&sender, request).await,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::QueueFull,
+                ..
+            }
+        ));
+        let request = rig.command(
+            &session,
+            &rig.new_request_id(),
+            change(&first.request_id, first.version, action),
+        );
+        let result = rig.ending(&sender, request).await;
+        if removed == 0 {
+            assert!(
+                matches!(result, CommandEnding::QueueChanged{change:QueueChange::PulledBack{parts},..} if matches!(parts.as_slice(),[switchboard_session_calls::PulledBackPart::Text{text}] if text=="keep 0"))
+            );
+        } else {
+            assert!(matches!(
+                result,
+                CommandEnding::QueueChanged {
+                    change: QueueChange::Deleted,
+                    ..
+                }
+            ));
+        }
+    }
+    let cut = rig
+        .writer
+        .capture_position(&session.key)
+        .await
+        .expect("read")
+        .expect("log");
+    assert!(cut.unreadable_request_ids.is_empty());
+    assert_eq!(
+        cut.waiting
+            .iter()
+            .map(|e| e.request_id.clone())
+            .collect::<Vec<_>>(),
+        ids[2..]
+    );
+    assert_eq!(rig.agent.call_count(), 0);
+}

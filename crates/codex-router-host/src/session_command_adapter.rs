@@ -134,6 +134,7 @@ impl HostSessionCommandAdapter {
                 Some(SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }) => turn,
                 _ => return PlacementOutcome::Lost,
             },
+            Taken::AgentSignInRequired => return PlacementOutcome::AgentSignInRequired,
             Taken::NotNow(reason) => return PlacementOutcome::NotNow(reason),
             Taken::Refused(reason) => return PlacementOutcome::Refused(reason),
             Taken::Lost => return PlacementOutcome::Lost,
@@ -204,6 +205,9 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                     CompactOutcome::Started {
                         turn_id: turn.clone(),
                     }
+                }
+                Taken::AgentSignInRequired => {
+                    CompactOutcome::Refused(CommandRefusalCode::PermissionWithdrawn)
                 }
                 Taken::Refused(reason) | Taken::NotNow(reason) => CompactOutcome::Refused(reason),
                 Taken::Into(_) | Taken::ProviderStarted | Taken::Lost => CompactOutcome::Lost,

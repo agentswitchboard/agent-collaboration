@@ -121,7 +121,7 @@ pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting
      FROM session_waiting_prompts AS waiting \
      LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id \
      WHERE waiting.session_log_id = ? AND (events.history_id = ? OR events.event_id IS NULL) \
-     ORDER BY waiting.queue_order, events.event_number LIMIT ?";
+     ORDER BY waiting.queue_order LIMIT ?";
 
 const PAGE: u32 = 512;
 
@@ -389,7 +389,7 @@ impl SessionLogStore {
         let rows = query
             .push(" JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id WHERE headers.session_key = ")
             .push_bind(session_key.as_str())
-            .push(" ORDER BY waiting.queue_order, events.event_number")
+            .push(" ORDER BY waiting.queue_order")
             .build()
             .fetch_all(self.connection.get().await?)
             .await
@@ -412,6 +412,9 @@ impl SessionLogStore {
                 Err(WaitingRowFault::Read(error)) => return Err(error),
             }
         }
+        waiting
+            .entries
+            .sort_by_key(|entry| (entry.order, entry.queued_event_number));
         Ok(waiting)
     }
 

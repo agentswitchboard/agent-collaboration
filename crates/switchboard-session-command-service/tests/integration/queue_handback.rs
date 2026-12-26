@@ -278,11 +278,7 @@ async fn events(rig: &Rig, session: &TestSession, id: &RequestId) -> Vec<Command
 
 #[tokio::test]
 async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_queue() {
-    for reason in [
-        Code::TurnRunning,
-        Code::HistoryNotRestored,
-        Code::SessionStateChanged,
-    ] {
+    for reason in [Code::TurnRunning, Code::HistoryNotRestored] {
         let probe = Arc::new(TurnAtClaim::default());
         let rig = Rig::open_with_steps(probe.clone()).await;
         let shared = workspace(1);
@@ -353,8 +349,6 @@ async fn repeat_uses_the_new_version_and_only_an_unavailable_agent_parks_the_que
                 waiting_reason: Some(match reason {
                     Code::HistoryNotRestored =>
                         switchboard_session_payloads::WaitingReason::AgentGone,
-                    Code::SessionStateChanged =>
-                        switchboard_session_payloads::WaitingReason::RecordingBehind,
                     Code::TurnRunning => switchboard_session_payloads::WaitingReason::TurnRunning,
                     other => panic!("unexpected reason {other:?}"),
                 }),
@@ -670,5 +664,175 @@ async fn a_lost_answer_with_a_failed_hold_recovers_exactly_once() {
                 .unwrap(),
             receipt
         );
+    }
+}
+
+#[tokio::test]
+async fn changed_connection_rechecks_once_then_requires_a_person() {
+    for twice in [false, true] {
+        let rig = Rig::open().await;
+        let session = rig.add_session("changed", Some(&workspace(1))).await;
+        rig.agent.begin_turn(turn("busy"));
+        let id = enqueue(&rig, &session, "keep").await;
+        let next = enqueue(&rig, &session, "later").await;
+        rig.agent.answer_next(std::iter::repeat_n(
+            Placement::NotNow(Code::SessionStateChanged),
+            if twice { 2 } else { 1 },
+        ));
+        rig.end_turn(&session).await;
+        assert!(rig.agent.answered_all());
+        let history = events(&rig, &session, &id).await;
+        assert_eq!(
+            history
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    CommandEvent::HandedBack {
+                        reason: Code::SessionStateChanged,
+                        ..
+                    }
+                ))
+                .count(),
+            if twice { 2 } else { 1 }
+        );
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting, rig.rebuilt(&session).await);
+        if twice {
+            assert_eq!(waiting.len(), 2);
+            assert!(
+                waiting.iter().all(|e| e.hold_reason
+                    == Some(switchboard_session_payloads::WaitingReason::AgentGone))
+            );
+            rig.service.dispatch_waiting(&session.key).await;
+            assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+            issue(&rig, &session, CommandAction::ResumeQueue).await;
+        }
+        assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+        assert_eq!(rig.agent.prompt_calls_for(&next), 0);
+        rig.end_turn(&session).await;
+        assert_eq!(rig.agent.prompt_calls_for(&next), 1);
+    }
+}
+
+#[tokio::test]
+async fn placement_close_and_archive_have_distinct_endings() {
+    for code in [Code::SessionClosed, Code::SessionArchived] {
+        let rig = Rig::open().await;
+        let session = rig.add_session("closing", Some(&workspace(1))).await;
+        rig.agent.begin_turn(turn("busy"));
+        let first = enqueue(&rig, &session, "first").await;
+        let second = enqueue(&rig, &session, "second").await;
+        rig.agent.answer_next([Placement::NotNow(code)]);
+        rig.end_turn(&session).await;
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting, rig.rebuilt(&session).await);
+        if code == Code::SessionClosed {
+            assert_eq!(waiting.len(), 2);
+            assert!(waiting.iter().all(|entry| entry.hold_reason
+                == Some(switchboard_session_payloads::WaitingReason::SessionClosed)));
+        } else {
+            assert!(waiting.is_empty());
+            for target in [&first, &second] {
+                let receipt = rig
+                    .writer
+                    .receipt(&session.key, target.as_str())
+                    .await
+                    .expect("read")
+                    .expect("receipt");
+                assert_eq!(receipt.refusal, Some(Code::SessionArchived));
+            }
+        }
+        assert_eq!(rig.agent.call_count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn signing_in_is_an_agent_hold_but_an_immediate_request_keeps_its_refusal() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("login", Some(&workspace(1))).await;
+    rig.agent
+        .answer_next([Placement::SignInRequired, Placement::SignInRequired]);
+    assert!(matches!(
+        issue(&rig, &session, auto("now")).await,
+        CommandEnding::Refused {
+            reason: Code::PermissionWithdrawn,
+            ..
+        }
+    ));
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "queued").await;
+    rig.end_turn(&session).await;
+    assert!(
+        matches!(rig.waiting(&session).await.as_slice(),[entry] if entry.hold_reason==Some(switchboard_session_payloads::WaitingReason::AgentGone))
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    issue(&rig, &session, CommandAction::ResumeQueue).await;
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+}
+
+#[derive(Default)]
+struct ChangeAtHandBack(Mutex<Option<(Arc<MadeUpAgent>, Code)>>);
+
+impl CommandStepProbe for ChangeAtHandBack {
+    fn reached(&self, step: CommandStep) {
+        if step == CommandStep::QueueChangeFlushed
+            && let Some((agent, code)) = self.0.lock().expect("probe").take()
+        {
+            agent.refuse_new_work(code);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_changed_connection_rechecks_persistent_state_before_retrying_the_agent() {
+    use switchboard_session_payloads::WaitingReason;
+    for code in [
+        Code::RecordingBehind,
+        Code::SessionClosed,
+        Code::SessionArchived,
+    ] {
+        let probe = Arc::new(ChangeAtHandBack::default());
+        let rig = Rig::open_with_steps(probe.clone()).await;
+        let session = rig.add_session("recheck", Some(&workspace(1))).await;
+        rig.agent.begin_turn(turn("busy"));
+        let id = enqueue(&rig, &session, "first").await;
+        *probe.0.lock().expect("probe") = Some((rig.agent.clone(), code));
+        rig.agent
+            .answer_next([Placement::NotNow(Code::SessionStateChanged)]);
+        rig.end_turn(&session).await;
+        assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting, rig.rebuilt(&session).await);
+        match code {
+            Code::SessionArchived => {
+                assert!(waiting.is_empty());
+                assert_eq!(
+                    rig.writer
+                        .receipt(&session.key, id.as_str())
+                        .await
+                        .expect("read")
+                        .expect("stored")
+                        .refusal,
+                    Some(code)
+                );
+            }
+            Code::SessionClosed => assert!(
+                matches!(waiting.as_slice(),[entry] if entry.hold_reason==Some(WaitingReason::SessionClosed))
+            ),
+            Code::RecordingBehind => {
+                assert!(
+                    matches!(waiting.as_slice(),[entry] if entry.state==WaitingState::Queued && entry.version==2)
+                );
+                assert!(matches!(
+                    rig.outcome(&driver(person(1), &workspace(1)), &session, &id)
+                        .await,
+                    RequestStatusOutcome::OnRecord {
+                        waiting_reason: Some(WaitingReason::RecordingBehind),
+                        ..
+                    }
+                ));
+            }
+            unexpected => panic!("unexpected test condition {unexpected:?}"),
+        }
     }
 }

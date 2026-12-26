@@ -84,6 +84,10 @@ async fn is_waiting(
     Ok(found.is_some())
 }
 
+pub(crate) const OPENING_RECEIPT_SQL: &str = "SELECT e.format_version, e.encoding, e.event_kind, e.request_id, e.body \
+         FROM session_command_receipts r JOIN session_events e ON e.event_id = r.receipt_event_id \
+         WHERE r.session_log_id = ? AND r.request_id = ? AND e.request_id = r.request_id";
+
 /// A claim can also belong to an immediate command. Only an original queued
 /// receipt supplies the prompt and authority needed to put it back.
 pub(crate) async fn queued_order(
@@ -91,17 +95,13 @@ pub(crate) async fn queued_order(
     session_log_id: &str,
     request_id: &str,
 ) -> Result<Option<u32>, SessionLogStoreError> {
-    let row = sqlx::query(
-        "SELECT e.format_version, e.encoding, e.event_kind, e.request_id, e.body \
-         FROM session_command_receipts r JOIN session_events e ON e.event_id = r.receipt_event_id \
-         WHERE r.session_log_id = ? AND r.request_id = ? AND e.request_id = r.request_id",
-    )
-    .bind(session_log_id)
-    .bind(request_id)
-    .fetch_optional(connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?
-    .ok_or(SessionLogStoreError::InvalidRow("opening receipt"))?;
+    let row = sqlx::query(OPENING_RECEIPT_SQL)
+        .bind(session_log_id)
+        .bind(request_id)
+        .fetch_optional(connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?
+        .ok_or(SessionLogStoreError::InvalidRow("opening receipt"))?;
     let original = crate::SessionLogCodec::production()
         .decode(row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
         .map_err(SessionLogStoreError::Decode)?;
@@ -515,18 +515,6 @@ async fn apply_command(
     request_id: &str,
     command: &CommandEvent,
 ) -> Result<(), SessionLogStoreError> {
-    #[cfg(test)]
-    if crate::schema::upgrade::project_release_change(
-        scope.connection,
-        scope.session_log_id,
-        scope.event_id,
-        scope.at_ms,
-        command,
-    )
-    .await
-    {
-        return Ok(());
-    }
     match command {
         CommandEvent::Received { receipt } => {
             scope

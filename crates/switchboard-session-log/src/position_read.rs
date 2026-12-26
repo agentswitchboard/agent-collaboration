@@ -4,6 +4,7 @@ use crate::{
     CapturedPosition, ItemCut, MAX_WAITING_ENTRIES, SessionLogCodec, SessionLogKey,
     SessionLogStore, SessionLogStoreError,
 };
+use sqlx::Row;
 
 pub(crate) async fn capture_position_on(
     connection: &mut sqlx::SqliteConnection,
@@ -13,28 +14,56 @@ pub(crate) async fn capture_position_on(
     let Some(head) = crate::session_log_store::read_head(connection, session_key).await? else {
         return Ok(None);
     };
-    let query = CAPTURE_WAITING_SQL;
-    #[cfg(test)]
-    let query = if crate::schema::upgrade::before_hold_reasons(connection).await {
-        crate::schema::upgrade::RELEASE_CAPTURE
-    } else {
-        query
-    };
-    let rows = sqlx::query(query)
+    let mut rows = sqlx::query(CAPTURE_WAITING_SQL)
         .bind(&head.session_log_id)
         .bind(head.history_id.as_str())
         .bind(
             i64::try_from(MAX_WAITING_ENTRIES + 1)
                 .map_err(|_| SessionLogStoreError::InvalidRow("waiting limit"))?,
         )
-        .fetch_all(connection)
+        .fetch_all(&mut *connection)
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-    if rows.len() > MAX_WAITING_ENTRIES {
-        return Err(SessionLogStoreError::InvalidRow("waiting count"));
-    }
-    let mut waiting = Vec::with_capacity(rows.len());
     let mut unreadable_request_ids = Vec::new();
+    if rows.len() > MAX_WAITING_ENTRIES {
+        // A previous release could reuse slots after losing a claim. Keep pins
+        // bounded and let each removal bring the next entry into the window.
+        let overflow = sqlx::query(
+            "SELECT waiting.request_id, waiting.hold_reason
+            FROM session_waiting_prompts AS waiting
+            LEFT JOIN session_events AS events ON events.event_id = waiting.queued_event_id
+            WHERE waiting.session_log_id = ? AND (events.history_id = ? OR events.event_id IS NULL)
+            ORDER BY waiting.queue_order LIMIT -1 OFFSET ?",
+        )
+        .bind(&head.session_log_id)
+        .bind(head.history_id.as_str())
+        .bind(
+            i64::try_from(MAX_WAITING_ENTRIES)
+                .map_err(|_| SessionLogStoreError::InvalidRow("waiting limit"))?,
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        if !rows
+            .iter()
+            .chain(&overflow)
+            .any(|row| row.try_get::<&str, _>("hold_reason").ok() == Some("mayHaveBeenSent"))
+        {
+            return Err(SessionLogStoreError::InvalidRow("waiting count"));
+        }
+        for row in &overflow {
+            unreadable_request_ids.push(damaged_request_id(row)?);
+        }
+        rows.truncate(MAX_WAITING_ENTRIES);
+    }
+    // SQLite seeks by queue order. Only ties need the original admission number.
+    rows.sort_by_key(|row| {
+        (
+            row.try_get::<i64, _>("queue_order").ok(),
+            row.try_get::<i64, _>("event_number").ok(),
+        )
+    });
+    let mut waiting = Vec::with_capacity(rows.len());
     let mut previous = 0;
     let mut previous_was_uncertain = false;
     for row in &rows {

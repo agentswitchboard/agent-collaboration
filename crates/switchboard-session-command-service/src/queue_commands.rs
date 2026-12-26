@@ -604,8 +604,9 @@ impl CommandCore {
         log_key: &SessionLogKey,
         mut trigger: QueueTrigger<'_>,
     ) -> Result<Option<WaitingReason>, RecordingBlocked> {
-        let mut retrying = false;
+        let mut retried = Vec::new();
         loop {
+            state.awaiting_record = false;
             // A pending Central settlement is a recording delay. Never claim through it.
             let record_refusal = match self
                 .agent
@@ -632,7 +633,10 @@ impl CommandCore {
                 }
                 Err(
                     CommandRefusalCode::RecordingBehind | CommandRefusalCode::SessionStateChanged,
-                ) => return Err(RecordingBlocked),
+                ) => {
+                    state.awaiting_record = true;
+                    return Err(RecordingBlocked);
+                }
                 Err(CommandRefusalCode::HistoryNotRestored) => {
                     Some(CommandRefusalCode::HistoryNotRestored)
                 }
@@ -715,7 +719,7 @@ impl CommandCore {
                         record_refusal,
                         order: entry.order,
                         version: entry.version,
-                        retrying,
+                        retried: &retried,
                     },
                 })
                 .await;
@@ -725,14 +729,23 @@ impl CommandCore {
                 // at both anew: it waits if one still holds, else tries this entry once more.
                 QueuedDelivery::TextUnreadable => return Ok(Some(WaitingReason::TextUnreadable)),
                 QueuedDelivery::HandedBack {
-                    reason: CommandRefusalCode::SessionStateChanged,
+                    reason:
+                        reason
+                        @ (CommandRefusalCode::SessionArchived | CommandRefusalCode::SessionEnded),
                     paused: None,
-                } => return Ok(Some(WaitingReason::RecordingBehind)),
+                } => {
+                    self.end_waiting_prompts(state, log_key, reason).await?;
+                    return Ok(None);
+                }
                 QueuedDelivery::HandedBack {
-                    reason: CommandRefusalCode::RecordingBehind,
+                    reason,
                     paused: None,
-                } if retrying => return Ok(Some(WaitingReason::RecordingBehind)),
-                QueuedDelivery::HandedBack { paused: None, .. } => retrying = true,
+                } => {
+                    if retried.contains(&reason) {
+                        return Ok(Some(WaitingReason::RecordingBehind));
+                    }
+                    retried.push(reason);
+                }
                 QueuedDelivery::HandedBack {
                     paused: Some(_), ..
                 } => return Ok(None),
@@ -753,7 +766,7 @@ impl CommandCore {
                     state.pending_hold = Some((entry.request_id.clone(), events));
                     self.flush_pending_hold(state, log_key).await?;
                     trigger = QueueTrigger::Next;
-                    retrying = false;
+                    retried.clear();
                 }
                 QueuedDelivery::NotRecorded(reason) => {
                     // A saved claim already prevents replay. Before a claim, the

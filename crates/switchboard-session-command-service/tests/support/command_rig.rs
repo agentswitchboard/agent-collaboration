@@ -127,11 +127,19 @@ pub fn local_owner(person_id: PersonId) -> VerifiedReadPrincipal {
 /// The sessions this Router holds, as the Host would report them.
 #[derive(Default)]
 pub struct MapDirectory {
+    changes: std::sync::OnceLock<tokio::sync::watch::Sender<u64>>,
+    writes: Arc<AtomicU64>,
     ended: Mutex<BTreeMap<SessionId, SessionDirectoryEntry>>,
     entries: Mutex<BTreeMap<SessionId, SessionDirectoryEntry>>,
 }
 
 impl MapDirectory {
+    pub fn record_changed(&self) {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.changes
+            .get_or_init(|| tokio::sync::watch::channel(0).0)
+            .send_modify(|n| *n += 1);
+    }
     pub fn settle(&self, id: &SessionId) {
         let entry = self
             .entries
@@ -153,6 +161,20 @@ impl MapDirectory {
 }
 
 impl ReadSessionDirectory for MapDirectory {
+    fn binding_changes(
+        &self,
+    ) -> DirectoryLookup<'_, switchboard_session_read_service::BindingChanges> {
+        let changes = self
+            .changes
+            .get_or_init(|| tokio::sync::watch::channel(0).0);
+        let subscribed = switchboard_session_read_service::BindingChanges::new(
+            changes.subscribe(),
+            changes.subscribe(),
+            changes.subscribe(),
+            self.writes.clone(),
+        );
+        Box::pin(async move { Some(subscribed) })
+    }
     fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
         let entry = self.ended.lock().expect("archived").get(id).cloned();
         Box::pin(async move { entry })

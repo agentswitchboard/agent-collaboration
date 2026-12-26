@@ -69,8 +69,8 @@ pub(crate) enum DeliveryOrigin<'a> {
         record_refusal: Option<CommandRefusalCode>,
         order: u32,
         version: u32,
-        /// This entry was handed back in this pass and is tried once more.
-        retrying: bool,
+        /// A fresh read may clear each transient condition once for this entry.
+        retried: &'a [CommandRefusalCode],
     },
 }
 

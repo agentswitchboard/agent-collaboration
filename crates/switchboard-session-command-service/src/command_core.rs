@@ -113,6 +113,8 @@ impl AfterStop {
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
+    /// Only a provider-record failure needs the directory commit wake.
+    pub(crate) awaiting_record: bool,
     /// A refused handover cannot be tried again while its atomic hand-back is unsaved.
     pub(crate) pending_hold: Option<(
         workspace_ids::RequestId,

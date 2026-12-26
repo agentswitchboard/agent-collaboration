@@ -70,6 +70,11 @@ pub(crate) async fn repair_open_work(
     Ok(report)
 }
 
+pub(crate) const RECOVER_CLAIMS_SQL: &str = "SELECT r.session_log_id, r.request_id FROM session_command_receipts r
+        JOIN session_headers h ON h.session_log_id=r.session_log_id AND h.current_history_id=r.history_id
+        WHERE r.receipt_state='claimed' AND NOT EXISTS
+        (SELECT 1 FROM session_waiting_prompts w WHERE w.session_log_id=r.session_log_id AND w.request_id=r.request_id)";
+
 /// A claimed immediate command has no queue position. Repair only claims whose
 /// opening receipt queued a prompt and that have no recovery event yet.
 async fn recover_uncertain_prompts(
@@ -77,11 +82,10 @@ async fn recover_uncertain_prompts(
     at_ms: i64,
 ) -> Result<u64, SessionLogStoreError> {
     let mut unreadable = 0_u64;
-    let rows = sqlx::query("SELECT r.session_log_id, r.request_id FROM session_command_receipts r
-        JOIN session_headers h ON h.session_log_id=r.session_log_id AND h.current_history_id=r.history_id
-        WHERE r.receipt_state='claimed' AND NOT EXISTS
-        (SELECT 1 FROM session_waiting_prompts w WHERE w.session_log_id=r.session_log_id AND w.request_id=r.request_id)")
-        .fetch_all(&mut *scope.connection).await.map_err(SessionLogStoreError::from_sqlx)?;
+    let rows = sqlx::query(RECOVER_CLAIMS_SQL)
+        .fetch_all(&mut *scope.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
     for row in rows {
         let session: String = row.get(0);
         let id: String = row.get(1);

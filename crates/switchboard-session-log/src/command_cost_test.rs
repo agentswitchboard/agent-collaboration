@@ -183,3 +183,113 @@ async fn command_cost_is_bounded_by_visible_results() {
         assert!(*small > 0 && large > 0 && large < 2 * small, "{samples:?}")
     }
 }
+
+async fn seed_receipts(
+    store: &mut SessionLogStore,
+    key: &crate::SessionLogKey,
+    finished: usize,
+    claims: usize,
+) {
+    let mut events = Vec::new();
+    for index in 0..(finished + claims) {
+        let id = store.ids().mint_text(AT_MS);
+        let CommandEvent::Queued { mut receipt, .. } =
+            crate::session_log_test_support::queued_command(1)
+        else {
+            panic!("prompt")
+        };
+        let ReceiptAction::Prompt { prompt } = &mut receipt.action else {
+            panic!("prompt")
+        };
+        prompt.verb = crate::PromptVerb::Start { auto: true };
+        let last = if index < finished {
+            CommandEvent::Ended {
+                outcome: CommandEndOutcome::Done,
+            }
+        } else {
+            CommandEvent::Claimed {
+                turn_id: None,
+                admission_id: store.ids().mint_text(AT_MS),
+            }
+        };
+        for command in [CommandEvent::Received { receipt }, last] {
+            events.push(crate::session_log_test_support::command_event(
+                store, &id, command,
+            ));
+        }
+    }
+    crate::session_log_test_support::save_commands(store, key, events).await;
+}
+
+#[tokio::test]
+async fn queued_claim_recovery_cost_on_two_consecutive_starts() {
+    use crate::{command_projection::OPENING_RECEIPT_SQL, restart_recovery::RECOVER_CLAIMS_SQL};
+    let mut samples = Vec::new();
+    for (finished, claims) in [(100, 0), (5000, 0), (100, 500), (5000, 500)] {
+        let (_dir, mut store, key) = store_with_session("claim-cost").await;
+        seed_receipts(&mut store, &key, finished, claims).await;
+        eprintln!("finished={finished} immediate_claims={claims}");
+        explain(&mut store, RECOVER_CLAIMS_SQL).await;
+        explain(&mut store, OPENING_RECEIPT_SQL).await;
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        store
+            .connection
+            .get()
+            .await
+            .expect("connection")
+            .lock_handle()
+            .await
+            .expect("handle")
+            .set_progress_handler(1, move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        let mut measurements = Vec::new();
+        for start in 1..=2 {
+            steps.store(0, Ordering::Relaxed);
+            let candidates = sqlx::query(RECOVER_CLAIMS_SQL)
+                .fetch_all(store.connection.get().await.expect("connection"))
+                .await
+                .expect("candidates");
+            assert_eq!(candidates.len(), claims);
+            let select = steps.swap(0, Ordering::Relaxed);
+            let report = store.repair_open_work(AT_MS).await.expect("startup repair");
+            let full = steps.swap(0, Ordering::Relaxed);
+            assert_eq!(report.unreadable_claims, 0);
+            assert_eq!(report.paused_sessions, 0);
+            assert!(
+                store
+                    .waiting_prompts(&key)
+                    .await
+                    .expect("queue")
+                    .entries
+                    .is_empty()
+            );
+            eprintln!(
+                "start={start} candidates={claims} select_steps={select} repair_steps={full}"
+            );
+            measurements.extend([select, full]);
+        }
+        store
+            .connection
+            .get()
+            .await
+            .expect("connection")
+            .lock_handle()
+            .await
+            .expect("handle")
+            .remove_progress_handler();
+        samples.push(measurements);
+    }
+    let (pairs, remainder) = samples.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [small_run, large_run] in pairs {
+        for (small, large) in small_run.iter().zip(large_run) {
+            assert!(
+                *small > 0 && *large > 0 && *large < 2 * small,
+                "{samples:?}"
+            );
+        }
+    }
+}
