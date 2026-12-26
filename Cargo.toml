@@ -139,22 +139,22 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.256"
+version = "0.1.257"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.256" }
-cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.256" }
-codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.256" }
-claude-account-adapter = { path = "crates/claude-account-adapter", version = "0.1.256" }
-antigravity-account-adapter = { path = "crates/antigravity-account-adapter", version = "0.1.256" }
-switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.256" }
-switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.256" }
-switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.256" }
-switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.256" }
-switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.256" }
+grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.257" }
+cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.257" }
+codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.257" }
+claude-account-adapter = { path = "crates/claude-account-adapter", version = "0.1.257" }
+antigravity-account-adapter = { path = "crates/antigravity-account-adapter", version = "0.1.257" }
+switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.257" }
+switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.257" }
+switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.257" }
+switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.257" }
+switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.257" }
 approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.158" }
 switchboard-approval-holder = { path = "crates/switchboard-approval-holder", version = "0.1.158" }
 switchboard-approval-custody = { path = "crates/switchboard-approval-custody", version = "0.1.179" }
@@ -162,7 +162,7 @@ switchboard-run-gate = { path = "crates/switchboard-run-gate", version = "0.1.15
 switchboard-approval-ports = { path = "crates/switchboard-approval-ports", version = "0.1.158" }
 switchboard-message-system = { path = "crates/switchboard-message-system", version = "0.1.158" }
 switchboard-harness-shared-mechanics = { path = "crates/switchboard-harness-shared-mechanics", version = "0.1.158" }
-switchboard-harness-controller = { path = "crates/switchboard-harness-controller", version = "0.1.256" }
+switchboard-harness-controller = { path = "crates/switchboard-harness-controller", version = "0.1.257" }
 switchboard-harness-contracts = { path = "crates/switchboard-harness-contracts", version = "0.1.158" }
 central-link-protocol = { path = "crates/central-link-protocol", version = "0.1.153" }
 central-tool-port = { path = "crates/central-tool-port", version = "0.1.169" }
@@ -211,7 +211,7 @@ fleet-store-sqlx = { path = "crates/fleet-store-sqlx", version = "0.1.156" }
 router-clock = { path = "crates/router-clock", version = "0.1.136" }
 switchboard-credentials-store = { path = "crates/switchboard-credentials-store", version = "0.1.179" }
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
-switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.256" }
+switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.257" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
 switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.181" }

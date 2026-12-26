@@ -1,5 +1,52 @@
 # Release Notes
 
+## 0.1.257
+
+**Before you install**
+
+- **Central first, then the Macs.** An older Central closes the connection when a Router of this version tells it that the end of a wake is not known (#719). The Router then connects again and again.
+- **There is no simple way back to 0.1.256.** At its first start this version changes the Router's stores for sessions, session credentials and messages. No data is lost by the upgrade. To be able to go back, stop the Router with `codex-router host stop`, once, wait, and copy its databases, each with its `-wal` and `-shm` file if there is one, before the first start of this version.
+- **Restart everything that opens the Router's databases.** This version brings SQLite 3.51.3, which repairs a rare fault that can damage a database file. The repair holds once no older program has the files open. (#691)
+
+**Sessions**
+
+- A session that you close stays closed, also after a restart. It takes no prompt, message, wake or scheduled run, and loading or resuming it is refused, until it is opened again with `agent-collaboration conversation reopen` or the tool `conversation_reopen`. Only you or the session that started it can do that. Opening it does not load it: a script that closes a session and resumes it later now needs both steps. Messages that waited when it was closed can still be read. An archived session stays closed for good. (#715)
+- A Codex session can be forked while it is closed or archived; the original does not change. (#715)
+- A session that is loaded or resumed comes back in the permission mode it was saved with. Before, an Antigravity session in `auto` came back asking about every tool call. (#714)
+- Reading a session no longer waits for saves, and saving no longer waits for readers. (#712, #718)
+- The prompt cache of a Claude or Antigravity session is kept warm for 3 hours by default, not 4. For Codex and Cursor it stays off. A setting of your own stays. (#715)
+
+**Wakes and schedules**
+
+- A slow wake is no longer cut off when several wakes are due in the same minute, and one session that is slow to take its wake no longer holds up the others. (#719)
+- A repeating wake goes on after a wake whose end is not known. Before, it could stop for good, and nobody was told. Wakes that are stuck this way start again after the update. (#719)
+- A wake that a session could not take is always tried again at the next minute. (#723)
+- A Mac no longer refuses a scheduled run because eight others are going, and the result of a run is no longer lost when the disk is slow for a moment. (#721)
+- A scheduled run that was missed because Central was away starts when Central is back. (#717)
+
+**Approvals and messages**
+
+- An agent whose approval request nobody answered is told so, and that it may ask again. Before, it read that a person had refused. With Cursor's permission requests and custom agent programs it still reads "cancelled". (#716)
+- An answer to an approval reaches the waiting agent also when Central is busy or a message is lost on the way. (#698)
+- After a reconnect, agents hear faster about approval requests that wait for them. (#711)
+- When an agent reads a message in its inbox, the sender hears "seen", and the agent is not told about that message again. (#709)
+
+**Central**
+
+- Central answers first and does its due work, such as notices and wakes, afterwards, without the 30 seconds between two batches. (#696, #710)
+- A refused call between two parts of Central on Cloudflare no longer keeps Central awake. (#722)
+
+**Known limits**
+
+- If a session moves to another Mac within the moment before the first Mac's "delivered" has reached Central, a wake on its way can end as "not known" although the second Mac still has it.
+- An agent that never answers a wake keeps the other wakes of its own session waiting.
+- Direct messages to several sessions still share one minute at the handover to the agents.
+- A run is still missed when its Mac sleeps for more than fifteen minutes past the mark while Central is up.
+- One workspace that answers slowly can still hold up others at Central.
+- A missed approval answer can wait about nine minutes for its next try.
+
+**For the operator of Central.** Migrations `0041_session_closed_state.sql` (#715) and `0042_late_schedule_run_recovery_due.sql` (#717). An older Central refuses a store that has them. Once a Router of this version has connected, do not go back to an older Central.
+
 ## 0.1.256
 
 **Before you install: there is no simple way back to 0.1.255.** At its first start this version changes two of the Router's databases, the session log and the message inbox. Once it has started, 0.1.255 no longer starts on that data. In addition, an older Router cannot read a session log in which a waiting prompt was handed back to its queue (#693). No data is lost by the upgrade. To be able to go back, stop the Router and copy its databases, each with its `-wal` and `-shm` file if there is one, before the first start of this version. Stop with `codex-router host stop`, once, and wait: since 0.1.255 a further SIGTERM gives up records that are not saved yet.
