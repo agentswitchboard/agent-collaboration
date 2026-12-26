@@ -8,6 +8,7 @@ use crate::object_location::ObjectAddress;
 use crate::sign_in_trust::{
     ALLOWED_WEB_ORIGIN_VARIABLE, CloudflareSignInTrust, CloudflareSignInTrustLoad,
 };
+use central_link_protocol::{MAC_VOCABULARY_HEADER, MacVocabulary};
 use collaboration_central_core::central_link_gate::{
     CentralLinkRoute, LinkGateRefusal, LinkUpgradeRequest, check_link_upgrade,
 };
@@ -51,6 +52,12 @@ thread_local! {
 /// A header as the Worker presents it: every value combined into one.
 fn values(request: &Request, name: &str) -> Result<Vec<String>> {
     Ok(request.headers().get(name)?.into_iter().collect())
+}
+
+pub(crate) fn mac_vocabulary(request: &Request) -> Result<MacVocabulary> {
+    let header = values(request, MAC_VOCABULARY_HEADER)?;
+    let borrowed = borrow(&header);
+    Ok(MacVocabulary::from_header_values(&borrowed))
 }
 
 fn borrow(values: &[String]) -> Vec<&str> {
@@ -162,15 +169,15 @@ fn rebuild(request: &Request, route: CentralLinkRoute, address: &ObjectAddress) 
             headers.set(name, &value)?;
         }
     }
-    let credential = match route {
-        CentralLinkRoute::Web => Some("origin"),
-        CentralLinkRoute::Machine => Some("authorization"),
-        CentralLinkRoute::Cli => None,
+    let extra: &[&str] = match route {
+        CentralLinkRoute::Web => &["origin"],
+        CentralLinkRoute::Machine => &["authorization", MAC_VOCABULARY_HEADER],
+        CentralLinkRoute::Cli => &[],
     };
-    if let Some(name) = credential
-        && let Some(value) = request.headers().get(name)?
-    {
-        headers.set(name, &value)?;
+    for name in extra {
+        if let Some(value) = request.headers().get(name)? {
+            headers.set(name, &value)?;
+        }
     }
     crate::cloudflare_transport::address_header(&headers, address)?;
     headers.set(ENTRY_HEADER, PUBLIC_WS_ENTRY)?;

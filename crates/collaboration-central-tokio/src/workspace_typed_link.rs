@@ -292,7 +292,10 @@ pub(super) async fn offer_mac_call(
                 if writes.clock.now().unix_millis().div_euclid(1_000) >= connection.effective_expires_at().0 {
                     return Ok(Err(MachineLinkCloseCode::Expired));
                 }
-                let Ok(encoded) = encode_central_egress(&queued.frame_at(writes.clock.monotonic_now())) else {
+                let Ok(encoded) = encode_central_egress(
+                    &queued.frame_at(writes.clock.monotonic_now()),
+                    writes.reader,
+                ) else {
                     return Ok(Ok(None));
                 };
                 let mut send = Box::pin(write_central_text(socket, encoded));

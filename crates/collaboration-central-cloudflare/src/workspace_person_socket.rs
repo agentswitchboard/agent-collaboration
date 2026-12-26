@@ -9,8 +9,8 @@ use super::{
     },
 };
 use central_link_protocol::{
-    CentralCall, DataFrame, FrameDirection, LinkFrame, PersonLinkCloseCode, decode_text,
-    encode_central_egress,
+    CentralCall, DataFrame, EgressReader, FrameDirection, LinkFrame, PersonLinkCloseCode,
+    decode_text, encode_central_egress,
 };
 use collaboration_central_core::ticket_authority_feed::PersistedTicketFeedCursor;
 use collaboration_central_core::{
@@ -152,7 +152,7 @@ impl CentralObject {
         match outcome {
             Ok(PersonLinkReply::Frames(frames)) => {
                 for frame in frames {
-                    let text = encode_central_egress(&frame)
+                    let text = encode_central_egress(&frame, EgressReader::Person)
                         .map_err(|error| worker::Error::RustError(error.to_string()))?;
                     write_central_text(socket, text)?;
                 }

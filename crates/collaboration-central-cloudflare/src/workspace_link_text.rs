@@ -1,10 +1,12 @@
 //! The physical Workerd write takes protocol-checked text only.
 
-use central_link_protocol::{CentralEgress, DataFrame, LinkFrame, encode_central_egress};
+use central_link_protocol::{
+    CentralEgress, DataFrame, EgressReader, LinkFrame, encode_central_egress,
+};
 use worker::{Result, WebSocket};
 
-pub(super) fn send(socket: &WebSocket, frame: DataFrame) -> Result<()> {
-    let encoded = encode_central_egress(&LinkFrame::Data(frame))
+pub(super) fn send(socket: &WebSocket, frame: DataFrame, reader: EgressReader) -> Result<()> {
+    let encoded = encode_central_egress(&LinkFrame::Data(frame), reader)
         .map_err(|failure| worker::Error::RustError(failure.to_string()))?;
     write_central_text(socket, encoded)
 }

@@ -1938,6 +1938,7 @@ dependencies = [
  "fleet-runtime-ports",
  "fleet-signin",
  "futures-util",
+ "jsonschema",
  "reqwest 0.12.28",
  "reqwest-websocket",
  "ring",
