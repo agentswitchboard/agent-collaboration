@@ -11,7 +11,7 @@ use std::{
 use router_clock::{ClockInstant, ManualClock};
 use runtime_primitives::{Clock, SyncTime};
 use switchboard_machine_core_store::{
-    InboxDecision, InboxOfferExpiry, InboxStore, MachineLocalStore,
+    InboxDecision, InboxOfferExpiry, InboxStore, InboxStoreError, MachineLocalStore,
 };
 use tokio::sync::{Mutex, mpsc};
 use workspace_model::central_mail::{MessageBody, MessageRecord};
