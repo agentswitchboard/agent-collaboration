@@ -32,15 +32,18 @@ fn checked_reply() -> MacWorkReply {
 #[test]
 fn accepted_call_reducer_matches_every_declared_transition() {
     let phases = [
+        CallPhase::InLine,
         CallPhase::Queued,
         CallPhase::Writing,
         CallPhase::Written,
         CallPhase::Settled,
     ];
     let events = [
+        CallEvent::PlaceGranted,
         CallEvent::BeginWrite,
         CallEvent::FlushCompleted,
         CallEvent::End(CallEnding::Deadline),
+        CallEvent::End(CallEnding::CallerCancelled),
         CallEvent::WriteEnded {
             exposure: FrameExposure::Unwritten,
             cause: CallEnding::Shutdown,
@@ -56,6 +59,42 @@ fn accepted_call_reducer_matches_every_declared_transition() {
         .into_iter()
         .flat_map(|phase| events.iter().cloned().map(move |event| (phase, event)));
     check_state_machine_transitions::<CallPolicy>(cases).unwrap();
+
+    let (promoted, effects) =
+        CallPolicy::transition(&CallPhase::InLine, CallEvent::PlaceGranted).unwrap();
+    assert_eq!(promoted, CallPhase::Queued);
+    assert!(effects.is_empty());
+
+    let (in_line_timeout, timeout_effects) =
+        CallPolicy::transition(&CallPhase::InLine, CallEvent::End(CallEnding::Deadline)).unwrap();
+    assert_eq!(in_line_timeout, CallPhase::Settled);
+    assert!(matches!(
+        timeout_effects.as_slice(),
+        [CallSettlement::NotReached(CallNotReached::LaneFull)]
+    ));
+
+    let (in_line_cancel, cancel_effects) = CallPolicy::transition(
+        &CallPhase::InLine,
+        CallEvent::End(CallEnding::CallerCancelled),
+    )
+    .unwrap();
+    assert_eq!(in_line_cancel, CallPhase::Settled);
+    assert!(matches!(
+        cancel_effects.as_slice(),
+        [CallSettlement::NotReached(CallNotReached::Ended(
+            CallEnding::CallerCancelled
+        ))]
+    ));
+
+    let (queued_timeout, queued_effects) =
+        CallPolicy::transition(&CallPhase::Queued, CallEvent::End(CallEnding::Deadline)).unwrap();
+    assert_eq!(queued_timeout, CallPhase::Settled);
+    assert!(matches!(
+        queued_effects.as_slice(),
+        [CallSettlement::NotReached(CallNotReached::Ended(
+            CallEnding::Deadline
+        ))]
+    ));
 }
 
 #[test]

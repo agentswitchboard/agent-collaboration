@@ -43,6 +43,7 @@ pub enum CallSettlement {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallPhase {
+    InLine,
     Queued,
     Writing,
     Written,
@@ -52,6 +53,7 @@ pub enum CallPhase {
 impl StateTag for CallPhase {
     fn state_tag(&self) -> &'static str {
         match self {
+            Self::InLine => "in_line",
             Self::Queued => "queued",
             Self::Writing => "writing",
             Self::Written => "written",
@@ -72,6 +74,7 @@ pub enum FrameExposure {
 
 #[derive(Clone)]
 pub enum CallEvent {
+    PlaceGranted,
     BeginWrite,
     FlushCompleted,
     End(CallEnding),
@@ -86,6 +89,7 @@ pub enum CallEvent {
 impl EventTag for CallEvent {
     fn event_tag(&self) -> &'static str {
         match self {
+            Self::PlaceGranted => "place_granted",
             Self::BeginWrite => "begin_write",
             Self::FlushCompleted => "flush_completed",
             Self::End(_) => "end",
@@ -124,9 +128,13 @@ impl StateMachine for CallPolicy {
         use CallSettlement as Settlement;
 
         let ending = match (*state, event) {
+            (Phase::InLine, Event::PlaceGranted) => return Ok((Phase::Queued, vec![])),
             (Phase::Queued, Event::BeginWrite) => return Ok((Phase::Writing, vec![])),
             (Phase::Writing, Event::FlushCompleted) => return Ok((Phase::Written, vec![])),
-            (Phase::Queued, Event::End(cause)) => {
+            (Phase::InLine, Event::End(CallEnding::Deadline)) => {
+                Settlement::NotReached(CallNotReached::LaneFull)
+            }
+            (Phase::InLine | Phase::Queued, Event::End(cause)) => {
                 Settlement::NotReached(CallNotReached::Ended(cause))
             }
             (Phase::Written, Event::End(cause)) => Settlement::AnswerLost(cause),
@@ -143,19 +151,35 @@ impl StateMachine for CallPolicy {
             }
             (Phase::Settled, _) => return Err(TransitionError::Stale),
             (
+                Phase::InLine,
+                Event::BeginWrite
+                | Event::FlushCompleted
+                | Event::WriteEnded { .. }
+                | Event::Answered(_)
+                | Event::RefusedByCentral(_),
+            )
+            | (
                 Phase::Queued,
-                Event::FlushCompleted
+                Event::PlaceGranted
+                | Event::FlushCompleted
                 | Event::WriteEnded { .. }
                 | Event::Answered(_)
                 | Event::RefusedByCentral(_),
             )
             | (
                 Phase::Writing,
-                Event::BeginWrite | Event::End(_) | Event::Answered(_) | Event::RefusedByCentral(_),
+                Event::PlaceGranted
+                | Event::BeginWrite
+                | Event::End(_)
+                | Event::Answered(_)
+                | Event::RefusedByCentral(_),
             )
             | (
                 Phase::Written,
-                Event::BeginWrite | Event::FlushCompleted | Event::WriteEnded { .. },
+                Event::PlaceGranted
+                | Event::BeginWrite
+                | Event::FlushCompleted
+                | Event::WriteEnded { .. },
             ) => {
                 return Err(TransitionError::Domain(CallPhaseRefusal::WrongPhase));
             }
@@ -165,6 +189,8 @@ impl StateMachine for CallPolicy {
 
     fn transitions() -> &'static [Transition] {
         const EDGES: &[Transition] = &[
+            edge("in_line", "place_granted", "queued", false),
+            edge("in_line", "end", "settled", true),
             edge("queued", "begin_write", "writing", false),
             edge("writing", "flush_completed", "written", false),
             edge("queued", "end", "settled", true),

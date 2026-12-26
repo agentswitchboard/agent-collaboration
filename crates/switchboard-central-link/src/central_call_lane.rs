@@ -1,4 +1,5 @@
-//! Owns the eight accepted work calls, their deadlines, and their exact socket identities.
+//! Owns the Central work call lane: eight concurrent wire places, FIFO waiting in line,
+//! call-less place reservations for approvals, deadlines, and exact socket identities.
 
 use std::{
     collections::VecDeque,
@@ -24,8 +25,13 @@ use crate::{
 
 pub use crate::central_call_policy::{CallEnding, CallNotReached, CallSettlement};
 
+mod driver;
 #[cfg(feature = "call-lane-test-support")]
 mod fixture_calls;
+mod reservation;
+
+pub use reservation::{PendingPlaceReservation, ReservedPlace};
+use reservation::{ReservationEntry, ReservationKey, ReservationState};
 
 const CALL_CAPACITY: usize = 8;
 
@@ -107,34 +113,70 @@ struct CallEntry {
     reply: oneshot::Sender<CallSettlement>,
 }
 
-struct Calls {
-    gate: CallGate,
-    clock: Option<Arc<dyn RuntimeClock>>,
-    entries: VecDeque<CallEntry>,
-    close_requested: Option<ConnectionAttempt>,
-    link_changed_tx: watch::Sender<u64>,
-    capacity_freed_tx: watch::Sender<u64>,
+enum LaneEntry {
+    Call(Box<CallEntry>),
+    Reservation(ReservationEntry),
 }
 
-impl Default for Calls {
-    fn default() -> Self {
-        Self {
-            gate: CallGate::default(),
-            clock: None,
-            entries: VecDeque::new(),
-            close_requested: None,
-            capacity_freed_tx: watch::channel(0).0,
-            link_changed_tx: watch::channel(0).0,
+impl LaneEntry {
+    fn holds_place(&self) -> bool {
+        match self {
+            Self::Call(entry) => matches!(
+                entry.phase,
+                CallPhase::Queued | CallPhase::Writing | CallPhase::Written
+            ),
+            Self::Reservation(entry) => matches!(entry.state, ReservationState::Held),
+        }
+    }
+
+    fn is_waiting_for(&self, connection: &ConnectionAttempt) -> bool {
+        match self {
+            Self::Call(entry) => {
+                entry.phase == CallPhase::InLine && &entry.key.connection == connection
+            }
+            Self::Reservation(entry) => {
+                matches!(entry.state, ReservationState::Waiting { .. })
+                    && &entry.key.connection == connection
+            }
         }
     }
 }
 
-#[derive(Default)]
+struct Calls {
+    gate: CallGate,
+    clock: Option<Arc<dyn RuntimeClock>>,
+    entries: VecDeque<LaneEntry>,
+    next_reservation_id: u64,
+    close_requested: Option<ConnectionAttempt>,
+    link_changed_tx: watch::Sender<u64>,
+    writer_changed: Arc<Notify>,
+}
+
 struct CallQueue {
     state: Mutex<Calls>,
-    writer_changed: Notify,
+    writer_changed: Arc<Notify>,
     deadlines_changed: Notify,
     close_requested: Notify,
+}
+
+impl Default for CallQueue {
+    fn default() -> Self {
+        let writer_changed = Arc::new(Notify::new());
+        Self {
+            state: Mutex::new(Calls {
+                gate: CallGate::default(),
+                clock: None,
+                entries: VecDeque::new(),
+                next_reservation_id: 0,
+                close_requested: None,
+                link_changed_tx: watch::channel(0).0,
+                writer_changed: Arc::clone(&writer_changed),
+            }),
+            writer_changed,
+            deadlines_changed: Notify::new(),
+            close_requested: Notify::new(),
+        }
+    }
 }
 
 impl CallQueue {
@@ -158,6 +200,31 @@ impl Calls {
         }
     }
 
+    fn check_admission(
+        &self,
+        expected_link: Option<&RegisteredWorkLink>,
+    ) -> Result<ConnectionAttempt, CallAdmissionRefusal> {
+        match &self.gate {
+            CallGate::Unavailable => Err(CallAdmissionRefusal::Unavailable),
+            CallGate::EnrollmentEnded => Err(CallAdmissionRefusal::EnrollmentEnded),
+            CallGate::Open {
+                connection,
+                enrollment,
+            } => {
+                if self.close_requested.as_ref() == Some(connection) {
+                    return Err(CallAdmissionRefusal::Unavailable);
+                }
+                if expected_link.is_some_and(|expected| {
+                    &expected.connection != connection
+                        || enrollment.as_ref() != Some(&expected.enrollment)
+                }) {
+                    return Err(CallAdmissionRefusal::Unavailable);
+                }
+                Ok(connection.clone())
+            }
+        }
+    }
+
     fn mutate_link<R>(&mut self, mutate: impl FnOnce(&mut Self) -> R) -> R {
         let before = self.registered_work_link();
         let result = mutate(self);
@@ -174,29 +241,100 @@ impl Calls {
         }
     }
 
-    fn apply_call(&mut self, index: usize, event: CallEvent) -> bool {
-        let Some(entry) = self.entries.get_mut(index) else {
-            return false;
+    fn held_place_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.holds_place()).count()
+    }
+
+    /// Gives free places in FIFO order for the open, non-retiring connection.
+    fn give_free_places(&mut self, queue: &Arc<CallQueue>) {
+        let CallGate::Open { connection, .. } = &self.gate else {
+            return;
+        };
+        if self.close_requested.as_ref() == Some(connection) {
+            return;
+        }
+        let open_connection = connection.clone();
+        let mut held = self.held_place_count();
+
+        while held < CALL_CAPACITY {
+            let Some(index) = self
+                .entries
+                .iter()
+                .position(|entry| entry.is_waiting_for(&open_connection))
+            else {
+                break;
+            };
+            match self.entries.get_mut(index) {
+                Some(LaneEntry::Call(entry)) => {
+                    if let Ok((next, _)) =
+                        CallPolicy::transition(&entry.phase, CallEvent::PlaceGranted)
+                    {
+                        entry.phase = next;
+                        held += 1;
+                        self.writer_changed.notify_one();
+                    } else {
+                        break;
+                    }
+                }
+                Some(LaneEntry::Reservation(entry)) => {
+                    let key = entry.key.clone();
+                    let prev = std::mem::replace(&mut entry.state, ReservationState::Held);
+                    let ReservationState::Waiting { ready } = prev else {
+                        break;
+                    };
+                    if ready.is_closed() {
+                        self.entries.remove(index);
+                        continue;
+                    }
+                    let place = ReservedPlace::new(CentralCallHandle(Arc::clone(queue)), key);
+                    match ready.send(place) {
+                        Ok(()) => {
+                            held += 1;
+                        }
+                        Err(mut returned) => {
+                            // Disarm before drop so `ReservedPlace::drop` does not re-lock `state`.
+                            returned.disarm();
+                            self.entries.remove(index);
+                        }
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Applies one declared `CallPolicy` transition; returns `(applied, removed)`.
+    fn apply_call_only(&mut self, index: usize, event: CallEvent) -> (bool, bool) {
+        let Some(LaneEntry::Call(entry)) = self.entries.get_mut(index) else {
+            return (false, false);
         };
         let Ok((next, effects)) = CallPolicy::transition(&entry.phase, event) else {
-            return false;
+            return (false, false);
         };
         entry.phase = next;
         if let Some(ending) = effects.into_iter().next()
-            && let Some(entry) = self.entries.remove(index)
+            && let Some(LaneEntry::Call(entry)) = self.entries.remove(index)
         {
-            // The entry is the only slot. Remove it before making the outcome visible.
+            // Remove the entry before making the outcome visible.
             let _ = entry.reply.send(ending);
-            self.capacity_freed_tx
-                .send_modify(|seq| *seq = seq.saturating_add(1));
+            return (true, true);
         }
-        true
+        (true, false)
     }
 
-    fn expire(&mut self, now: ClockInstant) -> Option<ClockInstant> {
+    fn apply_call(&mut self, index: usize, event: CallEvent, queue: &Arc<CallQueue>) -> bool {
+        let (applied, removed) = self.apply_call_only(index, event);
+        if removed {
+            self.give_free_places(queue);
+        }
+        applied
+    }
+
+    fn expire(&mut self, now: ClockInstant, queue: &Arc<CallQueue>) -> Option<ClockInstant> {
         let mut next = None;
+        let mut removed_any = false;
         for index in (0..self.entries.len()).rev() {
-            let Some(entry) = self.entries.get(index) else {
+            let Some(LaneEntry::Call(entry)) = self.entries.get(index) else {
                 continue;
             };
             // The active writer owns its deadline and evidence until it relinquishes the frame.
@@ -204,40 +342,70 @@ impl Calls {
                 continue;
             }
             if now >= entry.deadline {
-                self.apply_call(index, CallEvent::End(CallEnding::Deadline));
+                let (_, removed) =
+                    self.apply_call_only(index, CallEvent::End(CallEnding::Deadline));
+                removed_any |= removed;
             } else {
                 next = Some(next.map_or(entry.deadline, |current: ClockInstant| {
                     current.min(entry.deadline)
                 }));
             }
         }
+        if removed_any {
+            self.give_free_places(queue);
+        }
         next
     }
 
-    fn end_attempt(&mut self, connection: &ConnectionAttempt, cause: CallEnding) {
+    fn end_attempt(
+        &mut self,
+        connection: &ConnectionAttempt,
+        cause: CallEnding,
+        queue: &Arc<CallQueue>,
+    ) {
         for index in (0..self.entries.len()).rev() {
-            if self
-                .entries
-                .get(index)
-                .is_some_and(|entry| &entry.key.connection == connection)
-            {
-                self.apply_call(index, CallEvent::End(cause));
+            match self.entries.get(index) {
+                Some(LaneEntry::Call(entry)) if &entry.key.connection == connection => {
+                    let _ = self.apply_call_only(index, CallEvent::End(cause));
+                }
+                Some(LaneEntry::Reservation(entry)) if &entry.key.connection == connection => {
+                    self.entries.remove(index);
+                }
+                Some(LaneEntry::Call(_) | LaneEntry::Reservation(_)) | None => {}
             }
+        }
+        self.give_free_places(queue);
+    }
+
+    fn release_reservation(&mut self, key: &ReservationKey, queue: &Arc<CallQueue>) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| matches!(entry, LaneEntry::Reservation(r) if &r.key == key))
+        {
+            self.entries.remove(index);
+            self.give_free_places(queue);
+        }
+    }
+
+    fn cancel_waiting_reservation(&mut self, key: &ReservationKey) {
+        if let Some(index) = self.entries.iter().position(|entry| {
+            matches!(
+                entry,
+                LaneEntry::Reservation(r)
+                    if &r.key == key && matches!(r.state, ReservationState::Waiting { .. })
+            )
+        }) {
+            self.entries.remove(index);
         }
     }
 }
 
 impl CentralCallHandle {
-    /// Subscribes to monotonic notifications emitted whenever an in-flight call slot frees up.
-    #[must_use]
-    pub fn subscribe_capacity_freed(&self) -> watch::Receiver<u64> {
-        self.0.lock().capacity_freed_tx.subscribe()
-    }
-
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn in_flight_count_for_test(&self) -> usize {
-        self.0.lock().entries.len()
+        self.0.lock().held_place_count()
     }
 
     /// Withdraw work admission and wake the driver for that physical socket.
@@ -263,7 +431,7 @@ impl CentralCallHandle {
     }
 
     pub fn submit(&self, request: MacWorkCall, deadline: ClockInstant) -> CentralCallSubmission {
-        self.submit_work(request, deadline, None)
+        self.submit_work(request, deadline, None, true)
     }
 
     #[must_use]
@@ -281,7 +449,7 @@ impl CentralCallHandle {
         request: MacWorkCall,
         deadline: ClockInstant,
     ) -> CentralCallSubmission {
-        self.submit_work(request, deadline, Some(link))
+        self.submit_work(request, deadline, Some(link), true)
     }
 
     fn submit_work(
@@ -289,40 +457,22 @@ impl CentralCallHandle {
         request: MacWorkCall,
         deadline: ClockInstant,
         expected_link: Option<&RegisteredWorkLink>,
+        join_line: bool,
     ) -> CentralCallSubmission {
         let mut calls = self.0.lock();
-        let connection = match &calls.gate {
-            CallGate::Unavailable => {
-                return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
-            }
-            CallGate::EnrollmentEnded => {
-                return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::EnrollmentEnded);
-            }
-            CallGate::Open {
-                connection,
-                enrollment,
-            } => {
-                if calls.close_requested.as_ref() == Some(connection) {
-                    return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
-                }
-                if expected_link.is_some_and(|expected| {
-                    &expected.connection != connection
-                        || enrollment.as_ref() != Some(&expected.enrollment)
-                }) {
-                    return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
-                }
-                connection.clone()
-            }
+        let connection = match calls.check_admission(expected_link) {
+            Ok(connection) => connection,
+            Err(refusal) => return CentralCallSubmission::RefusedByLink(refusal),
         };
         let Some(clock) = calls.clock.clone() else {
             return CentralCallSubmission::RefusedByLink(CallAdmissionRefusal::Unavailable);
         };
         let now = clock.monotonic_now();
-        calls.expire(now);
+        calls.expire(now, &self.0);
         if now >= deadline {
             return CentralCallSubmission::NotReached(CallNotReached::Ended(CallEnding::Deadline));
         }
-        if calls.entries.len() >= CALL_CAPACITY {
+        if !join_line && calls.held_place_count() >= CALL_CAPACITY {
             return CentralCallSubmission::NotReached(CallNotReached::LaneFull);
         }
         let Ok((wire, expected)) = request.prepare() else {
@@ -335,15 +485,15 @@ impl CentralCallHandle {
                 .clone(),
         };
         let (reply, received) = oneshot::channel();
-        calls.entries.push_back(CallEntry {
+        calls.entries.push_back(LaneEntry::Call(Box::new(CallEntry {
             key: key.clone(),
             deadline,
-            phase: CallPhase::Queued,
+            phase: CallPhase::InLine,
             queued: Some(Box::new(wire)),
             expected,
             reply,
-        });
-        self.0.writer_changed.notify_one();
+        })));
+        calls.give_free_places(&self.0);
         self.0.deadlines_changed.notify_one();
         CentralCallSubmission::Accepted(AcceptedCentralCall {
             handle: self.clone(),
@@ -354,12 +504,13 @@ impl CentralCallHandle {
 
     fn cancel_waiter(&self, key: &CallKey) {
         let mut calls = self.0.lock();
-        if let Some(index) = calls
-            .entries
-            .iter()
-            .position(|entry| &entry.key == key && entry.phase != CallPhase::Writing)
-        {
-            calls.apply_call(index, CallEvent::End(CallEnding::CallerCancelled));
+        if let Some(index) = calls.entries.iter().position(|entry| {
+            matches!(
+                entry,
+                LaneEntry::Call(call) if &call.key == key && call.phase != CallPhase::Writing
+            )
+        }) {
+            calls.apply_call(index, CallEvent::End(CallEnding::CallerCancelled), &self.0);
             self.0.deadlines_changed.notify_one();
         }
     }
@@ -412,184 +563,24 @@ impl CentralCallHandle {
                 calls.apply_gate(event);
             }
         });
-        calls.end_attempt(connection, cause);
+        calls.end_attempt(connection, cause, &self.0);
         self.0.deadlines_changed.notify_one();
     }
 
     /// The furthest phase of this connection's unsettled typed calls: a call on the wire
-    /// (being written or awaiting Central's reply) before a merely queued one; `None` when
-    /// every call is settled, since a settled call leaves the queue.
+    /// (being written or awaiting Central's reply) before a queued or waiting one; `None`
+    /// when no calls remain (reservations without a call are ignored).
     #[cfg(feature = "driver-waits")]
     pub(super) fn unsettled_call_phase(&self, connection: &ConnectionAttempt) -> Option<CallPhase> {
         let calls = self.0.lock();
-        let phases = calls
+        calls
             .entries
             .iter()
-            .filter(|entry| &entry.key.connection == connection);
-        phases
-            .map(|entry| entry.phase)
-            .max_by_key(|phase| *phase != CallPhase::Queued)
-    }
-
-    pub(super) async fn watch_deadlines(&self, clock: &dyn RuntimeClock) {
-        loop {
-            let changed = self.0.deadlines_changed.notified();
-            let next = self.0.lock().expire(clock.monotonic_now());
-            if let Some(deadline) = next {
-                tokio::select! {
-                    () = changed => {},
-                    () = clock.sleep_until(deadline) => {},
-                }
-            } else {
-                changed.await;
-            }
-        }
-    }
-
-    pub(super) async fn ready_to_write(&self, attempt: &ConnectionAttempt) {
-        loop {
-            let changed = self.0.writer_changed.notified();
-            if self
-                .0
-                .lock()
-                .entries
-                .iter()
-                .any(|entry| entry.phase == CallPhase::Queued && &entry.key.connection == attempt)
-            {
-                return;
-            }
-            changed.await;
-        }
-    }
-
-    pub(super) fn begin_write<'socket>(
-        &self,
-        connection: &ConnectionAttempt,
-        now: ClockInstant,
-        fence: &'socket WireWriteFence,
-    ) -> Option<CallWrite<'socket>> {
-        let mut calls = self.0.lock();
-        calls.expire(now);
-        if calls.close_requested.as_ref() == Some(connection)
-            || !matches!(&calls.gate, CallGate::Open { connection: current, .. } if current == connection)
-        {
-            return None;
-        }
-        let index = calls.entries.iter().position(|entry| {
-            entry.phase == CallPhase::Queued && &entry.key.connection == connection
-        })?;
-        if !calls.apply_call(index, CallEvent::BeginWrite) {
-            return None;
-        }
-        let entry = calls.entries.get_mut(index)?;
-        let request = entry.queued.take()?;
-        Some(CallWrite {
-            handle: self.clone(),
-            key: entry.key.clone(),
-            deadline: entry.deadline,
-            request: Some(request),
-            fence,
-            finished: false,
-        })
-    }
-
-    pub(super) fn answer(
-        &self,
-        attempt: &ConnectionAttempt,
-        correlation: &CorrelationId,
-        result: TypedCallResult<CentralCallReply>,
-        now: ClockInstant,
-    ) {
-        let mut calls = self.0.lock();
-        calls.expire(now);
-        let Some(index) = calls.entries.iter().position(|entry| {
-            entry.phase == CallPhase::Written
-                && &entry.key.connection == attempt
-                && &entry.key.correlation == correlation
-        }) else {
-            log::debug!("ignored Central work reply without a waiter on its connection");
-            return;
-        };
-        let Some(entry) = calls.entries.get(index) else {
-            return;
-        };
-        let event = match result {
-            TypedCallResult::Answered { reply } => match entry.expected.check(reply) {
-                Ok(checked) => {
-                    if matches!(&calls.gate, CallGate::Open { connection, enrollment: Some(enrollment) }
-                        if connection == attempt && !checked.matches_machine(&enrollment.machine_id))
-                    {
-                        log::debug!("ignored Central session reply for a different machine");
-                        return;
-                    }
-                    CallEvent::Answered(Box::new(checked))
-                }
-                Err(mismatch) => {
-                    log::debug!("ignored mismatched Central work reply: {mismatch}");
-                    return;
-                }
-            },
-            TypedCallResult::Refused { reason } => CallEvent::RefusedByCentral(reason),
-        };
-        calls.apply_call(index, event);
-        self.0.deadlines_changed.notify_one();
-    }
-}
-
-/// The active writer alone can finish the call during framing or a partially written frame.
-pub(super) struct CallWrite<'socket> {
-    handle: CentralCallHandle,
-    key: CallKey,
-    pub(super) deadline: ClockInstant,
-    pub(super) request: Option<Box<CentralCall>>,
-    fence: &'socket WireWriteFence,
-    finished: bool,
-}
-
-impl CallWrite<'_> {
-    pub(super) fn correlation(&self) -> &CorrelationId {
-        &self.key.correlation
-    }
-
-    pub(super) fn flushed(mut self) {
-        self.settle(CallEvent::FlushCompleted);
-    }
-
-    pub(super) fn ended(mut self, cause: CallEnding) {
-        self.finish_with_evidence(cause);
-    }
-
-    fn finish_with_evidence(&mut self, cause: CallEnding) {
-        let exposure = if self.fence.crossed() {
-            FrameExposure::PossiblyWritten
-        } else {
-            FrameExposure::Unwritten
-        };
-        self.settle(CallEvent::WriteEnded { exposure, cause });
-    }
-
-    fn settle(&mut self, event: CallEvent) {
-        let mut calls = self.handle.0.lock();
-        if let Some(index) = calls.entries.iter().position(|entry| entry.key == self.key) {
-            calls.apply_call(index, event);
-            if calls.entries.get(index).is_some_and(|entry| {
-                entry.key == self.key
-                    && entry.phase == CallPhase::Written
-                    && entry.reply.is_closed()
-            }) {
-                calls.apply_call(index, CallEvent::End(CallEnding::CallerCancelled));
-            }
-        }
-        self.finished = true;
-        self.handle.0.deadlines_changed.notify_one();
-    }
-}
-
-impl Drop for CallWrite<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.finish_with_evidence(CallEnding::DriverDropped);
-        }
+            .filter_map(|entry| match entry {
+                LaneEntry::Call(call) if &call.key.connection == connection => Some(call.phase),
+                LaneEntry::Call(_) | LaneEntry::Reservation(_) => None,
+            })
+            .max_by_key(|phase| matches!(phase, CallPhase::Writing | CallPhase::Written))
     }
 }
 

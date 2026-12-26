@@ -116,3 +116,21 @@ fn wait_preserves_the_maximum_timeout_and_cursor_and_rejects_over_limit() {
     assert!(is_wake_command(&["wake", "--help"].map(Into::into)));
     assert!(!is_wake_command(&["schedule", "--help"].map(Into::into)));
 }
+
+#[test]
+fn wake_central_busy_prints_expected_text_json_and_exit_code() {
+    let refusal =
+        super::WakeToolResult::<super::WakeAnswer>::Refused(super::WakeToolRefusal::CentralBusy);
+    assert_eq!(
+        super::wake_answer_text(&refusal),
+        "Central is busy. Nothing was sent. Try again."
+    );
+    assert_eq!(
+        serde_json::to_value(&refusal).unwrap(),
+        serde_json::json!({"kind": "refused", "value": {"kind": "centralBusy"}})
+    );
+    assert_eq!(
+        super::report_refusal(super::WakeToolRefusal::CentralBusy, false, 3),
+        3
+    );
+}

@@ -53,6 +53,16 @@ impl CentralCallHandle {
         })
     }
 
+    pub fn refuse_central_fault_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Option<CentralCall> {
+        self.settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
+            reason: central_link_protocol::LinkCallRefusal::CentralFault,
+        })
+    }
+
     pub fn take_and_answer_next_for_test(
         &self,
         attempt: &ConnectionAttempt,

@@ -24,9 +24,9 @@ use workspace_model::s4a_wake_wire::{
     FirstFireReply, FirstFireResult, WakeCommandReply, WakeResult,
 };
 
-use crate::{CentralWorkOutcome, CentralWorkPort};
+use crate::{CallNotReached, CentralWorkOutcome, CentralWorkPort};
 
-const WAKE_COMMAND_BUDGET: Duration = Duration::from_secs(30);
+const WAKE_COMMAND_BUDGET: Duration = Duration::from_secs(25);
 const WAKE_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The proof Central issued for exactly the admitted local session.
@@ -322,6 +322,9 @@ fn answered<Reply>(
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted) => {
             Err(WakeToolRefusal::InvalidCaller)
         }
+        CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => {
+            Err(WakeToolRefusal::CentralBusy)
+        }
         CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::UnknownCall
             | LinkCallRefusal::WrongTarget
@@ -329,7 +332,9 @@ fn answered<Reply>(
             | LinkCallRefusal::AuthorityLapsed { .. }
             | LinkCallRefusal::CentralFault,
         )
-        | CentralWorkOutcome::NotReached(_) => Err(WakeToolRefusal::TransportUnavailable),
+        | CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame | CallNotReached::Ended(_)) => {
+            Err(WakeToolRefusal::TransportUnavailable)
+        }
         CentralWorkOutcome::RefusedByLink(_) => Err(WakeToolRefusal::NoCentralLink),
         CentralWorkOutcome::AnswerLost(_) => Err(WakeToolRefusal::AnswerLost(lost)),
     }

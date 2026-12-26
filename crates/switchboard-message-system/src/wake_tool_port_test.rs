@@ -203,7 +203,7 @@ async fn run_uses_the_admitted_sessions_typed_call_and_preserves_central_outcome
         wake_id: wake_id(),
         expected_change_id: None,
     };
-    let deadline = clock.monotonic_now().after(Duration::from_secs(30));
+    let deadline = clock.monotonic_now().after(WAKE_COMMAND_BUDGET);
     let cases = [
         (
             list(),
@@ -234,7 +234,7 @@ async fn run_uses_the_admitted_sessions_typed_call_and_preserves_central_outcome
         (
             list(),
             CentralWorkOutcome::NotReached(CallNotReached::LaneFull),
-            Err(WakeToolRefusal::TransportUnavailable),
+            Err(WakeToolRefusal::CentralBusy),
         ),
         (
             list(),

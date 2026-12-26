@@ -37,6 +37,7 @@ enum Script {
     Lose,
     RejectProof,
     LinkDown,
+    LaneFull,
 }
 
 struct ScriptedLink {
@@ -83,7 +84,10 @@ impl ScriptedLink {
             Script::RejectProof => {
                 CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::SessionProofNotAccepted)
             }
-            Script::LinkDown => CentralWorkOutcome::NotReached(CallNotReached::LaneFull),
+            Script::LinkDown => {
+                CentralWorkOutcome::NotReached(CallNotReached::Ended(CallEnding::TransportLost))
+            }
+            Script::LaneFull => CentralWorkOutcome::NotReached(CallNotReached::LaneFull),
         }
     }
 }
@@ -332,6 +336,7 @@ async fn a_lost_write_names_its_operation_id_and_a_lost_read_does_not() {
 async fn centrals_proof_refusal_is_its_own_stage_not_a_link_outage() {
     let (rejected, _) = coordinator(Script::RejectProof, true);
     let (down, _) = coordinator(Script::LinkDown, true);
+    let (busy, _) = coordinator(Script::LaneFull, true);
     let caller = caller();
 
     assert_eq!(
@@ -341,6 +346,10 @@ async fn centrals_proof_refusal_is_its_own_stage_not_a_link_outage() {
     assert_eq!(
         down.read(&caller, REQUEST.parse().unwrap()).await,
         Err(ApprovalToolRefusal::TransportUnavailable)
+    );
+    assert_eq!(
+        busy.read(&caller, REQUEST.parse().unwrap()).await,
+        Err(ApprovalToolRefusal::CentralBusy)
     );
 }
 

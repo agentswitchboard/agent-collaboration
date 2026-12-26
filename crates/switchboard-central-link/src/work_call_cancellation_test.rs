@@ -344,13 +344,14 @@ async fn queued_work_frees_its_slots_while_custody_still_holds_the_writer() {
     let queued: Vec<_> = (0..8)
         .map(|_| submit(&fixture.lane, elapsed_tick(1)))
         .collect();
-    assert!(matches!(
-        fixture
-            .lane
-            .central_calls()
-            .submit(end_call(), elapsed_tick(15)),
-        CentralCallSubmission::NotReached(CallNotReached::LaneFull)
-    ));
+    // 9th call waits in line (does not hold a place yet) while the 8 queued calls fill the lane.
+    let CentralCallSubmission::Accepted(in_line_ninth) = fixture
+        .lane
+        .central_calls()
+        .submit(end_call(), elapsed_tick(15))
+    else {
+        panic!("the ninth call must wait in line while the link is open");
+    };
     fixture.clock.advance(Duration::from_secs(1)).unwrap();
     assert!(poll_driver(&fixture.turns).await);
     assert!(custody.as_mut().now_or_never().is_none());
@@ -362,6 +363,7 @@ async fn queued_work_frees_its_slots_while_custody_still_holds_the_writer() {
             )))
         ));
     }
+    drop(in_line_ninth);
     let CentralCallSubmission::Accepted(replacement) = fixture.lane.central_calls().submit(
         EndFleetSessionRpc::work_request(
             serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap(),

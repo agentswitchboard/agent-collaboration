@@ -129,3 +129,14 @@ async fn schedule_proof_wait_spends_the_same_budget_as_the_link() {
         Poll::Ready(Err(ScheduleToolRefusal::TransportUnavailable))
     ));
 }
+
+#[test]
+fn schedule_lane_full_maps_to_central_busy() {
+    assert_eq!(
+        schedule_reply(
+            CentralWorkOutcome::NotReached(CallNotReached::LaneFull),
+            LostAnswer::Read {},
+        ),
+        Err(ScheduleToolRefusal::CentralBusy)
+    );
+}

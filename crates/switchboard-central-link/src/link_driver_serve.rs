@@ -422,8 +422,8 @@ where
         );
         let typed_call_pending = match admitted_lane.calls.unsettled_call_phase(attempt) {
             None => false,
-            Some(CallPhase::Queued) => can_write_work,
-            Some(_) => true,
+            Some(CallPhase::InLine | CallPhase::Queued) => can_write_work,
+            Some(CallPhase::Writing | CallPhase::Written | CallPhase::Settled) => true,
         };
         let idle = registered
             && renewal_scheduled

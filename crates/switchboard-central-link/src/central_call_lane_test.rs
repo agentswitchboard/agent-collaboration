@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     CALL_CAPACITY, CallAdmissionRefusal, CallEnding, CallNotReached, CallSettlement,
-    CentralCallHandle, CentralCallSubmission, WireWriteFence, WorkLinkEnrollment,
+    CentralCallHandle, CentralCallSubmission, LaneEntry, WireWriteFence, WorkLinkEnrollment,
 };
 
 #[test]
@@ -119,7 +119,13 @@ async fn old_reader_cannot_refuse_the_same_correlation_on_a_new_connection() {
     assert_ne!(old, replacement);
     calls.registered(replacement.clone(), None);
     let mut replacement_receipt = offer();
-    calls.0.lock().entries.front_mut().unwrap().key.correlation = correlation.clone();
+    {
+        let mut guard = calls.0.lock();
+        let Some(LaneEntry::Call(front)) = guard.entries.front_mut() else {
+            panic!("expected Call entry at front");
+        };
+        front.key.correlation = correlation.clone();
+    }
     replacement_receipt.key.correlation = correlation.clone();
     calls
         .begin_write(&replacement, now, &fence)
@@ -152,17 +158,13 @@ async fn old_reader_cannot_refuse_the_same_correlation_on_a_new_connection() {
 }
 
 #[tokio::test]
-async fn lane_full_notifies_capacity_freed_when_slot_settles_on_same_ready_link() {
-    let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
-    let machine = "019f0000-0000-7000-8000-000000000002".parse().unwrap();
-    let mut client = LinkClient::new(machine, clock.clone());
-    let Some(ClientAction::Connect { attempt }) = client.poll_time() else {
-        panic!("a new client begins with a due attempt");
-    };
+async fn lane_full_reserves_place_and_grants_it_when_slot_settles_on_same_ready_link() {
+    let (clock, enrollment) = lane_enrollment();
+    let attempt = connection_attempt(&clock, &enrollment);
     let calls = CentralCallHandle::default();
     calls.attach_clock(clock.clone());
-    calls.registered(attempt.clone(), None);
-    let mut freed_rx = calls.subscribe_capacity_freed();
+    calls.registered(attempt.clone(), Some(enrollment));
+    let link = calls.registered_work_link().unwrap();
     let now = clock.monotonic_now();
     let deadline = now.after(Duration::from_secs(5));
 
@@ -177,7 +179,7 @@ async fn lane_full_notifies_capacity_freed_when_slot_settles_on_same_ready_link(
         )
     };
 
-    // Fill all 8 DEL-13 lane slots on one continuously ready connection.
+    // Fill all 8 DEL-13 lane places on one continuously ready connection.
     let mut receipts = Vec::new();
     for _ in 0..CALL_CAPACITY {
         let CentralCallSubmission::Accepted(receipt) = calls.submit(make_req(), deadline) else {
@@ -186,20 +188,22 @@ async fn lane_full_notifies_capacity_freed_when_slot_settles_on_same_ready_link(
         receipts.push(receipt);
     }
 
-    // 9th call hits LaneFull without disturbing the connection.
+    // Approval non-queuing probe hits LaneFull without disturbing the connection, and
+    // reserve_place joins the FIFO line until a place opens on the same link.
     assert!(matches!(
-        calls.submit(make_req(), deadline),
+        calls.submit_if_place_free(&link, make_req(), deadline),
         CentralCallSubmission::NotReached(CallNotReached::LaneFull)
     ));
+    let reservation = calls.reserve_place(&link).unwrap();
 
-    // Settling one slot notifies capacity_freed immediately, allowing the 9th call on the SAME link.
+    // Settling one slot grants the reserved place immediately on the SAME link.
     drop(receipts.remove(0));
-    freed_rx
-        .changed()
+    let place = reservation
+        .wait()
         .await
-        .expect("capacity freed notification must fire");
+        .expect("reserved place must arrive when a slot frees");
     assert!(matches!(
-        calls.submit(make_req(), deadline),
+        calls.submit_with_place(place, &link, make_req(), deadline),
         CentralCallSubmission::Accepted(_)
     ));
 }
@@ -284,3 +288,9 @@ fn link_changes_track_admission_and_ignore_no_ops() {
         Err(CallAdmissionRefusal::Unavailable)
     );
 }
+
+#[path = "central_call_lane_queue_test.rs"]
+mod queue_tests;
+
+#[path = "central_call_lane_property_test.rs"]
+mod property_tests;
