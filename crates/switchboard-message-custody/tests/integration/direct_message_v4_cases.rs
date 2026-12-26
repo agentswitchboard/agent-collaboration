@@ -336,8 +336,10 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
     assert!(failures.is_empty(), "{failures:?}");
     assert!(port.offered().is_empty());
 
-    // Reading is not Seen: the row stays as the cutoff left it, and no receipt that would tell
-    // the sender otherwise is owed.
-    assert_eq!(handoff(&mut store, WAITING).await, DirectHandoff::NotSeen);
-    assert!(!store.has_handoff_receipt_owed().await.unwrap());
+    // "inbox to session sent is seen" (owner): the sender is owed that receipt, late or not.
+    assert!(matches!(
+        handoff(&mut store, WAITING).await,
+        DirectHandoff::Seen { .. }
+    ));
+    assert!(store.has_handoff_receipt_owed().await.unwrap());
 }
