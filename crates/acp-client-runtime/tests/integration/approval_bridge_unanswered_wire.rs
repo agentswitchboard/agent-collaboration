@@ -129,7 +129,8 @@ async fn a_program_that_passes_errors_on_reads_why_there_is_no_answer() {
         not_asked,
         json!({"jsonrpc":"2.0","id":10,"error":{"code":-32000,"message":
             "This approval request could not be put to anyone. Nobody refused it. It did not \
-             run. You may ask again if you still need it."}})
+             run. Asking again right away will most likely end the same way: go on without it if \
+             you can, or say in your answer that you are waiting for it."}})
     );
 }
 

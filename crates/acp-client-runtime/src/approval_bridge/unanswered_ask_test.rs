@@ -153,7 +153,8 @@ fn the_words_say_that_nobody_refused_and_why_there_is_no_answer() {
     assert_eq!(
         NotAsked.tool_result_words(),
         "This approval request could not be put to anyone. Nobody refused it. It did not run. \
-         You may ask again if you still need it."
+         Asking again right away will most likely end the same way: go on without it if you can, \
+         or say in your answer that you are waiting for it."
     );
 }
 
@@ -176,13 +177,43 @@ fn a_correction_names_its_ask_and_lists_several_in_one_message() {
     assert_eq!(
         correction_message(std::slice::from_ref(&pick), 0),
         "[Switchboard] Correction to the last tool result: nobody refused it. The question \
-         \"Which branch?\" could not be put to anyone. You may ask again if you still need it."
+         \"Which branch?\" could not be put to anyone. Asking again right away will most likely \
+         end the same way: go on without it if you can, or say in your answer that you are \
+         waiting for it."
     );
     assert_eq!(
         correction_message(&[run_tests, pick], 3),
         "[Switchboard] Correction to the last tool results: nobody refused these: approval \
          request \"Run tests\" timed out after 1 hour without an answer; question \"Which \
-         branch?\" could not be put to anyone; and 3 more. None of them ran. You may ask again \
-         if you still need them."
+         branch?\" could not be put to anyone; and 3 more. None of them ran. Asking again right \
+         away will most likely end the same way: go on without them if you can, or say in your \
+         answer that you are waiting for them."
     );
+}
+
+#[test]
+fn several_asks_may_be_repeated_only_when_all_are_known_to_have_timed_out() {
+    let ended = |reason| UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Run tests".to_owned(),
+        reason,
+    };
+    for (asks, more, may_ask_again) in [
+        ([ended(TimedOut), ended(TimedOut)], 0, true),
+        ([ended(TimedOut), ended(TimedOut)], 1, false),
+        ([ended(TimedOut), ended(NotAsked)], 0, false),
+        ([ended(NotAsked), ended(NotAsked)], 0, false),
+    ] {
+        let message = correction_message(&asks, more);
+        assert_eq!(
+            message.contains("You may ask again if you still need them."),
+            may_ask_again,
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("Asking again right away will most likely end the same way"),
+            !may_ask_again,
+            "{message}"
+        );
+    }
 }

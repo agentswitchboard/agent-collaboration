@@ -38,12 +38,27 @@ impl NoAnswerReason {
         match self {
             Self::TimedOut => format!(
                 "No answer: this approval request timed out after {}. Nobody refused it. \
-                 It did not run. You may ask again if you still need it.",
-                approval_window_words()
+                 It did not run. {}",
+                approval_window_words(),
+                self.advice_for_one()
             ),
-            Self::NotAsked => "This approval request could not be put to anyone. Nobody refused \
-                               it. It did not run. You may ask again if you still need it."
-                .to_owned(),
+            Self::NotAsked => format!(
+                "This approval request could not be put to anyone. Nobody refused it. It did \
+                 not run. {}",
+                self.advice_for_one()
+            ),
+        }
+    }
+
+    /// An ask nobody could be asked fails at once, so its agent is not invited
+    /// to repeat it in a loop.
+    const fn advice_for_one(self) -> &'static str {
+        match self {
+            Self::TimedOut => "You may ask again if you still need it.",
+            Self::NotAsked => {
+                "Asking again right away will most likely end the same way: go on without it if \
+                 you can, or say in your answer that you are waiting for it."
+            }
         }
     }
 
@@ -64,17 +79,29 @@ pub fn correction_message(asks: &[UnansweredAsk], more: usize) -> String {
         };
         return format!(
             "[Switchboard] Correction to the last tool result: nobody refused it. The {}.\
-             {did_not_run} You may ask again if you still need it.",
-            ending_words(ask)
+             {did_not_run} {}",
+            ending_words(ask),
+            ask.reason.advice_for_one()
         );
     }
     let mut endings = asks.iter().map(ending_words).collect::<Vec<_>>();
     if more > 0 {
         endings.push(format!("and {more} more"));
     }
+    // The reasons of the asks past the list aren't known here.
+    let all_timed_out = more == 0
+        && asks
+            .iter()
+            .all(|ask| ask.reason == NoAnswerReason::TimedOut);
+    let advice = if all_timed_out {
+        "You may ask again if you still need them."
+    } else {
+        "Asking again right away will most likely end the same way: go on without them if you \
+         can, or say in your answer that you are waiting for them."
+    };
     format!(
         "[Switchboard] Correction to the last tool results: nobody refused these: {}. \
-         None of them ran. You may ask again if you still need them.",
+         None of them ran. {advice}",
         endings.join("; ")
     )
 }

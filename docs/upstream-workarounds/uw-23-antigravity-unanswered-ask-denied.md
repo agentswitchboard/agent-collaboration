@@ -10,7 +10,7 @@
 
 So an agent whose request timed out believes that a person refused it, and gives up. No reply can say otherwise.
 
-Our fix adds a message. Antigravity's behavior declares `CancelledThenMessage`: the Router answers `cancelled` as before, then sends one short message into the same session that says nobody refused the request, why it has no answer, and that the agent may ask again. In a running turn it goes as a second `session/prompt`, which `agy` folds into the turn. An idle session gets a new turn. `agy` refuses any prompt while one of its requests is open, so the message waits until none is.
+Our fix adds a message. Antigravity's behavior declares `CancelledThenMessage`: the Router answers `cancelled` as before, then sends one short message into the same session that says nobody refused the request, why it has no answer, and whether to ask again. In a running turn it goes as a second `session/prompt`, which `agy` folds into the turn. An idle session gets a new turn. `agy` refuses any prompt while one of its requests is open, so the message waits until none is.
 
 That refusal is an internal error, whose code alone doesn't say whether the prompt was taken:
 
