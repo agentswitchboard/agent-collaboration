@@ -150,9 +150,9 @@ fn run_sequences_keep_every_s4b_run_invariant() {
         "ended run refused",
     ]);
     hegel::Hegel::new(|case| {
-        // One run Central records in the second after its mark, and one it reaches five minutes
-        // to five hours late.
-        for late in [0..=1_000, 300_000..=18_000_000] {
+        // One run Central records before the next five-minute mark, and one it reaches five
+        // minutes to five hours late.
+        for late in [0..=299_999, 300_000..=18_000_000] {
             run_history(&case, late, &mut reach);
         }
     })

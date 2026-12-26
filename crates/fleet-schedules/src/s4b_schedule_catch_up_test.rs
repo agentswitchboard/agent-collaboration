@@ -186,6 +186,35 @@ async fn a_mark_reached_late_starts_its_run_and_a_lost_answer_is_asked_for_again
 }
 
 #[tokio::test]
+async fn a_catch_up_start_nobody_confirms_ends_just_after_its_own_fifteen_minutes() {
+    for late in LATENESS {
+        // Arrange: Central is back two minutes after a five-minute mark, and the Mac goes away
+        // with the start.
+        let mut away = CentralAway::every(DAY).await;
+        let back = away.due + late;
+        let first_mark = back - TimeDelta::minutes(2);
+        away.fire(away.due, back, true)
+            .await
+            .expect("the missed run starts");
+
+        // Act: every time the store lists the run as due.
+        let mut run = away.latest().await;
+        while run.state.ended_at().is_none() {
+            assert_eq!(away.progress(&run, false).await, None);
+            run = away.latest().await;
+        }
+
+        // Assert
+        assert_eq!(
+            run.state,
+            ScheduleRunState::StartUnconfirmed {
+                expired_at: first_mark + TimeDelta::milliseconds(950_001)
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_mark_reached_late_with_its_mac_offline_gets_all_three_retries() {
     for late in LATENESS {
         // Arrange: Central is back two minutes after a five-minute mark.
@@ -303,5 +332,14 @@ async fn after_the_catch_up_the_schedule_goes_on_at_its_ordinary_marks() {
     // Assert
     assert_eq!(caught_up, None);
     assert_eq!(at(&next), due + TimeDelta::hours(4));
-    assert_eq!(away.runs().await.len(), 1);
+    let runs = away.runs().await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs.first().unwrap().state,
+        ScheduleRunState::Retrying {
+            retries_used: 1.try_into().unwrap(),
+            next_retry_at: due + TimeDelta::minutes(3 * 60 + 25),
+            last_reason: StartFailureReason::MacOffline,
+        }
+    );
 }
