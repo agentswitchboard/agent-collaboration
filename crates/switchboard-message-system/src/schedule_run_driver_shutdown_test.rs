@@ -830,7 +830,10 @@ async fn graceful_stop_settles_unsubmitted_and_preparation_claims_but_preserves_
     driver.dispatch(queued.clone(), StartAdmission::Execute, &|_, _| {
         Arc::new(DiscardDelivery)
     });
-    driver.finish_on_stop(&fixed_reporter(wire(None).0)).await;
+    // With no link only the disk can take them.
+    driver
+        .finish_on_stop(&|_, _| Arc::new(DiscardDelivery) as Arc<dyn OutboundDelivery>)
+        .await;
 
     let mut reopened = ScheduleAttemptStore::open(&path).await.unwrap();
     for (label, s) in [("queued", &queued), ("preparing", &preparing)] {
