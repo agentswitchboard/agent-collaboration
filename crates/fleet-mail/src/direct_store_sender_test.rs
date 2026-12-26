@@ -3,6 +3,9 @@ use central_engine_test_support::sqlite::database;
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::central_mail::{MessageDelivery, MessageState};
 
+#[path = "message_wait_store_test.rs"]
+mod message_wait_store_test;
+
 struct TestTx<'a>(&'a mut sqlx::SqliteConnection);
 
 impl CentralTransaction for TestTx<'_> {

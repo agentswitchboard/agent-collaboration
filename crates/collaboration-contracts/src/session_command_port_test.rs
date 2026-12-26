@@ -11,7 +11,7 @@ enum RecordedCommand {
     QueueAdd(QueueInputCommand),
     QueueList(SessionTargetCommand),
     QueueCancel(SessionTargetCommand, String),
-    Cancel(SessionTargetCommand),
+    Cancel(CancelSessionCommand),
     Close(SessionTargetCommand),
     SetSetting(SetSessionSettingCommand),
 }
@@ -91,7 +91,7 @@ impl SessionCommandPort for ScriptedCommandPort {
         self.record(RecordedCommand::QueueCancel(command, input_id));
         Box::pin(async { Ok(()) })
     }
-    fn cancel(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()> {
+    fn cancel(&self, command: CancelSessionCommand) -> CommandFuture<'_, ()> {
         self.record(RecordedCommand::Cancel(command));
         Box::pin(async { Ok(()) })
     }
@@ -172,7 +172,13 @@ async fn every_command_keeps_the_typed_actor() {
     port.queue_cancel(target.clone(), "input-1".into())
         .await
         .expect("queue cancel");
-    port.cancel(target.clone()).await.expect("cancel");
+    port.cancel(CancelSessionCommand {
+        target: session.clone(),
+        actor: actor.clone(),
+        turn: CancelTurn::Named("turn-1".into()),
+    })
+    .await
+    .expect("cancel");
     port.close(target.clone()).await.expect("close");
     port.set_setting(SetSessionSettingCommand {
         target: session,
@@ -200,8 +206,9 @@ async fn every_command_keeps_the_typed_actor() {
         | RecordedCommand::Resume(command)
         | RecordedCommand::QueueList(command)
         | RecordedCommand::QueueCancel(command, _)
-        | RecordedCommand::Cancel(command)
         | RecordedCommand::Close(command) => command.actor == actor,
+        RecordedCommand::Cancel(command) =>
+            command.actor == actor && command.turn == CancelTurn::Named("turn-1".into()),
         RecordedCommand::SetSetting(command) => command.actor == actor,
     }));
 }

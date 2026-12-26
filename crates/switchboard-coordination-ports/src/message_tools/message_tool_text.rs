@@ -118,28 +118,53 @@ pub fn message_status_text(result: &MessageToolResult<MessageWriteStatus>) -> St
     }
 }
 
-fn delivery_text(observation: MessageDeliveryObservation) -> &'static str {
+fn delivery_text(observation: MessageDeliveryObservation) -> String {
     match observation {
-        MessageDeliveryObservation::Unknown => "Delivery not known yet.",
-        MessageDeliveryObservation::Checked(status) => match status {
-            MessageStatus::Sent { .. } => {
-                "Central has no delivery confirmation from the recipient's Mac."
+        MessageDeliveryObservation::Unknown => "Delivery not known yet.".to_owned(),
+        MessageDeliveryObservation::Detailed(detail) => {
+            let words = status_words(detail.status);
+            let (
+                MessageStatus::Delivered {
+                    deadline_passed, ..
+                },
+                Some(wait),
+            ) = (detail.status, detail.wait)
+            else {
+                return words.to_owned();
+            };
+            let reason = wait.reason.explanation();
+            if deadline_passed {
+                format!("{words} Not shown within 15 minutes: {reason}.")
+            } else {
+                let cutoff = detail.cutoff.format("%H:%M UTC");
+                format!(
+                    "{words} Not shown yet: {reason}. The Router stops trying at {cutoff}; the message stays in the inbox."
+                )
             }
-            MessageStatus::Delivered { .. } => "Delivered to the recipient's Mac.",
-            MessageStatus::Seen { .. } => "Seen: the recipient session was told.",
-            MessageStatus::Refused { reason } => match reason {
-                workspace_model::central_mail::MessageRefusal::UnknownSession => {
-                    "Refused by the recipient's Mac: unknown session."
-                }
-                workspace_model::central_mail::MessageRefusal::AmbiguousSession => {
-                    "Refused by the recipient's Mac: two sessions match."
-                }
-                workspace_model::central_mail::MessageRefusal::CannotSteer => {
-                    "Refused by the recipient's Mac: the session was in a turn and its harness cannot take a message mid-turn, so nothing was kept. Send again after that turn ends; an idle session starts a turn with the notice."
-                }
-            },
-            MessageStatus::NotFound {} => "Central has no record of this message.",
+        }
+        MessageDeliveryObservation::Checked(status) => status_words(status).to_owned(),
+    }
+}
+
+fn status_words(status: MessageStatus) -> &'static str {
+    match status {
+        MessageStatus::Sent { .. } => {
+            "Central has no delivery confirmation from the recipient's Mac."
+        }
+        MessageStatus::Delivered { .. } => "Delivered to the recipient's Mac.",
+        MessageStatus::Seen { .. } => "Seen: the recipient session was told.",
+        MessageStatus::Refused { reason } => match reason {
+            workspace_model::central_mail::MessageRefusal::UnknownSession => {
+                "Refused by the recipient's Mac: unknown session."
+            }
+            workspace_model::central_mail::MessageRefusal::AmbiguousSession => {
+                "Refused by the recipient's Mac: two sessions match."
+            }
+            workspace_model::central_mail::MessageRefusal::CannotSteer => {
+                "Refused by the recipient's Mac: the session was in a turn and its harness cannot take a message mid-turn, so nothing was kept. Send again after that turn ends; an idle session starts a turn with the notice."
+            }
         },
+        MessageStatus::NotFound {} => "Central has no record of this message.",
     }
 }
 

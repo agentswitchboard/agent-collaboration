@@ -48,6 +48,16 @@ impl CentralCallHandle {
         self.registered(attempt, Some(enrollment));
     }
 
+    pub fn refuse_unknown_call_for_test(
+        &self,
+        attempt: &ConnectionAttempt,
+        clock: Arc<dyn RuntimeClock>,
+    ) -> Option<CentralCall> {
+        self.take_and_settle_next_for_test(attempt, clock, |_| TypedCallResult::Refused {
+            reason: central_link_protocol::LinkCallRefusal::UnknownCall,
+        })
+    }
+
     pub fn take_and_answer_next_for_test(
         &self,
         attempt: &ConnectionAttempt,

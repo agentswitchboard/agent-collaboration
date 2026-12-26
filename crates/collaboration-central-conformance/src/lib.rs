@@ -36,6 +36,8 @@ pub mod d99_keep_warm_rpc_scenarios;
 ))]
 pub mod harness_accounts_scenarios;
 mod machine_allowance_fixture;
+#[cfg(feature = "session-link-test-support")]
+pub mod message_wait_rpc_scenarios;
 #[cfg(all(feature = "session-link-test-support", not(target_arch = "wasm32")))]
 pub mod notice_recovery;
 pub mod open_notice_fixtures;

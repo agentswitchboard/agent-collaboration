@@ -25,13 +25,44 @@ pub struct AgentCapabilities {
     pub fork: bool,
 }
 
+/// The turn the agent has under way, if any.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentTurn {
+    Idle,
+    Running(TurnId),
+    /// A stop was sent for this turn, by any client, and it has not ended yet.
+    Stopping(TurnId),
+}
+
 /// Where the agent's session stands now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentLiveState {
     /// An agent program runs the session in this Router run.
     pub loaded: bool,
-    pub running_turn: Option<TurnId>,
+    pub turn: AgentTurn,
+    /// Last end in this run, observed in the same snapshot as the active turn.
+    pub last_ended: Option<(TurnId, TurnEnding)>,
     pub capabilities: AgentCapabilities,
+}
+
+impl AgentLiveState {
+    /// The turn that has not ended yet, whether or not it is being stopped.
+    #[must_use]
+    pub fn running_turn(&self) -> Option<&TurnId> {
+        match &self.turn {
+            AgentTurn::Idle => None,
+            AgentTurn::Running(turn) | AgentTurn::Stopping(turn) => Some(turn),
+        }
+    }
+
+    /// The turn that is being stopped.
+    #[must_use]
+    pub fn stopping_turn(&self) -> Option<&TurnId> {
+        match &self.turn {
+            AgentTurn::Idle | AgentTurn::Running(_) => None,
+            AgentTurn::Stopping(turn) => Some(turn),
+        }
+    }
 }
 
 /// Who sent a prompt, as the agent is told (Lead ruling B2). Only a sender admitted without a
@@ -117,10 +148,21 @@ impl HubPlacement {
 pub enum PlacementOutcome {
     /// The agent took the prompt and the hub placed its user message.
     Placed(HubPlacement),
+    /// Nothing was sent. A waiting prompt can be tried again.
+    NotNow(CommandRefusalCode),
     /// The agent refused before any effect.
     Refused(CommandRefusalCode),
     /// No answer came back: it may have happened (R61).
     Lost,
+}
+
+/// The observed terminal outcome of one named turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnEnding {
+    /// A stop of this turn had been asked for, however the agent then ended it.
+    Cancelled,
+    Finished,
+    Failed,
 }
 
 /// How an interrupt ended at the agent.
@@ -128,6 +170,8 @@ pub enum PlacementOutcome {
 pub enum StopOutcome {
     /// The stop was sent for exactly the named turn.
     Sent,
+    /// This exact turn is already cancelling.
+    AlreadyStopping,
     /// The named turn had already ended; nothing was stopped.
     TurnAlreadyEnded,
     /// The agent cannot aim a stop at one turn exactly (R73).

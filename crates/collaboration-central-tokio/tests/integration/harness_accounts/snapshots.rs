@@ -200,7 +200,7 @@ async fn snapshot_pages_skip_damage_without_stopping_or_repeating() {
 }
 
 #[tokio::test]
-async fn central_0037_keeps_enrollment_and_workspace_access_through_0040() {
+async fn central_0037_keeps_enrollment_and_workspace_access_through_0041() {
     use fleet_storage_schema::workspace_migrations::central_v0_1_254_migrator;
     let prior = Fixture::open(tempfile::tempdir().unwrap(), central_v0_1_254_migrator());
     prior.seed().await;
@@ -212,9 +212,9 @@ async fn central_0037_keeps_enrollment_and_workspace_access_through_0040() {
 
     let f = Fixture::open(prior.root, central_migrator());
     assert_eq!(
-        f.scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (38,39,40)")
+        f.scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (38,39,40,41)")
             .await,
-        3
+        4
     );
     assert_eq!(
         f.register(key(7)).await,

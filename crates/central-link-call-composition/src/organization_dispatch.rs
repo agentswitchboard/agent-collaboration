@@ -17,6 +17,7 @@ use central_engine_model::EngineTime;
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
+    message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaitsRpc},
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, UpdateSessionTitleRpc,
@@ -44,6 +45,10 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 #[path = "keep_warm_dispatch.rs"]
 mod keep_warm_dispatch;
+
+#[path = "message_dispatch.rs"]
+mod message_dispatch;
+use message_dispatch::{MessageLinkCall, dispatch_message_call};
 
 #[path = "organization_session_apply.rs"]
 mod organization_session_apply;
@@ -465,6 +470,16 @@ where
                         call.map(ScheduleLinkCall::Report),
                     )
                     .await
+                }
+                CentralCall::ReportMessageWaits(request) => {
+                    let call = check_wake_target::<ReportMessageWaitsRpc>(machine, request);
+                    dispatch_message_call(&self.approvals, machine, call.map(MessageLinkCall::Report))
+                        .await
+                }
+                CentralCall::MessageStatusDetail(request) => {
+                    let call = check_wake_target::<MessageStatusDetailRpc>(machine, request);
+                    dispatch_message_call(&self.approvals, machine, call.map(MessageLinkCall::Detail))
+                        .await
                 }
                 CentralCall::WakeCommand(request) => {
                     let call = check_wake_target::<WakeCommandRpc>(machine, request);

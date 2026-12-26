@@ -1,5 +1,53 @@
 # Release Notes
 
+## 0.1.256
+
+**Before you install: there is no simple way back to 0.1.255.** At its first start this version changes two of the Router's databases, the session log and the message inbox. Once it has started, 0.1.255 no longer starts on that data. In addition, an older Router cannot read a session log in which a waiting prompt was handed back to its queue (#693). No data is lost by the upgrade. To be able to go back, stop the Router and copy its databases, each with its `-wal` and `-shm` file if there is one, before the first start of this version. Stop with `codex-router host stop`, once, and wait: since 0.1.255 a further SIGTERM gives up records that are not saved yet.
+
+**Waiting prompts**
+
+- A prompt that you queue behind a running turn stays in the queue until it reaches the agent or you remove it. Before, it could be dropped after about a minute, after five minutes, after a restart, after a lost link to Central or after a failed save, sometimes with its pasted text. (#693)
+- After a restart, "resume" and "send now" load the session first. When the link to Central comes back, the sender's rights are checked again and the queue goes on by itself. (#693)
+- A stop ends only the turn it names, and nothing that waits starts by itself afterwards. An uncertain handover reads "may have happened" and is never sent again. (#693)
+- One waiting entry that cannot be read no longer hides the others or closes the session. (#693)
+
+**Sessions**
+
+- The result of a finished tool call is saved at once and no longer only when its turn ends, so a crash in a long turn does not lose it. (#699)
+- Text that an agent was still writing survives a crash of the Router up to its last save, and the turn is recorded as interrupted. (#665)
+- Reading a long session no longer slows down as it grows. A page holds at most 64 items and 512 KiB. (#665)
+- Right after a restart, the first request to a session is no longer refused as "busy" because its agent program starts slowly. (#702)
+- One unreadable session record no longer hides the others. (#673)
+
+**Messages**
+
+- The sender of a message that is not shown yet hears why: the chat can't be reached from outside, the session is not open, it waits for an approval, or it can't take the message right now. This needs Central with this change; with an older Central the sender reads what they read before. (#703)
+- A message that could not be shown within fifteen minutes stays readable in the inbox for as long as it is kept, 60 days. Messages hidden until now come back. (#706)
+
+**Codex and other agents**
+
+- Codex agents that the Router starts get the Router's tools again: messages, sessions and workspace. (#692)
+- Every Router tool says whether it only reads. Codex no longer asks before reading, for example its inbox, and no longer loses its turn over it. (#688)
+- A stopped Codex turn is reported as cancelled, with the reason, and no longer as completed. `conversation prompt` then exits with 130. (#697)
+- After an error, a Codex session no longer runs two turns at once. The next prompt can be refused until the first turn has really ended; loading the session again clears that. (#705)
+- A tool call through the stdio bridge, which Antigravity uses, may take longer than five minutes. (#705)
+
+**Sign-in, enrollment and approvals**
+
+- `codex-router central login` shows an address and a code that work on any device. It no longer opens a port on the Mac. (#701)
+- A slow disk no longer ends this Mac's enrollment. (#704)
+- Central: a request to use a connected tool waits one hour for an answer, not 15 minutes, and a yes stays usable for its ten minutes, also after the hour. (#690, #700)
+
+**Known limits**
+
+- A waiting prompt whose sender's rights have changed holds up the prompts behind it, until the sender presses "resume" or "send now", or somebody deletes it.
+- Signing out on one device is not told to the Mac. A prompt queued from that device can still run while the person's rights are unchanged.
+- No client is told yet why a waiting prompt is held back; it reads "paused".
+- An agent's message is still recorded as finished only when its turn ends. After a crash its text is there up to the last save, but it reads as interrupted.
+- With the Claude adapter in use today, a message sent to a working agent can still cut off a running tool call.
+
+**For the operator of Central.** Migration `0040_message_wait_reason.sql` (#703) adds two empty columns to the message table; no row changes. An older Central refuses a store that has it. The Router works with a Central without it.
+
 ## 0.1.169
 
 - An agent can read a thread from Central again: the `thread_show` tool and `agent-collaboration thread show --workspace-id <id> <thread-id>`. Plain output states the thread's title, state, IDs, creator and the caller's own standing; `--json` prints the typed result. Only Central's answer to a found thread is a success; a refusal, a thread that is not found, an unreachable Central and a lost answer exit 3 and say what state the request is in and what to do next.

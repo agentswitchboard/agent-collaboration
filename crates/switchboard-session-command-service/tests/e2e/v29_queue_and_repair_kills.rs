@@ -32,6 +32,51 @@ fn delete_first() -> CommandAction {
 }
 
 #[tokio::test]
+async fn only_a_durable_hand_back_allows_a_retry_after_a_crash() {
+    for cut in ["ClaimFlushed", "AgentAnswered", "QueueChangeFlushed"] {
+        let run = kill_child("handback", cut);
+        assert!(run.effects().is_empty());
+        let (rig, session) = run.reopen().await;
+        rig.service.dispatch_waiting(&session.key).await;
+        let waiting = rig.waiting(&session).await;
+        assert_eq!(waiting, rig.rebuilt(&session).await);
+        let status = standing(&ask(&rig, &session).await);
+        let answer = resend(&rig, &session, queue_waits()).await;
+        let events = command_kinds(&rig, &session, first_request().as_str()).await;
+        assert_eq!(rig.agent.call_count(), 0);
+        let handed_back = cut == "QueueChangeFlushed";
+        if handed_back {
+            assert_eq!(
+                events,
+                ["commandQueued", "commandClaimed", "commandHandedBack"]
+            );
+            assert_eq!(entries(&waiting), [(first_request(), WaitingState::Paused)]);
+            assert_eq!(status, Some(RequestStanding::Paused));
+            assert!(
+                matches!(answer, CommandEnding::Queued {order, version, ..} if order.get() == 1 && version.get() == 3)
+            );
+        } else {
+            assert_eq!(events, ["commandQueued", "commandClaimed"]);
+            assert!(waiting.is_empty());
+            assert_eq!(status, Some(RequestStanding::MayHaveHappened));
+            assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
+        }
+        resend_as(
+            &rig,
+            &session,
+            &second_request(),
+            CommandAction::ResumeQueue,
+        )
+        .await;
+        rig.service.dispatch_waiting(&session.key).await;
+        assert_eq!(
+            rig.agent.prompt_calls_for(&first_request()),
+            usize::from(handed_back)
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_delete_killed_after_its_save_is_whole_and_a_resend_gets_its_saved_answer() {
     let run = kill_child("delete", "QueueChangeFlushed");
     let (rig, session) = run.reopen().await;

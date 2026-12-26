@@ -499,6 +499,49 @@ fn selected_skill_disappearing_while_queued_or_marking_is_never_sent() {
 }
 
 #[test]
+fn last_live_turn_distinguishes_a_stop_even_when_the_agent_finishes_normally() {
+    let finish = |stop: bool| {
+        let mut state = fresh();
+        let run = restore_live(&mut state, 10);
+        let prompt = input(run.generation, 11);
+        let primary = send_prompt(&mut state, &prompt);
+        if stop {
+            let cancel = authorization(&command(
+                &mut state,
+                SessionOwnerCommand::CancelTurn {
+                    generation: run.generation,
+                    turn: prompt.turn,
+                },
+            ));
+            apply(
+                &mut state,
+                OwnerEvent::Dispatch(DispatchResult::CancelDrainFinished(cancel.clone())),
+            );
+            apply(
+                &mut state,
+                OwnerEvent::Dispatch(DispatchResult::CancelTaken {
+                    authorization: cancel,
+                    drain: CancelDrainReport::Drained,
+                }),
+            );
+            assert_eq!(
+                state.snapshot().turn,
+                SessionTurn::Cancelling { turn: prompt.turn }
+            );
+        }
+        end_turn(&mut state, primary);
+        state.snapshot().last_live_turn.expect("terminal evidence")
+    };
+    let ordinary = finish(false);
+    let stopped = finish(true);
+    assert_eq!(ordinary.outcome, stopped.outcome);
+    assert_ne!(
+        ordinary, stopped,
+        "the snapshot must retain the stop request"
+    );
+}
+
+#[test]
 fn connection_loss_leaves_settled_turn_evidence_and_finishes_only_the_running_turn() {
     let mut settled = fresh();
     let settled_run = restore_live(&mut settled, 10);

@@ -87,7 +87,7 @@ pub(super) struct ScriptedSessionBackend {
     pub(super) steer_gate: Mutex<Option<Arc<Notify>>>,
     pub(super) steer_started: Notify,
     pub(super) turn_command_order: Mutex<Vec<&'static str>>,
-    pub(super) cancel_commands: Mutex<Vec<SessionTargetCommand>>,
+    pub(super) cancel_commands: Mutex<Vec<collaboration_contracts::CancelSessionCommand>>,
     pub(super) compact_commands: Mutex<Vec<SessionTargetCommand>>,
     pub(super) compact_failure: Mutex<Option<CommandFailure>>,
     pub(super) setting_commands: Mutex<Vec<SetSessionSettingCommand>>,
@@ -349,7 +349,10 @@ impl SessionCommandPort for ScriptedSessionBackend {
     fn queue_cancel(&self, _: SessionTargetCommand, _: String) -> CommandFuture<'_, ()> {
         Box::pin(async { Err(CommandFailure::Unsupported) })
     }
-    fn cancel(&self, command: SessionTargetCommand) -> CommandFuture<'_, ()> {
+    fn cancel(
+        &self,
+        command: collaboration_contracts::CancelSessionCommand,
+    ) -> CommandFuture<'_, ()> {
         self.turn_command_order
             .lock()
             .expect("test lock")

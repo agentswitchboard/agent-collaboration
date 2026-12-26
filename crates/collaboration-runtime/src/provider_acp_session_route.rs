@@ -481,7 +481,8 @@ async fn serve_provider_requests(
             {
                 let _cancelled = route
                     .commands
-                    .cancel(SessionTargetCommand {
+                    .cancel(collaboration_contracts::CancelSessionCommand {
+                        turn: collaboration_contracts::CancelTurn::Current,
                         target: session,
                         actor,
                     })
@@ -761,7 +762,7 @@ async fn serve_provider_requests(
                                 Err(error)
                                     if matches!(
                                         error.classification().as_ref(),
-                                        CommandFailure::SteerTurnMismatch { .. }
+                                        CommandFailure::TurnMismatch { .. }
                                     ) =>
                                 {
                                     response(

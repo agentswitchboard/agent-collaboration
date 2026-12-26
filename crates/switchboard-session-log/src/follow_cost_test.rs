@@ -56,7 +56,14 @@ async fn settle_prompts(store: &mut SessionLogStore, key: &SessionLogKey, count:
         ));
     }
     save_commands(store, key, events).await;
-    assert!(store.waiting_prompts(key).await.expect("queue").is_empty());
+    assert!(
+        store
+            .waiting_prompts(key)
+            .await
+            .expect("queue")
+            .entries
+            .is_empty()
+    );
 }
 
 async fn measure_follow(growth: HistoryGrowth, size: u64) -> (usize, usize) {

@@ -1,9 +1,9 @@
-//! A damaged queue makes one session unsafe to display, even after startup repair.
+//! A damaged waiting row is left out of what readers see. It closes neither its session nor
+//! any other, before and after startup repair.
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_calls::{
-    AuthorizedSessionEnding, FollowFrame, FollowStart, ReadContractVersion, SearchRequest,
-    SearchResponse, SearchSelector, SessionCallResponse, SessionPosition, SessionReadEnding,
-    UnavailableReason, WaitingPromptState,
+    FollowFrame, FollowStart, ReadContractVersion, SearchRequest, SearchResponse, SearchSelector,
+    SessionCallResponse, SessionPosition, WaitingPromptState,
 };
 use switchboard_session_log::WaitingState;
 use switchboard_session_payloads::SessionEventPayload;
@@ -33,18 +33,18 @@ async fn point_waiting_row_at(rig: &Rig, from: &str, to: &str) {
     db.close().await.expect("close fixture connection");
 }
 
-async fn expect_unavailable(rig: &Rig, session: &TestSession) {
-    assert_eq!(
-        newest_page(&rig.connect(), &owner(), session, 10).await,
-        SessionCallResponse::Ending {
-            ending: SessionReadEnding::Authorized {
-                ending: AuthorizedSessionEnding::Unavailable {
-                    address: session.address.clone(),
-                    reason: UnavailableReason::StoreUnavailable,
-                },
-            },
-        },
-    );
+async fn expect_left_out(rig: &Rig, session: &TestSession) {
+    let response = newest_page(&rig.connect(), &owner(), session, 10).await;
+    let SessionCallResponse::Ok {
+        body,
+        waiting_prompts,
+        ..
+    } = response
+    else {
+        panic!("a damaged row must not close its session: {response:?}");
+    };
+    assert_eq!(body.items, [reply("first", 1, "original")]);
+    assert_eq!(waiting_prompts, []);
 }
 
 async fn read_other_session(rig: &Rig, session: &TestSession, request: &str) {
@@ -120,7 +120,7 @@ async fn read_other_session(rig: &Rig, session: &TestSession, request: &str) {
 }
 
 #[tokio::test]
-async fn one_damaged_waiting_row_refuses_only_its_own_session() {
+async fn one_damaged_waiting_row_is_left_out_until_it_is_repaired() {
     let rig = Rig::open().await;
     let first = rig.add_session("first", None, true).await;
     let other = rig.add_session("other", None, true).await;
@@ -173,9 +173,9 @@ async fn one_damaged_waiting_row_refuses_only_its_own_session() {
     };
 
     point_waiting_row_at(&rig, queued.event_id.as_str(), item.event_id.as_str()).await;
-    expect_unavailable(&rig, &first).await;
+    expect_left_out(&rig, &first).await;
     let rig = rig.restart(true).await;
-    expect_unavailable(&rig, &first).await;
+    expect_left_out(&rig, &first).await;
     read_other_session(&rig, &other, other_request.as_str()).await;
 
     point_waiting_row_at(&rig, item.event_id.as_str(), queued.event_id.as_str()).await;
@@ -194,4 +194,125 @@ async fn one_damaged_waiting_row_refuses_only_its_own_session() {
         waiting_prompts,
         [first_entry(2, WaitingPromptState::Paused)]
     );
+}
+
+/// Each kind of damage, on the middle one of three waiting prompts.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    /// Its event's body cannot be decoded.
+    Body,
+    /// Its place in the index is not a place.
+    Place,
+    /// Its version is not a version.
+    Version,
+    /// It names an event that is not a queued prompt.
+    WrongEvent,
+    /// The event it names is gone.
+    MissingEvent,
+    /// Its event lies after the newest saved one.
+    OutsideTheCut,
+    /// It holds the place of the prompt before it.
+    OutOfOrder,
+}
+
+const BAD: &str = "019f0000-0000-7000-8000-000000000102";
+const LAST: &str = "019f0000-0000-7000-8000-000000000103";
+
+async fn damage_middle_row(rig: &Rig, damage: Damage) {
+    let sql = match damage {
+        Damage::OutOfOrder => return,
+        Damage::Body => "UPDATE session_events SET body = 'broken' WHERE request_id = ?",
+        Damage::Place => "UPDATE session_waiting_prompts SET queue_order = -1 WHERE request_id = ?",
+        Damage::Version => {
+            "UPDATE session_waiting_prompts SET entry_version = 0 WHERE request_id = ?"
+        }
+        Damage::WrongEvent => {
+            "UPDATE session_waiting_prompts SET queued_event_id = \
+             (SELECT event_id FROM session_events WHERE event_number = 1) WHERE request_id = ?"
+        }
+        Damage::MissingEvent => "DELETE FROM session_events WHERE request_id = ?",
+        Damage::OutsideTheCut => {
+            "UPDATE session_events SET event_number = 900 WHERE request_id = ?"
+        }
+    };
+    let options = SqliteConnectOptions::new()
+        .filename(rig.log_path())
+        .foreign_keys(false);
+    let mut db = SqliteConnection::connect_with(&options)
+        .await
+        .expect("existing fixture file");
+    let result = sqlx::query(sql)
+        .bind(BAD)
+        .execute(&mut db)
+        .await
+        .expect("damage one row");
+    assert_eq!(result.rows_affected(), 1);
+    db.close().await.expect("close fixture connection");
+}
+
+/// Oracle: the owner's rule that one bad record doesn't hide the good ones on display.
+#[tokio::test]
+async fn every_kind_of_damaged_row_leaves_the_session_and_its_two_neighbours_readable() {
+    for damage in [
+        Damage::Body,
+        Damage::Place,
+        Damage::Version,
+        Damage::WrongEvent,
+        Damage::MissingEvent,
+        Damage::OutsideTheCut,
+        Damage::OutOfOrder,
+    ] {
+        let rig = Rig::open().await;
+        let session = rig.add_session("neighbours", None, true).await;
+        rig.save(&session, finished("one", 1, "original")).await;
+        let bad_order = if matches!(damage, Damage::OutOfOrder) {
+            1
+        } else {
+            2
+        };
+        for (request, order) in [(QUEUED, 1), (BAD, bad_order), (LAST, 3)] {
+            let prompt = queued_prompt_at(order, request, "row", WaitingState::Queued);
+            rig.save_command(&session, request, vec![prompt]).await;
+        }
+        damage_middle_row(&rig, damage).await;
+
+        let connection = rig.connect();
+        let reader = owner();
+        let response = newest_page(&connection, &reader, &session, 10).await;
+        let SessionCallResponse::Ok {
+            body: page,
+            waiting_prompts,
+            ..
+        } = response
+        else {
+            panic!("{damage:?} closed the session: {response:?}");
+        };
+
+        assert_eq!(page.items, [reply("one", 1, "original")], "{damage:?}");
+        let shown: Vec<_> = waiting_prompts
+            .iter()
+            .map(|entry| {
+                (
+                    entry.request_id.as_str(),
+                    entry.order.get(),
+                    entry.preview.text(),
+                )
+            })
+            .collect();
+        assert_eq!(shown, [(QUEUED, 1, QUEUED), (LAST, 3, LAST)], "{damage:?}");
+        let start = FollowStart::AfterPage {
+            history_id: page.history_id.clone(),
+            as_of: page.as_of,
+        };
+        let mut follow = follow_from(&connection, &reader, &session, start, 1 << 20).await;
+        let saved = rig.save(&session, finished("two", 2, "live")).await;
+        let frame = follow.next_frame().await;
+        assert!(
+            matches!(&frame, Some(FollowFrame::Event {
+                position: SessionPosition::SavedHistory { event, .. },
+                ..
+            }) if event.get() == saved),
+            "{damage:?}: {frame:?}"
+        );
+    }
 }

@@ -599,6 +599,24 @@ impl InteractiveSessionCredentials {
             .is_some())
     }
 
+    /// Return the admitted endpoint only for this machine and its active enrollment.
+    pub async fn active_interactive_endpoint(
+        &self,
+        session: &workspace_ids::SessionRef,
+    ) -> Result<Option<fleet_identity_protocol::HarnessKind>, InteractiveAdmissionFailure> {
+        let Some(row) = self
+            .active_interactive_credential(&session.session_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let harness = InteractiveHarness::from_stored(row.agent_program);
+        if row.machine_id != session.machine_id || row.endpoint_id != harness.endpoint_id() {
+            return Err(InteractiveAdmissionFailure::Store);
+        }
+        Ok(Some(harness.harness_kind()))
+    }
+
     /// Check the local machine and harness against the same credential that passed
     /// the active enrollment and interactive ownership checks.
     pub async fn is_admitted_interactive_session(

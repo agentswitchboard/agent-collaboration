@@ -650,6 +650,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::UpdateSessionTitle(_)
             | CentralCall::ReattachSession(_)
+            | CentralCall::ReportMessageWaits(_)
+            | CentralCall::MessageStatusDetail(_)
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)
             | CentralCall::ReportScheduleRunOutcome(_)

@@ -83,7 +83,7 @@ impl SessionLogWriter {
     ) -> Result<Option<CapturedPosition>, SessionLogReadError> {
         self.check_ready()?;
         let capture = self.store.lock().await.capture_position(session).await;
-        capture.map_err(|error| {
+        let capture = capture.map_err(|error| {
             tracing::warn!(
                 session_key = session.as_str(),
                 detail = error.safe_log_detail(),
@@ -91,7 +91,17 @@ impl SessionLogWriter {
                 "session log capture failed"
             );
             SessionLogReadError::from(error)
-        })
+        })?;
+        if let Some(captured) = &capture
+            && !captured.unreadable_request_ids.is_empty()
+        {
+            tracing::warn!(
+                session_key = session.as_str(),
+                request_ids = ?captured.unreadable_request_ids,
+                "leaving unreadable waiting prompts out of a reader's queue"
+            );
+        }
+        Ok(capture)
     }
 
     /// The items of `history_id` at `cut`, inside `window`.
