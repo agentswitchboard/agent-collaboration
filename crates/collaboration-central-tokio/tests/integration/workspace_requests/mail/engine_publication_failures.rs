@@ -9,10 +9,10 @@ use central_storage::{
 };
 use collaboration_central_core::{
     MAX_ALARM_UNIX_MILLIS,
-    engine_probe::{EngineReceipt, EngineRequestOutcome, ProbeEvent, ProbeState},
+    engine_probe::{EngineReceipt, EngineRequestOutcome, InstanceKey, ProbeEvent, ProbeState},
 };
 use fleet_contracts::AlarmNotPublished;
-use fleet_runtime::PausePoint;
+use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind, PausePoint};
 use router_clock::RuntimeClock;
 
 /// A time with no later five-minute mark inside the portable range, yet far
@@ -334,6 +334,51 @@ async fn a_dropped_alarm_is_republished_by_the_next_requests_own_event() {
     assert_eq!(
         probe_facts(&runtime, pending, pending_group).await,
         vec![text("waiting"), integer(0), integer(0)]
+    );
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn work_before_the_next_mark_is_on_time_after_a_request_lost_its_commit_answer() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    let start = fixture.clock.utc_now();
+    let due = at(start, 2, 10, 0);
+    let (pending, traffic) = (probe_id(30520), probe_id(30521));
+    seed_probe(&runtime, pending, pending, Some(due), "pending").await;
+    seed_probe(&runtime, traffic, traffic, None, "traffic").await;
+    due_batch_at(&fixture, &runtime, at(start, 1, 0, 0)).await;
+    assert_eq!(alarm_ms(&runtime), ms(due));
+    runtime
+        .runtime()
+        .statement_host()
+        .inject_engine_commit_fault(EngineCommitFault {
+            key: InstanceKey(traffic.to_string()),
+            kind: EngineCommitFaultKind::NotAppliedAnswerLost,
+        });
+
+    let answer = runtime
+        .request_probe(
+            &fixture.caller,
+            probe_request(30522, traffic, ProbeEvent::Run),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(answer, EngineRequestOutcome::OutcomeUnknown);
+    assert_eq!(
+        runtime
+            .runtime()
+            .statement_host()
+            .failed_alarm_publication_at(),
+        None,
+        "the request's end published the alarm again, so the driver follows it"
+    );
+    driver_fires_at(&fixture, &runtime, due).await;
+    assert_eq!(
+        probe_facts(&runtime, pending, pending).await,
+        vec![text("fired"), integer(1), integer(0)],
+        "10:02:10 does not wait for the mark at 10:05"
     );
     fixture.host.close().await;
 }
