@@ -1,14 +1,17 @@
-//! The store's command reads and body writes (M19, R60, R62, R72, R75, R78, R79). Every read
-//! goes through the log's one connection between forced saves.
+//! The store's command reads and body writes (M19, R60, R62, R72, R75, R78, R79). Command decisions
+//! stay on the writer. A position capture also serves clients on a reader snapshot.
 
+#[path = "position_read.rs"]
+mod position_read;
+pub(crate) use position_read::capture_position_on;
 use sqlx::{Row, sqlite::SqliteRow};
 use switchboard_session_payloads::{
     BodyBlobId, CommandReceiptState, CommandRefusalCode, ItemId, TurnId,
 };
 
 use crate::{
-    CapturedPosition, ItemCut, MAX_WAITING_ENTRIES, SessionLogEventPayload, SessionLogHistoryId,
-    SessionLogKey, SessionLogStore, SessionLogStoreError,
+    SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, SessionLogStore,
+    SessionLogStoreError,
     body_blobs::{self, BodyBlobInput, BodyBlobRead},
     command_events::{
         AdmittedPart, CommandEvent, CommandReceipt, PromptVerb, ReceiptAction, WaitingState,
@@ -411,7 +414,7 @@ impl SessionLogStore {
             let paused = row.try_get::<i64, _>("paused").ok();
             waiting.has_paused |= paused != Some(0);
             waiting.has_queued |= paused == Some(0);
-            match self.waiting_entry(&row) {
+            match Self::waiting_entry(&self.codec, &row) {
                 Ok(entry) => waiting.entries.push(entry),
                 Err(WaitingRowFault::Damaged) => {
                     waiting
@@ -429,14 +432,16 @@ impl SessionLogStore {
 
     /// The one decoder of a waiting row, by column name: the row and the event it names must
     /// agree on the request and its place.
-    fn waiting_entry(&self, row: &SqliteRow) -> Result<WaitingEntry, WaitingRowFault> {
+    fn waiting_entry(
+        codec: &crate::SessionLogCodec,
+        row: &SqliteRow,
+    ) -> Result<WaitingEntry, WaitingRowFault> {
         use WaitingRowFault::Damaged;
         let request_id: String = waiting_column(row, "request_id")?;
         if waiting_column::<&str>(row, "event_request_id")? != request_id {
             return Err(Damaged);
         }
-        let record = self
-            .codec
+        let record = codec
             .decode(
                 waiting_column(row, "format_version")?,
                 waiting_column(row, "encoding")?,
@@ -485,55 +490,12 @@ impl SessionLogStore {
         })
     }
 
-    /// The newest cut and its FIFO queue. The writer holds the store across both reads. One
-    /// damaged row is left out and named, so it never closes the session to its readers.
+    /// Capture under the writer's lock. Readers use the same query in a read transaction.
     pub async fn capture_position(
         &mut self,
         session_key: &SessionLogKey,
-    ) -> Result<Option<CapturedPosition>, SessionLogStoreError> {
-        let Some(head) = self.head(session_key).await? else {
-            return Ok(None);
-        };
-        let rows = sqlx::query(CAPTURE_WAITING_SQL)
-            .bind(&head.session_log_id)
-            .bind(head.history_id.as_str())
-            .bind(
-                i64::try_from(MAX_WAITING_ENTRIES + 1)
-                    .map_err(|_| SessionLogStoreError::InvalidRow("waiting limit"))?,
-            )
-            .fetch_all(self.connection.get().await?)
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
-        if rows.len() > MAX_WAITING_ENTRIES {
-            return Err(SessionLogStoreError::InvalidRow("waiting count"));
-        }
-        let mut waiting = Vec::with_capacity(rows.len());
-        let mut unreadable_request_ids = Vec::new();
-        let mut previous = 0;
-        for row in &rows {
-            match self.waiting_entry(row) {
-                Ok(entry)
-                    if entry.order > previous
-                        && (1..=head.newest_event_number).contains(&entry.queued_event_number) =>
-                {
-                    previous = entry.order;
-                    waiting.push(entry);
-                }
-                Ok(_) | Err(WaitingRowFault::Damaged) => {
-                    unreadable_request_ids.push(damaged_request_id(row)?);
-                }
-                Err(WaitingRowFault::Read(error)) => return Err(error),
-            }
-        }
-        Ok(Some(CapturedPosition {
-            history_id: head.history_id,
-            cut: ItemCut {
-                event_number: head.newest_event_number,
-                last_item_place: head.last_item_place,
-            },
-            waiting,
-            unreadable_request_ids,
-        }))
+    ) -> Result<Option<crate::CapturedPosition>, SessionLogStoreError> {
+        capture_position_on(self.connection.get().await?, &self.codec, session_key).await
     }
 
     /// Rebuild independently of the waiting index for parity checks.
@@ -596,7 +558,7 @@ impl SessionLogStore {
             .map_err(SessionLogStoreError::from_sqlx)?;
         let mut total = 0usize;
         for row in rows {
-            let bytes = match self.waiting_entry(&row) {
+            let bytes = match Self::waiting_entry(&self.codec, &row) {
                 Ok(entry) => waiting_part_bytes(&entry.prompt.parts),
                 Err(WaitingRowFault::Damaged) => stored_event_bytes(&row)?,
                 Err(WaitingRowFault::Read(error)) => return Err(error),

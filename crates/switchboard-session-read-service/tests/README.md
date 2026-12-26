@@ -10,6 +10,9 @@ The public read port (`SessionReadPort` on `ReadConnection`), driven directly ov
 programmed by `support.rs`. No network and no daemon: HTTP serving and the live two-Mac
 journey belong to other deliverables.
 
+- `concurrent_reads` holds a commit across client reads and tests a workspace change at release.
+- `follow_join` pauses between live subscription and the saved head. It checks saved positions,
+  copied and buffered text, late publications, replacement, restart and the byte limit.
 - `v22_page_limits`: Router-wide pin exhaustion and release, whole-item continuation in both
   directions, distinct queue versions on all 64 pins, and byte limits including waiting
   prompts on ordinary and around pages.

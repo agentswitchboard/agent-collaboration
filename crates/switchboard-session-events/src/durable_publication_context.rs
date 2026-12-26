@@ -116,7 +116,8 @@ impl PublishContext {
 
     /// Installs the committed SQLite cut the inbox is missing, without an owner stamp.
     pub(super) async fn repair_durable_cut(&self, incarnation: Uuid) {
-        let Ok(Some(cut)) = self.missing_cut(incarnation).await else {
+        let Some(writer) = &self.writer else { return };
+        let Ok(Some(cut)) = self.cut_after_coverage(incarnation, writer, None).await else {
             return;
         };
         if let Ok(receipt) = self
@@ -144,18 +145,26 @@ impl PublishContext {
         let Some(head) = head else {
             return Ok(None);
         };
-        let after = match self.inbox.applied_state(incarnation) {
+        self.cut_after_coverage(incarnation, writer, Some(&head.history_id))
+            .await
+    }
+
+    async fn cut_after_coverage(
+        &self,
+        incarnation: Uuid,
+        writer: &SessionLogWriter,
+        rebase_history: Option<&switchboard_session_log::SessionLogHistoryId>,
+    ) -> Result<Option<SessionLogDurableCut>, ()> {
+        let (history, after) = match self.inbox.applied_state(incarnation) {
             InboxAppliedState::Live {
-                durable_coverage,
-                durable_history,
+                durable_coverage: Some(after),
+                durable_history: Some(history),
                 ..
-            } if durable_history.as_ref() == Some(&head.history_id) => {
-                durable_coverage.unwrap_or(0)
-            }
-            _ => 0,
+            } if rebase_history.is_none_or(|current| current == &history) => (Some(history), after),
+            _ => (None, 0),
         };
         writer
-            .durable_cut(&self.session, after)
+            .durable_cut_after(&self.session, history.as_ref(), after)
             .await
             .map_err(|_| ())
     }

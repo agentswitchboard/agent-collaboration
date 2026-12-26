@@ -22,6 +22,8 @@ mod session_log_commit;
 mod session_log_error;
 mod session_log_ids;
 mod session_log_probe;
+mod session_log_reader;
+pub use session_log_reader::SessionLogReader;
 mod session_log_store;
 #[cfg(test)]
 mod session_log_test_support;
