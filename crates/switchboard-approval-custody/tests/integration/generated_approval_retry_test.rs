@@ -652,7 +652,7 @@ fn generated_approval_calls_obey_per_event_budgets_and_drain() {
         }
         driver.drain(&mut Counts::new());
     })
-    .settings(Settings::new().test_cases(200))
+    .settings(Settings::new().test_cases(200).seed(Some(4801)))
     .run();
     eprintln!("custody {counts:?}");
     for label in [

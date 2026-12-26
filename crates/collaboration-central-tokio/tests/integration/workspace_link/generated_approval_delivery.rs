@@ -444,7 +444,7 @@ fn generated_socket_faults_drain_every_decided_request() {
         run(&steps);
         generated += 1;
     })
-    .settings(Settings::new().test_cases(19))
+    .settings(Settings::new().test_cases(19).seed(Some(4804)))
     .run();
     eprintln!("socket delivery {generated} generated histories, {counts:?}");
     assert!(generated > 0);

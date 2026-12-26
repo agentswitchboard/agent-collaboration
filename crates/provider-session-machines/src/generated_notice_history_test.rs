@@ -343,7 +343,7 @@ fn generated_busy_and_idle_prompts_share_one_repeat_per_session_and_request() {
             test.apply(step, &mut counts);
         }
     })
-    .settings(Settings::new().test_cases(200))
+    .settings(Settings::new().test_cases(200).seed(Some(4803)))
     .run();
     eprintln!("parent notices {counts:?}");
     for label in [

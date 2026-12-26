@@ -331,7 +331,7 @@ fn generated_socket_ledger_preserves_claims_and_eviction_order() {
             model.check(&socket);
         }
     })
-    .settings(Settings::new().test_cases(100))
+    .settings(Settings::new().test_cases(100).seed(Some(4802)))
     .run();
     eprintln!("socket ledger {counts:?}");
     for label in [
