@@ -684,12 +684,14 @@ fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
     if generated {
         let mut close = 0;
         let mut stop = 0;
+        let mut stop_while_behind = 0;
         let mut known = 0;
         let mut unknown = 0;
         for (step, n) in &hits.steps {
             match step {
                 Step::Fault(QueueFault::CloseWhileOwed { .. }) => close += n,
                 Step::Fault(QueueFault::StopWhileOwed { .. }) => stop += n,
+                Step::Fault(QueueFault::StopWhileBehind { .. }) => stop_while_behind += n,
                 Step::Fault(QueueFault::PartialFeed { known: true, .. }) => known += n,
                 Step::Fault(QueueFault::PartialFeed { known: false, .. }) => unknown += n,
                 _ => {}
@@ -701,7 +703,11 @@ fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
             .copied()
             .unwrap_or_default();
         eprintln!(
-            "lifecycle reached close={close} stop={stop} known={known} unknown={unknown} uncertain_send={send}"
+            "lifecycle reached close={close} stop={stop} stop_while_behind={stop_while_behind} known={known} unknown={unknown} uncertain_send={send}"
+        );
+        assert!(
+            stop_while_behind > 0,
+            "no outside stop during a recording delay"
         );
         assert!(close > 0 && stop > 0 && known > 0 && unknown > 0 && send > 0);
         for kind in HOLDS {

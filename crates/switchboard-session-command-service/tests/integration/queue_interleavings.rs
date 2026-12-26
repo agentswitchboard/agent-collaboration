@@ -316,9 +316,22 @@ const REPAIR_RETURN: &str = "DROP TRIGGER refuse_return";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum QueueFault {
-    CloseWhileOwed { beside: bool, again: bool },
-    StopWhileOwed { beside: bool, again: bool },
-    PartialFeed { pull: bool, known: bool },
+    CloseWhileOwed {
+        beside: bool,
+        again: bool,
+    },
+    StopWhileOwed {
+        beside: bool,
+        again: bool,
+    },
+    StopWhileBehind {
+        hand_back_owed: bool,
+        next_ended: bool,
+    },
+    PartialFeed {
+        pull: bool,
+        known: bool,
+    },
 }
 
 impl QueueFault {
@@ -329,6 +342,10 @@ impl QueueFault {
         case.draw(gs::sampled_from(vec![
             Self::CloseWhileOwed { beside, again },
             Self::StopWhileOwed { beside, again },
+            Self::StopWhileBehind {
+                hand_back_owed: case.draw(gs::booleans()),
+                next_ended: case.draw(gs::booleans()),
+            },
             Self::PartialFeed {
                 pull: beside,
                 known: true,
@@ -351,6 +368,20 @@ impl QueueFault {
         }
         let first = enqueue(rig, session, "waits").await;
         match self {
+            Self::StopWhileBehind {
+                hand_back_owed,
+                next_ended,
+            } => {
+                outside_stop_during_recording_delay(
+                    rig,
+                    session,
+                    &first,
+                    hand_back_owed,
+                    next_ended,
+                )
+                .await;
+                vec![first]
+            }
             Self::CloseWhileOwed { beside, again } | Self::StopWhileOwed { beside, again } => {
                 let mut ids = vec![first.clone()];
                 if beside {
@@ -554,4 +585,87 @@ async fn a_reopened_session_can_reach_a_new_hand_back_failure() {
     }
     .exercise(&rig, &session)
     .await;
+}
+
+async fn outside_stop_during_recording_delay(
+    rig: &Rig,
+    session: &TestSession,
+    first: &RequestId,
+    hand_back_owed: bool,
+    next_ended: bool,
+) {
+    use super::recording::{fall_behind, save_title};
+    if hand_back_owed {
+        rig.agent
+            .answer_next([Placement::NotNow(Code::TurnRunning)]);
+        alter_log(rig, FAIL_RETURN).await;
+        rig.end_turn(session).await;
+        assert!(rig.agent.answered_all());
+        assert!(rig.waiting(session).await.is_empty());
+        alter_log(rig, REPAIR_RETURN).await;
+        rig.agent
+            .begin_turn(turn(&format!("stopped-{}", rig.new_request_id())));
+    }
+    fall_behind(rig, session).await;
+    rig.agent.begin_external_stop();
+    rig.end_turn(session).await;
+    assert!(rig.writer.recording_health(&session.key).is_behind());
+    assert_eq!(rig.agent.prompt_calls_for(first), 0);
+
+    rig.agent
+        .begin_turn(turn(&format!("next-{}", rig.new_request_id())));
+    if next_ended {
+        rig.end_turn(session).await;
+    }
+    save_title(rig, session).await.expect("recording recovered");
+    assert!(rig.writer.take_recording_wake(&session.key));
+    rig.service.dispatch_waiting(&session.key).await;
+    if !next_ended {
+        rig.end_turn(session).await;
+    }
+    assert_eq!(
+        rig.agent.prompt_calls_for(first),
+        0,
+        "outside stop lost across the next turn"
+    );
+    let waiting = rig.waiting(session).await;
+    assert_eq!(waiting, rig.rebuilt(session).await);
+    let [entry] = waiting.as_slice() else {
+        panic!("the waiting prompt must be retained")
+    };
+    assert_eq!(&entry.request_id, first);
+    assert_eq!(entry.state, WaitingState::Paused);
+    assert_eq!(entry.hold_reason, Some(Why::Stopped));
+}
+
+async fn check_stop_during_recording_delay(hand_back_owed: bool, next_ended: bool) {
+    let rig = Rig::open().await;
+    let session = rig.add_session("recording-stop", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    QueueFault::StopWhileBehind {
+        hand_back_owed,
+        next_ended,
+    }
+    .exercise(&rig, &session)
+    .await;
+}
+
+#[tokio::test]
+async fn outside_stop_while_behind_survives_the_next_running_turn() {
+    check_stop_during_recording_delay(false, false).await;
+}
+
+#[tokio::test]
+async fn outside_stop_while_behind_survives_the_next_finished_turn() {
+    check_stop_during_recording_delay(false, true).await;
+}
+
+#[tokio::test]
+async fn outside_stop_while_behind_covers_a_return_during_the_next_turn() {
+    check_stop_during_recording_delay(true, false).await;
+}
+
+#[tokio::test]
+async fn outside_stop_while_behind_covers_a_return_after_the_next_turn() {
+    check_stop_during_recording_delay(true, true).await;
 }

@@ -38,6 +38,7 @@ use crate::support::made_up_agent::AgentCall;
 enum Race {
     CloseWhileOwed,
     StopWhileOwed,
+    StopWhileBehind,
     KnownNeighbour,
     UnknownNeighbour,
     UncertainSend,
@@ -59,9 +60,10 @@ enum Race {
     ExplicitStartStarted,
 }
 
-const RACES: [Race; 17] = [
+const RACES: [Race; 18] = [
     Race::CloseWhileOwed,
     Race::StopWhileOwed,
+    Race::StopWhileBehind,
     Race::KnownNeighbour,
     Race::UnknownNeighbour,
     Race::UncertainSend,

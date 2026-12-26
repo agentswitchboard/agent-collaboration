@@ -435,9 +435,15 @@ impl CommandCore {
         log_key: &SessionLogKey,
         turn_id: &TurnId,
     ) {
-        // A matching locally fenced end is conclusive even if the agent
-        // is gone. The dispatch snapshot also covers ends from other clients.
-        if state.stop_fence.as_ref() == Some(turn_id) {
+        // A local fence is conclusive even if the agent is gone. Remember an
+        // outside stop before recording can block dispatch and a later end
+        // can replace this turn in the live snapshot.
+        if state.stop_fence.as_ref() == Some(turn_id)
+            || matches!(
+                self.agent.live_state(log_key).await.and_then(|live| live.last_ended),
+                Some((ended, TurnEnding::Cancelled)) if &ended == turn_id
+            )
+        {
             state.settle_end(turn_id, TurnEnding::Cancelled);
         }
         self.dispatch_queue(state, log_key, QueueTrigger::TurnEnded(turn_id))

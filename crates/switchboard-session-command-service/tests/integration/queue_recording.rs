@@ -308,8 +308,16 @@ async fn cross_session_save(elapsed: Duration, stalled: bool) {
         reached = at_commit => reached.expect("other session reached commit"),
     }
     rig.clock.advance(elapsed).expect("advance");
-    let live = rig.agent.hold_next_live_state();
+    // Both cases observe the ending. Only the on-time save permits the
+    // subsequent dispatch read before the other session finishes saving.
+    let ending = rig.agent.hold_next_live_state();
     let mut end = std::pin::pin!(rig.end_turn(&session));
+    tokio::select! {
+        _ = &mut end => panic!("turn end skipped the cancellation check"),
+        () = ending.arrived() => {}
+    }
+    let live = rig.agent.hold_next_live_state();
+    ending.release();
     if stalled {
         assert_eq!(
             rig.writer.recording_health(&session.key),

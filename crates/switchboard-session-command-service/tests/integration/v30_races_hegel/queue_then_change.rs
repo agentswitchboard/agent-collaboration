@@ -23,33 +23,26 @@ impl Schedule {
         }
         let entries = Box::pin(fault.exercise(&self.rig, &self.session)).await;
         self.model.pause_all();
-        let race = match fault {
-            QueueFault::PartialFeed { known, .. } => {
-                self.model.delivered.extend(entries);
-                if known {
-                    Race::KnownNeighbour
-                } else {
-                    Race::UnknownNeighbour
-                }
+        if matches!(fault, QueueFault::PartialFeed { .. }) {
+            self.model.delivered.extend(entries);
+        } else {
+            for request in entries {
+                self.model.queued_history.push(request.clone());
+                self.model.queue.push_back(ModelEntry {
+                    request,
+                    sender: person(1),
+                    paused: true,
+                });
             }
-            _ => {
-                for request in entries {
-                    self.model.queued_history.push(request.clone());
-                    self.model.queue.push_back(ModelEntry {
-                        request,
-                        sender: person(1),
-                        paused: true,
-                    });
-                }
-                if matches!(fault, QueueFault::CloseWhileOwed { .. }) {
-                    Race::CloseWhileOwed
-                } else {
-                    Race::StopWhileOwed
-                }
-            }
-        };
+        }
         check_invariants(self).await;
-        reach.hit(race);
+        reach.hit(match fault {
+            QueueFault::PartialFeed { known: true, .. } => Race::KnownNeighbour,
+            QueueFault::PartialFeed { known: false, .. } => Race::UnknownNeighbour,
+            QueueFault::CloseWhileOwed { .. } => Race::CloseWhileOwed,
+            QueueFault::StopWhileOwed { .. } => Race::StopWhileOwed,
+            QueueFault::StopWhileBehind { .. } => Race::StopWhileBehind,
+        });
     }
 
     pub(super) async fn queue_then_change(&mut self, change: QueuedRace, reach: &ReachTracker) {
