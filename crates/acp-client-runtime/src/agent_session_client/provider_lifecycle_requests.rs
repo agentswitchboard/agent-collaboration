@@ -50,7 +50,7 @@ use super::{AcpRequestPayloads, AgentSessionClient, ProviderCommand};
 use crate::owner_session_open::OwnerOpenConfiguration;
 use crate::owner_wire::WriterReplySignals;
 use agent_client_protocol::schema::v1::{
-    CloseSessionRequest, ForkSessionRequest, ForkSessionResponse, SessionId,
+    CloseSessionRequest, ForkSessionRequest, ForkSessionResponse, SessionId, SetSessionModeRequest,
 };
 use switchboard_harness_contracts::{ForkOpening, ForkReply, HarnessSessionId};
 
@@ -163,24 +163,62 @@ async fn fork(
         tracing::warn!("fork reply contained an empty or unchanged session id");
         return ForkReply::Lost;
     }
-    if let Some(modes) = response.modes
-        && modes.current_mode_id.0.as_ref() != opening.mode
-    {
-        let request = agent_client_protocol::schema::v1::SetSessionModeRequest::new(
-            response.session_id,
-            opening.mode,
-        );
-        if let Err(error) = connection
-            .send_request_to(Agent, request)
-            .block_task()
-            .await
-        {
-            let outcome = classify_error(&error, "session/set_mode");
-            discard(connection, id).await;
-            return outcome;
-        }
+    let mode = apply_fork_mode(
+        &response,
+        &opening.mode,
+        config.behavior.auto_permission_mode(),
+        |request| async move {
+            connection
+                .send_request_to(Agent, request)
+                .block_task()
+                .await
+                .map(|_| ())
+                .map_err(|error| classify_error(&error, "session/set_mode"))
+        },
+    )
+    .await;
+    if let Err(outcome) = mode {
+        discard(connection, id).await;
+        return outcome;
     }
     ForkReply::Created(HarnessSessionId(id))
+}
+
+async fn apply_fork_mode<F: Future<Output = Result<(), ForkReply>> + Send>(
+    response: &ForkSessionResponse,
+    requested: &str,
+    auto: crate::AutoPermissionMode,
+    mut set: impl FnMut(SetSessionModeRequest) -> F,
+) -> Result<(), ForkReply> {
+    let Some(modes) = &response.modes else {
+        // Claude may return only the child ID. The first load reapplies the bounded mode through restore_setting_plan.
+        return Ok(());
+    };
+    let advertised: Vec<_> = modes
+        .available_modes
+        .iter()
+        .map(|mode| mode.id.0.to_string())
+        .collect();
+    let Ok(crate::PermissionModePlan::Set {
+        mode,
+        accepted_fallback,
+        ..
+    }) = crate::plan_permission_mode(
+        crate::RequestedPermissionMode::from_request(Some(requested)),
+        &advertised,
+        auto,
+    )
+    else {
+        return Err(ForkReply::Refused);
+    };
+    if modes.current_mode_id.0.as_ref() == mode {
+        return Ok(());
+    }
+    let request = |mode: String| SetSessionModeRequest::new(response.session_id.clone(), mode);
+    match (set(request(mode)).await, accepted_fallback) {
+        (Err(ForkReply::Refused), Some(fallback)) => set(request(fallback)).await,
+        (result, _) => result,
+    }
 }
 
 async fn request_fork(

@@ -174,14 +174,25 @@ impl ExternalProviderSupervisor {
         target: &SessionRef,
         command: SavedSessionCommand,
     ) -> Result<(), ConversationOperationFailure> {
-        let record = self
+        let state = self
             .within_admission(deadline, operation, Some(target), async {
-                self.inner.store.lock().await.session_record(target).await
+                let id = String::from(target.session_id.clone())
+                    .try_into()
+                    .map_err(|_| {
+                        switchboard_session_store_contracts::SessionStoreError::InvalidIdentity
+                    })?;
+                let mut store = self.inner.store.lock().await;
+                let state = store.session_desired_state_by_id(&id).await?;
+                // Keep the exact endpoint and enrollment visibility check on the same guard.
+                store
+                    .session_record(target)
+                    .await
+                    .map(|record| record.and(state))
             })
             .await?
             .map_err(|_| unavailable_failure(operation.clone(), Some(target.clone())))?;
-        if let Some(record) = record {
-            if let Err(reason) = record.desired_state.authorize(command) {
+        if let Some(state) = state {
+            if let Err(reason) = state.authorize(command) {
                 return Err(failure(
                     match reason {
                         SessionCommandRefusal::Closed => {

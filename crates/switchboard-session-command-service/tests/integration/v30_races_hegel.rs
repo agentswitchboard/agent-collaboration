@@ -152,10 +152,19 @@ fn draw_step(case: &hegel::TestCase) -> DrawnStep {
     DrawnStep::Single(step)
 }
 
-#[hegel::standalone_function(test_cases = 120)]
 fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
     let count = case.draw(gs::integers::<usize>().min_value(6).max_value(28));
-    let steps: Vec<DrawnStep> = (0..count).map(|_| draw_step(&case)).collect();
+    let opening = case.draw(gs::sampled_from(vec![
+        Step::ExplicitStart,
+        Step::Auto,
+        Step::TurnBeginsElsewhere,
+        Step::Queue {
+            by_withdrawn: false,
+        },
+    ]));
+    let steps = std::iter::once(DrawnStep::Single(opening))
+        .chain((1..count).map(|_| draw_step(&case)))
+        .collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -685,9 +694,8 @@ async fn check_invariants(schedule: &Schedule) {
 }
 
 #[test]
-fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
+fn explicit_start_from_a_fresh_idle_session_starts_a_turn() {
     let reach = ReachTracker::default();
-    // Reach the explicit-start case from a fresh idle state before drawing schedules.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -696,7 +704,18 @@ fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
             vec![DrawnStep::Single(Step::ExplicitStart)],
             &reach,
         ));
-    race_campaign(&reach);
+    assert_eq!(reach.counts().get(&Race::ExplicitStartStarted), Some(&1));
+}
+
+#[test]
+fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
+    use std::hash::{BuildHasher, RandomState};
+    let reach = ReachTracker::default();
+    let seed = RandomState::new().hash_one("v30 races");
+    eprintln!("v30 races seed={seed:#x}");
+    hegel::Hegel::new(|case| race_campaign(case, &reach))
+        .settings(hegel::Settings::new().test_cases(120).seed(Some(seed)))
+        .run();
     let counts = reach.counts();
     eprintln!("V30 campaign reachability: {counts:?}");
     for (race, reached) in &counts {

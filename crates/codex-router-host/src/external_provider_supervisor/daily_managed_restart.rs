@@ -46,7 +46,12 @@ fn restored_script(path: &Path, scenario: DriverScenario) -> crate::ExternalProv
     if let DriverScenario::Case(Scenario::LoadDuringClose(case)) = scenario {
         return case.script(start, modes, path);
     }
-    if matches!(scenario, DriverScenario::Case(Scenario::ManagedColdControl)) {
+    if matches!(
+        scenario,
+        DriverScenario::Case(Scenario::ManagedColdControl)
+            | DriverScenario::InterruptedOpenArchive
+            | DriverScenario::InterruptedArchive
+    ) {
         return start
             .record_diagnostics(path.with_extension("error"))
             .launch();

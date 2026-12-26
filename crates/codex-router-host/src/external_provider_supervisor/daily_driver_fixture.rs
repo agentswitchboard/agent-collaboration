@@ -27,8 +27,9 @@ pub(super) fn script(
         Case(Scenario::ForkFailure(failure))=>super::fork_reasons::script(setup,failure,path),
         Case(Scenario::ManagedFork|Scenario::ManagedCompact|Scenario::ManagedColdControl|Scenario::LoadDuringClose(_))=>setup,
         Case(Scenario::ManagedLostPlacement)=>setup.expect_recorded_request("close", "session/close", json!({"sessionId":"main-session"}),path).respond("close",json!({})),
+        DriverScenario::ForkWithoutModes {archived} => super::bounded_fork::script(setup, path, archived),
         DriverScenario::Fork=>setup.expect_recorded_request("fork","session/fork",json!({"sessionId":"main-session"}),path)
-            .respond("fork",json!({"sessionId":"child-session","modes":modes}))
+            .respond("fork",json!({"sessionId":"child-session","modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"auto","name":"Auto"}]}}))
             .expect_request("childMode","session/set_mode",json!({"sessionId":"child-session","modeId":"auto"}))
             .respond("childMode",json!({}))
             .expect_recorded_request("load","session/load",json!({"sessionId":"child-session"}),path)
@@ -54,7 +55,7 @@ pub(super) fn script(
                 discard.wait_for_socket_signal(&path.with_extension("sock"))
             } else { discard }.respond_error("discard",-32602)
         },
-        DriverScenario::Archive|DriverScenario::InterruptedArchive|DriverScenario::RefuseClose|Case(Scenario::HeldClose)=>{
+        DriverScenario::Archive|DriverScenario::InterruptedArchive|DriverScenario::InterruptedOpenArchive|DriverScenario::RefuseClose|Case(Scenario::HeldClose)=>{
             let close=setup.expect_recorded_request("close","session/close",json!({"sessionId":"main-session"}),path)
                 .wait_for_socket_signal(&path.with_extension("sock"));
             if matches!(scenario,DriverScenario::RefuseClose){close.respond_error("close",-32602)}else{close.respond("close",json!({}))}

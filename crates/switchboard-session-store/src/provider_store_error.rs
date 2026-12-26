@@ -23,6 +23,8 @@ pub enum ProviderOperationStoreError {
     TransitionConflict,
     #[error("the agent session id is already recorded on this Mac")]
     SessionIdCollision,
+    #[error("the session is awaiting local settlement of its Central ending")]
+    SettlementPending,
 }
 
 impl From<ProviderOperationStoreError> for SessionStoreError {
@@ -37,6 +39,7 @@ impl From<ProviderOperationStoreError> for SessionStoreError {
             ProviderOperationStoreError::NotFound => Self::NotFound,
             ProviderOperationStoreError::TransitionConflict => Self::TransitionConflict,
             ProviderOperationStoreError::SessionIdCollision => Self::SessionIdCollision,
+            ProviderOperationStoreError::SettlementPending => Self::SettlementPending,
             ProviderOperationStoreError::Migration(_)
             | ProviderOperationStoreError::StorageMaintenance(_)
             | ProviderOperationStoreError::LegacyCredentialMigration(_) => {
@@ -58,6 +61,7 @@ impl From<SessionStoreError> for ProviderOperationStoreError {
             SessionStoreError::NotFound => Self::NotFound,
             SessionStoreError::TransitionConflict => Self::TransitionConflict,
             SessionStoreError::SessionIdCollision => Self::SessionIdCollision,
+            SessionStoreError::SettlementPending => Self::SettlementPending,
         }
     }
 }

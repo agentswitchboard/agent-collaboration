@@ -391,6 +391,18 @@ async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResul
         )
         .await?;
     assert!(store.archived_session(&id).await?.is_none());
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert!(store.awaiting_settlement(&record.target).await?);
+    assert!(store.session_record(&record.target).await?.is_some());
+    assert!(matches!(
+        store.session_state_with_closures_by_id(&id).await,
+        Err(ProviderOperationStoreError::SettlementPending)
+    ));
+    assert!(matches!(
+        store.session_desired_state_by_id(&id).await,
+        Err(ProviderOperationStoreError::SettlementPending)
+    ));
     let ending = ProviderSessionEnding::Settled {
         central_session_id: binding.central_session_id,
         settlement: StoredSessionSettlement::Ended {
@@ -406,6 +418,7 @@ async fn archive_reopens_generation_seven_for_scoped_history_only() -> TestResul
     store.close().await?;
     let mut store = ProviderOperationStore::open(&path).await?;
     let archived_record = store.session_record(&record.target).await?.ok_or("archived record")?;
+    assert_eq!(store.session_desired_state_by_id(&id).await?, Some(archived_record.desired_state));
     assert_eq!(archived_record.desired_state,switchboard_session_store_contracts::SessionDesiredState::Archived);
     assert_eq!(store.session_target(&id).await?,Some(record.target.clone()));
     store.restrict_registered_reads(|_, _| false);

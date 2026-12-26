@@ -1,8 +1,10 @@
 #[derive(Clone, Copy)]
 pub(super) enum DriverScenario {
     Fork,
+    ForkWithoutModes { archived: bool },
     Archive,
     InterruptedArchive,
+    InterruptedOpenArchive,
     RefuseClose,
     Case(Scenario),
 }

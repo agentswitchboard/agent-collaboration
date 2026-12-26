@@ -83,3 +83,131 @@ async fn a_taken_fork_without_a_reply_is_uncertain() {
     });
     assert!(matches!(reply, ForkReply::Lost));
 }
+
+const CLAUDE: crate::AutoPermissionMode = crate::AutoPermissionMode {
+    realized_by: Some("auto"),
+    fallback: Some("acceptEdits"),
+    ..crate::AutoPermissionMode::UNREALIZED
+};
+
+async fn check_modes(
+    offered: Option<&[&str]>,
+    requested: &str,
+    auto: crate::AutoPermissionMode,
+    failures: Vec<ForkReply>,
+    expected: &[&str],
+    outcome: Result<(), ForkReply>,
+) {
+    let mut wire = serde_json::json!({"sessionId":"child"});
+    if let Some(names) = offered {
+        let modes = names
+            .iter()
+            .map(|name| serde_json::json!({"id":name,"name":name}))
+            .collect::<Vec<_>>();
+        wire["modes"] =
+            serde_json::json!({"currentModeId":"bypassPermissions","availableModes":modes});
+    }
+    let response = serde_json::from_value(wire).expect("fork response");
+    let mut refusals = failures.into_iter();
+    let mut sent = Vec::new();
+    let actual = super::apply_fork_mode(&response, requested, auto, |request| {
+        sent.push(serde_json::to_value(request).expect("set_mode parameters"));
+        std::future::ready(refusals.next().map_or(Ok(()), Err))
+    })
+    .await;
+    assert_eq!(
+        sent,
+        expected
+            .iter()
+            .map(|mode| serde_json::json!({"sessionId":"child","modeId":mode}))
+            .collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        (actual, outcome),
+        (Ok(()), Ok(()))
+            | (Err(ForkReply::Refused), Err(ForkReply::Refused))
+            | (Err(ForkReply::Lost), Err(ForkReply::Lost))
+    ));
+}
+
+#[tokio::test]
+async fn fork_with_only_an_id_defers_the_mode_to_load() {
+    check_modes(None, "auto", CLAUDE, vec![], &[], Ok(())).await;
+}
+
+#[tokio::test]
+async fn fork_uses_the_offered_auto_realization_or_accepted_fallback() {
+    check_modes(
+        Some(&["acceptEdits"]),
+        "auto",
+        CLAUDE,
+        vec![],
+        &["acceptEdits"],
+        Ok(()),
+    )
+    .await;
+    let agent = crate::AutoPermissionMode {
+        realized_by: Some("agent"),
+        ..crate::AutoPermissionMode::UNREALIZED
+    };
+    check_modes(Some(&["agent"]), "auto", agent, vec![], &["agent"], Ok(())).await;
+    check_modes(
+        Some(&["auto", "acceptEdits"]),
+        "auto",
+        CLAUDE,
+        vec![ForkReply::Refused],
+        &["auto", "acceptEdits"],
+        Ok(()),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn fork_refuses_unavailable_modes_and_never_retries_a_lost_set() {
+    check_modes(
+        Some(&["bypassPermissions"]),
+        "auto",
+        CLAUDE,
+        vec![],
+        &[],
+        Err(ForkReply::Refused),
+    )
+    .await;
+    check_modes(
+        Some(&["auto"]),
+        "plan",
+        CLAUDE,
+        vec![],
+        &[],
+        Err(ForkReply::Refused),
+    )
+    .await;
+    check_modes(
+        Some(&["auto"]),
+        "auto",
+        CLAUDE,
+        vec![ForkReply::Refused],
+        &["auto"],
+        Err(ForkReply::Refused),
+    )
+    .await;
+    let both = Some(["auto", "acceptEdits"].as_slice());
+    check_modes(
+        both,
+        "auto",
+        CLAUDE,
+        vec![ForkReply::Refused, ForkReply::Refused],
+        &["auto", "acceptEdits"],
+        Err(ForkReply::Refused),
+    )
+    .await;
+    check_modes(
+        both,
+        "auto",
+        CLAUDE,
+        vec![ForkReply::Lost],
+        &["auto"],
+        Err(ForkReply::Lost),
+    )
+    .await;
+}

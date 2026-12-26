@@ -4,7 +4,7 @@ use crate::support::{
     command_rig::{Rig, TestSession, auto, driver, interrupt, person, queue, workspace},
     made_up_agent::AgentCall,
 };
-use hegel::generators as gs;
+use std::hash::{BuildHasher, RandomState};
 use std::{
     collections::BTreeMap,
     sync::{Mutex, atomic::Ordering},
@@ -308,7 +308,11 @@ async fn lost(rig: &Rig, session: &TestSession, state: &mut State, op: Operation
     }
 }
 
-async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
+async fn history(
+    count: usize,
+    mut draw: impl FnMut(State, bool, bool) -> Step,
+    coverage: &Mutex<Coverage>,
+) {
     let mut rig = Rig::open().await;
     let session = rig.add_session("history", Some(&workspace(1))).await;
     let sender = driver(person(1), &workspace(1));
@@ -316,7 +320,9 @@ async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
     let mut accepted = Vec::<RequestId>::new();
     let version = ReadContractVersion::V2;
     rig.agent.enable_compact();
-    for &step in sequence {
+    let mut has_waiting = false;
+    for _ in 0..count {
+        let step = draw(state, rig.agent.running().is_some(), has_waiting);
         let before = rig.agent.call_count();
         match step {
             Step::Lost(op, applied) => {
@@ -402,6 +408,8 @@ async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
                         Ending::StopRequested { .. }
                     ));
                     rig.end_turn(&session).await;
+                } else {
+                    continue;
                 }
             }
             _ => {
@@ -497,6 +505,7 @@ async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
         }
         let waiting = rig.waiting(&session).await;
         assert_eq!(waiting, rig.rebuilt(&session).await);
+        has_waiting = !waiting.is_empty();
         for id in &accepted {
             let calls = rig.agent.prompt_calls_for(id);
             let pending = waiting.iter().any(|e| e.request_id == *id);
@@ -518,14 +527,12 @@ async fn history(sequence: &[Step], coverage: &Mutex<Coverage>) {
 }
 
 #[test]
-fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
+fn fixed_saved_state_histories_cover_both_lost_reply_outcomes() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     let coverage = Mutex::new(Coverage::default());
-    // Always traverse the narrow windows. Random suffixes alone can spend
-    // their whole run in the terminal state before drawing a release.
     for outcome in [false, true] {
         let path = [
             Step::Prompt,
@@ -549,17 +556,58 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
             Step::Lost(Operation::Archive, outcome),
             Step::Archive,
         ];
-        runtime.block_on(Box::pin(history(&path, &coverage)));
+        let mut fixed = path.into_iter();
+        runtime.block_on(Box::pin(history(
+            path.len(),
+            |_, _, _| fixed.next().expect("fixed step"),
+            &coverage,
+        )));
     }
+    assert_reached_all(coverage);
+}
+
+#[path = "saved_lifecycle_draw.rs"]
+mod draw;
+
+#[test]
+fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let coverage = Mutex::new(Coverage::default());
+    let seed = RandomState::new().hash_one("saved lifecycle");
+    eprintln!("saved lifecycle seed={seed:#x}");
     hegel::Hegel::new(|case| {
-        let sequence: Vec<_> = (0..14)
-            .map(|_| case.draw(gs::sampled_from(steps())))
-            .collect();
-        runtime.block_on(Box::pin(history(&sequence, &coverage)));
+        let mut opening = Some(case.draw(hegel::generators::sampled_from(vec![
+            Step::Prompt,
+            Step::Compact,
+            Step::Queue,
+            Step::Lost(Operation::Compact, true),
+            Step::Close,
+            Step::Lost(Operation::Compact, false),
+        ])));
+        runtime.block_on(Box::pin(history(
+            14,
+            |state, running, waiting| {
+                opening
+                    .take()
+                    .unwrap_or_else(|| draw::next(&case, state, running, waiting))
+            },
+            &coverage,
+        )));
     })
-    .settings(hegel::Settings::new().test_cases(64))
+    .settings(hegel::Settings::new().test_cases(64).seed(Some(seed)))
     .run();
+    assert_reached_all(coverage);
+}
+
+fn assert_reached_all(coverage: Mutex<Coverage>) {
     let hits = coverage.into_inner().expect("coverage");
+    eprintln!(
+        "saved lifecycle states={:?} steps={:?}",
+        hits.states, hits.steps
+    );
     for state in [State::Open, State::Closed, State::Archived] {
         assert!(hits.states.get(&state).is_some_and(|n| *n > 0), "{state:?}");
     }

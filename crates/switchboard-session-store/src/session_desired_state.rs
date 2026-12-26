@@ -48,6 +48,12 @@ impl ProviderOperationStore {
             .await?;
         match rows.as_slice() {
             [] => Ok(None),
+            [row]
+                if row.registration_phase.as_deref() == Some("registered")
+                    && row.attachment_generation.is_some() =>
+            {
+                Err(Error::SettlementPending)
+            }
             [row] => Ok(Some((
                 decode_desired_state(&row.desired_state, row.closed_at_ms)?,
                 u64::try_from(row.closed_count).map_err(|_| Error::InvalidRecord)?,
