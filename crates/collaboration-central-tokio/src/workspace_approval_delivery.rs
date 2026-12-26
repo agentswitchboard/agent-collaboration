@@ -266,6 +266,10 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         })
     }
 
+    fn observe(&self, observation: fleet_contracts::CentralObservation) {
+        crate::native_logging::observe(observation);
+    }
+
     #[cfg(feature = "test-support")]
     fn fixture_mac_delivery_event(
         &self,

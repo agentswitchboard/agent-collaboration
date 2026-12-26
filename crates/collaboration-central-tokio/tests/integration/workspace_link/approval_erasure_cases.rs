@@ -170,7 +170,9 @@ impl CapturedOfferLogs {
         Ok(())
     }
 
-    pub(super) fn missed_offer_count() -> Result<usize> {
+    pub(super) fn missed_offer_count(
+        request_id: &workspace_ids::ApprovalRequestId,
+    ) -> Result<usize> {
         let Some(logs) = OFFER_LOGS.get() else {
             return Ok(0);
         };
@@ -180,7 +182,10 @@ impl CapturedOfferLogs {
             .map_err(|_| "offer log capture poisoned")?
             .clone();
         Ok(String::from_utf8_lossy(&bytes)
-            .matches("approval offer missed")
+            .lines()
+            .filter(|line| {
+                line.contains("approval offer missed") && line.contains(request_id.as_str())
+            })
             .count())
     }
 }

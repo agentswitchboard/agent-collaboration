@@ -252,6 +252,10 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
         }))
     }
 
+    fn observe(&self, observation: fleet_contracts::CentralObservation) {
+        crate::signin_observation::observe_signin(observation);
+    }
+
     #[cfg(feature = "test-support")]
     fn fixture_mac_delivery_event(
         &self,

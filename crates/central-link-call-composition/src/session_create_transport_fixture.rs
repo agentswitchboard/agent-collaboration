@@ -110,6 +110,8 @@ impl OrganizationApprovalTransactions for StoreTx {
 pub(super) struct DummyApprovalTransport;
 
 impl ApprovalDeliveryTransport for DummyApprovalTransport {
+    fn observe(&self, _observation: fleet_contracts::CentralObservation) {}
+
     fn rounds_for(
         &self,
         _: &MacCallAddress,

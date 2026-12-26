@@ -77,7 +77,10 @@ pub trait LedgerFixture: ApprovalLinkFixture {
     fn hibernates_ledger_socket(&self) -> bool {
         false
     }
-    fn missed_offer_log_count(&self) -> Result<usize> {
+    fn missed_offer_log_count(
+        &self,
+        _request_id: &workspace_ids::ApprovalRequestId,
+    ) -> Result<usize> {
         Ok(0)
     }
     fn mac_timer_waits(&self) -> impl Future<Output = Result<u64>>;

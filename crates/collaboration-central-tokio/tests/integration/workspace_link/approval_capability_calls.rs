@@ -133,8 +133,11 @@ impl LedgerFixture for NativeApprovalFixture {
             .await;
         Ok(())
     }
-    fn missed_offer_log_count(&self) -> Result<usize> {
-        super::approval_erasure_cases::CapturedOfferLogs::missed_offer_count()
+    fn missed_offer_log_count(
+        &self,
+        request_id: &workspace_ids::ApprovalRequestId,
+    ) -> Result<usize> {
+        super::approval_erasure_cases::CapturedOfferLogs::missed_offer_count(request_id)
     }
     async fn mac_timer_waits(&self) -> Result<u64> {
         Ok(0)

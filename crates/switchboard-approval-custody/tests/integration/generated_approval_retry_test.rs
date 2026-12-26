@@ -30,6 +30,12 @@ enum Outcome {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum ReconnectOrder {
+    BeforeReady,
+    AfterReady,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Step {
     Ask,
     Full,
@@ -41,7 +47,7 @@ enum Step {
     Hour,
     Renew,
     Wrong,
-    Reconnect,
+    Reconnect(ReconnectOrder, Outcome),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +103,12 @@ impl Wait {
         };
     }
 
-    fn settle(&mut self, outcome: Outcome, now: u64) -> LinkAttemptDisposition {
+    fn settle(
+        &mut self,
+        outcome: Outcome,
+        now: u64,
+        on_ready_link: bool,
+    ) -> LinkAttemptDisposition {
         use LinkAttemptDisposition as Result;
         match outcome {
             Outcome::Received if self.duty == Duty::Stop => {
@@ -122,15 +133,20 @@ impl Wait {
                 self.finish_local(ProviderStopCause::HolderRefusedLocally);
                 Result::InvalidCall
             }
-            Outcome::Invalid => self.failed(Result::InvalidCall, now),
-            Outcome::Lapsed => self.failed(Result::AuthorityLapsed, now),
-            Outcome::Unsent => self.failed(Result::NotReached, now),
-            Outcome::Lost => self.failed(Result::AnswerLost, now),
-            Outcome::Fault => self.failed(Result::CentralFault, now),
+            Outcome::Invalid => self.failed(Result::InvalidCall, now, on_ready_link),
+            Outcome::Lapsed => self.failed(Result::AuthorityLapsed, now, on_ready_link),
+            Outcome::Unsent => self.failed(Result::NotReached, now, on_ready_link),
+            Outcome::Lost => self.failed(Result::AnswerLost, now, on_ready_link),
+            Outcome::Fault => self.failed(Result::CentralFault, now, on_ready_link),
         }
     }
 
-    fn failed(&mut self, disposition: LinkAttemptDisposition, now: u64) -> LinkAttemptDisposition {
+    fn failed(
+        &mut self,
+        disposition: LinkAttemptDisposition,
+        now: u64,
+        on_ready_link: bool,
+    ) -> LinkAttemptDisposition {
         if !matches!(disposition, LinkAttemptDisposition::NotReached) {
             self.exposed = true;
         }
@@ -140,10 +156,9 @@ impl Wait {
             self.sent
         );
         let renewed = std::mem::take(&mut self.renewed);
-        if matches!(
-            disposition,
-            LinkAttemptDisposition::AuthorityLapsed | LinkAttemptDisposition::InvalidCall
-        ) {
+        let wait_for_link = matches!(disposition, LinkAttemptDisposition::InvalidCall)
+            || (on_ready_link && matches!(disposition, LinkAttemptDisposition::AuthorityLapsed));
+        if wait_for_link {
             self.next_event = true;
         } else if renewed {
             self.reset();
@@ -228,7 +243,20 @@ impl Driver {
         );
     }
 
-    fn reconnect(&mut self) {
+    fn stale_stop_disposition(outcome: Outcome) -> LinkAttemptDisposition {
+        match outcome {
+            Outcome::Received => {
+                LinkAttemptDisposition::Answered(LinkCallAnswer::Stop(StopReply::NotVisible {}))
+            }
+            Outcome::Invalid => LinkAttemptDisposition::InvalidCall,
+            Outcome::Lapsed => LinkAttemptDisposition::AuthorityLapsed,
+            Outcome::Unsent => LinkAttemptDisposition::NotReached,
+            Outcome::Fault => LinkAttemptDisposition::CentralFault,
+            Outcome::Lost | Outcome::Refused => LinkAttemptDisposition::AnswerLost,
+        }
+    }
+
+    fn reconnect(&mut self, order: ReconnectOrder, outcome: Outcome, counts: &mut Counts) {
         assert!(
             self.rig
                 .service
@@ -236,18 +264,73 @@ impl Driver {
                     link: self.link.clone()
                 })
         );
-        for wait in &mut self.waits {
-            if let Some(call) = wait.open.take() {
-                wait.exposed = true;
-                self.rig.service.on_attempt_settled(
-                    &wait.id,
-                    call,
-                    LinkAttemptDisposition::AnswerLost,
-                );
+        match order {
+            ReconnectOrder::BeforeReady => {
+                let mut settled_any = false;
+                for wait in &mut self.waits {
+                    if let Some(call) = wait.open.take() {
+                        settled_any = true;
+                        let disposition = if wait.duty == Duty::Raise {
+                            wait.settle(outcome, self.now, false)
+                        } else {
+                            Self::stale_stop_disposition(outcome)
+                        };
+                        self.rig
+                            .service
+                            .on_attempt_settled(&wait.id, call, disposition);
+                    }
+                    wait.reset();
+                }
+                self.link = self.rig.make_ready(self.link.connection + 1);
+                if settled_any {
+                    *counts.entry("settle before ready").or_default() += 1;
+                }
             }
-            wait.reset();
+            ReconnectOrder::AfterReady => {
+                let mut retired_stops = Vec::new();
+                for wait in &mut self.waits {
+                    if wait.duty == Duty::Stop {
+                        if let Some(call) = wait.open.take() {
+                            retired_stops.push((wait.id.clone(), call));
+                        }
+                        wait.reset();
+                    } else {
+                        wait.note_event();
+                    }
+                }
+                self.link = self.rig.make_ready(self.link.connection + 1);
+                self.compare();
+                let mut settled_any = false;
+                for (id, call) in retired_stops {
+                    settled_any = true;
+                    self.rig.service.on_attempt_settled(
+                        &id,
+                        call,
+                        Self::stale_stop_disposition(outcome),
+                    );
+                }
+                for wait in &mut self.waits {
+                    if wait
+                        .open
+                        .as_ref()
+                        .is_some_and(|call| call.link != self.link)
+                    {
+                        let call = wait.open.take().expect("open call on old link");
+                        settled_any = true;
+                        if matches!(outcome, Outcome::Lapsed) {
+                            *counts.entry("old lapse after ready").or_default() += 1;
+                        }
+                        let disposition = wait.settle(outcome, self.now, false);
+                        self.rig
+                            .service
+                            .on_attempt_settled(&wait.id, call, disposition);
+                    }
+                }
+                if settled_any {
+                    *counts.entry("settle after ready").or_default() += 1;
+                }
+            }
         }
-        self.link = self.rig.make_ready(self.link.connection + 1);
     }
 
     fn apply(&mut self, step: Step, counts: &mut Counts) {
@@ -356,7 +439,8 @@ impl Driver {
                 };
                 let stop = w.duty == Duty::Stop;
                 let was_renewed = w.renewed;
-                let disposition = w.settle(outcome, self.now);
+                let on_ready_link = call.link == self.link;
+                let disposition = w.settle(outcome, self.now, on_ready_link);
                 if was_renewed {
                     match disposition {
                         LinkAttemptDisposition::AuthorityLapsed
@@ -422,8 +506,8 @@ impl Driver {
                 self.rig.service.accepted_renewal(&self.link.connection);
                 "renew"
             }
-            Step::Reconnect => {
-                self.reconnect();
+            Step::Reconnect(order, outcome) => {
+                self.reconnect(order, outcome, counts);
                 "reconnect"
             }
         };
@@ -435,7 +519,10 @@ impl Driver {
         if self.lane_full {
             self.apply(Step::Free, counts);
         }
-        self.apply(Step::Reconnect, counts);
+        self.apply(
+            Step::Reconnect(ReconnectOrder::BeforeReady, Outcome::Lost),
+            counts,
+        );
         for i in 0..self.waits.len() {
             self.apply(Step::Answer(i, Outcome::Received), counts);
         }
@@ -474,13 +561,15 @@ impl Driver {
 
 fn script(case: &TestCase) -> Vec<Step> {
     use Outcome::{Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent};
+    use ReconnectOrder::{AfterReady, BeforeReady};
     use Step::{Answer, Ask, Due, Free, Full, Hour, Reconnect, Renew, Stop, StopFull, Wrong};
     let mut steps = Vec::new();
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(75)) {
-        let index = case.draw(gs::integers::<usize>().max_value(5));
+        let index = case.draw(gs::integers::<usize>().max_value(3));
         let result = case.draw(gs::sampled_from(vec![
-            Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent,
+            Fault, Invalid, Lapsed, Lost, Received, Received, Refused, Unsent,
         ]));
+        let order = case.draw(gs::sampled_from(vec![BeforeReady, AfterReady]));
         let step = case.draw(gs::sampled_from(vec![
             Ask,
             Ask,
@@ -491,10 +580,11 @@ fn script(case: &TestCase) -> Vec<Step> {
             Wrong,
             Renew,
             Renew,
-            Reconnect,
+            Reconnect(order, result),
             Stop(index),
             Stop(index),
             StopFull(index),
+            Answer(index, result),
             Answer(index, result),
             Answer(index, result),
             Answer(index, result),
@@ -510,6 +600,7 @@ fn script(case: &TestCase) -> Vec<Step> {
 #[test]
 fn scripted_approval_calls_obey_per_event_budgets_and_drain() {
     use Outcome::{Fault, Invalid, Lapsed, Lost, Received, Refused, Unsent};
+    use ReconnectOrder::BeforeReady;
     use Step::{Answer, Ask, Due, Free, Full, Hour, Reconnect, Renew, Stop, StopFull, Wrong};
     let steps = vec![
         Full,
@@ -528,7 +619,7 @@ fn scripted_approval_calls_obey_per_event_budgets_and_drain() {
         Answer(0, Fault),
         Due,
         Answer(0, Invalid),
-        Reconnect,
+        Reconnect(BeforeReady, Lost),
         Answer(0, Received),
         Ask,
         Answer(1, Lapsed),
@@ -586,6 +677,9 @@ fn generated_approval_calls_obey_per_event_budgets_and_drain() {
         "renewed retry",
         "wrong renewal",
         "reconnect",
+        "settle before ready",
+        "settle after ready",
+        "old lapse after ready",
     ] {
         assert!(counts.contains_key(label), "unreached: {label}");
     }

@@ -266,7 +266,14 @@ async fn workerd_wake_reconciles_in_flight_ending_claim() -> Result<()> {
             .mac_event_count(MacDeliveryEvent::AfterEndingOffer)
             .await?;
 
-        renew_socket(&mut socket, fixture.refresh().await?, 1).await?;
+        // Wake the cold DO with the Mac's late reply to the first call (not a renewal).
+        answer_ending(
+            &mut socket,
+            holder.clone(),
+            first.clone(),
+            DeliverEndingReply::Received {},
+        )
+        .await?;
         let (second, retried) = next_ending(&mut socket, &holder).await?;
         assert_ne!(second, first);
         assert_eq!(retried, offered);
@@ -283,6 +290,7 @@ async fn workerd_wake_reconciles_in_flight_ending_claim() -> Result<()> {
         )
         .await?;
         assert_received_by_holder(&fixture, &request).await?;
+        // A renewal comes only after the wake-up re-offer has been checked and accepted.
         renew_socket(&mut socket, fixture.refresh().await?, 2).await?;
         heartbeat(&mut socket).await?;
         assert_eq!(
@@ -327,6 +335,7 @@ async fn workerd_wake_reconciles_in_flight_notice_claim() -> Result<()> {
             .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
             .await?;
         let request = provider_raise(&holder, &child, 720, ProviderAsk::Approval)?;
+        let missed_initial = fixture.missed_offer_log_count(request.request_id())?;
         require_receipt(raise(&mut socket, &holder.organization_id, request.clone()).await?)?;
         let (first, notice) = next_notice(&mut socket, request.request_id()).await?;
         answer_notice(
@@ -341,6 +350,12 @@ async fn workerd_wake_reconciles_in_flight_notice_claim() -> Result<()> {
             fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, initial_after + 1),
         )
         .await?;
+        assert_eq!(
+            fixture.missed_offer_log_count(request.request_id())?,
+            missed_initial + 1,
+            "NotHere reply on Worker must log exactly one missed-offer line for {}",
+            request.request_id()
+        );
         persist_claim_phase(
             &fixture,
             MacCallDeliveryKey::Notice(request.request_id().clone(), parent.clone()),

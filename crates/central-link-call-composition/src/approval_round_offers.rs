@@ -142,21 +142,56 @@ where
                             match self.transport.offer_notice(notice.clone(), attempt).await {
                                 Err(failure) => {
                                     let retry = failure == CallFailure::NeverReached;
-                                    attempt.missed(&id, "notice", if retry { "write" } else { "reply" }, failure, retry);
+                                    let (stage, cause) = match failure {
+                                        CallFailure::NeverReached => (
+                                            fleet_contracts::ApprovalOfferStage::Write,
+                                            fleet_contracts::ApprovalOfferMissCause::NeverReached,
+                                        ),
+                                        CallFailure::AnswerLost => (
+                                            fleet_contracts::ApprovalOfferStage::Reply,
+                                            fleet_contracts::ApprovalOfferMissCause::AnswerLost,
+                                        ),
+                                    };
+                                    self.transport.observe(attempt.missed_observation(
+                                        id,
+                                        fleet_contracts::ApprovalOfferKind::Notice,
+                                        stage,
+                                        cause,
+                                        retry,
+                                    ));
                                     retry
                                 }
-                                Ok(crate::ApprovalMacCall::Skipped | crate::ApprovalMacCall::Settled) => false,
-                                Ok(crate::ApprovalMacCall::Attempted(Ok(central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {}))) => {
-                                    attempt.missed(&id, "notice", "reply", "NotHere", false);
+                                Ok(
+                                    crate::ApprovalMacCall::Skipped
+                                    | crate::ApprovalMacCall::Settled,
+                                ) => false,
+                                Ok(crate::ApprovalMacCall::Attempted(Ok(
+                                    central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {},
+                                ))) => {
+                                    self.transport.observe(attempt.missed_observation(
+                                        id,
+                                        fleet_contracts::ApprovalOfferKind::Notice,
+                                        fleet_contracts::ApprovalOfferStage::Reply,
+                                        fleet_contracts::ApprovalOfferMissCause::NotHere,
+                                        false,
+                                    ));
                                     false
                                 }
-                                Ok(crate::ApprovalMacCall::Attempted(Ok(central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {}))) => false,
+                                Ok(crate::ApprovalMacCall::Attempted(Ok(
+                                    central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {},
+                                ))) => false,
                                 Ok(crate::ApprovalMacCall::Attempted(Err(reason))) => {
-                                    attempt.missed(&id, "notice", "reply", reason, false);
+                                    self.transport.observe(attempt.missed_observation(
+                                        id,
+                                        fleet_contracts::ApprovalOfferKind::Notice,
+                                        fleet_contracts::ApprovalOfferStage::Reply,
+                                        crate::approval_round::refusal_miss_cause(reason),
+                                        false,
+                                    ));
                                     false
                                 }
                             }
-                        },
+                        }
                     }
                 } else {
                     false

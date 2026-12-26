@@ -100,12 +100,17 @@ impl LedgerFixture for Fixture {
     fn hibernates_ledger_socket(&self) -> bool {
         true
     }
-    fn missed_offer_log_count(&self) -> Result<usize> {
+    fn missed_offer_log_count(
+        &self,
+        request_id: &workspace_ids::ApprovalRequestId,
+    ) -> Result<usize> {
         Ok(self
             .host
             .captured_logs()
             .iter()
-            .filter(|line| line.contains("approval offer missed"))
+            .filter(|line| {
+                line.contains("approval offer missed") && line.contains(request_id.as_str())
+            })
             .count())
     }
     async fn mac_timer_waits(&self) -> Result<u64> {

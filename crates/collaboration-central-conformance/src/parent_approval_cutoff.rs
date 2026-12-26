@@ -214,6 +214,7 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
     let mut setup = ParentSetup::open(fixture, Chain::Direct).await?;
     let id = setup.approval.request_id().clone();
     let organization = setup.target.organization_id.clone();
+    let missed_initial = fixture.missed_offer_log_count(&id)?;
     assert!(matches!(
         setup
             .decide(id.clone(), typed_id(0xfa03)?, option(1)?)
@@ -236,7 +237,12 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
     fixture.wait_mac_event_count(after, 2).await?;
     fixture.set_wall_millis(cutoff - 1).await?;
 
-    let missed_before = fixture.missed_offer_log_count()?;
+    let missed_before = fixture.missed_offer_log_count(&id)?;
+    assert_eq!(
+        missed_before,
+        missed_initial + 1,
+        "closing the first socket before reply must log exactly one missed offer for {id}"
+    );
     fixture.hold_mac_event(before).await?;
     setup.socket = fixture.connect().await?;
     let finished = fixture.mac_event_count(after).await?;
@@ -284,7 +290,7 @@ pub async fn queued_ending_uses_persisted_cutoff(fixture: &impl LedgerFixture) -
         fixture.mac_event_count(before_offer).await?,
         offers_after_first
     );
-    assert_eq!(fixture.missed_offer_log_count()?, missed_before);
+    assert_eq!(fixture.missed_offer_log_count(&id)?, missed_before);
     setup.socket.close(CloseCode::Normal, None).await?;
     Ok(())
 }

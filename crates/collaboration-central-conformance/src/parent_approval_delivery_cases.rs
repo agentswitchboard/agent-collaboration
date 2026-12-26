@@ -199,6 +199,7 @@ pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
 ) -> Result<()> {
     use ParentApprovalPause::{AfterNoticeAttempt, BeforeNoticeWrite};
     let mut setup = ParentSetup::open(fixture, Chain::Direct).await?;
+    let id = setup.approval.request_id().clone();
     for _ in 0..7 {
         fixture.advance(500).await?;
         crate::approval_link_scenarios::renew(&mut setup.socket, fixture.refresh().await?).await?;
@@ -208,7 +209,7 @@ pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
     let finished = fixture
         .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
         .await?;
-    let missed_before = fixture.missed_offer_log_count()?;
+    let missed_before = fixture.missed_offer_log_count(&id)?;
     fixture.arm_notice_recovery().await?;
     control(BeforeNoticeWrite, PauseControl::Arm).await?;
     control(AfterNoticeAttempt, PauseControl::Arm).await?;
@@ -241,7 +242,7 @@ pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
             .await?,
         offers_after_first
     );
-    assert_eq!(fixture.missed_offer_log_count()?, missed_before);
+    assert_eq!(fixture.missed_offer_log_count(&id)?, missed_before);
     Ok(())
 }
 

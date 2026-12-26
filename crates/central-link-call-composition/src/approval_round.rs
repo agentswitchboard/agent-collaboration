@@ -28,18 +28,22 @@ pub enum ApprovalTry {
 }
 
 impl ApprovalTry {
-    pub(crate) fn missed(
+    pub(crate) fn missed_observation(
         self,
-        request_id: &workspace_ids::ApprovalRequestId,
-        kind: &str,
-        stage: &str,
-        cause: impl std::fmt::Debug,
+        request_id: workspace_ids::ApprovalRequestId,
+        kind: fleet_contracts::ApprovalOfferKind,
+        stage: fleet_contracts::ApprovalOfferStage,
+        cause: fleet_contracts::ApprovalOfferMissCause,
         retry: bool,
-    ) {
+    ) -> fleet_contracts::CentralObservation {
         let try_number = if self == Self::Second { 2 } else { 1 };
-        tracing::warn!(%request_id, kind, stage, ?cause, try_number, "approval offer missed");
-        if !retry || self == Self::Second {
-            tracing::warn!(%request_id, kind, "approval remains owed until renewal, registration or reconnect");
+        fleet_contracts::CentralObservation::ApprovalOfferMissed {
+            request_id,
+            kind,
+            stage,
+            cause,
+            try_number,
+            waiting_for_event: !retry || self == Self::Second,
         }
     }
 
@@ -52,6 +56,73 @@ impl ApprovalTry {
             Self::New => ledger.begin(key),
             Self::Recovery | Self::Second => ledger.begin_recovery(key),
         }
+    }
+}
+
+pub(crate) fn call_failure_miss_cause(
+    failure: fleet_rpc::CallFailure,
+) -> fleet_contracts::ApprovalOfferMissCause {
+    match failure {
+        fleet_rpc::CallFailure::NeverReached => {
+            fleet_contracts::ApprovalOfferMissCause::NeverReached
+        }
+        fleet_rpc::CallFailure::AnswerLost => fleet_contracts::ApprovalOfferMissCause::AnswerLost,
+    }
+}
+
+pub(crate) fn refusal_miss_cause(
+    reason: central_link_protocol::LinkCallRefusal,
+) -> fleet_contracts::ApprovalOfferMissCause {
+    use central_link_protocol::LinkCallRefusal as Refusal;
+    use fleet_contracts::ApprovalOfferMissCause as Cause;
+    match reason {
+        Refusal::UnknownCall => Cause::UnknownCall,
+        Refusal::WrongTarget => Cause::WrongTarget,
+        Refusal::NotPermitted => Cause::NotPermitted,
+        Refusal::SessionProofNotAccepted => Cause::SessionProofNotAccepted,
+        Refusal::CentralFault => Cause::CentralFault,
+        Refusal::AuthorityLapsed { .. } => Cause::AuthorityLapsed,
+    }
+}
+
+pub(crate) fn store_failure_cause(
+    failure: &central_storage::StoreFailure,
+) -> fleet_contracts::ApprovalDeliveryStoreCause {
+    use central_storage::StoreFailure;
+    use fleet_contracts::ApprovalDeliveryStoreCause as Cause;
+    match failure {
+        StoreFailure::Unavailable => Cause::Unavailable,
+        StoreFailure::AnswerLost => Cause::AnswerLost,
+        StoreFailure::Corrupt { .. } => Cause::Corrupt,
+        StoreFailure::AlarmUnpublishable { .. } => Cause::AlarmUnpublishable,
+    }
+}
+
+pub(crate) fn dispatch_failure_store_cause(
+    failure: &crate::approval_dispatch::ApprovalDispatchFailure,
+) -> fleet_contracts::ApprovalDeliveryStoreCause {
+    use crate::{
+        ApprovalTransactionFailure, OrganizationLoanFailure,
+        approval_dispatch::ApprovalDispatchFailure,
+    };
+    use fleet_approvals::ApprovalApplyFailure;
+    use fleet_contracts::ApprovalDeliveryStoreCause as Cause;
+    match failure {
+        ApprovalDispatchFailure::Transaction(
+            ApprovalTransactionFailure::Store(store)
+            | ApprovalTransactionFailure::Loan(OrganizationLoanFailure::Store(store))
+            | ApprovalTransactionFailure::RolledBack(ApprovalApplyFailure::Store(store)),
+        ) => store_failure_cause(store),
+        ApprovalDispatchFailure::Transaction(ApprovalTransactionFailure::Loan(
+            OrganizationLoanFailure::Wiring(_),
+        )) => Cause::LoanWiringFault,
+        ApprovalDispatchFailure::Transaction(ApprovalTransactionFailure::RolledBack(
+            ApprovalApplyFailure::GuardChanged,
+        )) => Cause::GuardChanged,
+        ApprovalDispatchFailure::Transaction(ApprovalTransactionFailure::RolledBack(
+            ApprovalApplyFailure::Lifecycle(_),
+        )) => Cause::LifecycleRefused,
+        ApprovalDispatchFailure::Release(_) => Cause::CustodyMismatch,
     }
 }
 

@@ -114,6 +114,9 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
         address: MacCallAddress,
         item: MacCallDeliveryKey,
     ) -> LinkCallCompletion;
+
+    /// Each host prints it. Required, because a host without it would lose the line silently.
+    fn observe(&self, observation: fleet_contracts::CentralObservation);
 }
 
 pub(crate) struct ApprovalDelivery<Transactions> {
@@ -339,7 +342,13 @@ where
             Ok(ApprovalMacCall::Attempted(selected)) => selected,
             Ok(ApprovalMacCall::Skipped | ApprovalMacCall::Settled) => return false,
             Err(failure) => {
-                attempt.missed(offer.request_id(), "ending", "claim", failure, true);
+                self.transport.observe(attempt.missed_observation(
+                    offer.request_id().clone(),
+                    fleet_contracts::ApprovalOfferKind::Ending,
+                    fleet_contracts::ApprovalOfferStage::Claim,
+                    crate::approval_round::call_failure_miss_cause(failure),
+                    true,
+                ));
                 return true;
             }
         };
@@ -366,22 +375,28 @@ where
                     | LinkCallRefusal::CentralFault
                     | LinkCallRefusal::AuthorityLapsed { .. }),
             })) => {
-                attempt.missed(request.request_id(), "ending", "reply", reason, false);
+                self.transport.observe(attempt.missed_observation(
+                    request.request_id().clone(),
+                    fleet_contracts::ApprovalOfferKind::Ending,
+                    fleet_contracts::ApprovalOfferStage::Reply,
+                    crate::approval_round::refusal_miss_cause(reason),
+                    false,
+                ));
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
                 return false;
             }
             Err(failure @ (CallFailure::NeverReached | CallFailure::AnswerLost)) => {
-                attempt.missed(
-                    request.request_id(),
-                    "ending",
-                    if failure == CallFailure::NeverReached {
-                        "write"
-                    } else {
-                        "reply"
-                    },
-                    failure,
+                let stage = match failure {
+                    CallFailure::NeverReached => fleet_contracts::ApprovalOfferStage::Write,
+                    CallFailure::AnswerLost => fleet_contracts::ApprovalOfferStage::Reply,
+                };
+                self.transport.observe(attempt.missed_observation(
+                    request.request_id().clone(),
+                    fleet_contracts::ApprovalOfferKind::Ending,
+                    stage,
+                    crate::approval_round::call_failure_miss_cause(failure),
                     true,
-                );
+                ));
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
                 return true;
             }
@@ -416,11 +431,34 @@ where
             ApprovalAttemptEnd::Missed
         };
         if outcome == ApprovalAttemptEnd::Missed {
-            if committed_saved {
-                attempt.missed(&request_id, "ending", "reply", answer, retry);
+            let (stage, cause) = if committed_saved {
+                let cause = match answer {
+                    DeliverEndingReply::HolderNotReady {} => {
+                        fleet_contracts::ApprovalOfferMissCause::HolderNotReady
+                    }
+                    DeliverEndingReply::StopOwed {} => {
+                        fleet_contracts::ApprovalOfferMissCause::StopOwed
+                    }
+                    DeliverEndingReply::Received {}
+                    | DeliverEndingReply::NotHeld {}
+                    | DeliverEndingReply::EndingDiffers {} => {
+                        fleet_contracts::ApprovalOfferMissCause::SaveUnconfirmed
+                    }
+                };
+                (fleet_contracts::ApprovalOfferStage::Reply, cause)
             } else {
-                attempt.missed(&request_id, "ending", "save", "Unconfirmed", false);
-            }
+                (
+                    fleet_contracts::ApprovalOfferStage::Save,
+                    fleet_contracts::ApprovalOfferMissCause::SaveUnconfirmed,
+                )
+            };
+            self.transport.observe(attempt.missed_observation(
+                request_id,
+                fleet_contracts::ApprovalOfferKind::Ending,
+                stage,
+                cause,
+                retry,
+            ));
         }
         (selected.finish)(outcome).await;
         retry
@@ -470,15 +508,19 @@ where
         answer: DeliverEndingReply,
     ) -> Option<Vec<SettledApprovalMacCall>> {
         if matches!(answer, DeliverEndingReply::EndingDiffers {}) {
-            let kind = match request.clone().into_ending() {
-                Ending::Decided { .. } => "decided",
-                Ending::Cancelled { .. } => "cancelled",
-                Ending::TimedOut {} => "timed_out",
+            let ending = match request.clone().into_ending() {
+                Ending::Decided { .. } => fleet_contracts::ApprovalEndingKind::Decided,
+                Ending::Cancelled { .. } => fleet_contracts::ApprovalEndingKind::Cancelled,
+                Ending::TimedOut {} => fleet_contracts::ApprovalEndingKind::TimedOut,
             };
-            tracing::error!(request_id = %request.request_id(), kind, "Mac reported a conflicting approval ending");
+            self.transport
+                .observe(fleet_contracts::CentralObservation::ApprovalDeliveryFault {
+                    request_id: request.request_id().clone(),
+                    fault: fleet_contracts::ApprovalDeliveryFaultKind::ConflictingEnding { ending },
+                });
         }
         // The caller retains the admission turn and the socket claim through reconciliation.
-        for save in 1..=2 {
+        for save in 1..=2_u8 {
             let applied = self
                 .application
                 .apply_holder(
@@ -509,8 +551,17 @@ where
                     return None;
                 }
                 Err(failure) => {
-                    tracing::warn!(request_id = %request.request_id(), stage = "save", save, ?failure,
-                        "could not apply the approval ending answer");
+                    self.transport.observe(
+                        fleet_contracts::CentralObservation::ApprovalDeliveryFault {
+                            request_id: request.request_id().clone(),
+                            fault: fleet_contracts::ApprovalDeliveryFaultKind::SaveFailed {
+                                attempt: save,
+                                cause: crate::approval_round::dispatch_failure_store_cause(
+                                    &failure,
+                                ),
+                            },
+                        },
+                    );
                     match self.ending_is_owed(&target, request.request_id()).await {
                         Ok(true) => continue,
                         Ok(false) => {
@@ -525,8 +576,15 @@ where
                             }]);
                         }
                         Err(error) => {
-                            tracing::warn!(request_id = %request.request_id(), ?error,
-                                "could not reconcile the approval ending answer");
+                            self.transport.observe(
+                                fleet_contracts::CentralObservation::ApprovalDeliveryFault {
+                                    request_id: request.request_id().clone(),
+                                    fault:
+                                        fleet_contracts::ApprovalDeliveryFaultKind::ReconcileFailed {
+                                            cause: crate::approval_round::store_failure_cause(&error),
+                                        },
+                                },
+                            );
                             return None;
                         }
                     }

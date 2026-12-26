@@ -27,7 +27,9 @@ pub use central_link_protocol::session_lifecycle_rpc::{
     RegisterFleetSessionRpc,
 };
 pub use central_observation::{
-    ActorDisplayFailure, ActorDisplaySurface, CentralObservation, StoredList, UnknownActorReason,
+    ActorDisplayFailure, ActorDisplaySurface, ApprovalDeliveryFaultKind,
+    ApprovalDeliveryStoreCause, ApprovalEndingKind, ApprovalOfferKind, ApprovalOfferMissCause,
+    ApprovalOfferStage, CentralObservation, StoredList, UnknownActorReason,
 };
 pub use client_id::ClientId;
 pub use event_completion::{AlarmNotPublished, AlarmResult, EventCompletion};

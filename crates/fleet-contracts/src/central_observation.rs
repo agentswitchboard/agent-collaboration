@@ -50,6 +50,69 @@ impl std::fmt::Display for ActorDisplayFailure {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalOfferKind {
+    Ending,
+    Notice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalOfferStage {
+    Claim,
+    Write,
+    Reply,
+    Save,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalOfferMissCause {
+    NeverReached,
+    AnswerLost,
+    UnknownCall,
+    WrongTarget,
+    NotPermitted,
+    SessionProofNotAccepted,
+    CentralFault,
+    AuthorityLapsed,
+    HolderNotReady,
+    StopOwed,
+    NotHere,
+    SaveUnconfirmed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalEndingKind {
+    Decided,
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalDeliveryStoreCause {
+    Unavailable,
+    AnswerLost,
+    Corrupt,
+    AlarmUnpublishable,
+    GuardChanged,
+    LifecycleRefused,
+    LoanWiringFault,
+    CustodyMismatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalDeliveryFaultKind {
+    ConflictingEnding {
+        ending: ApprovalEndingKind,
+    },
+    SaveFailed {
+        attempt: u8,
+        cause: ApprovalDeliveryStoreCause,
+    },
+    ReconcileFailed {
+        cause: ApprovalDeliveryStoreCause,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralObservation {
     UnreadableStoredRows {
@@ -65,6 +128,18 @@ pub enum CentralObservation {
     },
     MacCallLedgerSaturated {
         capacity: usize,
+    },
+    ApprovalOfferMissed {
+        request_id: workspace_ids::ApprovalRequestId,
+        kind: ApprovalOfferKind,
+        stage: ApprovalOfferStage,
+        cause: ApprovalOfferMissCause,
+        try_number: u8,
+        waiting_for_event: bool,
+    },
+    ApprovalDeliveryFault {
+        request_id: workspace_ids::ApprovalRequestId,
+        fault: ApprovalDeliveryFaultKind,
     },
     EngineAlarmNotPublished {
         failure: central_storage::StoreFailure,

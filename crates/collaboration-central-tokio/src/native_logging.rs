@@ -17,6 +17,53 @@ pub(crate) fn observe(observation: CentralObservation) {
         CentralObservation::MacCallLedgerSaturated { capacity } => {
             tracing::info!(target: "collaboration_central::link", capacity, "Mac call ledger saturated");
         }
+        CentralObservation::ApprovalOfferMissed {
+            request_id,
+            kind,
+            stage,
+            cause,
+            try_number,
+            waiting_for_event,
+        } => {
+            tracing::warn!(
+                target: "collaboration_central::approvals",
+                %request_id,
+                ?kind,
+                ?stage,
+                ?cause,
+                try_number,
+                waiting_for_event,
+                "approval offer missed"
+            );
+        }
+        CentralObservation::ApprovalDeliveryFault { request_id, fault } => match fault {
+            fleet_contracts::ApprovalDeliveryFaultKind::ConflictingEnding { ending } => {
+                tracing::error!(
+                    target: "collaboration_central::approvals",
+                    %request_id,
+                    ?ending,
+                    "Mac reported a conflicting approval ending"
+                );
+            }
+            fleet_contracts::ApprovalDeliveryFaultKind::SaveFailed { attempt, cause } => {
+                tracing::warn!(
+                    target: "collaboration_central::approvals",
+                    %request_id,
+                    stage = "save",
+                    save = attempt,
+                    ?cause,
+                    "could not apply the approval ending answer"
+                );
+            }
+            fleet_contracts::ApprovalDeliveryFaultKind::ReconcileFailed { cause } => {
+                tracing::warn!(
+                    target: "collaboration_central::approvals",
+                    %request_id,
+                    ?cause,
+                    "could not reconcile the approval ending answer"
+                );
+            }
+        },
         CentralObservation::EngineAlarmNotPublished { failure } => {
             tracing::warn!(target:"collaboration_central::engine",?failure,"central engine alarm not published")
         }
