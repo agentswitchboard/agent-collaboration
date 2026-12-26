@@ -14,6 +14,91 @@ use collaboration_protocol::{
 };
 use collaboration_protocol::{ConversationReopenRequest, ProviderOperationKind, SessionRef};
 use std::time::Duration;
+
+pub(crate) enum SessionControlRequest {
+    Close(ConversationCloseRequest),
+    Reopen(ConversationReopenRequest),
+}
+
+impl ExternalProviderSupervisor {
+    /// No worker owns this session. Use the same saved-state transition as
+    /// conversation control, without launching a worker to close it.
+    pub(crate) async fn save_unbound_control(
+        &self,
+        operation: OperationId,
+        target: SessionRef,
+        actor: collaboration_protocol::ProviderIdentity,
+        change: collaboration_service::collaboration_application::SavedSessionChange,
+    ) -> Option<Result<(), collaboration_protocol::ConversationOperationFailure>> {
+        let registrar = self.services.central_start_admission.get()?.clone();
+        let hub = self.services.owner_hub.clone();
+        let release = self.services.release_codex.get().cloned();
+        let close_provider = self.controller.reversible_close_callback();
+        self.services
+            .operation_tasks
+            .spawn(async move {
+                change
+                    .save_and_publish(
+                        &target,
+                        registrar.save_session_control(operation, &target, &actor, change.kind()),
+                        |target| {
+                            if let Some(release) = release {
+                                release(target);
+                            }
+                        },
+                        Some(&close_provider),
+                        Some(&hub),
+                    )
+                    .await
+            })
+            .await
+            .ok()
+    }
+
+    /// Both front doors use the same admission path. The command owner also
+    /// needs the registrar's answer before any subsequent harness teardown.
+    pub(crate) fn submit_session_control(
+        &self,
+        request: SessionControlRequest,
+        observed: Option<
+            tokio::sync::oneshot::Sender<
+                Result<(), collaboration_protocol::ConversationOperationFailure>,
+            >,
+        >,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        use SessionControlRequest::{Close, Reopen};
+        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
+            return match request {
+                Close(request) => self.controller.close(request),
+                Reopen(request) => self.controller.reopen(request),
+            };
+        };
+        let (operation, kind) = match &request {
+            Close(request) => (
+                request.operation_id.clone(),
+                ProviderOperationKind::ConversationClose,
+            ),
+            Reopen(request) => (
+                request.operation_id.clone(),
+                ProviderOperationKind::ConversationReopen,
+            ),
+        };
+        let save = move |target, actor| async move {
+            let result = registrar
+                .save_session_control(operation, &target, &actor, kind)
+                .await;
+            if let Some(observed) = observed {
+                let _ = observed.send(result.clone());
+            }
+            result
+        };
+        match request {
+            Close(request) => self.controller.close_with_authority(request, save),
+            Reopen(request) => self.controller.reopen_with_authority(request, save),
+        }
+    }
+}
+
 impl ProviderConversationBackend for ExternalProviderSupervisor {
     fn create(
         &self,
@@ -69,21 +154,7 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationCloseRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
-            return self.controller.close(request);
-        };
-        let operation = request.operation_id.clone();
-        self.controller
-            .close_with_authority(request, move |target, actor| async move {
-                registrar
-                    .save_session_control(
-                        operation,
-                        &target,
-                        &actor,
-                        ProviderOperationKind::ConversationClose,
-                    )
-                    .await
-            })
+        self.submit_session_control(SessionControlRequest::Close(request), None)
     }
 
     fn live_binding(&self, target: &SessionRef) -> Option<ProviderBindingIdentity> {
@@ -94,21 +165,7 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationReopenRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        let Some(registrar) = self.services.central_start_admission.get().cloned() else {
-            return self.controller.reopen(request);
-        };
-        let operation = request.operation_id.clone();
-        self.controller
-            .reopen_with_authority(request, move |target, actor| async move {
-                registrar
-                    .save_session_control(
-                        operation,
-                        &target,
-                        &actor,
-                        ProviderOperationKind::ConversationReopen,
-                    )
-                    .await
-            })
+        self.submit_session_control(SessionControlRequest::Reopen(request), None)
     }
 
     fn inspect_session(
@@ -236,3 +293,7 @@ mod authenticated_create_intake_fixture;
 #[cfg(test)]
 #[path = "authenticated_create_intake_test.rs"]
 mod authenticated_create_intake_tests;
+
+#[cfg(test)]
+#[path = "daily_driver_test.rs"]
+mod daily_driver_tests;

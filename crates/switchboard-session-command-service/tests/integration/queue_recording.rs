@@ -255,7 +255,7 @@ async fn only_a_success_of_its_own_session_retries_a_persistently_failed_claim()
 
 /// The writer publishes progress before it answers a save. Inspect it once
 /// before starting the listener so a missing wake fails at the save boundary.
-async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
+pub(super) async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
     tokio::select! {
         biased;
         ready = rig.writer.recording_wakes() => ready,
@@ -583,4 +583,147 @@ async fn turn_ending_while_the_watch_checks_for_a_log_runs_the_next_prompt() {
     assert!(
         matches!(rig.waiting(&session).await.as_slice(),[row] if row.request_id.as_str()==second.as_str())
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_after_an_unseen_close_wakes_the_same_dispatch_pass() {
+    use switchboard_session_command_service::{
+        CommandAgentPort, CommandStep, ControlOutcome, SessionControl,
+    };
+
+    let (signal, paused) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let rig = Rig::open_with_steps(Arc::new(HeldStep {
+        step: CommandStep::QueueChangeFlushed,
+        reached: Mutex::new(Some(signal)),
+        resume: Mutex::new(resume),
+    }))
+    .await;
+    let session = rig
+        .add_session("recovered-close", Some(&workspace(1)))
+        .await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "stay paused").await;
+    for change in [SessionControl::Close, SessionControl::Reopen] {
+        assert_eq!(
+            rig.agent.save_control(&session.key, change).await,
+            ControlOutcome::Saved
+        );
+    }
+    rig.agent.set_loaded(true);
+    let service = rig.service.clone();
+    let key = session.key.clone();
+    let mut pass = tokio::spawn(async move { service.dispatch_waiting(&key).await });
+    tokio::select! {
+        result = &mut pass => panic!("missed closure pause {result:?}"),
+        reached = paused => reached.expect("closure pause committed"),
+    }
+    let before = rig.waiting(&session).await;
+    assert!(
+        matches!(before.as_slice(), [entry] if entry.state == WaitingState::Paused && entry.version == 2)
+    );
+    fall_behind(&rig, &session).await;
+    release.send(()).expect("finish the pass");
+    pass.await.expect("dispatch returned");
+
+    save_title(&rig, &session).await.expect("recovered");
+    assert_eq!(
+        pending_wakes(&rig).await,
+        std::slice::from_ref(&session.key)
+    );
+    let next_read = rig.agent.hold_next_live_state();
+    let watches = Watches::start(&rig);
+    next_read.arrived().await;
+    next_read.release();
+    watches.close().await;
+    assert_eq!(rig.waiting(&session).await, before);
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    assert!(pending_wakes(&rig).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_directory_commit_settles_a_pending_ending_without_a_log_write() {
+    use switchboard_session_payloads::CommandRefusalCode as Code;
+    let rig = Rig::open().await;
+    let watches = Watches::start(&rig);
+    let session = rig.add_session("settling", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "keep").await;
+    rig.agent.refuse_new_work(Code::RecordingBehind);
+    let head = rig.newest(&session).await;
+    rig.end_turn(&session).await;
+    assert_eq!(head, rig.newest(&session).await);
+    rig.agent.refuse_new_work(Code::SessionEnded);
+    rig.directory.record_changed();
+    while !rig.waiting(&session).await.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        rig.writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .expect("read")
+            .expect("receipt")
+            .refusal,
+        Some(Code::SessionEnded)
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    watches.close().await;
+}
+
+#[tokio::test]
+async fn a_body_read_failure_retries_on_the_live_listener() {
+    let rig = Rig::open().await;
+    let watches = Watches::start(&rig);
+    let session = rig.add_session("unreadable", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let sender =
+        crate::support::command_rig::driver(crate::support::command_rig::person(1), &workspace(1));
+    let body = super::two_kib_body(7);
+    let (id, _) = super::stage(&rig, &sender, &session, &body).await;
+    super::alter_log(
+        &rig,
+        "ALTER TABLE session_body_blobs RENAME COLUMN full_bytes TO hidden_size",
+    )
+    .await;
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    let head = rig.newest(&session).await;
+    for _ in 0..4 {
+        rig.clock
+            .advance(BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("probe while unreadable");
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.newest(&session).await, head);
+        assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+        assert_eq!(
+            rig.waiting(&session)
+                .await
+                .first()
+                .expect("waiting")
+                .hold_reason,
+            None
+        );
+    }
+    super::alter_log(
+        &rig,
+        "ALTER TABLE session_body_blobs RENAME COLUMN hidden_size TO full_bytes",
+    )
+    .await;
+    for _ in 0..2000 {
+        rig.clock
+            .advance(BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("advance");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        if rig.agent.running().is_some() {
+            break;
+        }
+    }
+    assert_eq!(rig.agent.prompt_for(&id).expect("delivered").text, body);
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+    watches.close().await;
 }

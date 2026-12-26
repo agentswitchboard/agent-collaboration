@@ -104,6 +104,15 @@ impl BindingChanges {
 /// The Router's own map from a session's read address to its log. Looking a session up never
 /// loads or starts it.
 pub trait ReadSessionDirectory: Send + Sync {
+    fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry>;
+    fn history<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
+        Box::pin(async move {
+            match self.locate(id).await {
+                Some(live) => Some(live),
+                None => self.archived(id).await,
+            }
+        })
+    }
     /// The session with this provider session id on this Router, if it has one.
     fn locate<'call>(
         &'call self,
@@ -145,4 +154,15 @@ pub trait ApprovalWaitDisclosure: Send + Sync {
         principal: &VerifiedReadPrincipal,
         private_ref: &str,
     ) -> Option<ApprovalRequestId>;
+}
+
+/// A queue-wide wait, applicable only to runnable entries.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PassingWait {
+    pub reason: switchboard_session_payloads::WaitingReason,
+}
+
+/// The owner supplies a snapshot and subsequent changes without acquiring its command lock.
+pub trait WaitingReasonPort: Send + Sync {
+    fn subscribe(&self, key: &SessionLogKey) -> watch::Receiver<Option<PassingWait>>;
 }

@@ -18,7 +18,7 @@ use switchboard_session_read_service::{
 use workspace_ids::ApprovalRequestId;
 
 const CAP: u32 = 512 * 1024;
-struct NoApprovals;
+pub(crate) struct NoApprovals;
 impl ApprovalWaitDisclosure for NoApprovals {
     fn destination_request(&self, _: &VerifiedReadPrincipal, _: &str) -> Option<ApprovalRequestId> {
         None
@@ -40,7 +40,7 @@ async fn request(
                 selector,
                 max_bytes: NonZeroU32::new(bytes).expect("budget"),
                 limit: NonZeroU32::new(count).expect("count"),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await
@@ -271,4 +271,153 @@ async fn already_saved_oversized_messages_stay_readable_without_rewriting_events
     let original = stored(&rig, &session).await;
     check_pages(&rig, &session, &expected, 3).await;
     assert_eq!(stored(&rig, &session).await, original);
+}
+
+#[tokio::test]
+async fn a_recording_wait_refreshes_only_drivers_without_moving_the_saved_head() {
+    use crate::support::command_rig::{driver, queue, reader, turn, workspace};
+    use switchboard_session_calls::{
+        FollowFrame, FollowRequest, FollowStart, RequestStatusOutcome, SessionPosition,
+    };
+    use switchboard_session_payloads::{CommandRefusalCode, SessionEventPayload, WaitingReason};
+    use switchboard_session_ports::FollowFrames;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("recording", Some(&shared)).await;
+    let sender = driver(person(1), &shared);
+    let observer = reader(person(2), &shared);
+    let connection = SessionReadService::with_waiting_reasons(
+        ReadServiceParts {
+            writer: rig.writer.clone(),
+            directory: rig.directory.clone(),
+            disclosure: Arc::new(NoApprovals),
+            gate: rig.gate.clone(),
+            clock: rig.clock.clone(),
+            machine_id: MACHINE.parse().unwrap(),
+            router_run_id: RUN.parse().unwrap(),
+            limits: Default::default(),
+        },
+        Some(Arc::new(rig.service.clone())),
+    )
+    .connect();
+    rig.agent.begin_turn(turn("busy"));
+    let id = rig.new_request_id();
+    assert!(matches!(
+        rig.ending(&sender, rig.command(&session, &id, queue("keep")))
+            .await,
+        CommandEnding::Queued { .. }
+    ));
+    let page_request = |read_version| PageRequest {
+        address: session.address.clone(),
+        selector: PageSelector::Newest,
+        read_version,
+        max_bytes: NonZeroU32::new(CAP).unwrap(),
+        limit: NonZeroU32::MIN,
+    };
+    let SessionCallResponse::Ok {
+        body,
+        waiting_prompts,
+        ..
+    } = connection
+        .page(&sender, page_request(ReadContractVersion::V2))
+        .await
+    else {
+        panic!("page")
+    };
+    assert_eq!(waiting_prompts[0].reason, Some(WaitingReason::TurnRunning));
+    let watch = |read_version| FollowRequest {
+        address: session.address.clone(),
+        read_version,
+        max_bytes: NonZeroU32::new(CAP).unwrap(),
+        start: FollowStart::AfterPage {
+            history_id: body.history_id.clone(),
+            as_of: body.as_of,
+        },
+    };
+    let mut live = connection
+        .follow(&sender, watch(ReadContractVersion::V2))
+        .await;
+    let mut old = connection
+        .follow(&sender, watch(ReadContractVersion::V1))
+        .await;
+    let mut restricted = connection
+        .follow(&observer, watch(ReadContractVersion::V2))
+        .await;
+    rig.agent
+        .refuse_new_work(CommandRefusalCode::RecordingBehind);
+    rig.end_turn(&session).await;
+    let hint = live.next_frame().await.unwrap();
+    assert_eq!(
+        serde_json::to_string(&hint).unwrap(),
+        r#"{"kind":"waitingListChanged","ordinal":1}"#
+    );
+    let observed =
+        switchboard_session_read_service::WaitingReasonPort::subscribe(&rig.service, &session.key);
+    rig.service.dispatch_waiting(&session.key).await;
+    assert!(!observed.has_changed().unwrap(), "duplicate recording wait");
+    assert_eq!(rig.newest(&session).await, body.as_of.get());
+    for (who, version, reason) in [
+        (
+            &sender,
+            ReadContractVersion::V2,
+            Some(WaitingReason::RecordingBehind),
+        ),
+        (&sender, ReadContractVersion::V1, None),
+        (&observer, ReadContractVersion::V2, None),
+    ] {
+        let SessionCallResponse::Ok {
+            waiting_prompts, ..
+        } = connection.page(who, page_request(version)).await
+        else {
+            panic!("list")
+        };
+        assert_eq!(waiting_prompts[0].reason, reason);
+        assert_eq!(waiting_prompts[0].version.get(), 1);
+    }
+    assert!(matches!(
+        rig.outcome(&sender, &session, &id).await,
+        RequestStatusOutcome::OnRecord {
+            waiting_reason: Some(WaitingReason::RecordingBehind),
+            ..
+        }
+    ));
+    rig.agent.refuse_new_work(CommandRefusalCode::SessionEnded);
+    rig.service.dispatch_waiting(&session.key).await;
+    assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    assert_eq!(
+        rig.writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .unwrap()
+            .unwrap()
+            .refusal,
+        Some(CommandRefusalCode::SessionEnded)
+    );
+    for (follow, anonymous) in [(&mut old, false), (&mut restricted, true)] {
+        let Some(FollowFrame::Event {
+            ordinal,
+            position: SessionPosition::SavedHistory { event, .. },
+            record,
+        }) = follow.next_frame().await
+        else {
+            panic!("saved event only")
+        };
+        assert_eq!(u32::from(ordinal), 1);
+        assert_eq!(event.get(), body.as_of.get() + 1);
+        assert_eq!(
+            matches!(record.payload, SessionEventPayload::ReceiptStep),
+            anonymous
+        );
+    }
+    // The same recording refusal cannot send a second invalidation before the next save.
+    let mut hints = 0;
+    for _ in 0..2 {
+        match live.next_frame().await.unwrap() {
+            FollowFrame::WaitingListChanged { .. } => hints += 1,
+            FollowFrame::Event { .. } => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(hints <= 1);
 }

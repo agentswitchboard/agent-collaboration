@@ -14,6 +14,13 @@ use super::{SessionLogCommitFailure, SessionLogReadError, SessionLogWriter};
 use crate::recording_health::{RecordingBehindReason, RecordingHealth};
 
 impl SessionLogWriter {
+    pub async fn completed_archive(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<String>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self.store.lock().await.completed_archive(log_id).await?)
+    }
     /// A new event caused by the command `request_id` (R50).
     #[must_use]
     pub fn new_command_event(

@@ -147,3 +147,45 @@ async fn queued_prompts_change_by_name_and_run_when_the_turn_ends() {
     assert!(waiting_after.is_empty(), "{waiting_after:?}");
     assert_eq!(cancels, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_keeps_three_waiting_prompts_paused_through_the_real_turn_end() {
+    let rig = start(FixtureAgent::Antigravity, 1).await;
+    let session = rig.session(1);
+    let owner = local_owner(person(1));
+    let (_, running) = rig.send(&owner, 1, auto(RUNNING)).await;
+    let (turn, _) = started(&running);
+    rig.until_agent_read("session/prompt", 1).await;
+    for text in [SEND_NOW, DELETE, RUN_AFTER] {
+        let (_, reply) = rig.send(&owner, 1, queue(text)).await;
+        assert!(matches!(reply, CommandEnding::Queued { .. }), "{reply:?}");
+    }
+    let (_, closed) = rig.send(&owner, 1, CommandAction::CloseSession).await;
+    assert!(matches!(closed, CommandEnding::Closed { .. }), "{closed:?}");
+    rig.until_turn_end_logged(&session, &turn).await;
+    let waiting = rig.waiting(&session).await;
+    assert_eq!(waiting.len(), 3);
+    assert!(
+        waiting
+            .iter()
+            .all(|entry| entry.state == switchboard_session_log::WaitingState::Paused)
+    );
+    assert_eq!(rig.prompted_texts(), vec![RUNNING]);
+    let (_, reopened) = rig.send(&owner, 1, CommandAction::ReopenSession).await;
+    assert!(
+        matches!(reopened, CommandEnding::Reopened { .. }),
+        "{reopened:?}"
+    );
+    assert_eq!(rig.waiting(&session).await, waiting);
+    let (_, sent) = rig.send(&owner, 1, auto("after close")).await;
+    let (turn, _) = started(&sent);
+    rig.until_turn_end_logged(&session, &turn).await;
+    let (_, resumed) = rig.send(&owner, 1, CommandAction::ResumeQueue).await;
+    assert_eq!(queue_change(resumed), QueueChange::Resumed);
+    rig.until_agent_read("session/prompt", 5).await;
+    assert_eq!(
+        rig.prompted_texts(),
+        vec![RUNNING, "after close", SEND_NOW, DELETE, RUN_AFTER]
+    );
+    rig.shutdown().await;
+}

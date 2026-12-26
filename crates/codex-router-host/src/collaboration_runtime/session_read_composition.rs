@@ -167,6 +167,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
     let ReadEnrollment {
         machine: machine_id,
         organization: organization_id,
+        owner,
         ..
     } = inputs.enrollment?;
     let Some(provider_store) = inputs.provider_store else {
@@ -194,7 +195,7 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
         human_id: owner_human_id,
     };
     let commands = inputs.command_providers.map(|providers| {
-        super::session_command_composition::compose_session_commands(
+        super::session_command_composition::compose_for_owner(
             super::session_command_composition::CommandInputs {
                 providers,
                 writer: Arc::clone(&inputs.session_log),
@@ -206,18 +207,24 @@ pub(super) async fn compose_session_read(inputs: SessionReadInputs) -> Option<Se
                 clock: Arc::clone(&inputs.clock),
                 shutdown: inputs.shutdown,
             },
+            owner,
         )
     });
-    let service = SessionReadService::new(ReadServiceParts {
-        writer: inputs.session_log,
-        directory: Arc::clone(&directory) as _,
-        disclosure: Arc::new(MacApprovalWaitDisclosure),
-        gate: Arc::clone(inputs.ticket_authority.gate()),
-        clock: Arc::clone(&inputs.clock),
-        machine_id: machine_id.clone(),
-        router_run_id: facts.router_run_id,
-        limits,
-    });
+    let service = SessionReadService::with_waiting_reasons(
+        ReadServiceParts {
+            writer: inputs.session_log,
+            directory: Arc::clone(&directory) as _,
+            disclosure: Arc::new(MacApprovalWaitDisclosure),
+            gate: Arc::clone(inputs.ticket_authority.gate()),
+            clock: Arc::clone(&inputs.clock),
+            machine_id: machine_id.clone(),
+            router_run_id: facts.router_run_id,
+            limits,
+        },
+        commands
+            .as_ref()
+            .map(|runtime| Arc::new(runtime.service().clone()) as _),
+    );
     // Each logical reader keeps its own connection, unused ones for no longer than a pin
     // lasts, and no more readers than the Router holds pins in all (Reviewer R2 F1).
     let readers = Arc::new(ReadConnectionPool::new(

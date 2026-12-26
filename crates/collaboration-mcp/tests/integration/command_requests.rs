@@ -42,7 +42,7 @@ pub(crate) fn local_owner(rig: &CommandRig) -> (&'static str, String) {
 pub(crate) fn rename(rig: &CommandRig, request: u16, title: &str) -> Value {
     serde_json::to_value(CommandRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: v7(request).parse().expect("request id"),
         display_alias: None,
         sender_sequence: None,
@@ -58,7 +58,7 @@ pub(crate) fn rename(rig: &CommandRig, request: u16, title: &str) -> Value {
 pub(crate) fn begin_stage(rig: &CommandRig, request: u16) -> Value {
     serde_json::to_value(BeginStageRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: v7(request).parse().expect("request id"),
         display_alias: None,
         sender_sequence: None,
@@ -78,7 +78,7 @@ pub(crate) fn begin_stage(rig: &CommandRig, request: u16) -> Value {
 pub(crate) fn append_piece(rig: &CommandRig, stage_id: &str) -> Value {
     serde_json::to_value(AppendStagePieceRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         stage_id: stage_id.parse().expect("stage id"),
         offset: 0,
         piece: STAGED_TEXT.to_owned(),
@@ -89,7 +89,7 @@ pub(crate) fn append_piece(rig: &CommandRig, stage_id: &str) -> Value {
 pub(crate) fn finalize_stage(rig: &CommandRig, stage_id: &str) -> Value {
     serde_json::to_value(FinalizeStageRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         stage_id: stage_id.parse().expect("stage id"),
     })
     .expect("finalize request")
@@ -98,7 +98,7 @@ pub(crate) fn finalize_stage(rig: &CommandRig, stage_id: &str) -> Value {
 pub(crate) fn cancel_stage(rig: &CommandRig, stage_id: &str) -> Value {
     serde_json::to_value(CancelStageRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         stage_id: stage_id.parse().expect("stage id"),
     })
     .expect("cancel request")
@@ -107,7 +107,7 @@ pub(crate) fn cancel_stage(rig: &CommandRig, stage_id: &str) -> Value {
 pub(crate) fn status(rig: &CommandRig, request: u16) -> Value {
     serde_json::to_value(RequestStatusRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         request_id: v7(request).parse().expect("request id"),
     })
     .expect("status request")
@@ -117,7 +117,7 @@ pub(crate) fn status(rig: &CommandRig, request: u16) -> Value {
 pub(crate) fn body_range(rig: &CommandRig, blob_id: &str) -> Value {
     serde_json::to_value(BodyRangeRequest {
         address: rig.session.address().clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         blob_id: blob_id.parse().expect("blob id"),
         offset: 0,
         max_bytes: 1024.try_into().expect("bytes"),

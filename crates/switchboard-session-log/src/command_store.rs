@@ -69,7 +69,7 @@ impl WaitingPrompts {
     }
 }
 
-const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
     events.event_number, events.format_version, events.encoding, events.event_kind, \
     events.request_id AS event_request_id, events.body, \
     COALESCE(length(CAST(events.body AS BLOB)), 0) AS stored_bytes \
@@ -115,7 +115,7 @@ fn damaged_request_id(row: &SqliteRow) -> Result<String, SessionLogStoreError> {
 
 // A replacement keeps the previous history's waiting rows. A missing referenced event
 // is corruption, so keep its row: the capture leaves it out and reports it.
-pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
             events.event_number, events.format_version, events.encoding, events.event_kind, \
             events.request_id AS event_request_id, events.body \
      FROM session_waiting_prompts AS waiting \
@@ -143,7 +143,20 @@ fn waiting_part_bytes(parts: &[AdmittedPart]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+pub(crate) const ARCHIVED_SQL: &str = "SELECT request_id FROM session_command_receipts INDEXED BY completed_archive WHERE session_log_id=? AND archive_request=1 AND receipt_state='ended'";
+
 impl SessionLogStore {
+    pub async fn completed_archive(
+        &mut self,
+        log_id: &str,
+    ) -> Result<Option<String>, SessionLogStoreError> {
+        sqlx::query_scalar(ARCHIVED_SQL)
+            .bind(log_id)
+            .fetch_optional(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
+    }
+
     /// Flushes one body in its own forced save, before any receipt names it (R78). `false`
     /// when the session has no log.
     pub async fn write_body_blob(
@@ -204,21 +217,12 @@ impl SessionLogStore {
         session_key: &SessionLogKey,
         request_id: &str,
     ) -> Result<Option<StoredReceipt>, SessionLogStoreError> {
-        let row = sqlx::query(
-            "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha256, \
-                    receipts.receipt_state, first.event_number, latest.event_number, \
-                    receipts.turn_id, receipts.refusal_code \
-             FROM session_command_receipts AS receipts \
-             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
-             JOIN session_events AS first ON first.event_id = receipts.receipt_event_id \
-             JOIN session_events AS latest ON latest.event_id = receipts.latest_event_id \
-             WHERE headers.session_key = ? AND receipts.request_id = ?",
-        )
-        .bind(session_key.as_str())
-        .bind(request_id)
-        .fetch_optional(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let row = sqlx::query(RECEIPT_SQL)
+            .bind(session_key.as_str())
+            .bind(request_id)
+            .fetch_optional(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             let refusal: Option<String> = row.get(7);
             Ok(StoredReceipt {
@@ -282,23 +286,12 @@ impl SessionLogStore {
         &mut self,
         session_key: &SessionLogKey,
     ) -> Result<Vec<PlacedUnseenPrompt>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT receipts.request_id, \
-                    opened.format_version, opened.encoding, opened.event_kind, opened.body, \
-                    placed.format_version, placed.encoding, placed.event_kind, placed.body \
-             FROM session_command_receipts AS receipts \
-             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
-             JOIN session_events AS opened ON opened.event_id = receipts.receipt_event_id \
-             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
-             WHERE headers.session_key = ? AND receipts.receipt_state = ? \
-               AND placed.history_id = headers.current_history_id \
-             ORDER BY placed.event_number",
-        )
-        .bind(session_key.as_str())
-        .bind(stored_state(CommandReceiptState::Placed))
-        .fetch_all(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let rows = sqlx::query(PLACEMENTS_SQL)
+            .bind(session_key.as_str())
+            .bind(stored_state(CommandReceiptState::Placed))
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         rows.into_iter()
             .map(|row| {
                 let request_id: String = row.get(0);
@@ -360,19 +353,11 @@ impl SessionLogStore {
     pub async fn sessions_with_placed_prompts(
         &mut self,
     ) -> Result<Vec<SessionLogKey>, SessionLogStoreError> {
-        let keys: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT headers.session_key \
-             FROM session_command_receipts AS receipts \
-             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
-             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
-             WHERE receipts.receipt_state = ? AND receipts.turn_id IS NOT NULL \
-               AND placed.history_id = headers.current_history_id \
-             ORDER BY headers.session_key",
-        )
-        .bind(stored_state(CommandReceiptState::Placed))
-        .fetch_all(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+        let keys: Vec<String> = sqlx::query_scalar(RECOVERY_SQL)
+            .bind(stored_state(CommandReceiptState::Placed))
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
         Ok(keys.into_iter().map(SessionLogKey::new).collect())
     }
 
@@ -427,6 +412,9 @@ impl SessionLogStore {
                 Err(WaitingRowFault::Read(error)) => return Err(error),
             }
         }
+        waiting
+            .entries
+            .sort_by_key(|entry| (entry.order, entry.queued_event_number));
         Ok(waiting)
     }
 
@@ -474,7 +462,21 @@ impl SessionLogStore {
             return Err(Damaged);
         }
         let paused = stored_flag(waiting_column(row, "paused")?, "paused").map_err(|_| Damaged)?;
+        let hold_reason = waiting_column::<Option<String>>(row, "hold_reason")?
+            .map(|name| {
+                serde_json::from_value::<switchboard_session_payloads::WaitingReason>(
+                    serde_json::Value::String(name),
+                )
+            })
+            .transpose()
+            .map_err(|_| Damaged)?;
+        if hold_reason.is_some_and(|reason| {
+            !paused || reason.kind() == switchboard_session_payloads::WaitingReasonKind::Passing
+        }) {
+            return Err(Damaged);
+        }
         Ok(WaitingEntry {
+            hold_reason,
             request_id: request_id.parse().map_err(|_| Damaged)?,
             order,
             version,
@@ -605,3 +607,31 @@ impl SessionLogStore {
         }
     }
 }
+
+pub(crate) const RECEIPT_SQL: &str = "SELECT receipts.request_id, receipts.sender_person_id, receipts.content_sha256, \
+                    receipts.receipt_state, first.event_number, latest.event_number, \
+                    receipts.turn_id, receipts.refusal_code \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS first ON first.event_id = receipts.receipt_event_id \
+             JOIN session_events AS latest ON latest.event_id = receipts.latest_event_id \
+             WHERE headers.session_key = ? AND receipts.request_id = ?";
+
+pub(crate) const PLACEMENTS_SQL: &str = "SELECT receipts.request_id, \
+                    opened.format_version, opened.encoding, opened.event_kind, opened.body, \
+                    placed.format_version, placed.encoding, placed.event_kind, placed.body \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS opened ON opened.event_id = receipts.receipt_event_id \
+             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
+             WHERE headers.session_key = ? AND receipts.receipt_state = ? \
+               AND placed.history_id = headers.current_history_id \
+             ORDER BY placed.event_number";
+
+pub(crate) const RECOVERY_SQL: &str = "SELECT DISTINCT headers.session_key \
+             FROM session_command_receipts AS receipts \
+             JOIN session_headers AS headers ON headers.session_log_id = receipts.session_log_id \
+             JOIN session_events AS placed ON placed.event_id = receipts.latest_event_id \
+             WHERE receipts.receipt_state = ? AND receipts.turn_id IS NOT NULL \
+               AND placed.history_id = headers.current_history_id \
+             ORDER BY headers.session_key";

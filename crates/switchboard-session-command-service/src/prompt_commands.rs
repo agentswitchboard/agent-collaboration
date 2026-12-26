@@ -28,9 +28,25 @@ impl CommandCore {
         prompt: NewPrompt,
     ) -> CommandEnding {
         let refuse = |reason| self.refuse(admitted, &prompt.request_id, &prompt.digest, reason);
+        if self
+            .flush_pending_hold(state, &admitted.log_key)
+            .await
+            .is_err()
+        {
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        }
+        if !self
+            .observe_closures(state, &admitted.log_key, prompt.closed_count)
+            .await
+        {
+            return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
+        }
         let live = self.agent.live_state(&admitted.log_key).await;
         let running = live.as_ref().and_then(|live| live.running_turn().cloned());
-        let can_steer = live.as_ref().is_some_and(|live| live.capabilities.steer);
+        let can_steer = live
+            .as_ref()
+            .and_then(|live| live.capabilities.as_ref())
+            .is_some_and(|known| known.steer);
         let verb = match &prompt.ask {
             PromptAsk::Auto => match running {
                 Some(turn_id) if can_steer => PromptVerb::Steer {
@@ -129,8 +145,11 @@ impl CommandCore {
                 }
                 ending
             }
+            Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
+                crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
+            }
             Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
-            Delivered::PauseForAuthority { .. } => {
+            Delivered::Hold { .. } | Delivered::PauseForAuthority { .. } => {
                 crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
             }
         }
@@ -213,9 +232,14 @@ impl CommandCore {
                 || waiting
                     .entries
                     .iter()
-                    .any(|entry| entry.state == WaitingState::Paused));
+                    .any(|entry| entry.state == WaitingState::Paused && !entry.cannot_be_sent()));
         let idle_now = live.is_none_or(|live| live.running_turn().is_none())
-            && waiting.entries.is_empty()
+            && waiting
+                .entries
+                .iter()
+                .all(switchboard_session_log::WaitingEntry::cannot_be_sent)
+            && waiting.entry_count() < self.limits.max_waiting_entries
+            && state.pending_hold.is_none()
             && state.stop_fence.is_none();
         if idle_now {
             if let Some(reason) = self.restore_if_unloaded(admitted, live).await {
@@ -256,8 +280,11 @@ impl CommandCore {
             }
             return match result {
                 Delivered::Answered(ending) => ending,
+                Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
+                    crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
+                }
                 Delivered::HandedBack { reason, .. } => crate::command_values::unrecorded(reason),
-                Delivered::PauseForAuthority { .. } => {
+                Delivered::Hold { .. } | Delivered::PauseForAuthority { .. } => {
                     crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn)
                 }
             };
@@ -305,6 +332,8 @@ impl CommandCore {
                     receipt,
                     queue_order: order,
                     state: entry_state,
+                    waiting_reason: parked
+                        .then_some(switchboard_session_payloads::WaitingReason::BehindHeld),
                     authority: queued_authority(&admitted.fence),
                 })],
             )
@@ -312,8 +341,24 @@ impl CommandCore {
         let Ok(numbers) = saved else {
             return crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind);
         };
+        if waiting.entries.is_empty() {
+            state.closures_seen = Some(prompt.closed_count);
+        }
         self.step(CommandStep::ReceiptFlushed);
-        state.authority_wait = None;
+        if !parked {
+            let reason = if state.stop_fence.is_some()
+                || live.is_some_and(|s| s.stopping_turn().is_some())
+            {
+                Some(switchboard_session_payloads::WaitingReason::StopSettling)
+            } else if live.is_some_and(|s| s.running_turn().is_some()) {
+                Some(switchboard_session_payloads::WaitingReason::TurnRunning)
+            } else {
+                None
+            };
+            if reason.is_some() {
+                self.report_wait(&admitted.log_key, reason);
+            }
+        }
         // If the earlier pause is still owed, its eventual queue-wide save
         // must release this later arrival in the same transaction.
         if follows_new_start

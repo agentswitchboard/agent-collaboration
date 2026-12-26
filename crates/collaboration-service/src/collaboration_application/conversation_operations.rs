@@ -20,7 +20,7 @@ mod rejections;
 #[path = "saved_session_operations.rs"]
 mod saved_session_operations;
 pub use saved_session_operations::{
-    SavedSessionChange, SavedSessionControl, SavedSessionControlPort,
+    SavedProviderClose, SavedSessionChange, SavedSessionControl, SavedSessionControlPort,
 };
 
 /// Conversation operations over the Host's provider backend and Codex operation records.

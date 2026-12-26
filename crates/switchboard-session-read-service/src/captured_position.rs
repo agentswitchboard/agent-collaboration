@@ -9,6 +9,7 @@ use crate::waiting_prompts::summary;
 pub(crate) struct CapturedPosition {
     pub(crate) history_id: SessionLogHistoryId,
     pub(crate) cut: ItemCut,
+    pub(crate) unreadable_waiting: Option<std::num::NonZeroU32>,
     pub(crate) waiting: Arc<[WaitingPromptSummary]>,
 }
 
@@ -34,6 +35,9 @@ impl TryFrom<switchboard_session_log::CapturedPosition> for CapturedPosition {
         Ok(Self {
             history_id: capture.history_id,
             cut: capture.cut,
+            unreadable_waiting: u32::try_from(capture.unreadable_request_ids.len())
+                .ok()
+                .and_then(std::num::NonZeroU32::new),
             waiting,
         })
     }

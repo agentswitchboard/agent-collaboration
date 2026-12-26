@@ -132,6 +132,7 @@ fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.
 workspace-ids.workspace = true
 switchboard-session-registration = { workspace = true, features = ["test-support"] }
 # The command owner's port and its fixture principals, for the composed-Host V32 check.
+switchboard-session-command-service = { workspace = true, features = ["test-support"] }
 switchboard-session-ports = { workspace = true, features = ["test-support"] }
 central-storage.workspace = true
 central-tool-port.workspace = true

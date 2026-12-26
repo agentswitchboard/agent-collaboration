@@ -14,6 +14,7 @@
 mod queue_then_change;
 mod reference_model;
 
+use crate::queue_hold_steps::{Edit, HOLDS, HeldPrompt, Hold, HoldStep, idle_progress};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
@@ -34,6 +35,7 @@ use crate::support::made_up_agent::AgentCall;
 /// The races the campaign is meant to reach.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Race {
+    Held(Hold),
     SteerIntoRunning,
     SteerRefusedTurnEnded,
     InterruptStaleRefused,
@@ -42,6 +44,7 @@ enum Race {
     ParkedAfterInterrupt,
     /// A withdrawn sender's waiting prompt held at effect, never handed to the agent.
     WithdrawnNotDelivered,
+    DeniedAtDispatch,
     OutOfOrderRefused,
     /// A delete naming an entry that had left the queue for the agent.
     DeleteLostToClaim,
@@ -50,13 +53,14 @@ enum Race {
     ExplicitStartStarted,
 }
 
-const RACES: [Race; 11] = [
+const RACES: [Race; 12] = [
     Race::SteerIntoRunning,
     Race::SteerRefusedTurnEnded,
     Race::InterruptStaleRefused,
     Race::QueuedDispatchedFifo,
     Race::ParkedAfterInterrupt,
     Race::WithdrawnNotDelivered,
+    Race::DeniedAtDispatch,
     Race::OutOfOrderRefused,
     Race::DeleteLostToClaim,
     Race::SendNowReleased,
@@ -85,7 +89,9 @@ impl ReachTracker {
         let reached = self.reached.lock().expect("tracker");
         RACES
             .iter()
-            .map(|race| (*race, reached.get(race).copied().unwrap_or_default()))
+            .copied()
+            .chain(HOLDS.map(Race::Held))
+            .map(|race| (race, reached.get(&race).copied().unwrap_or_default()))
             .collect()
     }
 }
@@ -105,12 +111,19 @@ enum Step {
     PullBack { pick: u8 },
     SendNow { pick: u8 },
     Resume,
-    Withdraw { only_when_waiting: bool },
+    Withdraw { only_when_waiting: bool, deny: bool },
     OutOfOrder,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum DrawnStep {
+    Hold(HoldStep),
+    Edit(Edit),
+    Restart,
+    Reconnect,
+    Close,
+    Reopen,
+    Archive,
     Single(Step),
     QueueThenChange { change: QueuedRace },
 }
@@ -118,7 +131,7 @@ enum DrawnStep {
 fn draw_step(case: &hegel::TestCase) -> DrawnStep {
     let pick = |case: &hegel::TestCase| case.draw(gs::integers::<u8>().max_value(15));
     let queue_then_change = |change| DrawnStep::QueueThenChange { change };
-    let step = match case.draw(gs::integers::<u8>().max_value(37)) {
+    let step = match case.draw(gs::integers::<u8>().max_value(49)) {
         0 => Step::Auto,
         1 => Step::SteerRunning,
         2 => Step::SteerStale,
@@ -137,9 +150,11 @@ fn draw_step(case: &hegel::TestCase) -> DrawnStep {
         // An early unconditional withdrawal tests admission but prevents this sender
         // from queuing for the rest of the schedule. Favor the R70 effect check.
         19 => Step::Withdraw {
+            deny: case.draw(gs::booleans()),
             only_when_waiting: false,
         },
         20 | 25..=28 => Step::Withdraw {
+            deny: case.draw(gs::booleans()),
             only_when_waiting: true,
         },
         21 => Step::OutOfOrder,
@@ -147,15 +162,33 @@ fn draw_step(case: &hegel::TestCase) -> DrawnStep {
         32 | 33 => return queue_then_change(QueuedRace::SendNow),
         34 | 35 => return queue_then_change(QueuedRace::DeleteAfterClaim),
         36 | 37 => return queue_then_change(QueuedRace::WithdrawWhileWaiting),
+        38..=41 => return DrawnStep::Hold(HoldStep::draw(case)),
+        42 => return DrawnStep::Edit(Edit::Delete),
+        43 => return DrawnStep::Edit(Edit::Pull),
+        44 => return DrawnStep::Edit(Edit::Send),
+        45 => return DrawnStep::Restart,
+        46 => return DrawnStep::Reconnect,
+        47 => return DrawnStep::Close,
+        48 => return DrawnStep::Reopen,
+        49 => return DrawnStep::Archive,
         _ => Step::ExplicitStart,
     };
     DrawnStep::Single(step)
 }
 
-#[hegel::standalone_function(test_cases = 120)]
 fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
     let count = case.draw(gs::integers::<usize>().min_value(6).max_value(28));
-    let steps: Vec<DrawnStep> = (0..count).map(|_| draw_step(&case)).collect();
+    let opening = case.draw(gs::sampled_from(vec![
+        Step::ExplicitStart,
+        Step::Auto,
+        Step::TurnBeginsElsewhere,
+        Step::Queue {
+            by_withdrawn: false,
+        },
+    ]));
+    let steps = std::iter::once(DrawnStep::Single(opening))
+        .chain((1..count).map(|_| draw_step(&case)))
+        .collect();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -169,6 +202,8 @@ struct Schedule {
     session: TestSession,
     sender: switchboard_session_ports::VerifiedReadPrincipal,
     withdrawn_sender: switchboard_session_ports::VerifiedReadPrincipal,
+    holds: Vec<HeldPrompt>,
+    archived: bool,
     model: ReferenceModel,
     ended_turns: Vec<TurnId>,
     outside: u32,
@@ -183,16 +218,140 @@ async fn run_schedule(steps: Vec<DrawnStep>, reach: &ReachTracker) {
         session,
         sender: driver(person(2), &shared),
         withdrawn_sender: driver(person(3), &shared),
+        holds: Vec::new(),
+        archived: false,
         model: ReferenceModel::default(),
         ended_turns: Vec::new(),
         outside: 0,
     };
+    let mut closed = false;
     for step in steps {
+        if closed
+            && !matches!(
+                step,
+                DrawnStep::Reopen | DrawnStep::Restart | DrawnStep::Archive
+            )
+        {
+            continue;
+        }
         match step {
+            DrawnStep::Hold(hold) => {
+                if (hold.kind == Hold::Withdrawn
+                    && schedule.holds.iter().any(|h| h.kind == Hold::Withdrawn))
+                    || schedule.model.queue.len() + schedule.holds.len() > 29
+                {
+                    continue;
+                }
+                let held = Box::pin(hold.exercise(&schedule.rig, &schedule.session)).await;
+                if held.called() {
+                    schedule.model.delivered.push(held.id.clone());
+                }
+                schedule.model.pause_all();
+                schedule.model.queued_history.push(held.neighbour.clone());
+                schedule.model.queue.push_back(ModelEntry {
+                    request: held.neighbour.clone(),
+                    sender: person(1),
+                    paused: true,
+                });
+                schedule.holds.push(held);
+                check_invariants(&schedule).await;
+                reach.hit(Race::Held(hold.kind));
+            }
+            DrawnStep::Edit(edit) => {
+                if let Some(entry) = schedule
+                    .holds
+                    .iter_mut()
+                    .find(|h| !h.removed && (edit != Edit::Send || h.kind == Hold::Uncertain))
+                {
+                    entry.edit(&schedule.rig, &schedule.session, edit).await;
+                }
+            }
+            DrawnStep::Close => {
+                let result = schedule
+                    .ending(&schedule.rig.new_request_id(), CommandAction::CloseSession)
+                    .await;
+                assert!(matches!(result, CommandEnding::Closed { .. }));
+                schedule.model.pause_all();
+                closed = true;
+            }
+            DrawnStep::Reopen if closed => {
+                let result = schedule
+                    .ending(&schedule.rig.new_request_id(), CommandAction::ReopenSession)
+                    .await;
+                assert!(matches!(result, CommandEnding::Reopened { .. }));
+                schedule.rig.agent.set_loaded(true);
+                closed = false;
+            }
+            DrawnStep::Reopen => continue,
+            DrawnStep::Archive => {
+                assert!(matches!(
+                    schedule
+                        .ending(
+                            &schedule.rig.new_request_id(),
+                            CommandAction::ArchiveSession
+                        )
+                        .await,
+                    CommandEnding::Archived { .. }
+                ));
+                for entry in &schedule.model.queue {
+                    assert_eq!(
+                        schedule
+                            .rig
+                            .writer
+                            .receipt(&schedule.session.key, entry.request.as_str())
+                            .await
+                            .expect("read")
+                            .expect("archived receipt")
+                            .refusal,
+                        Some(CommandRefusalCode::SessionArchived)
+                    );
+                }
+                schedule.archived = true;
+                schedule.model.queue.clear();
+                check_invariants(&schedule).await;
+                break;
+            }
+            DrawnStep::Restart | DrawnStep::Reconnect => {
+                if matches!(step, DrawnStep::Restart) {
+                    use switchboard_session_command_service::{CommandAgentPort, TurnEnding};
+                    schedule.rig = Box::pin(schedule.rig.restart()).await;
+                    let last = schedule
+                        .rig
+                        .agent
+                        .live_state(&schedule.session.key)
+                        .await
+                        .and_then(|live| live.last_ended);
+                    schedule
+                        .model
+                        .restart(matches!(last, Some((_, TurnEnding::Cancelled))));
+                } else {
+                    use switchboard_central_link::ticket_authority_lane::TicketAuthoritySink;
+                    schedule.rig.feed.link_lost();
+                    crate::support::authority_feed::sync(
+                        &schedule.rig.feed,
+                        crate::support::authority_feed::snapshot(
+                            switchboard_session_ports::test_support::fixture_feed_epoch(),
+                        ),
+                    );
+                }
+                for sender in &schedule.model.revoked_senders {
+                    schedule.rig.gate.record_person(
+                        sender,
+                        2,
+                        Some(!schedule.model.denied.contains(sender)),
+                    );
+                }
+            }
             DrawnStep::Single(step) => schedule.run_checked(step, reach).await,
             DrawnStep::QueueThenChange { change } => {
                 schedule.queue_then_change(change, reach).await
             }
+        }
+        if !matches!(
+            step,
+            DrawnStep::Single(_) | DrawnStep::QueueThenChange { .. } | DrawnStep::Hold(_)
+        ) {
+            check_invariants(&schedule).await;
         }
     }
 }
@@ -227,6 +386,9 @@ impl Schedule {
                         matches!(ending, CommandEnding::Started { .. }),
                         "auto starts on an idle session (R74): {ending:?}"
                     ),
+                }
+                if running.is_none() {
+                    self.model.direct_start();
                 }
                 self.model.delivered.push(request);
             }
@@ -276,6 +438,7 @@ impl Schedule {
                         "{ending:?}"
                     );
                     self.model.delivered.push(request);
+                    self.model.direct_start();
                     reach.hit(Race::ExplicitStartStarted);
                 }
             }
@@ -366,7 +529,10 @@ impl Schedule {
                     self.assert_dispatch(&dispatch, calls_before, reach).await;
                 }
             }
-            Step::Withdraw { only_when_waiting } => {
+            Step::Withdraw {
+                only_when_waiting,
+                deny,
+            } => {
                 let withdrawn = person(3);
                 if only_when_waiting
                     && !self
@@ -378,7 +544,12 @@ impl Schedule {
                     return;
                 }
                 if !self.model.revoked_senders.contains(&withdrawn) {
-                    self.rig.gate.advance_person_revision(&withdrawn, 2);
+                    if deny {
+                        self.rig.gate.record_person(&withdrawn, 2, Some(false));
+                        self.model.denied.insert(withdrawn.clone());
+                    } else {
+                        self.rig.gate.advance_person_revision(&withdrawn, 2);
+                    }
                     self.model.revoke(&withdrawn);
                 }
             }
@@ -435,7 +606,7 @@ impl Schedule {
             self.model.delivered.push(request);
         } else {
             assert!(matches!(ending, CommandEnding::Queued { .. }), "{ending:?}");
-            let paused = self.model.any_paused();
+            let paused = self.model.parks_new_entry();
             self.model.queue.push_back(ModelEntry {
                 request,
                 sender,
@@ -591,6 +762,20 @@ impl Schedule {
                 "R70: paused at effect"
             );
             assert_eq!(self.rig.agent.prompt_calls_for(held), 0);
+            if self.model.blocked.contains(held) {
+                assert!(
+                    self.rig
+                        .waiting(&self.session)
+                        .await
+                        .iter()
+                        .any(|e| e.request_id == *held
+                            && e.hold_reason
+                                == Some(
+                                    switchboard_session_payloads::WaitingReason::SenderMayNotDrive
+                                ))
+                );
+                reach.hit(Race::DeniedAtDispatch);
+            }
             reach.hit(Race::WithdrawnNotDelivered);
         }
     }
@@ -602,6 +787,12 @@ async fn assert_waiting_matches(schedule: &Schedule) {
         .waiting(&schedule.session)
         .await
         .into_iter()
+        .filter(|entry| {
+            !schedule
+                .holds
+                .iter()
+                .any(|hold| hold.id == entry.request_id)
+        })
         .map(|entry| (entry.request_id, entry.state == WaitingState::Paused))
         .collect();
     let expected: Vec<(RequestId, bool)> = schedule
@@ -618,6 +809,12 @@ async fn assert_waiting_matches(schedule: &Schedule) {
 
 async fn check_invariants(schedule: &Schedule) {
     let rig = &schedule.rig;
+    let current = rig.waiting(&schedule.session).await;
+    idle_progress(rig, &current);
+    for held in &schedule.holds {
+        held.check(rig, &schedule.session, &current, schedule.archived)
+            .await;
+    }
     let calls = rig.agent.calls();
     let mut handed: Vec<RequestId> = Vec::new();
     for call in &calls {
@@ -670,13 +867,27 @@ async fn check_invariants(schedule: &Schedule) {
         .waiting(&schedule.session)
         .await
         .into_iter()
-        .map(|entry| (entry.request_id, entry.version, entry.state))
+        .map(|entry| {
+            (
+                entry.request_id,
+                entry.version,
+                entry.state,
+                entry.hold_reason,
+            )
+        })
         .collect();
     let rebuilt: Vec<_> = rig
         .rebuilt(&schedule.session)
         .await
         .into_iter()
-        .map(|entry| (entry.request_id, entry.version, entry.state))
+        .map(|entry| {
+            (
+                entry.request_id,
+                entry.version,
+                entry.state,
+                entry.hold_reason,
+            )
+        })
         .collect();
     assert_eq!(
         waiting, rebuilt,
@@ -685,9 +896,28 @@ async fn check_invariants(schedule: &Schedule) {
 }
 
 #[test]
-fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
+fn explicit_start_from_a_fresh_idle_session_starts_a_turn() {
     let reach = ReachTracker::default();
-    race_campaign(&reach);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(run_schedule(
+            vec![DrawnStep::Single(Step::ExplicitStart)],
+            &reach,
+        ));
+    assert_eq!(reach.counts().get(&Race::ExplicitStartStarted), Some(&1));
+}
+
+#[test]
+fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
+    use std::hash::{BuildHasher, RandomState};
+    let reach = ReachTracker::default();
+    let seed = RandomState::new().hash_one("v30 races");
+    eprintln!("v30 races seed={seed:#x}");
+    hegel::Hegel::new(|case| race_campaign(case, &reach))
+        .settings(hegel::Settings::new().test_cases(120).seed(Some(seed)))
+        .run();
     let counts = reach.counts();
     eprintln!("V30 campaign reachability: {counts:?}");
     for (race, reached) in &counts {

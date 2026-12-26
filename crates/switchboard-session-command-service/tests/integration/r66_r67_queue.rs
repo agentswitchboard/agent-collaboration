@@ -131,7 +131,7 @@ async fn a_full_queue_refuses_the_next_prompt_and_records_it() {
 }
 
 #[tokio::test]
-async fn delete_wins_before_the_claim_and_after_it_says_being_delivered_or_already_placed() {
+async fn delete_wins_before_claim_and_requires_the_new_version_after_a_lost_answer() {
     let rig = Rig::open().await;
     let sender = driver(person(1), &workspace(1));
     let session = running_session(&rig, "delete").await;
@@ -188,11 +188,15 @@ async fn delete_wins_before_the_claim_and_after_it_says_being_delivered_or_alrea
             ..
         }
     ));
-    assert_eq!(
+    assert!(matches!(
         after_claim,
-        CommandEnding::BeingDelivered {
-            target_request_id: lost
+        CommandEnding::Refused {
+            reason: switchboard_session_payloads::CommandRefusalCode::VersionMismatch,
+            ..
         }
+    ));
+    assert!(
+        matches!(&rig.waiting(&session).await[..], [entry] if entry.request_id==lost && entry.version>1 && entry.hold_reason==Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent))
     );
     assert_eq!(
         after_place,
@@ -348,4 +352,210 @@ async fn after_a_stop_the_queue_parks_and_send_now_releases_only_the_named_entry
         1,
         "resume runs the first"
     );
+}
+
+#[tokio::test]
+async fn a_refused_close_restores_only_the_entry_released_from_a_paused_queue() {
+    use switchboard_session_command_service::ControlOutcome;
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = running_session(&rig, "mixed").await;
+    let first = queue_one(&rig, &session, "parked").await;
+    let second = queue_one(&rig, &session, "released").await;
+    let stop = rig.command(
+        &session,
+        &rig.new_request_id(),
+        interrupt(&turn("turn-running")),
+    );
+    assert!(matches!(
+        rig.ending(&sender, stop).await,
+        CommandEnding::StopRequested { .. }
+    ));
+    rig.end_turn(&session).await;
+    let parked = rig.waiting(&session).await;
+    assert_eq!(parked.len(), 2);
+    assert!(
+        parked
+            .iter()
+            .all(|entry| entry.state == WaitingState::Paused)
+    );
+    rig.agent.begin_turn(turn("busy"));
+    let release = rig.command(
+        &session,
+        &rig.new_request_id(),
+        change(&second, parked[1].version, "send"),
+    );
+    assert!(matches!(
+        rig.ending(&sender, release).await,
+        CommandEnding::QueueChanged {
+            change: QueueChange::Released,
+            ..
+        }
+    ));
+    let states = |entries: Vec<switchboard_session_log::WaitingEntry>| {
+        entries
+            .into_iter()
+            .map(|entry| (entry.request_id, entry.state))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        (first, WaitingState::Paused),
+        (second, WaitingState::Queued),
+    ];
+    assert_eq!(states(rig.waiting(&session).await), expected);
+    *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+        switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+    ));
+    let close = rig.command(&session, &rig.new_request_id(), CommandAction::CloseSession);
+    assert!(matches!(
+        rig.ending(&sender, close).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::PermissionWithdrawn,
+            ..
+        }
+    ));
+    assert_eq!(states(rig.waiting(&session).await), expected);
+    assert_eq!(states(rig.rebuilt(&session).await), expected);
+    assert!(started_request(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn thirty_two_unsendable_prompts_fill_the_queue_until_one_is_explicitly_retried() {
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let session = running_session(&rig, "full-held").await;
+    let mut ids = Vec::new();
+    for index in 0..32 {
+        ids.push(queue_one(&rig, &session, &format!("kept {index}")).await);
+    }
+    rig.agent
+        .set_placement(Placement::Refuse(CommandRefusalCode::ContentUnsupported));
+    rig.end_turn(&session).await;
+    let entries = rig.waiting(&session).await;
+    assert_eq!(entries, rig.rebuilt(&session).await);
+    assert_eq!(entries.len(), 32);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.hold_reason == Some(WaitingReason::ContentUnsupported))
+    );
+    let sender = driver(person(1), &workspace(1));
+    let request = rig.command(&session, &rig.new_request_id(), queue("thirty-third"));
+    assert!(matches!(
+        rig.ending(&sender, request).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::QueueFull,
+            ..
+        }
+    ));
+    assert_eq!(rig.waiting(&session).await, entries);
+    rig.agent.set_placement(Placement::Place);
+    let request = rig.command(
+        &session,
+        &rig.new_request_id(),
+        change(&ids[7], entries[7].version, "send"),
+    );
+    assert!(matches!(
+        rig.ending(&sender, request).await,
+        CommandEnding::QueueChanged {
+            change: QueueChange::Released,
+            ..
+        }
+    ));
+    assert_eq!(rig.agent.prompt_calls_for(&ids[7]), 2);
+    rig.end_turn(&session).await;
+    assert_eq!(rig.waiting(&session).await.len(), 31);
+    for (at, id) in ids.iter().enumerate() {
+        assert_eq!(rig.agent.prompt_calls_for(id), if at == 7 { 2 } else { 1 });
+    }
+}
+
+#[tokio::test]
+async fn recovered_claims_above_capacity_remain_accessible_until_taken_back_or_deleted() {
+    use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let session = running_session(&rig, "overflow").await;
+    let mut ids = Vec::new();
+    // Earlier writers reused the vacated place while the claim remained uncertain.
+    for index in 0..34 {
+        let id = queue_one(&rig, &session, &format!("keep {index}")).await;
+        if index < 2 {
+            let claim = rig.writer.new_command_event(
+                id.as_str(),
+                SessionLogEventPayload::Command {
+                    command: CommandEvent::Claimed {
+                        turn_id: None,
+                        admission_id: format!("admitted-{index}"),
+                    },
+                },
+            );
+            rig.writer
+                .commit_events(session.key.clone(), None, vec![claim])
+                .await
+                .expect("claim");
+        }
+        ids.push(id);
+    }
+    rig.agent.end_turn();
+    let rig = rig.restart().await;
+    let sender = driver(person(1), &workspace(1));
+    for (removed, action) in ["pull", "delete"].into_iter().enumerate() {
+        let current = rig.waiting(&session).await;
+        assert_eq!(current.len(), 34 - removed);
+        assert_eq!(current, rig.rebuilt(&session).await);
+        let cut = rig
+            .writer
+            .capture_position(&session.key)
+            .await
+            .expect("read")
+            .expect("log");
+        assert_eq!(cut.waiting.len(), 32);
+        assert_eq!(cut.unreadable_request_ids.len(), 2 - removed);
+        let first = cut.waiting.first().expect("recovered claim");
+        assert_eq!(first.request_id, ids[removed]);
+        assert_eq!(first.hold_reason, Some(WaitingReason::MayHaveBeenSent));
+        let request = rig.command(&session, &rig.new_request_id(), queue("over capacity"));
+        assert!(matches!(
+            rig.ending(&sender, request).await,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::QueueFull,
+                ..
+            }
+        ));
+        let request = rig.command(
+            &session,
+            &rig.new_request_id(),
+            change(&first.request_id, first.version, action),
+        );
+        let result = rig.ending(&sender, request).await;
+        if removed == 0 {
+            assert!(
+                matches!(result, CommandEnding::QueueChanged{change:QueueChange::PulledBack{parts},..} if matches!(parts.as_slice(),[switchboard_session_calls::PulledBackPart::Text{text}] if text=="keep 0"))
+            );
+        } else {
+            assert!(matches!(
+                result,
+                CommandEnding::QueueChanged {
+                    change: QueueChange::Deleted,
+                    ..
+                }
+            ));
+        }
+    }
+    let cut = rig
+        .writer
+        .capture_position(&session.key)
+        .await
+        .expect("read")
+        .expect("log");
+    assert!(cut.unreadable_request_ids.is_empty());
+    assert_eq!(
+        cut.waiting
+            .iter()
+            .map(|e| e.request_id.clone())
+            .collect::<Vec<_>>(),
+        ids[2..]
+    );
+    assert_eq!(rig.agent.call_count(), 0);
 }

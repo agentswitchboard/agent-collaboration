@@ -79,6 +79,7 @@ fn the_owner_can_return_unsent_input_but_never_uncertain_input() {
 #[test]
 fn only_a_failure_without_effect_can_be_handed_back() {
     for (kind, expected) in [
+        (Kind::AuthenticationRequired, Taken::AgentSignInRequired),
         (Kind::Busy, Taken::NotNow(Code::TurnRunning)),
         (Kind::SessionClosed, Taken::NotNow(Code::SessionClosed)),
         (Kind::SessionArchived, Taken::NotNow(Code::SessionArchived)),

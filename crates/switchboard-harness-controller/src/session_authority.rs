@@ -13,8 +13,17 @@ pub trait SessionApprovalHookPort: Send + Sync {
     fn close_session_run(&self, target: &SessionRef, id: &str, run: &ApprovalRunKey) -> bool;
 }
 
+/// What the caller can conclude when registering a new session fails.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegistrationDisposition {
+    CentralRefused,
+    Stopping,
+    NotKept,
+}
+
 #[derive(Clone, Debug)]
 pub struct RegistrationFailure {
+    pub disposition: RegistrationDisposition,
     pub kind: ConversationOperationFailureKind,
     pub diagnostic: String,
     pub message: &'static str,

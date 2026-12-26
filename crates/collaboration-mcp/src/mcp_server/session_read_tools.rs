@@ -353,6 +353,7 @@ fn ordinal_of(frame: &FollowFrame) -> FrameOrdinal {
         | FollowFrame::Baseline { ordinal, .. }
         | FollowFrame::OpenText { ordinal, .. }
         | FollowFrame::TextAddition { ordinal, .. }
+        | FollowFrame::WaitingListChanged { ordinal }
         | FollowFrame::End { ordinal, .. } => *ordinal,
     }
 }

@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT desired_state, closed_at_ms, closed_count, registration_phase, attachment_generation\nFROM provider_session_records\nWHERE target_session_id = ?\nLIMIT 2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "desired_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "desired_state"
+          }
+        }
+      },
+      {
+        "name": "closed_at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "closed_at_ms"
+          }
+        }
+      },
+      {
+        "name": "closed_count",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "closed_count"
+          }
+        }
+      },
+      {
+        "name": "registration_phase",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "registration_phase"
+          }
+        }
+      },
+      {
+        "name": "attachment_generation",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "attachment_generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "fb2a76d6f37a044bbfa0e339cb32b7bb5f29e7380e18cb33db64d6bd6c8708ac"
+}

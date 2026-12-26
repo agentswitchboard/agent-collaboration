@@ -161,19 +161,43 @@ async fn watch_recording(
     writer: Arc<SessionLogWriter>,
     shutdown: CancellationToken,
 ) {
+    enum Wake {
+        Authority,
+        Recording,
+        Directory,
+    }
+    let mut bindings = tokio::select! {
+        () = shutdown.cancelled() => return,
+        subscription = service.core.directory.binding_changes() => subscription,
+    };
+    // Check any record that changed before the subscription was installed.
+    let mut initial = bindings.is_some();
     let mut ready = service.core.gate.ready_changes();
     // A reconnect can precede the listener's first poll. Each waiting
     // owner remembers which ready snapshot it already checked.
     ready.mark_changed();
     loop {
-        let (sessions, reconnect) = tokio::select! {
-            biased;
+        let (sessions, wake) = tokio::select! {
             () = shutdown.cancelled() => return,
+            changed = async {
+                if initial { return Ok(()); }
+                match &mut bindings {
+                    Some(changes) => changes.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                initial = false;
+                if changed.is_err() { bindings = None; continue; }
+                (service.core.every_owner().into_iter().map(|(key, _)| key).collect(), Wake::Directory)
+            }
             changed = ready.changed() => {
                 if changed.is_err() { return; }
-                (service.core.every_owner().into_iter().map(|(key, _)| key).collect(), true)
+                (service.core.every_owner().into_iter().map(|(key, _)| key).collect(), Wake::Authority)
             }
-            sessions = writer.recording_wakes() => (sessions, false),
+            sessions = writer.recording_wakes() => {
+                if sessions.is_empty() { return; }
+                (sessions, Wake::Recording)
+            }
         };
         for session in sessions {
             let owner = service.core.owner(&session);
@@ -182,9 +206,11 @@ async fn watch_recording(
                 () = shutdown.cancelled() => return,
                 state = owner.lock() => state,
             };
-            if (reconnect && state.authority_wait.is_some())
-                || (!reconnect && writer.take_recording_wake(&session))
-            {
+            if match wake {
+                Wake::Authority => state.authority_wait.is_some(),
+                Wake::Directory => state.awaiting_record,
+                Wake::Recording => writer.take_recording_wake(&session),
+            } {
                 service.dispatch_waiting_locked(&mut state, &session).await;
             }
         }

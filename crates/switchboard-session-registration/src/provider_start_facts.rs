@@ -24,6 +24,89 @@ use switchboard_session_store_contracts::{
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 impl ProviderSessionRegistration {
+    /// The command adapter has matched the ticket holder to this Mac's enrolled owner.
+    /// Resolve the workspace from the registered parent, never from request text.
+    pub async fn prepare_owner_fork(
+        &self,
+        record: &switchboard_session_store_contracts::ProviderSessionRecord,
+    ) -> Result<super::ProviderLaunchRegistration, RegistrationFailure> {
+        use switchboard_session_store_contracts::{
+            ProviderSessionEnding, StoredEndCause, StoredSessionSettlement,
+        };
+        let attachment = match self
+            .store
+            .lock()
+            .await
+            .provider_registration_state(&record.target)
+            .await
+            .map_err(|_| RegistrationFailure::Store)?
+        {
+            Some(
+                ProviderRegistrationState::Registered { attachment, .. }
+                | ProviderRegistrationState::Ended {
+                    attachment,
+                    ending:
+                        ProviderSessionEnding::Settled {
+                            settlement:
+                                StoredSessionSettlement::Ended {
+                                    cause: StoredEndCause::EndedForGood {},
+                                    ..
+                                },
+                            ..
+                        },
+                },
+            ) => attachment,
+            _ => return Err(RegistrationFailure::Authority),
+        };
+        let link = self
+            .registered_link()
+            .map_err(|_| RegistrationFailure::LinkChanged)?;
+        if !attachment_uses_link(&attachment, &link) {
+            return Err(RegistrationFailure::LinkChanged);
+        }
+        let request = ConversationCreateRequest {
+            operation_id: collaboration_protocol::OperationId::generate(),
+            endpoint: record.target.endpoint.clone(),
+            generation: None,
+            working_directory: record.working_directory.clone(),
+            created_by: record.created_by.clone(),
+            approver: record.approver.clone(),
+            requested_policy: record.requested_policy.clone(),
+            settings: Some(collaboration_protocol::ProviderRequestedSettings {
+                mode: record.resume.requested_mode.clone(),
+                ..Default::default()
+            }),
+            work_roots: record.resume.work_roots.clone().unwrap_or_default(),
+            target_machine_id: None,
+            full_access_approval_id: None,
+        };
+        let admitted = AdmittedProviderStart {
+            request,
+            authority: ProviderStartAuthority::Operator {
+                workspace: super::OperatorWorkspaceSelection::Named(attachment.workspace_id),
+            },
+            link,
+        };
+        let (_, prepared) = self.prepare_start(admitted).await?;
+        let mut child = record.clone();
+        child.desired_state = switchboard_session_store_contracts::SessionDesiredState::Open;
+        let mut opening = prepared.with_record(move |target, now| {
+            child.target = target;
+            child.updated_at_ms = now;
+            child
+        });
+        // Managed Claude restores a saved session through its durable profile,
+        // even when the worker that received the native fork is no longer live.
+        opening.fork_profile = self
+            .store
+            .lock()
+            .await
+            .account_profile_pin(&record.target)
+            .await
+            .map_err(|_| RegistrationFailure::Store)?;
+        Ok(opening)
+    }
+
     pub async fn prepare_start(
         &self,
         admitted: AdmittedProviderStart,

@@ -246,6 +246,15 @@ async fn start_cursor_host() -> (
 
 struct NoReadRequests;
 impl switchboard_session_read_service::ReadSessionDirectory for NoReadRequests {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn locate<'a>(
         &'a self,
         _: &'a workspace_ids::SessionId,

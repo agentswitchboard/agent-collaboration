@@ -34,6 +34,7 @@ pub(crate) fn queued_prompt_at(
 ) -> SessionLogEventPayload {
     SessionLogEventPayload::Command {
         command: CommandEvent::Queued {
+            waiting_reason: None,
             receipt: CommandReceipt {
                 sender: person(2).to_string().parse().expect("sender"),
                 content_sha256: "a".repeat(64).parse().expect("digest"),
@@ -71,7 +72,7 @@ async fn waiting_ids(
             principal,
             InspectRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
@@ -145,7 +146,7 @@ async fn the_waiting_list_rides_every_reply_at_that_reply_s_own_cut() {
             &stranger,
             InspectRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
@@ -181,7 +182,7 @@ async fn replayed(
                     },
                 },
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
@@ -225,6 +226,7 @@ async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
                 QUEUED.to_owned(),
                 SessionEventPayload::ReceiptStatus {
                     status: switchboard_session_payloads::CommandReceiptStatus {
+                        waiting_reason: None,
                         state: CommandReceiptState::Queued,
                         turn_id: None,
                         refusal: None,
@@ -254,6 +256,145 @@ async fn a_receipt_is_a_status_for_a_driver_and_an_empty_step_for_a_reader() {
         [1, 2],
         "the numbers stay continuous"
     );
+}
+
+// The closed CommandRefusalCode list shipped with readVersion 1. Keep the wire
+// spellings independent of the Router enum so new reasons cannot pass by accident.
+fn decode_v1_receipt(bytes: &[u8]) -> Result<serde_json::Value, &'static str> {
+    const KNOWN: &[&str] = &[
+        "requestIdConflict",
+        "requestRetired",
+        "requestExpired",
+        "outOfOrder",
+        "stateExpired",
+        "sessionStateChanged",
+        "turnRunning",
+        "noRunningTurn",
+        "turnEnded",
+        "steerUnsupported",
+        "queueFull",
+        "versionMismatch",
+        "turnAlreadyEnded",
+        "recordingBehind",
+        "stopNotSettled",
+        "permissionWithdrawn",
+        "forkUnsupported",
+        "rewindUnsupported",
+        "emptyTitle",
+        "agentRenameUnsupported",
+        "contentUnsupported",
+        "promptTooLarge",
+        "stageRetired",
+        "stageMismatch",
+        "historyNotRestored",
+        "bodyHashMismatch",
+        "unknownEntry",
+    ];
+    let frame: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| "invalid JSON")?;
+    let payload = &frame["record"]["payload"];
+    if frame["kind"] != "event" || payload["kind"] != "receiptStatus" {
+        return Err("expected a receipt event");
+    }
+    let status = payload["status"].as_object().ok_or("missing status")?;
+    if let Some(reason) = status.get("refusal")
+        && !reason.as_str().is_some_and(|name| KNOWN.contains(&name))
+    {
+        return Err("unknown v1 refusal");
+    }
+    Ok(frame)
+}
+
+#[tokio::test]
+async fn v1_and_v2_follow_the_same_live_and_replayed_refusals_without_losing_positions() {
+    use serde_json::json;
+    use switchboard_session_payloads::CommandRefusalCode as Reason;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("refusals", Some(&shared), true).await;
+    let driver = ticket_driver(person(2), &[&shared]);
+    let head = rig
+        .writer
+        .head(&session.key)
+        .await
+        .expect("head")
+        .expect("log");
+    let request = |read_version| FollowRequest {
+        address: session.address.clone(),
+        start: FollowStart::AfterPosition {
+            position: SessionPosition::SavedHistory {
+                history_id: head.history_id.as_str().parse().expect("history"),
+                event: 0.into(),
+            },
+        },
+        max_bytes: limit(1 << 20),
+        read_version,
+    };
+    let cases = [
+        (Reason::CompactUnsupported, "compactUnsupported"),
+        (Reason::SessionClosed, "sessionClosed"),
+        (Reason::SessionEnded, "sessionEnded"),
+        (Reason::SessionArchived, "sessionArchived"),
+        (Reason::ForkUnavailable, "forkUnavailable"),
+        (Reason::ForkRefused, "forkRefused"),
+        (Reason::ForkUnsupported, "forkUnsupported"),
+    ];
+    for live in [true, false] {
+        let first = rig.connect();
+        let second = rig.connect();
+        let mut v1 = first
+            .follow(&driver, request(ReadContractVersion::V1))
+            .await;
+        let mut v2 = second
+            .follow(&driver, request(ReadContractVersion::V2))
+            .await;
+        for (index, (reason, name)) in cases.into_iter().enumerate() {
+            let number = index + 1;
+            let request_id = format!("019f0000-0000-7000-8000-{number:012x}");
+            if live {
+                rig.save_command(
+                    &session,
+                    &request_id,
+                    vec![SessionLogEventPayload::Command {
+                        command: CommandEvent::Refused {
+                            sender: person(2),
+                            content_sha256: "a".repeat(64).parse().expect("digest"),
+                            reason,
+                        },
+                    }],
+                )
+                .await;
+            }
+            let current = v2.next_frame().await.expect("v2 receipt");
+            let previous = v1.next_frame().await.expect("v1 receipt");
+            let current_bytes = serde_json::to_vec(&current).expect("encode v2");
+            let previous_bytes = serde_json::to_vec(&previous).expect("encode v1");
+            let mut expected = json!({
+                "kind":"event", "ordinal":number,
+                "position":{"kind":"savedHistory","historyId":head.history_id.as_str(),"event":number.to_string()},
+                "record":{"formatVersion":1,"encoding":"plainJson","requestId":request_id,
+                    "payload":{"kind":"receiptStatus","status":{"state":"refused","refusal":name}}}
+            });
+            assert_eq!(json!(current), expected);
+            if name != "forkUnsupported" {
+                assert_eq!(decode_v1_receipt(&current_bytes), Err("unknown v1 refusal"));
+                expected["record"]["payload"]["status"] = json!({"state":"refused"});
+            }
+            let refusal = if name == "forkUnsupported" {
+                r#","refusal":"forkUnsupported""#
+            } else {
+                ""
+            };
+            let history = head.history_id.as_str();
+            let frozen = format!(
+                r#"{{"kind":"event","ordinal":{number},"position":{{"kind":"savedHistory","historyId":"{history}","event":"{number}"}},"record":{{"formatVersion":1,"encoding":"plainJson","requestId":"{request_id}","payload":{{"kind":"receiptStatus","status":{{"state":"refused"{refusal}}}}}}}}}"#
+            );
+            assert_eq!(previous_bytes, frozen.as_bytes());
+            assert_eq!(
+                decode_v1_receipt(&previous_bytes).expect("v1 receipt must decode"),
+                expected
+            );
+        }
+    }
 }
 
 const NEXT: &str = "019f0000-0000-7000-8000-000000000102";
@@ -384,5 +525,116 @@ async fn a_handed_back_prompt_waits_again_for_every_reader() {
             [(QUEUED.to_owned(), 1, 2, queued), second.clone()],
             "in its old place, with the new version"
         );
+    }
+}
+
+#[tokio::test]
+async fn v1_keeps_literal_receipts_for_new_queue_events() {
+    use switchboard_session_log::{QueuePauseReason, WaitingEntryChange};
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("old", Some(&shared), true).await;
+    let driver = ticket_driver(person(2), &[&shared]);
+    let history = rig
+        .writer
+        .head(&session.key)
+        .await
+        .expect("read")
+        .expect("head")
+        .history_id;
+    let mut follow = rig
+        .connect()
+        .follow(
+            &driver,
+            FollowRequest {
+                address: session.address.clone(),
+                read_version: ReadContractVersion::V1,
+                max_bytes: limit(1 << 20),
+                start: FollowStart::AfterPosition {
+                    position: SessionPosition::SavedHistory {
+                        history_id: history.as_str().parse().expect("history"),
+                        event: 0.into(),
+                    },
+                },
+            },
+        )
+        .await;
+    let mut behind = queued_prompt_at(2, "after", "row-4", WaitingState::Paused);
+    let SessionLogEventPayload::Command {
+        command: CommandEvent::Queued { waiting_reason, .. },
+    } = &mut behind
+    else {
+        panic!("queued")
+    };
+    *waiting_reason = Some(WaitingReason::BehindHeld);
+    let event = |command| SessionLogEventPayload::Command { command };
+    for (index, (request, payload, state)) in [
+        (QUEUED, queued_prompt(), "queued"),
+        (
+            "",
+            event(CommandEvent::QueuePaused {
+                reason: QueuePauseReason::SessionClosed,
+                waiting_reason: Some(WaitingReason::SessionClosed),
+            }),
+            "paused",
+        ),
+        (NEXT, behind, "paused"),
+        (
+            QUEUED,
+            event(CommandEvent::EntryChanged {
+                target_request_id: QUEUED.parse().expect("id"),
+                change: WaitingEntryChange::Released,
+            }),
+            "queued",
+        ),
+        (
+            QUEUED,
+            event(CommandEvent::EntryChanged {
+                target_request_id: QUEUED.parse().expect("id"),
+                change: WaitingEntryChange::Held {
+                    reason: WaitingReason::ContentUnsupported,
+                },
+            }),
+            "paused",
+        ),
+        (
+            NEXT,
+            event(CommandEvent::EntryChanged {
+                target_request_id: NEXT.parse().expect("id"),
+                change: WaitingEntryChange::Released,
+            }),
+            "queued",
+        ),
+        (
+            NEXT,
+            event(CommandEvent::Claimed {
+                turn_id: None,
+                admission_id: "unknown".into(),
+            }),
+            "claimed",
+        ),
+        (
+            NEXT,
+            event(CommandEvent::EntryChanged {
+                target_request_id: NEXT.parse().expect("id"),
+                change: WaitingEntryChange::Held {
+                    reason: WaitingReason::MayHaveBeenSent,
+                },
+            }),
+            "claimed",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.save_command(&session, request, vec![payload]).await;
+        let ordinal = index + 1;
+        let id = history.as_str();
+        let frozen = format!(
+            r#"{{"kind":"event","ordinal":{ordinal},"position":{{"kind":"savedHistory","historyId":"{id}","event":"{ordinal}"}},"record":{{"formatVersion":1,"encoding":"plainJson","requestId":"{request}","payload":{{"kind":"receiptStatus","status":{{"state":"{state}"}}}}}}}}"#
+        );
+        let frame = follow.next_frame().await.expect("receipt");
+        assert_eq!(serde_json::to_vec(&frame).expect("wire"), frozen.as_bytes());
     }
 }

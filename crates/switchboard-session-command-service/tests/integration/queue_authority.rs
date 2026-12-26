@@ -1,6 +1,6 @@
 //! R70 at the three checks, with actual feed frames and a real saved queue.
 use super::recording::Watches;
-use super::recovery::{check_pastes, waiting_pastes};
+use super::recovery::{check_pastes, check_pastes_with_runnable, waiting_pastes};
 use super::{stop, two_kib_body};
 use crate::support::authority_feed::{snapshot, sync};
 use crate::support::command_rig::{
@@ -144,6 +144,19 @@ impl Change {
         })));
     }
 
+    pub(super) fn waits_for_feed(self) -> bool {
+        matches!(
+            self,
+            Self::Offline
+                | Self::MissingOrganization
+                | Self::MissingPerson
+                | Self::MissingMember
+                | Self::MissingAllowance
+                | Self::MissingKey
+                | Self::RevokedWhileAway
+        )
+    }
+
     pub(super) fn allows(self) -> bool {
         matches!(self, Self::Retired | Self::Reconnected)
     }
@@ -206,22 +219,20 @@ async fn each_feed_result_before_body_after_body_and_after_claim() {
             rig.end_turn(&session).await;
             assert!(cut.was_taken(), "{at:?}");
             change.assert_result(rig.gate.waiting_permission(&entry.authority));
-            check_pastes(
+            check_pastes_with_runnable(
                 &rig,
                 &session,
                 &ids,
                 if change.allows() { ids.first() } else { None },
+                if change.waits_for_feed() { &ids } else { &[] },
             )
             .await;
             if !change.allows() {
                 let parked = rig.waiting(&session).await.remove(0);
                 assert_eq!(
                     parked.version,
-                    if at == Some(CommandStep::ClaimFlushed) {
-                        3
-                    } else {
-                        2
-                    }
+                    1 + u32::from(at == Some(CommandStep::ClaimFlushed))
+                        + u32::from(!change.waits_for_feed())
                 );
             }
         }
@@ -242,8 +253,13 @@ async fn ready_listener_rechecks_once_after_outage_and_preserves_fifo_or_all_tex
                 rig.feed.link_lost();
             }
             rig.end_turn(&session).await;
-            check_pastes(&rig, &session, &ids, None).await;
-            let before = rig.waiting(&session).await.remove(0).version;
+            check_pastes_with_runnable(&rig, &session, &ids, None, &ids).await;
+            let before = rig
+                .waiting(&session)
+                .await
+                .last()
+                .expect("last queued")
+                .version;
             // Put any change in the snapshot itself, before the ready notification.
             let mut chunk = snapshot(reconnect_id());
             for floor in &mut chunk.floors {
@@ -275,10 +291,23 @@ async fn ready_listener_rechecks_once_after_outage_and_preserves_fifo_or_all_tex
                     assert_eq!(rig.agent.prompt_calls_for(&id), 1);
                 }
             } else {
-                while rig.waiting(&session).await.first().expect("held").version < before + 2 {
+                while rig
+                    .waiting(&session)
+                    .await
+                    .last()
+                    .expect("last held")
+                    .version
+                    < before + 1
+                {
                     tokio::task::yield_now().await;
                 }
                 let held = rig.waiting(&session).await;
+                let expected = if change == Change::Removed {
+                    switchboard_session_payloads::WaitingReason::SenderMayNotDrive
+                } else {
+                    switchboard_session_payloads::WaitingReason::ConfirmNeeded
+                };
+                assert!(held.iter().all(|entry| entry.hold_reason == Some(expected)));
                 check_pastes(&rig, &session, &ids, None).await;
                 chunk.sync_id = fixture_feed_epoch();
                 sync(&rig.feed, chunk);
@@ -292,7 +321,7 @@ async fn ready_listener_rechecks_once_after_outage_and_preserves_fifo_or_all_tex
 }
 
 #[tokio::test]
-async fn stop_restart_agent_loss_and_manual_queue_changes_cancel_reconnect() {
+async fn stop_restart_and_agent_loss_cancel_reconnect_but_delete_does_not() {
     for action in ["stop", "restart", "gone", "delete"] {
         let mut rig = Rig::open().await;
         let (session, ids) = waiting_pastes(&rig, 2).await;
@@ -305,7 +334,7 @@ async fn stop_restart_agent_loss_and_manual_queue_changes_cancel_reconnect() {
         });
         sync(&rig.feed, partial);
         rig.end_turn(&session).await;
-        check_pastes(&rig, &session, &ids, None).await;
+        check_pastes_with_runnable(&rig, &session, &ids, None, &ids).await;
         let sender = driver_in(reconnect_id(), person(2), &workspace(1));
         match action {
             "stop" => {
@@ -330,7 +359,7 @@ async fn stop_restart_agent_loss_and_manual_queue_changes_cancel_reconnect() {
                     &rig.new_request_id(),
                     CommandAction::DeleteQueued {
                         target_request_id: ids.last().expect("second").clone(),
-                        expected_version: version(2),
+                        expected_version: version(1),
                     },
                 );
                 assert!(matches!(
@@ -349,7 +378,11 @@ async fn stop_restart_agent_loss_and_manual_queue_changes_cancel_reconnect() {
             &session,
             ids.get(..if action == "delete" { 1 } else { 2 })
                 .expect("retained entries"),
-            None,
+            if action == "delete" {
+                ids.first()
+            } else {
+                None
+            },
         )
         .await;
     }
@@ -506,7 +539,7 @@ async fn reconnect_after_a_named_release_keeps_previously_paused_neighbours_park
     )
     .await;
     assert!(matches!(released, CommandEnding::QueueChanged { .. }));
-    check_pastes(&rig, &session, &ids, None).await;
+    check_pastes_with_runnable(&rig, &session, &ids, None, std::slice::from_ref(target)).await;
     let watches = Watches::start(&rig);
     sync(&rig.feed, snapshot(reconnect_id()));
     while rig.agent.running().is_none() {
@@ -532,7 +565,7 @@ async fn retirement_before_disconnect_needs_the_senders_new_ticket_after_reconne
     let authority = rig.waiting(&session).await.remove(0).authority;
     Change::RevokedWhileAway.apply(&rig.feed);
     rig.end_turn(&session).await;
-    check_pastes(&rig, &session, &ids, None).await;
+    check_pastes_with_runnable(&rig, &session, &ids, None, &ids).await;
     assert!(matches!(
         rig.gate.waiting_permission(&authority),
         WaitingPermission::Unknown { .. }

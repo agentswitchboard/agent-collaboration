@@ -7,15 +7,19 @@
 //! ids in the same workspace and on the same Mac, and registers it with Central before it is
 //! shown; an unknown fork is never retried on its own.
 
-use switchboard_session_calls::{CommandEnding, ForkedSession};
+use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     CommandEndOutcome, CommandEvent, CommandReceipt, ReceiptAction, SessionLogEventPayload,
-    SessionLogKey, SessionLogSessionInput, validate_session_title,
+    SessionLogKey, validate_session_title,
 };
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, Sha256Hex};
 
 use crate::command_core::{Admitted, CommandCore, EffectCheck};
-use crate::command_ports::{ForkOutcome, ForkedChild};
+use crate::command_ports::ForkOutcome;
+use std::{sync::Arc, time::Duration};
+
+// The gateway waits 65 s and the client 70 s. Only the caller's reply uses this budget.
+const FORK_REPLY_WAIT: Duration = Duration::from_secs(60);
 use crate::command_steps::CommandStep;
 use crate::command_values::command;
 
@@ -138,18 +142,18 @@ impl CommandCore {
     }
 
     pub(crate) async fn fork(
-        &self,
+        self: &Arc<Self>,
+        guard: tokio::sync::OwnedMutexGuard<crate::command_core::OwnerState>,
         admitted: &Admitted,
         request_id: &str,
         digest: &Sha256Hex,
         cut: Option<&ItemId>,
     ) -> CommandEnding {
-        let can_fork = self
-            .agent
-            .live_state(&admitted.log_key)
-            .await
-            .is_some_and(|live| live.capabilities.fork);
-        if !can_fork {
+        let live = self.agent.live_state(&admitted.log_key).await;
+        if live
+            .as_ref()
+            .is_none_or(|state| state.capabilities.is_some_and(|known| !known.fork))
+        {
             return self
                 .refuse(
                     admitted,
@@ -191,111 +195,90 @@ impl CommandCore {
         };
         self.step(CommandStep::ClaimFlushed);
         let claim_number = claim.last().copied().unwrap_or_default();
-        let may_have_happened = CommandEnding::MayHaveHappened {
-            event_number: claim_number,
-        };
         // Check 2 (R70) once more right before the agent is asked: the claim's save may have
         // outlasted the sender's permission.
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return self
-                .end_claimed_fork_before_effect(
+                .end_claimed_before_effect(
                     admitted,
                     request_id,
                     CommandRefusalCode::PermissionWithdrawn,
                 )
                 .await;
         }
-        let child_session_id = match self.agent.fork_session(&admitted.log_key, cut).await {
+        let core = Arc::clone(self);
+        let admitted = admitted.clone();
+        let request_id = request_id.to_owned();
+        let cut = cut.cloned();
+        let task = self.fork_tasks.spawn(async move {
+            tokio::select! {
+                biased;
+                () = core.fork_stop.cancelled() => CommandEnding::MayHaveHappened { event_number: claim_number },
+                answer = core.run_claimed_fork(guard, &admitted, &request_id, cut.as_ref(), claim_number) => answer,
+            }
+        });
+        // Dropping a JoinHandle only stops waiting. The tracker still owns the task.
+        match router_clock::timeout(self.clock.as_ref(), FORK_REPLY_WAIT, task).await {
+            Ok(Ok(answer)) => answer,
+            _ => CommandEnding::MayHaveHappened {
+                event_number: claim_number,
+            },
+        }
+    }
+
+    async fn run_claimed_fork(
+        &self,
+        guard: tokio::sync::OwnedMutexGuard<crate::command_core::OwnerState>,
+        admitted: &Admitted,
+        request_id: &str,
+        cut: Option<&ItemId>,
+        claim_number: u64,
+    ) -> CommandEnding {
+        let may_have_happened = CommandEnding::MayHaveHappened {
+            event_number: claim_number,
+        };
+        // Recheck after the task handoff. The fork uses the pinned worker, never a parent load.
+        if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
+            return self
+                .end_claimed_before_effect(
+                    admitted,
+                    request_id,
+                    CommandRefusalCode::PermissionWithdrawn,
+                )
+                .await;
+        }
+        drop(guard);
+        let child_session_id = match self
+            .agent
+            .fork_session(&admitted.person, &admitted.log_key, cut)
+            .await
+        {
             ForkOutcome::Forked { child_session_id } => child_session_id,
             ForkOutcome::Unsupported => {
                 return self
-                    .end_claimed_fork_before_effect(
+                    .end_claimed_before_effect(
                         admitted,
                         request_id,
                         CommandRefusalCode::ForkUnsupported,
                     )
                     .await;
             }
+            ForkOutcome::Refused(reason) => {
+                return self
+                    .end_claimed_before_effect(admitted, request_id, reason)
+                    .await;
+            }
             ForkOutcome::Lost => return may_have_happened,
         };
         self.step(CommandStep::ForkAnswered);
-        // D44: the new session's log is the Router's own, under a key it makes.
-        let child = SessionLogKey::new(format!(
-            "{}/fork/{}",
-            admitted.log_key.as_str(),
-            self.mint()
-        ));
-        let Ok(child_head) = self
-            .writer
-            .ensure_session(&SessionLogSessionInput {
-                session_key: child.clone(),
-                agent_kind: None,
-                agent_session_id: Some(child_session_id.as_str().to_owned()),
-            })
+        self.save_registered_fork(admitted, request_id, child_session_id, cut)
             .await
-        else {
-            return may_have_happened;
-        };
-        let Ok(central_session_id) = self
-            .central
-            .register_forked_session(&ForkedChild {
-                parent: admitted.log_key.clone(),
-                child: child.clone(),
-                child_session_id: child_session_id.clone(),
-                workspace_id: admitted.head.workspace_id.clone(),
-            })
-            .await
-        else {
-            // Unknown, never retried on its own; the unregistered session is never shown.
-            return may_have_happened;
-        };
-        self.step(CommandStep::ForkRegistered);
-        if self
-            .writer
-            .bind_registration(
-                &child,
-                &central_session_id,
-                admitted.head.workspace_id.as_ref(),
-            )
-            .await
-            .is_err()
-        {
-            return may_have_happened;
-        }
-        let saved = self
-            .save(
-                &admitted.log_key,
-                request_id,
-                vec![
-                    SessionLogEventPayload::Forked {
-                        child_session_key: child.as_str().to_owned(),
-                        child_history_id: child_head.history_id.as_str().to_owned(),
-                        child_session_id: child_session_id.as_str().to_owned(),
-                        central_session_id: central_session_id.as_str().to_owned(),
-                        cut_item_id: cut.cloned(),
-                    },
-                    command(CommandEvent::Ended {
-                        outcome: CommandEndOutcome::Done,
-                    }),
-                ],
-            )
-            .await;
-        let (Ok(numbers), Ok(history_id)) = (saved, child_head.history_id.as_str().parse()) else {
-            return may_have_happened;
-        };
-        CommandEnding::Forked {
-            event_number: numbers.last().copied().unwrap_or_default(),
-            child: ForkedSession {
-                session_id: child_session_id,
-                central_session_id,
-                history_id,
-            },
-        }
+            .unwrap_or(may_have_happened)
     }
 
-    /// A claimed fork that ends before the agent made anything: its ending is saved with
+    /// A claim that ends before any effect. Its ending is saved with
     /// `reason` and the refusal answered.
-    async fn end_claimed_fork_before_effect(
+    pub(crate) async fn end_claimed_before_effect(
         &self,
         admitted: &Admitted,
         request_id: &str,

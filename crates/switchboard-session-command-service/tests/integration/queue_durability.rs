@@ -19,10 +19,16 @@ mod authority;
 mod handback;
 #[path = "queue_histories.rs"]
 mod histories;
+#[path = "queue_interleavings.rs"]
+mod interleavings;
+#[path = "queue_lifecycle.rs"]
+mod lifecycle;
 #[path = "queue_recording.rs"]
 mod recording;
 #[path = "queue_recovery.rs"]
 mod recovery;
+#[path = "queue_text_retry.rs"]
+mod text_retry;
 #[path = "queue_unreadable.rs"]
 mod unreadable;
 
@@ -166,7 +172,7 @@ async fn check_failure(failure: Failure) {
         alter_log(
             &rig,
             "CREATE TRIGGER refuse_ending BEFORE UPDATE ON session_command_receipts
-            WHEN NEW.receipt_state IN ('refused', 'failedBeforeEffect')
+            WHEN NEW.receipt_state IN ('refused', 'failedBeforeEffect', 'paused')
             BEGIN SELECT RAISE(ABORT, 'ending refused'); END;",
         )
         .await;
@@ -237,6 +243,12 @@ async fn check_failure(failure: Failure) {
     } else if failure != Failure::BodyReadWithWritableLog {
         alter_log(&rig, "DROP TRIGGER refuse_ending").await;
     }
+    if matches!(
+        failure,
+        Failure::BodyUnavailable | Failure::BodyReadWithWritableLog
+    ) {
+        assert!(!rig.writer.recording_health(&session.key).is_behind());
+    }
     rig.agent.set_placement(Placement::Place);
     rig.service.dispatch_waiting(&session.key).await;
     rig.service.dispatch_waiting(&session.key).await;
@@ -251,7 +263,7 @@ async fn check_failure(failure: Failure) {
     );
     assert_eq!(
         rig.agent.prompt_calls_for(&next),
-        usize::from(!delivered && claimed),
+        usize::from(failure == Failure::AgentRefused),
         "{failure:?}"
     );
     if delivered {
@@ -283,7 +295,7 @@ async fn check_failure(failure: Failure) {
 }
 
 #[tokio::test]
-async fn mismatched_paste_hash_saves_an_ending_and_runs_the_next_prompt() {
+async fn mismatched_paste_hash_preserves_the_preview_and_reference_and_runs_the_next_prompt() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("mismatch", Some(&shared)).await;
@@ -297,6 +309,7 @@ async fn mismatched_paste_hash_saves_an_ending_and_runs_the_next_prompt() {
     .await;
     assert!(matches!(result, CommandEnding::Queued { .. }));
     let blob = waiting_body(&rig, &session).await;
+    let original = rig.waiting(&session).await.remove(0);
     let next = enqueue(&rig, &session, "next").await;
     alter_log(
         &rig,
@@ -313,18 +326,39 @@ async fn mismatched_paste_hash_saves_an_ending_and_runs_the_next_prompt() {
         .await
         .expect("read")
         .expect("receipt");
-    assert_eq!(receipt.state, CommandReceiptState::FailedBeforeEffect);
-    assert_eq!(receipt.refusal, Some(CommandRefusalCode::BodyHashMismatch));
+    assert_eq!(receipt.state, CommandReceiptState::Paused);
+    assert_eq!(receipt.refusal, None);
     assert_eq!(receipt.latest_event_number, head + 1);
     assert_eq!(rig.agent.prompt_calls_for(&id), 0);
     assert_eq!(rig.agent.prompt_calls_for(&next), 1);
-    assert!(rig.rebuilt(&session).await.is_empty());
+    let held = rig.waiting(&session).await;
+    assert_eq!(held, rig.rebuilt(&session).await);
     assert_eq!(
-        rig.writer
-            .read_body_blob(&session.key, &blob, 0, None)
-            .await
-            .expect("read"),
-        BodyBlobRead::Released
+        held[0].hold_reason,
+        Some(switchboard_session_payloads::WaitingReason::TextDamaged)
+    );
+    assert_eq!(held[0].prompt, original.prompt);
+    let rig = rig.restart().await;
+    let answer = issue(
+        &rig,
+        &session,
+        CommandAction::PullBackQueued {
+            target_request_id: id,
+            expected_version: version(held[0].version),
+        },
+    )
+    .await;
+    let [switchboard_session_log::AdmittedPart::ByReference { preview, body_ref }] =
+        original.prompt.parts.as_slice()
+    else {
+        panic!("reference")
+    };
+    assert_eq!(body_ref.blob_id, blob);
+    assert!(
+        matches!(answer, CommandEnding::QueueChanged {change:switchboard_session_calls::QueueChange::PulledBack {parts},..} if parts == [switchboard_session_calls::PulledBackPart::ByReference { preview:preview.clone(),body_ref:body_ref.clone() }])
+    );
+    assert!(
+        matches!(rig.writer.read_body_blob(&session.key,&blob,0,None).await.unwrap(),BodyBlobRead::Bytes{bytes,..} if bytes==vec![0;2048])
     );
 }
 
@@ -426,7 +460,7 @@ async fn failed_stop_pause_is_retried_before_any_automatic_start() {
 }
 
 #[tokio::test]
-async fn failed_authority_pause_must_survive_reconnection() {
+async fn unavailable_authority_never_writes_a_pause() {
     let rig = Rig::open().await;
     let session = rig.add_session("authority", Some(&workspace(1))).await;
     rig.agent.begin_turn(turn("busy"));
@@ -443,7 +477,7 @@ async fn failed_authority_pause_must_survive_reconnection() {
     );
     rig.service.dispatch_waiting(&session.key).await;
     let commands = crate::support::command_rig::saved_commands(&rig.path, "authority").await;
-    assert!(commands.iter().any(|event| matches!(
+    assert!(!commands.iter().any(|event| matches!(
         event,
         switchboard_session_log::CommandEvent::QueuePaused { .. }
     )));

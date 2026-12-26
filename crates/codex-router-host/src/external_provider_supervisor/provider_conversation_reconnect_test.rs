@@ -94,6 +94,13 @@ async fn lost_initial_register_reply_retires_its_carrier_and_ends_on_the_replace
     )
     .await;
     let original_link = mac.system.central_calls().registered_link().unwrap();
+    let registrar = host
+        .supervisor
+        .services
+        .central_start_admission
+        .get()
+        .unwrap();
+    let mut end_wait = registrar.observe_end_link_wait_for_test();
     let operation_id = start_admitted_fixture(&host, enrolled.root()).await;
 
     let result = host.supervisor.wait(ConversationOperationWaitRequest {
@@ -164,13 +171,26 @@ async fn lost_initial_register_reply_retires_its_carrier_and_ends_on_the_replace
         early = &mut result => panic!("create settled while the replacement carrier was still unavailable: {early:?}"),
         answer = replacement_answer => answer.unwrap(),
     }
+    // The original carrier may already have been excluded before the tap
+    // saw the replacement. Only this session's End decision is evidence.
     tokio::select! {
         biased;
         early = &mut result => panic!("create settled after the cleanup budget with the replacement answer still held: {early:?}"),
-        () = clock.not_due_check_now(clock.monotonic_now().after(Duration::from_millis(100))) => {},
+        observed = end_wait.changed() => observed.unwrap(),
     }
+    assert_eq!(end_wait.borrow().as_ref(), Some(&target));
+    assert_eq!(registrar.end_calls_for_test(), 0);
     assert!(mac.system.central_calls().registered_link().is_err());
     assert_launched_and_hidden(&host, &target).await;
+    let pending = host
+        .store
+        .lock()
+        .await
+        .inspect(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(pending.stage, ProviderOperationStage::Terminal);
     assert_eq!(
         central_store.read(session_records()).await.unwrap().rows,
         expected_row("active")

@@ -13,4 +13,6 @@ pub enum SessionStoreError {
     TransitionConflict,
     #[error("the agent session id is already recorded on this Mac")]
     SessionIdCollision,
+    #[error("the session is awaiting local settlement of its Central ending")]
+    SettlementPending,
 }

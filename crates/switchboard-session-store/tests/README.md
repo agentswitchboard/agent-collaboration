@@ -21,6 +21,10 @@ The registration integration cases reopen the store across launch, registration
 and settlement. They also race two writes for the same agent session ID and
 check that an invalid stored registration fails closed.
 
+`upgrade_0_1_256` fills all ten released migrations before opening the store
+with the archive-generation migration. It checks the registration states and
+visibility of each row, including a damaged registration.
+
 `antigravity_legacy_pin` checks that inventory skips an otherwise valid
 Antigravity session without an account pin. Direct reads and writes reject it,
 and a corrupt timestamp still fails the inventory read.

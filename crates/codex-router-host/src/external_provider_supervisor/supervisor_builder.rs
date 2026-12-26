@@ -141,6 +141,7 @@ impl HostSupervisor {
         }
         let inner = Arc::new(HostServices {
             central_start_admission: Arc::default(),
+            release_codex: Default::default(),
             title_producer: OnceLock::new(),
             central_registration_stop: tokio_util::sync::CancellationToken::new(),
             operation_tasks: tokio_util::task::TaskTracker::new(),

@@ -144,6 +144,7 @@ async fn run_history(
             "pause",
             ids.len(),
             CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt,
             },
         ),
@@ -309,6 +310,7 @@ async fn every_receipt_transition_including_refusal_and_failed_delivery_matches_
         (
             "",
             CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt,
             },
         ),
@@ -391,7 +393,24 @@ async fn every_receipt_transition_including_refusal_and_failed_delivery_matches_
             .paused_sessions,
         1
     );
-    assert_eq!(check_capture(&mut store, &key, 16, 0).await.len(), 2);
+    let recovered = check_capture(&mut store, &key, 17, 0).await;
+    assert_eq!(recovered.len(), 3);
+    let mut iter = recovered.iter();
+    let orphan = iter.next().expect("uncertain first entry");
+    assert_eq!(orphan.request_id.as_str(), one);
+    assert_eq!(
+        orphan.hold_reason,
+        Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+    );
+    assert_eq!(
+        iter.map(|entry| entry.request_id.as_str())
+            .collect::<Vec<_>>(),
+        [five.as_str(), six.as_str()]
+    );
+    assert_eq!(
+        recovered,
+        store.waiting_prompts(&key).await.expect("waiting").entries
+    );
 }
 
 async fn enqueue(store: &mut SessionLogStore, key: &SessionLogKey, count: u32) {
@@ -451,6 +470,7 @@ async fn paused_pair() -> (
         &store,
         entries.first().expect("first").request_id.as_str(),
         CommandEvent::QueuePaused {
+            waiting_reason: None,
             reason: QueuePauseReason::UserInterrupt,
         },
     );

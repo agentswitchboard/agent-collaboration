@@ -8,13 +8,13 @@ pub(super) const READ_CALL_INTEGER_EXCEPTION: &str = "read-call-integer-tokens";
 
 /// The one revision named by the manifest and by every example file it covers.
 /// Advance the number whenever a published type or example changes.
-pub(super) const REVISION: &str = "session-read-contract-v1-r6";
+pub(super) const REVISION: &str = "session-read-contract-v1-r7";
 
 /// The roots whose types this crate owns and whose files this crate's exporter writes.
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
 
 /// The read-call roots `switchboard-session-calls` owns and writes into this directory.
-pub(super) const CALL_ROOTS: [&str; 12] = [
+pub(super) const CALL_ROOTS: [&str; 14] = [
     "InspectRequest",
     "InspectResponse",
     "PageRequest",
@@ -27,6 +27,8 @@ pub(super) const CALL_ROOTS: [&str; 12] = [
     "WaitingApprovalsRequest",
     "WaitingApprovalsResponse",
     "LoadResponse",
+    "CommandRequest",
+    "CommandResponse",
 ];
 
 /// The read-call roots whose refusals are published beside their examples.
@@ -170,6 +172,8 @@ pub(super) fn manifest() -> Value {
                         "FollowEnd",
                         "SearchResponse",
                         "WaitingApprovalsResponse",
+                        "CommandRequest",
+                        "CommandResponse",
                     ],
                     UUID_V7_SCHEMA,
                     UUID_V7_READER,
@@ -214,7 +218,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
         manifest.get("revision"),
-        Some(&json!("session-read-contract-v1-r6"))
+        Some(&json!("session-read-contract-v1-r7"))
     );
     assert_eq!(
         manifest.get("roots"),
@@ -234,7 +238,9 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
             "SearchResponse",
             "WaitingApprovalsRequest",
             "WaitingApprovalsResponse",
-            "LoadResponse"
+            "LoadResponse",
+            "CommandRequest",
+            "CommandResponse"
         ]))
     );
     assert_eq!(

@@ -142,6 +142,7 @@ fn the_reply_envelope_reads_each_kind_exactly() {
         &ok,
         &InspectResponse::Ok {
             address: address(),
+            unreadable_waiting: None,
             waiting_prompts: Vec::new(),
             body: InspectBody {
                 readiness: SessionReadiness::SavedNotLoaded {
@@ -161,7 +162,9 @@ fn the_reply_envelope_reads_each_kind_exactly() {
         &with_waiting,
         &InspectResponse::Ok {
             address: address(),
+            unreadable_waiting: None,
             waiting_prompts: vec![WaitingPromptSummary {
+                reason: None,
                 request_id: "01890f2e-7b4c-7cc0-98c4-000000000009".parse().unwrap(),
                 version: 2.try_into().unwrap(),
                 order: 1.try_into().unwrap(),

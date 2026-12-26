@@ -30,7 +30,7 @@ async fn saved_state_refuses_new_work_but_preserves_replay_and_fork_capability()
     let original = rig.command(&session, &rig.new_request_id(), rename("before"));
     let saved = rig.ending(&sender, original.clone()).await;
     assert!(matches!(saved, CommandEnding::Renamed { .. }));
-    let rows = rig.event_rows().await;
+    let mut rows = rig.event_rows().await;
 
     for reason in [
         CommandRefusalCode::SessionClosed,
@@ -70,6 +70,7 @@ async fn saved_state_refuses_new_work_but_preserves_replay_and_fork_capability()
                 "{result:?}"
             );
         }
+        assert_eq!(rig.event_rows().await, rows);
         let forked = rig
             .ending(
                 &sender,
@@ -83,6 +84,7 @@ async fn saved_state_refuses_new_work_but_preserves_replay_and_fork_capability()
                 ..
             }
         ));
+        rows += 1;
         assert_eq!(rig.event_rows().await, rows);
         assert_eq!(rig.agent.call_count(), 0);
         assert_eq!(
@@ -111,7 +113,13 @@ async fn a_turn_ending_while_closed_does_not_claim_the_waiting_prompt() {
     rig.service.dispatch_waiting(&session.key).await;
 
     assert_eq!(rig.agent.prompt_calls_for(&queued_id), 0);
-    assert_eq!(rig.waiting(&session).await, before);
+    let mut expected = before;
+    for entry in &mut expected {
+        entry.state = switchboard_session_log::WaitingState::Paused;
+        entry.hold_reason = Some(switchboard_session_payloads::WaitingReason::SessionClosed);
+        entry.version += 1;
+    }
+    assert_eq!(rig.waiting(&session).await, expected);
 }
 
 #[tokio::test]
@@ -418,4 +426,194 @@ async fn a_fork_whose_answer_is_lost_is_unknown_and_never_retried() {
         rig.central.registrations().is_empty(),
         "nothing registered or shown"
     );
+}
+
+#[tokio::test]
+async fn caller_deadline_does_not_cancel_the_child_binding() {
+    use crate::support::made_up_agent::CallHold;
+    use std::sync::Arc;
+
+    let rig = Rig::open().await;
+    let sender = driver(person(1), &workspace(1));
+    let session = rig.add_session("deadline", Some(&workspace(1))).await;
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: "late-binding".parse().expect("child"),
+    });
+    let hold = Arc::new(CallHold::default());
+    *rig.central.fork_binding_hold.lock().expect("binding") = Some(hold.clone());
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+    let (answer, ()) = tokio::join!(rig.ending(&sender, request.clone()), async {
+        hold.arrived().await;
+        rig.clock
+            .advance(std::time::Duration::from_secs(60))
+            .expect("advance");
+    });
+    assert!(matches!(answer, CommandEnding::MayHaveHappened { .. }));
+    assert_eq!(rig.ending(&sender, request.clone()).await, answer);
+    hold.release();
+    for _ in 0..1000 {
+        if matches!(
+            rig.ending(&sender, request.clone()).await,
+            CommandEnding::Forked { .. }
+        ) {
+            assert_eq!(rig.agent.forks(), 1);
+            return;
+        }
+    }
+    panic!("binding never completed");
+}
+
+#[tokio::test]
+async fn cold_compaction_claims_before_restore_and_refuses_inexact_history() {
+    use switchboard_session_command_service::RestoreOutcome;
+    {
+        let action = CommandAction::CompactSession;
+        let rig = Rig::open().await;
+        let shared = workspace(1);
+        let session = rig.add_session("cold", Some(&shared)).await;
+        let sender = driver(person(1), &shared);
+        rig.agent.set_loaded(false);
+        rig.agent.set_restore(RestoreOutcome::NotExact);
+        let request = rig.command(&session, &rig.new_request_id(), action);
+        let result = rig.ending(&sender, request.clone()).await;
+        assert!(
+            matches!(
+                result,
+                CommandEnding::Refused {
+                    reason: CommandRefusalCode::HistoryNotRestored,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        let rows = rig
+            .writer
+            .request_events(&session.key, request.request_id.as_str())
+            .await
+            .expect("events");
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(
+            rows[1].record.payload,
+            switchboard_session_log::SessionLogEventPayload::Command {
+                command: switchboard_session_log::CommandEvent::Claimed { .. }
+            }
+        ));
+        assert_eq!(rig.agent.forks(), 0);
+        assert_eq!(rig.ending(&sender, request).await, result);
+    }
+}
+
+#[tokio::test]
+async fn archive_replay_survives_a_failed_completed_archive_lookup() {
+    use sqlx::Connection;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("archive-index", Some(&shared)).await;
+    let sender = driver(person(1), &shared);
+    let request = rig.command(
+        &session,
+        &rig.new_request_id(),
+        CommandAction::ArchiveSession,
+    );
+    let saved = rig.ending(&sender, request.clone()).await;
+    assert!(matches!(saved, CommandEnding::Archived { .. }));
+    rig.directory.settle(&session.address.session_id);
+    let before = rig.newest(&session).await;
+    let mut connection =
+        sqlx::SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
+            .await
+            .expect("open");
+    sqlx::query("DROP INDEX completed_archive")
+        .execute(&mut connection)
+        .await
+        .expect("remove only the fixture's completed-archive index");
+    connection.close().await.expect("close");
+    let head = rig
+        .writer
+        .head(&session.key)
+        .await
+        .expect("head")
+        .expect("parent");
+    assert!(
+        rig.writer
+            .completed_archive(&head.session_log_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(rig.ending(&sender, request).await, saved);
+    let fresh = rig.command(
+        &session,
+        &rig.new_request_id(),
+        CommandAction::ArchiveSession,
+    );
+    assert!(matches!(
+        rig.ending(&sender, fresh).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::RecordingBehind,
+            ..
+        }
+    ));
+    assert_eq!(rig.newest(&session).await, before);
+}
+
+#[tokio::test]
+async fn a_parent_takes_a_prompt_stop_and_close_while_its_fork_waits_for_the_agent() {
+    use crate::support::{
+        command_rig::{auto, interrupt},
+        made_up_agent::CallHold,
+    };
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let sender = driver(person(1), &shared);
+    let session = rig.add_session("parent", Some(&shared)).await;
+    let hold = std::sync::Arc::new(CallHold::default());
+    *rig.agent.fork_hold.lock().expect("fork hold") = Some(hold.clone());
+    rig.agent.script_fork(ForkOutcome::Forked {
+        child_session_id: "child".parse().expect("child"),
+    });
+    let command = |action| rig.command(&session, &rig.new_request_id(), action);
+    let (answer, ()) = tokio::join!(rig.ending(&sender, command(fork())), async {
+        hold.arrived().await;
+        let CommandEnding::Started { turn_id, .. } =
+            rig.ending(&sender, command(auto("parent prompt"))).await
+        else {
+            panic!("parent prompt did not start");
+        };
+        assert!(matches!(
+            rig.ending(&sender, command(interrupt(&turn_id))).await,
+            CommandEnding::StopRequested { .. }
+        ));
+        assert_eq!(rig.agent.interrupts(), 1);
+        assert!(matches!(
+            rig.ending(&sender, command(CommandAction::CloseSession))
+                .await,
+            CommandEnding::Closed { .. }
+        ));
+        hold.release();
+    });
+    assert!(matches!(answer, CommandEnding::Forked { .. }));
+}
+
+#[tokio::test]
+async fn shutdown_cancels_a_held_agent_and_restart_never_asks_for_the_fork_again() {
+    use crate::support::made_up_agent::CallHold;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let sender = driver(person(1), &shared);
+    let session = rig.add_session("stopping", Some(&shared)).await;
+    let hold = std::sync::Arc::new(CallHold::default());
+    *rig.agent.fork_hold.lock().expect("fork hold") = Some(hold.clone());
+    let request = rig.command(&session, &rig.new_request_id(), fork());
+    let (answer, ()) = tokio::join!(rig.ending(&sender, request.clone()), async {
+        hold.arrived().await;
+        rig.service.stop_forks().await;
+    });
+    assert!(matches!(
+        answer,
+        CommandEnding::MayHaveHappened { event_number: 2 }
+    ));
+    let rig = rig.restart().await;
+    assert_eq!(rig.ending(&sender, request).await, answer);
+    assert_eq!(rig.agent.forks(), 1);
+    assert!(rig.central.registrations().is_empty());
 }

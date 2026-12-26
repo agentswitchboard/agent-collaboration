@@ -30,8 +30,16 @@ pub enum ReadContractVersionError {
 }
 
 impl ReadContractVersion {
-    /// The first published read contract.
-    pub const FIRST: Self = Self(NonZeroU32::MIN);
+    pub const V1: Self = Self(NonZeroU32::MIN);
+    pub const V2: Self = Self(NonZeroU32::MIN.saturating_add(1));
+    /// Version sent by the Router's own calls and published examples.
+    pub const SERVED: Self = Self::V2;
+
+    /// The Router and terminal client roll out independently for this release.
+    #[must_use]
+    pub const fn is_served(self) -> bool {
+        matches!(self, Self::V1 | Self::V2)
+    }
 
     #[must_use]
     pub const fn get(self) -> u32 {

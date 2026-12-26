@@ -27,26 +27,24 @@ fn hit() -> SearchHitRef {
 
 #[test]
 fn inspect_names_the_address_and_reports_live_or_saved() {
-    let request = format!(r#"{{"address":{ADDRESS},"readVersion":1}}"#);
+    let inspect_with_version =
+        |version: &str| format!(r#"{{"address":{ADDRESS},"readVersion":{version}}}"#);
+    let request = inspect_with_version("2");
     assert_literal(
         &request,
         &InspectRequest {
             address: address(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         },
     );
+    assert_wire_refused::<InspectRequest>(&inspect_with_version("0"), "readVersion", "positive");
     assert_wire_refused::<InspectRequest>(
-        &request.replace(":1}", ":0}"),
-        "readVersion",
-        "positive",
-    );
-    assert_wire_refused::<InspectRequest>(
-        &request.replace(":1}", ":4294967296}"),
+        &inspect_with_version("4294967296"),
         "readVersion",
         &ReadContractVersionError::OutOfRange.to_string(),
     );
     assert_wire_refused::<InspectRequest>(
-        &request.replace(":1}", r#":"1"}"#),
+        &inspect_with_version(r#""1""#),
         "readVersion",
         "invalid type",
     );
@@ -105,7 +103,7 @@ fn page_selectors_are_closed_and_cursors_are_places() {
         ),
     ] {
         let request = format!(
-            r#"{{"address":{ADDRESS},"selector":{selector},"limit":64,"maxBytes":524288,"readVersion":1}}"#
+            r#"{{"address":{ADDRESS},"selector":{selector},"limit":64,"maxBytes":524288,"readVersion":2}}"#
         );
         assert_literal(
             &request,
@@ -114,7 +112,7 @@ fn page_selectors_are_closed_and_cursors_are_places() {
                 selector: expected,
                 limit: 64.try_into().unwrap(),
                 max_bytes: 524_288.try_into().unwrap(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         );
         assert_wire_refused::<PageRequest>(
@@ -288,7 +286,7 @@ fn a_page_refuses_a_reused_or_out_of_order_item_place() {
 #[test]
 fn search_spans_one_machine_and_ends_without_naming_a_session() {
     let first = format!(
-        r#"{{"machineId":"{MACHINE_ID}","selector":{{"kind":"words","words":"deploy failed"}},"limit":50,"readVersion":1}}"#
+        r#"{{"machineId":"{MACHINE_ID}","selector":{{"kind":"words","words":"deploy failed"}},"limit":50,"readVersion":2}}"#
     );
     assert_literal(
         &first,
@@ -298,11 +296,11 @@ fn search_spans_one_machine_and_ends_without_naming_a_session() {
                 words: "deploy failed".parse().unwrap(),
             },
             limit: 50.try_into().unwrap(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         },
     );
     let next = format!(
-        r#"{{"machineId":"{MACHINE_ID}","selector":{{"kind":"next","resultId":"{RESULT_ID}","fromHit":50}},"limit":50,"readVersion":1}}"#
+        r#"{{"machineId":"{MACHINE_ID}","selector":{{"kind":"next","resultId":"{RESULT_ID}","fromHit":50}},"limit":50,"readVersion":2}}"#
     );
     let decoded: SearchRequest = serde_json::from_str(&next).unwrap();
     assert_eq!(serde_json::to_string(&decoded).unwrap(), next);
@@ -432,7 +430,7 @@ fn page_around_carries_the_exact_revision_of_the_chosen_hit() {
         },
         limit: 64.try_into().unwrap(),
         max_bytes: 524_288.try_into().unwrap(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     let at_40 = serde_json::to_string(&around(40)).unwrap();
     let at_41 = serde_json::to_string(&around(41)).unwrap();
@@ -440,7 +438,7 @@ fn page_around_carries_the_exact_revision_of_the_chosen_hit() {
     assert_eq!(
         at_40,
         format!(
-            r#"{{"address":{ADDRESS},"selector":{{"kind":"around","target":{HIT}}},"limit":64,"maxBytes":524288,"readVersion":1}}"#
+            r#"{{"address":{ADDRESS},"selector":{{"kind":"around","target":{HIT}}},"limit":64,"maxBytes":524288,"readVersion":2}}"#
         )
     );
     assert_eq!(
@@ -460,13 +458,13 @@ fn page_around_carries_the_exact_revision_of_the_chosen_hit() {
 
 #[test]
 fn waiting_approvals_keep_the_log_apart_from_the_authority() {
-    let request = format!(r#"{{"address":{ADDRESS},"pinId":"{PIN_ID}","readVersion":1}}"#);
+    let request = format!(r#"{{"address":{ADDRESS},"pinId":"{PIN_ID}","readVersion":2}}"#);
     assert_literal(
         &request,
         &WaitingApprovalsRequest {
             address: address(),
             pin_id: PIN_ID.parse().unwrap(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         },
     );
 

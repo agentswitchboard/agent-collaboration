@@ -55,6 +55,10 @@ wire_string_enum! {
 wire_enum! {
     /// How a command was decided.
     pub enum CommandEnding {
+        CompactionStarted { event_number: u64, turn_id: TurnId },
+        Closed { event_number: u64 },
+        Reopened { event_number: u64 },
+        Archived { event_number: u64 },
         /// Saved as received; it acts at once (R61).
         Received { event_number: u64 },
         /// Saved in the waiting list (R66).
@@ -208,6 +212,8 @@ wire_enum! {
             standing: RequestStanding,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refusal: Option<CommandRefusalCode>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            waiting_reason: Option<switchboard_session_payloads::WaitingReason>,
         },
         /// No receipt; final. The request id is now retired and refused forever.
         NotAdmitted {

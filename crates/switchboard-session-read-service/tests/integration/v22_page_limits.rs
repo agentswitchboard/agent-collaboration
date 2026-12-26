@@ -42,6 +42,7 @@ async fn the_sixty_fifth_pin_is_refused_until_a_connection_drops() {
                 (
                     WaitingPromptState::Queued,
                     CommandEvent::QueuePaused {
+                        waiting_reason: None,
                         reason: QueuePauseReason::UserInterrupt,
                     },
                 )
@@ -97,7 +98,7 @@ async fn page(
                 selector,
                 limit: limit(5000),
                 max_bytes: limit(bytes),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

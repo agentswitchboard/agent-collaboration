@@ -313,6 +313,7 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 assert!(rig.agent.answered_all());
                 if twice {
                     park(&mut pastes);
+                    rig.service.dispatch_waiting(&session.key).await;
                 } else {
                     start_next(&mut pastes);
                 }

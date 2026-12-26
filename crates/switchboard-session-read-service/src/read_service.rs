@@ -20,6 +20,18 @@ impl SessionReadService {
         }
     }
 
+    #[must_use]
+    pub fn with_waiting_reasons(
+        parts: ReadServiceParts,
+        waits: Option<Arc<dyn crate::WaitingReasonPort>>,
+    ) -> Self {
+        let mut core = ReadCore::new(parts);
+        core.waits = waits;
+        Self {
+            core: Arc::new(core),
+        }
+    }
+
     /// A new reader connection; its pins go when it drops.
     #[must_use]
     pub fn connect(&self) -> ReadConnection {

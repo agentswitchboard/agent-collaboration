@@ -326,7 +326,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
     let address = stack.address_of(&session_id);
     let page_request = json!(PageRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         selector: PageSelector::Newest,
         limit: 64.try_into().expect("limit"),
         max_bytes: (512_u32 * 1024).try_into().expect("bytes")
@@ -354,7 +354,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
     if !initial.items.iter().any(|item| answers(item, FIRST)) {
         let drain = json!(FollowRequest {
             address: address.clone(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             start: FollowStart::AfterPage {
                 history_id: initial.history_id.clone(),
                 as_of: initial.as_of
@@ -386,7 +386,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
     let first = one_reply(&initial.items, FIRST);
     let follow = json!(FollowRequest {
         address,
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("budget")
     });
@@ -437,6 +437,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
             FollowFrame::OpenText { item_id, .. } | FollowFrame::TextAddition { item_id, .. } => {
                 assert_ne!(item_id, first.id)
             }
+            FollowFrame::WaitingListChanged { .. } => {}
             FollowFrame::Baseline { .. } => panic!("duplicate baseline"),
             FollowFrame::End { .. } | FollowFrame::Event { .. } => panic!("lost durable follow"),
         }

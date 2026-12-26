@@ -12,6 +12,7 @@ const PREVIEW_MAX_BYTES: usize = 256;
 
 pub(crate) fn summary(entry: &WaitingEntry) -> Result<WaitingPromptSummary, SessionLogStoreError> {
     Ok(WaitingPromptSummary {
+        reason: entry.hold_reason,
         request_id: entry.request_id.clone(),
         version: NonZeroU32::new(entry.version)
             .ok_or(SessionLogStoreError::InvalidRow("entry_version"))?,
@@ -19,7 +20,18 @@ pub(crate) fn summary(entry: &WaitingEntry) -> Result<WaitingPromptSummary, Sess
             .ok_or(SessionLogStoreError::InvalidRow("queue_order"))?,
         state: match entry.state {
             WaitingState::Queued => WaitingPromptState::Queued,
-            WaitingState::Paused => WaitingPromptState::Paused,
+            WaitingState::Paused => match entry.hold_reason {
+                Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent) => {
+                    WaitingPromptState::MayHaveBeenSent
+                }
+                Some(reason)
+                    if reason.kind()
+                        == switchboard_session_payloads::WaitingReasonKind::CannotBeSent =>
+                {
+                    WaitingPromptState::CannotBeSent
+                }
+                _ => WaitingPromptState::Paused,
+            },
         },
         preview: preview(&entry.prompt.parts),
         display_alias: entry

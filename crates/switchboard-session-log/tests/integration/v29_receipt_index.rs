@@ -180,6 +180,7 @@ async fn a_receipt_its_sender_and_a_queued_prompt_are_never_found_by_search() {
         &key,
         &request(1),
         command(CommandEvent::Queued {
+            waiting_reason: None,
             receipt: receipt("narwhal waits in the queue"),
             queue_order: 1,
             state: WaitingState::Queued,
@@ -245,6 +246,7 @@ async fn a_body_is_read_by_range_released_after_its_prompt_ends_and_swept_when_u
         &key,
         &request(1),
         command(CommandEvent::Queued {
+            waiting_reason: None,
             receipt: receipt("long"),
             queue_order: 1,
             state: WaitingState::Queued,
@@ -307,7 +309,7 @@ async fn a_body_is_read_by_range_released_after_its_prompt_ends_and_swept_when_u
 }
 
 #[tokio::test]
-async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_returns() {
+async fn a_restart_pauses_waiting_prompts_once_and_never_requeues_a_claim() {
     let folder = tempfile::tempdir().expect("temp folder");
     let mut store = open_store(folder.path()).await;
     let key = add_session(&mut store, "restart").await;
@@ -317,6 +319,7 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
             &key,
             &request(index),
             command(CommandEvent::Queued {
+                waiting_reason: None,
                 receipt: receipt("wait"),
                 queue_order: index,
                 state: WaitingState::Queued,
@@ -340,6 +343,7 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
     let first = store.repair_open_work(AT_MS).await.expect("repair");
     assert_eq!(first.paused_sessions, 1);
     let expected = vec![
+        (request(1), 5, WaitingState::Paused),
         (request(2), 2, WaitingState::Paused),
         (request(3), 2, WaitingState::Paused),
     ];
@@ -354,7 +358,11 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
             .await
             .expect("rebuild"),
     ] {
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[0].hold_reason,
+            Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+        );
         assert!(entries.iter().all(|entry| entry.authority == authority()));
     }
     let second = store.repair_open_work(AT_MS).await.expect("second repair");
@@ -371,14 +379,24 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
     assert_eq!(
         stored.state,
         CommandReceiptState::Claimed,
-        "a claimed request never goes back to waiting"
+        "a claim remains uncertain while its text can be taken back"
     );
+    let placement = command(CommandEvent::Placed {
+        turn_id: "confirmed".parse().unwrap(),
+        item_id: "placed-later".parse().unwrap(),
+    });
+    save(&mut store, &key, &request(1), placement)
+        .await
+        .expect("later confirmation");
+    assert_eq!(waiting(&mut store, &key).await, expected[1..]);
+    assert_eq!(rebuilt(&mut store, &key).await, expected[1..]);
     assert_eq!(
         save(
             &mut store,
             &key,
             "",
             command(CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt
             })
         )
@@ -500,6 +518,7 @@ fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
                         &key,
                         &id,
                         command(CommandEvent::Queued {
+                            waiting_reason: None,
                             receipt: receipt("generated"),
                             queue_order: order,
                             state: if paused {
@@ -562,6 +581,7 @@ fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
                         &key,
                         "",
                         command(CommandEvent::QueuePaused {
+                            waiting_reason: None,
                             reason: QueuePauseReason::UserInterrupt,
                         }),
                     )

@@ -364,6 +364,7 @@ fn event_examples() -> Vec<SessionEvent> {
         for kind in [QueueCapability::Native, QueueCapability::Router] {
             examples.push(SessionEvent::CapabilitiesChanged {
                 capabilities: CapabilityReport {
+                    fork: false,
                     queue: Some(QueueSupport {
                         kind,
                         can_cancel: true,

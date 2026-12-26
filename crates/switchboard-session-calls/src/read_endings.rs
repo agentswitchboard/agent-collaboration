@@ -87,6 +87,8 @@ wire_string_enum! {
         /// It waits until someone sends it or resumes the queue: after a stop (D37), after a
         /// restart (D35), or while Central cannot be asked (R70).
         Paused,
+        CannotBeSent,
+        MayHaveBeenSent,
     }
 }
 
@@ -98,6 +100,8 @@ wire_object! {
         pub version: NonZeroU32,
         pub order: NonZeroU32,
         pub state: WaitingPromptState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub reason: Option<switchboard_session_payloads::WaitingReason>,
         pub preview: BoundedText,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub display_alias: Option<String>,
@@ -117,6 +121,8 @@ pub enum SessionCallResponse<Body> {
     Ok {
         address: SessionReadAddress,
         waiting_prompts: Vec<WaitingPromptSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unreadable_waiting: Option<NonZeroU32>,
         body: Body,
     },
     /// The call was authorized but named something inside the session the Router cannot answer.
@@ -143,6 +149,8 @@ impl<'de, Body: Deserialize<'de>> Deserialize<'de> for SessionCallResponse<Body>
             Ok {
                 address: SessionReadAddress,
                 waiting_prompts: Vec<WaitingPromptSummary>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                unreadable_waiting: Option<NonZeroU32>,
                 body: Body,
             },
             TargetError {
@@ -161,10 +169,12 @@ impl<'de, Body: Deserialize<'de>> Deserialize<'de> for SessionCallResponse<Body>
             Wire::Ok {
                 address,
                 waiting_prompts,
+                unreadable_waiting,
                 body,
             } => Self::Ok {
                 address,
                 waiting_prompts,
+                unreadable_waiting,
                 body,
             },
             Wire::TargetError { address, error } => Self::TargetError { address, error },

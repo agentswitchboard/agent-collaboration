@@ -142,11 +142,40 @@ struct EffectAgent {
 }
 
 impl CommandAgentPort for EffectAgent {
+    fn compact_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _turn: &'a TurnId,
+        _sender: switchboard_session_command_service::CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        Box::pin(std::future::ready(
+            switchboard_session_command_service::CompactOutcome::Unsupported,
+        ))
+    }
+    fn save_control<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        _: switchboard_session_command_service::SessionControl,
+    ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
+        Box::pin(std::future::ready(
+            switchboard_session_command_service::ControlOutcome::Lost,
+        ))
+    }
     fn check_saved_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,
-    ) -> PortCall<'call, Result<(), switchboard_session_payloads::CommandRefusalCode>> {
-        Box::pin(std::future::ready(Ok(())))
+        _: switchboard_session_command_service::SavedSessionCommand,
+    ) -> PortCall<
+        'call,
+        Result<
+            (switchboard_session_command_service::SavedAdmission, u64),
+            switchboard_session_payloads::CommandRefusalCode,
+        >,
+    > {
+        Box::pin(std::future::ready(Ok((
+            switchboard_session_command_service::SavedAdmission::Allowed,
+            0,
+        ))))
     }
 
     fn live_state<'call>(
@@ -159,10 +188,11 @@ impl CommandAgentPort for EffectAgent {
                 last_ended: None,
                 loaded: true,
                 turn: running.map_or(AgentTurn::Idle, AgentTurn::Running),
-                capabilities: AgentCapabilities {
+                capabilities: Some(AgentCapabilities {
                     steer: true,
                     fork: true,
-                },
+                    compact: false,
+                }),
             })
         })
     }
@@ -226,6 +256,7 @@ impl CommandAgentPort for EffectAgent {
 
     fn fork_session<'call>(
         &'call self,
+        _person: &'call workspace_ids::PersonId,
         _session: &'call SessionLogKey,
         _cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
@@ -241,6 +272,17 @@ impl CommandAgentPort for EffectAgent {
 struct EffectCentral;
 
 impl CentralSessionCommandPort for EffectCentral {
+    fn end_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _generation: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
+    {
+        Box::pin(std::future::ready(Err(CentralRefused(
+            "end unavailable".into(),
+        ))))
+    }
+
     fn publish_title<'call>(
         &'call self,
         _session: &'call SessionLogKey,
@@ -250,15 +292,17 @@ impl CentralSessionCommandPort for EffectCentral {
         Box::pin(async { Ok(()) })
     }
 
-    fn register_forked_session<'call>(
+    fn fork_binding<'call>(
         &'call self,
         _child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
         effect("register");
         Box::pin(async {
-            Ok("01a22cde-9655-7901-9dfd-3bd58f3b3001"
-                .parse()
-                .expect("central id"))
+            Ok(Some(
+                "01a22cde-9655-7901-9dfd-3bd58f3b3001"
+                    .parse()
+                    .expect("central id"),
+            ))
         })
     }
 }
@@ -266,6 +310,15 @@ impl CentralSessionCommandPort for EffectCentral {
 struct OneSession(BTreeMap<SessionId, SessionDirectoryEntry>);
 
 impl ReadSessionDirectory for OneSession {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,
@@ -292,7 +345,7 @@ fn command(address: &SessionReadAddress, number: u64, action: CommandAction) -> 
     let request_id = request_id(number);
     CommandRequest {
         address: address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         display_alias: Some(format!("row-{request_id}")),
         request_id,
         sender_sequence: None,
@@ -507,6 +560,7 @@ impl ChildRun<'_> {
                 self.submit(1, action).await;
             }
             "fork" => {
+                save_cuts::open_save(save_cuts::CLAIM_SAVE);
                 let action = CommandAction::ForkSession { cut_item_id: None };
                 self.submit(1, action).await;
             }
@@ -561,117 +615,6 @@ impl ChildRun<'_> {
     }
 }
 
-fn text(words: &str) -> Vec<PromptPart> {
-    vec![PromptPart::Text {
-        text: words.to_owned(),
-    }]
-}
-
-/// Queues request 1 behind the running turn; the version its answer names.
-async fn queue_waits(
-    service: &SessionCommandService,
-    sender: &switchboard_session_ports::VerifiedReadPrincipal,
-    address: &SessionReadAddress,
-) -> NonZeroU32 {
-    let action = CommandAction::QueuePrompt {
-        parts: text("waits"),
-        settings: PromptSettings::unchanged(),
-    };
-    match service
-        .submit_command(sender, command(address, 1, action))
-        .await
-    {
-        CommandResponse::Answered {
-            ending: CommandEnding::Queued { version, .. },
-            ..
-        } => version,
-        other => panic!("request 1 waits behind the running turn: {other:?}"),
-    }
-}
-
-/// Asks what happened to request 1 as many times as the parent says, forcing each answer's
-/// standing to the answers file.
-async fn ask(
-    service: &SessionCommandService,
-    sender: &switchboard_session_ports::VerifiedReadPrincipal,
-    address: &SessionReadAddress,
-) {
-    let questions: usize = std::env::var("COMMAND_CHILD_QUESTIONS")
-        .expect("questions")
-        .parse()
-        .expect("a count");
-    for _ in 0..questions {
-        let answer = service
-            .query_request_status(
-                sender,
-                RequestStatusRequest {
-                    address: address.clone(),
-                    read_version: ReadContractVersion::FIRST,
-                    request_id: request_id(1),
-                },
-            )
-            .await;
-        let line = match answer {
-            RequestStatusResponse::Answered {
-                outcome: RequestStatusOutcome::OnRecord { standing, .. },
-                ..
-            } => format!("{standing:?}"),
-            other => format!("{other:?}"),
-        };
-        append_forced("COMMAND_CHILD_ANSWERS", &line);
-    }
-}
-
-async fn stage(
-    service: &SessionCommandService,
-    sender: &switchboard_session_ports::VerifiedReadPrincipal,
-    address: &SessionReadAddress,
-) {
-    const BODY: &str = "a pasted log, sent in pieces";
-    let begun = service
-        .begin_stage(
-            sender,
-            BeginStageRequest {
-                address: address.clone(),
-                read_version: ReadContractVersion::FIRST,
-                request_id: request_id(1),
-                display_alias: None,
-                sender_sequence: None,
-                expires_at_ms: u64::try_from(START_MS).expect("start") + 3_600_000,
-                verb: StagedVerb::Auto,
-                settings: PromptSettings::unchanged(),
-                encoded_len: NonZeroU64::new(u64::try_from(BODY.len()).expect("len"))
-                    .expect("positive"),
-                sha256_hex: sha256_hex(BODY.as_bytes()),
-                media_type: "text/plain".into(),
-                name: "paste.txt".into(),
-                is_text: true,
-            },
-        )
-        .await;
-    let StageResponse::Staging { stage_id, .. } = begun else {
-        panic!("staging: {begun:?}");
-    };
-    service
-        .append_stage_piece(
-            sender,
-            AppendStagePieceRequest {
-                address: address.clone(),
-                read_version: ReadContractVersion::FIRST,
-                stage_id: stage_id.clone(),
-                offset: 0,
-                piece: BODY.into(),
-            },
-        )
-        .await;
-    service
-        .finalize_stage(
-            sender,
-            FinalizeStageRequest {
-                address: address.clone(),
-                read_version: ReadContractVersion::FIRST,
-                stage_id,
-            },
-        )
-        .await;
-}
+#[path = "session_command_child/command_scenarios.rs"]
+mod command_scenarios;
+use command_scenarios::{ask, queue_waits, stage, text};

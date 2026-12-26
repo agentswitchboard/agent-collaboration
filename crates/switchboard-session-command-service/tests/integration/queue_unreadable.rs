@@ -290,3 +290,100 @@ async fn missing_event_counts_towards_the_cap_and_the_session_still_opens() {
     assert_eq!(capture.waiting, rows.entries);
     assert_eq!(capture.unreadable_request_ids, rows.unreadable_request_ids);
 }
+
+#[tokio::test]
+async fn refused_close_releases_only_the_two_readable_prompts() {
+    use switchboard_session_command_service::ControlOutcome;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("refused-close", Some(&shared)).await;
+    rig.agent.begin_turn(turn("busy"));
+    let first = enqueue(&rig, &session, "first").await;
+    let bad = enqueue(&rig, &session, "bad").await;
+    let last = enqueue(&rig, &session, "last").await;
+    damage(&rig, &bad, Damage::Body).await;
+    *rig.agent.daily.close.lock().expect("close") = Some(ControlOutcome::Refused(
+        switchboard_session_payloads::CommandRefusalCode::PermissionWithdrawn,
+    ));
+    assert!(matches!(
+        issue(&rig, &session, CommandAction::CloseSession).await,
+        CommandEnding::Refused {
+            reason: CommandRefusalCode::PermissionWithdrawn,
+            ..
+        }
+    ));
+    let sender = driver(person(1), &shared);
+    assert!(matches!(
+        rig.outcome(&sender, &session, &bad).await,
+        RequestStatusOutcome::OnRecord {
+            standing: RequestStanding::Paused,
+            ..
+        }
+    ));
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&first), 1);
+    assert_eq!(rig.agent.prompt_calls_for(&last), 0);
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&last), 1);
+    assert_eq!(rig.agent.prompt_calls_for(&bad), 0);
+}
+
+#[tokio::test]
+async fn close_parks_even_a_queue_with_only_one_unreadable_entry() {
+    let rig = Rig::open().await;
+    let session = rig.add_session("damaged-close", Some(&workspace(1))).await;
+    let busy = turn("busy");
+    rig.agent.begin_turn(busy.clone());
+    let bad = enqueue(&rig, &session, "broken").await;
+    damage(&rig, &bad, Damage::Body).await;
+    assert!(matches!(
+        issue(&rig, &session, CommandAction::CloseSession).await,
+        CommandEnding::Closed { .. }
+    ));
+    let rows = rig
+        .writer
+        .waiting_prompts(&session.key)
+        .await
+        .expect("waiting");
+    assert_eq!(rows.unreadable_request_ids, [bad.to_string()]);
+    assert!(rows.has_paused && !rows.has_queued);
+    let before = rig.newest(&session).await;
+    rig.service.turn_ended(&session.key, &busy).await;
+    assert_eq!(rig.newest(&session).await, before);
+    assert_eq!(rig.agent.prompt_calls_for(&bad), 0);
+}
+
+#[tokio::test]
+async fn archive_ends_both_neighbours_and_the_unreadable_entry() {
+    for fault in [Damage::Body, Damage::Order] {
+        let rig = Rig::open().await;
+        let session = rig.add_session("archive", Some(&workspace(1))).await;
+        rig.agent.begin_turn(turn("busy"));
+        let first = enqueue(&rig, &session, "first").await;
+        let bad = enqueue(&rig, &session, "bad").await;
+        let last = enqueue(&rig, &session, "last").await;
+        damage(&rig, &bad, fault).await;
+        assert!(matches!(
+            issue(&rig, &session, CommandAction::ArchiveSession).await,
+            CommandEnding::Archived { .. }
+        ));
+        assert_eq!(
+            rig.writer
+                .waiting_prompts(&session.key)
+                .await
+                .expect("waiting")
+                .entry_count(),
+            0
+        );
+        for id in [first, bad, last] {
+            let receipt = rig
+                .writer
+                .receipt(&session.key, id.as_str())
+                .await
+                .expect("read")
+                .expect("receipt");
+            assert_eq!(receipt.refusal, Some(CommandRefusalCode::SessionArchived));
+            assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+        }
+    }
+}
