@@ -232,3 +232,19 @@ fn native_auto_receives_directories_without_router_hooks() {
         ),
     );
 }
+
+#[test]
+fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
+    use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};
+    let behavior = ClaudeAcpBehavior::new(ClaudeSkillSource::Unavailable(
+        SkillSourceError::UnestablishedClassification,
+    ));
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.no_answer_carrier(ask)),
+        [
+            NoAnswerCarrier::ErrorCarriesReason,
+            NoAnswerCarrier::CancelledThenMessage
+        ],
+    );
+}

@@ -171,7 +171,10 @@ fn setup_case(
         policy,
         CancellationToken::new(),
     );
-    bindings.attach_approval_custody(attachment);
+    bindings.attach_approval_custody(
+        attachment,
+        crate::approval_bridge::NoAnswerCarriers::of(&crate::test_behavior::TestProviderBehavior),
+    );
     let scope = bindings
         .approval_custody()
         .ok_or_else(|| "missing attached custody scope".to_owned())?;

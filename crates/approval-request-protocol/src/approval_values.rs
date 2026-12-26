@@ -5,6 +5,8 @@ pub const TITLE_MAX_CHARACTERS: usize = 200;
 pub const DESCRIPTION_MAX_CHARACTERS: usize = 2_000;
 pub const SUBJECT_MAX_CHARACTERS: usize = 500;
 pub const LABEL_MAX_CHARACTERS: usize = 200;
+/// How long an approval request waits for an answer.
+pub const APPROVAL_WINDOW_HOURS: i64 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidApprovalText {
@@ -186,7 +188,7 @@ pub enum InvalidApprovalWindow {
 impl ApprovalWindow {
     pub fn from_first_save(raised_at: CentralTime) -> Result<Self, InvalidApprovalWindow> {
         let deadline = raised_at
-            .checked_add_signed(chrono::Duration::hours(1))
+            .checked_add_signed(chrono::Duration::hours(APPROVAL_WINDOW_HOURS))
             .ok_or(InvalidApprovalWindow::DeadlineOutOfRange)?;
         Ok(Self(ApprovalWindowFields {
             raised_at,

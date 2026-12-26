@@ -16,7 +16,10 @@ pub(super) use agent_fixture::{
     NoopSink, PlainBehavior, RefusalPolicy, ScriptedAgent, WirePayloads,
 };
 
-use acp_client_runtime::{AgentSessionClient, approval_bridge::AcpApprovalCustodyAttachment};
+use acp_client_runtime::{
+    AgentSessionClient, approval_bridge::AcpApprovalCustodyAttachment,
+    approval_bridge_support::RecordedUnansweredAsks,
+};
 use approval_request_protocol::{
     ApprovalListFilter, ApprovalListReply, ApprovalReadReply, RequestSummary,
 };
@@ -301,7 +304,9 @@ impl JoinedApprovalStack {
         SessionOwnerApprovalBindings<SessionRef>,
         AcpApprovalCustodyAttachment,
     ) {
-        let endpoint_attachment = core.acp_attachment.for_endpoint();
+        let endpoint_attachment = core
+            .acp_attachment
+            .for_endpoint(Arc::new(RecordedUnansweredAsks::default()));
         let reg = endpoint_attachment.clone();
         let ret = endpoint_attachment.clone();
         let bindings = SessionOwnerApprovalBindings::new(
