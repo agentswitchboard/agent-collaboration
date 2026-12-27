@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.1.265
+## 0.1.269
 
 **The skill comes with the Router**
 
@@ -11,6 +11,27 @@
 - Chats that are open keep the text that they have read.
 
 **No change** at Central or in stored data. To go back, run `agent-collaboration skill remove` first, then install the version before.
+
+## 0.1.268
+
+**Approvals**
+
+- An approval wakes a Lead that is asleep. When an agent asks for permission and its Lead is not loaded, for example after a restart of the Router, the Router loads the Lead and gives it one prompt with everything that waits. Before, the agent waited an hour and was refused. (#743)
+- A Lead that you closed or archived stays closed and is not asked. A Lead whose terminal window is closed, and a Codex thread that Codex has not loaded, cannot be started by the Router; open it again to answer. (#743)
+- When the Lead cannot be loaded at once, the Router tries again for up to an hour. (#743)
+- A Lead in a Claude terminal gets approval requests. Before, the Router asked Codex first, took its "I do not know this session" for a failure, and never asked the terminal. (#743)
+
+**Only for the Macs.** Nothing changes at Central, nothing stored changes. The order of installation of 0.1.259 still holds: Central and the website first.
+
+## 0.1.267
+
+**Questions from agents**
+
+- An agent can ask for a number, or for a text with a rule such as "at most 20 characters". You see the rule in words and answer. Before, the whole question was refused, nobody was asked, and the agent's turn was cancelled. (#746)
+- When your answer does not fit the rule, the agent gets the rule and your answer and can ask again. (#746)
+- When a question cannot be shown, the agent is told why and goes on working. (#746)
+
+**Only for the Macs.** Nothing changes at Central or on the website, nothing stored changes. The order of installation of 0.1.259 still holds.
 
 ## 0.1.262
 

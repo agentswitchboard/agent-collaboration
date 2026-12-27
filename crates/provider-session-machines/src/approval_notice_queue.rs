@@ -44,8 +44,14 @@ impl<Id> Default for NoticeBatch<Id> {
 }
 
 impl<Id: Eq> NoticeBatch<Id> {
+    /// Builds a batch from already-deduplicated arrival-ordered ids and an `overflowed` flag.
+    #[must_use]
+    pub fn from_parts(ids: Vec<Id>, overflowed: bool) -> Self {
+        Self { ids, overflowed }
+    }
+
     /// Keeps `id` once; past the cap, only records that more arrived.
-    fn add(&mut self, id: Id) {
+    pub fn add(&mut self, id: Id) {
         if self.ids.contains(&id) {
             return;
         }
@@ -57,7 +63,7 @@ impl<Id: Eq> NoticeBatch<Id> {
     }
 
     /// `self` first, then `later`, deduplicated inside the cap.
-    fn merge(mut self, later: Self) -> Self {
+    pub fn merge(mut self, later: Self) -> Self {
         self.overflowed |= later.overflowed;
         for id in later.ids {
             self.add(id);
@@ -66,13 +72,17 @@ impl<Id: Eq> NoticeBatch<Id> {
     }
 
     /// Drops every id `settled` names; whether more arrived stays as it was.
-    fn remove_settled(&mut self, settled: &Self) {
+    pub fn remove_settled(&mut self, settled: &Self) {
         self.ids.retain(|id| !settled.ids.contains(id));
     }
 
     /// Only name ids for which this submission owns the handover.
     pub fn retain_ids(&mut self, allow: impl FnMut(&Id) -> bool) {
         self.ids.retain(allow);
+    }
+
+    pub fn contains(&self, id: &Id) -> bool {
+        self.ids.contains(id)
     }
 
     pub fn ids(&self) -> &[Id] {
@@ -83,7 +93,7 @@ impl<Id: Eq> NoticeBatch<Id> {
         self.overflowed
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.ids.is_empty() && !self.overflowed
     }
 }
@@ -170,6 +180,41 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         retained
     }
 
+    /// Keeps a whole `batch` (preserving its `overflowed` flag) for `run`, placing `batch`
+    /// ahead of any ids already pending on `run` while staying inside the 64-id cap. Returns
+    /// `Stale` without touching a later run's queue.
+    pub fn retain_batch(&mut self, key: &Key, run: Run, batch: NoticeBatch<Id>) -> Retained {
+        if batch.is_empty() {
+            return Retained::Joined;
+        }
+        let fresh = || SessionNotices {
+            run,
+            pending: NoticeBatch::default(),
+            draining: false,
+        };
+        let (session, retained) = match self.sessions.get_mut(key) {
+            Some(session) if session.run == run => (session, Retained::Joined),
+            Some(session) if session.run > run => return Retained::Stale,
+            Some(session) => {
+                *session = fresh();
+                (session, Retained::StartedQueue)
+            }
+            None => (
+                self.sessions.entry(key.clone()).or_insert_with(fresh),
+                Retained::StartedQueue,
+            ),
+        };
+        let existing = std::mem::take(&mut session.pending);
+        session.pending = batch.merge(existing);
+        retained
+    }
+
+    pub fn has_later_run(&self, key: &Key, run: Run) -> bool {
+        self.sessions
+            .get(key)
+            .is_some_and(|session| session.run > run)
+    }
+
     pub fn holds(&self, key: &Key, run: Run, id: &Id) -> bool {
         self.sessions
             .get(key)
@@ -227,15 +272,20 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         }
     }
 
-    /// Drops `run`'s queue once that run is gone; a later run's queue stays.
-    pub fn discard(&mut self, key: &Key, run: Run) {
+    /// Drops `run`'s queue once that run is gone; a later run's queue stays. Returns any
+    /// non-empty pending batch that was dropped so the caller can log it.
+    pub fn discard(&mut self, key: &Key, run: Run) -> Option<NoticeBatch<Id>> {
         if self
             .sessions
             .get(key)
             .is_some_and(|session| session.run == run)
         {
-            self.sessions.remove(key);
+            let dropped = self.sessions.remove(key)?.pending;
+            if !dropped.is_empty() {
+                return Some(dropped);
+            }
         }
+        None
     }
 
     /// The ids waiting for `run`, not counting a batch out for draining.
