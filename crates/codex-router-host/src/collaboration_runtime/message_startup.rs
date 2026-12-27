@@ -101,17 +101,33 @@ pub(super) struct HostMessageServices {
     pub(super) session_commands: Option<super::session_command_composition::SessionCommandRuntime>,
 }
 
+pub(super) struct ScheduleExecutorInputs<'a> {
+    pub(super) store:
+        Option<&'a Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
+    pub(super) supervisor: Option<&'a Arc<crate::ExternalProviderSupervisor>>,
+    pub(super) route: Option<&'a Arc<crate::ProviderAcpDeliveryRoute>>,
+    pub(super) hub: Option<&'a Arc<switchboard_session_events::ProviderSessionEventHub>>,
+    pub(super) backend: collaboration_runtime::NativeControlBackend,
+    pub(super) holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    pub(super) clock: Arc<dyn RuntimeClock>,
+    pub(super) helper_turn_notifier:
+        collaboration_runtime::helper_turn_notifier::HelperTurnNotifier,
+}
+
 pub(super) fn schedule_executor(
-    store: Option<&Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
-    supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
-    route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
-    hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
-    backend: collaboration_runtime::NativeControlBackend,
-    holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
-    clock: Arc<dyn RuntimeClock>,
-    helper_turn_notifier: collaboration_runtime::helper_turn_notifier::HelperTurnNotifier,
+    inputs: ScheduleExecutorInputs<'_>,
 ) -> Arc<dyn ScheduleRunExecutionPort> {
     use crate::provider_schedule_delivery::{managed_schedule_runner, schedule_execution_port};
+    let ScheduleExecutorInputs {
+        store,
+        supervisor,
+        route,
+        hub,
+        backend,
+        holder,
+        clock,
+        helper_turn_notifier,
+    } = inputs;
     let managed =
         supervisor
             .zip(route)
@@ -433,7 +449,8 @@ pub(super) async fn start_message_services(
                     notice_credentials.clone(),
                     Arc::clone(&inventories.session_log),
                     inventories.helper_turn_notifier.stop_waiting_token(),
-                ),
+                )
+                .with_registration(Arc::downgrade(&inventories.registration)),
             );
             let task = tokio::spawn(inventories.helper_turn_inbox.into_task(ports).run());
             (Some(inventories.helper_turn_notifier), Some(task))

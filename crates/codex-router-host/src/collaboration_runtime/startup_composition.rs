@@ -604,14 +604,16 @@ impl CollaborationRuntime {
         #[cfg(any(test, feature = "runtime-test-support"))]
         let provider_test_hub = provider_session_hub.as_ref().map(std::sync::Arc::downgrade);
         let schedule_executor = super::message_startup::schedule_executor(
-            provider_store.as_ref(),
-            external_provider_supervisor.as_ref(),
-            provider_delivery_route.as_ref(),
-            provider_session_hub.as_ref(),
-            native_backend,
-            unmaterialized_threads.clone(),
-            worker_clock.clone(),
-            helper_turn_notifier.clone(),
+            super::message_startup::ScheduleExecutorInputs {
+                store: provider_store.as_ref(),
+                supervisor: external_provider_supervisor.as_ref(),
+                route: provider_delivery_route.as_ref(),
+                hub: provider_session_hub.as_ref(),
+                backend: native_backend,
+                holder: unmaterialized_threads.clone(),
+                clock: worker_clock.clone(),
+                helper_turn_notifier: helper_turn_notifier.clone(),
+            },
         );
         let command_hub = provider_session_hub.clone();
         drop(provider_session_hub);

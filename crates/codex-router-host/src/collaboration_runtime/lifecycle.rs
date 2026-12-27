@@ -26,6 +26,9 @@ impl CollaborationRuntime {
                 } => CollaborationFailure::TailnetExposure(failure),
             };
             self.manifest.take();
+            if let Some(notifier) = self.helper_turn_notifier.take() {
+                notifier.stop_for_router_shutdown();
+            }
             self.shutdown.cancel();
             let _retire = self.publication.admission_gate().retire();
             return failure;
@@ -43,6 +46,14 @@ impl CollaborationRuntime {
         // sessions and the message system that own custody stop first.
         let _approval_custody_until_the_log_stops = self.session_log.keep_approval_custody();
         self.manifest.take();
+        if let Some(notifier) = self.helper_turn_notifier.take() {
+            notifier.stop_for_router_shutdown();
+        }
+        // Finish writing cut-off notices while `interactive_admission`, `provider_store`,
+        // `registration`, and `message_system` are still alive so `WakeSessionProof` stays valid.
+        if let Some(task) = self.helper_turn_notifier_task.take() {
+            let _ = task.await;
+        }
         self.shutdown.cancel();
         // Retired before the registry is revoked: once `retire` resolves, no admission of
         // this runtime can write a token file or bind a token into the retired registry.
@@ -52,12 +63,6 @@ impl CollaborationRuntime {
         self.mcp_tokens.revoke_all();
         for cache_warm in std::mem::take(&mut self.provider_cache_warms) {
             cache_warm.shutdown().await;
-        }
-        if let Some(notifier) = self.helper_turn_notifier.take() {
-            notifier.stop_for_router_shutdown();
-        }
-        if let Some(task) = self.helper_turn_notifier_task.take() {
-            let _ = task.await;
         }
         self.harness_accounts.take();
         if let Some(system) = self.message_system.take() {

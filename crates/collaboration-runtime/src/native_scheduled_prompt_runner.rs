@@ -415,14 +415,22 @@ impl Attempt<'_> {
                 }
                 Err(kind) => {
                     if let Some(guard) = turn_guard.as_mut() {
-                        let reason = match kind {
-                            Failure::SessionEnded => TurnLostReason::ProviderRetired,
-                            Failure::TurnStopped
-                            | Failure::ApprovalUnavailable
-                            | Failure::ApprovalUnanswered
-                            | Failure::ProtocolViolation => TurnLostReason::ProviderTurnFailed,
+                        let outcome = match kind {
+                            Failure::TurnStopped => HelperTurnOutcome::Ended {
+                                stop_reason: StopReason::Cancelled,
+                                local_cause: None,
+                            },
+                            Failure::ApprovalUnavailable | Failure::ApprovalUnanswered => {
+                                HelperTurnOutcome::ApprovalUnavailable
+                            }
+                            Failure::SessionEnded => HelperTurnOutcome::Lost {
+                                reason: TurnLostReason::ProviderRetired,
+                            },
+                            Failure::ProtocolViolation => HelperTurnOutcome::Lost {
+                                reason: TurnLostReason::ProviderTurnFailed,
+                            },
                         };
-                        guard.finish(HelperTurnOutcome::Lost { reason });
+                        guard.finish(outcome);
                     }
                     if let Ok(summary) = native_failure_summary(kind).to_owned().try_into() {
                         self.reporter.report(Outcome::TurnFailed { summary }).await;
@@ -694,6 +702,10 @@ mod test_support {
 #[cfg(test)]
 #[path = "native_scheduled_prompt_runner_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "native_scheduled_prompt_notifier_test.rs"]
+mod notifier_tests;
 
 #[cfg(test)]
 #[path = "native_scheduled_prompt_runner_codex_app_server_test.rs"]

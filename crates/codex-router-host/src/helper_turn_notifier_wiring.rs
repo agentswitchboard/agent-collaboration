@@ -15,7 +15,7 @@ use collaboration_runtime::helper_turn_notifier::{
     HelperTurnNoticeWrite, HelperTurnNotifier, NotifierFuture,
 };
 use router_clock::RuntimeClock;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use switchboard_coordination_ports::message_tools::{
     DirectMessageWrite, MessageUnitPort, SessionId, SessionRef,
 };
@@ -23,6 +23,7 @@ use switchboard_message_system::{FrontRefusal, MessageFront};
 use switchboard_session_events::{
     ObservedTurnFact, RepairedTurn, SessionLogKey, SessionLogWriter, SessionTurnFactObserver,
 };
+use switchboard_session_registration::ProviderSessionRegistration;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -112,17 +113,38 @@ impl CodexPromptTurnObserver for CodexPromptTurnBridge {
     }
 }
 
-/// Feeds every open turn closed by `repair_open_work` at startup into the notifier.
+/// Feeds only the newest open turn closed by `repair_open_work` for each session into the
+/// notifier; any older repaired turns in the same session get one warning log line.
 pub(crate) fn feed_repaired_turns(notifier: &HelperTurnNotifier, turns: &[RepairedTurn]) {
-    for turn in turns {
+    let mut by_session: std::collections::BTreeMap<&str, Vec<(usize, &RepairedTurn)>> =
+        std::collections::BTreeMap::new();
+    for (index, turn) in turns.iter().enumerate() {
         let session_id = turn
             .session
             .hub_session()
             .map_or_else(|| turn.session.as_str(), |(_, _, session_id)| session_id);
+        by_session
+            .entry(session_id)
+            .or_default()
+            .push((index, turn));
+    }
+    for (session_id, mut session_turns) in by_session {
+        session_turns.sort_by_key(|(index, turn)| (turn.started_at_ms, *index));
+        let Some((_, newest)) = session_turns.pop() else {
+            continue;
+        };
+        for (_, older) in session_turns {
+            tracing::warn!(
+                helper_session = %session_id,
+                turn_id = %older.turn_id.as_str(),
+                started_at_ms = older.started_at_ms,
+                "skipping older repaired helper turn at startup; only newest repaired turn is notified"
+            );
+        }
         notifier.observe_restart_interrupted(
             session_id.to_owned(),
-            turn.turn_id.as_str().to_owned(),
-            turn.started_at_ms,
+            newest.turn_id.as_str().to_owned(),
+            newest.started_at_ms,
         );
     }
 }
@@ -131,6 +153,7 @@ pub(crate) fn feed_repaired_turns(notifier: &HelperTurnNotifier, turns: &[Repair
 /// `SessionLogWriter`, and `MessageFront` into `HelperTurnNotifierTask`.
 pub(crate) struct HostHelperTurnNoticePorts {
     store: Weak<Mutex<ProviderOperationStore>>,
+    registration: Option<Weak<OnceLock<ProviderSessionRegistration>>>,
     service_id: UuidIdentity,
     front: MessageFront,
     credentials: crate::external_provider_supervisor::NoticeCredentials,
@@ -149,12 +172,21 @@ impl HostHelperTurnNoticePorts {
     ) -> Self {
         Self {
             store,
+            registration: None,
             service_id,
             front,
             credentials,
             session_log,
             stop_waiting,
         }
+    }
+
+    pub(crate) fn with_registration(
+        mut self,
+        registration: Weak<OnceLock<ProviderSessionRegistration>>,
+    ) -> Self {
+        self.registration = Some(registration);
+        self
     }
 
     async fn wait_for_front_unless_stopping(&self, stopping: bool) {
@@ -165,6 +197,41 @@ impl HostHelperTurnNoticePorts {
             biased;
             () = self.stop_waiting.cancelled() => {}
             () = self.front.wait_until_settled() => {}
+        }
+    }
+
+    async fn wait_for_session_read_custody(
+        &self,
+        store: &Mutex<ProviderOperationStore>,
+        session_id: &str,
+        stopping: bool,
+    ) {
+        if stopping || self.stop_waiting.is_cancelled() {
+            return;
+        }
+        let Some(slot) = self.registration.as_ref().and_then(Weak::upgrade) else {
+            return;
+        };
+        let mut scope_changes = store.lock().await.subscribe_read_scope_changes();
+        loop {
+            if self.stop_waiting.is_cancelled() {
+                return;
+            }
+            let waiting = slot
+                .get()
+                .is_some_and(|reg| reg.is_session_waiting_for_startup_read_custody(session_id));
+            if !waiting {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = self.stop_waiting.cancelled() => return,
+                changed = scope_changes.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -180,6 +247,8 @@ impl HelperTurnNoticePorts for HostHelperTurnNoticePorts {
                 return HelperParentResolution::NotApplicable;
             };
             self.wait_for_front_unless_stopping(stopping).await;
+            self.wait_for_session_read_custody(&store, session_id, stopping)
+                .await;
             let machine_id = match self.front.forwarding_machine() {
                 Ok(machine) => machine,
                 Err(FrontRefusal::NotEnrolled | FrontRefusal::ShuttingDown) => {
@@ -273,3 +342,7 @@ impl HelperTurnNoticePorts for HostHelperTurnNoticePorts {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "helper_turn_notifier_wiring_test.rs"]
+mod tests;

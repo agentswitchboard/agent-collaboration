@@ -218,16 +218,22 @@ struct RecordingCodexTurnObserver {
 
 impl CodexPromptTurnObserver for RecordingCodexTurnObserver {
     fn observe_turn_started(&self, session_id: String, turn_id: String) {
-        self.started.lock().unwrap().push((session_id, turn_id));
-        self.on_started.notify_waiters();
+        self.started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((session_id, turn_id));
+        self.on_started.notify_one();
     }
 
     fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
-        self.ended.lock().unwrap().push(ended);
+        self.ended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(ended);
     }
 }
 
-fn permissive_native_schemas() -> Arc<NativePayloadSchemas> {
+fn permissive_native_schemas() -> Result<Arc<NativePayloadSchemas>, Box<dyn std::error::Error>> {
     let definitions: serde_json::Map<String, Value> = [
         "ThreadRead",
         "ThreadResume",
@@ -247,10 +253,11 @@ fn permissive_native_schemas() -> Arc<NativePayloadSchemas> {
     .collect();
     let bundle = NativeSchemaBundle::from_documents(BTreeMap::from([(
         "codex_app_server_protocol.schemas.json".to_owned(),
-        serde_json::to_vec(&json!({"definitions":{"v2":definitions,"ServerRequest":{"type":"object"},"ServerNotification":{"type":"object"}}})).unwrap(),
-    )]))
-    .unwrap();
-    Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap())
+        serde_json::to_vec(
+            &json!({"definitions":{"v2":definitions,"ServerRequest":{"type":"object"},"ServerNotification":{"type":"object"}}}),
+        )?,
+    )]))?;
+    Ok(Arc::new(NativePayloadSchemas::from_bundle(&bundle)?))
 }
 
 #[tokio::test]
@@ -271,7 +278,7 @@ async fn prompt_turn_observer_fires_once_with_session_turn_and_stop_reason() {
         ),
     ] {
         let mut catalog = AcpSchemaCatalog::load().unwrap();
-        let schemas = permissive_native_schemas();
+        let schemas = permissive_native_schemas().unwrap();
         let generation = serde_json::from_value(
             json!({"serviceEpoch":"00000000-0000-4000-8000-000000000001","generation":1}),
         )
@@ -398,12 +405,11 @@ async fn prompt_turn_observer_fires_once_with_session_turn_and_stop_reason() {
 async fn load_binding_for_task(
     connection: NativeProtocolConnection,
     schemas: Arc<NativePayloadSchemas>,
-) -> AcpSessionBinding {
-    let mut catalog = AcpSchemaCatalog::load().unwrap();
+) -> Result<AcpSessionBinding, Box<dyn std::error::Error>> {
+    let mut catalog = AcpSchemaCatalog::load()?;
     let generation = serde_json::from_value(
         json!({"serviceEpoch":"00000000-0000-4000-8000-000000000001","generation":1}),
-    )
-    .unwrap();
+    )?;
     let (session, _) = AcpSessionBinding::load_existing(
         &mut catalog,
         SessionSetupInputs {
@@ -418,16 +424,15 @@ async fn load_binding_for_task(
             params: json!({"sessionId":"thread-a","cwd":"/work","mcpServers":[]}),
         },
     )
-    .await
-    .unwrap();
-    session
+    .await?;
+    Ok(session)
 }
 
 #[tokio::test]
 async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_dispatched() {
     // 1. Retired mid-turn -> drop guard reports ProviderRetired once.
     {
-        let schemas = permissive_native_schemas();
+        let schemas = permissive_native_schemas().unwrap();
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
         let connection = NativeProtocolConnection::from_websocket(
             WebSocketStream::from_raw_socket(client, Role::Client, None).await,
@@ -459,7 +464,7 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             }
             let _ = socket.next().await;
         });
-        let session = load_binding_for_task(connection, schemas).await;
+        let session = load_binding_for_task(connection, schemas).await.unwrap();
         let observer = Arc::new(RecordingCodexTurnObserver::default());
         let (_cmd_tx, cmd_rx) = mpsc::channel(4);
         let (output, _out_rx) = bounded_acp_output(CancellationToken::new());
@@ -494,7 +499,7 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
 
     // 2. Cancel confirmed -> observer reports StopReason::Cancelled once.
     {
-        let schemas = permissive_native_schemas();
+        let schemas = permissive_native_schemas().unwrap();
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
         let connection = NativeProtocolConnection::from_websocket(
             WebSocketStream::from_raw_socket(client, Role::Client, None).await,
@@ -527,7 +532,7 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             }
             let _ = socket.next().await;
         });
-        let session = load_binding_for_task(connection, schemas).await;
+        let session = load_binding_for_task(connection, schemas).await.unwrap();
         let observer = Arc::new(RecordingCodexTurnObserver::default());
         let (cmd_tx, cmd_rx) = mpsc::channel(4);
         let (output, _out_rx) = bounded_acp_output(CancellationToken::new());
@@ -562,12 +567,13 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             }],
             "confirmed cancel must report Cancelled exactly once"
         );
+        drop(completion);
         backend.await.unwrap();
     }
 
     // 3. Cancel before dispatch ("notDispatched") -> neither start nor end is reported.
     {
-        let schemas = permissive_native_schemas();
+        let schemas = permissive_native_schemas().unwrap();
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
         let connection = NativeProtocolConnection::from_websocket(
             WebSocketStream::from_raw_socket(client, Role::Client, None).await,
@@ -587,7 +593,7 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
                 .unwrap();
             let _ = socket.next().await;
         });
-        let session = load_binding_for_task(connection, schemas).await;
+        let session = load_binding_for_task(connection, schemas).await.unwrap();
         let observer = Arc::new(RecordingCodexTurnObserver::default());
         let (cmd_tx, cmd_rx) = mpsc::channel(4);
         let (output, _out_rx) = bounded_acp_output(CancellationToken::new());
@@ -611,6 +617,7 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
         );
         assert!(observer.started.lock().unwrap().is_empty());
         assert!(observer.ended.lock().unwrap().is_empty());
+        drop(completion);
         backend.await.unwrap();
     }
 }

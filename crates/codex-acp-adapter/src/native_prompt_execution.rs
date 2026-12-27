@@ -425,7 +425,7 @@ impl PendingAcpPrompt {
         if let Some(response) = response.as_mut() {
             attach_final_reply(response, self.final_reply.metadata());
             let outcome = match response
-                .pointer("/result/_meta/codex-router/nativeInterruption/state")
+                .pointer("/result/_meta/codex-router~1nativeInterruption/state")
                 .and_then(Value::as_str)
             {
                 Some("confirmed") => TurnOutcome::Ended {

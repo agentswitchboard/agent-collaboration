@@ -16,6 +16,8 @@ pub enum HelperTurnOutcome {
     Lost {
         reason: TurnLostReason,
     },
+    /// A scheduled Codex turn ended because it needed an approval that nobody could give.
+    ApprovalUnavailable,
     RouterStopped,
 }
 

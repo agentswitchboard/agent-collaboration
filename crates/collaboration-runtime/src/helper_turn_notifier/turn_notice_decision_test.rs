@@ -87,6 +87,10 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
             "lost its turn: the Router could not see how it ended",
         ),
         (
+            HelperTurnOutcome::ApprovalUnavailable,
+            "ended its turn: it needed an approval that nobody could give",
+        ),
+        (
             HelperTurnOutcome::RouterStopped,
             "was cut off because the Router stopped",
         ),
@@ -370,10 +374,7 @@ fn clean_stop_repair_and_normal_end_share_exact_start_time_request_id_and_skip_q
             started_at_ms: START_MS,
         }]
     );
-    assert_eq!(
-        stopped.stale_older_turns,
-        vec![("h1".to_owned(), "t-quiet".to_owned())]
-    );
+    assert!(stopped.stale_older_turns.is_empty());
 
     // 2. Startup repair on the same turn uses started_at_ms from TurnStarted.
     let mut repair_tracker = HelperTurnTracker::new();
@@ -538,7 +539,7 @@ fn unknown_stop_reasons_cover_provider_idle_next_turn_and_unrecognized_code() {
         decide_notice(
             &next_turn_candidate,
             &helper,
-            HelperParentLookup::Session(parent.clone()),
+            HelperParentLookup::Session(parent),
             None,
         ),
         HelperNoticeDecision::Skip
@@ -587,4 +588,197 @@ fn clean_stop_reports_only_newest_open_turn_per_session_and_marks_older_turns_st
             ("h1".to_owned(), "t2".to_owned()),
         ]
     );
+}
+
+#[test]
+fn provider_started_next_turn_propagates_non_quiet_to_next_turn_in_both_event_orders() {
+    let superseded = HelperTurnOutcome::Ended {
+        stop_reason: StopReason::Unknown(StopReason::PROVIDER_STARTED_NEXT_TURN.to_owned()),
+        local_cause: None,
+    };
+
+    // Order A: TurnStarted(B, quiet) arrives BEFORE TurnEnded(A, provider_started_next_turn).
+    {
+        let mut tracker = HelperTurnTracker::new();
+        let quiet_b = input("outcomes-only-b");
+        tracker.register_quiet_input(quiet_b.clone());
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "turn-a".to_owned(),
+                    input_id: Some(input("real-a")),
+                    started_at_ms: START_MS,
+                })
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "turn-b".to_owned(),
+                    input_id: Some(quiet_b),
+                    started_at_ms: START_MS + 10,
+                })
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnEnded {
+                    session_id: "h1".to_owned(),
+                    turn_id: "turn-a".to_owned(),
+                    outcome: superseded.clone(),
+                    at_ms: START_MS + 15,
+                })
+                .is_none()
+        );
+        let ended_b = tracker.observe(HelperTurnFact::TurnEnded {
+            session_id: "h1".to_owned(),
+            turn_id: "turn-b".to_owned(),
+            outcome: normal_end(),
+            at_ms: END_MS,
+        });
+        assert_eq!(
+            ended_b,
+            Some(HelperTurnEndedCandidate {
+                session_id: "h1".to_owned(),
+                turn_id: "turn-b".to_owned(),
+                outcome: normal_end(),
+                started_at_ms: START_MS + 10,
+            }),
+            "Order A: quiet turn B replacing non-quiet turn A must notify when B ends"
+        );
+    }
+
+    // Order B: TurnEnded(A, provider_started_next_turn) arrives BEFORE TurnStarted(B, quiet).
+    {
+        let mut tracker = HelperTurnTracker::new();
+        let quiet_b = input("outcomes-only-b2");
+        tracker.register_quiet_input(quiet_b.clone());
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "turn-a".to_owned(),
+                    input_id: Some(input("real-a")),
+                    started_at_ms: START_MS,
+                })
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnEnded {
+                    session_id: "h1".to_owned(),
+                    turn_id: "turn-a".to_owned(),
+                    outcome: superseded,
+                    at_ms: START_MS + 10,
+                })
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "turn-b".to_owned(),
+                    input_id: Some(quiet_b),
+                    started_at_ms: START_MS + 15,
+                })
+                .is_none()
+        );
+        let ended_b = tracker.observe(HelperTurnFact::TurnEnded {
+            session_id: "h1".to_owned(),
+            turn_id: "turn-b".to_owned(),
+            outcome: normal_end(),
+            at_ms: END_MS,
+        });
+        assert_eq!(
+            ended_b,
+            Some(HelperTurnEndedCandidate {
+                session_id: "h1".to_owned(),
+                turn_id: "turn-b".to_owned(),
+                outcome: normal_end(),
+                started_at_ms: START_MS + 15,
+            }),
+            "Order B: quiet turn B started after non-quiet A gave way must notify when B ends"
+        );
+    }
+}
+
+#[test]
+fn clean_stop_takes_newest_non_quiet_open_turn_in_both_orders() {
+    // Order 1: quiet turn older, non-quiet turn newer -> notifies newer non-quiet turn.
+    {
+        let mut tracker = HelperTurnTracker::new();
+        let quiet = input("warm-1");
+        tracker.register_quiet_input(quiet.clone());
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "t-quiet".to_owned(),
+                    input_id: Some(quiet),
+                    started_at_ms: START_MS,
+                })
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "t-real".to_owned(),
+                    input_id: Some(input("real-1")),
+                    started_at_ms: START_MS + 10,
+                })
+                .is_none()
+        );
+        let drain = tracker.drain_open_for_router_stop();
+        assert_eq!(
+            drain.candidates,
+            vec![HelperTurnEndedCandidate {
+                session_id: "h1".to_owned(),
+                turn_id: "t-real".to_owned(),
+                outcome: HelperTurnOutcome::RouterStopped,
+                started_at_ms: START_MS + 10,
+            }]
+        );
+        assert!(drain.stale_older_turns.is_empty());
+    }
+
+    // Order 2: non-quiet turn older, quiet turn newer -> STILL notifies the non-quiet turn.
+    {
+        let mut tracker = HelperTurnTracker::new();
+        let quiet = input("warm-2");
+        tracker.register_quiet_input(quiet.clone());
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "t-real".to_owned(),
+                    input_id: Some(input("real-2")),
+                    started_at_ms: START_MS,
+                })
+                .is_none()
+        );
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: "t-quiet".to_owned(),
+                    input_id: Some(quiet),
+                    started_at_ms: START_MS + 10,
+                })
+                .is_none()
+        );
+        let drain = tracker.drain_open_for_router_stop();
+        assert_eq!(
+            drain.candidates,
+            vec![HelperTurnEndedCandidate {
+                session_id: "h1".to_owned(),
+                turn_id: "t-real".to_owned(),
+                outcome: HelperTurnOutcome::RouterStopped,
+                started_at_ms: START_MS,
+            }]
+        );
+        assert!(drain.stale_older_turns.is_empty());
+    }
 }

@@ -5,6 +5,14 @@ use switchboard_session_store::ReadScopeNotifier;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 impl ProviderSessionRegistration {
+    /// Returns true while startup read custody is still validating `session_id`'s persisted
+    /// registration binding against Central. Callers awaiting this subscribe to
+    /// `ProviderOperationStore::subscribe_read_scope_changes()`.
+    #[must_use]
+    pub fn is_session_waiting_for_startup_read_custody(&self, session_id: &str) -> bool {
+        self.read_custody.is_session_waiting(session_id)
+    }
+
     pub(super) async fn install_read_scope(&self) -> ReadScopeNotifier {
         let mut store = self.store.lock().await;
         let calls = self.calls.clone();

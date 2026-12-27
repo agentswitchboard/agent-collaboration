@@ -63,6 +63,9 @@ pub struct RouterStopDrain {
 pub struct HelperTurnTracker {
     quiet_inputs: HashSet<InputId>,
     open_turns: BTreeMap<(String, String), OpenTurnState>,
+    /// Sessions where a non-quiet turn just ended with `provider_started_next_turn` before
+    /// the replacement turn's `TurnStarted` arrived, so that next turn must also be non-quiet.
+    inherited_non_quiet_sessions: HashSet<String>,
     next_turn_seq: u64,
 }
 
@@ -81,11 +84,12 @@ impl HelperTurnTracker {
     }
 
     /// Drains tracked open turns when the Router performs a clean stop: emits one `RouterStopped`
-    /// candidate for only the newest open turn per session (if not quiet), and reports any older
-    /// still-open turns in that session as `stale_older_turns` for logging.
+    /// candidate for only the newest open turn **that is not quiet** per session, and reports any
+    /// older still-open non-quiet turns in that session as `stale_older_turns` for logging.
     #[must_use]
     pub fn drain_open_for_router_stop(&mut self) -> RouterStopDrain {
         let open = std::mem::take(&mut self.open_turns);
+        self.inherited_non_quiet_sessions.clear();
         let mut by_session: BTreeMap<String, Vec<(String, OpenTurnState)>> = BTreeMap::new();
         for ((session_id, turn_id), state) in open {
             by_session
@@ -94,24 +98,26 @@ impl HelperTurnTracker {
                 .push((turn_id, state));
         }
         let mut drain = RouterStopDrain::default();
-        for (session_id, mut turns) in by_session {
-            turns.sort_by_key(|(_, state)| state.seq);
-            let Some((newest_turn_id, newest_state)) = turns.pop() else {
+        for (session_id, turns) in by_session {
+            let mut non_quiet: Vec<(String, OpenTurnState)> = turns
+                .into_iter()
+                .filter(|(_, state)| state.quiet_start_input.is_none())
+                .collect();
+            non_quiet.sort_by_key(|(_, state)| state.seq);
+            let Some((newest_turn_id, newest_state)) = non_quiet.pop() else {
                 continue;
             };
-            for (older_turn_id, _) in turns {
+            for (older_turn_id, _) in non_quiet {
                 drain
                     .stale_older_turns
                     .push((session_id.clone(), older_turn_id));
             }
-            if newest_state.quiet_start_input.is_none() {
-                drain.candidates.push(HelperTurnEndedCandidate {
-                    session_id,
-                    turn_id: newest_turn_id,
-                    outcome: HelperTurnOutcome::RouterStopped,
-                    started_at_ms: newest_state.started_at_ms,
-                });
-            }
+            drain.candidates.push(HelperTurnEndedCandidate {
+                session_id,
+                turn_id: newest_turn_id,
+                outcome: HelperTurnOutcome::RouterStopped,
+                started_at_ms: newest_state.started_at_ms,
+            });
         }
         drain
     }
@@ -127,8 +133,14 @@ impl HelperTurnTracker {
             } => {
                 self.next_turn_seq = self.next_turn_seq.saturating_add(1);
                 let seq = self.next_turn_seq;
-                let quiet_start_input =
+                let consumed_quiet =
                     input_id.and_then(|id| self.quiet_inputs.remove(&id).then_some(id));
+                let inherited_non_quiet = self.inherited_non_quiet_sessions.remove(&session_id);
+                let quiet_start_input = if inherited_non_quiet {
+                    None
+                } else {
+                    consumed_quiet
+                };
                 self.open_turns.insert(
                     (session_id, turn_id),
                     OpenTurnState {
@@ -177,6 +189,19 @@ impl HelperTurnTracker {
                     return None;
                 }
                 if is_superseded_by_next_turn(&outcome) {
+                    // A non-quiet turn gave way to a next turn: ensure the replacement turn is
+                    // also non-quiet regardless of which order TurnStarted/TurnEnded arrive.
+                    let ended_seq = open.as_ref().map_or(0, |state| state.seq);
+                    let mut promoted_existing = false;
+                    for ((open_session, _), state) in &mut self.open_turns {
+                        if open_session == &session_id && state.seq > ended_seq {
+                            state.quiet_start_input = None;
+                            promoted_existing = true;
+                        }
+                    }
+                    if !promoted_existing {
+                        self.inherited_non_quiet_sessions.insert(session_id);
+                    }
                     return None;
                 }
                 let started_at_ms = open.map_or(at_ms, |state| state.started_at_ms);
@@ -348,6 +373,9 @@ pub fn outcome_phrase(outcome: &HelperTurnOutcome) -> Cow<'static, str> {
                 Cow::Borrowed("lost its turn: the Router could not see how it ended")
             }
         },
+        HelperTurnOutcome::ApprovalUnavailable => {
+            Cow::Borrowed("ended its turn: it needed an approval that nobody could give")
+        }
         HelperTurnOutcome::RouterStopped => Cow::Borrowed("was cut off because the Router stopped"),
     }
 }
