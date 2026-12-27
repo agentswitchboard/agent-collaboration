@@ -541,7 +541,9 @@ fn oversized_snapshot_pages_split_before_the_central_frame_limit() {
                 }),
             }),
         });
-        let (text, oversized) = encode_central_egress(&frame).unwrap().into_parts();
+        let (text, oversized) = encode_central_egress(&frame, crate::EgressReader::Person)
+            .unwrap()
+            .into_parts();
         assert_eq!(oversized, None);
         assert!(text.len() <= LINK_MAX_EGRESS_TEXT_BYTES);
         sent = end;

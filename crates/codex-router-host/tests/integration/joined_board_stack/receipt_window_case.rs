@@ -102,6 +102,7 @@ pub(super) async fn skip_then_reach_wake(
     let wake = SyncTime::from_unix_millis(last * 1_000 + receipt_offset(stack, last));
     let calls = stack.mac.system.central_calls();
     let registered = calls.registered_link().unwrap();
+    stack.wait_link_at_rest().await;
     stack.clock.advance_to(wake).unwrap();
     receipt.until_held().await;
     receipt.release();

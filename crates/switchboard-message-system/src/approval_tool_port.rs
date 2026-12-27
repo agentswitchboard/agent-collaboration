@@ -319,11 +319,12 @@ fn approval_reply<Reply>(
         }
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::AuthorityLapsed { .. })
         | CentralWorkOutcome::RefusedByLink(_) => Err(Refusal::NoCentralLink),
+        CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => Err(Refusal::CentralBusy),
         // Nothing left this Mac: the request itself could not be framed.
         CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame) => {
             Err(Refusal::UnexpectedReply)
         }
-        CentralWorkOutcome::NotReached(_)
+        CentralWorkOutcome::NotReached(CallNotReached::Ended(_))
         | CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::UnknownCall
             | LinkCallRefusal::WrongTarget

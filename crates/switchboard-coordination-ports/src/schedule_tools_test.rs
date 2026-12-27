@@ -253,6 +253,7 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_instruction_text() {
         ScheduleToolRefusal::UnexpectedReply,
         ScheduleToolRefusal::AnswerLost(LostAnswer::of(&operation)),
         ScheduleToolRefusal::AnswerLost(LostAnswer::Read {}),
+        ScheduleToolRefusal::CentralBusy,
         ScheduleToolRefusal::TransportUnavailable,
         ScheduleToolRefusal::Operation(Box::new(error)),
     ];

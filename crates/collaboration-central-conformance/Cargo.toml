@@ -14,7 +14,7 @@ workspace = true
 # rustls provider features; neither is ever selected for the wasm32 Worker build.
 signin-test-support = ["dep:approval-request-protocol", "dep:central-storage", "dep:reqwest", "dep:rustls", "dep:chrono", "dep:tokio", "dep:sha2", "dep:ring", "dep:base64", "dep:axum", "dep:serde_json"]
 
-session-link-test-support = ["dep:tokio", "dep:approval-request-protocol", "dep:central-engine-model", "dep:chrono","central-link-protocol/test-support", "dep:central-storage", "dep:fleet-identity-protocol", "dep:fleet-rpc", "dep:futures-util", "dep:reqwest-websocket", "dep:rustls", "dep:serde", "dep:serde_json", "serde_json/raw_value", "dep:workspace-ids", "dep:workspace-model"]
+session-link-test-support = ["dep:tokio", "dep:approval-request-protocol", "dep:central-engine-model", "dep:chrono","central-link-protocol/test-support", "dep:central-storage", "dep:fleet-identity-protocol", "dep:fleet-rpc", "dep:futures-util", "dep:jsonschema", "dep:reqwest-websocket", "dep:rustls", "dep:serde", "dep:serde_json", "serde_json/raw_value", "dep:workspace-ids", "dep:workspace-model"]
 
 # Pinned pq/DEL-01 crypto known answers and the suites each host runs on its real adapters.
 crypto-port-vectors = ["dep:base64", "dep:fleet-runtime-ports", "fleet-runtime-ports/test-support", "dep:serde", "dep:workspace-capability-ticket", "dep:zeroize"]
@@ -35,6 +35,7 @@ central-storage = { workspace = true, optional = true }
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.158", optional = true }
 fleet-rpc = { workspace = true, optional = true }
 futures-util = { version = "0.3.34", optional = true }
+jsonschema = { workspace = true, optional = true }
 reqwest-websocket = { version = "=0.5.1", optional = true }
 workspace-ids = { workspace = true, optional = true }
 workspace-model = { workspace = true, optional = true }

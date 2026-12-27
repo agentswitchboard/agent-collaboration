@@ -121,3 +121,20 @@ fn the_hop_one_gate_keeps_its_stage_through_the_client() {
         ApprovalToolRefusal::TransportUnavailable
     );
 }
+
+#[test]
+fn approval_central_busy_prints_expected_text_json_and_exit_code() {
+    let refusal = super::ApprovalToolResult::<()>::Refused(ApprovalToolRefusal::CentralBusy);
+    assert_eq!(
+        ApprovalToolRefusal::CentralBusy.to_string(),
+        "Central is busy. Nothing was sent. Try again."
+    );
+    assert_eq!(
+        serde_json::to_value(&refusal).unwrap(),
+        json!({"kind": "refused", "value": {"kind": "centralBusy"}})
+    );
+    assert_eq!(
+        super::report_refusal(ApprovalToolRefusal::CentralBusy, false, 3),
+        3
+    );
+}

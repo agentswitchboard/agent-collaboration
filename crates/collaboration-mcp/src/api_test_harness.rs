@@ -145,10 +145,16 @@ impl ServedApi {
         let mut api =
             crate::collaboration_api_router::collaboration_api_router_with_pending_waiters(
                 config,
-                CollaborationApiListener::LoopbackTcp {
-                    allow_switchboard_ticket: true,
-                    address,
-                    proxy_authority,
+                match proxy_authority {
+                    Some(proxy_authority) => CollaborationApiListener::ProxiedLoopbackTcp {
+                        allow_switchboard_ticket: true,
+                        address,
+                        proxy_authority,
+                    },
+                    None => CollaborationApiListener::LoopbackTcp {
+                        allow_switchboard_ticket: true,
+                        address,
+                    },
                 },
                 limit,
             );

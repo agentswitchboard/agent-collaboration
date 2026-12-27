@@ -11,7 +11,7 @@ use crate::driver_error::{DriverError, DriverResult};
 use crate::host_plan::{HttpsEndpoint, SESSION_MCP_PATH, literal_mcp_path};
 use crate::json_equality::same_json;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoopbackEndpoint {
     pub url: String,
 }
@@ -55,6 +55,23 @@ impl LoopbackEndpoint {
             .and_then(|(_, tail)| tail.split('/').next())
             .ok_or(DriverError::Invalid("MCP authority absent"))?;
         Ok(format!("http://{authority}"))
+    }
+    pub fn port(&self) -> DriverResult<u16> {
+        let authority = self
+            .url
+            .split_once("://")
+            .and_then(|(_, tail)| tail.split('/').next())
+            .ok_or(DriverError::Invalid("MCP authority absent"))?;
+        authority
+            .rsplit_once(':')
+            .and_then(|(_, value)| value.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .ok_or(DriverError::Invalid("MCP port absent"))
+    }
+    pub fn with_path(&self, path: &str) -> DriverResult<Self> {
+        Ok(Self {
+            url: format!("{}{path}", self.origin()?),
+        })
     }
 }
 
@@ -361,74 +378,4 @@ pub fn observe_local_inventory(
     )?)?;
     require_service(&inventory, invocation.0, Some(invocation.1))?;
     Ok(inventory)
-}
-
-pub fn observe_http_boundary(
-    local: &LoopbackEndpoint,
-    remote: &HttpsEndpoint,
-) -> DriverResult<Value> {
-    let parsed = remote.parsed()?;
-    let port = parsed
-        .port_or_known_default()
-        .ok_or(DriverError::Invalid("remote port missing"))?;
-    let wrong_port = if port == 65535 { 1 } else { port + 1 };
-    let authority = remote.authority()?;
-    let host = parsed
-        .host_str()
-        .ok_or(DriverError::Invalid("remote host missing"))?;
-    let probes = [
-        ("loopbackControl", None, None, 200),
-        ("existingLoopbackOrigin", Some(local.origin()?), None, 200),
-        ("proxyAuthorityControl", None, Some(authority.clone()), 200),
-        (
-            "loopbackOriginThroughProxyAuthority",
-            Some(local.origin()?),
-            Some(authority.clone()),
-            200,
-        ),
-        (
-            "proxyHttpOrigin",
-            Some(format!("http://{authority}")),
-            Some(authority.clone()),
-            403,
-        ),
-        (
-            "wrongHost",
-            None,
-            Some(format!("unexpected.invalid:{port}")),
-            403,
-        ),
-        ("wrongPort", None, Some(format!("{host}:{wrong_port}")), 403),
-        (
-            "missingPort",
-            None,
-            Some(host.to_owned()),
-            if port == 443 { 200 } else { 403 },
-        ),
-        (
-            "tailnetOrigin",
-            Some(remote.origin()?),
-            Some(authority),
-            403,
-        ),
-    ];
-    let mut statuses = serde_json::Map::new();
-    for (name, origin, host_authority, expected) in probes {
-        let response = http_post(
-            LocalTarget::Loopback(local),
-            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
-            &ProbeHeaders {
-                origin,
-                host_authority,
-            },
-        )?;
-        if response.status != expected {
-            return Err(DriverError::Invalid("HTTP Host/Origin boundary failed"));
-        }
-        if expected == 200 {
-            rpc_result(response)?;
-        }
-        statuses.insert(name.to_owned(), json!(expected));
-    }
-    Ok(Value::Object(statuses))
 }

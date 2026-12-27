@@ -194,7 +194,8 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             | McpPersonOp::ListAccounts {}
             | McpPersonOp::ReadWorkspaceMcp { .. }
             | McpPersonOp::ListMcpToolApprovals { .. }
-            | McpPersonOp::ReadMcpToolApproval { .. } => true,
+            | McpPersonOp::ReadMcpToolApproval { .. }
+            | McpPersonOp::ReadMcpToolArguments { .. } => true,
         };
         Ok(if permitted {
             None

@@ -1,8 +1,8 @@
 //! Checked outbound text and the existing fault answer for oversized replies.
 
 use crate::{
-    DataFrame, FrameDirection, LINK_MAX_EGRESS_TEXT_BYTES, LinkCallRefusal, LinkFrame,
-    ProtocolError, ReplyPayload, RequestStatusAnswer, TypedCallResult, encode_text,
+    DataFrame, EgressReader, FrameDirection, LINK_MAX_EGRESS_TEXT_BYTES, LinkCallRefusal,
+    LinkFrame, ProtocolError, ReplyPayload, RequestStatusAnswer, TypedCallResult, encode_text,
 };
 
 pub struct CentralEgress {
@@ -27,8 +27,12 @@ impl CentralEgress {
     }
 }
 
-pub fn encode_central_egress(frame: &LinkFrame) -> Result<CentralEgress, ProtocolError> {
-    let text = encode_text(frame, FrameDirection::ToRouter)?;
+pub fn encode_central_egress(
+    frame: &LinkFrame,
+    reader: EgressReader,
+) -> Result<CentralEgress, ProtocolError> {
+    let adapted = crate::mac_vocabulary::adapt_for_reader(frame, reader);
+    let text = encode_text(adapted.as_ref(), FrameDirection::ToRouter)?;
     let bytes = text.len();
     if bytes <= LINK_MAX_EGRESS_TEXT_BYTES {
         return Ok(CentralEgress {
@@ -36,7 +40,7 @@ pub fn encode_central_egress(frame: &LinkFrame) -> Result<CentralEgress, Protoco
             oversized_reply_bytes: None,
         });
     }
-    let fallback = match frame {
+    let fallback = match adapted.as_ref() {
         LinkFrame::Data(DataFrame::Reply {
             correlation_id,
             result,
