@@ -105,9 +105,14 @@ async fn restricted_answers(fixture: &impl ApprovalLinkFixture) -> Result<()> {
         let Raise::ProviderApproval { offer, .. } = &mut request else {
             return Err("expected provider approval".into());
         };
-        let mut options = offer.options.as_slice().to_vec();
+        let mut options = offer.options().as_slice().to_vec();
         options.first_mut().ok_or("approval lacks an option")?.lasts = lasts;
-        offer.options = approval_request_protocol::OfferedOptions::new(options)?;
+        *offer = approval_request_protocol::ApprovalOffer::new(
+            offer.title().clone(),
+            offer.description().cloned(),
+            offer.subject().cloned(),
+            approval_request_protocol::OfferedOptions::new(options)?,
+        )?;
         let id = request.request_id().clone();
         require_receipt(raise(&mut setup.socket, &setup.target.organization_id, request).await?)?;
         acknowledge_notice(
@@ -149,12 +154,10 @@ async fn provider_question(fixture: &impl ApprovalLinkFixture) -> Result<()> {
         ApprovalNoticeReply::Received {},
     )
     .await?;
-    let answer = QuestionAnswer::Answered {
-        fields: vec![QuestionFieldAnswer {
-            field_id: QuestionFieldId::new(1)?,
-            value: QuestionAnswerValue::Boolean { value: true },
-        }],
-    };
+    let answer = QuestionAnswer::answered(vec![QuestionFieldAnswer {
+        field_id: QuestionFieldId::new(1)?,
+        value: QuestionAnswerValue::Boolean { value: true },
+    }])?;
     let by = setup.parent.session_id.clone();
     assert_eq!(
         setup

@@ -20,6 +20,7 @@ pub(super) struct ProviderFormElicitationHandler<P: AcpRequestPayloads> {
     approval_bindings: OwnerApprovalBindings<P>,
     request_policy: Arc<AcpRequestPolicy<P>>,
     callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+    no_answer_carriers: crate::approval_bridge::NoAnswerCarriers,
 }
 
 impl<P: AcpRequestPayloads> ProviderFormElicitationHandler<P> {
@@ -27,11 +28,13 @@ impl<P: AcpRequestPayloads> ProviderFormElicitationHandler<P> {
         approval_bindings: OwnerApprovalBindings<P>,
         request_policy: Arc<AcpRequestPolicy<P>>,
         callback_claims: Arc<crate::provider_callback_claims::ProviderCallbackClaims>,
+        no_answer_carriers: crate::approval_bridge::NoAnswerCarriers,
     ) -> Self {
         Self {
             approval_bindings,
             request_policy,
             callback_claims,
+            no_answer_carriers,
         }
     }
 
@@ -304,58 +307,91 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
         };
         let port = Arc::clone(&self.request_policy);
         let request_cancellation = responder.cancellation();
-        let (responder, response_guard) = if let Some(custody_scope) =
+        let custody_translated = if let Some(custody_scope) =
             self.approval_bindings.approval_custody()
             && let Some(admitted_turn) = context.turn
-            && let Ok((_sid, offer, table)) =
-                crate::approval_bridge::translate_form_request(&request)
         {
-            let sdk_id = responder.id().clone();
-            let is_batch = self.callback_claims.is_batch_request(&sdk_id);
-            match custody_scope.admit_translated_ask(
-                crate::approval_bridge::AdmittedAskScope {
-                    provider_session_id: session_id.clone(),
-                    incarnation: context.incarnation,
-                    generation: context.generation,
-                    turn: admitted_turn,
-                    // A session form names no tool call; its wait has no item.
-                    tool_call: None,
-                    sdk_id,
-                    callback_claims: Arc::clone(&self.callback_claims),
-                    is_batch,
-                },
-                offer,
-                crate::approval_bridge::PendingAgentResponder::Form { responder, table },
-                response_guard,
-                request_cancellation.clone(),
-                &connection,
-            ) {
-                Ok(_wait_id) => return Ok(Handled::Yes),
-                Err(returned) => match *returned {
-                    crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
-                        responder:
-                            crate::approval_bridge::PendingAgentResponder::Form { responder, .. },
+            match crate::approval_bridge::translate_form_request(&request) {
+                Ok((_sid, offer, table)) => Some((custody_scope, admitted_turn, offer, table)),
+                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum }) => {
+                    let ask = crate::approval_bridge::OpenAsk::new(
+                        crate::approval_bridge::AskingRun {
+                            provider_session_id: session_id,
+                            incarnation: context.incarnation,
+                            generation: context.generation,
+                        },
+                        crate::UnansweredAskKind::Question,
+                        &request.message,
+                        self.no_answer_carriers,
+                        custody_scope.unanswered_ask_sink(),
+                    );
+                    ask.finish_too_large(
+                        bytes,
+                        maximum,
+                        responder,
                         response_guard,
-                    } => {
-                        let result = responder.respond(json!({"action":"cancel"}));
-                        drop(response_guard);
-                        result?;
-                        return Ok(Handled::Yes);
-                    }
-                    crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => {
-                        return Ok(Handled::Yes);
-                    }
-                    crate::approval_bridge::AdmitTranslatedAskError::Unbound {
-                        responder:
-                            crate::approval_bridge::PendingAgentResponder::Form { responder, .. },
-                        response_guard,
-                    } => (responder, response_guard),
-                    _ => return Ok(Handled::Yes),
-                },
+                        &self.callback_claims,
+                        || json!({"action":"cancel"}),
+                    )?;
+                    return Ok(Handled::Yes);
+                }
+                Err(_) => None,
             }
         } else {
-            (responder, response_guard)
+            None
         };
+        let (responder, response_guard) =
+            if let Some((custody_scope, admitted_turn, offer, table)) = custody_translated {
+                let sdk_id = responder.id().clone();
+                let is_batch = self.callback_claims.is_batch_request(&sdk_id);
+                match custody_scope.admit_translated_ask(
+                    crate::approval_bridge::AdmittedAskScope {
+                        provider_session_id: session_id.clone(),
+                        incarnation: context.incarnation,
+                        generation: context.generation,
+                        turn: admitted_turn,
+                        // A session form names no tool call; its wait has no item.
+                        tool_call: None,
+                        sdk_id,
+                        callback_claims: Arc::clone(&self.callback_claims),
+                        is_batch,
+                    },
+                    offer,
+                    crate::approval_bridge::PendingAgentResponder::Form { responder, table },
+                    response_guard,
+                    request_cancellation.clone(),
+                    &connection,
+                ) {
+                    Ok(_wait_id) => return Ok(Handled::Yes),
+                    Err(returned) => match *returned {
+                        crate::approval_bridge::AdmitTranslatedAskError::TurnCancelled {
+                            responder:
+                                crate::approval_bridge::PendingAgentResponder::Form {
+                                    responder, ..
+                                },
+                            response_guard,
+                        } => {
+                            let result = responder.respond(json!({"action":"cancel"}));
+                            drop(response_guard);
+                            result?;
+                            return Ok(Handled::Yes);
+                        }
+                        crate::approval_bridge::AdmitTranslatedAskError::AlreadyWithdrawn => {
+                            return Ok(Handled::Yes);
+                        }
+                        crate::approval_bridge::AdmitTranslatedAskError::Unbound {
+                            responder:
+                                crate::approval_bridge::PendingAgentResponder::Form {
+                                    responder, ..
+                                },
+                            response_guard,
+                        } => (responder, response_guard),
+                        _ => return Ok(Handled::Yes),
+                    },
+                }
+            } else {
+                (responder, response_guard)
+            };
         if let Some(refusal) = context.managed_refusal(port.as_ref()) {
             let claims = Arc::clone(&self.callback_claims);
             self.approval_bindings

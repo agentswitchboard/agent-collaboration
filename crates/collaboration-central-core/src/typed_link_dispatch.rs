@@ -305,7 +305,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         current_socket: impl FnOnce() -> bool,
     ) -> Result<TypedCentralCallDispatch, StoreFailure> {
         let authority = match &carrier {
-            TypedCallCarrier::Session => self.restore_machine_link_request(attachment).await?,
+            TypedCallCarrier::Session { .. } => {
+                self.restore_machine_link_request(attachment).await?
+            }
             TypedCallCarrier::Approval { .. } => {
                 match self.restore_live_authority_held(attachment).await? {
                     Ok(machine) => MachineLinkRequestAuthority::Admitted(machine),

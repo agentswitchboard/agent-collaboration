@@ -352,7 +352,8 @@ impl Driver {
                 let (id, ask) = self.rig.make_ask(self.rig.binding.clone(), &title);
                 let offer = match sample_offer(&title) {
                     ProviderAskOffer::ProviderApproval { offer } => Some(offer),
-                    ProviderAskOffer::ProviderQuestion { .. } => None,
+                    ProviderAskOffer::ToolRequest { .. }
+                    | ProviderAskOffer::ProviderQuestion { .. } => None,
                 }
                 .expect("scripted approval ask");
                 // The fixture's sequential mint starts at run_seed * 10_000 + 1.

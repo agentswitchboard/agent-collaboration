@@ -36,7 +36,7 @@ async fn tokio_displaced_approval_carrier_cannot_apply() -> Result<()> {
         pause.release();
         replacement
     };
-    let result = displaced_carrier_writes_nothing(&fixture, arm, replace).await;
+    let result = Box::pin(displaced_carrier_writes_nothing(&fixture, arm, replace)).await;
     fixture.link.close().await?;
     result
 }

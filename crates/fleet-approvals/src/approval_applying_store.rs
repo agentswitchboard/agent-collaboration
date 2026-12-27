@@ -1,4 +1,6 @@
-use approval_request_protocol::{CentralTime, RequestView};
+use approval_request_protocol::{
+    Answer, CentralTime, InvalidAnswer, QuestionAnswer, QuestionFieldId, RequestView,
+};
 use central_engine_model::{Context, IdSource, Machine, TransitionError};
 use central_storage::{GuardedStatement, StoreFailure};
 use fleet_runtime_ports::{Clock, workspace_decode_error::corrupt};
@@ -29,7 +31,7 @@ mod holder_commands;
 mod parent_decisions;
 #[path = "approval_store_parent_forward.rs"]
 mod parent_forward;
-pub use parent_decisions::SessionDecisionApply;
+pub use parent_decisions::{CallerOfferCompatibility, SessionDecisionApply};
 #[path = "approval_store_notice_recovery.rs"]
 mod notice_recovery;
 #[path = "approval_store_parent_reads.rs"]
@@ -316,6 +318,29 @@ where
             return Err(ApprovalApplyFailure::GuardChanged);
         }
         Ok(())
+    }
+}
+
+pub(super) fn oversized_question_answer_reason(
+    answer: &Answer,
+    max_field_ordinal: Option<u8>,
+) -> InvalidAnswer {
+    let field_id = match answer {
+        Answer::Question {
+            answer: QuestionAnswer::Answered { fields },
+        } => fields
+            .as_slice()
+            .first()
+            .map(|entry| entry.field_id.clone())
+            .filter(|id| max_field_ordinal.is_none_or(|limit| id.get() <= limit)),
+        Answer::Approval { .. }
+        | Answer::Question {
+            answer: QuestionAnswer::Declined {},
+        } => None,
+    };
+    match field_id.or_else(|| QuestionFieldId::new(1).ok()) {
+        Some(field_id) => InvalidAnswer::WrongValueType { field_id },
+        None => InvalidAnswer::WrongKind {},
     }
 }
 

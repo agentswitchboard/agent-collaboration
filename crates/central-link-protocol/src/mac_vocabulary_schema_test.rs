@@ -211,17 +211,66 @@ fn stored_vocabulary_schemas_reject_unknown_word_field_and_frame_field() {
     });
     assert!(!load_validator(0).is_valid(&closed_refusal));
     assert!(load_validator(1).is_valid(&closed_refusal));
+    assert!(load_validator(2).is_valid(&closed_refusal));
+
+    // Confirm v0 and v1 reject providerToolRequest while v2 accepts it.
+    let tool_request_read = json!({
+        "kind": "centralCallReply",
+        "correlationId": id,
+        "result": {
+            "kind": "answered",
+            "reply": {
+                "call": "readApprovalForSession",
+                "envelope": {
+                    "target": {"organizationId": id},
+                    "body": {
+                        "kind": "request",
+                        "view": {
+                            "kind": "providerToolRequest",
+                            "requestId": id,
+                            "sessionId": id,
+                            "offer": {
+                                "title": "Run ls",
+                                "tool": "run_command",
+                                "kind": "execute",
+                                "input": {"kind": "reported", "json": "{\"command\":\"ls\"}"},
+                                "changes": [],
+                                "texts": [],
+                                "locations": [],
+                                "attachments": [],
+                                "options": [{
+                                    "id": 1,
+                                    "label": "Allow",
+                                    "effect": "allow",
+                                    "lasts": {"kind": "thisRequest"}
+                                }]
+                            },
+                            "state": {"kind": "waiting", "status": "pending"},
+                            "window": {
+                                "raisedAt": "2030-01-01T00:00:00Z",
+                                "deadline": "2030-01-01T01:00:00Z"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    assert!(!load_validator(0).is_valid(&tool_request_read));
+    assert!(!load_validator(1).is_valid(&tool_request_read));
+    assert!(load_validator(2).is_valid(&tool_request_read));
 }
 
 #[test]
 fn mac_vocabulary_header_reader_matches_shared_table() {
     assert_eq!(MAC_VOCABULARY_HEADER, "x-switchboard-mac-vocabulary");
-    assert_eq!(MacVocabulary::CURRENT.header_value(), "1");
+    assert_eq!(MacVocabulary::CURRENT.header_value(), "2");
     let cases: &[(&[&str], MacVocabulary)] = &[
         (&[], MacVocabulary::V0),
         (&["0"], MacVocabulary::V0),
-        (&["1"], MacVocabulary::CURRENT),
+        (&["1"], MacVocabulary::V1),
         (&["2"], MacVocabulary::CURRENT),
+        (&["3"], MacVocabulary::CURRENT),
         (&["65535"], MacVocabulary::CURRENT),
         (&["999999999999999999999999999999"], MacVocabulary::CURRENT),
         (&["000000000000000000000000000000"], MacVocabulary::V0),

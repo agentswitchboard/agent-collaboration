@@ -55,9 +55,11 @@ impl PrivateEnding {
             check_decision_actor(raise, &answer.clone().into(), by)?;
         }
         match raise {
-            Raise::ProviderApproval { .. } => Ok(Self::ProviderApproval {
-                ending: project_ending(ending, take_approval, ProviderCancellation::try_from)?,
-            }),
+            Raise::ProviderApproval { .. } | Raise::ToolRequest { .. } => {
+                Ok(Self::ProviderApproval {
+                    ending: project_ending(ending, take_approval, ProviderCancellation::try_from)?,
+                })
+            }
             Raise::ProviderQuestion { .. } => Ok(Self::ProviderQuestion {
                 ending: project_ending(ending, take_question, ProviderCancellation::try_from)?,
             }),
@@ -257,12 +259,17 @@ fn project_ending<AcceptedAnswer, Cancellation>(
 fn admits_session_answer(raise: &Raise, answer: &Answer) -> bool {
     match (raise, answer) {
         (Raise::ProviderApproval { offer, .. }, Answer::Approval { option_id }) => offer
-            .options
+            .options()
+            .as_slice()
+            .iter()
+            .any(|option| &option.id == option_id && option.admits_session_answer()),
+        (Raise::ToolRequest { offer, .. }, Answer::Approval { option_id }) => offer
+            .options()
             .as_slice()
             .iter()
             .any(|option| &option.id == option_id && option.admits_session_answer()),
         (Raise::ProviderQuestion { .. }, Answer::Question { .. }) => true,
-        (Raise::ProviderApproval { .. }, Answer::Question { .. })
+        (Raise::ProviderApproval { .. } | Raise::ToolRequest { .. }, Answer::Question { .. })
         | (Raise::ProviderQuestion { .. }, Answer::Approval { .. }) => false,
     }
 }

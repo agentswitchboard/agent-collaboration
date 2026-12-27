@@ -82,6 +82,8 @@ pub enum UncarriableAsk {
     InvalidOffer(UncarriableShape),
     #[error("an answer cannot be carried exactly: {0}")]
     InvalidAnswer(UncarriableShape),
+    #[error("the offer is {bytes} encoded bytes, exceeding the {maximum}-byte limit")]
+    TooLarge { bytes: usize, maximum: usize },
 }
 
 /// A shape the harness identifies as unrepresentable without losing information.

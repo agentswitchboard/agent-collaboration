@@ -131,6 +131,21 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, ApprovalPageBudgetError>
 }
 
 impl ApprovalListReply {
+    /// Whether `view` can fit on an empty page together with its reserved cursor.
+    pub fn fits_on_empty_page(
+        request_id: &ApprovalRequestId,
+        view: &RequestView,
+        budget_bytes: usize,
+    ) -> Result<bool, ApprovalPageBudgetError> {
+        let base = encoded_len(&Self::Page {
+            items: Vec::new(),
+            next: None,
+        })?;
+        let bytes = encoded_len(view)?;
+        let cursor = encoded_len(request_id)?;
+        Ok(base + bytes + cursor <= budget_bytes)
+    }
+
     /// Entries are in descending request order. A filtered row still advances
     /// the cursor, while the first view that does not fit must be retried.
     pub fn fill_within(

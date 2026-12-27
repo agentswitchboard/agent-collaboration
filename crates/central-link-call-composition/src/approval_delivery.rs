@@ -170,6 +170,7 @@ where
             let TypedCallCarrier::Approval {
                 registered_run,
                 recover_after_registration: recover_endings,
+                ..
             } = carrier
             else {
                 return Err(corrupt("typed_approval_call.physical_carrier"));

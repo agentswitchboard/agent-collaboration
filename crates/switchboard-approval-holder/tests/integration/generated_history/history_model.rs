@@ -33,8 +33,14 @@ pub(super) type Link = LinkAttempt<u8>;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Observation {
     Gate(GateEffect),
-    Wait(RequestEffect),
+    Wait(Box<RequestEffect>),
     Refusal { key: Key, reason: RunRefusal },
+}
+
+impl Observation {
+    pub(super) fn wait(effect: RequestEffect) -> Self {
+        Self::Wait(Box::new(effect))
+    }
 }
 
 #[derive(Default)]
@@ -76,7 +82,7 @@ impl HistoryFacts {
 
     fn release(&mut self, effects: &mut Vec<Observation>) {
         if !self.handle_released {
-            effects.push(Observation::Wait(RequestEffect::ReleaseBinding {
+            effects.push(Observation::wait(RequestEffect::ReleaseBinding {
                 responder: RESPONDER,
             }));
             self.handle_released = true;
@@ -215,7 +221,7 @@ impl HistoryFacts {
                 return None;
             }
             self.stop = Some(key.clone());
-            effects.push(Observation::Wait(RequestEffect::Stop {
+            effects.push(Observation::wait(RequestEffect::Stop {
                 call: key,
                 authority: authority(),
                 request: request.clone(),
@@ -226,7 +232,7 @@ impl HistoryFacts {
             }
             self.published = true;
             self.raise = Some(key.clone());
-            effects.push(Observation::Wait(RequestEffect::Raise {
+            effects.push(Observation::wait(RequestEffect::Raise {
                 call: key,
                 authority: authority(),
                 request: self.request(),
@@ -252,7 +258,7 @@ impl HistoryFacts {
             if claimed == request {
                 DeliverEndingReply::Received {}
             } else {
-                effects.push(Observation::Wait(RequestEffect::EndingConflict {
+                effects.push(Observation::wait(RequestEffect::EndingConflict {
                     request_id: request.request_id().clone(),
                     reason: InvalidApprovalEnding::BindingMismatch,
                 }));
@@ -274,7 +280,7 @@ impl HistoryFacts {
             self.claim(ProviderReply::CentralEnding(request.ending().clone()));
             DeliverEndingReply::Received {}
         };
-        effects.push(Observation::Wait(RequestEffect::EndingReply {
+        effects.push(Observation::wait(RequestEffect::EndingReply {
             authority: authority(),
             link: link.clone(),
             reply,
@@ -401,12 +407,12 @@ impl HistoryFacts {
                     StopReply::Stands { ending } => {
                         self.central_done = true;
                         self.owed = None;
-                        effects.push(Observation::Wait(RequestEffect::StopReconciled(*ending)));
+                        effects.push(Observation::wait(RequestEffect::StopReconciled(*ending)));
                     }
                     StopReply::NotVisible {} => {
                         self.central_done = true;
                         self.owed = None;
-                        effects.push(Observation::Wait(RequestEffect::StopNotVisible {
+                        effects.push(Observation::wait(RequestEffect::StopNotVisible {
                             request_id: self.request().request_id().clone(),
                             contents_digest: self.request().contents_digest().unwrap(),
                         }));
@@ -433,7 +439,7 @@ impl HistoryFacts {
             WaitInput::Finish(outcome) if self.writer_started => {
                 self.writer_started = false;
                 self.release(&mut effects);
-                effects.push(Observation::Wait(RequestEffect::WriterResolved {
+                effects.push(Observation::wait(RequestEffect::WriterResolved {
                     responder: RESPONDER,
                     outcome: *outcome,
                 }));
@@ -456,7 +462,7 @@ impl HistoryFacts {
                 self.writer_started = true;
                 self.selected = None;
                 self.permitted = false;
-                effects.push(Observation::Wait(RequestEffect::Submit {
+                effects.push(Observation::wait(RequestEffect::Submit {
                     responder: *responder,
                     reply: reply.clone(),
                 }));

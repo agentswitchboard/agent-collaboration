@@ -122,4 +122,8 @@ mod tampered_loan;
 #[cfg(test)]
 mod approval_renewal_budget;
 #[cfg(test)]
+mod legacy_store_upgrade;
+#[cfg(test)]
 mod parent_visibility_budget;
+#[cfg(test)]
+mod tool_request_and_upgrade;

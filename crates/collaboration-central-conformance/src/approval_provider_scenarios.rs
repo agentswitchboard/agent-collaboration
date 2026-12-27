@@ -340,30 +340,30 @@ pub fn provider_raise(
         ProviderAsk::Approval => Ok(Raise::ProviderApproval {
             request_id,
             holder,
-            offer: ApprovalOffer {
-                title: Title::new("Approve the provider request")?,
-                description: None,
-                subject: None,
-                options: OfferedOptions::new(vec![OfferedOption {
+            offer: ApprovalOffer::new(
+                Title::new("Approve the provider request")?,
+                None,
+                None,
+                OfferedOptions::new(vec![OfferedOption {
                     id: OfferedOptionId::new(1)?,
                     label: Label::new("Allow")?,
                     effect: OptionEffect::Allow,
                     lasts: OptionLifetime::ThisRequest {},
                 }])?,
-            },
+            )?,
         }),
         ProviderAsk::Question => Ok(Raise::ProviderQuestion {
             request_id,
             holder,
-            offer: QuestionOffer {
-                prompt: Description::new("Continue the provider request?")?,
-                fields: QuestionFields::new(vec![QuestionField::Boolean {
+            offer: QuestionOffer::new(
+                Description::new("Continue the provider request?")?,
+                QuestionFields::new(vec![QuestionField::Boolean {
                     field_id: QuestionFieldId::new(1)?,
                     label: Label::new("Continue")?,
                     description: None,
                     required: true,
                 }])?,
-            },
+            )?,
         }),
     }
 }

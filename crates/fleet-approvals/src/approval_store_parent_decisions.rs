@@ -1,7 +1,8 @@
 //! Session decision policy and its checked projection onto the C2 wire.
 use approval_request_protocol::{
     Answer, ApprovalDecision, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest, Ending,
-    OfferView, OptionLifetime, ProviderAnswer, SessionDecider, check_answer,
+    InvalidAnswer, OLDER_MAC_MAX_FIELD_ORDINAL, OfferView, OptionLifetime, ProviderAnswer,
+    SessionDecider, check_answer, check_answer_for_older_mac,
 };
 use fleet_actor_identity::AuthenticatedSession;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
@@ -17,8 +18,17 @@ use crate::{
     approval_store_transaction::ApprovalStoreTransaction,
 };
 
+/// Whether the calling Mac's link vocabulary can read tool requests and
+/// expanded questions (`>= 2`) or receives their [`approval_request_protocol::older_form`] (`< 2`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallerOfferCompatibility {
+    Full,
+    LegacyBeforeV2,
+}
+
 pub enum SessionDecisionApply {
     PersonRequired,
+    Invalid(InvalidAnswer),
     Reply(PendingApprovalReply<DecideApprovalAsSessionReply>),
 }
 
@@ -31,6 +41,7 @@ where
         &mut self,
         admitted: &AuthenticatedSession,
         request: DecideApprovalAsSessionRequest,
+        caller_offers: CallerOfferCompatibility,
     ) -> Result<SessionDecisionApply, ApprovalApplyFailure> {
         let (organization, session, address) = approval_session_address(admitted);
         let at = self.sample_applying_time()?;
@@ -56,9 +67,23 @@ where
         };
         if let ApprovalState::Waiting { saved } = &record.state
             && at < saved.window.deadline()
-            && requires_person(&saved.raise.offer_view(), &input.value)
         {
-            return Ok(SessionDecisionApply::PersonRequired);
+            let offer = saved.raise.offer_view();
+            if caller_offers == CallerOfferCompatibility::LegacyBeforeV2
+                && let Err(reason) = check_answer_for_older_mac(&offer, &input.value)
+            {
+                return Ok(SessionDecisionApply::Invalid(reason));
+            }
+            if input.value.check_new_size().is_err() {
+                let older_mac_limit = (caller_offers == CallerOfferCompatibility::LegacyBeforeV2)
+                    .then_some(OLDER_MAC_MAX_FIELD_ORDINAL);
+                return Ok(SessionDecisionApply::Invalid(
+                    super::oversized_question_answer_reason(&input.value, older_mac_limit),
+                ));
+            }
+            if requires_person(&offer, &input.value) {
+                return Ok(SessionDecisionApply::PersonRequired);
+            }
         }
         let applied = self
             .decide_selected_approval(
@@ -127,13 +152,15 @@ where
 }
 
 fn requires_person(offer: &OfferView, value: &Answer) -> bool {
-    let (OfferView::ProviderApproval { offer }, Answer::Approval { option_id }) = (offer, value)
-    else {
+    let options = match offer {
+        OfferView::ProviderApproval { offer } => offer.options().as_slice(),
+        OfferView::ToolRequest { offer } => offer.options().as_slice(),
+        OfferView::ProviderQuestion { .. } => return false,
+    };
+    let Answer::Approval { option_id } = value else {
         return false;
     };
-    offer
-        .options
-        .as_slice()
+    options
         .iter()
         .find(|option| &option.id == option_id)
         .is_some_and(|option| match option.lasts {
