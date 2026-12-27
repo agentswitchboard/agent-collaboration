@@ -176,7 +176,7 @@ live, on the Mac and in Central.
   deploy, GitHub release tag, and Homebrew publication MUST follow
   [RELEASE.md](RELEASE.md) (cross-repo wire-parity audit, expand-before-contract
   deploy order, non-empty real-Chromium staging gate, account-isolation guard,
-  and what an owner order to deploy covers).
+  and the standing promotion authorization in `RELEASE.md` §0.1).
 - Before merging a user-facing code change, advance the workspace package
   version to the next unused semantic version and update `Cargo.lock`. Do not
   merge releasable code while leaving Homebrew on an older version.
@@ -237,14 +237,31 @@ live, on the Mac and in Central.
   When signing cannot happen (no certificate in the login keychain, a locked
   keychain) the runner refuses to run the executable on a developer Mac;
   only GitHub Actions runs it linker-signed.
-- The owner, 25 December 2026: "you can restart it. when I say deploy it means do
-  the whole process".
+- **Standing promotion (`RELEASE.md` §0.1):** The owner's standing orders:
+  25 Dec 2026: *"you can restart it. when I say deploy it means do the whole
+  process"* and *"you don't need my approval, there is a process to follow"*
+  (typing fixed); 27 Dec 2026: *"I told you that you release when promotion
+  passes"* and *"follow the process of promoting staging. it was always the
+  goal"* (typing fixed). Once a merged change passes every required gate in
+  [RELEASE.md](RELEASE.md) (CI, paired verification, independent review, Lead
+  acceptance, and 100% PASS staging verification when Cloudflare/Central/web
+  Workers are touched), promote and release end-to-end without pausing to ask
+  the owner — including production Cloudflare cutover, GitHub release tag,
+  Homebrew tap publish, `brew upgrade`, and restarting the production Router
+  on each enrolled Mac (secondary Macs first) at a quiet moment. Stop to ask
+  the owner only on a change or cutover that the owner has put on hold (for
+  example, PQ2 cutover), a failed gate, a missing required proof needing a
+  §3.7 Owner Waiver, a new/rotated production secret or key-custody mutation,
+  or a 1-way data/contract break.
 
 ## Local Debug Boundaries
 
-- Never stop, restart, or replace the production Codex router process unless
-  the owner orders a deploy or the restart. Installing a binary does not mean
-  replacing the running process.
+- Outside a passing [RELEASE.md](RELEASE.md) promotion or a direct owner
+  request for the restart, never stop, restart, or replace the production
+  Codex router process (local builds, tests, or installing a binary alone
+  never authorize a restart). During a passing `RELEASE.md` promotion,
+  restarting the production Router on each enrolled Mac at a quiet moment is
+  covered by §0.1.
 
 - Codex session state is normal Codex state. `codex-router sessions` reads
   `$HOME/.codex/state_5.sqlite` and `$HOME/.codex/sessions/*.jsonl` read-only;
