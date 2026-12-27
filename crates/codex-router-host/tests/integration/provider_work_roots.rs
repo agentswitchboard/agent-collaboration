@@ -303,8 +303,8 @@ async fn claude_is_started_without_the_plain_servers_of_the_persons_settings() {
     }});
     std::fs::write(staging.path().join(".claude.json"), settings.to_string()).expect("settings");
     let mut binding = claude_send_race(&receipt);
-    binding.personal_settings = Some(switchboard_harness_setup::PersonalSettings::in_home(
-        staging.path().to_owned(),
+    binding.personal_settings = Some(std::sync::Arc::new(
+        switchboard_harness_setup::PersonalSettings::in_home(staging.path().to_owned()),
     ));
     let host = ComposedHost::start(binding, "claude-local").await;
 

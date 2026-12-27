@@ -12,4 +12,3 @@ workspace = true
 [dependencies]
 serde_json.workspace = true
 toml = "1.1.2"
-
