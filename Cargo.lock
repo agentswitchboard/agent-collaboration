@@ -6737,6 +6737,7 @@ dependencies = [
  "hegeltest",
  "message-board",
  "provider-session-machines",
+ "reach-test-support",
  "router-clock",
  "serde",
  "serde_json",

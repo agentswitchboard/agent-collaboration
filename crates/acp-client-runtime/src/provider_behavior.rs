@@ -98,6 +98,16 @@ pub trait ProviderBehavior: Send + Sync {
         false
     }
 
+    /// What a person can do about a refused start or restore, when this agent's typed
+    /// reply says why. The agent's own text never goes into an answer.
+    fn explain_session_refusal(
+        &self,
+        _code: i32,
+        _data: Option<&serde_json::Value>,
+    ) -> Option<&'static str> {
+        None
+    }
+
     /// Whether the adapter recognizes a missing session in an InvalidParams
     /// reply to load or resume for this exact ID.
     fn restore_invalid_params_means_session_not_found(
