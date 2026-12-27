@@ -66,12 +66,8 @@ pub fn sample_offer(title: &str) -> ProviderAskOffer {
     ])
     .expect("options");
     ProviderAskOffer::ProviderApproval {
-        offer: ApprovalOffer {
-            title: Title::new(title).expect("title"),
-            description: None,
-            subject: None,
-            options,
-        },
+        offer: ApprovalOffer::new(Title::new(title).expect("title"), None, None, options)
+            .expect("offer"),
     }
 }
 

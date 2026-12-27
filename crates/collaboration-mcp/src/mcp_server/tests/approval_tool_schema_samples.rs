@@ -27,7 +27,38 @@ pub(super) fn valid_approval_outputs() -> [(&'static str, Value); 4] {
         ),
         (
             "approval_read",
-            json!({"kind": "returned", "value": {"kind": "notVisible"}}),
+            json!({
+                "kind": "returned",
+                "value": {
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerToolRequest",
+                        "requestId": "019a0000-0000-7000-8000-0000000000b1",
+                        "sessionId": "019a0000-0000-7000-8000-0000000000b3",
+                        "offer": {
+                            "title": "Run tests",
+                            "tool": "run_command",
+                            "kind": "execute",
+                            "input": {"kind": "reported", "json": "{\"command\":\"cargo test\"}"},
+                            "changes": [],
+                            "texts": [],
+                            "locations": [],
+                            "attachments": [],
+                            "options": [{
+                                "id": 1,
+                                "label": "Allow",
+                                "effect": "allow",
+                                "lasts": {"kind": "thisRequest"}
+                            }]
+                        },
+                        "state": {"kind": "waiting", "status": "pending"},
+                        "window": {
+                            "raisedAt": "2026-12-05T10:00:00Z",
+                            "deadline": "2026-12-05T11:00:00Z"
+                        }
+                    }
+                }
+            }),
         ),
         (
             "approval_decide",

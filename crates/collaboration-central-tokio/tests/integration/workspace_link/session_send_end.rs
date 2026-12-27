@@ -166,7 +166,9 @@ async fn check_orders(end_through_owner: bool) -> Result<()> {
                             .dispatch_typed_central_call(
                                 &attachment,
                                 Some(call),
-                                TypedCallCarrier::Session,
+                                TypedCallCarrier::Session {
+                                    vocabulary: central_link_protocol::MacVocabulary::CURRENT,
+                                },
                                 || true,
                             )
                             .await?;

@@ -85,18 +85,19 @@ fn raise() -> Raise {
             session_id: "01890f2e-7b4c-7cc0-98c4-000000000003".parse().unwrap(),
             router_run: "01890f2e-7b4c-7cc0-98c4-000000000001".parse().unwrap(),
         },
-        offer: ApprovalOffer {
-            title: "Provider approval".to_owned().try_into().unwrap(),
-            description: None,
-            subject: None,
-            options: OfferedOptions::new(vec![OfferedOption {
+        offer: ApprovalOffer::new(
+            "Provider approval".to_owned().try_into().unwrap(),
+            None,
+            None,
+            OfferedOptions::new(vec![OfferedOption {
                 id: OfferedOptionId::new(1).unwrap(),
                 label: "Allow".to_owned().try_into().unwrap(),
                 effect: OptionEffect::Allow,
                 lasts: OptionLifetime::ThisRequest {},
             }])
             .unwrap(),
-        },
+        )
+        .unwrap(),
     }
 }
 

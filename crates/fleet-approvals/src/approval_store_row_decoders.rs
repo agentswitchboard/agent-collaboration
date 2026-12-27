@@ -184,6 +184,11 @@ fn decode_retained_approval(
             holder: decode_provider_holder(stored, &key.run)?,
             offer,
         },
+        OfferView::ToolRequest { offer } => Raise::ToolRequest {
+            request_id: key.request_id.clone(),
+            holder: decode_provider_holder(stored, &key.run)?,
+            offer,
+        },
         OfferView::ProviderQuestion { offer } => Raise::ProviderQuestion {
             request_id: key.request_id.clone(),
             holder: decode_provider_holder(stored, &key.run)?,

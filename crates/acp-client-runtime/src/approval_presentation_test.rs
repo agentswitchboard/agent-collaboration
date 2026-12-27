@@ -39,48 +39,44 @@ fn description_lines(description: &str) -> BTreeSet<&str> {
 #[test]
 fn allowlisted_fields_pass_through_verbatim_and_unlisted_or_nested_fields_are_omitted() {
     let tool_call = tool_call_with_allowlisted_and_omitted_arguments();
+    let reviewed = reviewed_approval_fields(&tool_call);
 
-    for reviewed in [
-        reviewed_approval_fields(&tool_call),
-        reviewed_approval_fields_untruncated(&tool_call),
+    assert_eq!(reviewed.title, "fetch https://example.com/?secret=s1");
+    let description = reviewed.description.expect("reviewed description");
+    let expected_command = format!("command: {COMMAND_WITH_CREDENTIAL_SHAPES}");
+    let expected_url = format!("url: {URL_WITH_QUERY_TOKEN}");
+    assert_eq!(
+        description_lines(&description),
+        BTreeSet::from([
+            expected_command.as_str(),
+            expected_url.as_str(),
+            "description: List the directory",
+            "Run with password=open-text",
+        ])
+    );
+    assert!(!description.contains("[redacted"));
+    for omitted in [
+        "api_key:",
+        "not-allowlisted-value",
+        "nested-command-value",
+        "nested-path-value",
+        "array-query-value",
+        "pattern:",
     ] {
-        assert_eq!(reviewed.title, "fetch https://example.com/?secret=s1");
-        let description = reviewed.description.expect("reviewed description");
-        let expected_command = format!("command: {COMMAND_WITH_CREDENTIAL_SHAPES}");
-        let expected_url = format!("url: {URL_WITH_QUERY_TOKEN}");
-        assert_eq!(
-            description_lines(&description),
-            BTreeSet::from([
-                expected_command.as_str(),
-                expected_url.as_str(),
-                "description: List the directory",
-                "Run with password=open-text",
-            ])
+        assert!(
+            !description.contains(omitted),
+            "{omitted} must be omitted from {description}"
         );
-        assert!(!description.contains("[redacted"));
-        for omitted in [
-            "api_key:",
-            "not-allowlisted-value",
-            "nested-command-value",
-            "nested-path-value",
-            "array-query-value",
-            "pattern:",
-        ] {
-            assert!(
-                !description.contains(omitted),
-                "{omitted} must be omitted from {description}"
-            );
-        }
-        let Some(ApprovalSubject::ToolCall { tool_call: subject }) = reviewed.subject else {
-            panic!("expected a tool-call subject");
-        };
-        assert_eq!(subject.kind, "Execute");
-        assert_eq!(subject.title, "fetch https://example.com/?secret=s1");
     }
+    let Some(ApprovalSubject::ToolCall { tool_call: subject }) = reviewed.subject else {
+        panic!("expected a tool-call subject");
+    };
+    assert_eq!(subject.kind, "Execute");
+    assert_eq!(subject.title, "fetch https://example.com/?secret=s1");
 }
 
 #[test]
-fn bounded_fields_clip_long_values_while_untruncated_fields_keep_them_whole() {
+fn bounded_fields_clip_long_values() {
     let long_command = "x".repeat(MAX_ARGUMENT_VALUE_CHARS + 10);
     let tool_call = ToolCallUpdate::new(
         ToolCallId::new("tool-2"),
@@ -95,12 +91,5 @@ fn bounded_fields_clip_long_values_while_untruncated_fields_keep_them_whole() {
     assert_eq!(
         bounded.description.as_deref(),
         Some(format!("command: {}", "x".repeat(MAX_ARGUMENT_VALUE_CHARS)).as_str())
-    );
-
-    let untruncated = reviewed_approval_fields_untruncated(&tool_call);
-    assert_eq!(untruncated.title.chars().count(), MAX_TITLE_CHARS + 10);
-    assert_eq!(
-        untruncated.description.as_deref(),
-        Some(format!("command: {long_command}").as_str())
     );
 }

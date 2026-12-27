@@ -17,7 +17,7 @@ use crate::{
 
 pub enum PersonApprovalStoreReply {
     List(PendingApprovalReply<ApprovalListReply>),
-    Read(PendingApprovalReply<ApprovalReadReply>),
+    Read(Box<PendingApprovalReply<ApprovalReadReply>>),
     Decide(PendingApprovalReply<ApprovalDecideReply>),
 }
 
@@ -90,7 +90,7 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
                 .read_person_request(admitted.identity(), &admitted.request().request_id)
                 .await?;
             (
-                PersonApprovalStoreReply::Read(reply),
+                PersonApprovalStoreReply::Read(Box::new(reply)),
                 reply_address(admitted.identity()),
             )
         }

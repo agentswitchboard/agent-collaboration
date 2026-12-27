@@ -224,6 +224,11 @@ where
             .map_or(&ApprovalState::Unraised, |saved| &saved.state);
         let (event, workspace) = match command {
             ApprovalHolderCommand::Raise(raise) => {
+                if record.is_none() && raise.check_new_offer_size().is_err() {
+                    return Err(ApprovalApplyFailure::Lifecycle(
+                        ApprovalRefusal::InvalidInitialRoute,
+                    ));
+                }
                 let (routing, admission, workspace) = if record.is_none() {
                     self.resolve_first_raise(scope, &raise, at).await?
                 } else {

@@ -7,7 +7,7 @@ use crate::{
     AdmittedDestination, Answer, ApprovalOffer, ApprovalWindow, CentralTime, DecidedBy,
     DeliverEndingRequest, Delivery, DestinationProjection, HolderEnding, InvalidApprovalEnding,
     OfferView, OfferedOptionId, PrivateEnding, ProviderCancellation, QuestionAnswer, QuestionOffer,
-    Raise, WaitingStatus, check_answer,
+    Raise, ToolRequestOffer, WaitingStatus, check_answer,
 };
 
 approval_wire_union! {
@@ -197,6 +197,14 @@ pub(crate) enum RequestViewFields {
         state: RequestStateView<OfferedOptionId, ProviderCancellation>,
         window: ApprovalWindow,
     },
+    #[serde(rename = "providerToolRequest")]
+    ToolRequest {
+        request_id: ApprovalRequestId,
+        session_id: CentralSessionId,
+        offer: ToolRequestOffer,
+        state: RequestStateView<OfferedOptionId, ProviderCancellation>,
+        window: ApprovalWindow,
+    },
     ProviderQuestion {
         request_id: ApprovalRequestId,
         session_id: CentralSessionId,
@@ -232,6 +240,13 @@ impl RequestView {
         let session_id = raise.requesting_session().clone();
         let fields = match raise {
             Raise::ProviderApproval { offer, .. } => RequestViewFields::ProviderApproval {
+                request_id,
+                session_id,
+                offer: offer.clone(),
+                state: RequestStateView::Waiting { status },
+                window,
+            },
+            Raise::ToolRequest { offer, .. } => RequestViewFields::ToolRequest {
                 request_id,
                 session_id,
                 offer: offer.clone(),
@@ -278,6 +293,19 @@ impl RequestView {
                 },
                 window,
             },
+            (Raise::ToolRequest { offer, .. }, EndingViewWire::ProviderApproval { ending }) => {
+                RequestViewFields::ToolRequest {
+                    request_id,
+                    session_id,
+                    offer: offer.clone(),
+                    state: RequestStateView::Ended {
+                        ending,
+                        ended_at,
+                        delivery,
+                    },
+                    window,
+                }
+            }
             (
                 Raise::ProviderQuestion { offer, .. },
                 EndingViewWire::ProviderQuestion { ending },
@@ -292,7 +320,10 @@ impl RequestView {
                 },
                 window,
             },
-            (Raise::ProviderApproval { .. }, EndingViewWire::ProviderQuestion { .. })
+            (
+                Raise::ProviderApproval { .. } | Raise::ToolRequest { .. },
+                EndingViewWire::ProviderQuestion { .. },
+            )
             | (Raise::ProviderQuestion { .. }, EndingViewWire::ProviderApproval { .. }) => {
                 return Err(InvalidApprovalEnding::BindingMismatch);
             }
@@ -310,6 +341,9 @@ impl RequestView {
             RequestViewFields::ProviderApproval {
                 state: RequestStateView::Waiting { .. },
                 ..
+            } | RequestViewFields::ToolRequest {
+                state: RequestStateView::Waiting { .. },
+                ..
             } | RequestViewFields::ProviderQuestion {
                 state: RequestStateView::Waiting { .. },
                 ..
@@ -321,6 +355,7 @@ impl RequestView {
     pub const fn request_id(&self) -> &ApprovalRequestId {
         match &self.0 {
             RequestViewFields::ProviderApproval { request_id, .. }
+            | RequestViewFields::ToolRequest { request_id, .. }
             | RequestViewFields::ProviderQuestion { request_id, .. } => request_id,
         }
     }
@@ -330,6 +365,7 @@ impl RequestView {
     pub const fn session_id(&self) -> &CentralSessionId {
         match &self.0 {
             RequestViewFields::ProviderApproval { session_id, .. }
+            | RequestViewFields::ToolRequest { session_id, .. }
             | RequestViewFields::ProviderQuestion { session_id, .. } => session_id,
         }
     }
@@ -338,13 +374,38 @@ impl RequestView {
     pub const fn window(&self) -> ApprovalWindow {
         match &self.0 {
             RequestViewFields::ProviderApproval { window, .. }
+            | RequestViewFields::ToolRequest { window, .. }
             | RequestViewFields::ProviderQuestion { window, .. } => *window,
+        }
+    }
+
+    #[must_use]
+    pub fn offer_view(&self) -> OfferView {
+        match &self.0 {
+            RequestViewFields::ProviderApproval { offer, .. } => OfferView::ProviderApproval {
+                offer: offer.clone(),
+            },
+            RequestViewFields::ToolRequest { offer, .. } => OfferView::ToolRequest {
+                offer: offer.clone(),
+            },
+            RequestViewFields::ProviderQuestion { offer, .. } => OfferView::ProviderQuestion {
+                offer: offer.clone(),
+            },
         }
     }
 
     #[must_use]
     pub const fn provider_approval_offer(&self) -> Option<&ApprovalOffer> {
         if let RequestViewFields::ProviderApproval { offer, .. } = &self.0 {
+            Some(offer)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn provider_tool_request_offer(&self) -> Option<&ToolRequestOffer> {
+        if let RequestViewFields::ToolRequest { offer, .. } = &self.0 {
             Some(offer)
         } else {
             None
@@ -374,6 +435,20 @@ impl TryFrom<RequestViewFields> for RequestView {
             } => state.check_ended_view(
                 *window,
                 &OfferView::ProviderApproval {
+                    offer: offer.clone(),
+                },
+                |option_id| Answer::Approval {
+                    option_id: option_id.clone(),
+                },
+            )?,
+            RequestViewFields::ToolRequest {
+                offer,
+                state,
+                window,
+                ..
+            } => state.check_ended_view(
+                *window,
+                &OfferView::ToolRequest {
                     offer: offer.clone(),
                 },
                 |option_id| Answer::Approval {

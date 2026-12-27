@@ -8,7 +8,7 @@ use switchboard_coordination_ports::schedule_tools::{
     ScheduleEnd, ScheduleRunOutcome, ScheduleRunStateKind, ThreadOwnership, TimingRule,
 };
 
-use super::{INITIAL_INSTRUCTION, JoinedScheduleStack, await_run_state, next_grid_mark};
+use super::{INITIAL_INSTRUCTION, JoinedScheduleStack, next_grid_mark, run_in_state};
 
 /// More runs than the lane to Central takes at once, several times over.
 const RUNS: usize = 40;
@@ -32,14 +32,17 @@ async fn forty_runs_that_end_at_the_stop_on_a_locked_disk_reach_central_before_t
     }
     let offers = stack.start_concurrent_runs(due, RUNS).await;
     for offer in &offers {
-        offer
-            .report(ScheduleRunOutcome::TurnAccepted {
-                accepted_at: stack.clock.utc_now(),
-            })
+        stack
+            .report_until_applying(
+                offer,
+                ScheduleRunOutcome::TurnAccepted {
+                    accepted_at: stack.clock.utc_now(),
+                },
+            )
             .await;
     }
     for offer in &offers {
-        await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
+        run_in_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
     }
     let mut other = SqliteConnection::connect_with(
         &SqliteConnectOptions::new().filename(stack.machine_database()),

@@ -38,7 +38,6 @@ pub(crate) use crate::provider_frame_observation::ProviderFrameObservation;
 #[cfg(any(test, feature = "test-observation"))]
 pub(crate) use crate::provider_frame_observation::frame_limit_exceeded_count_for_test;
 use crate::{AcpRequestPayloads, AcpRequestPolicy, SessionEventSink};
-use agent_client_protocol::schema::v1::RequestPermissionRequest;
 use agent_client_protocol::{AcpAgent, Client, Lines};
 use external_approval_dispatch::{PermissionDispatchState, handle_incoming_permission_request};
 use provider_auth_status_update::ProviderAuthStatusHandler;

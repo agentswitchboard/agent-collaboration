@@ -227,12 +227,8 @@ fn sample_offer(label: &str) -> Result<ProviderAskOffer, &'static str> {
     ])
     .map_err(|_| "options")?;
     Ok(ProviderAskOffer::ProviderApproval {
-        offer: ApprovalOffer {
-            title: Title::new(label).map_err(|_| "title")?,
-            description: None,
-            subject: None,
-            options,
-        },
+        offer: ApprovalOffer::new(Title::new(label).map_err(|_| "title")?, None, None, options)
+            .map_err(|_| "offer")?,
     })
 }
 
@@ -513,7 +509,7 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
             && matches!(
                 &envelope.body,
                 Raise::ProviderApproval { offer, .. }
-                    if offer.title.as_str() == "Wait 9 blocked by full lane"
+                    if offer.title().as_str() == "Wait 9 blocked by full lane"
             )
         {
             saw_wait9_raise = true;

@@ -1,9 +1,10 @@
 //! Real-Central proof that a Claude Bash permission request naming a command
-//! longer than an approval title reaches the person's approvals, clipped,
-//! instead of being refused as an approval this build cannot carry.
+//! longer than the legacy approval title limit reaches the person's approvals
+//! whole, without clipping.
 
 use approval_request_protocol::{
     Answer, ApprovalDecideReply, ApprovalReadReply, OfferedOptionId, TITLE_MAX_CHARACTERS,
+    ToolInput,
 };
 use central_person_link_client::approvals::ApprovalDecisionOutcome;
 use serde_json::json;
@@ -12,7 +13,7 @@ use workspace_ids::RequestId;
 use super::fixture::{AGENT_SESSION, JoinedApprovalStack};
 
 #[tokio::test]
-async fn a_bash_command_longer_than_an_approval_title_reaches_central_clipped() {
+async fn a_bash_command_longer_than_an_approval_title_reaches_central_whole() {
     let mut stack = JoinedApprovalStack::start().await;
     let _central_session = stack.register_session_with_central(AGENT_SESSION).await;
     let _lease = stack
@@ -78,18 +79,15 @@ async fn a_bash_command_longer_than_an_approval_title_reaches_central_clipped() 
     else {
         panic!("Central returned no approval view");
     };
-    let wire = serde_json::to_value(&view).expect("approval view json");
-    let kept: String = command.chars().take(TITLE_MAX_CHARACTERS - 1).collect();
-    let clipped_title = serde_json::to_string(&format!("{kept}…")).expect("title json");
-    assert!(
-        wire.to_string().contains(&clipped_title),
-        "Central shows the clipped title: {wire}"
-    );
-    let full_description =
-        serde_json::to_string(&format!("command: {command}")).expect("description json");
-    assert!(
-        wire.to_string().contains(&full_description),
-        "Central shows the whole command in the description: {wire}"
+    let offer = view
+        .provider_tool_request_offer()
+        .expect("Central returned a whole tool request offer");
+    assert_eq!(offer.title(), command);
+    assert_eq!(
+        offer.input(),
+        &ToolInput::Reported {
+            json: serde_json::to_string(&json!({"command": command})).unwrap(),
+        }
     );
 
     // The person's answer still reaches the agent as its exact option.
