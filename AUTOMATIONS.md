@@ -151,9 +151,10 @@ Owning skills: [`review-codex-router`](.agents/skills/review-codex-router/SKILL.
 [`verify-codex-router`](.agents/skills/verify-codex-router/SKILL.md) and
 `sunstack-dev:debug-investigation`.
 
-Changes confined to `agent-skills/`, `docs/agent-guidance/` and `.agents/skills/`,
+Changes confined to `docs/agent-guidance/` and `.agents/skills/`,
 including changes mixed with ordinary docs, select `ts_only` so the drift
-check runs without Cargo. A change to the guard itself selects the Rust checks
+check runs without Cargo. A change of `agent-skills/` also runs the crates
+that compile it in and check its text. A change to the guard itself selects the Rust checks
 through the workflow's guard-input routing. The two CLI crates' Rust tests
 check the guard's `cli-subcommands.json` against the command dispatchers.
 

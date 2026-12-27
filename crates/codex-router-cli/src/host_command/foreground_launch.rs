@@ -27,6 +27,7 @@ use codex_router_host::PreExecTelemetry;
 
 use super::HostCommandError;
 use codex_router_host::{HostPortOverrides, ResolvedHostPorts};
+use switchboard_agent_skill::AgentSkills;
 mod debug_profile_loader;
 mod router_child_command;
 
@@ -173,6 +174,7 @@ pub(super) async fn run_foreground_host(
         startups,
         Some(current_executable.clone()),
     );
+    let skill_root = router_root;
     let mut config = HostConfig::new(HostConfigInputs {
         coordination_paths,
         router_endpoint: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
@@ -190,6 +192,8 @@ pub(super) async fn run_foreground_host(
     .with_debug_port_isolation(isolated_debug)
     .with_collaboration_directory(collaboration_directory, codex_home);
     if let Some(home) = context.env_var("HOME") {
+        // It decides itself whether this build may change that home.
+        config = config.with_agent_skills(AgentSkills::new(PathBuf::from(home), skill_root));
         config = config.with_personal_settings(
             switchboard_harness_setup::PersonalSettings::in_home(PathBuf::from(home)),
         );
