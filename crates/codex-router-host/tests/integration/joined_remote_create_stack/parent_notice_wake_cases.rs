@@ -28,7 +28,7 @@ use workspace_ids::ApprovalRequestId;
 use super::fixture::{
     TwoMacRemoteCreateStack, captured_tokens_for, clear_claude_peers, seed_writable_claude_peer,
 };
-use super::parent_approval_probes::LogCapture;
+use super::parent_approval_probes::{LogCapture, wait_for_active_wait_since};
 use super::parent_approval_support::{
     ChildHolder, close_parent_session, coordination, notices_answered, parent_operator,
     parent_proof, wait_for_parent_operation,
@@ -379,12 +379,20 @@ async fn closed_archived_and_terminal_parents_follow_awake_first_and_wake_after_
         .mac_a
         .ownership
         .set(LiveSessionOwnership::LiveWritable);
+    stack.mac_a.notice_pauses.before_wake_load.hold_next();
     let wait_req = holder.raise(&child, 2).await;
     notices_answered(&stack, 2).await;
+    let _ = stack
+        .mac_a
+        .notice_pauses
+        .before_wake_load
+        .until_held()
+        .await;
     let start = stack.clock.monotonic_now();
-    stack
-        .clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
+    let wait_cp = stack.clock.wait_checkpoint();
+    stack.mac_a.notice_pauses.before_wake_load.release();
+    stack.mac_a.ownership.wait_checks(1).await;
+    let _ = wait_for_active_wait_since(&stack.clock, wait_cp, start.after(Duration::from_secs(15)))
         .await;
     assert_eq!(
         captured_tokens_for(&stack.mac_a.capture_path, &local).len(),
@@ -534,6 +542,47 @@ async fn closing_during_load_logs_and_drops_and_run_replaced_after_load_delivers
     assert!(prompt.text.contains(replaced_req.as_str()));
     prompt.release().await;
     assert!(tap.none_waiting().await);
+
+    drop(holder);
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn clock_advance_during_attempt_one_ownership_look_parks_for_next_pause_and_still_wakes() {
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let tap = stack.mac_a.prompt_tap();
+    let (_parent, local, mut holder, child) = sleeping_parent(&stack).await;
+    stack
+        .mac_a
+        .ownership
+        .set(LiveSessionOwnership::LiveWritable);
+    stack.mac_a.ownership.hold_next();
+    let req = holder.raise(&child, 1).await;
+    notices_answered(&stack, 1).await;
+    stack.mac_a.ownership.until_held().await;
+
+    // Earlier 15 s RPCs at tick 0 already satisfy `not_due_check_now(start + 15 s)` even while
+    // attempt 1 is still held inside the look; advancing 15 s now makes attempt 1 park at 30 s.
+    let start = stack.clock.monotonic_now();
+    stack
+        .clock
+        .not_due_check_now(start.after(Duration::from_secs(15)))
+        .await;
+    stack.mac_a.ownership.set(LiveSessionOwnership::NotLive);
+    let retry_cp = stack.clock.wait_checkpoint();
+    stack.clock.advance(Duration::from_secs(15)).unwrap();
+    stack.mac_a.ownership.release();
+    let _ =
+        wait_for_active_wait_since(&stack.clock, retry_cp, start.after(Duration::from_secs(30)))
+            .await;
+    assert!(tap.none_waiting().await);
+
+    // Advancing by the next 15 s pause wakes the session and delivers the approval prompt.
+    stack.clock.advance(Duration::from_secs(15)).unwrap();
+    let prompt = tap.next().await;
+    assert_eq!(prompt.session_id, local);
+    assert!(prompt.text.contains(req.as_str()), "{}", prompt.text);
+    prompt.release().await;
 
     drop(holder);
     stack.close().await;

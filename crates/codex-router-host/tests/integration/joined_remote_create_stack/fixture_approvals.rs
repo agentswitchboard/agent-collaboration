@@ -410,22 +410,46 @@ impl codex_router_host::NoticeDeliveryPauses for NoticePauses {
 }
 
 /// Case-controlled `LiveSessionOwnershipCheck` for the joined stack (defaults to `NotLive`).
-pub(in super::super) struct SwitchableOwnership(
-    std::sync::Mutex<codex_router_host::LiveSessionOwnership>,
-);
+pub(in super::super) struct SwitchableOwnership {
+    state: std::sync::Mutex<codex_router_host::LiveSessionOwnership>,
+    checks: watch::Sender<usize>,
+    pause: NoticePause,
+}
 
 impl SwitchableOwnership {
     pub(super) fn not_live() -> Arc<Self> {
-        Arc::new(Self(std::sync::Mutex::new(
-            codex_router_host::LiveSessionOwnership::NotLive,
-        )))
+        Arc::new(Self {
+            state: std::sync::Mutex::new(codex_router_host::LiveSessionOwnership::NotLive),
+            checks: watch::channel(0).0,
+            pause: NoticePause::open(),
+        })
     }
 
     pub(in super::super) fn set(&self, state: codex_router_host::LiveSessionOwnership) {
         *self
-            .0
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+
+    pub(in super::super) fn hold_next(&self) {
+        self.pause.hold_next();
+    }
+
+    pub(in super::super) async fn until_held(&self) {
+        let _ = self.pause.until_held().await;
+    }
+
+    pub(in super::super) fn release(&self) {
+        self.pause.release();
+    }
+
+    pub(in super::super) async fn wait_checks(&self, expected: usize) {
+        let _ = self
+            .checks
+            .subscribe()
+            .wait_for(|count| *count >= expected)
+            .await;
     }
 }
 
@@ -435,10 +459,15 @@ impl codex_router_host::LiveSessionOwnershipCheck for SwitchableOwnership {
         _target: &'a SessionRef,
     ) -> collaboration_contracts::DeliveryFuture<'a, codex_router_host::LiveSessionOwnership> {
         let state = *self
-            .0
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Box::pin(async move { Ok(state) })
+        self.checks.send_modify(|count| *count += 1);
+        let pause = self.pause.pass(Vec::new());
+        Box::pin(async move {
+            pause.await;
+            Ok(state)
+        })
     }
 }
 
@@ -476,37 +505,6 @@ impl codex_router_host::ClaudePeerMessageWriter for RecordingClaudePeerWriter {
         Box::pin(std::future::ready(
             claude_code_peer_messaging::PeerSocketWriteOutcome::Written,
         ))
-    }
-}
-
-/// Writes a live writable Claude terminal record (`<pid>.json`) into `dir`.
-pub(in super::super) fn seed_writable_claude_peer(dir: &std::path::Path, session_id: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    let pid = std::process::id();
-    let record = serde_json::json!({
-        "pid": pid,
-        "sessionId": session_id,
-        "startedAt": 4_102_444_800_000_i64,
-        "peerProtocol": 1,
-        "messagingSocketPath": dir.join("peer.sock"),
-    });
-    std::fs::write(dir.join(format!("{pid}.json")), record.to_string()).unwrap();
-}
-
-/// Writes an unreadable live Claude terminal record (`<pid>.json`) into `dir` so
-/// `ClaudeCodeSessionRegistry::lookup` returns `Err(PeerRegistryError::LiveUnreadable)`.
-pub(in super::super) fn seed_unreadable_claude_peer(dir: &std::path::Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    let pid = std::process::id();
-    std::fs::write(dir.join(format!("{pid}.json")), "{unreadable").unwrap();
-}
-
-/// Removes all peer records from `dir` so `ClaudeCodeSessionRegistry::lookup` sees `Absent`.
-pub(in super::super) fn clear_claude_peers(dir: &std::path::Path) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
     }
 }
 

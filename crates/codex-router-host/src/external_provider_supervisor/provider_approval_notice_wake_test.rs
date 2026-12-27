@@ -292,6 +292,25 @@ async fn settle_turns() {
     }
 }
 
+async fn wait_for_active_wait_since(
+    clock: &ManualClock,
+    checkpoint: usize,
+    deadline: router_clock::ClockInstant,
+) -> router_clock::WaitRegistration {
+    loop {
+        if let Some(wait) = clock
+            .wait_registrations_since(checkpoint)
+            .into_iter()
+            .find(|wait| {
+                wait.deadline == deadline && wait.first_polled_at.is_some() && !wait.dropped
+            })
+        {
+            return wait;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn failed_load_backs_off_15s_then_30s_and_new_notice_wakes_at_once() {
     let rig = setup_wake_rig().await;
@@ -304,6 +323,8 @@ async fn failed_load_backs_off_15s_then_30s_and_new_notice_wakes_at_once() {
         WakeSessionLoad::GoneForGood("done"),
     ]);
 
+    let start = rig.clock.monotonic_now();
+    let cp1 = rig.clock.wait_checkpoint();
     assert_eq!(
         rig.port
             .wake_if_managed(central_session(), req(1), WakeStartMode::LoadNow)
@@ -311,11 +332,8 @@ async fn failed_load_backs_off_15s_then_30s_and_new_notice_wakes_at_once() {
         ApprovalNoticeDelivery::Kept
     );
     rig.wake.wait_load_count(1).await;
-    let start = rig.clock.monotonic_now();
     // Wait until attempt 1 parked on its 15 s backoff timer.
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
-        .await;
+    let _ = wait_for_active_wait_since(&rig.clock, cp1, start.after(Duration::from_secs(15))).await;
 
     // 14 s is not enough; no second try happens before 15 s.
     rig.clock.advance(Duration::from_secs(14)).unwrap();
@@ -333,16 +351,16 @@ async fn failed_load_backs_off_15s_then_30s_and_new_notice_wakes_at_once() {
     assert_eq!(rig.wake.load_count(), 1);
 
     // At 15 s attempt 2 runs and parks on 30 s backoff (until 45 s).
+    let cp2 = rig.clock.wait_checkpoint();
     rig.clock.advance(Duration::from_secs(1)).unwrap();
     rig.wake.wait_load_count(2).await;
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(45)))
-        .await;
+    let _ = wait_for_active_wait_since(&rig.clock, cp2, start.after(Duration::from_secs(45))).await;
     rig.clock.advance(Duration::from_secs(29)).unwrap();
     settle_turns().await;
     assert_eq!(rig.wake.load_count(), 2);
 
     // A NEW notice (req(2)) arrives while waiting -> wakes immediately without waiting 30 s!
+    let cp3 = rig.clock.wait_checkpoint();
     assert_eq!(
         rig.port
             .wake_if_managed(central_session(), req(2), WakeStartMode::LoadNow)
@@ -352,9 +370,8 @@ async fn failed_load_backs_off_15s_then_30s_and_new_notice_wakes_at_once() {
     rig.wake.wait_load_count(3).await;
 
     // Attempt 3 failed -> backs off 60 s (until 44 + 60 = 104 s).
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(104)))
-        .await;
+    let _ =
+        wait_for_active_wait_since(&rig.clock, cp3, start.after(Duration::from_secs(104))).await;
     rig.clock.advance(Duration::from_secs(60)).unwrap();
     rig.wake.wait_load_count(4).await;
     rig.supervisor.shutdown().await.unwrap();
@@ -453,13 +470,12 @@ async fn live_elsewhere_settles_delivered_ids_and_reloads_remaining_after_termin
             .await,
         ApprovalNoticeDelivery::Kept
     );
+    let start = rig.clock.monotonic_now();
+    let cp = rig.clock.wait_checkpoint();
     release.notify_one();
 
     // After attempt 1 returns LiveElsewhere, req(1) left the batch and req(2) waits 15 s.
-    let start = rig.clock.monotonic_now();
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
-        .await;
+    let _ = wait_for_active_wait_since(&rig.clock, cp, start.after(Duration::from_secs(15))).await;
     assert_eq!(*rig.wake.tier_calls.lock().unwrap(), vec![req(1), req(2)]);
 
     // Terminal closes during the 15 s wait -> attempt 2 runs and finishes with ONLY req(2).
@@ -517,20 +533,21 @@ async fn closed_archived_and_unreadable_saved_states_follow_wake_rules() {
         WakeSavedStateCheck::ClosedOrArchived, // attempt 2 inside wake -> GoneForGood
     ]);
     let request = req(4);
+    let start = rig.clock.monotonic_now();
+    let cp = rig.clock.wait_checkpoint();
     assert_eq!(
         rig.port
             .wake_if_managed(central_session(), request.clone(), WakeStartMode::LoadNow)
             .await,
         ApprovalNoticeDelivery::Kept
     );
-    let start = rig.clock.monotonic_now();
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
-        .await;
+    let wait =
+        wait_for_active_wait_since(&rig.clock, cp, start.after(Duration::from_secs(15))).await;
     assert_eq!(rig.wake.load_count(), 0);
     assert!(rig.wake.fallbacks.lock().unwrap().is_empty());
 
     rig.clock.advance(Duration::from_secs(15)).unwrap();
+    rig.clock.wait_until_dropped(wait.id).await;
     settle_turns().await;
     assert_eq!(rig.wake.load_count(), 0);
     assert_eq!(

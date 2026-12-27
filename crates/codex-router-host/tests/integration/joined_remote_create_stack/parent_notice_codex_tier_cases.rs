@@ -44,6 +44,7 @@ use super::fixture::{
     RecordingClaudePeerWriter, TwoMacRemoteCreateStack, captured_tokens_for, clear_claude_peers,
     seed_unreadable_claude_peer, seed_writable_claude_peer,
 };
+use super::parent_approval_probes::wait_for_active_wait_since;
 use super::parent_approval_support::{
     ChildHolder, close_parent_session, coordination, parent_operator, parent_proof,
     wait_for_parent_operation,
@@ -396,22 +397,28 @@ async fn claude_lead_retries_across_unreadable_terminal_record_and_wakes_once_ab
         seed_unreadable_claude_peer(&stack.mac_a.peer_registry_dir);
         let req_id = holder.raise(&child, 1).await;
         stack.mac_a.notice_hold.until_arrived(1).await;
+        let start = stack.clock.monotonic_now();
+        let cp_initial = stack.clock.wait_checkpoint();
         assert_eq!(
             port.deliver_notice(parent_central.clone(), req_id.clone())
                 .await,
             ApprovalNoticeDelivery::Kept
         );
-        let start = stack.clock.monotonic_now();
-        stack
-            .clock
-            .not_due_check_now(start.after(Duration::from_secs(15)))
-            .await;
+        let _ = wait_for_active_wait_since(
+            &stack.clock,
+            cp_initial,
+            start.after(Duration::from_secs(15)),
+        )
+        .await;
         assert!(tap.none_waiting().await);
+        let cp_retry = stack.clock.wait_checkpoint();
         stack.clock.advance(Duration::from_secs(15)).unwrap();
-        stack
-            .clock
-            .not_due_check_now(start.after(Duration::from_secs(45)))
-            .await;
+        let _ = wait_for_active_wait_since(
+            &stack.clock,
+            cp_retry,
+            start.after(Duration::from_secs(45)),
+        )
+        .await;
         assert!(tap.none_waiting().await, "must not load while unreadable");
 
         // Clear unreadable record -> terminal now confirms Absent -> retry loads and unblocks!

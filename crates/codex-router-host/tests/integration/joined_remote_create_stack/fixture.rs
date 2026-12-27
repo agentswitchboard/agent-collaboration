@@ -9,7 +9,10 @@
 #[path = "peer.rs"]
 mod peer;
 pub(crate) use peer::{EnrolledFixtureKey, claude_binding, peer_launch, provider_binding};
-pub(super) use peer::{captured_token_for, captured_tokens_for, post_mcp_http};
+pub(super) use peer::{
+    captured_token_for, captured_tokens_for, clear_claude_peers, post_mcp_http,
+    seed_unreadable_claude_peer, seed_writable_claude_peer,
+};
 #[path = "fixture_approvals.rs"]
 mod approvals;
 #[path = "fixture_controls.rs"]
@@ -18,11 +21,8 @@ mod controls;
 mod link_kinds;
 #[path = "ws_wire_tap.rs"]
 mod wire_tap;
+pub(super) use approvals::RecordingClaudePeerWriter;
 use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap, SwitchableOwnership};
-pub(super) use approvals::{
-    RecordingClaudePeerWriter, clear_claude_peers, seed_unreadable_claude_peer,
-    seed_writable_claude_peer,
-};
 use link_kinds::LinkKinds;
 pub(super) use wire_tap::WireLog;
 pub(crate) use wire_tap::{RegistrationHold, WireTap};

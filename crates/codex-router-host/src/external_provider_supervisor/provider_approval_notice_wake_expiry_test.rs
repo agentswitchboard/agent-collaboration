@@ -12,7 +12,7 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::{
     AwakeTierOfferOutcome, CapturedWarnings, TerminalPreLoadCheck, WakeRig, WakeSessionLoad,
-    WakeStartMode, central_session, req, settle_turns, setup_wake_rig,
+    WakeStartMode, central_session, req, settle_turns, setup_wake_rig, wait_for_active_wait_since,
 };
 
 #[tokio::test]
@@ -25,6 +25,8 @@ async fn overnight_utc_sleep_expires_without_loading_even_after_only_15s_monoton
     rig.wake.set_default_load(WakeSessionLoad::FailedForNow);
 
     let request = req(51);
+    let start = rig.clock.monotonic_now();
+    let cp = rig.clock.wait_checkpoint();
     assert_eq!(
         rig.port
             .wake_if_managed(central_session(), request.clone(), WakeStartMode::LoadNow)
@@ -32,15 +34,14 @@ async fn overnight_utc_sleep_expires_without_loading_even_after_only_15s_monoton
         ApprovalNoticeDelivery::Kept
     );
     rig.wake.wait_load_count(1).await;
-    let start = rig.clock.monotonic_now();
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
-        .await;
+    let wait =
+        wait_for_active_wait_since(&rig.clock, cp, start.after(Duration::from_secs(15))).await;
 
     // Simulate an 8-hour Mac sleep: UTC jumps +8 hours while monotonic advances only 15 s.
     rig.clock
         .set_utc(rig.clock.utc_now() + chrono::Duration::hours(8));
     rig.clock.advance(Duration::from_secs(15)).unwrap();
+    rig.clock.wait_until_dropped(wait.id).await;
     settle_turns().await;
 
     assert_eq!(
@@ -81,11 +82,10 @@ async fn later_request_at_minute_59_does_not_extend_earlier_requests_utc_hour() 
         ApprovalNoticeDelivery::Kept
     );
     entered.notified().await;
-    release.notify_one();
     let start = rig.clock.monotonic_now();
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
-        .await;
+    let cp = rig.clock.wait_checkpoint();
+    release.notify_one();
+    let _ = wait_for_active_wait_since(&rig.clock, cp, start.after(Duration::from_secs(15))).await;
 
     // Jump UTC to 59 minutes (monotonic +10 s so still parked on the 15 s wait), then offer
     // a second request which wakes attempt 2 immediately.
@@ -184,6 +184,8 @@ async fn transient_terminal_unreadable_waits_and_rechecks_terminal_before_loadin
         .push_loads([WakeSessionLoad::GoneForGood("loaded_after_absent")]);
 
     let r = req(81);
+    let start = rig.clock.monotonic_now();
+    let cp1 = rig.clock.wait_checkpoint();
     assert_eq!(
         rig.port
             .wake_if_managed(
@@ -195,18 +197,14 @@ async fn transient_terminal_unreadable_waits_and_rechecks_terminal_before_loadin
         ApprovalNoticeDelivery::Kept
     );
     // Initial start is parked on the 15 s pause without calling load_session or terminal yet.
-    let start = rig.clock.monotonic_now();
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(15)))
-        .await;
+    let _ = wait_for_active_wait_since(&rig.clock, cp1, start.after(Duration::from_secs(15))).await;
     assert_eq!(rig.wake.load_count(), 0);
     assert_eq!(rig.wake.terminal_check_count(), 0);
 
     // At 15 s, terminal is checked again and still Unavailable -> NO load, parks 30 s.
+    let cp2 = rig.clock.wait_checkpoint();
     rig.clock.advance(Duration::from_secs(15)).unwrap();
-    rig.clock
-        .not_due_check_now(start.after(Duration::from_secs(45)))
-        .await;
+    let _ = wait_for_active_wait_since(&rig.clock, cp2, start.after(Duration::from_secs(45))).await;
     assert_eq!(rig.wake.terminal_check_count(), 1);
     assert_eq!(rig.wake.load_count(), 0);
 
@@ -252,6 +250,8 @@ async fn host_shutdown_during_load_and_during_wait_drains_and_releases_provider_
     {
         let rig = setup_wake_rig().await;
         rig.wake.set_default_load(WakeSessionLoad::FailedForNow);
+        let start = rig.clock.monotonic_now();
+        let cp = rig.clock.wait_checkpoint();
         assert_eq!(
             rig.port
                 .wake_if_managed(central_session(), req(2), WakeStartMode::LoadNow)
@@ -259,10 +259,8 @@ async fn host_shutdown_during_load_and_during_wait_drains_and_releases_provider_
             ApprovalNoticeDelivery::Kept
         );
         rig.wake.wait_load_count(1).await;
-        let start = rig.clock.monotonic_now();
-        rig.clock
-            .not_due_check_now(start.after(Duration::from_secs(15)))
-            .await;
+        let _ =
+            wait_for_active_wait_since(&rig.clock, cp, start.after(Duration::from_secs(15))).await;
         let WakeRig {
             store,
             supervisor,

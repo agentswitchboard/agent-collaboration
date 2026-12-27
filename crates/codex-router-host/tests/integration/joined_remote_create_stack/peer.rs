@@ -254,3 +254,34 @@ pub(super) fn endpoint_description(binding: &ProviderBindingIdentity) -> Endpoin
         }],
     }
 }
+
+/// Writes a live writable Claude terminal record (`<pid>.json`) into `dir`.
+pub(in super::super) fn seed_writable_claude_peer(dir: &Path, session_id: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid = std::process::id();
+    let record = serde_json::json!({
+        "pid": pid,
+        "sessionId": session_id,
+        "startedAt": 4_102_444_800_000_i64,
+        "peerProtocol": 1,
+        "messagingSocketPath": dir.join("peer.sock"),
+    });
+    std::fs::write(dir.join(format!("{pid}.json")), record.to_string()).unwrap();
+}
+
+/// Writes an unreadable live Claude terminal record (`<pid>.json`) into `dir` so
+/// `ClaudeCodeSessionRegistry::lookup` returns `Err(PeerRegistryError::LiveUnreadable)`.
+pub(in super::super) fn seed_unreadable_claude_peer(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid = std::process::id();
+    std::fs::write(dir.join(format!("{pid}.json")), "{unreadable").unwrap();
+}
+
+/// Removes all peer records from `dir` so `ClaudeCodeSessionRegistry::lookup` sees `Absent`.
+pub(in super::super) fn clear_claude_peers(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
