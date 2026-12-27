@@ -1,5 +1,17 @@
 # Release Notes
 
+## 0.1.265
+
+**The skill comes with the Router**
+
+- At each start the Router puts its skill `agent-collaboration` into Claude, Codex, Antigravity and Cursor, where you use them. Its text always fits the installed version. No plugin is needed for it.
+- A skill of this name that you wrote or changed stays as it is. `agent-collaboration skill status` and `codex-router doctor` show what stands where. `agent-collaboration skill remove` takes ours out, also for later updates; `skill setup` puts it in again.
+- The skill says now that a helper can start helpers of its own, one level further down.
+- If you have the plugin `sunstack-workflow-v2`, its own copy of this skill still shows up beside this one in Claude, until that plugin drops it.
+- Chats that are open keep the text that they have read.
+
+**No change** at Central or in stored data. To go back, run `agent-collaboration skill remove` first, then install the version before.
+
 ## 0.1.259
 
 **Before you install**
