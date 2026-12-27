@@ -34,6 +34,7 @@ fn attachment() -> TestResult<ProviderRegistrationAttachment> {
 
 fn launch(agent_program: StoredHarness) -> ProviderRegistrationLaunch {
     ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,

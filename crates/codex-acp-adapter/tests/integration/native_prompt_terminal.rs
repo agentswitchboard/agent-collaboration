@@ -66,6 +66,7 @@ async fn prompt_rechecks_native_activity_before_starting_a_turn() {
     let (session, _) = AcpSessionBinding::load_existing(
         &mut catalog,
         SessionSetupInputs {
+            actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: std::sync::Arc::new(
                 crate::recording_scratch_scopes::RecordingScratchScopes::default(),
             ),
@@ -162,6 +163,7 @@ async fn failed_native_turn_keeps_its_error_instead_of_projecting_a_result() {
     let (session, _) = AcpSessionBinding::load_existing(
         &mut catalog,
         SessionSetupInputs {
+            actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: std::sync::Arc::new(
                 crate::recording_scratch_scopes::RecordingScratchScopes::default(),
             ),

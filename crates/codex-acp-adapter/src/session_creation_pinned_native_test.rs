@@ -5,7 +5,11 @@ use crate::{
     ScratchScopeRegister,
     test_support::conversation_operation_recorder::AcceptingConversationRecorder,
 };
-use std::{os::unix::fs::DirBuilderExt as _, process::Stdio, time::Duration};
+use std::{
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::process::{Child, Command};
 
 #[derive(Default)]
@@ -130,6 +134,7 @@ requires_openai_auth = false
         let mut binding = AcpSessionBinding::create(
             &mut AcpSchemaCatalog::load().unwrap(),
             SessionSetupInputs {
+actor_policy: crate::CreateActorPolicy::LocalSessions,
                 connection: NativeProtocolConnection::connect(&start_socket).await.unwrap(),
                 schemas: Arc::clone(&schemas),
                 generation: generation.clone(),
@@ -165,6 +170,7 @@ requires_openai_auth = false
         let (binding, _) = AcpSessionBinding::load_existing(
             &mut AcpSchemaCatalog::load().unwrap(),
             SessionSetupInputs {
+                actor_policy: crate::CreateActorPolicy::LocalSessions,
                 connection: NativeProtocolConnection::connect(&resume_socket)
                     .await
                     .unwrap(),

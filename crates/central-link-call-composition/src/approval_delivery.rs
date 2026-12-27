@@ -386,9 +386,15 @@ where
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
                 return false;
             }
-            Err(failure @ (CallFailure::NeverReached | CallFailure::AnswerLost)) => {
+            Err(
+                failure @ (CallFailure::NeverReached
+                | CallFailure::VocabularyTooOld
+                | CallFailure::AnswerLost),
+            ) => {
                 let stage = match failure {
-                    CallFailure::NeverReached => fleet_contracts::ApprovalOfferStage::Write,
+                    CallFailure::NeverReached | CallFailure::VocabularyTooOld => {
+                        fleet_contracts::ApprovalOfferStage::Write
+                    }
                     CallFailure::AnswerLost => fleet_contracts::ApprovalOfferStage::Reply,
                 };
                 self.transport.observe(attempt.missed_observation(
@@ -463,42 +469,6 @@ where
         }
         (selected.finish)(outcome).await;
         retry
-    }
-
-    pub(crate) async fn reclaim_settled(&self, settled: Vec<SettledApprovalMacCall>) {
-        for item in settled {
-            let (address, key) = match item {
-                SettledApprovalMacCall::Ending { holder, request_id } => {
-                    let run = holder.run.router_run;
-                    (
-                        MacCallAddress::DeliverEnding(ApprovalHolderTarget {
-                            organization_id: holder.organization_id,
-                            machine_id: holder.run.enrollment.machine_id,
-                            enrollment_id: holder.run.enrollment.enrollment_id,
-                            router_run: run.clone(),
-                        }),
-                        MacCallDeliveryKey::Ending(request_id, run),
-                    )
-                }
-                SettledApprovalMacCall::Notice {
-                    organization,
-                    destination,
-                    request_id,
-                } => {
-                    let session = destination.session_id;
-                    (
-                        MacCallAddress::ApprovalNotice(ApprovalNoticeTarget {
-                            organization_id: organization,
-                            machine_id: destination.enrollment.machine_id,
-                            enrollment_id: destination.enrollment.enrollment_id,
-                            session_id: session.clone(),
-                        }),
-                        MacCallDeliveryKey::Notice(request_id, session),
-                    )
-                }
-            };
-            self.transport.reclaim_mac_call(address, key).await;
-        }
     }
 
     async fn apply_correlated_answer(
@@ -607,3 +577,6 @@ pub(crate) fn recover_after_registration(
         None
     }
 }
+
+#[path = "approval_reclamation.rs"]
+mod approval_reclamation;

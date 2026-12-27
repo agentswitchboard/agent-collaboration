@@ -55,9 +55,14 @@ impl ProviderSessionRegistration {
         creator: SessionRef,
         workspace: Option<WorkspaceId>,
     ) -> Result<AdmittedProviderStart, RegistrationFailure> {
+        let session_kind = request.session_kind.unwrap_or_default();
         self.admit_exact_start(
             request,
-            ProviderStartAuthority::Session { creator, workspace },
+            ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                session_kind,
+            },
         )
     }
 
@@ -76,15 +81,32 @@ impl ProviderSessionRegistration {
     ) -> Result<ConversationCreateOutcome, ConversationOperationFailure> {
         let op_id = request.operation_id.clone();
         let endpoint = request.endpoint.clone();
+        if request.created_by.session() != Some(creator) {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::AuthenticationRequired,
+                "createdBy does not match the authenticated Hop 1 MCP session",
+                op_id,
+                endpoint,
+            ));
+        }
+        if request.full_access_approval_id.is_some() {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::AuthenticationRequired,
+                "fullAccessApprovalId is not supported on cross-Mac remote session creation",
+                op_id,
+                endpoint,
+            ));
+        }
         let endpoint_str = String::from(endpoint.endpoint_id.clone());
         let agent_program = match ProviderKind::from_canonical_endpoint_id(&endpoint_str) {
             Some(ProviderKind::ClaudeCode) => HarnessKind::Claude,
             Some(ProviderKind::Cursor) => HarnessKind::Cursor,
             Some(ProviderKind::Antigravity) => HarnessKind::Antigravity,
+            None if endpoint_str == "codex-local" => HarnessKind::Codex,
             None => {
                 return Err(remote_failure(
                     ConversationOperationFailureKind::UnsupportedCapability,
-                    "remote session creation supports Claude, Cursor, and Antigravity provider endpoints",
+                    "remote session creation supports Claude, Codex, Cursor, and Antigravity provider endpoints",
                     op_id,
                     endpoint,
                 ));
@@ -94,6 +116,7 @@ impl ProviderSessionRegistration {
             .settings
             .as_ref()
             .and_then(|settings| settings.mode.as_deref())
+            .or((agent_program == HarnessKind::Codex).then_some("auto"))
         else {
             return Err(remote_failure(
                 ConversationOperationFailureKind::InvalidSetting,
@@ -106,6 +129,17 @@ impl ProviderSessionRegistration {
             return Err(remote_failure(
                 ConversationOperationFailureKind::AuthenticationRequired,
                 "full-access permission bypass modes are refused for remote session creation",
+                op_id,
+                endpoint,
+            ));
+        }
+        if agent_program == HarnessKind::Codex
+            && let Err(reason) =
+                crate::create_admission_policy::check_remote_codex_settings(request)
+        {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::InvalidSetting,
+                reason,
                 op_id,
                 endpoint,
             ));
@@ -174,7 +208,8 @@ impl ProviderSessionRegistration {
                 .map(|root| String::from(root.clone()))
                 .collect(),
             caller_session: Some(proof),
-            delegate: true,
+            delegate: request.session_kind.unwrap_or_default()
+                == collaboration_protocol::RequestedSessionKind::Delegate,
         };
         let budget = timeout.min(Duration::from_secs(60));
         let deadline = self.clock.monotonic_now().after(budget);
@@ -331,6 +366,10 @@ fn map_remote_refusal(
             ConversationOperationFailureKind::AuthenticationRequired,
             "full-access permission bypass modes are refused for remote session creation"
                 .to_owned(),
+        ),
+        CreateRemoteSessionRefusal::MachineRequiresUpdate { machine_label } => (
+            ConversationOperationFailureKind::UnsupportedCapability,
+            format!("update the Router on {machine_label}"),
         ),
         CreateRemoteSessionRefusal::MachineOffline {} => (
             ConversationOperationFailureKind::Unavailable,

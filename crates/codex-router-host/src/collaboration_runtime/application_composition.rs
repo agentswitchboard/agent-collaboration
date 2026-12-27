@@ -1,5 +1,10 @@
 //! Wire `CollaborationApplication` from composed Host ports.
 
+use collaboration_contracts::AuthenticatedSessionCreator;
+use collaboration_protocol::remote_sessions::{
+    ListWorkspaceSessionsReply, RemoteControlResult, RemotePromptInput, RemotePromptResult,
+    RemoteSessionAction, RemoteSessionError, WorkspaceSessionsInput,
+};
 use std::sync::Arc;
 
 use collaboration_contracts::{ProviderConversationBackend, RouterIdentity, SessionEventHub};
@@ -127,6 +132,68 @@ struct SessionControlAdapter {
 }
 
 impl SavedSessionControlPort for SessionControlAdapter {
+    fn remote_start(
+        &self,
+        request: collaboration_protocol::ConversationCreateRequest,
+        creator: AuthenticatedSessionCreator,
+        workspace: Option<collaboration_protocol::WorkspaceId>,
+        timeout: std::time::Duration,
+    ) -> Option<
+        collaboration_contracts::ProviderConversationFuture<
+            '_,
+            collaboration_protocol::ConversationCreateOutcome,
+        >,
+    > {
+        let registration = self.registration.get()?;
+        Some(Box::pin(async move {
+            registration
+                .submit_remote_create_from_session(&request, creator.session(), workspace, timeout)
+                .await
+        }))
+    }
+
+    fn workspace_sessions_list(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: WorkspaceSessionsInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<ListWorkspaceSessionsReply, RemoteSessionError>>
+    {
+        Box::pin(async move {
+            self.registration
+                .get()
+                .ok_or(RemoteSessionError::Unavailable)?
+                .workspace_sessions_list(caller.session(), input)
+                .await
+        })
+    }
+    fn control_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        target: workspace_ids::SessionRef,
+        action: RemoteSessionAction,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemoteControlResult, RemoteSessionError>> {
+        Box::pin(async move {
+            self.registration
+                .get()
+                .ok_or(RemoteSessionError::Unavailable)?
+                .control_remote_session(caller.session(), target, action)
+                .await
+        })
+    }
+    fn prompt_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: RemotePromptInput,
+        timeout: std::time::Duration,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemotePromptResult, RemoteSessionError>> {
+        Box::pin(async move {
+            self.registration
+                .get()
+                .ok_or(RemoteSessionError::Unavailable)?
+                .prompt_remote_session(caller.session(), input, timeout)
+                .await
+        })
+    }
     fn require_open<'a>(
         &'a self,
         target: &'a SessionRef,

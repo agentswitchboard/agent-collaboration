@@ -59,6 +59,7 @@ async fn check_reconcile_started_during_reservation(read_point: ReconcileReadPoi
         ReconcileReadPoint::AfterTerminal => None,
     };
     let create = backend.create(ConversationCreateRequest {
+        session_kind: None,
         work_roots: Vec::new(),
         settings: Some(collaboration_protocol::ProviderRequestedSettings {
             mode: Some("auto".into()),

@@ -146,6 +146,8 @@ pub(super) fn codex_retirement(
 }
 
 pub(super) struct CodexCreateAdapter {
+    pub service_directory: PathBuf,
+    pub endpoint: EndpointRef,
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub holder: Arc<UnmaterializedThreadHolder>,
     pub gate: NativeGenerationGate,
@@ -162,18 +164,11 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
             let authority = create
                 .authority
                 .map(|(caller, workspace)| (caller.session().clone(), workspace));
-            let launch = NativeLaunch {
-                params: create.session_new,
-                servers: self.servers.clone(),
-                bridge: self.bridge.clone(),
-                gate: self.gate.clone(),
-                recorder: self.recorder.clone(),
-                scopes: self.scopes.clone(),
-                operation: create.request.operation_id.clone(),
-                endpoint: create.request.endpoint.clone(),
-                holder: self.holder.clone(),
-                native: None,
-            };
+            let launch = self.launch(
+                &create.request,
+                create.session_new,
+                codex_acp_adapter::CreateActorPolicy::LocalSessions,
+            );
             self.lifecycle
                 .clone()
                 .create_tracked(
@@ -197,7 +192,59 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
     }
 }
 
+impl CodexCreateAdapter {
+    fn launch(
+        &self,
+        request: &collaboration_protocol::ConversationCreateRequest,
+        params: serde_json::Value,
+        actor_policy: codex_acp_adapter::CreateActorPolicy,
+    ) -> NativeLaunch {
+        NativeLaunch {
+            actor_policy,
+            params,
+            servers: self.servers.clone(),
+            bridge: self.bridge.clone(),
+            gate: self.gate.clone(),
+            recorder: self.recorder.clone(),
+            scopes: self.scopes.clone(),
+            operation: request.operation_id.clone(),
+            endpoint: request.endpoint.clone(),
+            holder: self.holder.clone(),
+            native: None,
+        }
+    }
+
+    pub(super) async fn create_admitted(
+        &self,
+        admitted: switchboard_session_registration::AdmittedProviderStart,
+    ) -> Result<SessionRef, switchboard_session_registration::RemoteCreateRefusal> {
+        use switchboard_session_registration::remote_create_execution_failed;
+        let params = collaboration_client::codex_remote_session_new_params(
+            &self.service_directory,
+            admitted.request(),
+        )
+        .map_err(|_| remote_create_execution_failed("Codex session setup failed"))?;
+        let launch = self.launch(
+            admitted.request(),
+            params,
+            codex_acp_adapter::CreateActorPolicy::AdmittedRemoteGrant,
+        );
+        match self.lifecycle.create_admitted(admitted, launch).await {
+            Ok(
+                ConversationCreateOutcome::Created { target, .. }
+                | ConversationCreateOutcome::CreatedWithoutSettings { target, .. },
+            ) => Ok(target),
+            Ok(ConversationCreateOutcome::Pending { .. }) | Err(_) => {
+                Err(remote_create_execution_failed(
+                    "Codex start did not settle. Check the operation on the target Mac.",
+                ))
+            }
+        }
+    }
+}
+
 struct NativeLaunch {
+    actor_policy: codex_acp_adapter::CreateActorPolicy,
     params: serde_json::Value,
     servers: Vec<McpHttpServer>,
     bridge: Option<McpStdioBridge>,
@@ -255,6 +302,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
                 .collect(),
         );
         let native = self.native.insert(ManagedCodexLaunch {
+            actor_policy: self.actor_policy,
             backend_path: admission.backend_path().to_owned(),
             generation: admission.generation().clone(),
             retirement: admission.retirement(),

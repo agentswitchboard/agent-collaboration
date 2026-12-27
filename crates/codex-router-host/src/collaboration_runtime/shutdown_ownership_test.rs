@@ -99,6 +99,7 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
     let create = OperationId::generate();
     supervisor
         .create(ConversationCreateRequest {
+            session_kind: None,
             operation_id: create.clone(),
             endpoint,
             generation: None,
@@ -322,6 +323,7 @@ async fn startup_binds_the_registered_scope_to_the_first_durable_header() {
             resume: Default::default(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Cursor,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

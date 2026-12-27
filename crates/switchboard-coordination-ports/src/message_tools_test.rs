@@ -236,6 +236,7 @@ fn direct_message(message_id: &str, body: &str) -> MessageRecord {
 #[test]
 fn plain_inbox_text_prints_every_body_as_sent_including_the_last_ones_trailing_whitespace() {
     let page = MessageInboxPage {
+        resolved_senders: Default::default(),
         messages: vec![
             direct_message("019f0000-0000-7000-8000-000000000041", "first  "),
             direct_message("019f0000-0000-7000-8000-000000000042", "last line\t\n"),
@@ -251,6 +252,7 @@ fn plain_inbox_text_prints_every_body_as_sent_including_the_last_ones_trailing_w
     );
     assert_eq!(
         message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
+            resolved_senders: Default::default(),
             messages: vec![]
         })),
         "No current messages."
@@ -268,6 +270,7 @@ fn plain_inbox_text_prints_a_wake_id_and_full_body() {
         generation_guard: None,
     };
     let text = message_inbox_text(&MessageToolResult::Returned(MessageInboxPage {
+        resolved_senders: Default::default(),
         messages: vec![wake],
     }));
     assert_eq!(

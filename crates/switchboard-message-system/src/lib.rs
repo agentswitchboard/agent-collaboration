@@ -18,6 +18,7 @@ mod message_wait_link;
 mod outgoing_write_projection;
 mod protocol;
 pub mod remote_create_port;
+pub mod remote_session_ops_port;
 mod schedule_attempt_book;
 mod schedule_kept_outcomes;
 mod schedule_run_driver;

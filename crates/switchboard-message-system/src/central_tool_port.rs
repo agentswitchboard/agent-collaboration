@@ -186,7 +186,9 @@ fn invalid_request_reason(error: &ProtocolError) -> InvalidRequestReason {
         ProtocolError::InvalidOffer => InvalidRequestReason::InvalidOffer,
         ProtocolError::WrongDirection => InvalidRequestReason::WrongDirection,
         ProtocolError::EgressTooBig { .. } => InvalidRequestReason::TooLargeToSend,
-        ProtocolError::UnknownTypedCall { .. } => InvalidRequestReason::UnknownTypedCall,
+        ProtocolError::VocabularyTooOld { .. } | ProtocolError::UnknownTypedCall { .. } => {
+            InvalidRequestReason::UnknownTypedCall
+        }
     }
 }
 

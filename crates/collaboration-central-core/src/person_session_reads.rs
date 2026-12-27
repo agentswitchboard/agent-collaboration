@@ -23,11 +23,13 @@ use std::collections::BTreeSet;
 use workspace_ids::{MachineId, PersonId, SessionRef, WorkspaceId};
 
 // Keeping the seek predicate outside an OR lets SQLite start at the cursor on every refill.
+// A person can read multiple workspaces. The workspace-first index from 0043
+// would require a temporary sort before applying the global page limit.
 macro_rules! readable_sessions_sql {
     ($position:literal) => {
         concat!(
             "SELECT s.central_session_id,s.current_machine_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.title,s.session_state,s.registered_at,s.settled_at \
-             FROM actor_machine_sessions AS s \
+             FROM actor_machine_sessions AS s INDEXED BY actor_machine_sessions_by_registered \
              JOIN directory_workspaces AS w ON w.workspace_id=s.workspace_id AND w.state='active' \
              WHERE s.workspace_id IN (SELECT value FROM json_each(?)) \
              AND EXISTS (SELECT 1 FROM workspace_members AS m WHERE m.workspace_id=s.workspace_id AND m.person_id=? AND m.state='active') \

@@ -242,6 +242,7 @@ async fn assert_exact_wake_lookup(stack: &mut JoinedWakeStack, request: &WakeDel
     assert_eq!(
         another_caller,
         MessageToolResult::Returned(MessageInboxPage {
+            resolved_senders: Default::default(),
             messages: Vec::new()
         })
     );

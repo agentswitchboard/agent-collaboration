@@ -37,6 +37,10 @@ async fn later_person_session_pages_seek_to_the_registration_position() {
         !steps.iter().any(|step| step.starts_with("SCAN s ")),
         "{steps:?}"
     );
+    assert!(
+        !steps.iter().any(|step| step.contains("TEMP B-TREE")),
+        "{steps:?}"
+    );
 }
 
 /// A title filter is a literal substring: `%`, `_` and `\` in it match

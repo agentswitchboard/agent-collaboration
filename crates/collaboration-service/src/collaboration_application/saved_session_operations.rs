@@ -2,7 +2,12 @@
 use super::{
     ConversationFailure, ConversationOperations, LocalFailure, local_failure, operation_snapshot,
 };
+use collaboration_contracts::AuthenticatedSessionCreator;
 use collaboration_contracts::ProviderConversationFuture;
+use collaboration_protocol::remote_sessions::{
+    ListWorkspaceSessionsReply, RemoteControlResult, RemotePromptInput, RemotePromptResult,
+    RemoteSessionAction, RemoteSessionError, WorkspaceSessionsInput,
+};
 use collaboration_protocol::{
     CodexGeneration, ConversationAdmissionState, ConversationBindingIdentity,
     ConversationCloseRequest, ConversationOperationFailureKind, ConversationOperationSettlement,
@@ -35,6 +40,42 @@ impl SavedSessionChange {
 
 /// The Host supplies the authenticated registration owner and target-scoped teardown.
 pub trait SavedSessionControlPort: Send + Sync {
+    /// A native-only Host has registration even when no external provider runs.
+    fn remote_start(
+        &self,
+        _request: collaboration_protocol::ConversationCreateRequest,
+        _creator: AuthenticatedSessionCreator,
+        _workspace: Option<collaboration_protocol::WorkspaceId>,
+        _timeout: std::time::Duration,
+    ) -> Option<ProviderConversationFuture<'_, collaboration_protocol::ConversationCreateOutcome>>
+    {
+        None
+    }
+
+    fn workspace_sessions_list(
+        &self,
+        _caller: AuthenticatedSessionCreator,
+        _input: WorkspaceSessionsInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<ListWorkspaceSessionsReply, RemoteSessionError>>
+    {
+        Box::pin(std::future::ready(Err(RemoteSessionError::Unavailable)))
+    }
+    fn control_remote_session(
+        &self,
+        _caller: AuthenticatedSessionCreator,
+        _target: workspace_ids::SessionRef,
+        _action: RemoteSessionAction,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemoteControlResult, RemoteSessionError>> {
+        Box::pin(std::future::ready(Err(RemoteSessionError::Unavailable)))
+    }
+    fn prompt_remote_session(
+        &self,
+        _caller: AuthenticatedSessionCreator,
+        _input: RemotePromptInput,
+        _timeout: std::time::Duration,
+    ) -> futures_util::future::BoxFuture<'_, Result<RemotePromptResult, RemoteSessionError>> {
+        Box::pin(std::future::ready(Err(RemoteSessionError::Unavailable)))
+    }
     fn require_open<'a>(
         &'a self,
         target: &'a SessionRef,
@@ -59,6 +100,44 @@ pub struct SavedSessionControl {
 }
 
 impl ConversationOperations {
+    pub async fn workspace_sessions_list(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: WorkspaceSessionsInput,
+    ) -> Result<ListWorkspaceSessionsReply, RemoteSessionError> {
+        self.saved_control
+            .as_ref()
+            .ok_or(RemoteSessionError::Unavailable)?
+            .port
+            .workspace_sessions_list(caller, input)
+            .await
+    }
+    pub async fn control_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        target: workspace_ids::SessionRef,
+        action: RemoteSessionAction,
+    ) -> Result<RemoteControlResult, RemoteSessionError> {
+        self.saved_control
+            .as_ref()
+            .ok_or(RemoteSessionError::Unavailable)?
+            .port
+            .control_remote_session(caller, target, action)
+            .await
+    }
+    pub async fn prompt_remote_session(
+        &self,
+        caller: AuthenticatedSessionCreator,
+        input: RemotePromptInput,
+        timeout: std::time::Duration,
+    ) -> Result<RemotePromptResult, RemoteSessionError> {
+        self.saved_control
+            .as_ref()
+            .ok_or(RemoteSessionError::Unavailable)?
+            .port
+            .prompt_remote_session(caller, input, timeout)
+            .await
+    }
     #[must_use]
     pub fn with_saved_session_control(mut self, control: SavedSessionControl) -> Self {
         self.saved_control = Some(control);

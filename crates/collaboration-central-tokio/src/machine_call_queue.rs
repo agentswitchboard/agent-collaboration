@@ -289,6 +289,10 @@ impl MacCallSender {
         (holder, state.delivery.handles(MacCallKind::ApprovalNotice))
     }
 
+    pub(crate) fn with_delivery<T>(&self, update: impl FnOnce(&mut SocketMacCallState) -> T) -> T {
+        update(&mut self.calls.state().delivery)
+    }
+
     pub(crate) fn supports_schedule_start(&self) -> bool {
         !self.calls.ended.is_cancelled()
             && self

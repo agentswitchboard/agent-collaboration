@@ -170,6 +170,7 @@ impl HostConversationFixture {
             .application
             .conversations()
             .conversation_create(ConversationCreateRequest {
+                session_kind: None,
                 operation_id: operation_id.clone(),
                 endpoint: self.binding.endpoint.clone(),
                 generation: None,

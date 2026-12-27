@@ -41,6 +41,7 @@ const READ_ONLY: &[&str] = &[
     "keep_warm_list",
     "keep_warm_effective",
     "workspace_list",
+    "workspace_sessions_list",
     "area_list",
     "project_show",
     "thread_list",
@@ -206,7 +207,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 114);
+    assert_eq!(served.len(), 115);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

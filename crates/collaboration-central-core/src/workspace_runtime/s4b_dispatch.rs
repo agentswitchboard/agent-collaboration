@@ -86,9 +86,11 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 })
             }
             Ok(StartScheduleRunAdmission::Accepted)
-            | Err(fleet_rpc::CallFailure::NeverReached | fleet_rpc::CallFailure::AnswerLost) => {
-                None
-            }
+            | Err(
+                fleet_rpc::CallFailure::NeverReached
+                | fleet_rpc::CallFailure::VocabularyTooOld
+                | fleet_rpc::CallFailure::AnswerLost,
+            ) => None,
         };
         if let Some(failure) = rejection {
             let failed = FailedScheduleStart {

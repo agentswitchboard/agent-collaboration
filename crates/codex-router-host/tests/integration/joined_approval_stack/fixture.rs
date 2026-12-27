@@ -404,6 +404,7 @@ impl JoinedApprovalStack {
         let actor: collaboration_protocol::ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap();
         let create_request = ConversationCreateRequest {
+            session_kind: None,
             operation_id: OperationId::try_from("019f0000-0000-7000-8000-00000000c101".to_owned())
                 .unwrap(),
             endpoint: target.endpoint.clone(),

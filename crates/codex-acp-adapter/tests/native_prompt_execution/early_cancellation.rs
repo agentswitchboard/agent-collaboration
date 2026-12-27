@@ -66,6 +66,7 @@ async fn assert_early_cancellation(cancellation_point: CancellationPoint) -> Tes
         turn_start_sender,
     ));
     let setup_inputs = SessionSetupInputs {
+        actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
         scratch_scopes: std::sync::Arc::new(
             crate::recording_scratch_scopes::RecordingScratchScopes::default(),
         ),

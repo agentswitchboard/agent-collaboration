@@ -63,7 +63,7 @@ pub(crate) fn call_failure_miss_cause(
     failure: fleet_rpc::CallFailure,
 ) -> fleet_contracts::ApprovalOfferMissCause {
     match failure {
-        fleet_rpc::CallFailure::NeverReached => {
+        fleet_rpc::CallFailure::NeverReached | fleet_rpc::CallFailure::VocabularyTooOld => {
             fleet_contracts::ApprovalOfferMissCause::NeverReached
         }
         fleet_rpc::CallFailure::AnswerLost => fleet_contracts::ApprovalOfferMissCause::AnswerLost,

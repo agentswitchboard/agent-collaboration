@@ -98,6 +98,7 @@ async fn cursor_session_directories(mode: &str, named: &[PathBuf]) -> (PathBuf, 
     submit_provider_create(
         &host.client,
         ConversationCreateRequest {
+            session_kind: None,
             work_roots: named
                 .iter()
                 .map(|root| {
@@ -231,6 +232,7 @@ async fn claude_auto_starts_with_a_blocked_hooks_path() {
     let created = submit_provider_create(
         &host.client,
         ConversationCreateRequest {
+            session_kind: None,
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
                 mode: Some("auto".into()),
                 ..collaboration_protocol::ProviderRequestedSettings::default()

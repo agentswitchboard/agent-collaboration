@@ -54,7 +54,14 @@ impl MacCallDemuxFeeders {
             Some(MacCallKind::ApprovalNotice) => self.approval_notices.as_ref(),
             Some(MacCallKind::SessionAdmissionApproved) => self.session_admission_approved.as_ref(),
             Some(MacCallKind::StartScheduleRun) => self.schedules.as_ref(),
-            Some(MacCallKind::CreateSession) => self.remote_create.as_ref(),
+            Some(
+                MacCallKind::CreateSession
+                | MacCallKind::ControlSession
+                | MacCallKind::PromptSession
+                | MacCallKind::StagePromptPart
+                | MacCallKind::ReadPromptPart
+                | MacCallKind::DeliverRemotePromptOutcome,
+            ) => self.remote_create.as_ref(),
             None => None,
         }
     }

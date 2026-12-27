@@ -19,22 +19,25 @@ class ReleaseBarrier {
   readonly #waiters = new Set<() => void>();
 
   constructor(folder: string, doorbell: string | undefined) {
-    this.#wakeOn(folder);
     if (doorbell !== undefined) {
       // Created if missing, never truncated: a test may ring it first.
       closeSync(openSync(doorbell, "a"));
       this.#wakeOn(doorbell);
     }
+    this.#wakeOn(folder, doorbell !== undefined);
   }
 
-  #wakeOn(path: string): void {
+  #wakeOn(path: string, hasDoorbell = false): void {
     const watcher = watch(path);
     // The fixture's stdin keeps it alive; a watch alone never does.
     watcher.unref();
     watcher.on("change", (): void => {
       for (const check of this.#waiters) check();
     });
-    watcher.on("error", (error: Error): void => {
+    watcher.on("error", (error: NodeJS.ErrnoException): void => {
+      // Sandboxed macOS can reject the secondary FSEvents stream after
+      // startup. The file watch still wakes every release_fixture write.
+      if (hasDoorbell && process.platform === "darwin" && error.code === "EMFILE") return;
       throw error;
     });
   }

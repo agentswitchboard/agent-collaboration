@@ -226,6 +226,15 @@ async fn serve_peer(
             .await
             .expect("native reply");
         if request["method"] == "turn/start" {
+            let prompt = params["input"][0]["text"].as_str().unwrap_or_default();
+            if prompt == "remote check" || prompt.len() > 128 * 1024 {
+                let answer = if prompt == "remote check" {
+                    "verified remote turn".to_owned()
+                } else {
+                    prompt.repeat(3)
+                };
+                socket.send(Message::Text(json!({"method":"item/completed","params":{"threadId":params["threadId"],"turnId":"fixture-turn","item":{"type":"agentMessage","id":"reply","phase":"final_answer","text":answer}}}).to_string().into())).await.expect("native answer");
+            }
             socket.send(Message::Text(json!({
                 "method":"turn/completed",
                 "params":{"threadId":params["threadId"],"turn":{"id":"fixture-turn","items":[],"status":"completed"}},

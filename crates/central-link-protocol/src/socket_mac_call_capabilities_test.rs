@@ -239,3 +239,58 @@ fn finish_settled_removes_the_slot_and_resumes_a_saturated_ledger() {
 
 #[path = "generated_socket_ledger_test.rs"]
 mod generated_socket_ledger_test;
+
+#[test]
+fn control_sync_single_acknowledgement_cannot_cover_an_earlier_miss() {
+    let mut socket = SocketMacCallState::default();
+    let (first, clean) = socket.mark_control_sync_pending();
+    assert!(clean);
+    socket.mark_single_control_sync_clean_if_epoch(first, clean);
+    assert_eq!(socket.pending_control_sync_epoch(), None);
+
+    let (missed, _) = socket.mark_control_sync_pending();
+    let (other, was_clean) = socket.mark_control_sync_pending();
+    assert!(!was_clean);
+    assert_ne!(other, missed);
+    socket.mark_single_control_sync_clean_if_epoch(other, was_clean);
+    assert_eq!(socket.pending_control_sync_epoch(), Some(other));
+    socket.mark_full_control_sync_clean_if_epoch(other);
+    assert_eq!(socket.pending_control_sync_epoch(), None);
+}
+
+#[test]
+fn control_sync_late_acknowledgements_preserve_a_newer_change() {
+    let mut socket = SocketMacCallState::default();
+    let (close, was_clean) = socket.mark_control_sync_pending();
+    let walk = socket.pending_control_sync_epoch().unwrap();
+    let (reopen, _) = socket.mark_control_sync_pending();
+    socket.mark_single_control_sync_clean_if_epoch(close, was_clean);
+    assert_eq!(socket.pending_control_sync_epoch(), Some(reopen));
+    socket.mark_full_control_sync_clean_if_epoch(walk);
+    assert_eq!(socket.pending_control_sync_epoch(), Some(reopen));
+}
+
+#[test]
+fn control_sync_survives_full_ledger_and_attachment_reload() {
+    let mut socket: SocketMacCallState =
+        serde_json::from_str(r#"{"a":null,"i":[],"s":"n"}"#).unwrap();
+    assert_eq!(socket.pending_control_sync_epoch(), None);
+    socket
+        .announce(MacCapabilities {
+            handled_calls: vec![MacCallKind::DeliverEnding].try_into().unwrap(),
+        })
+        .unwrap();
+    for index in 0..MAX_SOCKET_MAC_CALL_ITEMS {
+        socket.begin(ending_item(index)).unwrap();
+    }
+    for _ in 0..97 {
+        let _ = socket.mark_control_sync_pending();
+    }
+    let saved = serde_json::to_vec(&socket).unwrap();
+    let mut restored: SocketMacCallState = serde_json::from_slice(&saved).unwrap();
+    restored.reopen_missed();
+    assert_eq!(restored.pending_control_sync_epoch(), Some(97));
+    assert_eq!(restored.pending_approvals(), socket.pending_approvals());
+    restored.mark_full_control_sync_clean_if_epoch(97);
+    assert_eq!(restored.pending_control_sync_epoch(), None);
+}

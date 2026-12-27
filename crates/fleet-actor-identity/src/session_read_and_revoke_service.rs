@@ -198,6 +198,58 @@ where
             .collect())
     }
 
+    pub async fn workspace_for_remote_caller(
+        &mut self,
+        connection: &fleet_machine_login::link_authority::ValidatedMachineConnection,
+        id: &CentralSessionId,
+        presented: &fleet_identity_protocol::PresentedSessionSecret,
+        context: &mut Context<'_>,
+    ) -> Result<Option<workspace_ids::WorkspaceId>, StoreFailure> {
+        let Ok(live) = self
+            .checked_session(connection, id, presented, None)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let workspace = live.launch.workspace_id.clone();
+        self.confirm_secret(live, context).await?;
+        Ok(Some(workspace))
+    }
+
+    /// Unlike a display list, a recovery read accounts for every requested ID.
+    pub async fn machine_session_control_states(
+        &mut self,
+        connection: &fleet_machine_login::link_authority::ValidatedMachineConnection,
+        ids: &[CentralSessionId],
+    ) -> Result<Vec<DisplayStanding<Option<RegisteredSessionRecord>>>, StoreFailure> {
+        if self.repository.tx.organization_id() != connection.organization_id()
+            || ids.is_empty()
+            || ids.len() > usize::from(crate::MAX_SESSION_LIST_PAGE_SIZE)
+            || !self
+                .is_current(&super::SessionLookupScope {
+                    machine_id: connection.machine_id().clone(),
+                    enrollment_id: connection.enrollment_id().clone(),
+                })
+                .await?
+        {
+            return Err(StoreFailure::Unavailable);
+        }
+        let states = self.repository.by_central_ids(ids).await?;
+        Ok(ids
+            .iter()
+            .map(|id| match states.get(id) {
+                None => Ok(None),
+                Some(Err(_)) => Err(UnreadableStanding),
+                Some(Ok(state)) => Ok(RegisteredSessionRecord::from_effective_state(state.clone())
+                    .filter(|row| {
+                        &row.address.machine_id == connection.machine_id()
+                            && &row.enrollment_id == connection.enrollment_id()
+                            && !matches!(row.state, crate::RegisteredSessionState::Detached { .. })
+                    })),
+            })
+            .collect())
+    }
+
     /// List registered sessions newest first with cursor pagination (R8, R14).
     pub async fn list_sessions(
         &mut self,
@@ -250,6 +302,68 @@ where
         let mut sessions = Vec::with_capacity(page_len);
         let has_more = 'pages: loop {
             let rows = match (&request.scope, &position) {
+                (
+                    SessionListScope::Workspace {
+                        workspace_id,
+                        machine_id: None,
+                    },
+                    None,
+                ) => {
+                    self.repository
+                        .list_workspace_first(workspace_id, &registered_since, fetch_limit)
+                        .await?
+                }
+                (
+                    SessionListScope::Workspace {
+                        workspace_id,
+                        machine_id: None,
+                    },
+                    Some((time, id)),
+                ) => {
+                    self.repository
+                        .list_workspace_after(
+                            workspace_id,
+                            &registered_since,
+                            time,
+                            id,
+                            fetch_limit,
+                        )
+                        .await?
+                }
+                (
+                    SessionListScope::Workspace {
+                        workspace_id,
+                        machine_id: Some(machine),
+                    },
+                    None,
+                ) => {
+                    self.repository
+                        .list_workspace_machine_first(
+                            workspace_id,
+                            machine,
+                            &registered_since,
+                            fetch_limit,
+                        )
+                        .await?
+                }
+                (
+                    SessionListScope::Workspace {
+                        workspace_id,
+                        machine_id: Some(machine),
+                    },
+                    Some((time, id)),
+                ) => {
+                    self.repository
+                        .list_workspace_machine_after(
+                            workspace_id,
+                            machine,
+                            &registered_since,
+                            time,
+                            id,
+                            fetch_limit,
+                        )
+                        .await?
+                }
                 (SessionListScope::Organization {}, None) => {
                     self.repository
                         .list_org_first(&registered_since, fetch_limit)

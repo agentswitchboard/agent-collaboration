@@ -256,16 +256,15 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16).
-    assert_eq!(tools.len(), 114);
+    // Includes workspace_sessions_list on the session endpoint.
+    assert_eq!(tools.len(), 115);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 114);
+    assert_eq!(names.len(), 115);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
@@ -334,6 +333,7 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     assert!(names.contains(&"installation_show"));
     assert!(names.contains(&"conversation_close"));
     assert!(names.contains(&"conversation_reopen"));
+    assert!(names.contains(&"workspace_sessions_list"));
     assert!(names.contains(&"provider_sessions_list"));
     assert!(names.contains(&"provider_session_inspect"));
     for tool in tools {

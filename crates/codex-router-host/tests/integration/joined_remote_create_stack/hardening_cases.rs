@@ -486,6 +486,7 @@ async fn parent_ended_before_target_register_fences_in_flight_remote_create_gran
         mac_a_supervisor
             .create_remote_from_authenticated_session(
                 ConversationCreateRequest {
+                    session_kind: None,
                     operation_id: OperationId::try_from(
                         "019a0000-0000-7000-8000-000000003002".to_owned(),
                     )

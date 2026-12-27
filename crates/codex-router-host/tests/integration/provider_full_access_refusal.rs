@@ -50,6 +50,7 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
     let refused = submit_provider_create(
         &host.client,
         ConversationCreateRequest {
+            session_kind: None,
             work_roots: Vec::new(),
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
                 mode: Some("bypassPermissions".into()),
@@ -175,6 +176,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
     submit_provider_create(
         &client,
         ConversationCreateRequest {
+            session_kind: None,
             work_roots: Vec::new(),
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
                 mode: Some("default".into()),
@@ -406,6 +408,7 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
     submit_provider_create(
         &client,
         ConversationCreateRequest {
+            session_kind: None,
             work_roots: Vec::new(),
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
                 mode: Some("default".into()),

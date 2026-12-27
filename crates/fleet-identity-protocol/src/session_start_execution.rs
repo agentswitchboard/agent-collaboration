@@ -1,7 +1,8 @@
 //! Immutable execution facts shared by grant issue, preflight and registration.
 use serde::{Deserialize, Serialize};
 
-pub const CROSS_WORKSPACE_DELEGATE_MESSAGE: &str = "Delegates stay in the parent workspace. Starting a separate session in another workspace requires an approved start request, unavailable in this version.";
+pub const CROSS_WORKSPACE_DELEGATE_MESSAGE: &str =
+    "Between workspaces you can send messages, not start sessions.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(

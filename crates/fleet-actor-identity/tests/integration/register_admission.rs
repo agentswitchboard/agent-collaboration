@@ -17,137 +17,8 @@ fn refused(reason: RegisterSessionRefusal) -> Receipt {
     answered_register(RegisterFleetSessionReply::Refused { reason })
 }
 
-#[test]
-fn hegel_delegate_depth_uses_immutable_ancestry_and_rejects_corrupt_edges() {
-    use hegel::generators as gs;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut reached = [false; 2];
-    hegel::Hegel::new(|case: hegel::TestCase| {
-        let ended = case.draw(gs::integers::<u8>().max_value(1));
-        let suffix = case.draw(gs::integers::<u16>().min_value(100).max_value(999));
-        runtime.block_on(check_delegate_ancestry(ended == 1, suffix));
-        reached[usize::from(ended)] = true;
-    })
-    .settings(hegel::Settings::new().test_cases(24))
-    .run();
-    assert_eq!(reached, [true; 2]);
-}
-
-async fn check_delegate_ancestry(ended: bool, suffix: u16) {
-    use fleet_identity_protocol::{
-        CheckSessionStartEligibility, HarnessKind, RemoteSessionAccess, SessionStartEligibility,
-        SessionStartExecution, StartAuthority,
-    };
-    let mut store = SessionStoreFixture::new().await;
-    let connection = store.capture_connection(1_000).await;
-    let (root, root_secret) = registered(
-        store
-            .apply(Operation::Register(register(&format!("root-{suffix}"))), 0)
-            .await
-            .unwrap(),
-    );
-    let (child, child_secret) = registered(
-        store
-            .apply(
-                Operation::Register(delegate("child", &root, &root_secret, None)),
-                1,
-            )
-            .await
-            .unwrap(),
-    );
-    let proposal = |id: &CentralSessionId, presented| CheckSessionStartEligibility {
-        execution: SessionStartExecution::new(
-            "op-1".into(),
-            "auto".into(),
-            RemoteSessionAccess::WorkspaceWrite,
-        )
-        .unwrap(),
-        workspace_id: workspace(WORKSPACE),
-        agent_program: HarnessKind::Claude,
-        authority: StartAuthority::Session {
-            session_id: id.clone(),
-            presented,
-        },
-    };
-    let root_start = proposal(&root, presented(&root_secret));
-    assert!(matches!(
-        store
-            .start_eligibility(&connection, &root_start)
-            .await
-            .unwrap(),
-        SessionStartEligibility::Eligible { .. }
-    ));
-    if ended {
-        store
-            .apply(super::lifecycle::end_by_id(&root), 2)
-            .await
-            .unwrap();
-    }
-    let child_start = proposal(&child, presented(&child_secret));
-    assert!(matches!(
-        store
-            .start_eligibility(&connection, &child_start)
-            .await
-            .unwrap(),
-        SessionStartEligibility::Eligible { .. }
-    ));
-    let (grandchild, proof) = registered(
-        store
-            .apply(
-                Operation::Register(delegate("grandchild", &child, &child_secret, None)),
-                3,
-            )
-            .await
-            .unwrap(),
-    );
-    let nested_start = proposal(&grandchild, presented(&proof));
-    assert_eq!(
-        store
-            .start_eligibility(&connection, &nested_start)
-            .await
-            .unwrap(),
-        SessionStartEligibility::Refused {
-            reason: RegisterSessionRefusal::CreatorNotAllowed {}
-        }
-    );
-    let mut db = store.open().await;
-    for corrupt_parent in [&grandchild, &child] {
-        sqlx::query(
-            "UPDATE actor_machine_sessions SET creator_actor_id=? WHERE central_session_id=?",
-        )
-        .bind(corrupt_parent.as_str())
-        .bind(child.as_str())
-        .execute(&mut db)
-        .await
-        .unwrap();
-        sqlx::query("UPDATE actor_delegates SET parent_session_id=? WHERE delegate_session_id=?")
-            .bind(corrupt_parent.as_str())
-            .bind(child.as_str())
-            .execute(&mut db)
-            .await
-            .unwrap();
-        assert!(matches!(
-            store.checked_facts(&grandchild).await,
-            Err(central_storage::StoreFailure::Corrupt { .. })
-        ));
-        assert!(matches!(
-            store.start_eligibility(&connection, &nested_start).await,
-            Err(central_storage::StoreFailure::Corrupt { .. })
-        ));
-    }
-    sqlx::query("DELETE FROM actor_delegates WHERE delegate_session_id=?")
-        .bind(child.as_str())
-        .execute(&mut db)
-        .await
-        .unwrap();
-    assert!(matches!(
-        store.start_eligibility(&connection, &child_start).await,
-        Err(central_storage::StoreFailure::Corrupt { .. })
-    ));
-}
+#[path = "delegate_ancestry.rs"]
+mod delegate_ancestry;
 
 #[tokio::test]
 async fn d136_parent_cannot_remove_the_workspace_constraint_by_asking_for_ordinary() {
@@ -160,17 +31,31 @@ async fn d136_parent_cannot_remove_the_workspace_constraint_by_asking_for_ordina
     );
     store.add_workspace(801, "active").await;
     store.allow(&store.caller.machine_id.clone(), 801).await;
-    for target in [WORKSPACE, 801] {
-        let mut request = delegate("ordinary", &parent, &proof, Some(workspace(target)));
-        request.session_kind = SessionKind::Ordinary {};
-        let answer = store.apply(Operation::Register(request), 1).await.unwrap();
-        assert_eq!(
-            answer,
-            refused(RegisterSessionRefusal::CreatorNotAllowed {})
-        );
-        assert_eq!(binding(&store, &parent).await, "unconfirmed");
-        assert_eq!(sessions_stored(&store).await, 1);
-    }
+    let mut request = delegate("ordinary", &parent, &proof, Some(workspace(801)));
+    request.session_kind = SessionKind::Ordinary {};
+    let denied = store
+        .apply(Operation::Register(request.clone()), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        denied,
+        refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {})
+    );
+    assert_eq!(binding(&store, &parent).await, "unconfirmed");
+    assert_eq!(sessions_stored(&store).await, 1);
+    request.workspace_id = Some(workspace(WORKSPACE));
+    let (ordinary, _) = registered(store.apply(Operation::Register(request), 2).await.unwrap());
+    assert_eq!(
+        stored_workspace(&store, &ordinary).await,
+        workspace(WORKSPACE).as_str()
+    );
+    assert_eq!(binding(&store, &parent).await, "confirmed");
+    assert_eq!(sessions_stored(&store).await, 2);
+    assert_eq!(store.count("SELECT COUNT(*) FROM actor_delegates").await, 0);
+    assert_eq!(
+        store.facts(&ordinary).await,
+        SessionAvailability::Live(fleet_actor_identity::LiveSessionFacts::Owner)
+    );
 }
 
 async fn sessions_stored(store: &SessionStoreFixture) -> i64 {
@@ -609,112 +494,5 @@ async fn creators_are_answered_in_r5_order_and_only_a_parent_asks_for_its_delega
     assert_eq!(sessions_stored(&store).await, stored_before);
 }
 
-#[tokio::test]
-async fn a_creator_of_another_machine_is_no_such_session() {
-    // Arrange
-    let mut store = SessionStoreFixture::new().await;
-    let (parent, parent_secret) = registered(
-        store
-            .apply(Operation::Register(register("parent")), 0)
-            .await
-            .unwrap(),
-    );
-    let other_machine = id(40).parse().unwrap();
-    let other_enrollment = EnrollmentId::try_from(id(41)).unwrap();
-    store
-        .add_machine(&other_machine, &other_enrollment, 42)
-        .await;
-    store.allow(&other_machine, WORKSPACE).await;
-    store.caller.machine_id = other_machine;
-    store.caller.enrollment_id = other_enrollment;
-
-    // Act
-    let answer = store
-        .apply(
-            Operation::Register(delegate("child", &parent, &parent_secret, None)),
-            1,
-        )
-        .await
-        .unwrap();
-
-    // Assert
-    assert_eq!(
-        answer,
-        answered_register(RegisterFleetSessionReply::NoSuchSession {})
-    );
-}
-
-/// R48, D85: withdrawing the machine's allowance for a workspace refuses its
-/// sessions there at once, and only there.
-#[tokio::test]
-async fn a_withdrawn_workspace_refuses_its_sessions_and_new_delegates_but_not_another_workspace() {
-    // Arrange
-    let mut store = SessionStoreFixture::new().await;
-    store.add_workspace(801, "active").await;
-    let machine = store.caller.machine_id.clone();
-    store.allow(&machine, 801).await;
-    let (in_withdrawn, withdrawn_secret) = registered(
-        store
-            .apply(Operation::Register(register("in-withdrawn")), 0)
-            .await
-            .unwrap(),
-    );
-    let mut elsewhere = register("elsewhere");
-    elsewhere.workspace_id = Some(workspace(801));
-    let (in_other, other_secret) = registered(
-        store
-            .apply(Operation::Register(elsewhere), 0)
-            .await
-            .unwrap(),
-    );
-    let link = store.capture_connection(1).await;
-
-    // Act
-    store.withdraw(&machine, WORKSPACE).await;
-    let refused_call = store
-        .authenticate(&link, &in_withdrawn, &presented(&withdrawn_secret), 2)
-        .await;
-    let live = store.checked_facts(&in_withdrawn).await.unwrap();
-    let refused_delegate = store
-        .apply(
-            Operation::Register(delegate("child", &in_withdrawn, &withdrawn_secret, None)),
-            3,
-        )
-        .await
-        .unwrap();
-    let other_call = store
-        .authenticate(&link, &in_other, &presented(&other_secret), 4)
-        .await;
-    let delegate_into_withdrawn = store
-        .apply(
-            Operation::Register(delegate(
-                "crosses-back",
-                &in_other,
-                &other_secret,
-                Some(workspace(WORKSPACE)),
-            )),
-            5,
-        )
-        .await
-        .unwrap();
-
-    // Assert
-    assert!(refused_call.is_none());
-    assert_eq!(live, (false, SessionAvailability::Unavailable));
-    assert_eq!(
-        refused_delegate,
-        refused(RegisterSessionRefusal::WorkspaceNotAllowed {})
-    );
-    assert!(other_call.is_some());
-    assert_eq!(
-        delegate_into_withdrawn,
-        refused(RegisterSessionRefusal::CrossWorkspaceDelegateDenied {})
-    );
-    store.allow(&machine, WORKSPACE).await;
-    assert!(
-        store
-            .authenticate(&link, &in_withdrawn, &presented(&withdrawn_secret), 6)
-            .await
-            .is_some()
-    );
-}
+#[path = "creator_machine_scope.rs"]
+mod creator_machine_scope;

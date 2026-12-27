@@ -146,6 +146,7 @@ mod tests {
         let load_error = client
             .open_session(
                 &ConversationCreateRequest {
+                    session_kind: None,
                     operation_id: collaboration_protocol::OperationId::generate(),
                     endpoint: client.endpoint().clone(),
                     cwd: root.clone(),
@@ -168,6 +169,7 @@ mod tests {
             client
                 .open_session(
                     &ConversationCreateRequest {
+                        session_kind: None,
                         operation_id: collaboration_protocol::OperationId::generate(),
                         endpoint: client.endpoint().clone(),
                         cwd: root.clone(),

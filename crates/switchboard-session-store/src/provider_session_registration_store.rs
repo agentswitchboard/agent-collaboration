@@ -11,7 +11,7 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
-    ReadableProviderRegistration,
+    ReadableProviderRegistration, StoredSessionKind,
 };
 
 impl ProviderOperationStore {
@@ -341,13 +341,9 @@ impl ProviderOperationStore {
         let approver = encode_json(&record.approver)?;
         let resume = StoredResumeInputs::encode(&record.resume)?;
         let attachment = encode_json(attachment)?;
-        let parent = match &launch.creator {
-            switchboard_session_store_contracts::ProviderRegistrationCreator::Session {
-                central_session_id,
-            } => Some(central_session_id.as_str()),
-            switchboard_session_store_contracts::ProviderRegistrationCreator::RouterOperator => {
-                None
-            }
+        let parent = match &launch.session_kind {
+            StoredSessionKind::Delegate { parent } => Some(parent.as_str()),
+            StoredSessionKind::Ordinary {} => None,
         };
         let launch = encode_json(launch)?;
         let inserted = sqlx::query!(

@@ -450,6 +450,7 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
             resume: Default::default(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Claude,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

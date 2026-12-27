@@ -202,6 +202,7 @@ impl LifecycleHost {
         if let Err(error) = submit_provider_create(
             &self.client,
             ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(ProviderRequestedSettings {
                     mode: Some("auto".into()),
@@ -568,55 +569,8 @@ async fn next_response(
 }
 
 /// Every ACP request the fixture recorded.
-fn recorded_requests(receipt: &Path) -> Vec<Value> {
-    std::fs::read(receipt)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
-        .unwrap_or_default()
-}
-
-/// How many requests with `method` the fixture recorded.
-pub(super) fn recorded(receipt: &Path, method: &str) -> usize {
-    recorded_requests(receipt)
-        .iter()
-        .filter(|request| request.get("method").and_then(Value::as_str) == Some(method))
-        .count()
-}
-
-/// The text of every prompt the fixture received, in the order it received them.
-pub(super) fn prompt_texts(receipt: &Path) -> Vec<String> {
-    recorded_requests(receipt)
-        .iter()
-        .filter(|request| request.get("method").and_then(Value::as_str) == Some("session/prompt"))
-        .map(|request| {
-            request
-                .pointer("/params/prompt/0/text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        })
-        .collect()
-}
-
-/// Loops until the fixture recorded `count` requests with `method`.
-pub(super) async fn until_recorded(receipt: &Path, method: &str, count: usize) {
-    while recorded(receipt, method) < count {
-        tokio::task::yield_now().await;
-    }
-}
-
-/// Ends the fixture's held first turn.
-pub(super) fn release(receipt: &Path) {
-    if let Err(error) = node_test_fixture::release_fixture(receipt, ".release") {
-        panic!("release the held turn: {error}");
-    }
-}
-
-/// The failure an operation wait or prompt reported, as the Host shaped it.
-pub(super) fn conversation_failure(
-    error: &ClientError,
-) -> collaboration_protocol::ConversationOperationFailure {
-    error
-        .conversation_failure()
-        .unwrap_or_else(|| panic!("a typed conversation failure: {error:?}"))
-}
+#[path = "lifecycle_receipts.rs"]
+mod lifecycle_receipts;
+pub(super) use lifecycle_receipts::{
+    conversation_failure, prompt_texts, recorded, release, until_recorded,
+};

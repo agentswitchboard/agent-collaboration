@@ -20,7 +20,9 @@ pub mod interactive_session_token;
 pub mod mcp_stdio_bridge;
 mod provider_conversations;
 pub mod re2_schema_patterns;
-pub use acp_conversation::{codex_session_new_params, prepare_codex_session_new};
+pub use acp_conversation::{
+    codex_remote_session_new_params, codex_session_new_params, prepare_codex_session_new,
+};
 pub use collaboration_access::{
     CollaborationAccess, LocalCodexCreateFuture, LocalCollaboration, LocalFuture,
 };
@@ -162,6 +164,7 @@ pub use conversation_client::{
 pub use conversation_operation_result::{
     ConversationCreatePromptOutcome, ConversationOperationResult, ConversationSettlement,
     ConversationSettlementDetail, ConversationStopReason, ProviderLoadOutput, ProviderPromptOutput,
+    RemoteCreatePromptResult,
 };
 pub use owner_identity_resolution::{OwnerIdentityError, resolve_owner_human_id};
 mod provider_conversation_operations;

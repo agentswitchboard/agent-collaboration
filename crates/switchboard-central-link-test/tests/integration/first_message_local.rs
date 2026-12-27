@@ -333,7 +333,7 @@ async fn first_message_local(journey: FirstMessageCase) {
             state == DirectHandoff::NotSeen { reason: None }
         })
         .await;
-        read_inbox_once(&mac_b.front, &recipient, message_id).await;
+        read_inbox_once(&mac_b.front, &recipient, message_id, sender.address()).await;
         observe_handoff(&mut inbox, message_id, |state| {
             matches!(state, DirectHandoff::Seen { .. })
         })
@@ -401,6 +401,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         assert_quiet_notice_mark(&clock, &mut written).await;
         assert_eq!(takes.load(Ordering::SeqCst), 1);
         let page = read_inbox_page(&mac_b.front, &recipient).await;
+        assert!(page.resolved_senders.is_empty());
         assert!(page.messages.is_empty(), "{:?}", page.messages);
         assert_eq!(mac_a.system.close().await, CloseReport::Closed);
         assert_eq!(mac_b.system.close().await, CloseReport::Closed);
@@ -431,7 +432,7 @@ async fn first_message_local(journey: FirstMessageCase) {
     ) {
         // "inbox to session sent is seen" (owner, messages/D11): the session has the
         // text, so its sender hears that and no notice follows.
-        read_inbox_once(&mac_b.front, &recipient, message_id).await;
+        read_inbox_once(&mac_b.front, &recipient, message_id, sender.address()).await;
         observe_handoff(&mut inbox, message_id, |state| {
             matches!(state, DirectHandoff::Seen { .. })
         })
@@ -449,7 +450,19 @@ async fn first_message_local(journey: FirstMessageCase) {
         ));
         assert_quiet_notice_mark(&clock, &mut written).await;
         assert_eq!(takes.load(Ordering::SeqCst), 0);
-        read_inbox_once(&mac_b.front, &recipient, message_id).await;
+        read_inbox_once(&mac_b.front, &recipient, message_id, sender.address()).await;
+        if matches!(journey, FirstMessageCase::ReadBeforeNotice) {
+            support::reply_using_inbox_address(
+                &clock,
+                anchor,
+                &mut mac_b,
+                &recipient,
+                message_id,
+                &mac_a.front,
+                &sender,
+            )
+            .await;
+        }
         assert_eq!(mac_a.system.close().await, CloseReport::Closed);
         assert_eq!(mac_b.system.close().await, CloseReport::Closed);
         central.close().await.unwrap();
@@ -509,7 +522,7 @@ async fn first_message_local(journey: FirstMessageCase) {
                 handoff_row(&mut inbox, message_id).await.unwrap().handoff,
                 DirectHandoff::Writing { .. }
             ));
-            read_inbox_once(&mac_b.front, &recipient, message_id).await;
+            read_inbox_once(&mac_b.front, &recipient, message_id, sender.address()).await;
             assert!(matches!(
                 handoff_row(&mut inbox, message_id).await.unwrap().handoff,
                 DirectHandoff::Writing { .. }
@@ -562,7 +575,7 @@ async fn first_message_local(journey: FirstMessageCase) {
         )
         .await;
     }
-    read_inbox_once(&mac_b.front, &recipient, message_id).await;
+    read_inbox_once(&mac_b.front, &recipient, message_id, sender.address()).await;
     // Whether its notice arrived or was lost, the session has the text now.
     observe_handoff(&mut inbox, message_id, |state| {
         matches!(state, DirectHandoff::Seen { .. })
