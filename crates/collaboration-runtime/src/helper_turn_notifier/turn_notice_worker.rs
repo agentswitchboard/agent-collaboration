@@ -160,7 +160,15 @@ impl HelperTurnNotifierTask {
                     self.dispatch_candidate(candidate, stopping).await;
                 }
                 NotifierCommand::StopForRouterShutdown => {
-                    for candidate in self.tracker.drain_open_for_router_stop() {
+                    let drain = self.tracker.drain_open_for_router_stop();
+                    for (session_id, turn_id) in drain.stale_older_turns {
+                        tracing::warn!(
+                            helper_session = %session_id,
+                            %turn_id,
+                            "skipping older still-open helper turn at Router stop; only newest open turn is notified"
+                        );
+                    }
+                    for candidate in drain.candidates {
                         self.dispatch_candidate(candidate, true).await;
                     }
                     return;

@@ -527,7 +527,7 @@ impl OwnerOpenedSession {
                     turn,
                     outcome: session_event_model::TurnOutcome::Ended {
                         stop_reason: session_event_model::StopReason::Unknown(
-                            "provider_idle".to_owned(),
+                            session_event_model::StopReason::PROVIDER_IDLE.to_owned(),
                         ),
                         local_cause: None,
                     },

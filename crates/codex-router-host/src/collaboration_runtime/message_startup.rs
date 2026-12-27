@@ -109,6 +109,7 @@ pub(super) fn schedule_executor(
     backend: collaboration_runtime::NativeControlBackend,
     holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     clock: Arc<dyn RuntimeClock>,
+    helper_turn_notifier: collaboration_runtime::helper_turn_notifier::HelperTurnNotifier,
 ) -> Arc<dyn ScheduleRunExecutionPort> {
     use crate::provider_schedule_delivery::{managed_schedule_runner, schedule_execution_port};
     let managed =
@@ -133,7 +134,8 @@ pub(super) fn schedule_executor(
             });
     schedule_execution_port(
         managed,
-        collaboration_runtime::NativeScheduledPromptRunner::new(backend, holder, clock),
+        collaboration_runtime::NativeScheduledPromptRunner::new(backend, holder, clock)
+            .with_helper_turn_notifier(helper_turn_notifier),
     )
 }
 

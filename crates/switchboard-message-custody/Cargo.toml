@@ -18,7 +18,6 @@ state-machine-core.workspace = true
 switchboard-machine-core-store.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
 

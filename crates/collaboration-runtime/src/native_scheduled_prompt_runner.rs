@@ -20,12 +20,16 @@ use provider_session_machines::native_scheduled_prompt::{
 };
 use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use serde_json::{Value, json};
-use session_event_model::{PromptContent, managed_interaction_refusal::ManagedInteractionRefusal};
+use session_event_model::{
+    PromptContent, StopReason, TurnLostReason,
+    managed_interaction_refusal::ManagedInteractionRefusal,
+};
 use tokio_util::sync::CancellationToken;
 use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome as Outcome, StartFailureReason};
 
 use crate::{
     NativeControlBackend, UnmaterializedThreadHolder,
+    helper_turn_notifier::{HelperTurnFact, HelperTurnNotifier, HelperTurnOutcome},
     native_thread_status::{
         NativeThreadStatus as Status, missing_not_loaded, resume_status, thread_status,
     },
@@ -62,6 +66,7 @@ pub struct NativeScheduledPromptRunner {
     holder: Arc<UnmaterializedThreadHolder>,
     clock: Arc<dyn RuntimeClock>,
     active_threads: Mutex<BTreeSet<String>>,
+    helper_turn_notifier: Option<HelperTurnNotifier>,
 }
 
 struct ScheduledThreadLease<'a> {
@@ -123,7 +128,14 @@ impl NativeScheduledPromptRunner {
             holder,
             clock,
             active_threads: Mutex::default(),
+            helper_turn_notifier: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_helper_turn_notifier(mut self, notifier: HelperTurnNotifier) -> Self {
+        self.helper_turn_notifier = Some(notifier);
+        self
     }
 
     async fn run(
@@ -160,6 +172,7 @@ impl NativeScheduledPromptRunner {
             reporter,
             retired: admission.retirement(),
             deadline,
+            helper_turn_notifier: self.helper_turn_notifier.as_ref(),
         };
         attempt
             .before_start(async {
@@ -222,6 +235,61 @@ struct Attempt<'a> {
     reporter: &'a dyn ScheduledPromptOutcomes,
     retired: CancellationToken,
     deadline: ClockInstant,
+    helper_turn_notifier: Option<&'a HelperTurnNotifier>,
+}
+
+struct ScheduledTurnGuard<'a> {
+    notifier: &'a HelperTurnNotifier,
+    clock: &'a dyn RuntimeClock,
+    session_id: String,
+    turn_id: String,
+    ended: bool,
+}
+
+impl<'a> ScheduledTurnGuard<'a> {
+    fn start(
+        notifier: &'a HelperTurnNotifier,
+        clock: &'a dyn RuntimeClock,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Self {
+        notifier.observe_fact(HelperTurnFact::TurnStarted {
+            session_id: session_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            input_id: None,
+            started_at_ms: clock.utc_now().timestamp_millis(),
+        });
+        Self {
+            notifier,
+            clock,
+            session_id: session_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            ended: false,
+        }
+    }
+
+    fn finish(&mut self, outcome: HelperTurnOutcome) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        self.notifier.observe_fact(HelperTurnFact::TurnEnded {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+            outcome,
+            at_ms: self.clock.utc_now().timestamp_millis(),
+        });
+    }
+}
+
+impl Drop for ScheduledTurnGuard<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.finish(HelperTurnOutcome::Lost {
+                reason: TurnLostReason::ProviderRetired,
+            });
+        }
+    }
 }
 
 impl Attempt<'_> {
@@ -327,14 +395,35 @@ impl Attempt<'_> {
             Some(StartTurnDecision::TurnAccepted) => {}
         }
         if let Some(turn) = turn {
+            let mut turn_guard = self
+                .helper_turn_notifier
+                .map(|notifier| ScheduledTurnGuard::start(notifier, self.clock, self.thread, turn));
             self.reporter
                 .report(Outcome::TurnAccepted {
                     accepted_at: self.clock.utc_now(),
                 })
                 .await;
             match self.observe(connection, &mut machine, turn).await {
-                Ok(()) => self.reporter.report(Outcome::TurnFinished {}).await,
+                Ok(()) => {
+                    if let Some(guard) = turn_guard.as_mut() {
+                        guard.finish(HelperTurnOutcome::Ended {
+                            stop_reason: StopReason::EndTurn,
+                            local_cause: None,
+                        });
+                    }
+                    self.reporter.report(Outcome::TurnFinished {}).await;
+                }
                 Err(kind) => {
+                    if let Some(guard) = turn_guard.as_mut() {
+                        let reason = match kind {
+                            Failure::SessionEnded => TurnLostReason::ProviderRetired,
+                            Failure::TurnStopped
+                            | Failure::ApprovalUnavailable
+                            | Failure::ApprovalUnanswered
+                            | Failure::ProtocolViolation => TurnLostReason::ProviderTurnFailed,
+                        };
+                        guard.finish(HelperTurnOutcome::Lost { reason });
+                    }
                     if let Ok(summary) = native_failure_summary(kind).to_owned().try_into() {
                         self.reporter.report(Outcome::TurnFailed { summary }).await;
                     }

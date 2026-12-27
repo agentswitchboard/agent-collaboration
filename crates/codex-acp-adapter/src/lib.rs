@@ -21,6 +21,7 @@ mod permission_translation;
 mod prompt_connection_task;
 mod prompt_content_translation;
 mod prompt_settlement;
+mod prompt_turn_observer;
 mod queued_frame_budget;
 mod scratch_scope_register;
 mod session_connection_registry;
@@ -61,15 +62,13 @@ pub use conversation_operation_recorder::{
 };
 pub use history_projection::{HistoryProjectionError, project_history};
 pub use mcp_configuration::{McpConfiguration, McpConfigurationError};
-pub use native_prompt_execution::{
-    CodexPromptTurnEnded, CodexPromptTurnObserver, PendingAcpPrompt, PromptEvent,
-    PromptExecutionError,
-};
+pub use native_prompt_execution::{PendingAcpPrompt, PromptEvent, PromptExecutionError};
 pub use permission_translation::{PendingPermission, PermissionReply, PermissionTranslationError};
 pub use prompt_content_translation::{
     PromptContentError, TranslatedPrompt, translate_prompt_content,
 };
 pub use prompt_settlement::{NativeInterruptionState, NativePromptTerminal, PromptSettlement};
+pub use prompt_turn_observer::{CodexPromptTurnEnded, CodexPromptTurnObserver};
 pub use session_creation::{AcpSessionBinding, SessionSetupError, SessionSetupInputs};
 mod session_presence;
 pub use session_presence::CodexSessionPresence;

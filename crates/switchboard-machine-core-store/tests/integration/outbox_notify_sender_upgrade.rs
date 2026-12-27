@@ -12,8 +12,11 @@ use std::{collections::BTreeSet, path::Path};
 use switchboard_machine_core_store::{
     MacOutbox, MachineLocalStore, NewOutboxItem, OutboxInsert, OutboxQueuedWrite,
 };
-use workspace_ids::RequestId;
-use workspace_model::Caller;
+use workspace_ids::{RequestId, SessionRef};
+use workspace_model::{
+    Caller,
+    central_mail::{MessageDelivery, SendMessageRequest},
+};
 
 /// The newest migration shipped before `20261227000000_outbox_notify_sender.sql`.
 const LAST_RELEASED_MIGRATION: i64 = 20_261_226_000_000;
@@ -34,17 +37,18 @@ fn caller(session: &str) -> Caller {
 }
 
 fn direct_payload(request_id: &str, to_session: &str, body: &str) -> OutboxQueuedWrite {
-    serde_json::from_value(json!({
-        "kind": "sendMessage",
-        "requestId": request_id,
-        "message": {
-            "to": { "machineId": id(2), "sessionId": to_session },
-            "body": body,
-            "delivery": "auto",
-            "replyTo": null,
-        }
-    }))
-    .expect("queued write")
+    OutboxQueuedWrite::SendMessage {
+        request_id: request_id.parse().expect("request id"),
+        message: SendMessageRequest {
+            to: SessionRef {
+                machine_id: id(2).parse().expect("machine id"),
+                session_id: to_session.parse().expect("session id"),
+            },
+            body: body.to_owned().try_into().expect("body"),
+            delivery: MessageDelivery::Auto,
+            reply_to: None,
+        },
+    }
 }
 
 async fn fill_pre_upgrade_store(path: &Path) -> (RequestId, RequestId, Caller) {

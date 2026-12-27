@@ -611,6 +611,7 @@ impl CollaborationRuntime {
             native_backend,
             unmaterialized_threads.clone(),
             worker_clock.clone(),
+            helper_turn_notifier.clone(),
         );
         let command_hub = provider_session_hub.clone();
         drop(provider_session_hub);

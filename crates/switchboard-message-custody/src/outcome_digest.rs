@@ -14,14 +14,78 @@ use std::{
 };
 
 use central_link_protocol::ReplyPayload;
-use switchboard_machine_core_store::{OutboxCentralRefusal, OutboxWriteTarget};
-use workspace_ids::SessionRef;
+use switchboard_machine_core_store::{OutboxCancellation, OutboxCentralRefusal, OutboxWriteTarget};
+use workspace_ids::{RequestId, SessionRef};
 use workspace_model::{
-    Caller, RefusalReason, WorkspaceReply, WorkspaceResult, central_mail::CentralMailResult,
+    Caller, RefusalReason, WorkspaceReply, WorkspaceResult,
+    central_mail::{CentralMailResult, MessageOutcome},
 };
 
 use crate::custody_link::outbox_driver::FlushReport;
 pub use crate::outcome_summary::{WriteOutcomeEntry, WriteOutcomeSummary};
+
+/// One silent (`notify_sender = 0`) outbox write that was refused, ended without delivery,
+/// or received a Central delivery notice. Returned as data so the logging layer writes the
+/// warning line without coupling custody to `tracing`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SilentWriteReport {
+    Refused {
+        helper: Caller,
+        parent: Option<OutboxWriteTarget>,
+        request_id: RequestId,
+        reason: OutboxCentralRefusal,
+    },
+    Ended {
+        helper: Caller,
+        parent: OutboxWriteTarget,
+        request_id: RequestId,
+        reason: OutboxCancellation,
+    },
+    DeliveryNotice {
+        helper: Caller,
+        request_id: RequestId,
+        outcome: MessageOutcome,
+    },
+}
+
+/// Extracts every silent (`notify_sender = 0`) refusal, cutoff ending, or delivery notice
+/// from `report` for operator logging.
+#[must_use]
+pub fn silent_write_reports(report: &FlushReport) -> Vec<SilentWriteReport> {
+    let mut reports = Vec::new();
+    for answer in &report.answered {
+        if !answer.notify_sender
+            && let Some(SettledAnswer::Refused(reason)) = settled_answer(&answer.reply)
+        {
+            reports.push(SilentWriteReport::Refused {
+                helper: answer.caller.clone(),
+                parent: answer.target.clone(),
+                request_id: answer.request.clone(),
+                reason,
+            });
+        }
+    }
+    for ended in &report.ended {
+        if !ended.notify_sender {
+            reports.push(SilentWriteReport::Ended {
+                helper: ended.caller.clone(),
+                parent: ended.target.clone(),
+                request_id: ended.request_id.clone(),
+                reason: ended.reason,
+            });
+        }
+    }
+    for applied in &report.sender_notices {
+        if !applied.notify_sender {
+            reports.push(SilentWriteReport::DeliveryNotice {
+                helper: applied.caller.clone(),
+                request_id: applied.notice.request_id.clone(),
+                outcome: applied.notice.outcome,
+            });
+        }
+    }
+    reports
+}
 
 /// Every sender session's outcomes waiting for the next minute mark.
 #[derive(Debug, Default)]
@@ -31,19 +95,11 @@ pub struct OutcomeDigest {
 
 impl OutcomeDigest {
     /// Records each settled outcome in `report` for its sender session. A person caller has no
-    /// session to tell. An answer that does not settle the write is not an outcome.
+    /// session to tell, and a silent (`notify_sender = 0`) write is skipped. An answer that does
+    /// not settle the write is not an outcome.
     pub fn record_flush_report(&mut self, report: &FlushReport) {
         for answer in &report.answered {
             if !answer.notify_sender {
-                if let Some(SettledAnswer::Refused(reason)) = settled_answer(&answer.reply) {
-                    tracing::warn!(
-                        helper = %caller_label(&answer.caller),
-                        parent = %target_label(answer.target.as_ref()),
-                        request_id = %answer.request,
-                        ?reason,
-                        "router-authored outbox message refused"
-                    );
-                }
                 continue;
             }
             let Some(summary) = self.summary_for(&answer.caller) else {
@@ -62,13 +118,6 @@ impl OutcomeDigest {
         }
         for ended in &report.ended {
             if !ended.notify_sender {
-                tracing::warn!(
-                    helper = %caller_label(&ended.caller),
-                    parent = %target_label(Some(&ended.target)),
-                    request_id = %ended.request_id,
-                    reason = ?ended.reason,
-                    "router-authored outbox message ended without delivery"
-                );
                 continue;
             }
             if let Some(summary) = self.summary_for(&ended.caller) {
@@ -80,22 +129,15 @@ impl OutcomeDigest {
         }
         for applied in &report.sender_notices {
             if !applied.notify_sender {
-                tracing::warn!(
-                    helper = %caller_label(&applied.caller),
-                    request_id = %applied.notice.request_id,
-                    outcome = ?applied.notice.outcome,
-                    "router-authored outbox message delivery notice"
-                );
                 continue;
             }
             if let Some(summary) = self.summary_for(&applied.caller) {
                 use crate::outcome_summary::DeliveryExplanation;
                 let explanation = match applied.notice.outcome {
-                    workspace_model::central_mail::MessageOutcome::DeliveredSeenNotConfirmed {
-                        ..
-                    } => DeliveryExplanation::Pending(applied.notice.message_id.clone()),
-                    workspace_model::central_mail::MessageOutcome::Refused { .. }
-                    | workspace_model::central_mail::MessageOutcome::DeliveryNotConfirmed => {
+                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => {
+                        DeliveryExplanation::Pending(applied.notice.message_id.clone())
+                    }
+                    MessageOutcome::Refused { .. } | MessageOutcome::DeliveryNotConfirmed => {
                         DeliveryExplanation::Checked(None)
                     }
                 };
@@ -178,28 +220,6 @@ fn settled_answer(reply: &ReplyPayload) -> Option<SettledAnswer> {
             | CentralMailResult::OutcomeUnknown
             | CentralMailResult::CentralUnavailable => None,
         },
-    }
-}
-
-fn caller_label(caller: &Caller) -> String {
-    match caller {
-        Caller::Session(session) => {
-            format!("{}/{}", session.machine_id, session.session_id.as_str())
-        }
-        Caller::Person {
-            machine_id,
-            person_id,
-        } => format!("{machine_id}/person:{person_id}"),
-    }
-}
-
-fn target_label(target: Option<&OutboxWriteTarget>) -> String {
-    match target {
-        Some(OutboxWriteTarget::Session { to }) => {
-            format!("{}/{}", to.machine_id, to.session_id.as_str())
-        }
-        Some(OutboxWriteTarget::Thread { thread_id, .. }) => format!("thread:{thread_id}"),
-        None => "unknown".to_owned(),
     }
 }
 

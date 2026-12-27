@@ -36,8 +36,19 @@ pub enum HelperNoticeDecision {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OpenTurnState {
+    seq: u64,
     started_at_ms: i64,
     quiet_start_input: Option<InputId>,
+}
+
+/// Result of draining tracked open turns at a clean Router stop.
+///
+/// Only the newest open turn per session is reported as cut off; any older open turns left in the
+/// same session are returned in `stale_older_turns` for logging.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RouterStopDrain {
+    pub candidates: Vec<HelperTurnEndedCandidate>,
+    pub stale_older_turns: Vec<(String, String)>,
 }
 
 /// Pure in-memory tracker of open helper turns and quiet-starting inputs (keep-warm and
@@ -45,13 +56,14 @@ struct OpenTurnState {
 ///
 /// Tracks every open turn (its start timestamp and whether it started quiet) so that:
 /// 1. Normal ends and restart repair stamp the deterministic request id with the same start time.
-/// 2. A clean Router stop emits `"was cut off because the Router stopped"` for every open
-///    non-quiet turn before `message_system.close()`.
+/// 2. A clean Router stop emits `"was cut off because the Router stopped"` for only the newest
+///    open non-quiet turn per session before `message_system.close()`.
 /// 3. Quiet-started turns emit nothing unless a non-quiet `InputAccepted` joins the turn.
 #[derive(Debug, Default)]
 pub struct HelperTurnTracker {
     quiet_inputs: HashSet<InputId>,
     open_turns: BTreeMap<(String, String), OpenTurnState>,
+    next_turn_seq: u64,
 }
 
 impl HelperTurnTracker {
@@ -68,24 +80,40 @@ impl HelperTurnTracker {
         self.quiet_inputs.remove(input_id);
     }
 
-    /// Drains every open non-quiet turn when the Router performs a clean stop, emitting one
-    /// `RouterStopped` candidate per open non-quiet turn using its original `started_at_ms`.
+    /// Drains tracked open turns when the Router performs a clean stop: emits one `RouterStopped`
+    /// candidate for only the newest open turn per session (if not quiet), and reports any older
+    /// still-open turns in that session as `stale_older_turns` for logging.
     #[must_use]
-    pub fn drain_open_for_router_stop(&mut self) -> Vec<HelperTurnEndedCandidate> {
+    pub fn drain_open_for_router_stop(&mut self) -> RouterStopDrain {
         let open = std::mem::take(&mut self.open_turns);
-        open.into_iter()
-            .filter_map(|((session_id, turn_id), state)| {
-                state
-                    .quiet_start_input
-                    .is_none()
-                    .then_some(HelperTurnEndedCandidate {
-                        session_id,
-                        turn_id,
-                        outcome: HelperTurnOutcome::RouterStopped,
-                        started_at_ms: state.started_at_ms,
-                    })
-            })
-            .collect()
+        let mut by_session: BTreeMap<String, Vec<(String, OpenTurnState)>> = BTreeMap::new();
+        for ((session_id, turn_id), state) in open {
+            by_session
+                .entry(session_id)
+                .or_default()
+                .push((turn_id, state));
+        }
+        let mut drain = RouterStopDrain::default();
+        for (session_id, mut turns) in by_session {
+            turns.sort_by_key(|(_, state)| state.seq);
+            let Some((newest_turn_id, newest_state)) = turns.pop() else {
+                continue;
+            };
+            for (older_turn_id, _) in turns {
+                drain
+                    .stale_older_turns
+                    .push((session_id.clone(), older_turn_id));
+            }
+            if newest_state.quiet_start_input.is_none() {
+                drain.candidates.push(HelperTurnEndedCandidate {
+                    session_id,
+                    turn_id: newest_turn_id,
+                    outcome: HelperTurnOutcome::RouterStopped,
+                    started_at_ms: newest_state.started_at_ms,
+                });
+            }
+        }
+        drain
     }
 
     #[must_use]
@@ -97,11 +125,14 @@ impl HelperTurnTracker {
                 input_id,
                 started_at_ms,
             } => {
+                self.next_turn_seq = self.next_turn_seq.saturating_add(1);
+                let seq = self.next_turn_seq;
                 let quiet_start_input =
                     input_id.and_then(|id| self.quiet_inputs.remove(&id).then_some(id));
                 self.open_turns.insert(
                     (session_id, turn_id),
                     OpenTurnState {
+                        seq,
                         started_at_ms,
                         quiet_start_input,
                     },
@@ -145,6 +176,9 @@ impl HelperTurnTracker {
                 {
                     return None;
                 }
+                if is_superseded_by_next_turn(&outcome) {
+                    return None;
+                }
                 let started_at_ms = open.map_or(at_ms, |state| state.started_at_ms);
                 Some(HelperTurnEndedCandidate {
                     session_id,
@@ -180,6 +214,9 @@ pub fn decide_notice(
     parent: HelperParentLookup,
     title: Option<&str>,
 ) -> HelperNoticeDecision {
+    if is_superseded_by_next_turn(&candidate.outcome) {
+        return HelperNoticeDecision::Skip;
+    }
     let parent = match parent {
         HelperParentLookup::Session(parent) => parent,
         HelperParentLookup::NoneOrPerson => return HelperNoticeDecision::Skip,
@@ -295,14 +332,13 @@ pub fn outcome_phrase(outcome: &HelperTurnOutcome) -> Cow<'static, str> {
         HelperTurnOutcome::Ended {
             stop_reason: StopReason::Unknown(code),
             ..
-        } => {
-            let trimmed = code.trim();
-            if trimmed.is_empty() {
-                Cow::Borrowed("lost its turn: unknown stop reason")
-            } else {
-                Cow::Owned(format!("lost its turn: {trimmed}"))
-            }
-        }
+        } if code == StopReason::PROVIDER_IDLE => Cow::Borrowed("finished its turn"),
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::Unknown(code),
+            ..
+        } => Cow::Owned(format!(
+            "ended its turn, for a reason the Router does not know: \"{code}\""
+        )),
         HelperTurnOutcome::Lost { reason } => match reason {
             TurnLostReason::ProviderRetired => Cow::Borrowed("lost its turn: its program ended"),
             TurnLostReason::ProviderTurnFailed => {
@@ -314,6 +350,16 @@ pub fn outcome_phrase(outcome: &HelperTurnOutcome) -> Cow<'static, str> {
         },
         HelperTurnOutcome::RouterStopped => Cow::Borrowed("was cut off because the Router stopped"),
     }
+}
+
+fn is_superseded_by_next_turn(outcome: &HelperTurnOutcome) -> bool {
+    matches!(
+        outcome,
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::Unknown(code),
+            ..
+        } if code == StopReason::PROVIDER_STARTED_NEXT_TURN
+    )
 }
 
 fn clean_inline_title(raw: &str) -> Option<String> {

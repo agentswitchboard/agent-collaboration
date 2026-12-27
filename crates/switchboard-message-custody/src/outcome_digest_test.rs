@@ -465,21 +465,38 @@ fn silent_writes_skip_the_outcome_digest_while_ordinary_writes_keep_it() {
         ..delivery(&sender, 4, MessageOutcome::DeliveryNotConfirmed)
     };
 
-    digest.record_flush_report(&FlushReport {
+    let report = FlushReport {
         answered: vec![silent_accepted, silent_refused],
         ended: vec![silent_ended],
         sender_notices: vec![silent_delivery],
         issues: Vec::new(),
-    });
+    };
+    digest.record_flush_report(&report);
     assert!(
         digest.take_all().is_empty(),
         "notify_sender = false must never enter the sender's outcome digest"
     );
+    let logged = super::silent_write_reports(&report);
+    assert_eq!(logged.len(), 3);
+    assert!(matches!(
+        &logged[0],
+        super::SilentWriteReport::Refused { request_id, .. } if *request_id == request(2)
+    ));
+    assert!(matches!(
+        &logged[1],
+        super::SilentWriteReport::Ended { request_id, .. } if *request_id == request(3)
+    ));
+    assert!(matches!(
+        &logged[2],
+        super::SilentWriteReport::DeliveryNotice { request_id, .. } if *request_id == request(4)
+    ));
 
-    digest.record_flush_report(&FlushReport {
+    let ordinary = FlushReport {
         answered: vec![accepted(&sender, 5)],
         ..FlushReport::default()
-    });
+    };
+    digest.record_flush_report(&ordinary);
+    assert!(super::silent_write_reports(&ordinary).is_empty());
     assert_eq!(
         digest.take_all()[&sender].format_text(),
         "Outbox outcomes: 1 accepted."

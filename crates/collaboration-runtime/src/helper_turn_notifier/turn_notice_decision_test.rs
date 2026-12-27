@@ -362,13 +362,17 @@ fn clean_stop_repair_and_normal_end_share_exact_start_time_request_id_and_skip_q
     );
     let stopped = stop_tracker.drain_open_for_router_stop();
     assert_eq!(
-        stopped,
+        stopped.candidates,
         vec![HelperTurnEndedCandidate {
             session_id: "h1".to_owned(),
             turn_id: "t-open".to_owned(),
             outcome: HelperTurnOutcome::RouterStopped,
             started_at_ms: START_MS,
         }]
+    );
+    assert_eq!(
+        stopped.stale_older_turns,
+        vec![("h1".to_owned(), "t-quiet".to_owned())]
     );
 
     // 2. Startup repair on the same turn uses started_at_ms from TurnStarted.
@@ -402,7 +406,7 @@ fn clean_stop_repair_and_normal_end_share_exact_start_time_request_id_and_skip_q
         })
         .expect("normal end emits candidate");
 
-    let ids: Vec<_> = [&stopped[0], &repaired, &ended]
+    let ids: Vec<_> = [&stopped.candidates[0], &repaired, &ended]
         .into_iter()
         .map(|candidate| {
             let HelperNoticeDecision::Send(write) = decide_notice(
@@ -483,5 +487,104 @@ fn two_level_helpers_notify_each_parent_of_its_own_helper_only() {
             None
         ),
         HelperNoticeDecision::Skip
+    );
+}
+
+#[test]
+fn unknown_stop_reasons_cover_provider_idle_next_turn_and_unrecognized_code() {
+    let helper = session(1, "helper-1");
+    let parent = session(1, "parent-1");
+
+    // 1. `provider_idle` is a normal end: "finished its turn".
+    let idle_outcome = HelperTurnOutcome::Ended {
+        stop_reason: StopReason::Unknown(StopReason::PROVIDER_IDLE.to_owned()),
+        local_cause: None,
+    };
+    assert_eq!(outcome_phrase(&idle_outcome), "finished its turn");
+
+    // 2. `provider_started_next_turn` sends nothing (helper works on; next turn is reported).
+    let next_turn_outcome = HelperTurnOutcome::Ended {
+        stop_reason: StopReason::Unknown(StopReason::PROVIDER_STARTED_NEXT_TURN.to_owned()),
+        local_cause: None,
+    };
+    let mut tracker = HelperTurnTracker::new();
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "helper-1".to_owned(),
+                turn_id: "t1".to_owned(),
+                input_id: Some(input("steer-1")),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnEnded {
+                session_id: "helper-1".to_owned(),
+                turn_id: "t1".to_owned(),
+                outcome: next_turn_outcome.clone(),
+                at_ms: END_MS,
+            })
+            .is_none()
+    );
+    let next_turn_candidate = HelperTurnEndedCandidate {
+        session_id: "helper-1".to_owned(),
+        turn_id: "t1".to_owned(),
+        outcome: next_turn_outcome,
+        started_at_ms: START_MS,
+    };
+    assert_eq!(
+        decide_notice(
+            &next_turn_candidate,
+            &helper,
+            HelperParentLookup::Session(parent.clone()),
+            None,
+        ),
+        HelperNoticeDecision::Skip
+    );
+
+    // 3. Any unrecognized provider code is not a loss: exact plain-English unknown wording.
+    let unknown_outcome = HelperTurnOutcome::Ended {
+        stop_reason: StopReason::Unknown("custom_provider_code".to_owned()),
+        local_cause: None,
+    };
+    assert_eq!(
+        outcome_phrase(&unknown_outcome),
+        "ended its turn, for a reason the Router does not know: \"custom_provider_code\""
+    );
+}
+
+#[test]
+fn clean_stop_reports_only_newest_open_turn_per_session_and_marks_older_turns_stale() {
+    let mut tracker = HelperTurnTracker::new();
+    for (turn_id, offset) in [("t1", 0), ("t2", 10), ("t3", 20)] {
+        assert!(
+            tracker
+                .observe(HelperTurnFact::TurnStarted {
+                    session_id: "h1".to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    input_id: Some(input(turn_id)),
+                    started_at_ms: START_MS + offset,
+                })
+                .is_none()
+        );
+    }
+    let drain = tracker.drain_open_for_router_stop();
+    assert_eq!(
+        drain.candidates,
+        vec![HelperTurnEndedCandidate {
+            session_id: "h1".to_owned(),
+            turn_id: "t3".to_owned(),
+            outcome: HelperTurnOutcome::RouterStopped,
+            started_at_ms: START_MS + 20,
+        }]
+    );
+    assert_eq!(
+        drain.stale_older_turns,
+        vec![
+            ("h1".to_owned(), "t1".to_owned()),
+            ("h1".to_owned(), "t2".to_owned()),
+        ]
     );
 }
