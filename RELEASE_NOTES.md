@@ -1,5 +1,13 @@
 # Release Notes
 
+## 0.1.260
+
+**Approvals**
+
+- An approval wakes a Lead that is asleep. When an agent asks for permission and its Lead is not loaded, for example after a restart of the Router, the Router loads the Lead and gives it one prompt with everything that waits. Before, the agent waited an hour and was refused. (#743)
+- A Lead that you closed or archived stays closed and is not asked. A Lead whose terminal window is closed cannot be started by the Router; open it again to answer.
+- When the Lead cannot be loaded at once, the Router tries again for as long as the approval is open. (#743)
+
 ## 0.1.259
 
 **Before you install**
