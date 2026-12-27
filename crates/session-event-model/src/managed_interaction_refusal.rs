@@ -4,7 +4,16 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagedInteractionRefusal {
+    /// Codex managed turns: approvals are held by owner decision initiative/D212.
     ApprovalsUnavailableOnBuild,
+    /// This session has no approval custody attached.
+    SessionWithoutApprovals,
+    /// Approval custody is attached, but this session is not registered for approvals.
+    SessionNotRegisteredForApprovals,
+    /// Approval custody is attached, but the ask arrived without an active prompt turn.
+    NoActiveTurnForApproval,
+    /// Plan approvals are not supported through approval custody yet.
+    PlanApprovalUnavailable,
 }
 
 impl ManagedInteractionRefusal {
@@ -12,6 +21,10 @@ impl ManagedInteractionRefusal {
     pub const fn code(self) -> &'static str {
         match self {
             Self::ApprovalsUnavailableOnBuild => "approvalsUnavailableOnBuild",
+            Self::SessionWithoutApprovals => "sessionWithoutApprovals",
+            Self::SessionNotRegisteredForApprovals => "sessionNotRegisteredForApprovals",
+            Self::NoActiveTurnForApproval => "noActiveTurnForApproval",
+            Self::PlanApprovalUnavailable => "planApprovalUnavailable",
         }
     }
 
@@ -19,6 +32,16 @@ impl ManagedInteractionRefusal {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::ApprovalsUnavailableOnBuild => "approvals are not available on this build",
+            Self::SessionWithoutApprovals => "approvals are not active for this session",
+            Self::SessionNotRegisteredForApprovals => {
+                "this session is not registered for approvals"
+            }
+            Self::NoActiveTurnForApproval => {
+                "approval request arrived without an active prompt turn"
+            }
+            Self::PlanApprovalUnavailable => {
+                "plan approvals are not supported through approvals yet"
+            }
         }
     }
 

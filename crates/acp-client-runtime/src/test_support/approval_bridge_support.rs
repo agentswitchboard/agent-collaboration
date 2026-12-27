@@ -108,7 +108,7 @@ impl RequestPolicy<WirePayloads> for ManagedRefusalPolicy {
     fn bind_owner_scope(&self, _context: &mut u64, _turn: ExactTurn) {}
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
         (self.outside_custody == OutsideCustody::ManagedRefusal)
-            .then_some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+            .then_some(ManagedInteractionRefusal::SessionWithoutApprovals)
     }
     fn cancel_after_managed_refusal(
         &self,

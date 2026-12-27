@@ -72,8 +72,16 @@ fn translate_permission_with_unreadable(
     unreadable_parts: &[String],
 ) -> Result<(ProviderAskOffer, PermissionReplyTable), UncarriableAsk> {
     let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);
-    if request.options.is_empty() || request.options.len() > MAX_OFFERED_OPTIONS {
-        return Err(invalid());
+    if request.options.is_empty() {
+        return Err(UncarriableAsk::InvalidOffer(UncarriableShape::NoOptions));
+    }
+    if request.options.len() > MAX_OFFERED_OPTIONS {
+        return Err(UncarriableAsk::InvalidOffer(
+            UncarriableShape::TooManyOptions {
+                count: request.options.len(),
+                maximum: MAX_OFFERED_OPTIONS,
+            },
+        ));
     }
 
     let fields = &request.tool_call.fields;
@@ -197,8 +205,19 @@ fn translate_permission_with_unreadable(
 
     for (index, option) in request.options.iter().enumerate() {
         let raw_id = option.option_id.0.as_ref();
-        if raw_id.is_empty() || !seen_ids.insert(raw_id) {
-            return Err(invalid());
+        if raw_id.is_empty() {
+            return Err(UncarriableAsk::InvalidOffer(
+                UncarriableShape::UnsupportedDetail {
+                    detail: "an option has an empty id".to_owned(),
+                },
+            ));
+        }
+        if !seen_ids.insert(raw_id) {
+            return Err(UncarriableAsk::InvalidOffer(
+                UncarriableShape::UnsupportedDetail {
+                    detail: format!("duplicate option id \"{raw_id}\""),
+                },
+            ));
         }
         let ordinal = u8::try_from(index + 1)
             .ok()

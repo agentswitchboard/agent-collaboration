@@ -9,7 +9,7 @@ use switchboard_approval_ports::{
     LocalApprovalRefusal, ProviderAskEnding, ReplyKind, ReplyableStopCause, TerminalRaiseRefusal,
 };
 
-use super::unanswered_ask::{
+use super::{
     NoAnswerReason::{self, NotAsked, TimedOut},
     UnansweredAsk, correction_message, no_answer_reason,
 };
@@ -346,5 +346,54 @@ fn question_and_boundary_too_large_words_name_the_limit_that_counts() {
             .contains("This request is 1.04 MB. A person can be shown at most 1 MB"),
         "{}",
         smallest_over_permission.tool_result_words()
+    );
+}
+
+#[test]
+fn cannot_show_and_answer_breaks_rule_words_match_single_and_batched_contracts() {
+    let photo = NoAnswerReason::CannotShow {
+        kind: UnansweredAskKind::Question,
+        detail: "has a kind of field that cannot be shown (\"photo\")".to_owned(),
+    };
+    assert_eq!(
+        photo.tool_result_words(),
+        "This question has a kind of field that cannot be shown (\"photo\"). Nobody was asked. \
+         Ask in another way."
+    );
+    let photo_corr = correction_message(
+        &[UnansweredAsk {
+            kind: UnansweredAskKind::Question,
+            title: "Upload photo".to_owned(),
+            reason: photo,
+        }],
+        0,
+    );
+    assert_eq!(
+        photo_corr,
+        "[Switchboard] Correction to the last tool result: nobody refused it. The question \
+         \"Upload photo\" has a kind of field that cannot be shown (\"photo\"), so nobody was \
+         asked. Ask in another way."
+    );
+
+    let broken = NoAnswerReason::AnswerBreaksRule {
+        detail: "The answer to \"Port\" was 99999. The form allows 1 to 65535.".to_owned(),
+    };
+    assert_eq!(
+        broken.tool_result_words(),
+        "The answer to \"Port\" was 99999. The form allows 1 to 65535. Ask again with the rule \
+         in the question."
+    );
+    let broken_corr = correction_message(
+        &[UnansweredAsk {
+            kind: UnansweredAskKind::Question,
+            title: "Configure port".to_owned(),
+            reason: broken,
+        }],
+        0,
+    );
+    assert_eq!(
+        broken_corr,
+        "[Switchboard] Correction to the last tool result: nobody refused it. The answer to \
+         \"Port\" was 99999. The form allows 1 to 65535. Ask again with the rule in the question."
     );
 }

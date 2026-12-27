@@ -80,10 +80,21 @@ fn read_unadmitted(reason: UncarriableAsk) {
             maximum: _,
         } => {}
         UncarriableAsk::InvalidOffer(shape) | UncarriableAsk::InvalidAnswer(shape) => match shape {
-            UncarriableShape::NumberField
-            | UncarriableShape::ConstrainedField
-            | UncarriableShape::PlanApproval
+            UncarriableShape::PlanApproval
             | UncarriableShape::NonSessionForm
+            | UncarriableShape::UnknownFieldKind { kind: _ }
+            | UncarriableShape::NoFields
+            | UncarriableShape::TooManyFields {
+                count: _,
+                maximum: _,
+            }
+            | UncarriableShape::NoOptions
+            | UncarriableShape::TooManyOptions {
+                count: _,
+                maximum: _,
+            }
+            | UncarriableShape::ImpossibleRule { detail: _ }
+            | UncarriableShape::UnsupportedDetail { detail: _ }
             | UncarriableShape::UnsupportedShape => {}
         },
     }

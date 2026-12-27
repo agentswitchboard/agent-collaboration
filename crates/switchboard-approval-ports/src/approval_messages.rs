@@ -70,7 +70,7 @@ impl ApprovalAsk {
 }
 
 /// The harness's typed explanation when it cannot admit an agent request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum UncarriableAsk {
     #[error("the ask cannot be tied to a session")]
     UnprovedSession,
@@ -87,17 +87,27 @@ pub enum UncarriableAsk {
 }
 
 /// A shape the harness identifies as unrepresentable without losing information.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum UncarriableShape {
-    #[error("number field")]
-    NumberField,
-    #[error("constrained field")]
-    ConstrainedField,
     #[error("plan approval")]
     PlanApproval,
-    #[error("form outside a session")]
+    #[error("does not belong to a session")]
     NonSessionForm,
-    #[error("unsupported shape")]
+    #[error("has a kind of field that cannot be shown (\"{kind}\")")]
+    UnknownFieldKind { kind: String },
+    #[error("has no fields")]
+    NoFields,
+    #[error("has {count} fields, more than the {maximum} that can be shown")]
+    TooManyFields { count: usize, maximum: usize },
+    #[error("has no options")]
+    NoOptions,
+    #[error("has {count} options, more than the {maximum} that can be shown")]
+    TooManyOptions { count: usize, maximum: usize },
+    #[error("has an impossible rule: {detail}")]
+    ImpossibleRule { detail: String },
+    #[error("has a shape that cannot be shown: {detail}")]
+    UnsupportedDetail { detail: String },
+    #[error("has a shape that cannot be shown")]
     UnsupportedShape,
 }
 

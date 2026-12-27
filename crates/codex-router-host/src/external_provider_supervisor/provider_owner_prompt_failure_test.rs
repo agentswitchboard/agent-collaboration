@@ -207,28 +207,34 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
 
 #[test]
 fn a_permission_rejection_reports_the_managed_refusal() {
-    // Arrange
-    let refusal = session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild;
-    let without_denial =
-        session_event_model::ExternalProviderApprovalRefusalReason::Managed { refusal };
-    let target = super::super::tests::requester();
+    use session_event_model::managed_interaction_refusal::ManagedInteractionRefusal;
 
-    // Act
-    let bare = permission_rejected_failure(&without_denial, OperationId::generate(), target);
-
-    // Assert
-    assert_eq!(
-        (bare.kind, bare.stage, bare.effect),
+    for (refusal, expected_message) in [
         (
-            ConversationOperationFailureKind::PermissionRejected,
-            ConversationOperationFailureStage::Settlement,
-            ProviderOperationEffect::Applied
-        )
-    );
-    assert_eq!(
-        String::from(bare.message),
-        "approvals are not available on this build"
-    );
+            ManagedInteractionRefusal::SessionWithoutApprovals,
+            "approvals are not active for this session",
+        ),
+        (
+            ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
+            "approvals are not available on this build",
+        ),
+    ] {
+        let without_denial =
+            session_event_model::ExternalProviderApprovalRefusalReason::Managed { refusal };
+        let target = super::super::tests::requester();
+
+        let bare = permission_rejected_failure(&without_denial, OperationId::generate(), target);
+
+        assert_eq!(
+            (bare.kind, bare.stage, bare.effect),
+            (
+                ConversationOperationFailureKind::PermissionRejected,
+                ConversationOperationFailureStage::Settlement,
+                ProviderOperationEffect::Applied
+            )
+        );
+        assert_eq!(String::from(bare.message), expected_message);
+    }
 }
 
 #[test]
