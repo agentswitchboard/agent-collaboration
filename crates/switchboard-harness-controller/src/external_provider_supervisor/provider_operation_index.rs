@@ -242,6 +242,10 @@ impl LiveOperation {
         self.binding.as_ref().map(|(endpoint, _)| endpoint)
     }
 
+    pub(crate) fn kind(&self) -> Option<ProviderOperationKind> {
+        self.kind
+    }
+
     pub fn is_restore(&self) -> bool {
         self.kind.is_some_and(ProviderOperationKind::is_restore)
     }

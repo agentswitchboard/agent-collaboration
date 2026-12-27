@@ -25,8 +25,13 @@ const docDirectories = ["docs", ".claude", "tmp"] as const;
 const docFiles = new Set(["LICENSE"]);
 // SQLx checked query macros read the offline descriptions the quota harness compiles.
 const quotaSupportDirectories = ["scripts/verification/tui", ".sqlx"] as const;
+/** The skills are compiled into the programs, and these check that their text is true. */
+const skillDirectory = "agent-skills";
+const skillConsumers = [
+  "crates/switchboard-agent-skill/src/skill_texts.rs",
+  "crates/fleet-actor-identity/src/session_delegate_depth_test.rs",
+] as const;
 const tsOnlyDirectories = [
-  "agent-skills",
   "docs/agent-guidance",
   ".agents/skills",
   "review",
@@ -128,7 +133,9 @@ export function classifyChangedPath(
   const ciGuard = index.isCiGuardInput(path);
   const rustPaths: string[] = [];
 
-  if (path.startsWith("verification/")) {
+  if (underAnyDirectory(path, [skillDirectory])) {
+    rustPaths.push(...skillConsumers);
+  } else if (path.startsWith("verification/")) {
     for (const consumer of index.consumersOf(path)) {
       if (index.owningPackageDirectory(consumer) !== undefined) rustPaths.push(consumer);
       if (isQuotaSupportPath(consumer)) quota = true;

@@ -66,11 +66,13 @@ pub fn router_collaboration_directory(root: &Path) -> PathBuf {
 /// Validated host inputs with router-owned and Codex-owned paths kept separate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostConfig {
+    agent_skills: Option<switchboard_agent_skill::AgentSkills>,
     owner_human_id: Option<message_board::HumanId>,
     collaboration_directory: Option<PathBuf>,
     collaboration_codex_home: Option<PathBuf>,
     collaboration_peer_registry_directory: Option<PathBuf>,
     collaboration_antigravity_conversations_directory: Option<PathBuf>,
+    personal_settings: Option<switchboard_harness_setup::PersonalSettings>,
     coordination_paths: HostCoordinationPaths,
     router_endpoint: SocketAddr,
     mcp_bind: SocketAddr,
@@ -117,11 +119,13 @@ impl HostConfig {
     #[must_use]
     pub fn new(inputs: HostConfigInputs) -> Self {
         Self {
+            agent_skills: None,
             owner_human_id: None,
             collaboration_directory: None,
             collaboration_codex_home: None,
             collaboration_peer_registry_directory: None,
             collaboration_antigravity_conversations_directory: None,
+            personal_settings: None,
             coordination_paths: inputs.coordination_paths,
             router_endpoint: inputs.router_endpoint,
             mcp_bind: inputs.mcp_bind,
@@ -154,6 +158,18 @@ impl HostConfig {
     pub fn with_mcp_stdio_bridge(mut self, bridge: crate::McpStdioBridge) -> Self {
         self.mcp_stdio_bridge = Some(bridge);
         self
+    }
+
+    /// The skills that come with this version, for the person's own programs.
+    #[must_use]
+    pub fn with_agent_skills(mut self, skills: switchboard_agent_skill::AgentSkills) -> Self {
+        self.agent_skills = Some(skills);
+        self
+    }
+
+    #[must_use]
+    pub const fn agent_skills(&self) -> Option<&switchboard_agent_skill::AgentSkills> {
+        self.agent_skills.as_ref()
     }
 
     #[must_use]
@@ -220,6 +236,27 @@ impl HostConfig {
     pub fn collaboration_antigravity_conversations_directory(&self) -> Option<&Path> {
         self.collaboration_antigravity_conversations_directory
             .as_deref()
+    }
+
+    /// The person's own settings, which the programs that this Router starts also read. They are
+    /// only read here.
+    #[must_use]
+    pub fn with_personal_settings(
+        mut self,
+        settings: switchboard_harness_setup::PersonalSettings,
+    ) -> Self {
+        self.personal_settings = Some(settings);
+        self
+    }
+
+    /// The configured providers as they are started: each beside the person's own settings.
+    #[must_use]
+    pub fn provider_launches(&self) -> Vec<crate::ExternalProviderStartup> {
+        self.external_provider_startups
+            .iter()
+            .cloned()
+            .map(|startup| startup.with_personal_settings(self.personal_settings.as_ref()))
+            .collect()
     }
 
     #[must_use]

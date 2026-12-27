@@ -2,7 +2,10 @@
 
 #[cfg(any(test, feature = "test-observation"))]
 use super::ExternalProviderApprovalRefusalWarning;
-use super::{ActiveApprovalContext, ExternalProviderApprovalRefusalReason};
+use super::{
+    ActiveApprovalContext, ExternalProviderApprovalRefusalReason,
+    managed_refusal_reason::{CustodyFallthrough, refine_managed_refusal},
+};
 use crate::{
     AcpRequestPayloads, AcpRequestPolicy, ApprovalPortOutcome, OwnerApprovalBindings,
     ProviderPersistenceTarget,
@@ -233,33 +236,43 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         (Some(custody_scope), Some(turn)) => {
             match crate::approval_bridge::translate_incoming_permission_request(&incoming) {
                 Ok(translated) => Ok((custody_scope, turn, translated)),
-                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum }) => {
+                Err(uncarriable) => {
                     #[cfg(any(test, feature = "test-observation"))]
                     state
                         .permission_outcome
                         .store(1, std::sync::atomic::Ordering::Relaxed);
-                    return crate::approval_bridge::OpenAsk::for_permission(
+                    let ask = crate::approval_bridge::OpenAsk::for_permission(
                         &incoming.request,
                         context.incarnation,
                         context.generation,
                         state.no_answer_carriers,
                         custody_scope.unanswered_ask_sink(),
-                    )
-                    .finish_too_large_permission(
-                        bytes,
-                        maximum,
-                        responder,
-                        response_guard,
-                        &state.callback_claims,
                     );
+                    return match uncarriable {
+                        switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum } => {
+                            ask.finish_too_large_permission(
+                                bytes,
+                                maximum,
+                                responder,
+                                response_guard,
+                                &state.callback_claims,
+                            )
+                        }
+                        other => ask.finish_unshowable_permission(
+                            &other,
+                            responder,
+                            response_guard,
+                            &state.callback_claims,
+                        ),
+                    };
                 }
-                Err(uncarriable) => Err(CustodyFallthrough::UncarriableAsk(uncarriable)),
             }
         }
     };
     let request = incoming.request;
-    if let Err(fallthrough) = &custody_route {
-        warn_custody_fallthrough(request.session_id.0.as_ref(), fallthrough);
+    let mut fallthrough = custody_route.as_ref().err().copied();
+    if let Some(reason) = fallthrough {
+        warn_custody_fallthrough(request.session_id.0.as_ref(), reason);
     }
     let (responder, response_guard) = if let Ok((custody_scope, turn, (offer, table))) =
         custody_route
@@ -304,9 +317,10 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                         crate::approval_bridge::PendingAgentResponder::Permission { responder, .. },
                     response_guard,
                 } => {
+                    fallthrough = Some(CustodyFallthrough::SessionUnbound);
                     warn_custody_fallthrough(
                         request.session_id.0.as_ref(),
-                        &CustodyFallthrough::SessionUnbound,
+                        CustodyFallthrough::SessionUnbound,
                     );
                     (responder, response_guard)
                 }
@@ -318,7 +332,8 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
     };
     let bindings = state.approval_bindings.clone();
     bindings.spawn_callback(&connection, async move {
-        if let Some(refusal) = context.managed_refusal(state.request_policy.as_ref()) {
+        if let Some(policy_refusal) = context.managed_refusal(state.request_policy.as_ref()) {
+            let refusal = refine_managed_refusal(policy_refusal, fallthrough);
             #[cfg(feature = "test-observation")]
             let responder_id = responder.id().clone();
             let provider_session_id = request.session_id.0.to_string();
@@ -425,10 +440,10 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
             .before_permission_reply(responder.id(), request_cancellation)
             .await;
         let selected = matches!(outcome, Ok(RequestPermissionOutcome::Selected(_)));
-        let no_answer = outcome.as_ref().err().copied();
+        let no_answer = outcome.as_ref().err().cloned();
         let response = match outcome {
             Ok(outcome) => Ok(RequestPermissionResponse::new(outcome)),
-            Err(reason) => ask.error_for(reason).map_or_else(
+            Err(reason) => ask.error_for(&reason).map_or_else(
                 || {
                     Ok(RequestPermissionResponse::new(
                         RequestPermissionOutcome::Cancelled,
@@ -485,40 +500,13 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
     })
 }
 
-/// Why a permission request skipped approval custody for the Host's policy.
-#[derive(Debug)]
-enum CustodyFallthrough {
-    NoApprovalCustody,
-    NoPromptTurn,
-    UncarriableAsk(switchboard_approval_ports::UncarriableAsk),
-    SessionUnbound,
-}
-
-impl CustodyFallthrough {
-    const fn code(&self) -> &'static str {
-        match self {
-            Self::NoApprovalCustody => "no_approval_custody",
-            Self::NoPromptTurn => "no_prompt_turn",
-            Self::UncarriableAsk(_) => "uncarriable_ask",
-            Self::SessionUnbound => "session_unbound",
-        }
-    }
-}
-
 /// Says why a permission request skipped approval custody, so a refusal that
 /// follows is never mistaken for a missing approval system.
-fn warn_custody_fallthrough(provider_session_id: &str, fallthrough: &CustodyFallthrough) {
-    let uncarriable = match fallthrough {
-        CustodyFallthrough::UncarriableAsk(reason) => Some(reason.to_string()),
-        CustodyFallthrough::NoApprovalCustody
-        | CustodyFallthrough::NoPromptTurn
-        | CustodyFallthrough::SessionUnbound => None,
-    };
+fn warn_custody_fallthrough(provider_session_id: &str, fallthrough: CustodyFallthrough) {
     tracing::warn!(
         provider_session_id,
         method = "session/request_permission",
         custody_fallthrough = fallthrough.code(),
-        uncarriable_reason = uncarriable.as_deref(),
         "provider permission request did not enter approval custody",
     );
 }

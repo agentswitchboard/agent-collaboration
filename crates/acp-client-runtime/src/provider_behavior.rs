@@ -84,11 +84,28 @@ pub trait ProviderBehavior: Send + Sync {
         NoAnswerCarrier::Cancelled
     }
 
+    /// How this agent hears that an ask could not be shown to a person (`CannotShow`).
+    /// Defaults to [`Self::no_answer_carrier`]; overrides let a program whose ordinary
+    /// permission cancellation stays silent still hear why an ask could not be shown.
+    fn unshowable_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        self.no_answer_carrier(ask)
+    }
+
     /// Whether an error reply to a steer says that the agent took nothing in
     /// because it waits for the answer to one of its own asks. The default knows
     /// no such reply, and the steer's outcome stays unknown.
     fn steer_error_means_waiting_for_answer(&self, _code: i32, _message: &str) -> bool {
         false
+    }
+
+    /// What a person can do about a refused start or restore, when this agent's typed
+    /// reply says why. The agent's own text never goes into an answer.
+    fn explain_session_refusal(
+        &self,
+        _code: i32,
+        _data: Option<&serde_json::Value>,
+    ) -> Option<&'static str> {
+        None
     }
 
     /// Whether the adapter recognizes a missing session in an InvalidParams

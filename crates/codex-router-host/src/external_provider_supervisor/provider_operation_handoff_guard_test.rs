@@ -50,14 +50,14 @@ async fn check_handoff(lost: bool, contenders: usize, elapsed: u64) {
         .prepare_operation_for_test(
             host.admission_deadline_for_test(),
             id.clone(),
-            ProviderOperationKind::ConversationCreate,
+            ProviderOperationKind::ConversationPrompt,
             binding(),
-            None,
+            Some(&rig.target),
         )
         .await
         .unwrap()
     else {
-        panic!("fresh create must be admitted")
+        panic!("fresh prompt must be admitted")
     };
     let slot = host
         .controller
@@ -99,7 +99,7 @@ async fn check_handoff(lost: bool, contenders: usize, elapsed: u64) {
         let row = guard.inspect(&id).await.unwrap().unwrap();
         assert_eq!(row.stage, ProviderOperationStage::MayHaveDispatched);
         let blockers = crate::binding_dispatch_permit::lock(slot.outcomes.get().unwrap())
-            .blockers(None, false);
+            .blockers(Some(&rig.target), false);
         assert!(blockers.contains(&id));
         drop(guard);
         for writer in writers {

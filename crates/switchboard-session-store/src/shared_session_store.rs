@@ -11,7 +11,6 @@ use switchboard_session_store_contracts::{
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
     ProviderSessionRecord, ReadableProviderRegistration, SessionDesiredState, SessionStore,
     SessionStoreGuard, SessionStoreReadPort, StoreFuture, StoredUncertainOperation,
-    StoredUncertainOperationsScan,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use workspace_ids::{CentralSessionId, SessionId};
@@ -271,18 +270,6 @@ impl SessionStoreGuard for LockedProviderOperationStore {
         Box::pin(async move {
             self.0
                 .stored_uncertain_operations(binding)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn stored_uncertain_operations_scan<'call>(
-        &'call mut self,
-        binding: &'call ProviderBindingIdentity,
-    ) -> StoreFuture<'call, StoredUncertainOperationsScan> {
-        Box::pin(async move {
-            self.0
-                .stored_uncertain_operations_scan(binding)
                 .await
                 .map_err(Into::into)
         })

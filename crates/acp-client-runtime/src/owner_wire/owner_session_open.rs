@@ -189,7 +189,7 @@ impl OpenFrame {
         signals: WriterReplySignals,
         restore_updates: Arc<crate::owner_restore_updates::RestoreUpdates>,
     ) {
-        use crate::provider_acp_error_mapping::{acp_load_session_error, acp_operation_error};
+        use crate::provider_acp_error_mapping::{acp_load_session_error, acp_new_session_error};
 
         #[cfg(feature = "test-observation")]
         let reply_test_wire = config.reply_test_wire.clone();
@@ -254,7 +254,8 @@ impl OpenFrame {
                     if let (Some(respond), Err(error)) = (respond, result)
                         && !reply_signals.reply_lost(reply_connection.is_incoming_closed(), &error)
                     {
-                        respond.deliver(Err(acp_operation_error(error)));
+                        respond
+                            .deliver(Err(acp_new_session_error(error, config.behavior.as_ref())));
                     }
                 };
                 let mut start = Box::pin(start);
