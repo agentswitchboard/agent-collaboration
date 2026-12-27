@@ -7,7 +7,7 @@
 - There is no limit on how many approvals can be open. Before, the 257th open request of a Router was refused and nobody was asked. (#745)
 - When a session or a Router ends, all of its open requests end with it, however many there are. (#745)
 
-Install Central first, then the Macs: a Router of this version works with an older Central, but that Central still refuses the 257th request. Nothing stored changes. The order of installation of 0.1.259 still holds.
+Install Central first, then the Macs. Either works with an older version of the other; whichever side is older still refuses the 257th request. Nothing stored changes. The order of installation of 0.1.259 still holds.
 
 ## 0.1.259
 
