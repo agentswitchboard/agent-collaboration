@@ -18,8 +18,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
+import { stringify } from "smol-toml";
 import type { FeatureReport } from "../observations/features/report.ts";
 import { targetSchema } from "../observations/features/target.ts";
+import type { GraphGate } from "../tooling/assert-tls-provider-graph.ts";
+import { runChecked } from "../tooling/process-command.ts";
 import {
   checked,
   localInspector,
@@ -38,10 +41,20 @@ import {
   type SwitchboardPersonReport,
 } from "./release-schemas.ts";
 
+const expectedBuild =
+  "cargo build -p codex-router-cli -p agent-collaboration --locked --message-format=json-render-diagnostics".split(
+    " ",
+  );
+const approveFixture: GraphGate = (invocation, role) => {
+  assert.equal(role, "native-tls");
+  assert.deepEqual(invocation.command, expectedBuild);
+  return { invocation, role, checked: [] };
+};
 const router = "a".repeat(40);
 const website = "b".repeat(40);
 const version = "0.1.259";
 const instant = "2026-12-27T00:00:00.000Z";
+const now = (): number => Date.parse(instant);
 const routerReport = {
   target: "staging",
   routerVersion: version,
@@ -103,29 +116,35 @@ function runnerFiles(t: TestContext) {
 function featureArguments({ dir, sw, target, evidence }: ReturnType<typeof runnerFiles>): string[] {
   return [
     "tools",
-    "--router-dir",
-    dir,
-    "--switchboard-dir",
-    sw,
-    "--target",
-    target,
-    "--evidence",
-    evidence,
-    "--target-origin",
-    "https://staging.example",
-    "--central-origin",
-    "https://central.example",
-    "--staging-host",
-    "cloudflare",
+    `--router-dir=${dir}`,
+    `--switchboard-dir=${sw}`,
+    `--target=${target}`,
+    `--evidence=${evidence}`,
+    "--target-origin=https://staging.example",
+    "--central-origin=https://central.example",
+    "--staging-host=cloudflare",
   ];
+}
+
+function buildArtifacts(bin: string): string {
+  return ["codex-router", "agent-collaboration"]
+    .map((name) =>
+      JSON.stringify({
+        reason: "compiler-artifact",
+        target: { name, kind: ["bin"] },
+        executable: join(bin, name),
+      }),
+    )
+    .join("\n");
 }
 
 function runnerFixture(
   t: TestContext,
   duringChecks?: (state: { dirty: boolean; routerHead: string }) => void,
+  gate: GraphGate = approveFixture,
 ) {
   const files = runnerFiles(t);
-  const { dir, sw, evidence, bin, host, cli, live, target, results } = files;
+  const { dir, sw, evidence, bin, host, cli, target } = files;
   const events: string[] = [];
   const state = {
     dirty: false,
@@ -143,22 +162,13 @@ function runnerFixture(
       if (args[0] === "status") return ok(state.dirty ? " M file" : "");
       return ok(cwd === dir ? state.routerHead : website);
     }
-    if (command === "cargo") {
-      assert.match(args.join(" "), /build -p codex-router-cli -p agent-collaboration/u);
+    if (args[0] === "build") {
       events.push("build");
+      assert.equal(cwd, dir);
+      assert.deepEqual([command, ...args], expectedBuild);
       writeFileSync(host, "unsigned");
       writeFileSync(cli, "CLI");
-      return ok(
-        ["codex-router", "agent-collaboration"]
-          .map((name) =>
-            JSON.stringify({
-              reason: "compiler-artifact",
-              target: { name, kind: ["bin"] },
-              executable: join(bin, name),
-            }),
-          )
-          .join("\n"),
-      );
+      return ok(buildArtifacts(bin));
     }
     if (command === "scripts/cargo_debug_signing_runner.sh") {
       assert.deepEqual(args, ["--sign-only", host, cli]);
@@ -173,13 +183,8 @@ function runnerFixture(
       }
       assert.equal(args[1], "42");
       if (state.changeLiveBytes) writeFileSync(host, "changed after disk check");
-      return ok(
-        "p42\nftxt\ni" +
-          (state.oldInode ? "0" : statSync(state.livePath, { bigint: true }).ino) +
-          "\nn" +
-          state.livePath +
-          "\n",
-      );
+      const inode = state.oldInode ? "0" : statSync(state.livePath, { bigint: true }).ino;
+      return ok(`p42\nftxt\ni${inode}\nn${state.livePath}\n`);
     }
     if (command === "/bin/sh") {
       assert.equal(cwd, sw);
@@ -209,16 +214,22 @@ function runnerFixture(
     },
   };
   const build = join(dir, "prepared.json");
-  const deps = { run, inspector, now: () => Date.parse(instant) };
+  const deps = { run, inspector, now, gate };
   const prepare = (...extra: string[]): number =>
     runFeatures(["--router-dir", dir, "--prepare-build", build, ...extra], deps);
   const execute = (...extra: string[]): number =>
     runFeatures([...featureArguments(files), "--build-receipt", build, ...extra], deps);
   const receipt = (): ReportProvenance =>
     readJson(join(evidence, "report-provenance.json"), reportProvenanceSchema);
-  return { host, build, prepare, execute, events, state, live, evidence, receipt, results, target };
+  return { ...files, build, prepare, execute, events, state, receipt };
 }
-test("fresh build and signing precede live binding and feature checks, with per-feature evidence", (t) => {
+test("TLS rejection stops before compilation and approval permits build, signing and live checks", (t) => {
+  const rejected = runnerFixture(t, undefined, () => {
+    throw new Error("TLS fixture rejected");
+  });
+  assert.throws(rejected.prepare, /TLS fixture rejected/u);
+  assert.deepEqual(rejected.events, []);
+  assert.ok(!existsSync(rejected.build));
   const f = runnerFixture(t);
   assert.equal(f.prepare(), 0);
   assert.deepEqual(f.events, ["build", "sign", "hash", "hash"]);
@@ -472,22 +483,17 @@ function cargoWorkspace(t: TestContext) {
   const names = ["codex-router-cli", "agent-collaboration"];
   writeFileSync(
     join(dir, "Cargo.toml"),
-    '[workspace]\nresolver="2"\nmembers=' +
-      JSON.stringify(names) +
-      '\n[workspace.package]\nversion="' +
-      version +
-      '"\n',
+    stringify({ workspace: { resolver: "2", members: names, package: { version } } }),
   );
   for (const name of names) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     const binary = name === "codex-router-cli" ? "codex-router" : name;
     writeFileSync(
       join(dir, name, "Cargo.toml"),
-      '[package]\nname="' +
-        name +
-        '"\nversion.workspace=true\nedition="2021"\n[[bin]]\nname="' +
-        binary +
-        '"\npath="src/main.rs"\n',
+      stringify({
+        package: { name, version: { workspace: true }, edition: "2021" },
+        bin: [{ name: binary, path: "src/main.rs" }],
+      }),
     );
     writeFileSync(
       join(dir, name, "src/main.rs"),
@@ -499,7 +505,8 @@ function cargoWorkspace(t: TestContext) {
     mode: 0o700,
   });
   writeFileSync(join(dir, ".gitignore"), "/website/\n/target/\n/proof*/\n/*.json\n/live\n");
-  checked("cargo generate-lockfile", runCommand(dir, "cargo", ["generate-lockfile", "--offline"]));
+  // Resolve the fixture lockfile before the locked build, without compiling.
+  runChecked("cargo metadata --format-version 1 --offline".split(" "), { cwd: dir });
   writeFileSync(join(sw, "README.md"), "fixture");
   const switchboardCommit = fixtureCommit(sw);
   const routerCommit = fixtureCommit(dir);
@@ -514,21 +521,24 @@ test("prepared Cargo Host remains live through proof and a replaced binary refus
   const files = cargoWorkspace(t);
   const { dir, host, cli, evidence, results } = files;
   const buildReceipt = join(dir, "build-receipt.json");
-  const prepare = spawnSync(
+  const args = ["--prepare-build", buildReceipt, "--router-dir", dir];
+  const env = { ...process.env, CARGO_NET_OFFLINE: "true", CARGO_TARGET_DIR: join(dir, "target") };
+  // The production CLI must reject this workspace: the listener has no TLS dependencies.
+  const rejected = spawnSync(
     process.execPath,
-    [
-      join(import.meta.dirname, "release-run-features.ts"),
-      "--prepare-build",
-      buildReceipt,
-      "--router-dir",
-      dir,
-    ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, CARGO_NET_OFFLINE: "true", CARGO_TARGET_DIR: join(dir, "target") },
-    },
+    [join(import.meta.dirname, "release-run-features.ts"), ...args],
+    { encoding: "utf8", env },
   );
-  assert.equal(prepare.status, 0, prepare.stderr);
+  assert.equal(rejected.status, 2, rejected.stderr);
+  assert.match(rejected.stderr, /expected exactly one rustls, found 0/u);
+  assert.ok(!existsSync(host) && !existsSync(buildReceipt));
+  const prepare: RunCommand = (cwd, command, argv) => {
+    const result = spawnSync(command, argv, { cwd, env, encoding: "utf8" });
+    if (result.error) throw result.error;
+    return { ...result, status: result.status ?? 1 };
+  };
+  const dependencies = { run: prepare, inspector: localInspector, now, gate: approveFixture };
+  assert.equal(runFeatures(args, dependencies), 0);
   assert.equal(statSync(buildReceipt).mode & 0o777, 0o600);
   const build = readJson(buildReceipt, buildReceiptSchema);
   assert.equal(build.routerBinaryPath, realpathSync(host));
@@ -549,17 +559,11 @@ test("prepared Cargo Host remains live through proof and a replaced binary refus
       writeFileSync(join(evidence, "report.json"), JSON.stringify(routerReport));
       return { status: 0, stdout: "", stderr: "" };
     };
-    const verify = (folder: string): number =>
-      runFeatures(
-        [
-          ...featureArguments({ ...files, evidence: folder }),
-          "--build-receipt",
-          buildReceipt,
-          "--switchboard-results",
-          results,
-        ],
-        { run, inspector: localInspector, now: () => Date.parse(instant) },
-      );
+    const inputs = ["--build-receipt", buildReceipt, "--switchboard-results", results];
+    const verify = (folder: string): number => {
+      const features = featureArguments({ ...files, evidence: folder });
+      return runFeatures([...features, ...inputs], { run, inspector: localInspector, now });
+    };
     const initial = statSync(host, { bigint: true }).ino;
     assert.equal(verify(evidence), 0);
     const receipt = readJson(join(evidence, "report-provenance.json"), reportProvenanceSchema);

@@ -1,10 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
 import type { Target } from "../observations/features/target.ts";
+import {
+  assertTlsProviderGraph,
+  runGatedBuild,
+  type GraphGate,
+} from "../tooling/assert-tls-provider-graph.ts";
 import {
   buildReceiptSchema,
   commitSchema,
@@ -115,6 +120,7 @@ interface CandidateContext {
 interface PrepareInput extends CandidateContext {
   readonly routerBinary: string;
   readonly now: () => number;
+  readonly gate?: GraphGate;
 }
 
 export function prepareCandidateBuild(input: PrepareInput): BuildReceipt {
@@ -122,19 +128,30 @@ export function prepareCandidateBuild(input: PrepareInput): BuildReceipt {
   const before = checkout(routerDir, run);
   if (before.dirty && !allowDirty) throw new Error("Dirty Router checkout");
   const routerVersion = workspaceVersion(routerDir);
-  const useGc = process.env.PATH?.split(delimiter).some((dir) => existsSync(join(dir, "cargo-gc")));
   const release = resolve(routerDir, "target/release/codex-router") === routerBinary;
-  const build = run(routerDir, "cargo", [
-    ...(useGc ? ["gc"] : []),
-    "build",
-    "-p",
-    "codex-router-cli",
-    "-p",
-    "agent-collaboration",
-    ...(release ? ["--release"] : []),
-    "--locked",
-    "--message-format=json-render-diagnostics",
-  ]);
+  const build = runGatedBuild(
+    {
+      cwd: routerDir,
+      command: [
+        "cargo",
+        "build",
+        "-p",
+        "codex-router-cli",
+        "-p",
+        "agent-collaboration",
+        ...(release ? ["--release"] : []),
+        "--locked",
+        "--message-format=json-render-diagnostics",
+      ],
+    },
+    "native-tls",
+    ({ command }) => {
+      const [executable, ...args] = command;
+      if (executable === undefined) throw new Error("Missing build executable");
+      return run(routerDir, executable, args);
+    },
+    input.gate ?? assertTlsProviderGraph,
+  );
   const executables = builtExecutables(checked("cargo build", build));
   const router = executables.get("codex-router");
   const cli = executables.get("agent-collaboration");

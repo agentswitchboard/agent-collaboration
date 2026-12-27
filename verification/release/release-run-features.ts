@@ -6,6 +6,7 @@ import { z } from "zod";
 import { featureNameSchema, reportPassed } from "../observations/features/report.ts";
 import { targetSchema } from "../observations/features/target.ts";
 import { runtimeClock, saveRecord } from "../observations/runtime/runtime-plan.ts";
+import type { GraphGate } from "../tooling/assert-tls-provider-graph.ts";
 import {
   checkout,
   localInspector,
@@ -36,6 +37,7 @@ interface Dependencies {
   readonly run: RunCommand;
   readonly inspector: BinaryInspector;
   readonly now: () => number;
+  readonly gate?: GraphGate;
 }
 const system: Dependencies = {
   run: runCommand,

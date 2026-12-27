@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   statSync,
   existsSync,
@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
+import { runChecked } from "../tooling/process-command.ts";
 import {
   centralCrates,
   lockBumpOnly,
@@ -39,14 +40,8 @@ test("every tracked Router path has an explicit classification", () => {
 });
 
 function cargoMetadata(args: string[]): unknown {
-  return JSON.parse(
-    execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", ...args], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 128 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-  );
+  const command = "cargo metadata --format-version 1 --locked".split(" ");
+  return JSON.parse(runChecked([...command, ...args], { cwd: root }));
 }
 test("both Central hosts and every normal transitive workspace dependency require parity", () => {
   const workspace = z
