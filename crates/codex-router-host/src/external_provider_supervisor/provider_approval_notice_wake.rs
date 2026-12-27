@@ -13,10 +13,8 @@ use collaboration_protocol::SessionRef;
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     MonotonicInstant,
-    approval_notice_queue::{NoticeBatch, Retained},
-    approval_notice_wake::{
-        WakeAction, WakeClockReading, WakeKeep, WakeLoadEnd, WakeStep, WakeUtcMillis,
-    },
+    approval_notice_queue::Retained,
+    approval_notice_wake::{WakeAction, WakeLoadEnd, WakeStep},
 };
 use router_clock::ClockInstant;
 use switchboard_message_system::approval_notice_driver::{
@@ -24,11 +22,16 @@ use switchboard_message_system::approval_notice_driver::{
 };
 use tokio::sync::Notify;
 
+#[path = "provider_approval_notice_wake_handoff.rs"]
+mod handoff;
 #[path = "provider_approval_notice_wake_ports.rs"]
 mod ports;
+
+pub(super) use handoff::format_request_ids;
+use handoff::{keep_with_mode, plan_wake_keep};
 pub(crate) use ports::{
-    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, WakeSavedStateCheck,
-    WakeSessionLoad,
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, TerminalPreLoadCheck,
+    WakeSavedStateCheck, WakeSessionLoad, WakeStartMode,
 };
 
 use super::{ApprovalNoticeAdapter, ParentRun, RUN_RESOLUTION_ATTEMPTS};
@@ -61,6 +64,7 @@ enum WakeKeepPlan {
     None,
     StartTask {
         attempt: u32,
+        initial_wait: Option<MonotonicInstant>,
         notify: Arc<Notify>,
     },
     NotifyExisting(Arc<Notify>),
@@ -81,9 +85,14 @@ impl ManagedApprovalNoticePort for ApprovalNoticeAdapter {
         &self,
         session: CentralSessionId,
         request_id: ApprovalRequestId,
+        start_mode: WakeStartMode,
     ) -> BoxFuture<'static, ApprovalNoticeDelivery> {
         let adapter = self.clone();
-        Box::pin(async move { adapter.wake_if_managed_inner(session, request_id).await })
+        Box::pin(async move {
+            adapter
+                .wake_if_managed_inner(session, request_id, start_mode)
+                .await
+        })
     }
 }
 
@@ -92,6 +101,7 @@ impl ApprovalNoticeAdapter {
         &self,
         session: CentralSessionId,
         request_id: ApprovalRequestId,
+        start_mode: WakeStartMode,
     ) -> ApprovalNoticeDelivery {
         let Some(wake_port) = self.0.wake.clone() else {
             return ApprovalNoticeDelivery::NotHere;
@@ -128,12 +138,12 @@ impl ApprovalNoticeAdapter {
                     Retained::StartedQueue => (WakeKeepPlan::StartDrain { run, snapshots }, None),
                     Retained::Joined => return ApprovalNoticeDelivery::Kept,
                     Retained::Stale => {
-                        let out = state.waking.keep(&session, request_id, now);
+                        let out = keep_with_mode(&mut state, &session, request_id, now, start_mode);
                         (plan_wake_keep(&mut state, &session, out.keep), out.expired)
                     }
                 }
             } else {
-                let out = state.waking.keep(&session, request_id, now);
+                let out = keep_with_mode(&mut state, &session, request_id, now, start_mode);
                 (plan_wake_keep(&mut state, &session, out.keep), out.expired)
             }
         };
@@ -144,7 +154,11 @@ impl ApprovalNoticeAdapter {
                 self.spawn_drain_when_idle(session, target, run, snapshots);
             }
             WakeKeepPlan::NotifyExisting(notify) => notify.notify_one(),
-            WakeKeepPlan::StartTask { attempt, notify } => {
+            WakeKeepPlan::StartTask {
+                attempt,
+                initial_wait,
+                notify,
+            } => {
                 if self.is_stopping() {
                     self.stop_wake(&session);
                     return ApprovalNoticeDelivery::Failed;
@@ -155,7 +169,9 @@ impl ApprovalNoticeAdapter {
                     .services
                     .operation_tasks
                     .spawn(async move {
-                        adapter.run_wake(session, target, attempt, notify).await;
+                        adapter
+                            .run_wake(session, target, attempt, initial_wait, notify)
+                            .await;
                     });
             }
         }
@@ -167,6 +183,7 @@ impl ApprovalNoticeAdapter {
         session: CentralSessionId,
         target: SessionRef,
         mut attempt: u32,
+        mut initial_wait: Option<MonotonicInstant>,
         notify: Arc<Notify>,
     ) {
         let stop = self.0.supervisor.services.central_registration_stop.clone();
@@ -175,6 +192,15 @@ impl ApprovalNoticeAdapter {
             return;
         };
         loop {
+            if let Some(until) = initial_wait.take() {
+                match self
+                    .wait_until_next_attempt(&stop, &wake_port, &session, &notify, until)
+                    .await
+                {
+                    Some(next) => attempt = next,
+                    None => return,
+                }
+            }
             if stop.is_cancelled() {
                 return self.stop_wake(&session);
             }
@@ -187,11 +213,9 @@ impl ApprovalNoticeAdapter {
             {
                 return self.stop_wake(&session);
             }
-            // Prune any request whose own UTC hour elapsed before starting the program.
             if !self.prune_before_load_or_finish(&session, attempt) {
                 return;
             }
-            // Step 1: check saved state right before the load (shared with scheduled runs).
             let Some(saved) = self
                 .stop_or(&stop, wake_port.check_saved_state(&target))
                 .await
@@ -207,17 +231,30 @@ impl ApprovalNoticeAdapter {
                 }
                 WakeSavedStateCheck::Unreadable => WakeSessionLoad::FailedForNow,
                 WakeSavedStateCheck::Open => {
-                    let Some(outcome) = self.stop_or(&stop, wake_port.load_session(&target)).await
+                    let Some(terminal) = self
+                        .stop_or(&stop, wake_port.check_terminal_before_load(session.clone()))
+                        .await
                     else {
                         return self.stop_wake(&session);
                     };
-                    outcome
+                    match terminal {
+                        TerminalPreLoadCheck::Absent => {
+                            let Some(outcome) =
+                                self.stop_or(&stop, wake_port.load_session(&target)).await
+                            else {
+                                return self.stop_wake(&session);
+                            };
+                            outcome
+                        }
+                        TerminalPreLoadCheck::Unavailable => WakeSessionLoad::FailedForNow,
+                        TerminalPreLoadCheck::LiveElsewhere => WakeSessionLoad::LiveElsewhere,
+                    }
                 }
             };
             if stop.is_cancelled() {
                 return self.stop_wake(&session);
             }
-            let mut current = match load_outcome {
+            let current = match load_outcome {
                 WakeSessionLoad::Loaded => {
                     #[cfg(any(test, feature = "test-support"))]
                     if let Some(pauses) = &self.0.pauses
@@ -274,48 +311,91 @@ impl ApprovalNoticeAdapter {
                     self.now_clock_reading(),
                 ),
             };
-            loop {
-                self.log_expired_if_any(&session, current.expired.as_ref());
-                match current.action {
-                    WakeAction::Load { attempt: next } => {
-                        attempt = next;
-                        break;
+            self.log_expired_if_any(&session, current.expired.as_ref());
+            match current.action {
+                WakeAction::Load { attempt: next } => attempt = next,
+                WakeAction::Wait { until, .. } => {
+                    match self
+                        .wait_until_next_attempt(&stop, &wake_port, &session, &notify, until)
+                        .await
+                    {
+                        Some(next) => attempt = next,
+                        None => return,
                     }
-                    WakeAction::Wait { until, .. } => {
-                        let clock = self.0.supervisor.clock();
-                        let deadline = ClockInstant::ZERO.after(until.elapsed());
-                        tokio::select! {
-                            biased;
-                            () = stop.cancelled() => return self.stop_wake(&session),
-                            () = notify.notified() => {}
-                            () = clock.sleep_until(deadline) => {}
-                        }
-                        if stop.is_cancelled() {
-                            return self.stop_wake(&session);
-                        }
-                        let now = self.now_clock_reading();
-                        let mut state = self.state();
-                        current = state.waking.on_time_reached(&session, now);
-                        if !state.waking.is_active(&session) {
-                            state.wake_notifiers.remove(&session);
-                        }
-                    }
-                    WakeAction::Expired(batch) => {
-                        self.log_expired_wake(&session, &batch);
-                        return;
-                    }
-                    WakeAction::GiveUp(batch) => {
-                        self.log_and_fallback_given_up(
-                            &wake_port,
-                            &session,
-                            &batch,
-                            "unwritable_terminal_fallback",
-                        )
-                        .await;
-                        return;
-                    }
-                    WakeAction::HandOver(_) | WakeAction::Done => return,
                 }
+                WakeAction::Expired(batch) => {
+                    self.log_expired_wake(&session, &batch);
+                    return;
+                }
+                WakeAction::GiveUp(batch) => {
+                    self.log_and_fallback_given_up(
+                        &wake_port,
+                        &session,
+                        &batch,
+                        "unwritable_terminal_fallback",
+                    )
+                    .await;
+                    return;
+                }
+                WakeAction::HandOver(_) | WakeAction::Done => return,
+            }
+        }
+    }
+
+    async fn wait_until_next_attempt(
+        &self,
+        stop: &tokio_util::sync::CancellationToken,
+        wake_port: &Arc<dyn ApprovalNoticeWakePort>,
+        session: &CentralSessionId,
+        notify: &Arc<Notify>,
+        mut until: MonotonicInstant,
+    ) -> Option<u32> {
+        loop {
+            let clock = self.0.supervisor.clock();
+            let deadline = ClockInstant::ZERO.after(until.elapsed());
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {
+                    self.stop_wake(session);
+                    return None;
+                }
+                () = notify.notified() => {}
+                () = clock.sleep_until(deadline) => {}
+            }
+            if stop.is_cancelled() {
+                self.stop_wake(session);
+                return None;
+            }
+            let now = self.now_clock_reading();
+            let step = {
+                let mut state = self.state();
+                let step = state.waking.on_time_reached(session, now);
+                if !state.waking.is_active(session) {
+                    state.wake_notifiers.remove(session);
+                }
+                step
+            };
+            self.log_expired_if_any(session, step.expired.as_ref());
+            match step.action {
+                WakeAction::Load { attempt } => return Some(attempt),
+                WakeAction::Wait {
+                    until: next_until, ..
+                } => until = next_until,
+                WakeAction::Expired(batch) => {
+                    self.log_expired_wake(session, &batch);
+                    return None;
+                }
+                WakeAction::GiveUp(batch) => {
+                    self.log_and_fallback_given_up(
+                        wake_port,
+                        session,
+                        &batch,
+                        "unwritable_terminal_fallback",
+                    )
+                    .await;
+                    return None;
+                }
+                WakeAction::HandOver(_) | WakeAction::Done => return None,
             }
         }
     }
@@ -395,176 +475,6 @@ impl ApprovalNoticeAdapter {
             self.now_clock_reading(),
         ))
     }
-
-    fn hand_over_woken_batch(
-        &self,
-        session: &CentralSessionId,
-        target: &SessionRef,
-        attempt: u32,
-        now: WakeClockReading,
-    ) -> HandoffOutcome {
-        let mut start_drain = None;
-        for _ in 0..RUN_RESOLUTION_ATTEMPTS {
-            let live = self.live_owner_run(target);
-            let mut state = self.state();
-            let Some((run, snapshots)) = live else {
-                let step =
-                    state
-                        .waking
-                        .on_load_ended(session, attempt, WakeLoadEnd::FailedForNow, now);
-                if !state.waking.is_active(session) {
-                    state.wake_notifiers.remove(session);
-                }
-                return HandoffOutcome::Step(step);
-            };
-            if state.busy.has_later_run(session, run) {
-                continue;
-            }
-            let step = state
-                .waking
-                .on_load_ended(session, attempt, WakeLoadEnd::Loaded, now);
-            if !state.waking.is_active(session) {
-                state.wake_notifiers.remove(session);
-            }
-            let expired = step.expired;
-            let WakeAction::HandOver(batch) = step.action else {
-                drop(state);
-                self.log_expired_if_any(session, expired.as_ref());
-                return HandoffOutcome::Step(WakeStep {
-                    action: step.action,
-                    expired: None,
-                });
-            };
-            let retained = state.busy.retain_batch(session, run, batch);
-            if retained == Retained::StartedQueue {
-                start_drain = Some((run, snapshots));
-            }
-            drop(state);
-            self.log_expired_if_any(session, expired.as_ref());
-            if let Some((run, snapshots)) = start_drain {
-                self.spawn_drain_when_idle(session.clone(), target.clone(), run, snapshots);
-            }
-            return HandoffOutcome::HandedOver;
-        }
-        HandoffOutcome::Step(self.finish_wake_load(
-            session,
-            attempt,
-            WakeLoadEnd::FailedForNow,
-            now,
-        ))
-    }
-
-    fn finish_wake_load(
-        &self,
-        session: &CentralSessionId,
-        attempt: u32,
-        outcome: WakeLoadEnd<ApprovalRequestId>,
-        now: WakeClockReading,
-    ) -> WakeStep<ApprovalRequestId> {
-        let mut state = self.state();
-        let step = state.waking.on_load_ended(session, attempt, outcome, now);
-        if !state.waking.is_active(session) {
-            state.wake_notifiers.remove(session);
-        }
-        step
-    }
-
-    fn stop_wake(&self, session: &CentralSessionId) {
-        let mut state = self.state();
-        let _ = state.waking.on_stopped(session);
-        state.wake_notifiers.remove(session);
-    }
-
-    pub(super) fn is_stopping(&self) -> bool {
-        self.0
-            .supervisor
-            .services
-            .central_registration_stop
-            .is_cancelled()
-    }
-
-    fn now_clock_reading(&self) -> WakeClockReading {
-        let clock = self.0.supervisor.clock();
-        WakeClockReading {
-            monotonic: MonotonicInstant::from_elapsed(
-                clock
-                    .monotonic_now()
-                    .saturating_duration_since(ClockInstant::ZERO),
-            ),
-            utc: WakeUtcMillis::from_millis(clock.utc_now().timestamp_millis()),
-        }
-    }
-
-    async fn log_and_fallback_given_up(
-        &self,
-        wake_port: &Arc<dyn ApprovalNoticeWakePort>,
-        session: &CentralSessionId,
-        batch: &NoticeBatch<ApprovalRequestId>,
-        reason: &'static str,
-    ) {
-        let ids = format_request_ids(batch);
-        tracing::warn!(
-            session = %session,
-            reason,
-            request_ids = %ids,
-            overflowed = batch.overflowed(),
-            "approval wake given up; unread requests remain pullable in Central"
-        );
-        wake_port
-            .enqueue_fallback(session.clone(), batch.ids().to_vec())
-            .await;
-    }
-
-    fn log_expired_if_any(
-        &self,
-        session: &CentralSessionId,
-        batch: Option<&NoticeBatch<ApprovalRequestId>>,
-    ) {
-        if let Some(batch) = batch {
-            self.log_expired_wake(session, batch);
-        }
-    }
-
-    fn log_expired_wake(&self, session: &CentralSessionId, batch: &NoticeBatch<ApprovalRequestId>) {
-        let ids = format_request_ids(batch);
-        tracing::warn!(
-            session = %session,
-            request_ids = %ids,
-            overflowed = batch.overflowed(),
-            "approval wake stopped after one hour; approval window ended"
-        );
-    }
-}
-
-fn plan_wake_keep(
-    state: &mut super::ApprovalNoticeState,
-    session: &CentralSessionId,
-    keep: WakeKeep,
-) -> WakeKeepPlan {
-    match keep {
-        WakeKeep::StartWake { attempt } => {
-            let notify = Arc::new(Notify::new());
-            state
-                .wake_notifiers
-                .insert(session.clone(), Arc::clone(&notify));
-            WakeKeepPlan::StartTask { attempt, notify }
-        }
-        WakeKeep::WakeNow { .. } => state
-            .wake_notifiers
-            .get(session)
-            .cloned()
-            .map_or(WakeKeepPlan::None, WakeKeepPlan::NotifyExisting),
-        WakeKeep::JoinedLoading | WakeKeep::Duplicate => WakeKeepPlan::None,
-    }
-}
-
-pub(super) fn format_request_ids(batch: &NoticeBatch<ApprovalRequestId>) -> String {
-    batch
-        .ids()
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 #[cfg(test)]

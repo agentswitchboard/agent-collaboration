@@ -2,14 +2,14 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Hands inbox notices and wakes to an open Claude Code terminal over its peer socket.
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use claude_code_peer_messaging::{
     ClaudeCodePeerSocket, ClaudeCodeSessionRegistry, PeerSessionLookup, PeerSessionRecord,
     PeerSocketWriteOutcome,
 };
 use collaboration_protocol::{MachineLabel, SessionId};
-use router_clock::RuntimeClock;
+use router_clock::{RuntimeClock, timeout};
 use switchboard_message_custody::{
     handover::{NoticePreTakeRefusal, NoticeUncertainty, NoticeWriteOutcome},
     handover_notice::{
@@ -28,11 +28,11 @@ use crate::{
     wake_notice::render_wake_notice,
 };
 
-pub(crate) type PeerWriteFuture<'call> =
+pub type PeerWriteFuture<'call> =
     Pin<Box<dyn Future<Output = PeerSocketWriteOutcome> + Send + 'call>>;
 
 /// Writes one user message into an open Claude Code terminal.
-pub(crate) trait ClaudePeerMessageWriter: Send + Sync {
+pub trait ClaudePeerMessageWriter: Send + Sync {
     fn write_user_message<'call>(
         &'call self,
         peer: &'call PeerSessionRecord,
@@ -64,13 +64,19 @@ pub(crate) struct ClaudePeerTerminals {
 /// What the Claude Code terminal tier decided for one approval notice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalApprovalOutcome {
-    /// No Claude Code terminal holds this session (`Absent` or foreign machine).
+    /// Registry was read and confirmed no Claude Code terminal holds this session (`Absent`
+    /// or foreign machine). Safe to load a managed run.
     NotHere,
+    /// Registry lookup could not be completed (`LiveUnreadable`, unreadable folder, join
+    /// error, or lookup exceeded the 5 s budget). Nothing was written, so this is NOT
+    /// "perhaps told": retry on the wake's pauses and re-check the terminal before loading.
+    LookupUnavailable,
     /// Open in a Claude Code terminal the Router cannot write to, while Rex fallback is
     /// enabled: do not wake a managed run; send the Rex fallback nudge at once and answer
     /// `NotHere`.
     FallbackNudge,
-    /// Terminal answered definitively (`Received`, `NotKnown`, or `Failed`).
+    /// Terminal answered definitively (`Received`, `NotKnown` after a write started, or
+    /// `Failed` for `Ambiguous`, `LiveUnsupported` without Rex, or `NotSubmitted`).
     Answered(switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery),
 }
 
@@ -90,38 +96,73 @@ impl ClaudePeerTerminals {
         rex_enabled: bool,
     ) -> switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery {
         use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
-        match self.approval_outcome(target, prompt, rex_enabled).await {
+        match self
+            .approval_outcome(target, prompt, rex_enabled, Duration::from_secs(5), || {})
+            .await
+        {
             TerminalApprovalOutcome::NotHere | TerminalApprovalOutcome::FallbackNudge => {
                 Answer::NotHere
             }
+            TerminalApprovalOutcome::LookupUnavailable => Answer::Failed,
             TerminalApprovalOutcome::Answered(answer) => answer,
         }
     }
 
+    /// Inspects the Claude terminal registry within `budget` BEFORE writing, invoking
+    /// `on_before_write` only once a writable peer is confirmed so a slow or unreadable
+    /// registry lookup is typed as `LookupUnavailable` (never `NotKnown` / "perhaps told").
     pub(crate) async fn approval_outcome(
         &self,
         target: &MailSessionRef,
         prompt: &str,
         rex_enabled: bool,
+        budget: Duration,
+        on_before_write: impl FnOnce(),
     ) -> TerminalApprovalOutcome {
         use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
-        match self.lookup(target).await {
+        let Ok(lookup) = timeout(self.clock.as_ref(), budget, self.lookup(target)).await else {
+            return TerminalApprovalOutcome::LookupUnavailable;
+        };
+        match lookup {
             None | Some(Ok(PeerSessionLookup::Absent)) => TerminalApprovalOutcome::NotHere,
+            Some(Err(_)) => TerminalApprovalOutcome::LookupUnavailable,
             Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if rex_enabled => {
                 TerminalApprovalOutcome::FallbackNudge
             }
-            Some(
-                Ok(PeerSessionLookup::Ambiguous { .. } | PeerSessionLookup::LiveUnsupported { .. })
-                | Err(_),
-            ) => TerminalApprovalOutcome::Answered(Answer::Failed),
+            Some(Ok(
+                PeerSessionLookup::Ambiguous { .. } | PeerSessionLookup::LiveUnsupported { .. },
+            )) => TerminalApprovalOutcome::Answered(Answer::Failed),
             Some(Ok(PeerSessionLookup::Writable(peer))) => {
-                let answer = match self.writer.write_user_message(&peer, prompt).await {
-                    PeerSocketWriteOutcome::Written => Answer::Received,
-                    PeerSocketWriteOutcome::NotSubmitted { .. } => Answer::Failed,
-                    PeerSocketWriteOutcome::Unknown { .. } => Answer::NotKnown,
+                on_before_write();
+                let write = self.writer.write_user_message(&peer, prompt);
+                let answer = match timeout(self.clock.as_ref(), budget, write).await {
+                    Ok(PeerSocketWriteOutcome::Written) => Answer::Received,
+                    Ok(PeerSocketWriteOutcome::NotSubmitted { .. }) => Answer::Failed,
+                    Ok(PeerSocketWriteOutcome::Unknown { .. }) | Err(_) => Answer::NotKnown,
                 };
                 TerminalApprovalOutcome::Answered(answer)
             }
+        }
+    }
+
+    /// Checks whether a Claude terminal holds `target` right before a managed wake loads it.
+    pub(crate) async fn check_before_load(
+        &self,
+        target: &MailSessionRef,
+        budget: Duration,
+    ) -> crate::external_provider_supervisor::TerminalPreLoadCheck {
+        use crate::external_provider_supervisor::TerminalPreLoadCheck;
+        let Ok(lookup) = timeout(self.clock.as_ref(), budget, self.lookup(target)).await else {
+            return TerminalPreLoadCheck::Unavailable;
+        };
+        match lookup {
+            None | Some(Ok(PeerSessionLookup::Absent)) => TerminalPreLoadCheck::Absent,
+            Some(Err(_)) => TerminalPreLoadCheck::Unavailable,
+            Some(Ok(
+                PeerSessionLookup::Writable(_)
+                | PeerSessionLookup::LiveUnsupported { .. }
+                | PeerSessionLookup::Ambiguous { .. },
+            )) => TerminalPreLoadCheck::LiveElsewhere,
         }
     }
 

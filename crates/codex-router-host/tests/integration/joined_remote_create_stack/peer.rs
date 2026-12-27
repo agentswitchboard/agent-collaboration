@@ -193,15 +193,29 @@ pub(crate) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalPro
 }
 
 pub(crate) fn claude_binding(service_uuid: &str, epoch_uuid: &str) -> ProviderBindingIdentity {
+    provider_binding(service_uuid, epoch_uuid, ProviderKind::ClaudeCode)
+}
+
+pub(crate) fn provider_binding(
+    service_uuid: &str,
+    epoch_uuid: &str,
+    provider: ProviderKind,
+) -> ProviderBindingIdentity {
+    let endpoint_id = provider.canonical_endpoint_id();
+    let runtime_name = match provider {
+        ProviderKind::ClaudeCode => "claude-code",
+        ProviderKind::Cursor => "cursor",
+        ProviderKind::Antigravity => "antigravity",
+    };
     ProviderBindingIdentity {
         endpoint: EndpointRef {
             service_id: UuidIdentity::try_from(service_uuid.to_owned()).unwrap(),
-            endpoint_id: EndpointId::try_from("claude-local".to_owned()).unwrap(),
+            endpoint_id: EndpointId::try_from(endpoint_id.to_owned()).unwrap(),
         },
-        binding_id: ProviderBindingId::try_from("claude-binding".to_owned()).unwrap(),
+        binding_id: ProviderBindingId::try_from(format!("{runtime_name}-binding")).unwrap(),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
-            runtime_name: NonEmptyText::try_from("claude-code".to_owned()).unwrap(),
+            provider,
+            runtime_name: NonEmptyText::try_from(runtime_name.to_owned()).unwrap(),
             runtime_version: None,
         },
         transport: ProviderTransport::StdioAcp,

@@ -4,15 +4,15 @@
 //! - Unwritable terminal with Rex enabled during `LiveElsewhere` sends the fallback nudge at
 //!   once, logs a warning naming the request ids, and ends the wake.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use router_clock::RuntimeClock;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::{
-    AwakeTierOfferOutcome, CapturedWarnings, WakeSessionLoad, central_session, req, settle_turns,
-    setup_wake_rig,
+    AwakeTierOfferOutcome, CapturedWarnings, TerminalPreLoadCheck, WakeRig, WakeSessionLoad,
+    WakeStartMode, central_session, req, settle_turns, setup_wake_rig,
 };
 
 #[tokio::test]
@@ -27,7 +27,7 @@ async fn overnight_utc_sleep_expires_without_loading_even_after_only_15s_monoton
     let request = req(51);
     assert_eq!(
         rig.port
-            .wake_if_managed(central_session(), request.clone())
+            .wake_if_managed(central_session(), request.clone(), WakeStartMode::LoadNow)
             .await,
         ApprovalNoticeDelivery::Kept
     );
@@ -76,7 +76,7 @@ async fn later_request_at_minute_59_does_not_extend_earlier_requests_utc_hour() 
     let second = req(62);
     assert_eq!(
         rig.port
-            .wake_if_managed(central_session(), first.clone())
+            .wake_if_managed(central_session(), first.clone(), WakeStartMode::LoadNow)
             .await,
         ApprovalNoticeDelivery::Kept
     );
@@ -94,7 +94,7 @@ async fn later_request_at_minute_59_does_not_extend_earlier_requests_utc_hour() 
         .set_utc(rig.clock.utc_now() + chrono::Duration::minutes(59));
     assert_eq!(
         rig.port
-            .wake_if_managed(central_session(), second.clone())
+            .wake_if_managed(central_session(), second.clone(), WakeStartMode::LoadNow)
             .await,
         ApprovalNoticeDelivery::Kept
     );
@@ -137,14 +137,14 @@ async fn live_elsewhere_unwritable_terminal_with_rex_nudges_logs_and_stops_wake(
     let r2 = req(72);
     assert_eq!(
         rig.port
-            .wake_if_managed(central_session(), r1.clone())
+            .wake_if_managed(central_session(), r1.clone(), WakeStartMode::LoadNow)
             .await,
         ApprovalNoticeDelivery::Kept
     );
     entered.notified().await;
     assert_eq!(
         rig.port
-            .wake_if_managed(central_session(), r2.clone())
+            .wake_if_managed(central_session(), r2.clone(), WakeStartMode::LoadNow)
             .await,
         ApprovalNoticeDelivery::Kept
     );
@@ -171,4 +171,112 @@ async fn live_elsewhere_unwritable_terminal_with_rex_nudges_logs_and_stops_wake(
     assert_eq!(rig.wake.load_count(), 1);
 
     rig.supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn transient_terminal_unreadable_waits_and_rechecks_terminal_before_loading() {
+    let rig = setup_wake_rig().await;
+    rig.wake.push_terminal_checks([
+        TerminalPreLoadCheck::Unavailable,
+        TerminalPreLoadCheck::Absent,
+    ]);
+    rig.wake
+        .push_loads([WakeSessionLoad::GoneForGood("loaded_after_absent")]);
+
+    let r = req(81);
+    assert_eq!(
+        rig.port
+            .wake_if_managed(
+                central_session(),
+                r.clone(),
+                WakeStartMode::WaitAfterTransientLookup,
+            )
+            .await,
+        ApprovalNoticeDelivery::Kept
+    );
+    // Initial start is parked on the 15 s pause without calling load_session or terminal yet.
+    let start = rig.clock.monotonic_now();
+    rig.clock
+        .not_due_check_now(start.after(Duration::from_secs(15)))
+        .await;
+    assert_eq!(rig.wake.load_count(), 0);
+    assert_eq!(rig.wake.terminal_check_count(), 0);
+
+    // At 15 s, terminal is checked again and still Unavailable -> NO load, parks 30 s.
+    rig.clock.advance(Duration::from_secs(15)).unwrap();
+    rig.clock
+        .not_due_check_now(start.after(Duration::from_secs(45)))
+        .await;
+    assert_eq!(rig.wake.terminal_check_count(), 1);
+    assert_eq!(rig.wake.load_count(), 0);
+
+    // At 45 s, terminal confirms Absent -> load_session runs!
+    rig.clock.advance(Duration::from_secs(30)).unwrap();
+    rig.wake.wait_load_count(1).await;
+    assert_eq!(rig.wake.terminal_check_count(), 2);
+
+    rig.supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn host_shutdown_during_load_and_during_wait_drains_and_releases_provider_store() {
+    // Subcase A: Host stops while a load is in flight (holding an upgraded Arc of the store).
+    {
+        let rig = setup_wake_rig().await;
+        let (entered, _release) = rig.wake.hold_next_load();
+        assert_eq!(
+            rig.port
+                .wake_if_managed(central_session(), req(1), WakeStartMode::LoadNow)
+                .await,
+            ApprovalNoticeDelivery::Kept
+        );
+        entered.notified().await;
+        let WakeRig {
+            store,
+            supervisor,
+            port,
+            wake,
+            ..
+        } = rig;
+        drop(port);
+        drop(wake);
+        supervisor.shutdown().await.unwrap();
+        drop(supervisor);
+        let owned = Arc::try_unwrap(store)
+            .ok()
+            .expect("provider_store must be uniquely owned after shutdown during load");
+        owned.into_inner().close().await.unwrap();
+    }
+
+    // Subcase B: Host stops while a wake is parked on its 15 s retry wait.
+    {
+        let rig = setup_wake_rig().await;
+        rig.wake.set_default_load(WakeSessionLoad::FailedForNow);
+        assert_eq!(
+            rig.port
+                .wake_if_managed(central_session(), req(2), WakeStartMode::LoadNow)
+                .await,
+            ApprovalNoticeDelivery::Kept
+        );
+        rig.wake.wait_load_count(1).await;
+        let start = rig.clock.monotonic_now();
+        rig.clock
+            .not_due_check_now(start.after(Duration::from_secs(15)))
+            .await;
+        let WakeRig {
+            store,
+            supervisor,
+            port,
+            wake,
+            ..
+        } = rig;
+        drop(port);
+        drop(wake);
+        supervisor.shutdown().await.unwrap();
+        drop(supervisor);
+        let owned = Arc::try_unwrap(store)
+            .ok()
+            .expect("provider_store must be uniquely owned after shutdown during wait");
+        owned.into_inner().close().await.unwrap();
+    }
 }

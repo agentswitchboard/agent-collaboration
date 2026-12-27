@@ -1,18 +1,11 @@
-//! T-0257 Change 3 joined E2E proofs using the **real** `CodexAppServerNoticeAdapter` and
-//! **real** `CodexAppServerDeliveryRoute`:
-//! - (a) against a scripted Codex app-server over Unix WebSocket answering `thread not loaded`
-//!   (`NativeThreadStatusReadError::Missing` -> `RoutePresence::NotFound` -> `NotHere`), and
-//! - (b) with no Codex app-server at all (unactivated `NativeGenerationGate`, the default of
-//!   `CompositeApprovalNoticeTestConfig`).
+//! T-0257 Change 3 + Change 4 joined E2E proofs through the **one shared composite assembly**
+//! (`CompositeApprovalNoticeDeliveryPort::assemble`) using ONLY real parts' inputs (real
+//! `CodexAppServerDeliveryRoute`, real `ClaudeCodeSessionRegistry` directory on disk with an
+//! unreadable live Claude record `<pid>.json`, real `ClaudePeerMessageWriter`):
 //!
-//! Covers:
-//! 1. Sleeping Lead of another program (Claude) wakes, reads & allows, helper goes on, in both
-//!    (a) and (b), without Codex ever being contacted.
-//! 2. Lead open in a Claude terminal receives the notice in both (a) and (b) before Codex, with
-//!    nothing woken.
-//! 3. Codex Lead (`StoredCredentialHarness::Codex`) with Codex down answers `Failed` (never
-//!    silently lost as `NotHere`); with scripted Codex answering `thread not loaded`, answers
-//!    `NotHere` (not `Failed`).
+//! One joined case for EACH of the four programs (`Claude`, `Codex`, `Cursor`, `Antigravity`),
+//! with an unreadable live Claude record lying in the registry folder and Codex once UP
+//! (scripted Unix WebSocket app-server) and once DOWN (unactivated `NativeGenerationGate`).
 
 use std::{
     collections::BTreeMap,
@@ -20,15 +13,18 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use approval_request_protocol::{HolderEnding, OfferedOptionId, PrivateEnding};
 use codex_router_host::{
-    ApprovalNoticeTier, CompositeApprovalNoticeTestConfig, LiveSessionOwnership,
-    codex_approval_notice_tier_for_test, composite_approval_notice_delivery_port_for_test,
+    CompositeApprovalNoticeTestConfig, composite_approval_notice_delivery_port_for_test,
 };
+use collaboration_contracts::ProviderConversationBackend as _;
 use collaboration_protocol::{
-    CodexGeneration, EndpointDescription, EndpointId, EndpointRef, UuidIdentity,
+    CodexGeneration, ConversationOperationSettlement, ConversationReopenRequest,
+    EndpointDescription, EndpointId, EndpointRef, OperationId, ProviderKind, SessionRef,
+    UuidIdentity,
 };
 use collaboration_runtime::{
     CodexAppServerDeliveryRoute, EndpointDirectory, NativeControlBackend, NativeGenerationGate,
@@ -44,28 +40,26 @@ use switchboard_message_system::approval_notice_driver::{
 use tokio_tungstenite::tungstenite::Message;
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
-use super::fixture::{TwoMacRemoteCreateStack, captured_tokens_for};
-use super::parent_approval_support::{coordination, notices_answered};
-use super::parent_notice_wake_cases::sleeping_parent;
-
-const DECIDE_OP_SCRIPTED: &str = "019a0000-0000-7000-8000-00000000d291";
-const DECIDE_OP_NO_CODEX: &str = "019a0000-0000-7000-8000-00000000d292";
-const CODEX_CENTRAL_SESSION: &str = "019a0000-0000-7000-8000-00000000d293";
-const CODEX_REQ_DOWN: &str = "019a0000-0000-7000-8000-00000000d294";
-const CODEX_REQ_MISSING: &str = "019a0000-0000-7000-8000-00000000d295";
-const TERMINAL_REQ_A: &str = "019a0000-0000-7000-8000-00000000d296";
-const TERMINAL_REQ_B: &str = "019a0000-0000-7000-8000-00000000d297";
+use super::fixture::{
+    RecordingClaudePeerWriter, TwoMacRemoteCreateStack, captured_tokens_for, clear_claude_peers,
+    seed_unreadable_claude_peer, seed_writable_claude_peer,
+};
+use super::parent_approval_support::{
+    ChildHolder, close_parent_session, coordination, parent_operator, parent_proof,
+    wait_for_parent_operation,
+};
 
 struct ScriptedCodexAppServer {
     _root: tempfile::TempDir,
-    tier: ApprovalNoticeTier,
+    route: Arc<CodexAppServerDeliveryRoute>,
+    endpoint: EndpointRef,
     connections: Arc<AtomicUsize>,
     stop: tokio_util::sync::CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl ScriptedCodexAppServer {
-    fn start(clock: Arc<dyn router_clock::RuntimeClock>) -> Result<Self, String> {
+    fn start(live_thread_id: Option<&'static str>) -> Result<Self, String> {
         let root = tempfile::tempdir().map_err(|err| format!("{err:?}"))?;
         let socket_path = root.path().join("native.sock");
         let listener =
@@ -136,7 +130,6 @@ impl ScriptedCodexAppServer {
             },
             Arc::new(UnmaterializedThreadHolder::new()),
         ));
-        let tier = codex_approval_notice_tier_for_test(route, endpoint, clock);
         let connections = Arc::new(AtomicUsize::new(0));
         let stop = tokio_util::sync::CancellationToken::new();
         let counter = connections.clone();
@@ -152,53 +145,38 @@ impl ScriptedCodexAppServer {
                 let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
                     continue;
                 };
-                // Serve initialize -> initialized -> thread/read returning `thread not loaded`.
-                let Some(Ok(Message::Text(init_text))) = socket.next().await else {
-                    continue;
-                };
-                let Ok(init) = serde_json::from_str::<Value>(&init_text) else {
-                    continue;
-                };
-                let Some(init_id) = init.get("id") else {
-                    continue;
-                };
-                let _ = socket
-                    .send(Message::Text(
-                        json!({"id": init_id, "result": {}}).to_string().into(),
-                    ))
-                    .await;
-                let _ = socket.next().await; // initialized notification
-                let Some(Ok(Message::Text(read_text))) = socket.next().await else {
-                    continue;
-                };
-                let Ok(read) = serde_json::from_str::<Value>(&read_text) else {
-                    continue;
-                };
-                let Some(read_id) = read.get("id") else {
-                    continue;
-                };
-                let thread_id = read
-                    .pointer("/params/threadId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let _ = socket
-                    .send(Message::Text(
-                        json!({
-                            "id": read_id,
-                            "error": {
-                                "code": -32600,
-                                "message": format!("thread not loaded: {thread_id}")
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let Ok(msg) = serde_json::from_str::<Value>(&text) else {
+                        break;
+                    };
+                    let Some(id) = msg.get("id") else {
+                        continue; // notification (initialized)
+                    };
+                    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                    let reply = match method {
+                        "initialize" => json!({"id": id, "result": {}}),
+                        "thread/read" => {
+                            let tid = msg
+                                .pointer("/params/threadId")
+                                .and_then(Value::as_str)
+                                .unwrap_or("unknown");
+                            if live_thread_id == Some(tid) {
+                                json!({"id": id, "result": {"thread": {"id": tid, "status": {"type": "idle"}}}})
+                            } else {
+                                json!({"id": id, "error": {"code": -32600, "message": format!("thread not loaded: {tid}")}})
                             }
-                        })
-                        .to_string()
-                        .into(),
-                    ))
-                    .await;
+                        }
+                        "turn/start" => json!({"id": id, "result": {"turn": {"id": "turn-1"}}}),
+                        _ => json!({"id": id, "result": {}}),
+                    };
+                    let _ = socket.send(Message::Text(reply.to_string().into())).await;
+                }
             }
         });
         Ok(Self {
             _root: root,
-            tier,
+            route,
+            endpoint,
             connections,
             stop,
             task,
@@ -215,32 +193,148 @@ impl ScriptedCodexAppServer {
     }
 }
 
-fn build_real_composite(
+fn assemble_port(
     stack: &TwoMacRemoteCreateStack,
-    codex: Option<ApprovalNoticeTier>,
-    claude: Option<ApprovalNoticeTier>,
-) -> Arc<dyn ApprovalNoticeDeliveryPort> {
+    codex: Option<(Arc<CodexAppServerDeliveryRoute>, EndpointRef)>,
+) -> (
+    Arc<dyn ApprovalNoticeDeliveryPort>,
+    Arc<RecordingClaudePeerWriter>,
+) {
     let slot = Arc::new(std::sync::OnceLock::new());
     let _ = slot.set(stack.mac_a.credentials.clone());
-    composite_approval_notice_delivery_port_for_test(CompositeApprovalNoticeTestConfig {
-        machine: stack.mac_a.machine_id.clone(),
-        credentials: slot,
-        supervisor: stack.mac_a.supervisor.clone(),
-        store: Arc::downgrade(&stack.mac_a.store),
-        ownership: stack.mac_a.ownership.clone(),
-        pauses: None,
-        codex,
-        claude,
-        fallback: None,
-    })
+    let writer = RecordingClaudePeerWriter::new();
+    let port =
+        composite_approval_notice_delivery_port_for_test(CompositeApprovalNoticeTestConfig {
+            machine: stack.mac_a.machine_id.clone(),
+            credentials: slot,
+            supervisor: stack.mac_a.supervisor.clone(),
+            store: Arc::downgrade(&stack.mac_a.store),
+            ownership: stack.mac_a.ownership.clone(),
+            pauses: None,
+            codex,
+            claude_registry_dir: stack.mac_a.peer_registry_dir.clone(),
+            claude_writer: Some(writer.clone()),
+            fallback: None,
+        })
+        .unwrap();
+    (port, writer)
+}
+
+async fn try_reopen(
+    stack: &TwoMacRemoteCreateStack,
+    target: &SessionRef,
+    op: &str,
+) -> Result<(), String> {
+    let operation_id = OperationId::try_from(op.to_owned()).map_err(|err| format!("{err:?}"))?;
+    stack
+        .mac_a
+        .supervisor
+        .reopen(ConversationReopenRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: parent_operator(),
+            approver: parent_operator(),
+        })
+        .await
+        .map_err(|err| format!("{err:?}"))?;
+    let settlement = wait_for_parent_operation(stack, operation_id).await;
+    assert!(
+        matches!(&settlement, ConversationOperationSettlement::Reopened { target: r } if r == target),
+        "{settlement:?}"
+    );
+    Ok(())
+}
+
+async fn sleeping_parent_for(
+    stack: &TwoMacRemoteCreateStack,
+    provider: ProviderKind,
+    ops: (&str, &str, &str),
+) -> Result<
+    (
+        SessionRef,
+        CentralSessionId,
+        String,
+        ChildHolder,
+        CentralSessionId,
+    ),
+    String,
+> {
+    let endpoint = EndpointRef {
+        service_id: stack.mac_a.endpoint.service_id.clone(),
+        endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
+            .map_err(|err| format!("{err:?}"))?,
+    };
+    let (parent, parent_central, _) = stack
+        .mac_a
+        .start_operator_session_on(
+            endpoint,
+            ops.0,
+            stack.workspace_a.clone(),
+            stack.mac_a.root.path(),
+        )
+        .await;
+    let local = String::from(parent.session_id.clone());
+    let proof = parent_proof(stack, &parent).await;
+    assert_eq!(proof.central_session_id, parent_central);
+    let mut holder = ChildHolder::open(stack).await;
+    let child = holder.delegate_of(stack, &parent_central).await;
+    close_parent_session(stack, &parent, ops.1).await;
+    try_reopen(stack, &parent, ops.2).await?;
+    Ok((parent, parent_central, local, holder, child))
+}
+
+async fn assert_allow_unblocks(
+    stack: &TwoMacRemoteCreateStack,
+    local: &str,
+    holder: &mut ChildHolder,
+    req_id: &ApprovalRequestId,
+    decide_op: &str,
+) -> Result<(), String> {
+    let bearers = captured_tokens_for(&stack.mac_a.capture_path, local);
+    let bearer = bearers
+        .last()
+        .ok_or_else(|| "missing restored bearer".to_owned())?
+        .clone();
+    let read = coordination(
+        stack,
+        Some(&bearer),
+        "approval_read",
+        json!({"requestId": req_id}),
+    )
+    .await;
+    assert_eq!(read.returned()["kind"], "request");
+    let (decide, ending) = tokio::join!(
+        coordination(
+            stack,
+            Some(&bearer),
+            "approval_decide",
+            json!({
+                "operationId": decide_op,
+                "requestId": req_id,
+                "answer": {"kind": "approval", "optionId": 1}
+            }),
+        ),
+        holder.take_ending(),
+    );
+    assert_eq!(decide.returned()["kind"], "savedDecision");
+    assert_eq!(ending.request_id(), req_id);
+    let option_one = OfferedOptionId::new(1).map_err(|err| format!("{err:?}"))?;
+    assert!(matches!(
+        ending.ending(),
+        PrivateEnding::ProviderApproval {
+            ending: HolderEnding::Decided { answer, .. }
+        } if *answer == option_one
+    ));
+    Ok(())
 }
 
 async fn try_seed_codex_credential(
     stack: &TwoMacRemoteCreateStack,
+    central_str: &str,
+    thread_id: &str,
 ) -> Result<CentralSessionId, String> {
-    let central_id: CentralSessionId = CODEX_CENTRAL_SESSION
-        .parse()
-        .map_err(|err| format!("{err:?}"))?;
+    let central_id: CentralSessionId = central_str.parse().map_err(|err| format!("{err:?}"))?;
     let write = SessionCredentialWrite::new(
         central_id.clone(),
         stack.mac_a.machine_id.clone(),
@@ -250,9 +344,7 @@ async fn try_seed_codex_credential(
         StoredCredentialHarness::Codex,
         String::from(stack.mac_a.endpoint.service_id.clone()),
         "codex-local".to_owned(),
-        "codex-thread-missing"
-            .parse()
-            .map_err(|err| format!("{err:?}"))?,
+        thread_id.parse().map_err(|err| format!("{err:?}"))?,
         vec![1, 2, 3, 4],
     )
     .map_err(|err| format!("{err:?}"))?;
@@ -268,182 +360,230 @@ async fn try_seed_codex_credential(
 }
 
 #[tokio::test]
-async fn real_codex_adapter_scripted_missing_and_no_codex_wake_other_program_and_reach_terminal() {
-    // Subcase (a): Real CodexAppServerNoticeAdapter pointed at a scripted Unix WS app-server
-    // that answers `thread not loaded` (`Missing`).
-    {
+async fn claude_lead_retries_across_unreadable_terminal_record_and_wakes_once_absent_with_or_without_codex()
+ {
+    for codex_up in [true, false] {
         let stack = TwoMacRemoteCreateStack::start().await;
-        let scripted = ScriptedCodexAppServer::start(stack.clock.clone()).unwrap();
-        let (_parent, local, mut holder, child) = sleeping_parent(&stack).await;
-        let parent_central = super::parent_approval_support::parent_proof(&stack, &_parent)
-            .await
-            .central_session_id;
+        let scripted = if codex_up {
+            Some(ScriptedCodexAppServer::start(None).unwrap())
+        } else {
+            None
+        };
+        let (_parent, parent_central, local, mut holder, child) = sleeping_parent_for(
+            &stack,
+            ProviderKind::ClaudeCode,
+            (
+                "019a0000-0000-7000-8000-00000000c101",
+                "019a0000-0000-7000-8000-00000000c102",
+                "019a0000-0000-7000-8000-00000000c103",
+            ),
+        )
+        .await
+        .unwrap();
         let tap = stack.mac_a.prompt_tap();
-
-        // Terminal open in Claude: terminal receives BEFORE Codex; scripted Codex gets 0 hits.
-        let received = Arc::new(AtomicUsize::new(0));
-        let received_counter = received.clone();
-        let terminal: ApprovalNoticeTier = Arc::new(move |_, _, _| {
-            received_counter.fetch_add(1, Ordering::SeqCst);
-            Box::pin(std::future::ready(ApprovalNoticeDelivery::Received))
-        });
-        let terminal_port =
-            build_real_composite(&stack, Some(scripted.tier.clone()), Some(terminal));
-        stack
-            .mac_a
-            .ownership
-            .set(LiveSessionOwnership::LiveWritable);
-        let term_req: ApprovalRequestId = TERMINAL_REQ_A.parse().unwrap();
-        assert_eq!(
-            terminal_port
-                .deliver_notice(parent_central.clone(), term_req)
-                .await,
-            ApprovalNoticeDelivery::Received
-        );
-        assert_eq!(received.load(Ordering::SeqCst), 1);
-        assert!(tap.none_waiting().await);
-        assert_eq!(scripted.connection_count(), 0);
-
-        // Sleeping Claude Lead woken THROUGH `wake_port` (real scripted Codex adapter):
-        // hold Mac A's default notice port so `wake_port` itself performs the wake!
-        stack.mac_a.ownership.set(LiveSessionOwnership::NotLive);
         stack.mac_a.notice_hold.close();
-        let wake_port = build_real_composite(&stack, Some(scripted.tier.clone()), None);
+        let codex_arg = scripted
+            .as_ref()
+            .map(|s| (s.route.clone(), s.endpoint.clone()));
+        let (port, writer) = assemble_port(&stack, codex_arg);
+
+        // Unreadable live Claude record in the registry folder:
+        // Claude Lead is kept (NOT NotKnown, NOT Failed), waits 15 s without loading,
+        // re-checks at 15 s (still unreadable -> STILL does NOT load, parks 30 s), and
+        // Codex is never contacted.
+        seed_unreadable_claude_peer(&stack.mac_a.peer_registry_dir);
         let req_id = holder.raise(&child, 1).await;
         stack.mac_a.notice_hold.until_arrived(1).await;
         assert_eq!(
-            wake_port
-                .deliver_notice(parent_central.clone(), req_id.clone())
+            port.deliver_notice(parent_central.clone(), req_id.clone())
                 .await,
             ApprovalNoticeDelivery::Kept
         );
+        let start = stack.clock.monotonic_now();
+        stack
+            .clock
+            .not_due_check_now(start.after(Duration::from_secs(15)))
+            .await;
+        assert!(tap.none_waiting().await);
+        stack.clock.advance(Duration::from_secs(15)).unwrap();
+        stack
+            .clock
+            .not_due_check_now(start.after(Duration::from_secs(45)))
+            .await;
+        assert!(tap.none_waiting().await, "must not load while unreadable");
+
+        // Clear unreadable record -> terminal now confirms Absent -> retry loads and unblocks!
+        clear_claude_peers(&stack.mac_a.peer_registry_dir);
+        stack.clock.advance(Duration::from_secs(30)).unwrap();
         let prompt = tap.next().await;
         assert_eq!(prompt.session_id, local);
         assert!(prompt.text.contains(req_id.as_str()));
         prompt.release().await;
-        assert_eq!(scripted.connection_count(), 0);
-        // Release the held Mac A link notice so Central finishes its pending call cleanly.
-        stack.mac_a.notice_hold.release();
-        let held_prompt = tap.next().await;
-        held_prompt.release().await;
-        notices_answered(&stack, 1).await;
-
-        let bearers = captured_tokens_for(&stack.mac_a.capture_path, &local);
-        let bearer = bearers.last().unwrap().clone();
-        let read = coordination(
+        assert_allow_unblocks(
             &stack,
-            Some(&bearer),
-            "approval_read",
-            json!({"requestId": req_id}),
+            &local,
+            &mut holder,
+            &req_id,
+            "019a0000-0000-7000-8000-00000000c104",
         )
-        .await;
-        assert_eq!(read.returned()["kind"], "request");
-        let (decide, ending) = tokio::join!(
-            coordination(
-                &stack,
-                Some(&bearer),
-                "approval_decide",
-                json!({
-                    "operationId": DECIDE_OP_SCRIPTED,
-                    "requestId": req_id,
-                    "answer": {"kind": "approval", "optionId": 1}
-                }),
-            ),
-            holder.take_ending(),
-        );
-        assert_eq!(decide.returned()["kind"], "savedDecision");
-        assert_eq!(ending.request_id(), &req_id);
-        assert!(matches!(
-            ending.ending(),
-            PrivateEnding::ProviderApproval {
-                ending: HolderEnding::Decided { answer, .. }
-            } if *answer == OfferedOptionId::new(1).unwrap()
-        ));
+        .await
+        .unwrap();
 
-        // Codex-program Lead against scripted app-server answering `thread not loaded`:
-        // real CodexAppServerNoticeAdapter connects, reads `Missing` -> `NotFound` -> `NotHere`.
-        let codex_central = try_seed_codex_credential(&stack).await.unwrap();
-        let missing_req: ApprovalRequestId = CODEX_REQ_MISSING.parse().unwrap();
-        assert_eq!(
-            wake_port.deliver_notice(codex_central, missing_req).await,
-            ApprovalNoticeDelivery::NotHere
-        );
-        assert_eq!(scripted.connection_count(), 1);
-
-        drop(holder);
-        scripted.close().await;
-        stack.close().await;
-    }
-
-    // Subcase (b): No Codex at all (real CodexAppServerNoticeAdapter with unactivated
-    // NativeGenerationGate — the default of CompositeApprovalNoticeTestConfig).
-    {
-        let stack = TwoMacRemoteCreateStack::start().await;
-        let (_parent, local, mut holder, child) = sleeping_parent(&stack).await;
-        let parent_central = super::parent_approval_support::parent_proof(&stack, &_parent)
+        // Also prove a real writable Claude terminal on disk receives directly without Codex.
+        seed_writable_claude_peer(&stack.mac_a.peer_registry_dir, "term-claude-only");
+        let term_central: CentralSessionId =
+            "019a0000-0000-7000-8000-00000000c105".parse().unwrap();
+        let term_write = SessionCredentialWrite::new(
+            term_central.clone(),
+            stack.mac_a.machine_id.clone(),
+            stack.central.organization_id.as_str().to_owned(),
+            "019a0000-0000-7000-8000-00000000ee02".to_owned(),
+            stack.workspace_a.clone(),
+            StoredCredentialHarness::Claude,
+            String::from(stack.mac_a.endpoint.service_id.clone()),
+            "claude-local".to_owned(),
+            "term-claude-only".parse().unwrap(),
+            vec![1, 2, 3, 4],
+        )
+        .unwrap();
+        stack
+            .mac_a
+            .credentials
+            .lock()
             .await
-            .central_session_id;
-        let tap = stack.mac_a.prompt_tap();
-
-        // Lead open in Claude terminal with no Codex: terminal runs BEFORE Codex and gets it.
-        let received = Arc::new(AtomicUsize::new(0));
-        let received_counter = received.clone();
-        let terminal: ApprovalNoticeTier = Arc::new(move |_, _, _| {
-            received_counter.fetch_add(1, Ordering::SeqCst);
-            Box::pin(std::future::ready(ApprovalNoticeDelivery::Received))
-        });
-        let terminal_port = build_real_composite(&stack, None, Some(terminal));
-        let term_req: ApprovalRequestId = TERMINAL_REQ_B.parse().unwrap();
+            .save_session_credential(&term_write, stack.clock.utc_now().timestamp_millis())
+            .await
+            .unwrap();
+        let term_req: ApprovalRequestId = "019a0000-0000-7000-8000-00000000c106".parse().unwrap();
         assert_eq!(
-            terminal_port.deliver_notice(parent_central, term_req).await,
+            port.deliver_notice(term_central, term_req).await,
             ApprovalNoticeDelivery::Received
         );
-        assert_eq!(received.load(Ordering::SeqCst), 1);
-        assert!(tap.none_waiting().await);
-
-        // Sleeping Claude Lead with default real (no-Codex) adapter on Mac A: wakes, allows,
-        // and helper unblocks.
-        let req_id = holder.raise(&child, 2).await;
-        notices_answered(&stack, 1).await;
-        let prompt = tap.next().await;
-        assert_eq!(prompt.session_id, local);
-        assert!(prompt.text.contains(req_id.as_str()));
-        prompt.release().await;
-
-        let bearers = captured_tokens_for(&stack.mac_a.capture_path, &local);
-        let bearer = bearers.last().unwrap().clone();
-        let (decide, ending) = tokio::join!(
-            coordination(
-                &stack,
-                Some(&bearer),
-                "approval_decide",
-                json!({
-                    "operationId": DECIDE_OP_NO_CODEX,
-                    "requestId": req_id,
-                    "answer": {"kind": "approval", "optionId": 1}
-                }),
-            ),
-            holder.take_ending(),
-        );
-        assert_eq!(decide.returned()["kind"], "savedDecision");
-        assert_eq!(ending.request_id(), &req_id);
-        assert!(matches!(
-            ending.ending(),
-            PrivateEnding::ProviderApproval {
-                ending: HolderEnding::Decided { answer, .. }
-            } if *answer == OfferedOptionId::new(1).unwrap()
-        ));
-
-        // Codex-program Lead with Codex down (unactivated gate): returns Failed, NOT NotHere!
-        let codex_central = try_seed_codex_credential(&stack).await.unwrap();
-        let down_port = build_real_composite(&stack, None, None);
-        let down_req: ApprovalRequestId = CODEX_REQ_DOWN.parse().unwrap();
-        assert_eq!(
-            down_port.deliver_notice(codex_central, down_req).await,
-            ApprovalNoticeDelivery::Failed
-        );
-
+        assert_eq!(writer.received_prompts().len(), 1);
+        if let Some(s) = scripted {
+            assert_eq!(s.connection_count(), 0, "Claude must never contact Codex");
+            s.close().await;
+        }
+        stack.mac_a.notice_hold.release();
+        let _ = tap.next().await.release().await;
         drop(holder);
         stack.close().await;
+    }
+}
+
+#[tokio::test]
+async fn codex_lead_ignores_unreadable_claude_record_and_answers_received_not_here_or_failed() {
+    let stack = TwoMacRemoteCreateStack::start().await;
+    seed_unreadable_claude_peer(&stack.mac_a.peer_registry_dir);
+
+    let live_central = try_seed_codex_credential(
+        &stack,
+        "019a0000-0000-7000-8000-00000000c201",
+        "codex-thread-live",
+    )
+    .await
+    .unwrap();
+    let missing_central = try_seed_codex_credential(
+        &stack,
+        "019a0000-0000-7000-8000-00000000c202",
+        "codex-thread-missing",
+    )
+    .await
+    .unwrap();
+
+    // Codex UP: live thread receives (Received); missing thread answers NotHere (NotFound).
+    let scripted = ScriptedCodexAppServer::start(Some("codex-thread-live")).unwrap();
+    let (port_up, _) = assemble_port(
+        &stack,
+        Some((scripted.route.clone(), scripted.endpoint.clone())),
+    );
+    let r1: ApprovalRequestId = "019a0000-0000-7000-8000-00000000c203".parse().unwrap();
+    assert_eq!(
+        port_up.deliver_notice(live_central.clone(), r1).await,
+        ApprovalNoticeDelivery::Received
+    );
+    let r2: ApprovalRequestId = "019a0000-0000-7000-8000-00000000c204".parse().unwrap();
+    assert_eq!(
+        port_up.deliver_notice(missing_central, r2).await,
+        ApprovalNoticeDelivery::NotHere
+    );
+    assert!(scripted.connection_count() >= 2);
+    scripted.close().await;
+
+    // Codex DOWN (unactivated gate): returns Failed (never silently lost as NotHere).
+    let (port_down, _) = assemble_port(&stack, None);
+    let r3: ApprovalRequestId = "019a0000-0000-7000-8000-00000000c205".parse().unwrap();
+    assert_eq!(
+        port_down.deliver_notice(live_central, r3).await,
+        ApprovalNoticeDelivery::Failed
+    );
+
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn cursor_and_antigravity_leads_wake_immediately_past_unreadable_claude_record_with_or_without_codex()
+ {
+    for provider in [ProviderKind::Cursor, ProviderKind::Antigravity] {
+        for codex_up in [true, false] {
+            let stack = TwoMacRemoteCreateStack::start_with_all_providers().await;
+            let scripted = if codex_up {
+                Some(ScriptedCodexAppServer::start(None).unwrap())
+            } else {
+                None
+            };
+            let (_parent, parent_central, local, mut holder, child) = sleeping_parent_for(
+                &stack,
+                provider,
+                (
+                    "019a0000-0000-7000-8000-00000000c301",
+                    "019a0000-0000-7000-8000-00000000c302",
+                    "019a0000-0000-7000-8000-00000000c303",
+                ),
+            )
+            .await
+            .unwrap();
+            // Unreadable live Claude record sitting in the registry folder!
+            seed_unreadable_claude_peer(&stack.mac_a.peer_registry_dir);
+            let tap = stack.mac_a.prompt_tap();
+            stack.mac_a.notice_hold.close();
+            let codex_arg = scripted
+                .as_ref()
+                .map(|s| (s.route.clone(), s.endpoint.clone()));
+            let (port, _) = assemble_port(&stack, codex_arg);
+
+            let req_id = holder.raise(&child, 1).await;
+            stack.mac_a.notice_hold.until_arrived(1).await;
+            assert_eq!(
+                port.deliver_notice(parent_central, req_id.clone()).await,
+                ApprovalNoticeDelivery::Kept
+            );
+            // Wakes IMMEDIATELY without waiting on the unreadable Claude folder or Codex!
+            let prompt = tap.next().await;
+            assert_eq!(prompt.session_id, local);
+            assert!(prompt.text.contains(req_id.as_str()));
+            prompt.release().await;
+            assert_allow_unblocks(
+                &stack,
+                &local,
+                &mut holder,
+                &req_id,
+                "019a0000-0000-7000-8000-00000000c304",
+            )
+            .await
+            .unwrap();
+            if let Some(s) = scripted {
+                assert_eq!(
+                    s.connection_count(),
+                    0,
+                    "{provider:?} must never contact Codex"
+                );
+                s.close().await;
+            }
+            stack.mac_a.notice_hold.release();
+            let _ = tap.next().await.release().await;
+            drop(holder);
+            stack.close().await;
+        }
     }
 }

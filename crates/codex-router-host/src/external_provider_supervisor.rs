@@ -44,7 +44,8 @@ pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
 pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliveryPauses;
 pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{
     ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, NoticeCredentials,
-    WakeSavedStateCheck, WakeSessionLoad, single_notice_prompt,
+    TerminalPreLoadCheck, WakeSavedStateCheck, WakeSessionLoad, WakeStartMode,
+    single_notice_prompt,
 };
 
 mod central_registration_composition;

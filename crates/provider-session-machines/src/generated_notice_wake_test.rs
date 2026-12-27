@@ -167,6 +167,10 @@ impl Model {
                         self.wake_kept_utc.insert((session, id), self.utc_now);
                         self.hit("start_wake");
                     }
+                    WakeKeep::StartWakeWaiting { .. } => {
+                        self.wake_kept_utc.insert((session, id), self.utc_now);
+                        self.hit("start_wake");
+                    }
                     WakeKeep::JoinedLoading => {
                         assert!(self.in_flight_loads.contains_key(&session));
                         self.wake_kept_utc.insert((session, id), self.utc_now);

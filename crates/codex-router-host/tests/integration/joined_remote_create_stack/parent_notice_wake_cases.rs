@@ -25,7 +25,9 @@ use serde_json::json;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use workspace_ids::ApprovalRequestId;
 
-use super::fixture::{TwoMacRemoteCreateStack, captured_tokens_for};
+use super::fixture::{
+    TwoMacRemoteCreateStack, captured_tokens_for, clear_claude_peers, seed_writable_claude_peer,
+};
 use super::parent_approval_probes::LogCapture;
 use super::parent_approval_support::{
     ChildHolder, close_parent_session, coordination, notices_answered, parent_operator,
@@ -356,29 +358,23 @@ async fn closed_archived_and_terminal_parents_follow_awake_first_and_wake_after_
         1
     );
 
-    // 2. Reopen (Open, still unloaded) + open in a terminal: awake terminal tier gets it
-    // (Received), nothing loaded.
+    // 2. Reopen (Open, still unloaded) + open in a real Claude terminal on disk: awake
+    // terminal tier gets it (Received), nothing loaded.
     reopen_parent(&stack, &parent, REOPEN_OP_1).await;
-    stack
-        .mac_a
-        .terminal_tier
-        .set(ApprovalNoticeDelivery::Received);
+    seed_writable_claude_peer(&stack.mac_a.peer_registry_dir, &local);
     let term_req = holder.raise(&child, 1).await;
     notices_answered(&stack, 1).await;
-    assert_eq!(stack.mac_a.terminal_tier.received_prompts().len(), 1);
-    assert!(stack.mac_a.terminal_tier.received_prompts()[0].contains(term_req.as_str()));
+    assert_eq!(stack.mac_a.claude_writer.received_prompts().len(), 1);
+    assert!(stack.mac_a.claude_writer.received_prompts()[0].contains(term_req.as_str()));
     assert_eq!(
         captured_tokens_for(&stack.mac_a.capture_path, &local).len(),
         1,
         "awake terminal must prevent loading"
     );
 
-    // 3. Terminal did not take the notice yet (NotHere), ownership reports LiveWritable ->
+    // 3. Terminal record gone from disk, ownership reports LiveWritable ->
     // wake enters 15 s wait; terminal closes during the wait -> retry loads and prompts!
-    stack
-        .mac_a
-        .terminal_tier
-        .set(ApprovalNoticeDelivery::NotHere);
+    clear_claude_peers(&stack.mac_a.peer_registry_dir);
     stack
         .mac_a
         .ownership

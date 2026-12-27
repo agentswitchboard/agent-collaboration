@@ -87,9 +87,11 @@ async fn after_a_router_restart_reconnecting_central_offers_unread_approval_and_
             ownership: mac_a.ownership.clone(),
             pauses: None,
             codex: None,
-            claude: None,
+            claude_registry_dir: mac_a.peer_registry_dir.clone(),
+            claude_writer: Some(mac_a.claude_writer.clone()),
             fallback: None,
-        });
+        })
+        .unwrap();
     let dial = DialAddress::test_loopback(
         &mac_a
             .wire

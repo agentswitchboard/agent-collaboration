@@ -21,13 +21,15 @@ pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
 mod claude_peer_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
 mod claude_provider_launch_environment;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
 mod composite_approval_notice_delivery;
 #[cfg(any(test, feature = "test-support"))]
 pub use composite_approval_notice_delivery::{
-    ApprovalNoticeTier, CompositeApprovalNoticeTestConfig, codex_approval_notice_tier_for_test,
+    CompositeApprovalNoticeTestConfig, attach_single_antigravity_profile_for_test,
     composite_approval_notice_delivery_port_for_test,
 };
 mod composite_notice_delivery;

@@ -256,7 +256,9 @@ async fn a_thread_codex_is_not_running_is_not_open_and_is_never_written() {
         RoutePresence::Wakeable,
         RoutePresence::NotRunning,
         RoutePresence::NotMine,
-        RoutePresence::NotFound,
+        RoutePresence::NotFound {
+            reason: "Codex thread is missing".to_owned(),
+        },
         RoutePresence::Unreachable {
             reason: "fixture".to_owned(),
         },
@@ -522,7 +524,12 @@ async fn rex_codex_approval_auto_writes_are_final_even_on_refusal() {
 async fn approval_answers_not_here_for_not_found_and_failed_for_unreachable() {
     use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
     for (presence, expected) in [
-        (RoutePresence::NotFound, Answer::NotHere),
+        (
+            RoutePresence::NotFound {
+                reason: "Codex thread is missing".to_owned(),
+            },
+            Answer::NotHere,
+        ),
         (RoutePresence::NotMine, Answer::NotHere),
         (RoutePresence::NotRunning, Answer::NotHere),
         (RoutePresence::Wakeable, Answer::NotHere),

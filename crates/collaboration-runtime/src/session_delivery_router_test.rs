@@ -259,3 +259,26 @@ async fn unsupported_queue_steers_once_for_every_route_kind() {
         ));
     }
 }
+
+#[test]
+fn not_found_preserves_its_reason_in_aggregate_presence_without_blocking_live_routes() {
+    use collaboration_contracts::TargetPresence;
+
+    let missing = RoutePresence::NotFound {
+        reason: "Codex thread is missing".to_owned(),
+    };
+    assert_eq!(
+        super::aggregate_presence(&[missing.clone()]),
+        TargetPresence::Unreachable {
+            reason: "Codex thread is missing".to_owned(),
+        }
+    );
+    assert_eq!(
+        super::aggregate_presence(&[missing.clone(), RoutePresence::Running]),
+        TargetPresence::Running
+    );
+    assert_eq!(
+        super::aggregate_presence(&[missing, RoutePresence::Wakeable]),
+        TargetPresence::Wakeable
+    );
+}

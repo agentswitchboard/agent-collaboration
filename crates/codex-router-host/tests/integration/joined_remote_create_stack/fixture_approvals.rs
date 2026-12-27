@@ -52,7 +52,7 @@ use workspace_ids::MachineId;
 
 /// Admits a reported session only when this Mac's provider store holds it.
 struct ProviderStoreSessions {
-    endpoint: EndpointRef,
+    endpoints: Vec<EndpointRef>,
     store: Arc<Mutex<ProviderOperationStore>>,
 }
 
@@ -65,15 +65,19 @@ impl MessageSessionDirectory for ProviderStoreSessions {
             let Ok(local) = SessionId::try_from(session_id.as_str().to_owned()) else {
                 return MessageSessionPresence::UnknownSession;
             };
-            let target = SessionRef {
-                endpoint: self.endpoint.clone(),
-                session_id: local,
-            };
-            match self.store.lock().await.session_record(&target).await {
-                Ok(Some(_)) => MessageSessionPresence::KnownOnce,
-                Ok(None) => MessageSessionPresence::UnknownSession,
-                Err(_) => MessageSessionPresence::CouldNotTell,
+            let mut store = self.store.lock().await;
+            for endpoint in &self.endpoints {
+                let target = SessionRef {
+                    endpoint: endpoint.clone(),
+                    session_id: local.clone(),
+                };
+                match store.session_record(&target).await {
+                    Ok(Some(_)) => return MessageSessionPresence::KnownOnce,
+                    Ok(None) => {}
+                    Err(_) => return MessageSessionPresence::CouldNotTell,
+                }
             }
+            MessageSessionPresence::UnknownSession
         })
     }
 }
@@ -107,13 +111,13 @@ pub(super) fn approval_operations(
     mac: &RunningFixtureMac,
     supervisor: &ExternalProviderSupervisor,
     machine_id: MachineId,
-    endpoint: EndpointRef,
+    endpoints: Vec<EndpointRef>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
 ) -> (ApprovalOperations, Arc<CountedProofs>) {
     let admission = Arc::new(V0MessageAdmission::new(
         machine_id.as_str().parse().unwrap(),
-        Arc::new(ProviderStoreSessions { endpoint, store }),
+        Arc::new(ProviderStoreSessions { endpoints, store }),
     ));
     let proofs = Arc::new(CountedProofs {
         proofs: supervisor.session_proof_for_test(),
@@ -438,25 +442,17 @@ impl codex_router_host::LiveSessionOwnershipCheck for SwitchableOwnership {
     }
 }
 
-/// Case-controlled terminal tier for the joined composite port (defaults to `NotHere`).
-pub(in super::super) struct SwitchableTier {
-    answer: std::sync::Mutex<ApprovalNoticeDelivery>,
+/// Real `ClaudePeerMessageWriter` that records prompts delivered through the real
+/// `ClaudeCodeSessionRegistry` + `ClaudePeerTerminals` stack.
+pub(in super::super) struct RecordingClaudePeerWriter {
     received: std::sync::Mutex<Vec<String>>,
 }
 
-impl SwitchableTier {
-    pub(super) fn not_here() -> Arc<Self> {
+impl RecordingClaudePeerWriter {
+    pub(in super::super) fn new() -> Arc<Self> {
         Arc::new(Self {
-            answer: std::sync::Mutex::new(ApprovalNoticeDelivery::NotHere),
             received: std::sync::Mutex::default(),
         })
-    }
-
-    pub(in super::super) fn set(&self, answer: ApprovalNoticeDelivery) {
-        *self
-            .answer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = answer;
     }
 
     pub(in super::super) fn received_prompts(&self) -> Vec<String> {
@@ -465,22 +461,52 @@ impl SwitchableTier {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+}
 
-    pub(super) fn as_tier(self: &Arc<Self>) -> codex_router_host::ApprovalNoticeTier {
-        let tier = Arc::clone(self);
-        Arc::new(move |_, _, prompt| {
-            let answer = *tier
-                .answer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if answer == ApprovalNoticeDelivery::Received {
-                tier.received
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(prompt);
-            }
-            Box::pin(std::future::ready(answer))
-        })
+impl codex_router_host::ClaudePeerMessageWriter for RecordingClaudePeerWriter {
+    fn write_user_message<'call>(
+        &'call self,
+        _peer: &'call claude_code_peer_messaging::PeerSessionRecord,
+        message: &'call str,
+    ) -> codex_router_host::PeerWriteFuture<'call> {
+        self.received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(message.to_owned());
+        Box::pin(std::future::ready(
+            claude_code_peer_messaging::PeerSocketWriteOutcome::Written,
+        ))
+    }
+}
+
+/// Writes a live writable Claude terminal record (`<pid>.json`) into `dir`.
+pub(in super::super) fn seed_writable_claude_peer(dir: &std::path::Path, session_id: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid = std::process::id();
+    let record = serde_json::json!({
+        "pid": pid,
+        "sessionId": session_id,
+        "startedAt": 4_102_444_800_000_i64,
+        "peerProtocol": 1,
+        "messagingSocketPath": dir.join("peer.sock"),
+    });
+    std::fs::write(dir.join(format!("{pid}.json")), record.to_string()).unwrap();
+}
+
+/// Writes an unreadable live Claude terminal record (`<pid>.json`) into `dir` so
+/// `ClaudeCodeSessionRegistry::lookup` returns `Err(PeerRegistryError::LiveUnreadable)`.
+pub(in super::super) fn seed_unreadable_claude_peer(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid = std::process::id();
+    std::fs::write(dir.join(format!("{pid}.json")), "{unreadable").unwrap();
+}
+
+/// Removes all peer records from `dir` so `ClaudeCodeSessionRegistry::lookup` sees `Absent`.
+pub(in super::super) fn clear_claude_peers(dir: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 

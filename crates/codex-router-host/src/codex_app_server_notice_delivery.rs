@@ -181,7 +181,7 @@ impl CodexAppServerNoticeAdapter {
             Ok(RoutePresence::Running) => {}
             Ok(
                 RoutePresence::NotMine
-                | RoutePresence::NotFound
+                | RoutePresence::NotFound { .. }
                 | RoutePresence::NotRunning
                 | RoutePresence::Wakeable,
             ) => {

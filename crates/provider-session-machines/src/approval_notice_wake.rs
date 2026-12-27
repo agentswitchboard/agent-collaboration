@@ -93,6 +93,13 @@ pub enum WakePhase {
 pub enum WakeKeep {
     /// First notice for this sleeping session: start its one wake task (`attempt = 1`).
     StartWake { attempt: u32 },
+    /// First notice for this sleeping session after a transient pre-check failure (such as
+    /// an unreadable Claude terminal registry): start its one wake task already parked on
+    /// its first backoff pause (`until`, `attempt = 1`).
+    StartWakeWaiting {
+        until: MonotonicInstant,
+        attempt: u32,
+    },
     /// A wake task is already loading: the id joined its batch, nothing new starts.
     JoinedLoading,
     /// A wake task was waiting between retries: it moved to `Loading { attempt }` and the
@@ -280,6 +287,28 @@ impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
     /// and never extends its expiry. A new notice while `Waiting` advances to `Loading` and
     /// asks the caller to wake the waiting task immediately.
     pub fn keep(&mut self, key: &Key, id: Id, now: WakeClockReading) -> WakeKeepOutcome<Id> {
+        self.keep_inner(key, id, now, false)
+    }
+
+    /// Like [`keep`](Self::keep), except when no wake is active yet it starts the wake already
+    /// parked on its first backoff pause (used when a Claude terminal lookup was transiently
+    /// unreadable so the wake retries on its own pauses instead of hammering the registry).
+    pub fn keep_deferred(
+        &mut self,
+        key: &Key,
+        id: Id,
+        now: WakeClockReading,
+    ) -> WakeKeepOutcome<Id> {
+        self.keep_inner(key, id, now, true)
+    }
+
+    fn keep_inner(
+        &mut self,
+        key: &Key,
+        id: Id,
+        now: WakeClockReading,
+        defer_first_try: bool,
+    ) -> WakeKeepOutcome<Id> {
         if let Some(entry) = self.sessions.get_mut(key) {
             let expired = entry.prune_expired(now.utc);
             if entry.contains(&id) {
@@ -299,15 +328,28 @@ impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
             };
             return WakeKeepOutcome { keep, expired };
         }
+        let (phase, keep) = if defer_first_try {
+            let delay = wake_backoff_for_attempt(1).min(WAKE_EXPIRY_WINDOW);
+            let until = now.monotonic.after(delay);
+            (
+                WakePhase::Waiting { until, attempt: 1 },
+                WakeKeep::StartWakeWaiting { until, attempt: 1 },
+            )
+        } else {
+            (
+                WakePhase::Loading { attempt: 1 },
+                WakeKeep::StartWake { attempt: 1 },
+            )
+        };
         let mut wake = SessionWake {
             entries: Vec::new(),
             overflow_last_kept_utc: None,
-            phase: WakePhase::Loading { attempt: 1 },
+            phase,
         };
         wake.add(id, now.utc);
         self.sessions.insert(key.clone(), wake);
         WakeKeepOutcome {
-            keep: WakeKeep::StartWake { attempt: 1 },
+            keep,
             expired: None,
         }
     }

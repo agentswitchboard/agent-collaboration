@@ -1,27 +1,34 @@
 //! Route the id-only prompt. Only a real control route can report receipt.
 //!
-//! Awake tiers run first in one shared order: managed live run, Claude terminal, then Codex
-//! (skipped when the saved credential record names another program). Only when every awake
-//! tier answers `NotHere` does the managed adapter check whether the Router owns an open
-//! saved session and wake it (`T-0257`). An open unwritable terminal with Rex enabled sends
-//! the Rex fallback nudge at once and never wakes a managed run.
+//! One shared assembly (`CompositeApprovalNoticeDeliveryPort::assemble`) backs both the
+//! production Host (`new`) and integration tests (`composite_approval_notice_delivery_port_for_test`).
+//!
+//! Awake tiers run first under one exhaustive match over the saved program from
+//! `credentials.sqlite`:
+//! - `Claude`: Claude terminal only (never Codex)
+//! - `Codex`: Codex only (never Claude terminal)
+//! - `Cursor` | `Antigravity`: straight to the managed wake (neither terminal nor Codex)
+//! - `None` (synthetic unit tests only): terminal first, then Codex
+//!
+//! A transient Claude terminal lookup failure (`LiveUnreadable`, unreadable folder, or > 5 s)
+//! writes nothing (`TerminalApprovalOutcome::LookupUnavailable`, never `NotKnown`), keeps the
+//! notice for a managed Claude Lead to retry on the wake's pauses, and re-checks the terminal
+//! before every load (loading only when the terminal confirms `NotHere`).
 use crate::{
     ExternalProviderSupervisor, LiveSessionOwnershipCheck,
     approval_notice_book::{NoticeBook, Submission},
-    claude_peer_notice_delivery::TerminalApprovalOutcome,
-    codex_app_server_notice_delivery::CodexAppServerNoticeAdapter,
+    claude_peer_notice_delivery::{
+        ClaudePeerMessageWriter, ClaudePeerTerminals, TerminalApprovalOutcome,
+    },
+    codex_app_server_notice_delivery::{CodexAppServerNoticeAdapter, CodexHostTextRoute},
     external_provider_supervisor::{
-        ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort,
-        NoticeCredentials, WakeSavedStateCheck, WakeSessionLoad, single_notice_prompt,
+        ApprovalNoticeWakePort, ManagedApprovalNoticePort, NoticeCredentials, TerminalPreLoadCheck,
+        WakeStartMode, single_notice_prompt,
     },
     host_push_delivery::HostPushDelivery,
-    provider_acp_session_loading::{
-        ProviderSessionLoadOutcome, ProviderSessionLoadRejection, ensure_provider_session_loaded,
-        saved_session_desired_state,
-    },
 };
-use collaboration_contracts::LoadPolicy;
-use collaboration_protocol::SessionRef as ProviderSessionRef;
+use claude_code_peer_messaging::ClaudeCodeSessionRegistry;
+use collaboration_protocol::EndpointRef;
 use futures_util::future::BoxFuture;
 use router_clock::{RuntimeClock, timeout};
 use std::{
@@ -37,9 +44,12 @@ use switchboard_message_system::approval_notice_driver::{
     CentralSessionId,
 };
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store_contracts::SavedSessionCommand;
 use tokio::sync::Mutex;
 use workspace_ids::{MachineId, SessionRef};
+
+#[path = "composite_approval_notice_wake_bridge.rs"]
+mod wake_bridge;
+use wake_bridge::CompositeWakeBridge;
 
 const APPROVAL_TIER_WRITE_BUDGET: Duration = Duration::from_secs(5);
 
@@ -55,14 +65,74 @@ type Lookup = Arc<
         + Send
         + Sync,
 >;
-pub type ApprovalNoticeTier =
+type CodexTier =
     Arc<dyn Fn(&MachineId, SessionRef, String) -> BoxFuture<'static, Answer> + Send + Sync>;
-pub(crate) type Tier = ApprovalNoticeTier;
-type TerminalTier = Arc<
-    dyn Fn(&MachineId, SessionRef, String) -> BoxFuture<'static, TerminalApprovalOutcome>
-        + Send
-        + Sync,
->;
+type TerminalCheck =
+    Arc<dyn Fn(&MachineId, SessionRef) -> BoxFuture<'static, TerminalPreLoadCheck> + Send + Sync>;
+
+/// Terminal tier: takes an explicit `on_before_write` callback invoked ONLY once a writable
+/// terminal is found (so lookup timeouts/errors never mark `NoticeBook` as "perhaps told").
+trait TerminalApprovalTier: Send + Sync {
+    fn deliver<'a>(
+        &'a self,
+        machine: &'a MachineId,
+        target: SessionRef,
+        prompt: String,
+        on_before_write: Box<dyn FnOnce() + Send + 'a>,
+    ) -> BoxFuture<'a, TerminalApprovalOutcome>;
+}
+
+struct RealClaudeTerminalTier {
+    registry: Arc<ClaudeCodeSessionRegistry>,
+    writer: Arc<dyn ClaudePeerMessageWriter>,
+    rex_enabled: bool,
+    clock: Arc<dyn RuntimeClock>,
+}
+
+impl TerminalApprovalTier for RealClaudeTerminalTier {
+    fn deliver<'a>(
+        &'a self,
+        machine: &'a MachineId,
+        target: SessionRef,
+        prompt: String,
+        on_before_write: Box<dyn FnOnce() + Send + 'a>,
+    ) -> BoxFuture<'a, TerminalApprovalOutcome> {
+        let terminals = ClaudePeerTerminals {
+            machine: machine.clone(),
+            registry: self.registry.clone(),
+            writer: self.writer.clone(),
+            clock: self.clock.clone(),
+        };
+        let rex_enabled = self.rex_enabled;
+        Box::pin(async move {
+            terminals
+                .approval_outcome(
+                    &target,
+                    &prompt,
+                    rex_enabled,
+                    APPROVAL_TIER_WRITE_BUDGET,
+                    on_before_write,
+                )
+                .await
+        })
+    }
+}
+
+pub(super) struct ApprovalNoticeAssembly {
+    pub(super) machine: Option<MachineId>,
+    pub(super) credentials: NoticeCredentials,
+    pub(super) codex_route: Arc<dyn CodexHostTextRoute>,
+    pub(super) codex_endpoint: EndpointRef,
+    pub(super) claude_sessions: Arc<ClaudeCodeSessionRegistry>,
+    pub(super) claude_writer: Arc<dyn ClaudePeerMessageWriter>,
+    pub(super) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
+    pub(super) provider_store: Option<Weak<Mutex<ProviderOperationStore>>>,
+    pub(super) ownership: Option<Arc<dyn LiveSessionOwnershipCheck>>,
+    pub(super) fallback: Option<Arc<dyn FallbackNudgePort>>,
+    pub(super) clock: Arc<dyn RuntimeClock>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) pauses: Option<Arc<dyn crate::NoticeDeliveryPauses>>,
+}
 
 #[derive(Clone)]
 pub(crate) struct CompositeApprovalNoticeDeliveryPort {
@@ -70,8 +140,8 @@ pub(crate) struct CompositeApprovalNoticeDeliveryPort {
     machine: Option<MachineId>,
     lookup: Lookup,
     managed: Option<Arc<dyn ManagedApprovalNoticePort>>,
-    claude: TerminalTier,
-    codex: Tier,
+    claude: Arc<dyn TerminalApprovalTier>,
+    codex: CodexTier,
     fallback: Option<Arc<dyn FallbackNudgePort>>,
     clock: Arc<dyn RuntimeClock>,
 }
@@ -98,241 +168,75 @@ fn credentials_lookup(credentials: NoticeCredentials) -> Lookup {
     })
 }
 
-fn wrap_answer_tier_as_terminal(tier: Tier) -> TerminalTier {
-    Arc::new(move |machine, target, prompt| {
-        let future = tier(machine, target, prompt);
-        Box::pin(async move {
-            match future.await {
-                Answer::NotHere => TerminalApprovalOutcome::NotHere,
-                answer @ (Answer::Received | Answer::Kept | Answer::NotKnown | Answer::Failed) => {
-                    TerminalApprovalOutcome::Answered(answer)
-                }
-            }
-        })
-    })
+async fn run_terminal_tier(
+    machine: &MachineId,
+    target: &SessionRef,
+    prompt: &str,
+    claude: &Arc<dyn TerminalApprovalTier>,
+    submission: &mut Submission,
+) -> TerminalApprovalOutcome {
+    claude
+        .deliver(
+            machine,
+            target.clone(),
+            prompt.to_owned(),
+            Box::new(|| submission.submitting()),
+        )
+        .await
 }
 
-/// Shared awake-tier step used by both `deliver_notice` and `offer_awake_tiers` so their
-/// order and program filter can never diverge: Claude terminal first, then Codex (only when
-/// the saved record does not name another program).
-async fn try_awake_tiers(
+async fn run_codex_tier(
     machine: &MachineId,
-    resolved: &ResolvedNoticeTarget,
+    target: &SessionRef,
     prompt: &str,
-    claude: &TerminalTier,
-    codex: &Tier,
+    codex: &CodexTier,
     submission: &mut Submission,
     clock: &dyn RuntimeClock,
 ) -> TerminalApprovalOutcome {
     submission.submitting();
-    let claude_write = claude(machine, resolved.target.clone(), prompt.to_owned());
-    let claude_outcome = timeout(clock, APPROVAL_TIER_WRITE_BUDGET, claude_write)
-        .await
-        .unwrap_or(TerminalApprovalOutcome::Answered(Answer::NotKnown));
-    match claude_outcome {
-        TerminalApprovalOutcome::NotHere => {}
-        outcome @ (TerminalApprovalOutcome::FallbackNudge
-        | TerminalApprovalOutcome::Answered(_)) => return outcome,
-    }
-
-    let can_be_codex = matches!(
-        resolved.program,
-        None | Some(StoredCredentialHarness::Codex)
-    );
-    if !can_be_codex {
-        return TerminalApprovalOutcome::NotHere;
-    }
-
-    submission.submitting();
-    let codex_write = codex(machine, resolved.target.clone(), prompt.to_owned());
-    let codex_answer = timeout(clock, APPROVAL_TIER_WRITE_BUDGET, codex_write)
+    let write = codex(machine, target.clone(), prompt.to_owned());
+    let answer = timeout(clock, APPROVAL_TIER_WRITE_BUDGET, write)
         .await
         .unwrap_or(Answer::NotKnown);
-    if codex_answer != Answer::NotHere {
-        return TerminalApprovalOutcome::Answered(codex_answer);
+    if answer == Answer::NotHere {
+        TerminalApprovalOutcome::NotHere
+    } else {
+        TerminalApprovalOutcome::Answered(answer)
     }
-    TerminalApprovalOutcome::NotHere
 }
 
-struct CompositeWakeBridge {
-    supervisor: Arc<ExternalProviderSupervisor>,
-    store: Weak<Mutex<ProviderOperationStore>>,
-    ownership: Arc<dyn LiveSessionOwnershipCheck>,
-    book: NoticeBook,
-    machine: Option<MachineId>,
-    lookup: Lookup,
-    claude: TerminalTier,
-    codex: Tier,
-    fallback: Option<Arc<dyn FallbackNudgePort>>,
-    clock: Arc<dyn RuntimeClock>,
-}
-
-impl ApprovalNoticeWakePort for CompositeWakeBridge {
-    fn check_saved_state(
-        &self,
-        target: &ProviderSessionRef,
-    ) -> BoxFuture<'static, WakeSavedStateCheck> {
-        let supervisor = self.supervisor.clone();
-        let store = self.store.clone();
-        let target = target.clone();
-        Box::pin(async move {
-            let Some(store) = store.upgrade() else {
-                return WakeSavedStateCheck::Unreadable;
-            };
-            match store.lock().await.session_record(&target).await {
-                Ok(Some(_)) => {}
-                Ok(None) => return WakeSavedStateCheck::MissingRecord,
-                Err(_) => return WakeSavedStateCheck::Unreadable,
-            }
-            let session_id = String::from(target.session_id.clone());
-            match saved_session_desired_state(&supervisor, &store, &session_id).await {
-                Ok(Some(state)) => match state.authorize(SavedSessionCommand::Wake) {
-                    Ok(()) => WakeSavedStateCheck::Open,
-                    Err(_) => WakeSavedStateCheck::ClosedOrArchived,
-                },
-                Ok(None) => WakeSavedStateCheck::MissingRecord,
-                Err(_) => WakeSavedStateCheck::Unreadable,
-            }
-        })
-    }
-
-    fn load_session(&self, target: &ProviderSessionRef) -> BoxFuture<'static, WakeSessionLoad> {
-        let supervisor = self.supervisor.clone();
-        let store = self.store.clone();
-        let ownership = self.ownership.clone();
-        let target = target.clone();
-        Box::pin(async move {
-            let Some(store) = store.upgrade() else {
-                return WakeSessionLoad::FailedForNow;
-            };
-            match ensure_provider_session_loaded(
-                &supervisor,
-                &store,
-                ownership.as_ref(),
-                &target,
-                LoadPolicy::MayLoad,
-            )
-            .await
-            {
-                ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => {
-                    WakeSessionLoad::Loaded
-                }
-                ProviderSessionLoadOutcome::LiveElsewhere => WakeSessionLoad::LiveElsewhere,
-                ProviderSessionLoadOutcome::MissingRecord => {
-                    WakeSessionLoad::GoneForGood("missing_record")
-                }
-                ProviderSessionLoadOutcome::UnsupportedLoad => {
-                    WakeSessionLoad::GoneForGood("unsupported_load")
-                }
-                ProviderSessionLoadOutcome::Rejected {
-                    reason: ProviderSessionLoadRejection::SessionNotFound { .. },
-                    ..
-                } => WakeSessionLoad::GoneForGood("session_not_found"),
-                ProviderSessionLoadOutcome::ClosedWhileLoading { .. } => {
-                    WakeSessionLoad::GoneForGood("closed_while_loading")
-                }
-                ProviderSessionLoadOutcome::NotLoaded
-                | ProviderSessionLoadOutcome::Unavailable { .. }
-                | ProviderSessionLoadOutcome::Rejected {
-                    reason: ProviderSessionLoadRejection::ProviderRejected { .. },
-                    ..
-                } => WakeSessionLoad::FailedForNow,
-            }
-        })
-    }
-
-    fn offer_awake_tiers(
-        &self,
-        session: CentralSessionId,
-        request_id: ApprovalRequestId,
-    ) -> BoxFuture<'static, AwakeTierOfferOutcome> {
-        let book = self.book.clone();
-        let machine = self.machine.clone();
-        let lookup = self.lookup.clone();
-        let claude = self.claude.clone();
-        let codex = self.codex.clone();
-        let clock = self.clock.clone();
-        Box::pin(async move {
-            let Ok(Some(resolved)) = lookup(session.clone()).await else {
-                return AwakeTierOfferOutcome::NotSettled;
-            };
-            let Some(machine) = machine.as_ref() else {
-                return AwakeTierOfferOutcome::NotSettled;
-            };
-            if &resolved.target.machine_id != machine {
-                return AwakeTierOfferOutcome::NotSettled;
-            }
-            let mut submission = match book.claim(&session, &request_id, clock.as_ref()).await {
-                Ok(submission) => submission,
-                Err(Answer::Received | Answer::NotKnown) => {
-                    return AwakeTierOfferOutcome::Settled;
-                }
-                Err(Answer::NotHere | Answer::Kept | Answer::Failed) => {
-                    return AwakeTierOfferOutcome::NotSettled;
-                }
-            };
-            let prompt = single_notice_prompt(&request_id);
-            match try_awake_tiers(
-                machine,
-                &resolved,
-                &prompt,
-                &claude,
-                &codex,
-                &mut submission,
-                clock.as_ref(),
-            )
-            .await
-            {
-                TerminalApprovalOutcome::Answered(answer) => {
-                    let settled = submission.finish(answer);
-                    if matches!(settled, Answer::Received | Answer::NotKnown) {
-                        AwakeTierOfferOutcome::Settled
-                    } else {
-                        AwakeTierOfferOutcome::NotSettled
-                    }
-                }
-                TerminalApprovalOutcome::FallbackNudge => {
-                    submission.prevented();
-                    let _ = submission.finish(Answer::NotHere);
-                    AwakeTierOfferOutcome::FallbackNudge
-                }
+/// Shared awake-tier step used by both `deliver_notice` and `offer_awake_tiers` so their
+/// program routing and order can never diverge.
+async fn try_awake_tiers(
+    machine: &MachineId,
+    resolved: &ResolvedNoticeTarget,
+    prompt: &str,
+    claude: &Arc<dyn TerminalApprovalTier>,
+    codex: &CodexTier,
+    submission: &mut Submission,
+    clock: &dyn RuntimeClock,
+) -> TerminalApprovalOutcome {
+    match resolved.program {
+        Some(StoredCredentialHarness::Claude) => {
+            run_terminal_tier(machine, &resolved.target, prompt, claude, submission).await
+        }
+        Some(StoredCredentialHarness::Codex) => {
+            run_codex_tier(machine, &resolved.target, prompt, codex, submission, clock).await
+        }
+        Some(StoredCredentialHarness::Cursor | StoredCredentialHarness::Antigravity) => {
+            TerminalApprovalOutcome::NotHere
+        }
+        None => {
+            match run_terminal_tier(machine, &resolved.target, prompt, claude, submission).await {
                 TerminalApprovalOutcome::NotHere => {
-                    submission.prevented();
-                    let _ = submission.finish(Answer::NotHere);
-                    AwakeTierOfferOutcome::NotSettled
+                    run_codex_tier(machine, &resolved.target, prompt, codex, submission, clock)
+                        .await
                 }
+                outcome @ (TerminalApprovalOutcome::LookupUnavailable
+                | TerminalApprovalOutcome::FallbackNudge
+                | TerminalApprovalOutcome::Answered(_)) => outcome,
             }
-        })
-    }
-
-    fn enqueue_fallback(
-        &self,
-        session: CentralSessionId,
-        request_ids: Vec<ApprovalRequestId>,
-    ) -> BoxFuture<'static, ()> {
-        let fallback = self.fallback.clone();
-        let machine = self.machine.clone();
-        let lookup = self.lookup.clone();
-        Box::pin(async move {
-            if request_ids.is_empty() {
-                return;
-            }
-            let (Some(port), Some(machine)) = (fallback, machine) else {
-                return;
-            };
-            let Ok(Some(resolved)) = lookup(session).await else {
-                return;
-            };
-            if resolved.target.machine_id != machine {
-                return;
-            }
-            port.enqueue_waiting(WaitingFallbackBatch {
-                target: resolved.target,
-                payload: WaitingFallbackPayload::ApprovalNotice {
-                    approval_ids: request_ids,
-                },
-            });
-        })
+        }
     }
 }
 
@@ -342,46 +246,95 @@ impl CompositeApprovalNoticeDeliveryPort {
         credentials: NoticeCredentials,
         push: Arc<HostPushDelivery>,
     ) -> Self {
+        Self::assemble(ApprovalNoticeAssembly {
+            machine,
+            credentials,
+            codex_route: push.codex_route(),
+            codex_endpoint: push.routes.codex_endpoint.clone(),
+            claude_sessions: push.claude_sessions.clone(),
+            claude_writer: push.routes.claude_peer_socket.clone(),
+            provider_supervisor: push.provider_supervisor.clone(),
+            provider_store: push.provider_store.clone(),
+            ownership: push.ownership.clone(),
+            fallback: push.fallback.clone(),
+            clock: push.clock.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            pauses: None,
+        })
+    }
+
+    pub(super) fn assemble(assembly: ApprovalNoticeAssembly) -> Self {
         let book = NoticeBook::default();
-        let lookup = credentials_lookup(credentials.clone());
-        let native = push.clone();
-        let peer = push.clone();
-        let codex: Tier = Arc::new(move |machine, target, prompt| {
+        let lookup = credentials_lookup(assembly.credentials.clone());
+        let codex_route = assembly.codex_route;
+        let codex_endpoint = assembly.codex_endpoint;
+        let codex_clock = assembly.clock.clone();
+        let codex: CodexTier = Arc::new(move |machine, target, prompt| {
             let adapter = CodexAppServerNoticeAdapter::new(
-                native.codex_route(),
-                native.routes.codex_endpoint.clone(),
+                codex_route.clone(),
+                codex_endpoint.clone(),
                 machine.clone(),
-                native.clock.clone(),
+                codex_clock.clone(),
             );
             Box::pin(async move { adapter.approval(&target, prompt).await })
         });
-        let claude: TerminalTier = Arc::new(move |machine, target, prompt| {
-            let terminals = peer.claude_terminals(machine);
-            let enabled = peer.fallback.is_some();
-            Box::pin(async move { terminals.approval_outcome(&target, &prompt, enabled).await })
+        let claude: Arc<dyn TerminalApprovalTier> = Arc::new(RealClaudeTerminalTier {
+            registry: assembly.claude_sessions.clone(),
+            writer: assembly.claude_writer.clone(),
+            rex_enabled: assembly.fallback.is_some(),
+            clock: assembly.clock.clone(),
         });
-        let fallback = push.fallback.clone();
-        let clock = push.clock.clone();
-        let managed = push.provider_supervisor.as_ref().map(|supervisor| {
-            let wake = push
+        let check_registry = assembly.claude_sessions;
+        let check_writer = assembly.claude_writer;
+        let check_clock = assembly.clock.clone();
+        let claude_check: TerminalCheck = Arc::new(move |machine, target| {
+            let terminals = ClaudePeerTerminals {
+                machine: machine.clone(),
+                registry: check_registry.clone(),
+                writer: check_writer.clone(),
+                clock: check_clock.clone(),
+            };
+            Box::pin(async move {
+                terminals
+                    .check_before_load(&target, APPROVAL_TIER_WRITE_BUDGET)
+                    .await
+            })
+        });
+        let fallback = assembly.fallback;
+        let clock = assembly.clock;
+        let machine = assembly.machine;
+        let managed = assembly.provider_supervisor.map(|supervisor| {
+            let wake = assembly
                 .provider_store
-                .as_ref()
-                .zip(push.ownership.as_ref())
+                .zip(assembly.ownership)
                 .map(|(store, ownership)| {
                     Arc::new(CompositeWakeBridge {
                         supervisor: supervisor.clone(),
-                        store: store.clone(),
-                        ownership: ownership.clone(),
+                        store,
+                        ownership,
                         book: book.clone(),
                         machine: machine.clone(),
                         lookup: lookup.clone(),
                         claude: claude.clone(),
+                        claude_check: claude_check.clone(),
                         codex: codex.clone(),
                         fallback: fallback.clone(),
                         clock: clock.clone(),
                     }) as Arc<dyn ApprovalNoticeWakePort>
                 });
-            supervisor.approval_notice_delivery_port(credentials.clone(), book.clone(), wake)
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                supervisor.approval_notice_delivery_port_with_wake_and_pauses(
+                    assembly.credentials,
+                    book.clone(),
+                    wake,
+                    assembly.pauses,
+                )
+            }
+            #[cfg(not(any(test, feature = "test-support")))]
+            {
+                supervisor.approval_notice_delivery_port(assembly.credentials, book.clone(), wake)
+            }
         });
         Self {
             book,
@@ -394,118 +347,6 @@ impl CompositeApprovalNoticeDeliveryPort {
             clock,
         }
     }
-}
-
-/// Wraps a real `CodexAppServerDeliveryRoute` behind the real `CodexAppServerNoticeAdapter`
-/// for integration tests.
-#[cfg(any(test, feature = "test-support"))]
-pub fn codex_approval_notice_tier_for_test(
-    route: Arc<collaboration_runtime::CodexAppServerDeliveryRoute>,
-    codex_endpoint: collaboration_protocol::EndpointRef,
-    clock: Arc<dyn RuntimeClock>,
-) -> ApprovalNoticeTier {
-    Arc::new(move |machine, target, prompt| {
-        let adapter = CodexAppServerNoticeAdapter::new(
-            route.clone(),
-            codex_endpoint.clone(),
-            machine.clone(),
-            clock.clone(),
-        );
-        Box::pin(async move { adapter.approval(&target, prompt).await })
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn default_real_codex_tier_for_test(clock: Arc<dyn RuntimeClock>) -> Tier {
-    let Ok(service_id) = collaboration_protocol::UuidIdentity::try_from(
-        "00000000-0000-4000-8000-000000000001".to_owned(),
-    ) else {
-        return Arc::new(|_, _, _| Box::pin(std::future::ready(Answer::Failed)));
-    };
-    let Ok(endpoint_id) = collaboration_protocol::EndpointId::try_from("codex-local".to_owned())
-    else {
-        return Arc::new(|_, _, _| Box::pin(std::future::ready(Answer::Failed)));
-    };
-    let endpoint = collaboration_protocol::EndpointRef {
-        service_id: service_id.clone(),
-        endpoint_id,
-    };
-    let directory = collaboration_runtime::EndpointDirectory::new(service_id.clone());
-    let route = Arc::new(collaboration_runtime::CodexAppServerDeliveryRoute::new(
-        service_id,
-        directory,
-        collaboration_runtime::NativeControlBackend {
-            endpoint: endpoint.clone(),
-            gate: collaboration_runtime::NativeGenerationGate::default(),
-            codex_home: std::path::PathBuf::new(),
-        },
-        Arc::new(collaboration_runtime::UnmaterializedThreadHolder::new()),
-    ));
-    codex_approval_notice_tier_for_test(route, endpoint, clock)
-}
-
-/// Inputs for composing the real composite approval-notice port in integration tests.
-#[cfg(any(test, feature = "test-support"))]
-pub struct CompositeApprovalNoticeTestConfig {
-    pub machine: MachineId,
-    pub credentials: NoticeCredentials,
-    pub supervisor: Arc<ExternalProviderSupervisor>,
-    pub store: Weak<Mutex<ProviderOperationStore>>,
-    pub ownership: Arc<dyn LiveSessionOwnershipCheck>,
-    pub pauses: Option<Arc<dyn crate::NoticeDeliveryPauses>>,
-    /// Defaults to the real `CodexAppServerNoticeAdapter` over an unactivated
-    /// `CodexAppServerDeliveryRoute` (no Codex app-server running).
-    pub codex: Option<ApprovalNoticeTier>,
-    pub claude: Option<ApprovalNoticeTier>,
-    pub fallback: Option<Arc<dyn FallbackNudgePort>>,
-}
-
-/// Builds the real `CompositeApprovalNoticeDeliveryPort` (awake tiers first: managed live run,
-/// Claude terminal, then Codex for Codex sessions; then managed wake over the shared loader
-/// and `Weak` provider store) for integration tests.
-#[cfg(any(test, feature = "test-support"))]
-pub fn composite_approval_notice_delivery_port_for_test(
-    config: CompositeApprovalNoticeTestConfig,
-) -> Arc<dyn ApprovalNoticeDeliveryPort> {
-    let book = NoticeBook::default();
-    let lookup = credentials_lookup(config.credentials.clone());
-    let clock = config.supervisor.clock();
-    let not_here: Tier = Arc::new(|_, _, _| Box::pin(std::future::ready(Answer::NotHere)));
-    let codex = config
-        .codex
-        .unwrap_or_else(|| default_real_codex_tier_for_test(clock.clone()));
-    let claude = wrap_answer_tier_as_terminal(config.claude.unwrap_or(not_here));
-    let machine = Some(config.machine);
-    let wake: Arc<dyn ApprovalNoticeWakePort> = Arc::new(CompositeWakeBridge {
-        supervisor: config.supervisor.clone(),
-        store: config.store,
-        ownership: config.ownership,
-        book: book.clone(),
-        machine: machine.clone(),
-        lookup: lookup.clone(),
-        claude: claude.clone(),
-        codex: codex.clone(),
-        fallback: config.fallback.clone(),
-        clock: clock.clone(),
-    });
-    let managed = config
-        .supervisor
-        .approval_notice_delivery_port_with_wake_and_pauses(
-            config.credentials,
-            book.clone(),
-            Some(wake),
-            config.pauses,
-        );
-    Arc::new(CompositeApprovalNoticeDeliveryPort {
-        book,
-        machine,
-        lookup,
-        managed: Some(managed),
-        claude,
-        codex,
-        fallback: config.fallback,
-        clock,
-    })
 }
 
 impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
@@ -554,19 +395,27 @@ impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
                 routes.clock.as_ref(),
             )
             .await;
-            let skip_wake = match awake {
+            let (wake_mode, lookup_unavailable) = match awake {
                 TerminalApprovalOutcome::Answered(answer) => return submission.finish(answer),
-                TerminalApprovalOutcome::FallbackNudge => true,
-                TerminalApprovalOutcome::NotHere => false,
+                TerminalApprovalOutcome::FallbackNudge => (None, false),
+                TerminalApprovalOutcome::LookupUnavailable => {
+                    (Some(WakeStartMode::WaitAfterTransientLookup), true)
+                }
+                TerminalApprovalOutcome::NotHere => (Some(WakeStartMode::LoadNow), false),
             };
             submission.prevented();
-            if !skip_wake && let Some(managed) = &routes.managed {
+            if let Some(mode) = wake_mode
+                && let Some(managed) = &routes.managed
+            {
                 let woken = managed
-                    .wake_if_managed(session.clone(), request_id.clone())
+                    .wake_if_managed(session.clone(), request_id.clone(), mode)
                     .await;
                 if woken != Answer::NotHere {
                     return submission.finish(woken);
                 }
+            }
+            if lookup_unavailable {
+                return submission.finish(Answer::Failed);
             }
             if let Some(port) = routes.fallback {
                 port.enqueue_waiting(WaitingFallbackBatch {
@@ -580,6 +429,15 @@ impl ApprovalNoticeDeliveryPort for CompositeApprovalNoticeDeliveryPort {
         })
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "composite_approval_notice_test_assembly.rs"]
+mod test_assembly;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_assembly::{
+    CompositeApprovalNoticeTestConfig, attach_single_antigravity_profile_for_test,
+    composite_approval_notice_delivery_port_for_test,
+};
 
 #[cfg(test)]
 #[path = "composite_approval_notice_delivery_test.rs"]

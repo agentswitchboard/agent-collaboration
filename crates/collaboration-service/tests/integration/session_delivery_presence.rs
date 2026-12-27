@@ -217,7 +217,9 @@ async fn codex_presence_reads_status_and_never_mutates_the_thread()
     );
     assert_eq!(
         fixture.route.presence(&fixture.target).await?,
-        RoutePresence::NotFound
+        RoutePresence::NotFound {
+            reason: "Codex thread is missing".to_owned(),
+        }
     );
     server.await??;
 

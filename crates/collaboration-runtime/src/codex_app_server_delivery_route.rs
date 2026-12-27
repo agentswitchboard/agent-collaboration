@@ -355,7 +355,9 @@ impl CodexAppServerDeliveryRoute {
             Ok(_) => RoutePresence::Unreachable {
                 reason: "Codex thread status is unavailable".to_owned(),
             },
-            Err(NativeThreadStatusReadError::Missing) => RoutePresence::NotFound,
+            Err(NativeThreadStatusReadError::Missing) => RoutePresence::NotFound {
+                reason: "Codex thread is missing".to_owned(),
+            },
             Err(
                 NativeThreadStatusReadError::Rejected { .. }
                 | NativeThreadStatusReadError::LocalRejection(_)
