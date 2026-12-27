@@ -4,9 +4,11 @@
 use std::sync::Arc;
 
 use central_link_protocol::WorkLinkEnrollment;
-use collaboration_protocol::{EndpointId, EndpointRef, McpEndpoint, SessionId, SessionRef};
+use collaboration_protocol::{
+    EndpointId, EndpointRef, McpEndpoint, OperationId, SessionId, SessionRef,
+};
 use collaboration_service::SessionMcpTokenRegistry;
-use futures_util::future::BoxFuture;
+use futures_util::{FutureExt as _, future::BoxFuture};
 use reqwest::{
     StatusCode,
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST},
@@ -69,7 +71,7 @@ impl ConnectorPortal for AskedByNobody {
     }
 }
 
-async fn status(api: &ServedApi, headers: &[(&str, &str)], message: &Value) -> StatusCode {
+async fn post(api: &ServedApi, headers: &[(&str, &str)], message: &Value) -> reqwest::Response {
     let mut request = reqwest::Client::new()
         .post(api.url(McpEndpoint::Connectors))
         .header(CONTENT_TYPE, "application/json")
@@ -79,7 +81,24 @@ async fn status(api: &ServedApi, headers: &[(&str, &str)], message: &Value) -> S
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    request.send().await.expect("answer").status()
+    request.send().await.expect("answer")
+}
+
+async fn status(api: &ServedApi, headers: &[(&str, &str)], message: &Value) -> StatusCode {
+    post(api, headers, message).await.status()
+}
+
+/// A relay behind which nobody may be asked.
+fn relay_asking_nobody() -> ConnectorRelay {
+    ConnectorRelay::new(ConnectorRelayPorts {
+        sessions: Arc::new(AskedByNobody),
+        machine_tokens: Arc::new(AskedByNobody),
+        session_tokens: Arc::new(AskedByNobody),
+        portal: Arc::new(AskedByNobody),
+        clock: Arc::new(router_clock::ManualClock::new(
+            "2026-12-27T00:00:00Z".parse().expect("time"),
+        )),
+    })
 }
 
 #[tokio::test]
@@ -100,15 +119,7 @@ async fn an_admitted_chat_without_its_token_reaches_no_connector_plain_or_proxie
     registry.admit_interactive_chat(&chat);
     let mut config = api_config(test_identity().build(), directory.path());
     config.mcp_token_authenticator = Some(registry);
-    config.connectors = Some(ConnectorRelay::new(ConnectorRelayPorts {
-        sessions: Arc::new(AskedByNobody),
-        machine_tokens: Arc::new(AskedByNobody),
-        session_tokens: Arc::new(AskedByNobody),
-        portal: Arc::new(AskedByNobody),
-        clock: Arc::new(router_clock::ManualClock::new(
-            "2026-12-27T00:00:00Z".parse().expect("time"),
-        )),
-    }));
+    config.connectors = Some(relay_asking_nobody());
     let authority = crate::ProxyAuthority::new(
         "router.tailnet.ts.net".to_owned(),
         8443.try_into().expect("port"),
@@ -172,4 +183,63 @@ async fn an_admitted_chat_without_its_token_reaches_no_connector_plain_or_proxie
     config.shutdown.cancel();
     plain.stop().await;
     proxied.stop().await;
+}
+
+/// A program asks for the tools while its session is still being created. Antigravity waits
+/// for that answer inside `session/new`, and the token is bound only after it, so discovery
+/// cannot wait. The three tools are the same in every workspace. A call waits.
+#[tokio::test]
+async fn a_token_that_waits_for_its_session_discovers_the_tools_and_calls_none() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let endpoint = EndpointRef {
+        service_id: TEST_SERVICE_ID.to_owned().try_into().expect("service"),
+        endpoint_id: EndpointId::try_from("claude-local".to_owned()).expect("endpoint"),
+    };
+    let token = registry
+        .mint_pending(endpoint, OperationId::generate(), None)
+        .expect("token");
+    let bearer = format!("Bearer {}", token.bearer_token());
+    let mut config = api_config(test_identity().build(), directory.path());
+    config.mcp_token_authenticator = Some(registry.clone());
+    config.connectors = Some(relay_asking_nobody());
+    let api = ServedApi::tcp(&config).await;
+    let own = [(AUTHORIZATION.as_str(), bearer.as_str())];
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+    let initialize = json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {
+        "protocolVersion": TEST_PROTOCOL_VERSION, "capabilities": {},
+        "clientInfo": {"name": "agent", "version": "1"}
+    }});
+    let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "call_tool", "arguments": {"name": "tracker__read"}
+    }});
+    let ping = json!({"jsonrpc": "2.0", "id": 4, "method": "ping"});
+
+    let mut called = post(&api, &own, &call).await;
+    for discovery in [&initialize, &list] {
+        assert_eq!(status(&api, &own, discovery).await, StatusCode::OK);
+    }
+    assert!(called.chunk().now_or_never().is_none(), "the call waits");
+    registry.revoke_pending(&token.handle());
+
+    // The create failed: the waiting call ends without anybody being asked for it.
+    let mut answer = String::new();
+    while let Some(part) = called.chunk().await.expect("answer") {
+        answer.push_str(&String::from_utf8_lossy(&part));
+    }
+    let message = answer.split_once("data: ").expect("one message").1;
+    let message: Value = serde_json::from_str(message.trim()).expect("JSON");
+    assert!(
+        message.get("error").is_some() || message["result"]["isError"] == true,
+        "{message}"
+    );
+    for message in [&initialize, &list, &call, &ping] {
+        assert_eq!(
+            status(&api, &own, message).await,
+            StatusCode::UNAUTHORIZED,
+            "{message}"
+        );
+    }
+    config.shutdown.cancel();
+    api.stop().await;
 }
