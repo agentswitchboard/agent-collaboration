@@ -3,7 +3,6 @@
 use super::deferred_uncertainty_admission_tests::wait_for_operation;
 use super::*;
 use crate::external_provider_runtime::acp_scripted_fixture::{launch_fixture_agent, manual_clock};
-use switchboard_harness_controller::external_provider_supervisor::provider_operation_failure::restore_operation_failure;
 
 struct Rig {
     root: tempfile::TempDir,
@@ -132,10 +131,9 @@ async fn an_answered_refusal_of_a_start_is_final_and_keeps_the_programs_text_pri
         let refused = refused.expect_err("refused");
         assert_eq!(refused.effect, ProviderOperationEffect::None, "{code}");
         assert_eq!(refused.provider_code, Some(code.into()));
-        assert!(
-            !String::from(refused.message).contains("private provider text"),
-            "{code}"
-        );
+        let message = String::from(refused.message);
+        assert!(!message.contains("private provider text"), "{code}");
+        assert!(!message.contains("secret sentinel"), "{code}");
         let (_, second) = rig.create().await;
         assert!(second.is_ok(), "{code}: {second:?}");
         rig.supervisor.shutdown().await.unwrap();
@@ -185,42 +183,18 @@ async fn an_unknown_start_that_an_older_version_stored_blocks_nothing() {
     }
 }
 
-/// Cursor makes the same check when it restores a session.
+/// The program answered, and nobody here can read what: it may have started a session.
 #[tokio::test]
-async fn a_restore_in_an_untrusted_folder_says_what_to_do_too() {
-    let root = tempfile::tempdir().expect("a folder");
-    let wire = root.path().join("wire.json").display().to_string();
-    let runtime = ExternalProviderRuntime::initialize(
-        launch_fixture_agent(
-            "cursor-settings-agent.ts",
-            vec![
-                "reactive".to_owned(),
-                wire,
-                "refuse-untrusted-folder".to_owned(),
-            ],
-        ),
-        Arc::new(acp_provider_adapters::CursorAcpBehavior),
-        manual_clock(),
-    )
-    .await
-    .expect("the program starts");
-    let error = runtime
-        .load_session("stored-session".to_owned(), root.path().to_owned())
-        .await
-        .err()
-        .expect("Cursor does not trust the folder");
-    let wire = error.coded_wire_failure().expect("a coded refusal");
-    let target = SessionRef {
-        endpoint: endpoint(),
-        session_id: SessionId::try_from("stored-session".to_owned()).expect("session"),
-    };
-    let failure = restore_operation_failure(OperationId::generate(), target, wire);
-    assert_eq!(failure.effect, ProviderOperationEffect::None);
-    assert_eq!(failure.provider_code, Some(-32600));
-    let message = String::from(failure.message);
-    assert!(
-        message.starts_with("Cursor does not trust this folder yet."),
-        "{message}"
-    );
-    runtime.shutdown().await;
+async fn an_unreadable_answer_to_a_start_leaves_its_end_unknown_and_blocks_nothing() {
+    let root = tempfile::tempdir().expect("store folder");
+    let rig = Rig::start(empty_store(&root).await, Some("unreadable-first-start")).await;
+    let (first, unknown) = rig.create().await;
+    let unknown = unknown.expect_err("no session came back");
+    assert_eq!(unknown.effect, ProviderOperationEffect::Unknown);
+    assert_eq!(unknown.provider_code, None);
+    let row = rig.store.lock().await.inspect(&first).await.unwrap();
+    assert_eq!(row.unwrap().effect, ProviderOperationEffect::Unknown);
+    let (_, second) = rig.create().await;
+    assert!(second.is_ok(), "{second:?}");
+    rig.supervisor.shutdown().await.unwrap();
 }

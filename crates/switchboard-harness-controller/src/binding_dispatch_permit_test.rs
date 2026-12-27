@@ -167,7 +167,10 @@ fn an_unknown_start_blocks_nothing_in_any_history() {
         "unreadable row",
         "unknown prompt blocks",
         "settled prompt",
-        "restore",
+        "ended restore",
+        "running restore blocks",
+        "close or cancel blocks",
+        "recorded live",
     ]);
     hegel::Hegel::new(|case| {
         let identity = test_identity();
@@ -182,12 +185,12 @@ fn an_unknown_start_blocks_nothing_in_any_history() {
         cell.identity.set(identity.clone()).unwrap();
         let fresh = Mutex::new(BindingOutcomes::default());
         assert!(cell.outcomes.set(fresh).is_ok());
-        let mut prompts = Vec::<(OperationId, usize)>::new();
+        let mut blocking = Vec::<(OperationId, usize)>::new();
         for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(24)) {
             let operation = OperationId::generate();
             let index = usize::from(case.draw(gs::integers::<u8>().max_value(2)));
             let session = &sessions[index];
-            match case.draw(gs::integers::<u8>().max_value(5)) {
+            match case.draw(gs::integers::<u8>().max_value(7)) {
                 0..=2 => {
                     let known_session = case.draw(gs::booleans()).then_some(session);
                     let mut row = row_of(
@@ -203,8 +206,18 @@ fn an_unknown_start_blocks_nothing_in_any_history() {
                         row.antigravity_account_id = Some(uuid::Uuid::now_v7());
                         reach.mark("start with an account");
                     }
-                    if case.draw(gs::booleans()) {
+                    let how = case.draw(gs::integers::<u8>().max_value(2));
+                    if how == 0 {
                         cell.refresh_durable_row(&row, None);
+                    } else if how == 1 {
+                        lock(cell.outcomes.get().unwrap()).record_scoped_unknown(
+                            operation.clone(),
+                            Kind::ConversationCreate,
+                            row.target,
+                            row.antigravity_account_id,
+                            UnknownRecovery::Blocks,
+                        );
+                        reach.mark("recorded live");
                     } else {
                         let lost = Err(SessionStoreError::InvalidRecord);
                         let kind = Some(Kind::ConversationCreate);
@@ -223,19 +236,31 @@ fn an_unknown_start_blocks_nothing_in_any_history() {
                         cell.refresh_durable_row(&row, None);
                         reach.mark("settled prompt");
                     } else {
-                        prompts.push((operation, index));
+                        blocking.push((operation, index));
                     }
                 }
-                _ => {
-                    let mut row = row_of(
-                        &operation,
-                        Kind::ConversationLoad,
-                        Some(session),
-                        identity.clone(),
-                    );
-                    row.stage = ProviderOperationStage::Terminal;
+                5 => {
+                    let load = Kind::ConversationLoad;
+                    let mut row = row_of(&operation, load, Some(session), identity.clone());
+                    if case.draw(gs::booleans()) {
+                        row.stage = ProviderOperationStage::Terminal;
+                        reach.mark("ended restore");
+                    } else {
+                        blocking.push((operation, index));
+                        reach.mark("running restore blocks");
+                    }
                     cell.refresh_durable_row(&row, None);
-                    reach.mark("restore");
+                }
+                _ => {
+                    let kind = if case.draw(gs::booleans()) {
+                        Kind::ConversationClose
+                    } else {
+                        Kind::ConversationCancel
+                    };
+                    let row = row_of(&operation, kind, Some(session), identity.clone());
+                    cell.refresh_durable_row(&row, None);
+                    blocking.push((operation, index));
+                    reach.mark("close or cancel blocks");
                 }
             }
             let outcomes = lock(cell.outcomes.get().unwrap());
@@ -244,7 +269,7 @@ fn an_unknown_start_blocks_nothing_in_any_history() {
                 assert_eq!(of_a_start, Vec::new());
             }
             for (index, session) in sessions.iter().enumerate() {
-                let mut expected: Vec<_> = prompts
+                let mut expected: Vec<_> = blocking
                     .iter()
                     .filter(|(_, of)| *of == index)
                     .map(|(operation, _)| operation.clone())

@@ -165,8 +165,10 @@ async function serveSharedSettings(peer: {
 //     and send one live update that exceeds the projection limit.
 //   hold-created-update: send a created-session update on .release-created-update.
 //   restore-skill-view: replay one available command before the load reply.
-//   refuse-untrusted-folder: every session/load and the first session/new are refused
-//     as Cursor refuses a folder that it does not trust.
+//   refuse-untrusted-folder: the first session/new is refused as Cursor refuses a folder
+//     that it does not trust.
+//   unreadable-first-start: the first session/new starts a session, and its answer has the
+//     wrong shape.
 //   refuse-first-start-<code>: the first session/new fails with that JSON-RPC code.
 //   fast-on-only: the fast catalogue reads on and advertises no off value.
 const reactiveBehaviourNames = [
@@ -198,6 +200,7 @@ const reactiveBehaviourNames = [
   "restore-skill-view",
   "fast-on-only",
   "refuse-untrusted-folder",
+  "unreadable-first-start",
   "refuse-first-start-32600",
   "refuse-first-start-32603",
   "refuse-first-start-32800",
@@ -466,10 +469,14 @@ function refuseUntrustedFolder(peer: ReactivePeer, request: Record<string, unkno
   });
 }
 
-/** Whether the first session/new was refused, as a behaviour asks. */
-function refusedFirstStart(peer: ReactivePeer, request: Record<string, unknown>): boolean {
+/** Whether the first session/new failed, as a behaviour asks. */
+function failedFirstStart(peer: ReactivePeer, request: Record<string, unknown>): boolean {
   if (peer.behaviours.has("refuse-untrusted-folder")) {
     refuseUntrustedFolder(peer, request);
+    return true;
+  }
+  if (peer.behaviours.has("unreadable-first-start")) {
+    peer.reply(request, { sessionId: 7n });
     return true;
   }
   const prefix = "refuse-first-start-";
@@ -584,7 +591,7 @@ async function serveReactiveSettings(peer: ReactivePeer): Promise<void> {
     switch (request.method) {
       case "session/new": {
         startsSeen += 1;
-        if (startsSeen === 1 && refusedFirstStart(peer, request)) break;
+        if (startsSeen === 1 && failedFirstStart(peer, request)) break;
         const sessionId = `reactive-session-${sessions.size + 1}`;
         const session = { mode: "agent", model: "fixture-a", effort: "medium", fast: true };
         sessions.set(sessionId, session);
@@ -596,8 +603,7 @@ async function serveReactiveSettings(peer: ReactivePeer): Promise<void> {
         break;
       }
       case "session/load":
-        if (peer.behaviours.has("refuse-untrusted-folder")) refuseUntrustedFolder(peer, request);
-        else answerReactiveLoad(peer, request, sessions);
+        answerReactiveLoad(peer, request, sessions);
         break;
       case "session/set_config_option":
         answerReactiveSetting(

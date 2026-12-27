@@ -257,10 +257,31 @@ fn recognized_session_refusal(
     })
 }
 
+/// Whether the ACP library can have made this error of a start on this Mac. It reuses the
+/// program's codes, so the data decides. Then the program may have started a session.
+fn may_be_the_librarys_own(error: &agent_client_protocol::Error) -> bool {
+    let data = error.data.as_ref();
+    match error.code {
+        // The answer came and could not be read.
+        ErrorCode::ParseError => true,
+        // The library gives its internal errors a plain text as data. A program can do that
+        // too, and then nobody can tell.
+        ErrorCode::InternalError => data.is_some_and(|data| {
+            data.is_string() || data.get("phase").is_some_and(serde_json::Value::is_string)
+        }),
+        _ => false,
+    }
+}
+
 pub(crate) fn acp_new_session_error(
     error: agent_client_protocol::Error,
     behavior: &dyn crate::ProviderBehavior,
 ) -> ExternalProviderRuntimeError {
+    if may_be_the_librarys_own(&error) {
+        let reported = ReportedProviderErrorKind::from_error_data(error.data.as_ref());
+        log_provider_error(i64::from(i32::from(error.code)), &error.message, reported);
+        return ExternalProviderRuntimeError::FrameDecodeFailure;
+    }
     recognized_session_refusal(&error, behavior).unwrap_or_else(|| acp_operation_error(error))
 }
 
@@ -343,3 +364,7 @@ fn record_reported_error_category(
         }, "Observed ACP reported error category");
     }
 }
+
+#[cfg(test)]
+#[path = "provider_acp_error_mapping_test.rs"]
+mod tests;

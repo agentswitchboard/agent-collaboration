@@ -1,7 +1,9 @@
 //! Directional conflicts between one admission and an existing operation.
 
 use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
-use provider_session_machines::session_owner::earlier_send_in_flight_answer;
+use provider_session_machines::session_owner::{
+    earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DispatchMark {
@@ -151,9 +153,11 @@ impl AdmissionBlockers {
     ) -> Option<String> {
         use ProviderOperationKind as Kind;
         let (mut prompts, mut closings, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        let mut clauses = Vec::new();
         for operation in &self.unknown {
             match kind_of(operation) {
-                None | Some(Kind::ConversationPrompt) => prompts.push(operation.clone()),
+                None => clauses.push(earlier_outcome_unknown_answer(operation.as_str())),
+                Some(Kind::ConversationPrompt) => prompts.push(operation.clone()),
                 Some(Kind::ConversationClose | Kind::ConversationReopen) => {
                     closings.push(operation.clone());
                 }
@@ -172,7 +176,6 @@ impl AdmissionBlockers {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let mut clauses = Vec::new();
         if !prompts.is_empty() {
             clauses.push(format!(
                 "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
@@ -181,7 +184,7 @@ impl AdmissionBlockers {
         }
         if !closings.is_empty() {
             clauses.push(format!(
-                "nobody knows whether an earlier close or reopen of this session took effect; close or reopen it again ({})",
+                "nobody knows whether an earlier close or reopen of this session took effect; close or reopen it again, and if it still waits, it takes work again after its program has restarted ({})",
                 ids(&closings)
             ));
         }

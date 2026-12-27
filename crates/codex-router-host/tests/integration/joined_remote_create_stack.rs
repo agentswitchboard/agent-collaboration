@@ -415,6 +415,26 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         body.contains("remote-claude-"),
         "expected remote created target on Mac B: {body}"
     );
+    // A program that Mac B does not run, and the one that no other Mac can start.
+    for (operation, endpoint, mode, answer) in [
+        (
+            "019a0000-0000-7000-8000-000000002007",
+            "cursor-local",
+            "agent",
+            "Cursor is not ready on that Mac",
+        ),
+        (
+            "019a0000-0000-7000-8000-000000002008",
+            "codex-local",
+            "auto",
+            "Codex sessions cannot be started from another Mac",
+        ),
+    ] {
+        let mut call = remote_create_call(operation, mode, None);
+        call["params"]["arguments"]["endpoint"]["endpointId"] = json!(endpoint);
+        let (_, refused) = post_mcp_http(stack.mac_a.mcp_addr, Some(&parent_bearer), &call).await;
+        assert!(refused.contains(answer), "{endpoint}: {refused}");
+    }
     let mac_b_service_id = String::from(stack.mac_b.endpoint.service_id.clone());
     assert!(
         body.contains(&mac_b_service_id),
