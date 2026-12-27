@@ -60,7 +60,23 @@ pub fn translate_form_request(
     let ElicitationMode::Form(form) = &request.mode else {
         return Err(unsupported());
     };
-    let prompt = Description::new(request.message.clone()).map_err(|_| unsupported())?;
+    let mut prompt_text = request.message.clone();
+    for extra in [
+        form.requested_schema.title.as_deref(),
+        form.requested_schema.description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() && !prompt_text.contains(trimmed) {
+            if !prompt_text.is_empty() {
+                prompt_text.push('\n');
+            }
+            prompt_text.push_str(trimmed);
+        }
+    }
+    let prompt = Description::new(prompt_text).map_err(|_| unsupported())?;
     let properties = &form.requested_schema.properties;
     if properties.is_empty() || properties.len() > MAX_QUESTION_FIELDS {
         return Err(unsupported());
@@ -245,6 +261,7 @@ pub fn translate_form_request(
     let offer =
         QuestionOffer::new(prompt, fields).map_err(|too_large| UncarriableAsk::TooLarge {
             bytes: too_large.bytes,
+            maximum: too_large.maximum,
         })?;
     Ok((
         scope.session_id.0.to_string(),

@@ -228,7 +228,11 @@ fn oversized_permission_and_question_return_too_large_instead_of_clipping() {
     let err = translate_permission_request(&claude_bash_permission_request(&huge))
         .expect_err("over APPROVAL_OFFER_MAX_BYTES must return TooLarge");
     assert!(
-        matches!(err, UncarriableAsk::TooLarge { bytes } if bytes > APPROVAL_OFFER_MAX_BYTES),
+        matches!(
+            err,
+            UncarriableAsk::TooLarge { bytes, maximum }
+                if bytes > APPROVAL_OFFER_MAX_BYTES && maximum == APPROVAL_OFFER_MAX_BYTES
+        ),
         "got {err:?}"
     );
 
@@ -265,7 +269,11 @@ fn oversized_permission_and_question_return_too_large_instead_of_clipping() {
     let q_err = translate_cursor_question_request(&huge_question_wire)
         .expect_err("over QUESTION_OFFER_MAX_BYTES must return TooLarge");
     assert!(
-        matches!(q_err, UncarriableAsk::TooLarge { bytes } if bytes > QUESTION_OFFER_MAX_BYTES),
+        matches!(
+            q_err,
+            UncarriableAsk::TooLarge { bytes, maximum }
+                if bytes > QUESTION_OFFER_MAX_BYTES && maximum == QUESTION_OFFER_MAX_BYTES
+        ),
         "got {q_err:?}"
     );
 
@@ -282,7 +290,11 @@ fn oversized_permission_and_question_return_too_large_instead_of_clipping() {
     let form_err = translate_form_request(&huge_form)
         .expect_err("over QUESTION_OFFER_MAX_BYTES form must return TooLarge");
     assert!(
-        matches!(form_err, UncarriableAsk::TooLarge { bytes } if bytes > QUESTION_OFFER_MAX_BYTES),
+        matches!(
+            form_err,
+            UncarriableAsk::TooLarge { bytes, maximum }
+                if bytes > QUESTION_OFFER_MAX_BYTES && maximum == QUESTION_OFFER_MAX_BYTES
+        ),
         "got {form_err:?}"
     );
 }
@@ -513,6 +525,48 @@ fn embedded_text_resource_links_and_unpadded_base64_attachments_are_preserved() 
                 kind: AttachmentKind::Image,
                 name: Some("image/png".to_owned()),
                 size: Some(4),
+            },
+        ]
+    );
+}
+
+#[test]
+fn resource_link_preserves_title_and_description_without_duplicating_same_name() {
+    let request = RequestPermissionRequest::new(
+        SessionId::new("s-link"),
+        ToolCallUpdate::new(
+            ToolCallId::new("tc-link"),
+            ToolCallUpdateFields::new()
+                .title("Read links")
+                .kind(ToolKind::Read)
+                .content(vec![
+                    ToolCallContent::Content(Content::new(ContentBlock::ResourceLink(
+                        ResourceLink::new("spec.md", "file:///tmp/spec.md")
+                            .title("Design Spec")
+                            .description("Covers approval limits"),
+                    ))),
+                    ToolCallContent::Content(Content::new(ContentBlock::ResourceLink(
+                        ResourceLink::new("same.md", "file:///tmp/same.md").title("same.md"),
+                    ))),
+                ]),
+        ),
+        allow_once_option(),
+    );
+
+    let offer = translated_tool_request_offer(&request);
+    assert_eq!(offer.texts(), &["Covers approval limits".to_owned()]);
+    assert_eq!(
+        offer.attachments(),
+        &[
+            Attachment {
+                kind: AttachmentKind::Resource,
+                name: Some("Design Spec \u{2013} spec.md (file:///tmp/spec.md)".to_owned()),
+                size: None,
+            },
+            Attachment {
+                kind: AttachmentKind::Resource,
+                name: Some("same.md (file:///tmp/same.md)".to_owned()),
+                size: None,
             },
         ]
     );

@@ -539,31 +539,17 @@ fn option_lifetime_text(lifetime: OptionLifetime) -> &'static str {
 
 fn escape_terminal_json(json: &str) -> String {
     let mut escaped = String::with_capacity(json.len());
-    for ch in json.chars() {
-        if needs_terminal_escape(ch) {
-            escaped.extend(ch.escape_unicode());
-        } else {
-            escaped.push(ch);
+    for chunk in json.split_inclusive(['"', '\'', '\\']) {
+        let mut chars = chunk.chars();
+        match chars.next_back() {
+            Some(delim @ ('"' | '\'' | '\\')) => {
+                escaped.extend(chars.as_str().escape_debug());
+                escaped.push(delim);
+            }
+            _ => escaped.extend(chunk.escape_debug()),
         }
     }
     escaped
-}
-
-fn needs_terminal_escape(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
 }
 
 #[cfg(test)]

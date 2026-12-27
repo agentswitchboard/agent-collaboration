@@ -119,11 +119,12 @@ async fn central_approvals_read_prints_full_tool_request_without_clipping() {
     let expected_offer = serde_json::from_value(offer_json).unwrap();
     assert_eq!(view.provider_tool_request_offer(), Some(&expected_offer));
 
-    // Control (U+009B) and bidi override (U+202E) in Reported input are escaped
-    // for terminal readability while keeping JSON quotes and backslashes intact.
+    // Control (U+009B), bidi override (U+202E), Hangul filler (U+3164), accents,
+    // quotes, and backslashes in Reported input all follow `str::escape_debug()`
+    // between JSON delimiters `"`, `'`, and `\`.
     let tricky_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c102".parse().unwrap();
     let tricky_input = serde_json::to_string(&json!({
-        "cmd": "safe \u{202E}txt.hs\u{009B}31m path\\file"
+        "cmd": "café 's' \u{202E}txt.hs\u{009B}31m\u{3164} path\\file"
     }))
     .unwrap();
     let tricky_offer = json!({
@@ -156,14 +157,28 @@ async fn central_approvals_read_prints_full_tool_request_without_clipping() {
     assert_eq!(escaped_text.status, ApprovalExit::Success);
     let escaped_out = escaped_text.text();
     assert!(
-        !escaped_out.contains('\u{202E}') && !escaped_out.contains('\u{009B}'),
-        "raw bidi/C1 control characters must never reach terminal output: {escaped_out:?}"
+        !escaped_out.contains('\u{202E}')
+            && !escaped_out.contains('\u{009B}')
+            && !escaped_out.contains('\u{3164}'),
+        "raw bidi/C1/filler characters must never reach terminal output: {escaped_out:?}"
     );
+    let expected_input_line =
+        r#"Input {"cmd":"café 's' \u{202e}txt.hs\u{9b}31m\u{3164} path\\file"}"#;
     assert!(
-        escaped_out.contains(r#"Input {"cmd":"safe \u{202e}txt.hs\u{9b}31m path\\file"}"#),
-        "expected readable JSON with escaped U+202E and U+009B: {escaped_out}"
+        escaped_out.contains(expected_input_line),
+        "expected {expected_input_line:?} in {escaped_out:?}"
     );
 
     drop(client);
     fixture.close().await;
+}
+
+#[test]
+fn escape_terminal_json_applies_escape_debug_between_json_delimiters() {
+    let raw = "{\"k\":\"café 'a' \\\"b\\\" c\\\\d \u{202E}\u{009B}\u{3164}\"}";
+    let escaped = super::escape_terminal_json(raw);
+    assert_eq!(
+        escaped,
+        r#"{"k":"café 'a' \"b\" c\\d \u{202e}\u{9b}\u{3164}"}"#
+    );
 }

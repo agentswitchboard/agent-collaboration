@@ -2,6 +2,7 @@
 
 mod attachment;
 mod handover;
+mod incoming_permission;
 mod translate_form;
 mod translate_permission;
 mod translate_question;
@@ -10,9 +11,11 @@ mod unanswered_ask;
 pub use attachment::{AcpApprovalCustodyAttachment, ConnectionApprovalScope};
 pub(crate) use attachment::{AdmitTranslatedAskError, AdmittedAskScope};
 pub use handover::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey};
+pub use incoming_permission::IncomingPermissionRequest;
 pub use translate_form::{FormReplyTable, encode_form_reply, translate_form_request};
 pub use translate_permission::{
-    PermissionReplyTable, encode_permission_reply, translate_permission_request,
+    PermissionReplyTable, encode_permission_reply, translate_incoming_permission_request,
+    translate_permission_request,
 };
 pub use translate_question::{
     CursorAskQuestionWire, CursorQuestionReplyTable, encode_cursor_question_reply,

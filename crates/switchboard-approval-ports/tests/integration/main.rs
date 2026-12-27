@@ -75,7 +75,10 @@ fn read_unadmitted(reason: UncarriableAsk) {
         UncarriableAsk::UnprovedSession
         | UncarriableAsk::UnprovedTool
         | UncarriableAsk::UnprovedTurn
-        | UncarriableAsk::TooLarge { bytes: _ } => {}
+        | UncarriableAsk::TooLarge {
+            bytes: _,
+            maximum: _,
+        } => {}
         UncarriableAsk::InvalidOffer(shape) | UncarriableAsk::InvalidAnswer(shape) => match shape {
             UncarriableShape::NumberField
             | UncarriableShape::ConstrainedField

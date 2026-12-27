@@ -313,7 +313,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
         {
             match crate::approval_bridge::translate_form_request(&request) {
                 Ok((_sid, offer, table)) => Some((custody_scope, admitted_turn, offer, table)),
-                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes }) => {
+                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum }) => {
                     let ask = crate::approval_bridge::OpenAsk::new(
                         crate::approval_bridge::AskingRun {
                             provider_session_id: session_id,
@@ -327,6 +327,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
                     );
                     ask.finish_too_large(
                         bytes,
+                        maximum,
                         responder,
                         response_guard,
                         &self.callback_claims,

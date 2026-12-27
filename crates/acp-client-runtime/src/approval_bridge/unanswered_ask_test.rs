@@ -245,7 +245,10 @@ fn only_a_list_that_may_hold_an_approval_request_says_that_nothing_ran() {
 
 #[test]
 fn too_large_words_name_size_and_split_advice_in_single_and_batched_corrections() {
-    let reason = NoAnswerReason::TooLarge { bytes: 1_400_000 };
+    let reason = NoAnswerReason::TooLarge {
+        bytes: 1_400_000,
+        maximum: approval_request_protocol::APPROVAL_OFFER_MAX_BYTES,
+    };
     assert_eq!(
         reason.tool_result_words(),
         "This request is 1.4 MB. A person can be shown at most 1 MB, so nobody was asked. \
@@ -258,7 +261,10 @@ fn too_large_words_name_size_and_split_advice_in_single_and_batched_corrections(
         reason,
     };
     let single = correction_message(std::slice::from_ref(&big_perm), 0);
-    assert!(single.contains("1.4 MB"), "{single}");
+    assert!(
+        single.contains("is 1.4 MB, over the 1 MB limit so nobody was asked"),
+        "{single}"
+    );
     assert!(
         single.contains("Split it, or write the file in parts."),
         "{single}"
@@ -278,5 +284,67 @@ fn too_large_words_name_size_and_split_advice_in_single_and_batched_corrections(
     assert!(
         all_big.contains("Split them, or write the files in parts."),
         "{all_big}"
+    );
+}
+
+#[test]
+fn question_and_boundary_too_large_words_name_the_limit_that_counts() {
+    let question_950kb = NoAnswerReason::TooLarge {
+        bytes: 950_000,
+        maximum: approval_request_protocol::QUESTION_OFFER_MAX_BYTES,
+    };
+    assert_eq!(
+        question_950kb.tool_result_words(),
+        "This request is 950 KB. A person can be shown at most 900 KB, so nobody was asked. \
+         It did not run. Split it, or write the file in parts."
+    );
+    let q_correction = correction_message(
+        &[UnansweredAsk {
+            kind: UnansweredAskKind::Question,
+            title: "Big question".to_owned(),
+            reason: question_950kb,
+        }],
+        0,
+    );
+    assert!(
+        q_correction.contains("is 950 KB, over the 900 KB limit so nobody was asked"),
+        "{q_correction}"
+    );
+    assert!(!q_correction.contains("1 MB"), "{q_correction}");
+
+    let smallest_over_question = NoAnswerReason::TooLarge {
+        bytes: approval_request_protocol::QUESTION_OFFER_MAX_BYTES + 1,
+        maximum: approval_request_protocol::QUESTION_OFFER_MAX_BYTES,
+    };
+    assert!(
+        smallest_over_question
+            .tool_result_words()
+            .contains("This request is 909 KB. A person can be shown at most 900 KB"),
+        "{}",
+        smallest_over_question.tool_result_words()
+    );
+    let smallest_q_corr = correction_message(
+        &[UnansweredAsk {
+            kind: UnansweredAskKind::Question,
+            title: "Boundary question".to_owned(),
+            reason: smallest_over_question,
+        }],
+        0,
+    );
+    assert!(
+        smallest_q_corr.contains("is 909 KB, over the 900 KB limit so nobody was asked"),
+        "{smallest_q_corr}"
+    );
+
+    let smallest_over_permission = NoAnswerReason::TooLarge {
+        bytes: approval_request_protocol::APPROVAL_OFFER_MAX_BYTES + 1,
+        maximum: approval_request_protocol::APPROVAL_OFFER_MAX_BYTES,
+    };
+    assert!(
+        smallest_over_permission
+            .tool_result_words()
+            .contains("This request is 1.04 MB. A person can be shown at most 1 MB"),
+        "{}",
+        smallest_over_permission.tool_result_words()
     );
 }

@@ -9,8 +9,8 @@ use super::{
     ProviderAuthStatusHandler, ProviderCommand, ProviderCursorCreatePlanHandler,
     ProviderCursorQuestionHandler, ProviderCursorTodoHandler, ProviderFormElicitationHandler,
     ProviderFrameObservation, ProviderRequestFallback, ProviderRequestSessionGuard,
-    RequestPermissionRequest, SessionEventSink, handle_incoming_permission_request,
-    initialize_provider_connection, provider_lifecycle_requests,
+    SessionEventSink, handle_incoming_permission_request, initialize_provider_connection,
+    provider_lifecycle_requests,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
     #[expect(
@@ -290,7 +290,9 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     ),
                 )
                 .on_receive_request(
-                    async move |request: RequestPermissionRequest, responder, connection| {
+                    async move |request: crate::approval_bridge::IncomingPermissionRequest,
+                                responder,
+                                connection| {
                         #[cfg(any(test, feature = "test-observation"))]
                         callback_permission_request_count.fetch_add(1, Ordering::Relaxed);
                         let dispatch_state = PermissionDispatchState {

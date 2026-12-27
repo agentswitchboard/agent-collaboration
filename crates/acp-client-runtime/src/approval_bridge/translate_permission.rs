@@ -1,8 +1,12 @@
 //! Whole-request translation for ACP `session/request_permission` asks:
 //! everything the agent sent is carried as-is in a `ToolRequestOffer` (or
 //! refused with `UncarriableAsk::TooLarge` if the encoded offer exceeds
-//! `APPROVAL_OFFER_MAX_BYTES`). Provider ids (`tool_call_id`, `terminal_id`,
-//! `option_id`) stay Mac-local.
+//! `APPROVAL_OFFER_MAX_BYTES`), including raw JSON for any field or list entry
+//! the protocol schema could not read or silently truncated.
+//!
+//! Deliberately not carried: provider/local ids (`tool_call_id`, `terminal_id`,
+//! `option_id`), a media type beside an address (on images, links, and embedded
+//! resources), `status`, `rawOutput`, `annotations`, and `_meta`.
 
 use std::collections::BTreeSet;
 
@@ -20,7 +24,7 @@ use switchboard_approval_ports::{
     ProviderAskEnding, ProviderAskOffer, ReplyKind, UncarriableAsk, UncarriableShape,
 };
 
-use super::ReplyTranslationFault;
+use super::{IncomingPermissionRequest, ReplyTranslationFault};
 
 #[cfg(test)]
 #[path = "translate_tool_request_test.rs"]
@@ -44,6 +48,22 @@ impl PermissionReplyTable {
 /// and its 1-to-1 ordinal-to-`PermissionOptionId` reply table.
 pub fn translate_permission_request(
     request: &RequestPermissionRequest,
+) -> Result<(ProviderAskOffer, PermissionReplyTable), UncarriableAsk> {
+    translate_permission_with_unreadable(request, &[])
+}
+
+/// Translates an incoming ACP tool permission request whole, appending any
+/// unreadable or lossy raw fields/entries to `texts` after the readable texts
+/// in the order sent so they count toward `APPROVAL_OFFER_MAX_BYTES`.
+pub fn translate_incoming_permission_request(
+    incoming: &IncomingPermissionRequest,
+) -> Result<(ProviderAskOffer, PermissionReplyTable), UncarriableAsk> {
+    translate_permission_with_unreadable(&incoming.request, &incoming.unreadable_parts)
+}
+
+fn translate_permission_with_unreadable(
+    request: &RequestPermissionRequest,
+    unreadable_parts: &[String],
 ) -> Result<(ProviderAskOffer, PermissionReplyTable), UncarriableAsk> {
     let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);
     if request.options.is_empty() || request.options.len() > MAX_OFFERED_OPTIONS {
@@ -91,7 +111,7 @@ pub fn translate_permission_request(
                         size: Some(decoded_base64_bytes(&audio.data)),
                     }),
                     ContentBlock::ResourceLink(link) => {
-                        let name = match (link.name.is_empty(), link.uri.is_empty()) {
+                        let base = match (link.name.is_empty(), link.uri.is_empty()) {
                             (false, false) if link.name != link.uri => {
                                 Some(format!("{} ({})", link.name, link.uri))
                             }
@@ -99,6 +119,24 @@ pub fn translate_permission_request(
                             (true, false) => Some(link.uri.clone()),
                             (true, true) => None,
                         };
+                        let title = link
+                            .title
+                            .as_deref()
+                            .filter(|title| !title.is_empty() && *title != link.name);
+                        let name = match (title, base) {
+                            (Some(title), Some(base)) if title != base => {
+                                Some(format!("{title} \u{2013} {base}"))
+                            }
+                            (Some(title), _) => Some(title.to_owned()),
+                            (None, base) => base,
+                        };
+                        if let Some(description) = link
+                            .description
+                            .as_deref()
+                            .filter(|description| !description.is_empty())
+                        {
+                            texts.push(description.to_owned());
+                        }
                         attachments.push(Attachment {
                             kind: AttachmentKind::Resource,
                             name,
@@ -186,6 +224,8 @@ pub fn translate_permission_request(
         option_ids.push(option.option_id.clone());
     }
 
+    texts.extend(unreadable_parts.iter().cloned());
+
     let options = OfferedOptions::new(offered).map_err(|_| invalid())?;
     let offer = ToolRequestOffer::new(ToolRequestOfferFields {
         title,
@@ -200,6 +240,7 @@ pub fn translate_permission_request(
     })
     .map_err(|too_large| UncarriableAsk::TooLarge {
         bytes: too_large.bytes,
+        maximum: too_large.maximum,
     })?;
 
     Ok((

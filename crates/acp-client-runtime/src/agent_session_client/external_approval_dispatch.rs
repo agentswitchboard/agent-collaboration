@@ -5,8 +5,9 @@ use super::ExternalProviderApprovalRefusalWarning;
 use super::{ActiveApprovalContext, ExternalProviderApprovalRefusalReason};
 use crate::{
     AcpRequestPayloads, AcpRequestPolicy, ApprovalPortOutcome, OwnerApprovalBindings,
-    ProviderPersistenceTarget, approval_bridge::NoAnswerReason, map_permission_options,
-    reviewed_approval_fields,
+    ProviderPersistenceTarget,
+    approval_bridge::{IncomingPermissionRequest, NoAnswerReason},
+    map_permission_options, reviewed_approval_fields,
 };
 use agent_client_protocol::schema::v1::{
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
@@ -107,7 +108,7 @@ enum ReplyWriteOutcome {
 }
 
 pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
-    request: RequestPermissionRequest,
+    incoming: IncomingPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
     connection: ConnectionTo<Agent>,
     permission_callbacks: &crate::owner_callback_routing::OwnerCallbackRouting,
@@ -125,6 +126,7 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
         drop(responder);
         return Ok(());
     }
+    let request = &incoming.request;
     if !permission_callbacks.allows_session_permission(
         request.session_id.0.as_ref(),
         request.tool_call.tool_call_id.0.as_ref(),
@@ -160,7 +162,7 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
         });
     if let Some(context) = context.as_ref()
         && let Some(option) = super::permission_answer_without_person::option_without_a_person(
-            &request,
+            request,
             permission_behavior,
             injected_mcp_names,
         )
@@ -181,18 +183,19 @@ pub(super) async fn handle_incoming_permission_request<P: AcpRequestPayloads>(
         )
         .await;
     }
-    spawn_external_approval_dispatch(request, responder, connection, context, dispatch_state)
+    spawn_external_approval_dispatch(incoming, responder, connection, context, dispatch_state)
 }
 
 pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
-    request: RequestPermissionRequest,
+    incoming: IncomingPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
     connection: ConnectionTo<Agent>,
     context: Option<ActiveApprovalContext<P>>,
     state: PermissionDispatchState<P>,
 ) -> Result<(), Error> {
-    let request_id = serde_json::to_string(&(request.session_id.0.as_ref(), responder.id()))
-        .map_err(|_| Error::internal_error())?;
+    let request_id =
+        serde_json::to_string(&(incoming.request.session_id.0.as_ref(), responder.id()))
+            .map_err(|_| Error::internal_error())?;
     if responder.cancellation().is_cancelled() {
         state
             .callback_claims
@@ -228,15 +231,15 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         (None, _) => Err(CustodyFallthrough::NoApprovalCustody),
         (Some(_), None) => Err(CustodyFallthrough::NoPromptTurn),
         (Some(custody_scope), Some(turn)) => {
-            match crate::approval_bridge::translate_permission_request(&request) {
+            match crate::approval_bridge::translate_incoming_permission_request(&incoming) {
                 Ok(translated) => Ok((custody_scope, turn, translated)),
-                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes }) => {
+                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum }) => {
                     #[cfg(any(test, feature = "test-observation"))]
                     state
                         .permission_outcome
                         .store(1, std::sync::atomic::Ordering::Relaxed);
                     return crate::approval_bridge::OpenAsk::for_permission(
-                        &request,
+                        &incoming.request,
                         context.incarnation,
                         context.generation,
                         state.no_answer_carriers,
@@ -244,6 +247,7 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                     )
                     .finish_too_large_permission(
                         bytes,
+                        maximum,
                         responder,
                         response_guard,
                         &state.callback_claims,
@@ -253,6 +257,7 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
             }
         }
     };
+    let request = incoming.request;
     if let Err(fallthrough) = &custody_route {
         warn_custody_fallthrough(request.session_id.0.as_ref(), fallthrough);
     }
@@ -480,17 +485,12 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
     })
 }
 
-/// Why a permission request did not enter approval custody and goes on to
-/// the Host's request policy instead.
+/// Why a permission request skipped approval custody for the Host's policy.
 #[derive(Debug)]
 enum CustodyFallthrough {
-    /// This Host has no approval custody attached (an unenrolled Host).
     NoApprovalCustody,
-    /// The request arrived with no prompt turn to tie it to.
     NoPromptTurn,
-    /// The ask could not be carried to custody exactly.
     UncarriableAsk(switchboard_approval_ports::UncarriableAsk),
-    /// Custody holds no binding for this provider session.
     SessionUnbound,
 }
 

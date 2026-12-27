@@ -471,3 +471,48 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
         Some(binding_b)
     );
 }
+
+#[test]
+fn form_elicitation_keeps_schema_title_and_description_without_duplicating_message() {
+    let form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Confirm deployment",
+        "requestedSchema": {
+            "type": "object",
+            "title": "Deploy target",
+            "description": "Applies to staging only",
+            "properties": {"cluster": {"type": "string"}}
+        }
+    }))
+    .expect("valid form");
+    let (_, offer, _) = translate_form_request(&form).expect("translate");
+    let ProviderAskOffer::ProviderQuestion { offer } = offer else {
+        panic!("expected ProviderQuestion");
+    };
+    assert_eq!(
+        offer.prompt().as_str(),
+        "Confirm deployment\nDeploy target\nApplies to staging only"
+    );
+
+    let dedup_form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Deploy target: confirm",
+        "requestedSchema": {
+            "type": "object",
+            "title": "Deploy target",
+            "description": "Applies to staging only",
+            "properties": {"cluster": {"type": "string"}}
+        }
+    }))
+    .expect("valid dedup form");
+    let (_, dedup_offer, _) = translate_form_request(&dedup_form).expect("translate");
+    let ProviderAskOffer::ProviderQuestion { offer: dedup_offer } = dedup_offer else {
+        panic!("expected ProviderQuestion");
+    };
+    assert_eq!(
+        dedup_offer.prompt().as_str(),
+        "Deploy target: confirm\nApplies to staging only"
+    );
+}

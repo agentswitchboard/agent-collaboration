@@ -140,6 +140,7 @@ pub fn translate_cursor_question_request(
     let offer =
         QuestionOffer::new(prompt, fields).map_err(|too_large| UncarriableAsk::TooLarge {
             bytes: too_large.bytes,
+            maximum: too_large.maximum,
         })?;
     Ok((
         ProviderAskOffer::ProviderQuestion { offer },

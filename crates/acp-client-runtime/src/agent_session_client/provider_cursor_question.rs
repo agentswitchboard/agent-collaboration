@@ -243,7 +243,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
             ) {
             match crate::approval_bridge::translate_cursor_question_request(&wire) {
                 Ok((offer, table)) => Some((custody_scope, admitted_turn, wire, offer, table)),
-                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes }) => {
+                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum }) => {
                     let title = wire.title.as_deref().unwrap_or("Answer questions");
                     let ask = crate::approval_bridge::OpenAsk::new(
                         crate::approval_bridge::AskingRun {
@@ -258,6 +258,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                     );
                     ask.finish_too_large(
                         bytes,
+                        maximum,
                         responder,
                         response_guard,
                         &self.callback_claims,

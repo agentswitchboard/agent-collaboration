@@ -30,15 +30,15 @@ pub enum NoAnswerReason {
     /// The Router or Central could not put the ask to anybody.
     NotAsked,
     /// The whole request exceeded the single-message limit, so nobody was asked.
-    TooLarge { bytes: usize },
+    TooLarge { bytes: usize, maximum: usize },
 }
 
 /// Option A of T-0228: when an ask is too large to show in full, nobody is
 /// asked and the agent is told its size and to split it. Kept in one place so
 /// another owner decision changes only this function.
 #[must_use]
-pub(crate) const fn on_too_large_ask(bytes: usize) -> NoAnswerReason {
-    NoAnswerReason::TooLarge { bytes }
+pub(crate) const fn on_too_large_ask(bytes: usize, maximum: usize) -> NoAnswerReason {
+    NoAnswerReason::TooLarge { bytes, maximum }
 }
 
 impl NoAnswerReason {
@@ -57,10 +57,11 @@ impl NoAnswerReason {
                  not run. {}",
                 self.advice_for_one()
             ),
-            Self::TooLarge { bytes } => format!(
-                "This request is {}. A person can be shown at most 1 MB, so nobody was asked. \
+            Self::TooLarge { bytes, maximum } => format!(
+                "This request is {}. A person can be shown at most {}, so nobody was asked. \
                  It did not run. {}",
                 format_request_size(bytes),
+                format_limit_size(maximum),
                 self.advice_for_one()
             ),
         }
@@ -95,6 +96,16 @@ fn format_request_size(bytes: usize) -> String {
     } else {
         let kilobytes = (bytes + 500) / 1_000;
         format!("{kilobytes} KB")
+    }
+}
+
+fn format_limit_size(maximum: usize) -> String {
+    if maximum >= 1_000_000 {
+        format!("{} MB", maximum / 1_000_000)
+    } else if maximum >= 100_000 {
+        format!("{} KB", (maximum / 100_000) * 100)
+    } else {
+        format!("{} KB", (maximum / 1_000).max(1))
     }
 }
 
@@ -172,9 +183,10 @@ fn ending_words(ask: &UnansweredAsk) -> String {
             )
         }
         NoAnswerReason::NotAsked => "could not be put to anyone".to_owned(),
-        NoAnswerReason::TooLarge { bytes } => format!(
-            "is {}, over the 1 MB limit so nobody was asked",
-            format_request_size(bytes)
+        NoAnswerReason::TooLarge { bytes, maximum } => format!(
+            "is {}, over the {} limit so nobody was asked",
+            format_request_size(bytes),
+            format_limit_size(maximum)
         ),
     };
     format!("{kind} \"{}\" {ending}", ask.title)
@@ -290,6 +302,7 @@ impl OpenAsk {
     pub(crate) fn finish_too_large<Response>(
         self,
         bytes: usize,
+        maximum: usize,
         responder: agent_client_protocol::Responder<Response>,
         response_guard: crate::approval_response_barrier::PermissionResponseGuard,
         callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
@@ -298,7 +311,7 @@ impl OpenAsk {
     where
         Response: agent_client_protocol::JsonRpcResponse,
     {
-        let reason = on_too_large_ask(bytes);
+        let reason = on_too_large_ask(bytes, maximum);
         let response = self.error_for(reason).map_or_else(|| Ok(cancelled()), Err);
         let (open, queued) = response_guard.commit(|disposition| match disposition {
             crate::approval_response_barrier::ResponseCommitDisposition::Open => {
@@ -350,17 +363,25 @@ impl OpenAsk {
     pub(crate) fn finish_too_large_permission(
         self,
         bytes: usize,
+        maximum: usize,
         responder: agent_client_protocol::Responder<
             agent_client_protocol::schema::v1::RequestPermissionResponse,
         >,
         response_guard: crate::approval_response_barrier::PermissionResponseGuard,
         callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
     ) -> Result<(), agent_client_protocol::Error> {
-        self.finish_too_large(bytes, responder, response_guard, callback_claims, || {
-            agent_client_protocol::schema::v1::RequestPermissionResponse::new(
-                agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
-            )
-        })
+        self.finish_too_large(
+            bytes,
+            maximum,
+            responder,
+            response_guard,
+            callback_claims,
+            || {
+                agent_client_protocol::schema::v1::RequestPermissionResponse::new(
+                    agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
+                )
+            },
+        )
     }
 }
 
