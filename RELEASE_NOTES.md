@@ -1,5 +1,16 @@
 # Release Notes
 
+## 0.1.273
+
+**For the terminal client**
+
+- The client can start a session on this Mac and gets the agents, models and recent folders to choose from. (#730)
+- It can show and change the model, effort and mode of a session, and list its skills and commands. Full access can not be reached this way.
+- It can send pictures and PDFs with a prompt. A file may have up to 768 KiB for now. The Router keeps it only until the prompt has been handed over.
+- It can find files in the folder of a session.
+
+**Stored data** gets new tables when the Router starts; nothing is removed.
+
 ## 0.1.272
 
 **Waiting prompts**
