@@ -23,6 +23,7 @@ pub struct NativeAdmission {
     generation: CodexGeneration,
     backend_path: PathBuf,
     retirement: CancellationToken,
+    closing: CancellationToken,
     published_by_gate: bool,
 }
 impl NativeAdmission {
@@ -44,6 +45,12 @@ impl NativeAdmission {
     #[must_use]
     pub fn retirement(&self) -> CancellationToken {
         self.retirement.clone()
+    }
+    /// Cancelled once the server takes no new turn. Its running turns still end on it, so
+    /// its connections stay until it is retired.
+    #[must_use]
+    pub fn closing(&self) -> CancellationToken {
+        self.closing.clone()
     }
 }
 impl NativeGenerationGate {
@@ -96,6 +103,7 @@ impl NativeGenerationGate {
             generation,
             backend_path,
             retirement: CancellationToken::new(),
+            closing: CancellationToken::new(),
             published_by_gate: self.published_by_gate,
         });
         Ok(())
@@ -106,7 +114,20 @@ impl NativeGenerationGate {
             .map_err(|_| io::Error::other("generation admission unavailable"))?
             .accepting
             .clone()
+            .filter(|admission| !admission.closing.is_cancelled())
             .ok_or_else(|| io::Error::other("native backend unavailable"))
+    }
+    /// Admit nobody any more, before the server is told to stop. Those who are connected keep
+    /// their connection for the turns that run, and begin no new one.
+    pub fn close(&self) -> io::Result<()> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("generation admission unavailable"))?;
+        if let Some(admission) = &state.accepting {
+            admission.closing.cancel();
+        }
+        Ok(())
     }
     pub fn retire(&self) -> io::Result<()> {
         let mut state = self
@@ -114,6 +135,7 @@ impl NativeGenerationGate {
             .lock()
             .map_err(|_| io::Error::other("generation admission unavailable"))?;
         if let Some(admission) = state.accepting.take() {
+            admission.closing.cancel();
             admission.retirement.cancel();
         }
         Ok(())
@@ -126,3 +148,7 @@ impl Drop for GenerationState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "native_generation_gate_test.rs"]
+mod tests;

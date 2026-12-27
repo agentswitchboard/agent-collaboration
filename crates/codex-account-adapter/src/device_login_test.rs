@@ -1,23 +1,17 @@
 use super::*;
-use crate::ProfileHomeSpec;
+use crate::{CONFLICTING_ENVIRONMENT, ProfileHomeSpec};
 use switchboard_account_contracts::AccountProfileId;
 
 #[tokio::test]
 async fn login_child_receives_managed_home_without_ambient_credentials() {
     const CHILD: &str = "SWITCHBOARD_LOGIN_ENV_TEST";
-    const KEYS: [&str; 7] = [
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "CODEX_API_KEY",
-        "CODEX_ACCESS_TOKEN",
-        "CODEX_AUTHAPI_BASE_URL",
-        "CODEX_SQLITE_HOME",
-        "CODEX_ROUTER_TOKEN",
-    ];
     if std::env::var_os(CHILD).is_some() {
         assert_eq!(std::env::var("CODEX_HOME").unwrap(), "managed-canary");
-        for name in KEYS {
-            assert!(std::env::var_os(name).is_none(), "{name} survived login");
+        for name in CONFLICTING_ENVIRONMENT {
+            assert!(
+                name == "CODEX_HOME" || std::env::var_os(name).is_none(),
+                "{name} survived login"
+            );
         }
         println!("SWITCHBOARD_LOGIN_ENV_OK");
         return;
@@ -42,9 +36,8 @@ async fn login_child_receives_managed_home_without_ambient_credentials() {
     let mut child = Command::new(&spec.executable);
     child
         .args(["--exact", &selector, "--nocapture"])
-        .env_clear()
-        .env("CODEX_HOME", "ambient-canary");
-    for key in KEYS {
+        .env_clear();
+    for key in CONFLICTING_ENVIRONMENT {
         child.env(key, "synthetic-canary");
     }
     apply_login_environment(&mut child, &spec);

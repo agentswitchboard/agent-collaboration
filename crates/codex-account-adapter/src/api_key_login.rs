@@ -4,14 +4,8 @@ use crate::{
     launch_spec::launch_environment, wire::validate_api_key,
 };
 use router_clock::RuntimeClock;
-use std::{
-    fs::{self, Metadata},
-    io::ErrorKind,
-    os::unix::fs::MetadataExt,
-    path::Path,
-    process::Stdio,
-};
-use switchboard_account_contracts::{AccountProfile, HarnessAuthMethod};
+use std::{fs::Metadata, io::ErrorKind, os::unix::fs::MetadataExt, path::Path, process::Stdio};
+use switchboard_account_contracts::{AccountProfile, HarnessAuthMethod, WaitEnd};
 use tokio::{io::AsyncWriteExt, process::Command};
 use zeroize::Zeroizing;
 
@@ -51,7 +45,8 @@ impl CodexHomeManager {
         .map_err(|_| Error::TransportUnavailable)
     }
 
-    /// Pass the key only through stdin. Lock preparation and readback separately.
+    /// Pass the key only through stdin. The account stays locked from the look at its socket
+    /// until Codex wrote the key and it was read back.
     pub async fn login_with_api_key(
         &self,
         profile: &AccountProfile,
@@ -77,22 +72,17 @@ impl CodexHomeManager {
         }
         validate_api_key(key)?;
         tokio::pin!(stop);
-        let ((home, file), queue) = tokio::select! {
+        let locked = tokio::select! {
             () = &mut stop => return Err(Error::TransportUnavailable),
-            guard = self.lock_for_login(profile, clock) => guard?,
+            locked = self.lock_prepared(profile, WaitEnd::UntilFree, clock) => locked?,
         };
+        let home = locked.home.clone();
         home.refuse_running_server().await?;
-        let (home, before) = tokio::task::spawn_blocking(move || {
-            let before = match fs::symlink_metadata(home.root_dir.join("auth.json")) {
-                Ok(metadata) => Some(metadata),
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(error) => return Err(Error::Io(error)),
-            };
-            Ok((home, before))
-        })
-        .await
-        .map_err(|_| Error::TransportUnavailable)??;
-        drop((file, queue));
+        let before = match tokio::fs::symlink_metadata(home.root_dir.join("auth.json")).await {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(Error::Io(error)),
+        };
         let mut child = Command::new(executable)
             .args(["login", "--with-api-key"])
             .env_clear()
@@ -127,10 +117,6 @@ impl CodexHomeManager {
                 return Err(error);
             }
         }
-        let guard = tokio::select! {
-            () = &mut stop => return Err(Error::TransportUnavailable),
-            guard = self.lock_for_save(profile, clock) => guard?,
-        };
         let after = verify_api_key_file(
             home.root_dir.join("auth.json"),
             Some(Zeroizing::new(key.to_owned())),
@@ -144,6 +130,6 @@ impl CodexHomeManager {
                 reason: "Codex did not update the API key file",
             });
         }
-        Ok(guard)
+        Ok(locked.into_lock())
     }
 }

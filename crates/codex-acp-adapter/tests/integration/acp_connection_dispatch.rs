@@ -97,6 +97,7 @@ async fn pending_catalog_does_not_block_connection_routing_or_shutdown() {
             holder: Arc::new(TestBindingHolder::default()),
             recorder: Arc::new(AcceptingConversationRecorder),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (read, mut write) = client.into_split();
@@ -258,6 +259,7 @@ async fn public_connection_routes_discovery_and_receipt_guarded_loads_to_native_
             holder: Arc::new(TestBindingHolder::default()),
             recorder: Arc::new(AcceptingConversationRecorder),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (read, mut write) = client.into_split();
@@ -483,6 +485,7 @@ async fn detached_create_finishes_and_holds_its_empty_thread()
             holder: Arc::clone(&holder) as Arc<dyn UnmaterializedBindingStore>,
             recorder: Arc::new(AcceptingConversationRecorder),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (read, mut write) = client.into_split();
@@ -620,6 +623,7 @@ async fn closed_create_connection_loads_held_binding_without_native_resume_and_p
         holder,
         recorder: Arc::new(AcceptingConversationRecorder),
         retired: tokio_util::sync::CancellationToken::new(),
+        closing: tokio_util::sync::CancellationToken::new(),
     };
     let (client, server) = tokio::net::UnixStream::pair()?;
     let serving = tokio::spawn(serve_acp_connection(

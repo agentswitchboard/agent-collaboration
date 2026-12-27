@@ -686,6 +686,7 @@ async fn both_logins_refuse_while_the_accounts_server_runs() {
             clock.clone(),
             CeremonyId::new_v7(1, [2; 10]),
             Duration::from_secs(600),
+            std::future::pending(),
         )
     };
     let key = || {
@@ -710,4 +711,118 @@ async fn both_logins_refuse_while_the_accounts_server_runs() {
         Some(Error::TransportUnavailable)
     ));
     assert!(!matches!(key().await, Ok(()) | Err(Error::ServerRuns)));
+}
+
+/// A login program that says its process id once it runs, and then waits for the test. Both
+/// go through pipes, so nothing here waits for a time.
+struct HeldLogin {
+    executable: std::path::PathBuf,
+    says: std::path::PathBuf,
+    goes_on: std::path::PathBuf,
+}
+
+impl HeldLogin {
+    fn install(root: &Path, then: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let [executable, says, goes_on] =
+            ["held-codex", "says", "goes-on"].map(|name| root.join(name));
+        for pipe in [&says, &goes_on] {
+            let made = std::process::Command::new("/usr/bin/mkfifo")
+                .arg(pipe)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = login ]; then key=$(/bin/cat); fi\necho $$ > '{}'\nread line < '{}'\n{then}\n",
+            says.display(),
+            goes_on.display(),
+        );
+        fs::write(&executable, script).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            executable,
+            says,
+            goes_on,
+        }
+    }
+
+    async fn runs(&self) -> String {
+        let says = self.says.clone();
+        let said = tokio::task::spawn_blocking(move || fs::read_to_string(says));
+        said.await.unwrap().unwrap().trim().to_owned()
+    }
+
+    async fn go_on(&self) {
+        let goes_on = self.goes_on.clone();
+        let told = tokio::task::spawn_blocking(move || fs::write(goes_on, "go\n"));
+        told.await.unwrap().unwrap();
+    }
+}
+
+fn runs(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// The Host looks at the socket under the same lock. It must not start the account's server
+/// beside a login that is writing its key.
+#[tokio::test]
+async fn an_api_key_login_holds_the_account_until_its_program_ended() {
+    use switchboard_account_contracts::AccountDirectoryLockPort as _;
+    let (_guard, root) = fixture_root();
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let clock = manual_clock();
+    let account = AccountProfile {
+        auth_method: HarnessAuthMethod::ApiKey,
+        ..profile(1)
+    };
+    let written = r#"umask 077; printf '{"OPENAI_API_KEY":"%s"}' "$key" > "$CODEX_HOME/auth.json""#;
+    let program = HeldLogin::install(&root, written);
+    let login =
+        homes.login_with_api_key(&account, &program.executable, "fixture-key", clock.as_ref());
+    let meanwhile = async {
+        program.runs().await;
+        assert!(homes.lock_directory(&account).await.is_err());
+        program.go_on().await;
+    };
+    let (login, ()) = tokio::join!(login, meanwhile);
+    login.unwrap();
+    drop(homes.lock_directory(&account).await.unwrap());
+}
+
+/// Its server does not listen yet. The account is free again only without it.
+#[tokio::test]
+async fn a_device_login_holds_the_account_until_it_listens_and_when_given_up_until_it_is_gone() {
+    use codex_account_adapter::CodexDeviceLogin;
+    use switchboard_account_contracts::AccountDirectoryLockPort as _;
+    let (_guard, root) = fixture_root();
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let clock = manual_clock();
+    let account = profile(1);
+    let program = HeldLogin::install(&root, "exit 1");
+    let given_up = tokio::sync::Notify::new();
+    let login = CodexDeviceLogin::start(
+        homes.clone(),
+        account.clone(),
+        program.executable.clone(),
+        clock.clone(),
+        CeremonyId::new_v7(1, [2; 10]),
+        Duration::from_secs(600),
+        given_up.notified(),
+    );
+    let give_up = async {
+        let pid = program.runs().await;
+        assert!(homes.lock_directory(&account).await.is_err());
+        given_up.notify_one();
+        pid
+    };
+    let (login, pid) = tokio::join!(login, give_up);
+    assert!(matches!(login.err(), Some(Error::TransportUnavailable)));
+    assert!(!runs(&pid));
+    drop(homes.lock_directory(&account).await.unwrap());
 }

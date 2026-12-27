@@ -187,6 +187,7 @@ async fn prompt_after_error(
         ),
         recorder: Arc::new(AcceptingConversationRecorder),
         retired: tokio_util::sync::CancellationToken::new(),
+        closing: tokio_util::sync::CancellationToken::new(),
     };
     let ((), replies, trace) = tokio::try_join!(
         Box::pin(serve_acp_connection(server, inputs)),

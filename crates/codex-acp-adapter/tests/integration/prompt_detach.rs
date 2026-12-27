@@ -241,6 +241,7 @@ async fn frontend_eof_detaches_active_turn_and_reconnect_is_busy_until_native_id
         holder: holder.clone(),
         recorder: Arc::new(AcceptingConversationRecorder),
         retired: tokio_util::sync::CancellationToken::new(),
+        closing: tokio_util::sync::CancellationToken::new(),
     };
 
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
@@ -528,6 +529,7 @@ async fn native_callback_after_frontend_eof_interrupts_turn_and_finishes_actor()
         holder: Arc::new(TestBindingHolder::default()),
         recorder: Arc::new(AcceptingConversationRecorder),
         retired: tokio_util::sync::CancellationToken::new(),
+        closing: tokio_util::sync::CancellationToken::new(),
     };
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let serving = tokio::spawn(serve_acp_connection(server, inputs));
@@ -641,6 +643,7 @@ async fn session_load_without_native_thread_status_fails_closed() {
         holder,
         recorder: Arc::new(AcceptingConversationRecorder),
         retired: tokio_util::sync::CancellationToken::new(),
+        closing: tokio_util::sync::CancellationToken::new(),
     };
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let serving = tokio::spawn(serve_acp_connection(server, inputs));

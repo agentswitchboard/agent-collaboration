@@ -10,10 +10,12 @@ use crate::{
     harness_accounts_managed::ManagedHarnessAccounts,
     managed_login_change::ChangeLogin,
 };
-use codex_account_adapter::{CodexAdapterError, CodexLaunchSpec, ProfileHomeSpec};
+use codex_account_adapter::{
+    CodexAdapterError, CodexLaunchSpec, LockedProfileHome, ProfileHomeSpec,
+};
 use codex_native_integration::{
-    NativeConnectionError, NativeOperation, NativePayloadSchemas, NativeProtocolConnection,
-    executable_identity,
+    ExecutableIdentity, NativeConnectionError, NativeOperation, NativePayloadSchemas,
+    NativeProtocolConnection, executable_identity,
 };
 use collaboration_protocol::{EndpointRef, SessionRef};
 use collaboration_runtime::{
@@ -149,11 +151,40 @@ pub(crate) struct ManagedCodexServers {
     /// The servers' processes, and what waits for their end.
     tasks: TaskTracker,
     stopping: CancellationToken,
-    /// Why the servers of these accounts could not be started for their last check.
-    start_failures: Mutex<BTreeMap<AccountProfileId, String>>,
     /// Known once the sessions' credentials are.
     tools: OnceLock<Arc<dyn RouterToolsOfThread>>,
     me: Weak<Self>,
+}
+
+/// Why accounts could not be checked, in the call that asked for the checks. They run in the
+/// task of that call, and two calls at the same time read only their own reasons.
+#[derive(Clone, Default)]
+struct StartFailures(Arc<Mutex<BTreeMap<AccountProfileId, String>>>);
+
+tokio::task_local! {
+    static START_FAILURES: StartFailures;
+}
+
+impl StartFailures {
+    fn held(&self) -> MutexGuard<'_, BTreeMap<AccountProfileId, String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Do `work`, and answer what its checks found as well.
+    async fn of<T>(work: impl Future<Output = T>) -> (T, BTreeMap<AccountProfileId, String>) {
+        let failures = Self::default();
+        let done = START_FAILURES.scope(failures.clone(), work).await;
+        let found = std::mem::take(&mut *failures.held());
+        (done, found)
+    }
+
+    /// A check outside such a call, as for the status page, has nobody to tell.
+    fn note(profile: AccountProfileId, failure: Option<String>) {
+        let _nobody_asked = START_FAILURES.try_with(|failures| match failure {
+            Some(failure) => failures.held().insert(profile, failure),
+            None => failures.held().remove(&profile),
+        });
+    }
 }
 
 /// The door of a start that is running. It fails unless the start is confirmed, also when
@@ -173,6 +204,12 @@ impl Drop for StartingDoor<'_> {
 }
 
 type StartError = StartAttemptError<String>;
+
+struct PreparedStart {
+    locked: LockedProfileHome,
+    executable: ExecutableIdentity,
+    schemas: Arc<NativePayloadSchemas>,
+}
 
 fn refused(reason: impl std::fmt::Display) -> StartError {
     StartAttemptError::Refused(reason.to_string())
@@ -215,7 +252,6 @@ impl ManagedCodexServers {
             pool,
             tasks: TaskTracker::new(),
             stopping: CancellationToken::new(),
-            start_failures: Mutex::default(),
             tools: OnceLock::new(),
             me: me.clone(),
         });
@@ -255,30 +291,21 @@ impl ManagedCodexServers {
         Ok(backend)
     }
 
-    fn failures(&self) -> MutexGuard<'_, BTreeMap<AccountProfileId, String>> {
-        self.start_failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Choose the account of a new session. The choice needs every account's own server, so
     /// a refusal says which of them did not start, and why.
     pub(crate) async fn begin_create(
         &self,
         model: Option<&str>,
     ) -> Result<CodexCreate, WorkerPoolError> {
-        self.failures().clear();
-        self.pool
-            .begin_create(model, self.spawner()?)
-            .await
-            .map_err(|refused| {
-                let failures = self.failures();
-                if failures.is_empty() {
-                    return refused;
-                }
-                let failures: Vec<&str> = failures.values().map(String::as_str).collect();
-                WorkerPoolError::Accounts(format!("{refused}. {}", failures.join(" ")))
-            })
+        let create = self.pool.begin_create(model, self.spawner()?);
+        let (create, failures) = StartFailures::of(create).await;
+        create.map_err(|refused| {
+            if failures.is_empty() {
+                return refused;
+            }
+            let failures: Vec<&str> = failures.values().map(String::as_str).collect();
+            WorkerPoolError::Accounts(format!("{refused}. {}", failures.join(" ")))
+        })
     }
 
     /// The created session is stored: it gets its place on the server it was created on.
@@ -325,32 +352,54 @@ impl ManagedCodexServers {
         self.tasks.wait().await;
     }
 
-    async fn start(
-        &self,
-        profile: AccountProfileId,
-    ) -> Result<StartedWorker<CodexWorker>, StartError> {
+    /// What a start needs before its program can run. A sign-in or a stop ends it here.
+    async fn prepare_start(&self, profile: AccountProfileId) -> Result<PreparedStart, StartError> {
         let ManagedCodexInputs {
             accounts,
             owner,
             clock,
             ..
         } = &self.inputs;
-        let home = accounts
+        let locked = accounts
             .prepare_codex_home(owner, profile)
             .await
             .map_err(|error| account_error(&error))?;
-        if !home.has_login() {
+        if !locked.home.has_login() {
             return Err(refused(
                 "this Codex account is not signed in. Sign in under Machines in Switchboard",
             ));
         }
-        end_leftover_server(&home.socket_path, clock.as_ref())
+        end_leftover_server(&locked.home.socket_path, clock.as_ref())
             .await
             .map_err(refused)?;
         let executable = executable_identity(&self.inputs.executable)
             .await
             .map_err(refused)?;
         let schemas = self.inputs.schemas.of(&executable).await.map_err(failed)?;
+        Ok(PreparedStart {
+            locked,
+            executable,
+            schemas,
+        })
+    }
+
+    async fn start(
+        &self,
+        profile: AccountProfileId,
+    ) -> Result<StartedWorker<CodexWorker>, StartError> {
+        let ManagedCodexInputs {
+            accounts, clock, ..
+        } = &self.inputs;
+        let PreparedStart {
+            locked,
+            executable,
+            schemas,
+        } = tokio::select! {
+            biased;
+            reason = self.pool.until_start_is_unwanted(profile) => return Err(refused(reason)),
+            prepared = self.prepare_start(profile) => prepared?,
+        };
+        let home = locked.home.clone();
         let launch = accounts.begin_codex_start(&home).map_err(failed)?;
         let epoch = launch.door_epoch;
         let _unless_confirmed = StartingDoor {
@@ -365,8 +414,10 @@ impl ManagedCodexServers {
         let process =
             CodexServerProcess::start(&command, clock.clone(), &self.tasks, self.stopping.clone())
                 .map_err(refused)?;
+        // The folder stays locked until the server answers on its socket, or is gone.
         match self.serve(&process, home, &launch, schemas).await {
             Ok(door) => {
+                drop(locked);
                 self.watch(&door, profile, epoch);
                 Ok(StartedWorker { door, epoch })
             }
@@ -470,6 +521,10 @@ impl WorkerSpawner<CodexWorker> for ManagedCodexServers {
 
 impl WorkerStopper<CodexWorker> for ManagedCodexServers {
     fn stop(&self, door: CodexWorker, gone: WorkerGone) {
+        // Closed first: whoever is still connected begins no turn on a server that ends.
+        if let Err(error) = door.backend.gate.close() {
+            tracing::warn!(%error, "a Codex server that stops is still offered");
+        }
         door.process.finish_turns();
         self.report_when_gone(door, gone);
     }
@@ -525,19 +580,17 @@ impl CodexAccountServers for ManagedCodexServers {
     ) -> BoxFuture<'a, Result<NativeControlBackend, CodexBackendRefusal>> {
         Box::pin(async move {
             let profile = account_id(account).ok_or(CodexBackendRefusal::Unavailable)?;
-            let refused = |error: WorkerPoolError| {
-                let failure = self.failures().get(&profile).cloned();
-                CodexBackendRefusal::Account(match failure {
-                    Some(failure) => format!("{error}. {failure}"),
-                    None => error.to_string(),
-                })
-            };
+            let refused = |error: WorkerPoolError| CodexBackendRefusal::Account(error.to_string());
             let place = self.on_this_machine(session).map_err(refused)?;
             // Codex names the limits of an account itself, and none of them by a model's name.
             let any = PinnedModelLimit::AnyBucket;
             let spawner = self.spawner().map_err(refused)?;
             let placed = self.pool.ensure_placed(&place, profile, spawner, any);
-            let placed = placed.await.map_err(refused)?;
+            let (placed, failures) = StartFailures::of(placed).await;
+            let placed = placed.map_err(|error| match failures.get(&profile) {
+                Some(failure) => CodexBackendRefusal::Account(format!("{error}. {failure}")),
+                None => refused(error),
+            })?;
             let backend = NativeControlBackend {
                 gate: placed.door.backend.gate.for_work(placed.work),
                 ..placed.door.backend
@@ -577,10 +630,9 @@ impl RunCodexServer for ManagedCodexServers {
                 ProfileLocks::report_waiting();
             }
             let running = self.pool.running_worker(profile, self.spawner()?).await;
-            let mut failures = self.failures();
             match running {
                 Ok((_, running)) => {
-                    failures.remove(&profile);
+                    StartFailures::note(profile, None);
                     Ok(running)
                 }
                 Err(error) => {
@@ -588,7 +640,7 @@ impl RunCodexServer for ManagedCodexServers {
                         error,
                         WorkerPoolError::SigningIn(_) | WorkerPoolError::ShuttingDown(_)
                     ) {
-                        failures.insert(profile, error.to_string());
+                        StartFailures::note(profile, Some(error.to_string()));
                     }
                     Err(error)
                 }
@@ -600,3 +652,7 @@ impl RunCodexServer for ManagedCodexServers {
 #[cfg(test)]
 #[path = "codex_managed_workers_test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "codex_managed_workers_start_test.rs"]
+mod start_tests;

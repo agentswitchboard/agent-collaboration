@@ -246,6 +246,7 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
                 codex_servers: self.codex_servers.clone(),
                 managed: None,
                 launched: None,
+                in_use: None,
                 recorder: self.recorder.clone(),
                 scopes: self.scopes.clone(),
                 operation: create.request.operation_id.clone(),
@@ -285,6 +286,8 @@ struct NativeLaunch {
     /// The account the launch was given, once it was.
     managed: Option<ManagedCreate>,
     launched: Option<SessionRef>,
+    /// The server is not stopped for a sign-in before the session is stored.
+    in_use: Option<NativeGenerationGate>,
     operation: OperationId,
     endpoint: EndpointRef,
     holder: Arc<UnmaterializedThreadHolder>,
@@ -321,8 +324,15 @@ fn failed_at(stage: &str, reason: impl std::fmt::Display) -> Box<AdapterOperatio
 }
 
 impl NativeLaunch {
-    /// The server this session is created on, once it runs.
+    /// The server this session is created on, once it runs. It is this launch's until the
+    /// launch is over, so a sign-in does not stop it before the session is stored.
     async fn server(&mut self) -> Result<NativeGenerationGate, Box<AdapterOperationFailure>> {
+        let gate = self.find_server().await?;
+        self.in_use = Some(gate.clone());
+        Ok(gate)
+    }
+
+    async fn find_server(&mut self) -> Result<NativeGenerationGate, Box<AdapterOperationFailure>> {
         let source = self.params.pointer("/_meta/codexRouter/forkThreadId");
         if let Some(source) = source.and_then(serde_json::Value::as_str) {
             // Only the server that has a thread can fork it.
@@ -440,3 +450,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         native.activate(binding).await
     }
 }
+
+#[cfg(test)]
+#[path = "managed_codex_composition_test.rs"]
+mod tests;

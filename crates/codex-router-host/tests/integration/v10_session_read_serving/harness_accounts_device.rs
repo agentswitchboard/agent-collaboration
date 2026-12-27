@@ -183,7 +183,8 @@ async fn device_login_waiting_for_the_person_allows_a_turn_on_the_same_profile()
         executable.clone(),
         clock.clone(),
         CeremonyId::new_v7(1, [9; 10]),
-        lifetime
+        lifetime,
+        std::future::pending(),
     ));
     let (login, _) = loop {
         tokio::select! {

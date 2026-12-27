@@ -25,6 +25,11 @@ pub trait CodexTransportConnector: Send + Sync {
         &self,
         spec: &ProfileHomeSpec,
     ) -> impl Future<Output = Result<Self::Transport, Error>> + Send;
+    /// Whether connecting starts the account's own server when it does not run. That start
+    /// prepares the account's folder itself.
+    fn starts_the_server(&self) -> bool {
+        false
+    }
 }
 
 pub struct UnixSocketCodexConnector {

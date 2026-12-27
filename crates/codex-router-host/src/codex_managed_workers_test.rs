@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     HarnessDefaultHomes, HostAccountAdapterRegistry, ProviderSessionAccountPinStore,
-    codex_stand_in_test_support::{Event, FOREIGN_LOGINS, StandInCodex, StandInServer, drive},
+    codex_stand_in_test_support::{Event, StandInCodex, StandInServer, drive, foreign_names},
 };
 use codex_account_adapter::RuntimeState;
 use collaboration_protocol::{ProviderIdentity, ProviderRequestedPolicy, RouterAccess};
@@ -114,7 +114,7 @@ impl Rig {
         rig
     }
 
-    async fn account(&self, seed: u8, auth_method: HarnessAuthMethod) {
+    pub(super) async fn account(&self, seed: u8, auth_method: HarnessAuthMethod) {
         let profile = AccountProfile {
             profile_id: id(seed),
             label: format!("account-{seed}").try_into().unwrap(),
@@ -142,7 +142,7 @@ impl Rig {
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(home.await.unwrap().root_dir.join("auth.json"))
+            .open(home.await.unwrap().home.root_dir.join("auth.json"))
             .unwrap();
         if method == HarnessAuthMethod::ApiKey {
             login
@@ -194,7 +194,7 @@ impl Rig {
         record.target
     }
 
-    fn no_other_server_was_started(&self) -> bool {
+    pub(super) fn no_other_server_was_started(&self) -> bool {
         self.codex.next_server().now_or_never().is_none()
     }
 
@@ -410,7 +410,7 @@ async fn a_server_gets_none_of_the_hosts_logins() {
         let output = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", selector, "--nocapture"])
             .env(IN_CHILD, "1")
-            .envs(FOREIGN_LOGINS.map(|name| (name, "canary")))
+            .envs(foreign_names().map(|name| (name, "canary")))
             .output()
             .await
             .unwrap();
@@ -419,11 +419,7 @@ async fn a_server_gets_none_of_the_hosts_logins() {
         assert!(printed.contains("no login of the Host"), "{printed}");
         return;
     }
-    assert!(
-        FOREIGN_LOGINS
-            .iter()
-            .all(|name| std::env::var_os(name).is_some())
-    );
+    assert!(foreign_names().all(|name| std::env::var_os(name).is_some()));
     let rig = Rig::with_accounts(&[3]).await;
     let create = rig.create();
     let server = rig.codex.next_server().await;

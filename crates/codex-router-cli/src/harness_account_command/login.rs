@@ -74,6 +74,8 @@ impl Accounts {
             self.clock.clone(),
             ceremony,
             DEVICE_CODE_LIFETIME,
+            // Ctrl-C ends this command and its login program together.
+            std::future::pending(),
         )
         .await
         .map_err(login_error)?;

@@ -278,6 +278,7 @@ async fn node_tap_acp_prompt_on_the_public_connection_becomes_codex_calls_update
                 crate::conversation_operation_recorder::AcceptingConversationRecorder,
             ),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (read, write) = client.into_split();

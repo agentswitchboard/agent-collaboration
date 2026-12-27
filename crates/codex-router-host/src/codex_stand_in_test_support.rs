@@ -26,9 +26,12 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 const CONTROL: &str = "CODEX_STAND_IN_CONTROL";
 const ENDPOINT: &str = "CODEX_STAND_IN_ENDPOINT";
-/// Variables of the Host that would replace an account's login. A server reports which it has.
-pub(crate) const FOREIGN_LOGINS: [&str; 3] =
-    ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_ROUTER_TOKEN"];
+/// Variables of the Host that would send an account's sessions elsewhere. A server reports
+/// which it has. It always has a folder of its own.
+pub(crate) fn foreign_names() -> impl Iterator<Item = &'static str> {
+    let names = codex_account_adapter::CONFLICTING_ENVIRONMENT.into_iter();
+    names.filter(|name| *name != "CODEX_HOME")
+}
 
 /// What a server says when it starts.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -301,8 +304,7 @@ async fn run_as_codex() {
         .expect("an account")
         .to_string_lossy()
         .into_owned();
-    let foreign = FOREIGN_LOGINS
-        .into_iter()
+    let foreign = foreign_names()
         .filter(|name| std::env::var_os(name).is_some())
         .map(str::to_owned);
     let started = Started {

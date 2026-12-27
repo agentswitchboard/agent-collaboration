@@ -8,7 +8,7 @@ use router_clock::RuntimeClock;
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use switchboard_account_contracts::{
     AccountProfile, AuthProbeResult, CeremonyId, DoorEpoch, HarnessAuthMethod, LaunchMode,
-    OnboardingChallenge,
+    OnboardingChallenge, WaitEnd,
 };
 use tokio::process::{Child, Command};
 
@@ -28,6 +28,7 @@ fn apply_login_environment(command: &mut Command, spec: &crate::CodexLaunchSpec)
 }
 
 impl CodexDeviceLogin {
+    /// Ends with an error once `given_up` does, and then only after its program is gone.
     pub async fn start(
         homes: CodexHomeManager,
         profile: AccountProfile,
@@ -35,19 +36,21 @@ impl CodexDeviceLogin {
         clock: Arc<dyn RuntimeClock>,
         ceremony: CeremonyId,
         lifetime: Duration,
+        given_up: impl Future<Output = ()>,
     ) -> Result<(Self, OnboardingChallenge), Error> {
         if profile.auth_method != HarnessAuthMethod::OAuth {
             return Err(Error::UnsupportedAuthMethod);
         }
-        let home = homes
-            .sync_profile_with_retry(
-                &profile,
-                switchboard_account_contracts::WaitEnd::UntilFree,
-                clock.as_ref(),
-            )
-            .await?
-            .home;
+        tokio::pin!(given_up);
+        let locked = tokio::select! {
+            biased;
+            () = &mut given_up => return Err(Error::TransportUnavailable),
+            locked = homes.lock_prepared(&profile, WaitEnd::UntilFree, clock.as_ref()) => locked?,
+        };
+        let home = locked.home.clone();
         home.refuse_running_server().await?;
+        // Kept outside the start, so a start that fails gives it back after its program.
+        let mut locked = Some(locked);
         let connector = UnixSocketCodexConnector::for_login(clock.clone());
         let adapter = CodexAccountAdapter::new(
             homes.clone(),
@@ -85,12 +88,17 @@ impl CodexDeviceLogin {
                     Err(error) => return Err(error),
                 }
             };
+            // From here on the socket is taken. The person may need long for the code, and
+            // whoever comes meanwhile finds this server there.
+            drop(locked.take());
             let (id, challenge) = adapter
                 .start_connected_device_login(&mut connection, ceremony)
                 .await?;
             Ok::<_, Error>((connection, id, challenge))
         };
         let started = tokio::select! {
+            biased;
+            () = &mut given_up => Err(Error::TransportUnavailable),
             result=startup=>result,
             _=child.wait()=>Err(Error::TransportUnavailable),
         };

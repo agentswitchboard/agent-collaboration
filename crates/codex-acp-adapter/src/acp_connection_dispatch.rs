@@ -24,6 +24,8 @@ pub struct AcpConnectionInputs {
     pub schemas: Arc<NativePayloadSchemas>,
     pub stored_sessions: Arc<dyn AcpStoredSessions>,
     pub retired: CancellationToken,
+    /// Cancelled before that, once the server takes no new turn.
+    pub closing: CancellationToken,
     pub holder: Arc<dyn UnmaterializedBindingStore>,
     pub recorder: Arc<dyn ConversationOperationRecorder>,
     /// The Host's record of scratch scopes with an open session.

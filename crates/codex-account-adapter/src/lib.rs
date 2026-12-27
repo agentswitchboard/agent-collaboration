@@ -6,11 +6,11 @@ mod profile_config;
 mod profile_directory;
 pub use error::CodexAdapterError;
 pub use profile_directory::{
-    CodexHomeManager, DirectoryLockGuard, ProfileHomeSpec, socket_path_for,
+    CodexHomeManager, DirectoryLockGuard, LockedProfileHome, ProfileHomeSpec, socket_path_for,
 };
 mod launch_spec;
 pub mod wire;
-pub use launch_spec::{CodexLaunchSpec, build_launch_spec};
+pub use launch_spec::{CONFLICTING_ENVIRONMENT, CodexLaunchSpec, build_launch_spec};
 mod api_key_login;
 mod device_login;
 pub use device_login::CodexDeviceLogin;

@@ -286,6 +286,7 @@ async fn exercise_held_empty_thread() -> Result<(), Box<dyn std::error::Error + 
             holder: holder.clone(),
             recorder: Arc::new(AcceptingConversationRecorder),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (read, mut write) = client.into_split();

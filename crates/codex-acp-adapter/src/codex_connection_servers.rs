@@ -25,6 +25,7 @@ struct ActiveServer {
     input: AcpOutputSender,
     closed: CancellationToken,
     retirement: CancellationToken,
+    closing: CancellationToken,
     task: JoinHandle<()>,
     session_ids: BTreeSet<String>,
     pending: BTreeMap<String, PendingRequest>,
@@ -118,6 +119,7 @@ impl ConnectionServers {
         self.last_key = self.last_key.saturating_add(1);
         let server = self.last_key;
         let retired = inputs.retired.clone();
+        let closing = inputs.closing.clone();
         let generation = inputs.generation.clone();
         let closed = self.connection_closed.child_token();
         let (input, input_receiver) = bounded_acp_output(closed.clone());
@@ -185,6 +187,7 @@ impl ConnectionServers {
                 input,
                 closed,
                 retirement,
+                closing,
                 task,
                 session_ids: BTreeSet::new(),
                 pending: BTreeMap::new(),
@@ -205,6 +208,16 @@ impl ConnectionServers {
         let Some(server) = self.active.get_mut(&key) else {
             return self.refuse(id, "Codex session unavailable").await;
         };
+        if server.closing.is_cancelled()
+            && frame.get("method").and_then(Value::as_str) == Some("session/prompt")
+        {
+            return self
+                .refuse(
+                    id,
+                    "This session's account is signing in or its Codex server stops; send it again in a moment",
+                )
+                .await;
+        }
         let loading = loads
             .filter(|session| server.session_ids.insert((*session).to_owned()))
             .map(str::to_owned);

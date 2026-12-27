@@ -74,6 +74,21 @@ pub struct CodexHomeManager {
     default_codex_home: PathBuf,
 }
 
+/// An account's folder, brought up to date, with its lock. Whoever starts a program in the
+/// folder holds this until the program answers on the account's socket or has ended. Nobody
+/// else then finds the socket free and starts a second one there.
+pub struct LockedProfileHome {
+    pub home: ProfileHomeSpec,
+    lock: switchboard_account_profile_lock::ProfileSaveGuard,
+}
+
+impl LockedProfileHome {
+    /// The lock alone, for what was written into the folder under it.
+    pub(crate) fn into_lock(self) -> switchboard_account_profile_lock::ProfileSaveGuard {
+        self.lock
+    }
+}
+
 pub struct DirectoryLockGuard {
     _file: File,
 }
@@ -191,7 +206,7 @@ impl CodexHomeManager {
             .join(String::from(profile_id))
     }
 
-    fn paths(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
+    pub(crate) fn paths(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
         if profile.harness != AccountHarnessKind::Codex {
             return Err(invalid("wrong harness"));
         }
@@ -271,21 +286,17 @@ impl CodexHomeManager {
         ))
     }
 
-    pub(crate) async fn lock_for_login(
+    pub async fn lock_prepared(
         &self,
         profile: &AccountProfile,
+        end: switchboard_account_contracts::WaitEnd,
         clock: &dyn router_clock::RuntimeClock,
-    ) -> Result<
-        (
-            (ProfileHomeSpec, DirectoryLockGuard),
-            tokio::sync::OwnedMutexGuard<()>,
-        ),
-        Error,
-    > {
-        self.locks
+    ) -> Result<LockedProfileHome, Error> {
+        let ((home, guard), queue) = self
+            .locks
             .acquire(
                 profile,
-                switchboard_account_contracts::WaitEnd::UntilFree,
+                end,
                 || async {
                     let homes = self.clone();
                     let profile = profile.clone();
@@ -296,7 +307,11 @@ impl CodexHomeManager {
                 |error| matches!(error, Error::DirectoryLockBusy),
                 |delay| clock.sleep_for(delay),
             )
-            .await
+            .await?;
+        Ok(LockedProfileHome {
+            home,
+            lock: switchboard_account_profile_lock::ProfileSaveGuard::new(guard._file, queue),
+        })
     }
 
     fn sync_locked(

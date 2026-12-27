@@ -224,3 +224,40 @@ async fn a_sign_in_that_is_given_up_while_it_waits_leaves_the_server_alone() {
     assert_eq!(journey.server.told_to_stop, 0);
     journey.rig.servers.shutdown().await;
 }
+
+/// The person closes the page while the login's own server starts. Another sign-in, or work,
+/// comes only after that server is gone, because all of them use one socket.
+#[tokio::test]
+async fn a_sign_in_that_is_given_up_frees_the_account_after_its_program_is_gone() {
+    let rig = Rig::with_accounts(&[3]).await;
+    let session = rig.stored_session("one", Some(3)).await;
+    let ports = super::super::Ports {
+        runtime: rig.accounts.clone(),
+        clock: rig.clock.clone(),
+    };
+    let store = rig.accounts.controller().store();
+    let account = store.load_profile(id(3)).await.unwrap().unwrap();
+    let sign_in =
+        tokio::spawn(async move { begun(&ports, account, OnboardingMethod::DeviceCode).await });
+    let login = rig.codex.next_server().await;
+    sign_in.abort();
+    assert!(sign_in.await.is_err_and(|ended| ended.is_cancelled()));
+    let servers = rig.servers.clone();
+    let work = tokio::spawn(async move {
+        loop {
+            match servers.start_for(id(3).as_uuid(), &session).await {
+                Err(refused) if refused.to_string().contains("signing in") => {
+                    tokio::task::yield_now().await;
+                }
+                ended => return ended.map(drop),
+            }
+        }
+    });
+    let mut next = rig.codex.next_server().await;
+    let pid = i32::try_from(login.started.pid).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    assert!(rustix::process::test_kill_process(pid).is_err());
+    next.listen().await;
+    rig.finish(work).await.unwrap().unwrap();
+    rig.servers.shutdown().await;
+}

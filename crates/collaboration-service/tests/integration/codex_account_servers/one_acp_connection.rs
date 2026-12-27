@@ -199,3 +199,49 @@ async fn a_refused_load_leaves_the_connection_and_its_other_session() {
     rig.assert_only(0, &owned, "the owner's session");
     client.stop().await;
 }
+
+/// The account's server is about to stop for a sign-in. The client keeps its connection, and
+/// its next prompt is refused with what to do. Its other session does not notice.
+#[tokio::test]
+async fn a_server_that_is_closing_gets_no_new_turn_from_an_open_connection() {
+    let rig = Rig::new().await;
+    let [owned, managed] = owned_and_managed(&rig).await;
+    let mut client = Client::connect(&rig).await;
+    client.load(1, &managed).await;
+    client.succeeds(1).await;
+    client.load(2, &owned).await;
+    client.succeeds(2).await;
+    let account = first_account(&rig);
+    account.codex.take_calls();
+    account.codex.backend.gate.close().unwrap();
+    client.prompt(3, &managed).await;
+    let refused = client.answer(3).await;
+    let reason = refused["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("signing in"), "{refused}");
+    assert!(account.codex.take_calls().is_empty());
+    client.prompt(4, &owned).await;
+    client.succeeds(4).await;
+    client.stop().await;
+}
+
+/// This connection opened only the owner's session. A prompt for another one is refused, and
+/// begins no turn on either server.
+#[tokio::test]
+async fn a_prompt_for_a_session_that_was_never_opened_here_starts_no_turn_anywhere() {
+    let rig = Rig::new().await;
+    let [owned, managed] = owned_and_managed(&rig).await;
+    let mut client = Client::connect(&rig).await;
+    client.load(1, &owned).await;
+    client.succeeds(1).await;
+    client.prompt(2, &managed).await;
+    let refused = client.answer(2).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    for codex in rig.codexes() {
+        let calls = codex.take_calls();
+        assert!(
+            calls.iter().all(|(method, _)| method != "turn/start"),
+            "{calls:?}"
+        );
+    }
+    client.stop().await;
+}

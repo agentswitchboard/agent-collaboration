@@ -5,17 +5,53 @@ use std::{
 };
 use switchboard_account_contracts::{DoorEpoch, LaunchMode};
 
-const CONFLICTING_ENVIRONMENT: [&str; 9] = [
-    // It would hand the sessions of this folder to another server.
-    "CODEX_APP_SERVER_USE_LOCAL_DAEMON",
-    "OPENAI_BASE_URL",
+/// What Codex itself reads to choose an account, an address, a folder or a server. An
+/// account's server and its login get everything else that the owner's programs get. Codex
+/// reads these names at `ca21fe65` (18 November 2026); look again when it is updated.
+pub const CONFLICTING_ENVIRONMENT: [&str; 39] = [
+    // Another account.
     "OPENAI_API_KEY",
+    "OPENAI_ORGANIZATION",
+    "OPENAI_PROJECT",
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
-    "CODEX_AUTHAPI_BASE_URL",
-    "CODEX_SQLITE_HOME",
+    "CODEX_CONNECTORS_TOKEN",
+    "CODEX_GUARDIAN_DECISIONS_API_KEY",
     "CODEX_ROUTER_TOKEN",
+    "OPENAI_FEDERATION_RULE_ID",
+    "OPENAI_IDENTITY_TOKEN_FILE",
+    "OPENAI_IDENTITY_TOKEN_SOURCE",
+    "OPENAI_SPIFFE_AUDIENCE",
+    "OPENAI_SPIFFE_ID",
+    "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    // Another address.
+    "OPENAI_BASE_URL",
+    "CODEX_AUTHAPI_BASE_URL",
+    "CODEX_AGENT_IDENTITY_AUTHAPI_BASE_URL",
+    "CODEX_AGENT_IDENTITY_JWKS_BASE_URL",
+    "CODEX_APP_SERVER_CHATGPT_BASE_URL",
+    "CODEX_APP_SERVER_DEV_OPEN_APP_URL",
+    "CODEX_APP_SERVER_LOGIN_CLIENT_ID",
+    "CODEX_APP_SERVER_LOGIN_ISSUER",
+    "CODEX_OSS_BASE_URL",
+    "CODEX_OSS_PORT",
+    "CODEX_REFRESH_TOKEN_URL_OVERRIDE",
+    "CODEX_REVOKE_TOKEN_URL_OVERRIDE",
+    // Another folder or configuration.
     "CODEX_HOME",
+    "CODEX_SQLITE_HOME",
+    "CODEX_ROLLOUT_TRACE_ROOT",
+    "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG",
+    "CODEX_APP_SERVER_MANAGED_CONFIG_PATH",
+    "CODEX_APP_SERVER_TEST_USER_CONFIG_FILE",
+    // Another server.
+    "CODEX_APP_SERVER_USE_LOCAL_DAEMON",
+    "CODEX_EXEC_SERVER_URL",
+    "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN",
+    "CODEX_EXEC_SERVER_NOISE_CHATGPT_ACCOUNT_ID",
+    "CODEX_EXEC_SERVER_NOISE_ENVIRONMENT_ID",
+    "CODEX_EXEC_SERVER_NOISE_REGISTRY_URL",
+    "CODEX_DAEMON_SHUTDOWN_SOCKET",
 ];
 
 pub(crate) fn launch_environment(

@@ -217,6 +217,7 @@ async fn detached_create_records_target_and_starts_first_message_without_resume(
             holder: Arc::clone(&holder) as Arc<dyn codex_acp_adapter::UnmaterializedBindingStore>,
             recorder: recorder.clone(),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (acp_read, mut acp_write) = acp_client.into_split();

@@ -3,7 +3,9 @@ use crate::{
     HarnessAccountsError, HarnessAccountsRuntime, codex_account_doors::CodexDoors,
     harness_accounts_managed::ManagedHarness,
 };
-use codex_account_adapter::{CodexAdapterError, CodexLaunchSpec, ProfileHomeSpec, RuntimeState};
+use codex_account_adapter::{
+    CodexAdapterError, CodexLaunchSpec, LockedProfileHome, ProfileHomeSpec, RuntimeState,
+};
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountProfile, AccountProfileId, AccountProfileStorePort,
     AccountRouterHookPort, DoorEpoch, LaunchMode, PersonId,
@@ -53,12 +55,12 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .ok_or(ControllerError::OutsideScope)?)
     }
 
-    /// The account's folder, brought up to date for a server that starts now.
+    /// The account's folder, brought up to date and locked for a server that starts now.
     pub(crate) async fn prepare_codex_home(
         &self,
         owner: &PersonId,
         id: AccountProfileId,
-    ) -> Result<ProfileHomeSpec, HarnessAccountsError> {
+    ) -> Result<LockedProfileHome, HarnessAccountsError> {
         let account = self.codex_account(owner, id).await?;
         Ok(self.codex.prepare_for_launch(&account).await?)
     }

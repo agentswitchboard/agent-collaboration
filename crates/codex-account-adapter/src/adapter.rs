@@ -1,7 +1,7 @@
 use crate::auth_file_watcher::verify_api_key_file;
 use crate::{
     CodexAdapterError as Error, CodexHomeManager, CodexLaunchSpec, CodexTransportConnector,
-    ProfileHomeSpec, build_launch_spec, transport::request_typed, wire,
+    LockedProfileHome, ProfileHomeSpec, build_launch_spec, transport::request_typed, wire,
 };
 use router_clock::RuntimeClock;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -44,19 +44,29 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
         }
     }
 
+    /// The account's folder for a server that starts now. Its lock is held by the answer.
     pub async fn prepare_for_launch(
         &self,
         profile: &AccountProfile,
-    ) -> Result<ProfileHomeSpec, Error> {
-        Ok(self
-            .homes
-            .sync_profile_with_retry(
+    ) -> Result<LockedProfileHome, Error> {
+        self.homes
+            .lock_prepared(
                 profile,
                 switchboard_account_contracts::WaitEnd::OneMinute,
                 self.clock.as_ref(),
             )
-            .await?
-            .home)
+            .await
+    }
+
+    /// The folder for a check of the login or its usage. The start of an account's own
+    /// server brings the folder up to date and holds its lock for as long as it takes. A
+    /// check that waited for that lock would refuse the account for being slow.
+    async fn home_for_check(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
+        if self.connector.starts_the_server() {
+            self.homes.paths(profile)
+        } else {
+            self.prepare(profile).await
+        }
     }
 
     pub async fn prepare(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
@@ -200,7 +210,7 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         &self,
         profile: &AccountProfile,
     ) -> Result<AuthProbeResult, AdapterPortError> {
-        let home = self.prepare(profile).await?;
+        let home = self.home_for_check(profile).await?;
         // Without a login there is nothing to ask a server, so none is started for it.
         if !home.has_login() {
             return Ok(AuthProbeResult::SignedOut);
@@ -249,10 +259,12 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         if profile.auth_method != HarnessAuthMethod::OAuth {
             return Err(AdapterPortError::NotSupported);
         }
-        let mut transport = self
-            .connector
-            .connect(&self.prepare(profile).await?)
-            .await?;
+        let home = self.home_for_check(profile).await?;
+        // As for the login: a signed-out account has no usage, and gets no server.
+        if !home.has_login() {
+            return Err(AdapterPortError::Unavailable);
+        }
+        let mut transport = self.connector.connect(&home).await?;
         let response =
             request_typed(&mut transport, wire::encode_rate_limits_read_params()).await?;
         wire::map_rate_limits_read(response, self.clock.utc_now().timestamp_millis())
@@ -268,7 +280,7 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         if &profile.owner_person_id != requester {
             return Err(Error::OwnerMismatch.into());
         }
-        let home = self.prepare_for_launch(profile).await?;
-        Ok(self.launch_prepared(&home, epoch, mode)?)
+        let locked = self.prepare_for_launch(profile).await?;
+        Ok(self.launch_prepared(&locked.home, epoch, mode)?)
     }
 }

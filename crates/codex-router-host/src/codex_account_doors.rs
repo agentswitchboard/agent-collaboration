@@ -91,6 +91,9 @@ pub struct WorkerBackedCodexTransport {
 
 impl CodexTransportConnector for WorkerBackedCodexConnector {
     type Transport = WorkerBackedCodexTransport;
+    fn starts_the_server(&self) -> bool {
+        self.servers.installed().is_some()
+    }
     async fn connect(&self, spec: &ProfileHomeSpec) -> Result<Self::Transport, CodexAdapterError> {
         let running = match self.servers.installed() {
             None => None,

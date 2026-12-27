@@ -152,6 +152,7 @@ async fn rejected_interrupt_stays_blocked_through_active_reload_and_clears_after
             holder: Arc::new(TestBindingHolder::default()),
             recorder: Arc::new(AcceptingConversationRecorder),
             retired: tokio_util::sync::CancellationToken::new(),
+            closing: tokio_util::sync::CancellationToken::new(),
         },
     ));
     let (read, mut write) = client.into_split();

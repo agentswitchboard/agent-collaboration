@@ -89,7 +89,7 @@ impl<R: AccountAdapterRegistry + 'static, K: AccountRouterHookPort + 'static> Pr
                 .await
                 .map_err(|error| error.to_string())?;
             let spec = accounts
-                .begin_codex_start(&home)
+                .begin_codex_start(&home.home)
                 .map_err(|error| error.to_string())?;
             accounts
                 .confirm_codex_server_ready(profile, &spec)

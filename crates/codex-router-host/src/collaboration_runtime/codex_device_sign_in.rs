@@ -42,24 +42,28 @@ impl CodexDeviceSignIn {
                 clock.clone(),
                 ceremony,
                 CODE_LIFETIME,
+                given_up.cancelled(),
             );
             let change = async {
                 let socket = socket_path_for(&runtime.root, profile.profile_id).map_err(codex)?;
                 end_leftover_server(&socket, clock.as_ref())
                     .await
                     .map_err(|_| Failure::Busy)?;
-                let login = tokio::select! {
-                    biased;
-                    () = given_up.cancelled() => return Err(Failure::Rejected),
-                    login = login => login,
-                };
+                // Given up, it answers only once its program is gone. Until then the account
+                // is not free for another sign-in or a server of its own.
+                let login = login.await;
                 let (window, over) = oneshot::channel();
                 let told = started.send(login.map_err(codex).map(|(login, challenge)| {
                     let login = Box::new(login);
                     (Self { login, window }, challenge)
                 }));
-                if told.is_ok() {
-                    let _its_window_closed = over.await;
+                match told {
+                    Ok(()) => {
+                        let _its_window_closed = over.await;
+                    }
+                    // Nobody waits for it any more.
+                    Err(Ok((unwanted, _))) => unwanted.cancel().await,
+                    Err(Err(_)) => {}
                 }
                 Ok(())
             };

@@ -194,6 +194,7 @@ impl CodexAdmissionSource for GateCodexAdmissionSource {
                     as Arc<dyn codex_acp_adapter::UnmaterializedBindingStore>,
                 recorder: Arc::clone(&self.recorder),
                 retired: admission.retirement(),
+                closing: admission.closing(),
                 scratch_scopes: Arc::clone(&self.scratch_scopes),
             })
         })

@@ -148,6 +148,7 @@ impl Frontend {
                     "codex-local".to_owned(),
                 )),
                 retired,
+                closing: tokio_util::sync::CancellationToken::new(),
                 holder,
                 recorder,
                 scratch_scopes: Arc::new(OpenScratchScopes::new()),
