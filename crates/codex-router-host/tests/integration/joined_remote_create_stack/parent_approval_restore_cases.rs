@@ -29,6 +29,7 @@ use collaboration_protocol::{
 use provider_session_machines::session_lifecycle_machine::{ClosePhase, SessionLifecycle};
 use serde_json::json;
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
+use workspace_ids::ApprovalRequestId;
 
 use super::fixture::{TwoMacRemoteCreateStack, captured_tokens_for};
 use super::parent_approval_probes::redial_mac_a;
@@ -41,6 +42,7 @@ const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a1";
 const CLOSE_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a2";
 const LOAD_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a3";
 const REOPEN_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a4";
+const WAKE_REQUEST: &str = "019a0000-0000-7000-8000-00000000d1a5";
 
 async fn reopen_parent(stack: &TwoMacRemoteCreateStack, target: &SessionRef) {
     let operation_id = OperationId::try_from(REOPEN_OPERATION.to_owned()).unwrap();
@@ -289,17 +291,25 @@ async fn a_restored_parent_gets_a_rotated_bearer_and_is_offered_again_only_what_
     // Reopen restores the registered parent to Open without loading a run (asleep, D13).
     reopen_parent(&stack, &parent).await;
 
-    // Act (T-0257): offering a notice to the reopened, unloaded parent keeps it and wakes G2
-    // automatically with a rotated bearer.
+    // Act (T-0257): offering a fresh request (distinct from `kept`, which lay in G1's old RAM
+    // queue) to the reopened, unloaded parent keeps it and wakes G2 automatically with a
+    // rotated bearer, without leaking G1's old queue.
+    let wake_request = ApprovalRequestId::try_from(WAKE_REQUEST.to_owned()).unwrap();
+    assert_ne!(wake_request, kept);
     let woken = host_port
-        .deliver_notice(parent_central.clone(), kept.clone())
+        .deliver_notice(parent_central.clone(), wake_request.clone())
         .await;
     assert_eq!(woken, ApprovalNoticeDelivery::Kept);
     let woke_prompt = tap.next().await;
     assert_eq!(woke_prompt.session_id, local);
     assert!(
-        woke_prompt.text.contains(kept.as_str()),
+        woke_prompt.text.contains(wake_request.as_str()),
         "{}",
+        woke_prompt.text
+    );
+    assert!(
+        !woke_prompt.text.contains(kept.as_str()),
+        "G1's old queue leaked into G2: {}",
         woke_prompt.text
     );
     assert!(
@@ -358,8 +368,12 @@ async fn a_restored_parent_gets_a_rotated_bearer_and_is_offered_again_only_what_
     let offered = tap.next().await;
     assert_eq!(offered.session_id, local);
     assert!(offered.text.contains(kept.as_str()), "{}", offered.text);
-    for read in [&read, &held] {
-        assert!(!offered.text.contains(read.as_str()), "{}", offered.text);
+    for excluded in [&read, &held, &wake_request] {
+        assert!(
+            !offered.text.contains(excluded.as_str()),
+            "{}",
+            offered.text
+        );
     }
     offered.release().await;
     assert!(tap.none_waiting().await, "an offer was repeated");

@@ -452,7 +452,7 @@ impl ApprovalNoticeAdapter {
         state.wake_notifiers.remove(session);
     }
 
-    fn is_stopping(&self) -> bool {
+    pub(super) fn is_stopping(&self) -> bool {
         self.0
             .supervisor
             .services
@@ -523,7 +523,7 @@ fn plan_wake_keep(
     }
 }
 
-fn format_request_ids(batch: &NoticeBatch<ApprovalRequestId>) -> String {
+pub(super) fn format_request_ids(batch: &NoticeBatch<ApprovalRequestId>) -> String {
     batch
         .ids()
         .iter()

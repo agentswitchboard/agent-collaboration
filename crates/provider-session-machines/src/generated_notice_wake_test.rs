@@ -44,8 +44,10 @@ struct Model {
     /// inside `NoticeHistory`'s 65-minute retention window (longer than Central's 1-hour
     /// approval window).
     told_at: BTreeMap<(u8, u8), u64>,
-    /// Every `(session, id)` explicitly logged as given up, expired, or stopped.
+    /// Every `(session, id)` logged as dropped by the product (given up, expired, or run ended).
     logged_drop: BTreeSet<(u8, u8)>,
+    /// Every `(session, id)` dropped silently on Router stop (Central re-offers on reconnect).
+    stopped_for_restart: BTreeSet<(u8, u8)>,
     /// Every `(session, id)` offered so far (within the 64-id non-overflow tracking set).
     offered_unoverflowed: BTreeSet<(u8, u8)>,
     overflowed_sessions: BTreeSet<u8>,
@@ -59,19 +61,22 @@ impl Model {
         *self.branches.entry(branch).or_default() += 1;
     }
 
-    fn record_dropped(&mut self, session: u8, batch: &NoticeBatch<u8>) {
+    fn record_logged_drop(&mut self, session: u8, batch: &NoticeBatch<u8>) {
         for id in batch.ids() {
             self.logged_drop.insert((session, *id));
         }
     }
 
-    fn drop_busy_run(&mut self, session: u8, run: u16) {
-        if let Some(batch) = self.busy.take(&session, run) {
-            self.record_dropped(session, &batch);
-            self.busy
-                .settle(&session, run, batch, DrainSettlement::Terminal);
+    fn record_stopped(&mut self, session: u8, batch: &NoticeBatch<u8>) {
+        for id in batch.ids() {
+            self.stopped_for_restart.insert((session, *id));
         }
-        self.busy.discard(&session, run);
+    }
+
+    fn drop_busy_run(&mut self, session: u8, run: u16) {
+        if let Some(batch) = self.busy.discard(&session, run) {
+            self.record_logged_drop(session, &batch);
+        }
     }
 
     fn record_told(&mut self, session: u8, id: u8) {
@@ -179,9 +184,7 @@ impl Model {
                 ) else {
                     panic!("expected GiveUp");
                 };
-                for id in batch.ids() {
-                    self.logged_drop.insert((session, *id));
-                }
+                self.record_logged_drop(session, &batch);
                 self.hit("gone_for_good");
             }
             Step::LoadLiveElsewhere {
@@ -212,7 +215,7 @@ impl Model {
                     WakeAction::Done => self.hit("live_elsewhere_all_settled"),
                     WakeAction::Wait { .. } => self.hit("live_elsewhere_partial"),
                     WakeAction::Expired(batch) => {
-                        self.record_dropped(session, &batch);
+                        self.record_logged_drop(session, &batch);
                         self.hit("expired");
                     }
                     other @ (WakeAction::Load { .. }
@@ -234,7 +237,7 @@ impl Model {
                 ) {
                     WakeAction::Wait { .. } => self.hit("failed_wait"),
                     WakeAction::Expired(batch) => {
-                        self.record_dropped(session, &batch);
+                        self.record_logged_drop(session, &batch);
                         self.hit("expired");
                     }
                     other @ (WakeAction::Load { .. }
@@ -253,7 +256,7 @@ impl Model {
                         self.hit("timer_retry");
                     }
                     WakeAction::Expired(batch) => {
-                        self.record_dropped(session, &batch);
+                        self.record_logged_drop(session, &batch);
                         self.hit("expired");
                     }
                     WakeAction::Wait { .. } | WakeAction::Done => {}
@@ -266,7 +269,7 @@ impl Model {
             Step::Close { session } => {
                 self.in_flight_loads.remove(&session);
                 if let WakeAction::GiveUp(batch) = self.wakes.on_closed(&session) {
-                    self.record_dropped(session, &batch);
+                    self.record_logged_drop(session, &batch);
                     self.hit("closed");
                 }
                 if let Some(Some(run)) = self.live_run.insert(session, None) {
@@ -276,8 +279,13 @@ impl Model {
             Step::Stop { session } => {
                 self.in_flight_loads.remove(&session);
                 if let Some(batch) = self.wakes.on_stopped(&session) {
-                    self.record_dropped(session, &batch);
+                    self.record_stopped(session, &batch);
                     self.hit("stopped");
+                }
+                if let Some(Some(run)) = self.live_run.insert(session, None)
+                    && let Some(batch) = self.busy.discard(&session, run)
+                {
+                    self.record_stopped(session, &batch);
                 }
             }
             Step::ReplaceRun { session } => {
@@ -329,7 +337,8 @@ impl Model {
             );
         }
         // No un-overflowed notice was ever lost silently: it is still held in wakes or busy,
-        // was told once, or was explicitly logged as dropped/expired/stopped.
+        // was told once, was logged as dropped by the product, or was dropped on Router stop
+        // for Central to re-offer at reconnect.
         for &(session, id) in &self.offered_unoverflowed {
             if self.overflowed_sessions.contains(&session) {
                 continue;
@@ -342,10 +351,11 @@ impl Model {
                 .flatten()
                 .is_some_and(|run| self.busy.holds(&session, run, &id));
             let told = self.told_at.contains_key(&(session, id));
-            let dropped = self.logged_drop.contains(&(session, id));
+            let logged = self.logged_drop.contains(&(session, id));
+            let stopped = self.stopped_for_restart.contains(&(session, id));
             assert!(
-                in_wake || in_busy || told || dropped,
-                "notice ({session}, {id}) disappeared without delivery or log"
+                in_wake || in_busy || told || logged || stopped,
+                "notice ({session}, {id}) disappeared without delivery, log, or host stop"
             );
         }
     }

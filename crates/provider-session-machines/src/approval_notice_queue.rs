@@ -266,15 +266,20 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         }
     }
 
-    /// Drops `run`'s queue once that run is gone; a later run's queue stays.
-    pub fn discard(&mut self, key: &Key, run: Run) {
+    /// Drops `run`'s queue once that run is gone; a later run's queue stays. Returns any
+    /// non-empty pending batch that was dropped so the caller can log it.
+    pub fn discard(&mut self, key: &Key, run: Run) -> Option<NoticeBatch<Id>> {
         if self
             .sessions
             .get(key)
             .is_some_and(|session| session.run == run)
         {
-            self.sessions.remove(key);
+            let dropped = self.sessions.remove(key)?.pending;
+            if !dropped.is_empty() {
+                return Some(dropped);
+            }
         }
+        None
     }
 
     /// The ids waiting for `run`, not counting a batch out for draining.
