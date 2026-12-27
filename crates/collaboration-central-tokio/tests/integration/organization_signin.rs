@@ -7,6 +7,7 @@ mod issuer_order;
 mod linearization;
 mod machine_login;
 mod mcp_portal_entry;
+mod mcp_tool_arguments;
 mod membership_upgrade;
 mod observations;
 mod owner_keys;
