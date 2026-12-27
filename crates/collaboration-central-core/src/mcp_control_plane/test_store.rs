@@ -35,6 +35,8 @@ pub(crate) struct SqliteCentral {
     lose_answer_after_commit: AtomicBool,
     /// The seam: the next batch waits here before its transaction begins.
     gate: std::sync::Mutex<Option<BatchGate>>,
+    /// When active, records every `Statement.sql` passed to `CentralStore::read`.
+    recorded_reads: std::sync::Mutex<Option<Vec<&'static str>>>,
     pub committed_batches: AtomicUsize,
 }
 
@@ -80,6 +82,7 @@ impl SqliteCentral {
             fail_before_commit: AtomicBool::new(false),
             lose_answer_after_commit: AtomicBool::new(false),
             gate: std::sync::Mutex::new(None),
+            recorded_reads: std::sync::Mutex::new(None),
             committed_batches: AtomicUsize::new(0),
         }
     }
@@ -188,6 +191,22 @@ impl SqliteCentral {
         (steps.load(Ordering::Relaxed), outcome)
     }
 
+    /// Record every SQL statement passed to `CentralStore::read` during `call`.
+    pub(super) async fn record_reads<T>(
+        &self,
+        call: impl Future<Output = T>,
+    ) -> (Vec<&'static str>, T) {
+        *self.recorded_reads.lock().unwrap() = Some(Vec::new());
+        let outcome = call.await;
+        let reads = self
+            .recorded_reads
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_default();
+        (reads, outcome)
+    }
+
     pub(super) fn fail_next_before_commit(&self) {
         self.fail_before_commit.store(true, Ordering::SeqCst);
     }
@@ -252,6 +271,9 @@ impl CentralStore for SqliteCentral {
     }
 
     async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
+        if let Some(log) = self.recorded_reads.lock().unwrap().as_mut() {
+            log.push(statement.sql);
+        }
         let mut connection = self.connection.lock().await;
         let mut query = sqlx::query(statement.sql);
         for value in statement.args {

@@ -18,6 +18,7 @@ use central_storage::StoreFailure;
 use fleet_engine::DueKind;
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
+use std::collections::BTreeMap;
 use workspace_ids::{PersonId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{McpAuditActorKind, McpAuditOutcome, McpToolApprovalId};
@@ -29,6 +30,26 @@ use workspace_rules::mcp_tool_approval_machine::{
 
 /// The most approvals one list page holds.
 pub const MCP_APPROVAL_PAGE_LIMIT: u16 = 100;
+
+/// Fixed SQL scan batch size for `list_tool_approvals`.
+///
+/// One more than `MCP_APPROVAL_PAGE_LIMIT` so every legal page size (`1..=100`)
+/// that fills from visible rows finishes in one SQL query (including the one
+/// lookahead row needed to decide `next`), while small limits such as
+/// `limit = 1` still scan hidden runs 101 rows per query instead of row by row.
+const MCP_APPROVAL_SCAN_BATCH_SIZE: u16 = MCP_APPROVAL_PAGE_LIMIT + 1;
+
+/// Which caller group an approval's F-35 gate depends on within one
+/// `list_tool_approvals` call (where `person` is fixed).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum ApprovalAudience {
+    /// No pinned personal owner; requires `ApproveToolCalls` in the workspace.
+    AnyApprover,
+    /// Pinned to the calling person; requires `ViewWorkspace` in the workspace.
+    CallingPerson,
+    /// Pinned to another person; always hidden from the calling person.
+    OtherPerson,
+}
 
 fn refused(reason: McpPersonRefusal) -> McpPersonReply {
     McpPersonReply::Refused { reason }
@@ -131,33 +152,52 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
     ) -> Result<McpPersonReply, StoreFailure> {
         let limit = limit.clamp(1, MCP_APPROVAL_PAGE_LIMIT);
         let page_size = usize::from(limit);
-        let batch_limit = page_size + 1;
+        let batch_size = usize::from(MCP_APPROVAL_SCAN_BATCH_SIZE);
         let mut scan_cursor = cursor.cloned();
         let mut approvals: Vec<McpToolApprovalCard> = Vec::with_capacity(page_size);
-        // Walk batches until `page_size` visible cards are collected PLUS proof
-        // of whether at least one more visible card exists (or the scan ends).
-        // `scan_cursor` advances past hidden rows internally so long hidden
-        // runs keep scanning without ever exposing a hidden id in `next`.
+        // Remember `may_decide` per `(workspace, audience)` within this one
+        // call only so scanning hidden or historical rows costs one permission
+        // read per distinct pair, never one per row. Nothing is kept across
+        // calls.
+        let mut permission_cache: BTreeMap<(WorkspaceId, ApprovalAudience), bool> = BTreeMap::new();
+        // Walk fixed-size batches until `page_size` visible cards are collected
+        // PLUS proof of whether at least one more visible card exists (or the
+        // scan ends). `scan_cursor` advances past hidden rows internally so
+        // long hidden runs keep scanning without ever exposing a hidden id in
+        // `next`.
         loop {
             let batch = read_tool_approval_page(
                 self.host,
                 workspace,
                 filter,
                 scan_cursor.as_ref(),
-                limit,
+                MCP_APPROVAL_SCAN_BATCH_SIZE,
                 now,
             )
             .await?;
-            let ended = batch.len() < batch_limit;
+            let ended = batch.len() < batch_size;
             for row in batch {
                 scan_cursor = Some(row.id.clone());
                 if filter == ApprovalListFilter::Waiting && row.is_due(now) {
                     continue;
                 }
-                if !self
-                    .may_decide(person, &row.workspace, row.required_approver.as_ref())
-                    .await?
-                {
+                let audience = match row.required_approver.as_ref() {
+                    None => ApprovalAudience::AnyApprover,
+                    Some(owner) if owner == person => ApprovalAudience::CallingPerson,
+                    Some(_) => ApprovalAudience::OtherPerson,
+                };
+                let cache_key = (row.workspace.clone(), audience);
+                let permitted = match permission_cache.get(&cache_key) {
+                    Some(&allowed) => allowed,
+                    None => {
+                        let allowed = self
+                            .may_decide(person, &row.workspace, row.required_approver.as_ref())
+                            .await?;
+                        permission_cache.insert(cache_key, allowed);
+                        allowed
+                    }
+                };
+                if !permitted {
                     continue;
                 }
                 if approvals.len() == page_size {

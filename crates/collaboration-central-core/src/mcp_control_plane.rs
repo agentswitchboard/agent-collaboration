@@ -74,6 +74,8 @@ mod test_store;
 #[cfg(test)]
 pub(crate) use test_store::SqliteCentral;
 #[cfg(test)]
+mod tool_approval_list_cost_test;
+#[cfg(test)]
 mod tool_approval_list_test;
 #[cfg(test)]
 mod tool_arguments_slicing_test;

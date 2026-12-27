@@ -458,18 +458,18 @@ pub(crate) async fn read_tool_approval(
     decode_one(&rows, "durable_action_approvals", decode_approval)
 }
 
-/// One page of tool approvals, newest first, strictly before `cursor` when
-/// given, reading one ahead (`limit + 1`). Callers filter by who may see each
-/// (F-35) before answering.
+/// One scan batch of tool approvals, newest first, strictly before `cursor`
+/// when given, reading up to `batch_size` rows. Callers filter by who may see
+/// each (F-35) before answering.
 pub(crate) async fn read_tool_approval_page(
     host: &impl CentralStore,
     workspace: Option<&WorkspaceId>,
     filter: ApprovalListFilter,
     cursor: Option<&McpToolApprovalId>,
-    limit: u16,
+    batch_size: u16,
     now: Timestamp,
 ) -> Result<Vec<ToolApprovalRow>, StoreFailure> {
-    let statement = list_tool_approvals_statement(workspace, filter, cursor, limit, now)?;
+    let statement = list_tool_approvals_statement(workspace, filter, cursor, batch_size, now)?;
     let rows = host.read(statement).await?;
     decode_all(&rows, "durable_action_approvals", decode_approval)
 }

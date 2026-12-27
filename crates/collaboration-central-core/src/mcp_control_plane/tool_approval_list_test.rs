@@ -1,7 +1,4 @@
-//! Proofs for `listMcpToolApprovals` (T-0140 section D2, `DESIGN-REVIEW-3.md`):
-//! - `waiting` with 1,000 decided rows uses `durable_action_approvals_by_workspace`
-//!   before and after `ANALYZE`, with and without cursor/workspace, and reads
-//!   zero decided rows (verified by query plan and VM-step parity).
+//! Paging and expiry proofs for `listMcpToolApprovals` (T-0140 section D2):
 //! - `waiting` excludes pending rows whose `expires_at` has passed even before
 //!   the expiry sweep runs; `all` still includes them.
 //! - Newest-first ordering, every visible card once across every page size with
@@ -11,20 +8,14 @@
 use super::MCP_APPROVAL_PENDING_TTL_MS;
 use super::call_fixtures::{approve, org_world, pending};
 use super::test_fixtures::{ALICE, BOB, QUINN, W, W2, World, at, person, workspace};
-use super::tool_approval_list_queries::list_tool_approvals_statement;
 use central_link_protocol::mcp_control_plane_rpc::{
     AccountOwnership, ApprovalListFilter, AttachmentBindingRequest, McpPersonReply, ToolRuleSetting,
 };
 use serde_json::json;
-use std::fmt::Write as _;
-use workspace_ids::WorkspaceId;
-use workspace_model::Timestamp;
 use workspace_model::mcp_control_plane::{
     AttachmentLoadingMode, AttachmentSubjectPolicy, McpToolApprovalId, ToolRuleMode,
 };
 
-/// Number of historical decided rows seeded to prove `waiting` ignores them.
-const DECIDED_BACKLOG_ROWS: usize = 1_000;
 /// Number of consecutive hidden rows in one middle gap to prove the scan never
 /// ends early and empty with a `next`.
 const LONG_HIDDEN_RUN: usize = 25;
@@ -45,220 +36,6 @@ async fn raise_call(world: &World, tool: &str, tag: usize, now_ms: i64) -> McpTo
             .reply,
     )
     .approval
-}
-
-async fn seed_decided_approvals(world: &World, count: usize) {
-    let attachment_id = world
-        .store
-        .text("SELECT attachment_id FROM workspace_mcp_attachments WHERE workspace_id='019f0000-0000-7000-8000-00000000000a' LIMIT 1")
-        .await;
-    let account_id = world
-        .store
-        .text("SELECT account_id FROM mcp_connected_accounts LIMIT 1")
-        .await;
-    let mut sql = String::from("BEGIN;");
-    for index in 0..count {
-        let op_id = format!("01900000-0000-7000-8000-{:012x}", index + 1);
-        let approval_id = format!("01900000-0000-7000-8001-{:012x}", index + 1);
-        let item = format!("hist-{index}");
-        let digest = format!("{index:064x}");
-        writeln!(
-            sql,
-            "INSERT INTO durable_action_approvals(approval_id,kind,workspace_id,requester_person_id,requester_org_revision,requester_person_revision,state,resolution_reason,decided_by_person_id,decided_at,expires_at,detail_json,created_at,updated_at) VALUES ('{approval_id}','mcp_tool_call','{W}','{ALICE}',3,5,'declined','manager_declined','{ALICE}','2026-12-10T10:00:01.000Z','2026-12-10T11:00:00.000Z','{{\"operationId\":\"{op_id}\"}}','2026-12-10T10:00:00.000Z','2026-12-10T10:00:01.000Z');"
-        )
-        .unwrap();
-        writeln!(
-            sql,
-            "INSERT INTO mcp_operations(operation_id,workspace_id,op_authority,op_principal,op_item,op_key_source,attachment_id,account_id,account_generation,tool_name,intent_digest,canonical_invocation_json,result_json,backend_kind,state_kind,revision,approval_id,dispatch_lease_id,armed_deadline_ms,poll_token_hash,ambiguous_reason,not_dispatched_reason,expires_at,created_at,updated_at) VALUES ('{op_id}','{W}','session','p','{item}','stock','{attachment_id}','{account_id}',1,'create_issue','{digest}','{{\"n\":{index}}}',NULL,'remote_mcp','not_dispatched',1,'{approval_id}',NULL,NULL,NULL,NULL,'declined','2026-12-10T11:00:00.000Z','2026-12-10T10:00:00.000Z','2026-12-10T10:00:01.000Z');"
-        )
-        .unwrap();
-        writeln!(
-            sql,
-            "INSERT INTO mcp_tool_approval_details(approval_id,operation_id,workspace_id,caller_kind,caller_person_id,source_session_id,source_machine_id,source_router_run_id,source_bot_id,attachment_id,account_id,account_generation,tool_name,intent_digest,required_approver_person_id,admission_revisions_json,consume_deadline_ms,consumed_at,armed_lease_id,created_at,updated_at) VALUES ('{approval_id}','{op_id}','{W}','person_oauth','{ALICE}',NULL,NULL,NULL,NULL,'{attachment_id}','{account_id}',1,'create_issue','{digest}',NULL,'{{\"workspacePolicyRevision\":1,\"attachmentRevision\":1,\"catalogRevision\":1,\"accountGeneration\":1,\"membershipGeneration\":1,\"attachmentGeneration\":null}}',NULL,NULL,NULL,'2026-12-10T10:00:00.000Z','2026-12-10T10:00:01.000Z');"
-        )
-        .unwrap();
-    }
-    sql.push_str("COMMIT;");
-    world.store.seed(&sql).await;
-}
-
-async fn assert_waiting_plans(
-    world: &World,
-    ws: &WorkspaceId,
-    cursor: &McpToolApprovalId,
-    now: Timestamp,
-    phase: &str,
-) {
-    for (workspace_opt, cursor_opt) in [
-        (None, None),
-        (None, Some(cursor)),
-        (Some(ws), None),
-        (Some(ws), Some(cursor)),
-    ] {
-        let stmt = list_tool_approvals_statement(
-            workspace_opt,
-            ApprovalListFilter::Waiting,
-            cursor_opt,
-            50,
-            now,
-        )
-        .unwrap();
-        let plan = world.store.query_plan(stmt).await;
-        let joined = plan.join(" | ");
-        assert!(
-            joined.contains("durable_action_approvals_by_workspace"),
-            "{phase} ({workspace_opt:?}, {cursor_opt:?}): expected workspace index seek, got {joined}"
-        );
-        assert!(
-            !joined.contains("sqlite_autoindex_durable_action_approvals_1"),
-            "{phase} ({workspace_opt:?}, {cursor_opt:?}): regressed to PK scan through decided rows: {joined}"
-        );
-        if workspace_opt.is_some() {
-            assert!(
-                !joined.contains("USE TEMP B-TREE FOR ORDER BY"),
-                "{phase} single-workspace waiting should not sort in temp B-tree: {joined}"
-            );
-        }
-    }
-    // `all` without workspace uses PK order with no temp B-tree.
-    let all_stmt =
-        list_tool_approvals_statement(None, ApprovalListFilter::All, Some(cursor), 50, now)
-            .unwrap();
-    let all_plan = world.store.query_plan(all_stmt).await.join(" | ");
-    assert!(
-        !all_plan.contains("USE TEMP B-TREE FOR ORDER BY"),
-        "{phase} all-without-workspace should avoid temp B-tree: {all_plan}"
-    );
-}
-
-#[tokio::test]
-async fn waiting_with_a_thousand_decided_rows_uses_the_index_and_reads_only_waiting() {
-    let world = org_world().await;
-    let ws = workspace(W);
-    let mut waiting_ids = Vec::new();
-    for index in 0..5_usize {
-        let offset = 10 + i64::try_from(index).unwrap();
-        waiting_ids.push(raise_call(&world, "linear__create_issue", index, offset).await);
-    }
-    waiting_ids.reverse(); // newest first
-    let cursor = waiting_ids[1].clone();
-    let now = at(100);
-
-    assert_waiting_plans(&world, &ws, &cursor, now, "before-backlog").await;
-    let (baseline_steps, baseline_reply) = world
-        .store
-        .vm_steps(world.plane().list_tool_approvals(
-            &person(ALICE),
-            None,
-            ApprovalListFilter::Waiting,
-            None,
-            50,
-            now,
-        ))
-        .await;
-    let McpPersonReply::Approvals {
-        approvals: baseline_cards,
-        next: baseline_next,
-    } = baseline_reply.unwrap()
-    else {
-        panic!("expected approvals");
-    };
-    let got_baseline: Vec<_> = baseline_cards
-        .iter()
-        .map(|c| c.approval_id.clone())
-        .collect();
-    assert_eq!(got_baseline, waiting_ids);
-    assert_eq!(baseline_next, None);
-
-    seed_decided_approvals(&world, DECIDED_BACKLOG_ROWS).await;
-    assert_waiting_plans(&world, &ws, &cursor, now, "1000-decided-pre-analyze").await;
-    world.store.seed("ANALYZE").await;
-    assert_waiting_plans(&world, &ws, &cursor, now, "1000-decided-post-analyze").await;
-
-    let (with_backlog_steps, backlog_reply) = world
-        .store
-        .vm_steps(world.plane().list_tool_approvals(
-            &person(ALICE),
-            None,
-            ApprovalListFilter::Waiting,
-            None,
-            50,
-            now,
-        ))
-        .await;
-    let McpPersonReply::Approvals {
-        approvals: backlog_cards,
-        next: backlog_next,
-    } = backlog_reply.unwrap()
-    else {
-        panic!("expected approvals");
-    };
-    let got_backlog: Vec<_> = backlog_cards
-        .iter()
-        .map(|c| c.approval_id.clone())
-        .collect();
-    assert_eq!(got_backlog, waiting_ids);
-    assert_eq!(backlog_next, None);
-    assert!(
-        with_backlog_steps < baseline_steps * 2,
-        "waiting scanned decided rows: baseline={baseline_steps}, with_1000_decided={with_backlog_steps}"
-    );
-
-    // Cursor page after ANALYZE also reads only the remaining waiting rows.
-    let (cursor_steps, cursor_reply) = world
-        .store
-        .vm_steps(world.plane().list_tool_approvals(
-            &person(ALICE),
-            None,
-            ApprovalListFilter::Waiting,
-            Some(&cursor),
-            50,
-            now,
-        ))
-        .await;
-    let McpPersonReply::Approvals {
-        approvals: cursor_cards,
-        next: cursor_next,
-    } = cursor_reply.unwrap()
-    else {
-        panic!("expected approvals");
-    };
-    let got_cursor: Vec<_> = cursor_cards.iter().map(|c| c.approval_id.clone()).collect();
-    assert_eq!(got_cursor, waiting_ids[2..]);
-    assert_eq!(cursor_next, None);
-    assert!(
-        cursor_steps < baseline_steps * 2,
-        "cursor waiting scanned decided rows: baseline={baseline_steps}, cursor={cursor_steps}"
-    );
-
-    // 1,000 decided + 0 waiting after ANALYZE still uses index and returns empty.
-    for id in &waiting_ids {
-        let _ = approve(&world, id, ALICE, 200).await;
-    }
-    world.store.seed("ANALYZE").await;
-    assert_waiting_plans(&world, &ws, &cursor, at(250), "1000-decided-0-waiting").await;
-    let (empty_steps, empty_reply) = world
-        .store
-        .vm_steps(world.plane().list_tool_approvals(
-            &person(ALICE),
-            None,
-            ApprovalListFilter::Waiting,
-            None,
-            50,
-            at(250),
-        ))
-        .await;
-    assert_eq!(
-        empty_reply.unwrap(),
-        McpPersonReply::Approvals {
-            approvals: Vec::new(),
-            next: None,
-        }
-    );
-    assert!(
-        empty_steps < baseline_steps,
-        "0-waiting with 1,000 decided rows scanned too much: empty={empty_steps}, baseline={baseline_steps}"
-    );
 }
 
 #[tokio::test]
