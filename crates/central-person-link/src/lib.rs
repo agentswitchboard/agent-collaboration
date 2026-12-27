@@ -5,10 +5,13 @@ mod board_dispatch;
 use board_dispatch::board;
 mod connection_registry;
 mod gateway_policy;
+mod person_board_call;
+mod person_frame;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
-use gateway_policy::{gateway_permits, refusal, refuse_request, reply};
+use gateway_policy::{gateway_permits, mcp_person, refusal, refuse_request, reply};
+pub use person_board_call::PersonBoardCall;
+pub use person_frame::PersonFrame;
 
-use fleet_identity_protocol::{AuthorizeSessionReattachment, OrganizationId};
 use fleet_signin::FleetPermission;
 pub use fleet_signin::person_proof::{PersonClientType, PersonSocketAttachment};
 mod connection_lifetime;
@@ -19,199 +22,12 @@ use central_link_protocol::{
     ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
     decode_text,
     mcp_control_plane_rpc::McpPersonOp,
-    owner_decision_rpc::OwnerDecisionRequest,
-    person_link_rpc::{
-        CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
-        ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts,
-        ListWorkspaceThreads, LookupOrganizationWorkspace, OrganizationEngineRepairRequest,
-        OrganizationTicketSigningKeysRequest, PersonSessionApprovalOp, PostToThread,
-        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
-        SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
-        WorkspaceMembershipRequest,
-    },
-    session_create_rpc::CreateRemoteSessionRequest,
-    ticket_authority_feed::{
-        SubscribeTicketAuthority, TicketAuthorityRefusal, TicketAuthorityRefused,
-    },
+    ticket_authority_feed::{TicketAuthorityRefusal, TicketAuthorityRefused},
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
     ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
 };
-
-pub enum PersonFrame {
-    Reply(Vec<LinkFrame>),
-    ListWorkspaces {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ListOrganizationWorkspaces>,
-    },
-    CreateWorkspace {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, CreateOrganizationWorkspace>,
-    },
-    LookupWorkspace {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, LookupOrganizationWorkspace>,
-    },
-    ReadChangeRecords {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ReadOrganizationChangeRecords>,
-    },
-    EngineRepair {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, OrganizationEngineRepairRequest>,
-    },
-    RevokeMachineEnrollment {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, RevokeOrganizationMachineEnrollment>,
-    },
-    ListMachines {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ListOrganizationMachines>,
-    },
-    SetMachineWorkspaceAllowance {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, SetMachineWorkspaceAllowance>,
-    },
-    WorkspaceCollaboration {
-        correlation: CorrelationId,
-        request: Envelope<
-            OrganizationId,
-            workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation,
-        >,
-    },
-    WorkspaceBot {
-        correlation: CorrelationId,
-        request:
-            Envelope<OrganizationId, workspace_model::workspace_bot_wire::WorkspaceBotOperation>,
-    },
-    WorkspaceMembership {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, WorkspaceMembershipRequest>,
-    },
-    WorkspaceJoinRequest {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, WorkspaceJoinRequestOp>,
-    },
-    UpdateOrgWorkspaceSettings {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, UpdateOrgWorkspaceSettings>,
-    },
-    PersonSessionApproval {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, PersonSessionApprovalOp>,
-    },
-    ListSessions {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ListPersonSessions>,
-    },
-    /// One Board or nudge call; the workspace's permission is decided with
-    /// the floors, so a non-member gets a typed refusal.
-    Board {
-        correlation: CorrelationId,
-        call: PersonBoardCall,
-    },
-    Approval {
-        correlation: CorrelationId,
-        operation: ApprovalPersonOperation,
-    },
-    OwnerDecision {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, OwnerDecisionRequest>,
-    },
-    CreateSession {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, CreateRemoteSessionRequest>,
-    },
-    AuthorizeSessionReattachment {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, AuthorizeSessionReattachment>,
-    },
-    /// The person asks for a workspace-capability ticket for one machine (`sessions/DEL-23`).
-    OrganizationTicketSigningKeys {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, OrganizationTicketSigningKeysRequest>,
-    },
-    IssueMachineCapabilityTicket {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, IssueMachineCapabilityTicket>,
-    },
-    /// The person's daemon opens a ticket authority sync session for one target machine.
-    SubscribeTicketAuthority(SubscribeTicketAuthority),
-    /// One MCP control-plane call (`switchboard-mcp-portal` DEL-MP-1a): catalog,
-    /// connect, attach, grants, proposals, or a one-call tool approval. Who may
-    /// do it, F-35 included, is decided with the floors.
-    McpPerson {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, McpPersonOp>,
-    },
-    /// A frame central will not serve; the socket closes with `reason`.
-    ProtocolViolation {
-        reason: &'static str,
-    },
-}
-
-/// The Board reads and writes and the private nudge a person may send over
-/// their link, each addressed to the connection's own organization.
-pub enum PersonBoardCall {
-    ListWorkspaceThreads(Envelope<OrganizationId, ListWorkspaceThreads>),
-    ListThreadPosts(Envelope<OrganizationId, ListThreadPosts>),
-    PostToThread(Envelope<OrganizationId, PostToThread>),
-    FetchPersonInbox(Envelope<OrganizationId, FetchPersonInbox>),
-    SendPersonDirectNudge(Envelope<OrganizationId, SendPersonDirectNudge>),
-}
-
-impl PersonBoardCall {
-    #[must_use]
-    pub fn target(&self) -> &OrganizationId {
-        match self {
-            Self::ListWorkspaceThreads(request) => &request.target,
-            Self::ListThreadPosts(request) => &request.target,
-            Self::PostToThread(request) => &request.target,
-            Self::FetchPersonInbox(request) => &request.target,
-            Self::SendPersonDirectNudge(request) => &request.target,
-        }
-    }
-}
-
-/// Another organization is refused before any read; a client that may not
-/// answer approvals cannot list, read or decide MCP tool approvals either.
-fn mcp_person(
-    connection: &PersonSocketAttachment,
-    correlation: CorrelationId,
-    request: Envelope<OrganizationId, McpPersonOp>,
-) -> PersonFrame {
-    if &request.target != connection.organization() {
-        return refusal(correlation, LinkCallRefusal::WrongTarget);
-    }
-    let decides_approvals = match &request.body {
-        McpPersonOp::ListMcpToolApprovals { .. }
-        | McpPersonOp::ReadMcpToolApproval { .. }
-        | McpPersonOp::DecideMcpToolApproval { .. } => true,
-        McpPersonOp::RegisterConnector { .. }
-        | McpPersonOp::UpdateConnectorTools { .. }
-        | McpPersonOp::ListConnectors { .. }
-        | McpPersonOp::StartAccountConnect { .. }
-        | McpPersonOp::DisconnectAccount { .. }
-        | McpPersonOp::ListAccounts {}
-        | McpPersonOp::AttachConnector { .. }
-        | McpPersonOp::BindPersonalAccount { .. }
-        | McpPersonOp::SetAttachmentCeiling { .. }
-        | McpPersonOp::SetOwnerPersonalDefault { .. }
-        | McpPersonOp::SetAttachmentState { .. }
-        | McpPersonOp::SetSubjectGrant { .. }
-        | McpPersonOp::PreviewPolicyChange { .. }
-        | McpPersonOp::ConfirmPolicyProposal { .. }
-        | McpPersonOp::ReadWorkspaceMcp { .. } => false,
-    };
-    if decides_approvals && !connection.client_type().allows_approval() {
-        return refusal(correlation, LinkCallRefusal::NotPermitted);
-    }
-    PersonFrame::McpPerson {
-        correlation,
-        request,
-    }
-}
 
 fn approval(
     connection: &PersonSocketAttachment,
