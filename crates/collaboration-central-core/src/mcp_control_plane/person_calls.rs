@@ -277,14 +277,29 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             }
             McpPersonOp::ListMcpToolApprovals {
                 workspace_id,
-                after,
+                filter,
+                cursor,
                 limit,
             } => {
-                self.list_tool_approvals(person, workspace_id.as_ref(), after.as_ref(), limit)
-                    .await
+                self.list_tool_approvals(
+                    person,
+                    workspace_id.as_ref(),
+                    filter,
+                    cursor.as_ref(),
+                    limit,
+                    now,
+                )
+                .await
             }
             McpPersonOp::ReadMcpToolApproval { approval_id } => {
                 self.read_tool_approval_card(person, &approval_id).await
+            }
+            McpPersonOp::ReadMcpToolArguments {
+                approval_id,
+                from_byte,
+            } => {
+                self.read_tool_approval_arguments(person, &approval_id, from_byte)
+                    .await
             }
             McpPersonOp::DecideMcpToolApproval {
                 operation_id: _,

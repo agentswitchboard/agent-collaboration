@@ -26,7 +26,7 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmSetArguments>>,
     ) -> CallToolResult {
         let result = async {
-            if !self.owner_socket {
+            if !self.trust.is_owner_socket() {
                 return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
             }
             let arguments = input.0?;
@@ -47,7 +47,7 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmClearArguments>>,
     ) -> CallToolResult {
         let result = async {
-            if !self.owner_socket {
+            if !self.trust.is_owner_socket() {
                 return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
             }
             let arguments = input.0?;
@@ -68,7 +68,7 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmListArguments>>,
     ) -> CallToolResult {
         let result = async {
-            if !self.owner_socket {
+            if !self.trust.is_owner_socket() {
                 return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
             }
             let arguments = input.0?;
@@ -89,7 +89,7 @@ impl CollaborationMcpServer {
         Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmEffectiveArguments>>,
     ) -> CallToolResult {
         let result = async {
-            if !self.owner_socket {
+            if !self.trust.is_owner_socket() {
                 return Err(KeepWarmToolRefusal::OwnerSocketRequired {});
             }
             let arguments = input.0?;

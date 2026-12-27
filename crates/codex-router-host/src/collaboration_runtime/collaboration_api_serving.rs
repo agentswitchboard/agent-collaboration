@@ -1,9 +1,12 @@
-//! The collaboration API on the Host's two listeners: localhost TCP for models and the
-//! owner-only `control.sock` for the CLIs.
+//! The collaboration API on the Host's listeners: localhost TCP for the models on this Mac,
+//! the owner-only `control.sock` for the CLIs and, with remote access on, a second localhost
+//! TCP listener that only Tailscale Serve forwards to. The second one keeps other devices'
+//! calls apart from local ones: only a local call may name an admitted chat without a token,
+//! and the local listener refuses the proxy's host name.
 //!
-//! The TCP listener is bound first, so its URL can be handed to provider launches and the
-//! manifest before the Router's dependencies are composed; the socket is bound before the
-//! manifest is published. Both start serving once the application over those dependencies
+//! The TCP listeners are bound first, so the local URL can be handed to provider launches and
+//! the manifest before the Router's dependencies are composed; the socket is bound before the
+//! manifest is published. All start serving once the application over those dependencies
 //! exists.
 use collaboration_mcp::{CollaborationApiConfig, CollaborationApiListener, LoopbackBindAddress};
 use collaboration_protocol::McpEndpoint;
@@ -19,11 +22,20 @@ use tokio::{
 pub(super) struct BoundCollaborationApi {
     listener: TcpListener,
     local_address: SocketAddr,
-    proxy_authority: Option<collaboration_mcp::ProxyAuthority>,
+    proxied: Option<ProxiedListener>,
     service_socket: Option<(UnixListener, SocketCleanup)>,
 }
 
+/// The listener the private proxy forwards other devices' calls to.
+struct ProxiedListener {
+    listener: TcpListener,
+    address: SocketAddr,
+    authority: collaboration_mcp::ProxyAuthority,
+}
+
 impl BoundCollaborationApi {
+    /// Binds the local listener at `address` and, for a proxy at `proxy_authority`, a second
+    /// one on a free port of the same loopback address.
     pub(super) async fn bind(
         address: SocketAddr,
         proxy_authority: Option<collaboration_mcp::ProxyAuthority>,
@@ -31,10 +43,21 @@ impl BoundCollaborationApi {
         let address = LoopbackBindAddress::new(address).map_err(io::Error::other)?;
         let listener = TcpListener::bind(address.socket_addr()).await?;
         let local_address = listener.local_addr()?;
+        let proxied = match proxy_authority {
+            Some(authority) => {
+                let listener = TcpListener::bind((local_address.ip(), 0)).await?;
+                Some(ProxiedListener {
+                    address: listener.local_addr()?,
+                    listener,
+                    authority,
+                })
+            }
+            None => None,
+        };
         Ok(Self {
             listener,
             local_address,
-            proxy_authority,
+            proxied,
             service_socket: None,
         })
     }
@@ -63,8 +86,9 @@ impl BoundCollaborationApi {
         }
     }
 
-    pub(super) const fn local_address(&self) -> SocketAddr {
-        self.local_address
+    /// Where the private proxy forwards to, when the Host was given one.
+    pub(super) fn proxied_address(&self) -> Option<SocketAddr> {
+        self.proxied.as_ref().map(|proxied| proxied.address)
     }
 
     /// Serves the API on every bound listener until the configuration's shutdown token is
@@ -75,12 +99,12 @@ impl BoundCollaborationApi {
         supervised: &mut tokio::task::JoinSet<io::Result<()>>,
         config: &CollaborationApiConfig,
     ) -> ServedCollaborationApi {
+        let allow_switchboard_ticket = broker.is_none();
         let loopback = collaboration_mcp::collaboration_api_router(
             config,
             CollaborationApiListener::LoopbackTcp {
-                allow_switchboard_ticket: broker.is_none(),
+                allow_switchboard_ticket,
                 address: self.local_address,
-                proxy_authority: self.proxy_authority,
             },
         );
         if let Some(serving) = broker {
@@ -106,6 +130,21 @@ impl BoundCollaborationApi {
             loopback,
             config.shutdown.clone(),
         ))];
+        if let Some(proxied) = self.proxied {
+            let forwarded = collaboration_mcp::collaboration_api_router(
+                config,
+                CollaborationApiListener::ProxiedLoopbackTcp {
+                    allow_switchboard_ticket,
+                    address: proxied.address,
+                    proxy_authority: proxied.authority,
+                },
+            );
+            tasks.push(tokio::spawn(collaboration_mcp::serve_collaboration_api(
+                proxied.listener,
+                forwarded,
+                config.shutdown.clone(),
+            )));
+        }
         let mut cleanup = None;
         if let Some((listener, socket_cleanup)) = self.service_socket {
             let socket = collaboration_mcp::collaboration_api_router(
@@ -170,40 +209,5 @@ impl ServedCollaborationApi {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ServedCollaborationApi;
-    use std::{io, time::Duration};
-    use tokio_util::sync::CancellationToken;
-
-    #[tokio::test]
-    async fn reported_listener_failure_stops_without_repolling_the_failed_task() {
-        // Arrange: one listener fails at once; the other serves until shutdown.
-        let shutdown = CancellationToken::new();
-        let serving = shutdown.clone();
-        let mut served = ServedCollaborationApi {
-            local_address: ([127, 0, 0, 1], 0).into(),
-            tasks: vec![
-                tokio::spawn(async { Err(io::Error::other("listener failed")) }),
-                tokio::spawn(async move {
-                    serving.cancelled().await;
-                    Ok(())
-                }),
-            ],
-            _socket_cleanup: None,
-        };
-
-        // Act
-        let failure = tokio::time::timeout(Duration::from_secs(1), served.failure())
-            .await
-            .expect("the failed listener is reported");
-        shutdown.cancel();
-        let stopped = tokio::time::timeout(Duration::from_secs(1), served.stopped())
-            .await
-            .expect("stopping does not wait on the failed task again");
-
-        // Assert
-        assert_eq!(failure.to_string(), "listener failed");
-        assert!(stopped.is_ok(), "{stopped:?}");
-        assert!(served.tasks.is_empty());
-    }
-}
+#[path = "collaboration_api_serving_test.rs"]
+mod tests;

@@ -66,6 +66,20 @@ impl InteractiveSessionBearers for RecordingBearers {
             .push(format!("adopt {session:?}"));
         Ok(BearerAdoption::Missing)
     }
+
+    fn believe(&self, session: &SessionRef) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("believe {session:?}"));
+    }
+
+    fn believe_only(&self, sessions: Vec<SessionRef>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("believe only {sessions:?}"));
+    }
 }
 
 fn service(bearers: Arc<RecordingBearers>) -> InteractiveSessionAdmissionService {
