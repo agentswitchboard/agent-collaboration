@@ -192,8 +192,22 @@ fn sessions_exact_resume_id_uses_runner_without_picker_or_state_lookup() {
 #[test]
 fn sessions_exact_resume_id_dry_run_uses_invoking_cwd() {
     const SESSION_ID: &str = "00000000-0000-4000-8000-000000000001";
-    let codex_home = PathBuf::from("/tmp/codex-router-sessions-id-home");
-    let invoking_cwd = PathBuf::from("/tmp/codex-router-sessions-id-project");
+    let root = TestRoot::new("sessions-id-dry-run");
+    let codex_home = root.path().join("home");
+    let invoking_cwd = root.path().join("project");
+    must_ok(fs::create_dir_all(&codex_home));
+    must_ok(fs::create_dir(&invoking_cwd));
+    let invoking_cwd = must_ok(fs::canonicalize(invoking_cwd));
+    let own = CodexStateThreadFixture::new(
+        SESSION_ID,
+        &invoking_cwd,
+        "codex-router",
+        "cli",
+        "cli",
+        "main",
+        1000,
+    );
+    create_codex_state_db_with_thread_rows(&codex_home.join("state_5.sqlite"), "OWN", &[own]);
     let command = match parse_session_arguments([
         OsString::from("--provider"),
         OsString::from("codex"),
@@ -223,7 +237,7 @@ fn sessions_exact_resume_id_dry_run_uses_invoking_cwd() {
     assert_eq!(
         String::from_utf8(stdout).unwrap_or_else(|error| panic!("stdout utf8: {error}")),
         format!(
-            "codex --profile codex-router --remote unix://{} --cd {} resume -- {SESSION_ID}\n",
+            "codex --profile codex-router --remote unix://{} --cd {} -c model=\"gpt-5.4-mini\" resume -- {SESSION_ID}\n",
             codex_home
                 .join(".codex-router/agent-communication/codex-native.sock")
                 .display(),

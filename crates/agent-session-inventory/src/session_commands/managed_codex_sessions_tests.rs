@@ -36,8 +36,11 @@ fn an_account_is_named_by_its_folder_and_the_debug_text_has_no_label() {
         coverage: ManagedSessionCoverage::Complete,
     };
     let label = folders.label_of(Path::new("/accounts/one"));
-    assert_eq!(label, Some("person@example.invalid"));
-    assert_eq!(folders.label_of(Path::new("/accounts/two")), None);
+    assert_eq!(label, "person@example.invalid");
+    assert_eq!(
+        folders.label_of(Path::new("/accounts/two")),
+        "unnamed account"
+    );
     assert!(!format!("{folders:?}").contains("person@"));
 }
 

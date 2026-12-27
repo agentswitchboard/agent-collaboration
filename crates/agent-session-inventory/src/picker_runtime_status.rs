@@ -49,8 +49,10 @@ pub enum ManagedSessionCoverage {
     Complete,
     /// An account's folder could not be read.
     Incomplete,
-    /// The Router did not name the accounts.
+    /// The Router does not run, or could not name the accounts.
     Missing,
+    /// The Router is older than the managed accounts and has none.
+    OlderRouter,
 }
 
 impl ManagedSessionCoverage {
@@ -58,7 +60,7 @@ impl ManagedSessionCoverage {
         match self {
             Self::NotAsked | Self::Complete => None,
             Self::Incomplete => Some("Sessions of a Codex account could not be read"),
-            Self::Missing => {
+            Self::Missing | Self::OlderRouter => {
                 Some("Sessions of Codex accounts are missing: the Router is not running or older")
             }
         }

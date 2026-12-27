@@ -248,3 +248,62 @@ async fn a_refusal_of_the_router_is_shown_and_codex_is_not_started() {
     assert!(ran.stderr.contains("is not signed in"), "{}", ran.stderr);
     assert!(!mac.recorded().exists());
 }
+
+fn catalogue(home: &Path) -> PathBuf {
+    home.join("state_5.sqlite")
+}
+
+/// Found by the beginning of its id, also when the owner never ran Codex and when the account has no label.
+#[tokio::test]
+async fn a_managed_session_is_opened_by_its_id_on_its_accounts_server() {
+    let mut mac = Mac::new().await;
+    std::fs::remove_file(catalogue(&mac.home.path().join(".codex"))).unwrap();
+    let unnamed = json!({"accounts":[{"codexHome":mac.account_folder(),"label":""}]});
+    let folders = || FakeReply::Result(unnamed.clone());
+    let replies = vec![folders(), folders(), mac.server()];
+    let resume = ["--provider", "openai", "--id", "019f0000"];
+    let ran = mac.agent_sessions(&resume, replies).await;
+    assert!(ran.succeeded, "{}", ran.stderr);
+    let (codex_home, arguments) = mac.started();
+    assert_eq!(Path::new(&codex_home), mac.account_folder());
+    assert_eq!(arguments.last().map(String::as_str), Some(MANAGED));
+    assert_eq!(arguments[1], "unix:///tmp/account.sock");
+}
+
+/// The id is known, and whose it is cannot be found out: nothing is started.
+#[tokio::test]
+async fn an_id_whose_owner_cannot_be_found_is_not_opened_on_the_shared_server() {
+    for (broken, replies) in [(false, 0), (true, 1)] {
+        let mut mac = Mac::new().await;
+        if broken {
+            std::fs::write(catalogue(&mac.account_folder()), "not a database").unwrap();
+        }
+        let mut answers: Vec<_> = (0..replies).map(|_| mac.folders()).collect();
+        answers.push(FakeReply::Disconnect);
+        let resume = ["--provider", "openai", "--id", MANAGED];
+        let ran = mac.agent_sessions(&resume, answers).await;
+        assert!(!ran.succeeded);
+        assert!(
+            ran.stderr
+                .contains("could not find out which Codex account"),
+            "{}",
+            ran.stderr
+        );
+        assert_eq!(ran.stderr.contains(ACCOUNT), broken, "{}", ran.stderr);
+        assert!(!mac.recorded().exists());
+    }
+}
+
+/// His own session needs no word of the Router.
+#[tokio::test]
+async fn the_owners_own_session_is_his_without_a_question() {
+    let mut mac = Mac::new().await;
+    let resume = ["--provider", "openai", "--dry-run", "--id", OWNED];
+    let ran = mac.agent_sessions(&resume, Vec::new()).await;
+    assert!(ran.succeeded, "{}", ran.stderr);
+    assert!(
+        ran.stdout.starts_with("codex --profile codex-router"),
+        "{}",
+        ran.stdout
+    );
+}

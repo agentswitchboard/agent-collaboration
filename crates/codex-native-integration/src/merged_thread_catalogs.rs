@@ -36,17 +36,20 @@ pub struct MergedThreadCatalogs {
 }
 
 impl MergedThreadCatalogs {
-    /// The owner's catalogue has to open. An account in which Codex never ran has none, and is
+    /// The owner's catalogue has to open, unless there are accounts and the owner never ran
+    /// Codex outside of them. An account in which Codex never ran has none, and is
     /// left out. Any other account that cannot be read makes the list incomplete.
     pub async fn open(owner: &Path, accounts: &[PathBuf]) -> Result<Self, sqlx::Error> {
-        let catalogue = StoredThreadCatalog::open(owner).await?;
         let mut merged = Self {
-            open: vec![OpenFolder {
-                folder: ThreadFolder::Owner,
-                catalogue,
-            }],
+            open: Vec::with_capacity(accounts.len() + 1),
             incomplete: false,
         };
+        if accounts.is_empty() || tokio::fs::try_exists(owner.join("state_5.sqlite")).await? {
+            merged.open.push(OpenFolder {
+                folder: ThreadFolder::Owner,
+                catalogue: StoredThreadCatalog::open(owner).await?,
+            });
+        }
         let opened = join_all(accounts.iter().map(|home| open_account(home))).await;
         for (index, opened) in opened.into_iter().enumerate() {
             match opened {
@@ -75,10 +78,11 @@ impl MergedThreadCatalogs {
     ) -> Result<MergedThreadPage, sqlx::Error> {
         let reads = self.open.iter().map(|open| read_folder(open, query));
         let mut pages = Vec::with_capacity(self.open.len());
-        for (index, read) in join_all(reads).await.into_iter().enumerate() {
+        let reads = join_all(reads).await;
+        for (open, read) in self.open.iter().zip(reads) {
             match read {
                 Ok(threads) => pages.push(threads),
-                Err(error) if index == 0 => return Err(error),
+                Err(error) if open.folder == ThreadFolder::Owner => return Err(error),
                 Err(_) => self.incomplete = true,
             }
         }

@@ -7,6 +7,8 @@ pub use codex_project_trust::{
 };
 mod merged_thread_catalogs;
 mod stored_thread_catalog;
+mod thread_in_folder;
+pub use thread_in_folder::{UnreadThreadFolder, folder_holds_thread};
 mod stored_thread_query;
 pub use merged_thread_catalogs::{
     MergedThread, MergedThreadCatalogs, MergedThreadPage, ThreadFolder,

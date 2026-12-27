@@ -183,9 +183,13 @@ pub(super) async fn loaded_page(
             .first_running(|other| other >= account)
             .map(|(account, server)| (Some(account), server)),
         Some(account) => match accounts.first_running(|other| other == account) {
-            Some((account, server)) => Some((Some(account), server)),
-            // It was stopped between two pages, and nothing is loaded there any more.
-            None => {
+            Some((account, server)) if read_generation.as_ref() == Some(server.generation()) => {
+                Some((Some(account), server))
+            }
+            // It was stopped between two pages, and nothing is loaded there any more. One that
+            // was started again may have threads that no page shows.
+            ended => {
+                incomplete |= ended.is_some();
                 native_cursor = None;
                 accounts
                     .first_running(|other| other > account)
@@ -194,7 +198,10 @@ pub(super) async fn loaded_page(
         },
     };
     while let Some((account, server)) = reading {
-        if native_cursor.is_some() && read_generation.as_ref() != Some(server.generation()) {
+        if account.is_none()
+            && native_cursor.is_some()
+            && read_generation.as_ref() != Some(server.generation())
+        {
             return Err(invalid_cursor());
         }
         let retired = server.retirement();

@@ -12,6 +12,9 @@ use std::{ffi::OsString, path::Path, path::PathBuf, process::Command, time::Dura
 /// How long a list waits for the Router. Without its answer it shows the owner's own sessions.
 const FOLDERS_LIMIT: Duration = Duration::from_secs(5);
 
+/// What the person reads for an account without a label.
+const UNNAMED_ACCOUNT: &str = "unnamed account";
+
 /// The accounts' folders, and what a list has to say about them.
 #[derive(Clone, Debug, Default)]
 pub struct ManagedSessionFolders {
@@ -21,12 +24,11 @@ pub struct ManagedSessionFolders {
 
 impl ManagedSessionFolders {
     /// The label of the account that keeps its sessions in this folder.
-    pub fn label_of(&self, codex_home: &Path) -> Option<&str> {
-        let account = self
-            .accounts
+    pub fn label_of(&self, codex_home: &Path) -> &str {
+        self.accounts
             .iter()
-            .find(|account| account.codex_home == codex_home)?;
-        Some(&account.label)
+            .find(|account| account.codex_home == codex_home)
+            .map_or(UNNAMED_ACCOUNT, |account| &account.label)
     }
 }
 
@@ -48,12 +50,23 @@ pub async fn read_managed_session_folders(
         client.codex_account_folders().await
     };
     match tokio::time::timeout(FOLDERS_LIMIT, ask).await {
-        Ok(Ok(Some(folders))) if !folders.unavailable => ManagedSessionFolders {
-            accounts: folders.accounts,
-            coverage: ManagedSessionCoverage::Complete,
+        Ok(Ok(Some(mut folders))) if !folders.unavailable => {
+            for account in &mut folders.accounts {
+                if account.label.trim().is_empty() {
+                    UNNAMED_ACCOUNT.clone_into(&mut account.label);
+                }
+            }
+            ManagedSessionFolders {
+                accounts: folders.accounts,
+                coverage: ManagedSessionCoverage::Complete,
+            }
+        }
+        Ok(Ok(None)) => ManagedSessionFolders {
+            accounts: Vec::new(),
+            coverage: ManagedSessionCoverage::OlderRouter,
         },
-        // Not running, too old to know the call, or without its account store.
-        Ok(Ok(Some(_) | None) | Err(_)) | Err(_) => ManagedSessionFolders {
+        // Not running, or without its account store.
+        Ok(Ok(Some(_)) | Err(_)) | Err(_) => ManagedSessionFolders {
             accounts: Vec::new(),
             coverage: ManagedSessionCoverage::Missing,
         },
@@ -129,27 +142,38 @@ pub(super) fn run_managed_codex(
     }
 }
 
+/// The Router's answer to who has this session, for work on it. It starts the server of a
+/// managed account and loads the session there. The inner error is a Router without an answer.
+pub(super) async fn ask_to_open(
+    service_directory: &Path,
+    session: String,
+) -> Result<Result<CodexSessionServer, ClientError>, SessionsCommandError> {
+    let session =
+        SessionId::try_from(session).map_err(|_| SessionsCommandError::UnsafeSessionId)?;
+    let ask = async {
+        let client = CollaborationClient::connect(
+            service_directory,
+            "agent-sessions-open",
+            env!("CARGO_PKG_VERSION"),
+        )
+        .await?;
+        client.open_codex_session_server(session).await
+    };
+    // A server can need long to start (D204). The person sees that it does.
+    Ok(collaboration_client::with_server_wait_reporter(
+        |line| eprintln!("agent-sessions: {line}"),
+        ask,
+    )
+    .await)
+}
+
 async fn account_server(
     service_directory: &Path,
     session: String,
 ) -> Result<(PathBuf, PathBuf), SessionsCommandError> {
     let refused = |reason: String| SessionsCommandError::ManagedSessionRefused { reason };
-    let unavailable = |error: ClientError| refused(error.to_string());
-    let session =
-        SessionId::try_from(session).map_err(|_| SessionsCommandError::UnsafeSessionId)?;
-    let client = CollaborationClient::connect(
-        service_directory,
-        "agent-sessions-open",
-        env!("CARGO_PKG_VERSION"),
-    )
-    .await
-    .map_err(unavailable)?;
-    // A server can need long to start (D204). The person sees that it does.
-    let open = collaboration_client::with_server_wait_reporter(
-        |line| eprintln!("agent-sessions: {line}"),
-        client.open_codex_session_server(session),
-    );
-    match open.await.map_err(unavailable)? {
+    let answer = ask_to_open(service_directory, session).await?;
+    match answer.map_err(|error| refused(error.to_string()))? {
         CodexSessionServer::Account {
             codex_home, socket, ..
         } => Ok((codex_home, socket)),

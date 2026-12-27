@@ -3,10 +3,10 @@ use crate::NativeControlBackend;
 use crate::codex_backend_directory::{
     CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, CodexCatalogue, shared_catalogue,
 };
-use codex_native_integration::StoredThreadCatalog;
+use codex_native_integration::{UnreadThreadFolder, folder_holds_thread};
 use collaboration_protocol::SessionRef;
 use futures_util::future::BoxFuture;
-use std::{io, path::Path, sync::Arc};
+use std::{io, sync::Arc};
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::SavedSessionPath;
 use tokio::sync::Mutex;
@@ -74,16 +74,16 @@ impl CodexAccountBackends {
         let thread = String::from(session.session_id.clone());
         // The owner's own sessions end here, whatever state an account folder is in. A
         // shared catalogue that cannot be read settles nothing, and the search goes on.
-        if holds_thread(&self.shared.codex_home, &thread).await == Ok(true) {
+        if folder_holds_thread(&self.shared.codex_home, &thread).await == Ok(true) {
             return Ok(None);
         }
         let accounts = self.accounts.catalogues().await;
         let mut unread = false;
         for catalogue in accounts.map_err(|_| CodexBackendRefusal::Unavailable)? {
-            match holds_thread(&catalogue.codex_home, &thread).await {
+            match folder_holds_thread(&catalogue.codex_home, &thread).await {
                 Ok(true) => return Ok(catalogue.account),
                 Ok(false) => {}
-                Err(Unread) => unread = true,
+                Err(UnreadThreadFolder) => unread = true,
             }
         }
         if unread {
@@ -92,24 +92,6 @@ impl CodexAccountBackends {
             Ok(None)
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Unread;
-
-async fn holds_thread(codex_home: &Path, thread: &str) -> Result<bool, Unread> {
-    // A folder in which Codex never ran has no catalogue.
-    match tokio::fs::try_exists(codex_home.join("state_5.sqlite")).await {
-        Ok(false) => return Ok(false),
-        Ok(true) => {}
-        Err(_) => return Err(Unread),
-    }
-    let catalogue = StoredThreadCatalog::open_with_short_wait(codex_home)
-        .await
-        .map_err(|_| Unread)?;
-    let found = catalogue.contains_thread(thread).await;
-    catalogue.close().await;
-    found.map_err(|_| Unread)
 }
 
 impl CodexBackendDirectory for CodexAccountBackends {

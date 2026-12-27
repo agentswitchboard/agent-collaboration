@@ -52,6 +52,12 @@ pub enum SessionsCommandError {
         /// The Router's own reason.
         reason: String,
     },
+    /// Nobody could say whether a managed account has the session.
+    #[error("could not find out which Codex account has this session: {reason}. It was not opened")]
+    SessionOwnerUnknown {
+        /// What could not be read.
+        reason: String,
+    },
     /// The selected source has no native route in this launch context.
     #[error("selected session source is unavailable in this launch context")]
     SessionSourceUnavailable,

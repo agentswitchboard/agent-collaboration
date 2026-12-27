@@ -67,7 +67,7 @@ pub async fn load_runtime_records(
                 } else {
                     let account = account_serving(client, &summary.target, &inspected.generation);
                     let codex_home = account.await?;
-                    Some(folders.label_of(&codex_home).unwrap_or_default().to_owned())
+                    Some(folders.label_of(&codex_home).to_owned())
                 };
                 let mut row = runtime_record(
                     &id,

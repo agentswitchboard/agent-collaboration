@@ -143,3 +143,61 @@ async fn the_loaded_view_asks_the_shared_server_and_then_each_running_one() {
     drop(client);
     served.stop().await.unwrap();
 }
+
+/// Its threads may have changed, so the pages say that some can be missing. The accounts
+/// after it are still listed. The owner's own server ends the list, as it always did.
+#[tokio::test]
+async fn a_server_that_was_started_again_between_two_pages_ends_only_its_own_part() {
+    let rig = Rig::new().await;
+    let served = serve(&rig);
+    let client = served.client("lists").await.unwrap();
+    let mut accounts: Vec<_> = rig.accounts.0.iter().collect();
+    accounts.sort_by_key(|account| account.id);
+    let [restarted, following] = accounts.as_slice() else {
+        panic!("the rig has two accounts");
+    };
+    for (codex, threads) in [
+        (&rig.shared, &["owned-one", "owned-two"][..]),
+        (&restarted.codex, &["restarted-one", "restarted-two"]),
+        (&following.codex, &["following"]),
+    ] {
+        for thread in threads {
+            codex.load(thread);
+        }
+    }
+    for account in [restarted, following] {
+        let target = rig.save(&thread(), Some(account)).await;
+        let started = chosen(&rig, &target, CodexBackendUse::Dispatch).await;
+        started.unwrap();
+    }
+    let mut request = list(NativeSessionView::Loaded, true);
+    let mut listed = Vec::new();
+    loop {
+        let page = client.list_sessions(request.clone()).await.unwrap();
+        listed.extend(ids(&page));
+        let last = listed.last().map(String::as_str);
+        assert_eq!(page.incomplete, last == Some("following"));
+        if last == Some("restarted-one") {
+            rig.restart(&restarted.codex);
+        }
+        let Some(next) = page.next_cursor else {
+            break;
+        };
+        request.cursor = Some(next);
+    }
+    assert_eq!(
+        listed,
+        ["owned-one", "owned-two", "restarted-one", "following"]
+    );
+
+    let mut request = list(NativeSessionView::Loaded, true);
+    request.cursor = client
+        .list_sessions(request.clone())
+        .await
+        .unwrap()
+        .next_cursor;
+    rig.restart(&rig.shared);
+    assert!(client.list_sessions(request).await.is_err());
+    drop(client);
+    served.stop().await.unwrap();
+}
