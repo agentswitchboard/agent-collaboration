@@ -491,3 +491,93 @@ fn organization_ticket_signing_keys_only_dispatch_for_web_and_this_organization(
     let gateway = serde_json::from_value(pinned).unwrap();
     refused(&gateway, &text, LinkCallRefusal::NotPermitted);
 }
+
+#[test]
+fn read_mcp_tool_arguments_respects_organization_gateway_and_approval_client_gate() {
+    use super::gateway_policy::mcp_person_with_approval_gate;
+    use central_link_protocol::mcp_control_plane_rpc::McpPersonOp;
+    use central_link_protocol::{
+        CorrelationId, DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult,
+    };
+    use fleet_rpc::Envelope;
+
+    let approval_id = "019f0000-0000-7000-8000-00000000f011";
+    let read_args = json!({
+        "operation": "readMcpToolArguments",
+        "approvalId": approval_id,
+        "fromByte": 0,
+    });
+    let frame_text = call(7, "mcpPerson", read_args.clone());
+    let foreign = json!({
+        "kind": "callCentral",
+        "correlationId": "019f0000-0000-7000-8000-0000000000b7",
+        "request": {
+            "call": "mcpPerson",
+            "envelope": {"target": "019f0000-0000-7000-8000-00000000f0ff", "body": read_args}
+        }
+    })
+    .to_string();
+    let assert_refused = |frame: PersonFrame, expected: LinkCallRefusal| {
+        assert!(
+            matches!(
+                frame,
+                PersonFrame::Reply(ref frames)
+                    if matches!(
+                        frames.as_slice(),
+                        [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+                            if matches!(result.as_ref(), TypedCallResult::Refused { reason } if *reason == expected)
+                    )
+            ),
+            "expected {expected:?}"
+        );
+    };
+
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        assert!(
+            matches!(
+                dispatch(&connection, &frame_text),
+                PersonFrame::McpPerson { ref request, .. }
+                    if matches!(request.body, McpPersonOp::ReadMcpToolArguments { from_byte: 0, .. })
+            ),
+            "{client:?}"
+        );
+        assert_refused(
+            dispatch(&connection, &foreign),
+            LinkCallRefusal::WrongTarget,
+        );
+    }
+
+    let mut pinned = serde_json::to_value(attachment(PersonClientType::TuiGateway)).unwrap();
+    pinned["targetMachineId"] = json!("019f0000-0000-7000-8000-00000000e002");
+    let gateway: PersonSocketAttachment = serde_json::from_value(pinned).unwrap();
+    assert_refused(
+        dispatch(&gateway, &frame_text),
+        LinkCallRefusal::NotPermitted,
+    );
+
+    // A client that may not decide approvals is refused for readMcpToolArguments
+    // alongside the other approval calls, while non-approval reads still pass.
+    let connection = attachment(PersonClientType::Web);
+    let correlation: CorrelationId = "019f0000-0000-7000-8000-0000000000b8".parse().unwrap();
+    let target = ORGANIZATION.to_owned().try_into().unwrap();
+    let read_args_req = Envelope {
+        target,
+        body: McpPersonOp::ReadMcpToolArguments {
+            approval_id: approval_id.parse().unwrap(),
+            from_byte: 0,
+        },
+    };
+    assert_refused(
+        mcp_person_with_approval_gate(&connection, correlation.clone(), read_args_req, false),
+        LinkCallRefusal::NotPermitted,
+    );
+    let list_accounts_req = Envelope {
+        target: ORGANIZATION.to_owned().try_into().unwrap(),
+        body: McpPersonOp::ListAccounts {},
+    };
+    assert!(matches!(
+        mcp_person_with_approval_gate(&connection, correlation, list_accounts_req, false),
+        PersonFrame::McpPerson { .. }
+    ));
+}

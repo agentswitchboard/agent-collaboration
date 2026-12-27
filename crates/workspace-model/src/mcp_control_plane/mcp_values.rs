@@ -171,9 +171,17 @@ impl AttachmentAlias {
 /// bumps only when this tool's schema or required scopes change.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct McpToolDescriptor {
     pub tool_name: McpToolName,
     pub schema_revision: u32,
+    #[cfg_attr(
+        all(feature = "wire-export", not(target_arch = "wasm32")),
+        specta(type = specta_typescript::Unknown)
+    )]
     pub input_schema: serde_json::Value,
     pub required_scopes: Vec<McpScope>,
 }
@@ -181,6 +189,10 @@ pub struct McpToolDescriptor {
 /// A connector's tool snapshot: each tool once, each revision positive.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "Vec<McpToolDescriptor>", into = "Vec<McpToolDescriptor>")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct McpToolDescriptors(Vec<McpToolDescriptor>);
 
 impl TryFrom<Vec<McpToolDescriptor>> for McpToolDescriptors {

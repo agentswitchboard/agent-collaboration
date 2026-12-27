@@ -23,6 +23,10 @@ use workspace_model::workspace_membership::{JoinRequestResolution, JoinRequestSt
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum ConnectorScope {
     Org {},
     Personal { owner_person_id: PersonId },
@@ -32,6 +36,10 @@ pub enum ConnectorScope {
 /// A connector's defaults: one mode for tools without a per-tool default.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ConnectorDefaults {
     pub default_mode: ToolRuleMode,
     pub per_tool: std::collections::BTreeMap<McpToolName, ToolRuleMode>,
@@ -39,6 +47,10 @@ pub struct ConnectorDefaults {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ConnectorView {
     pub connector_id: McpConnectorId,
     pub scope: ConnectorScope,
@@ -62,6 +74,10 @@ pub struct ConnectorView {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum AccountOwnership {
     OrgShared {},
     PersonalOwnerOnly { owner_person_id: PersonId },
@@ -69,6 +85,10 @@ pub enum AccountOwnership {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct AccountView {
     pub account_id: McpAccountId,
     pub connector_id: McpConnectorId,
@@ -89,6 +109,10 @@ pub struct AccountView {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum AttachmentBinding {
     NoAuth {},
     OrgShared {
@@ -105,6 +129,10 @@ pub enum AttachmentBinding {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct AttachmentView {
     pub attachment_id: McpAttachmentId,
     pub workspace_id: WorkspaceId,
@@ -121,6 +149,10 @@ pub struct AttachmentView {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct SubjectGrantView {
     pub grant_id: McpSubjectGrantId,
     pub attachment_id: McpAttachmentId,
@@ -138,6 +170,10 @@ pub struct SubjectGrantView {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum ToolRuleSetting {
     /// Follow the connector default (or the owner's personal default).
     Inherit {},
@@ -148,6 +184,10 @@ pub enum ToolRuleSetting {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ToolRuleView {
     pub tool_name: McpToolName,
     pub setting: ToolRuleSetting,
@@ -157,6 +197,10 @@ pub struct ToolRuleView {
 /// One tool's change inside a policy proposal, computed by Central.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct ToolRuleChange {
     pub tool_name: McpToolName,
     pub before: Option<ToolRuleView>,
@@ -165,6 +209,10 @@ pub struct ToolRuleChange {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct PolicyProposalView {
     pub proposal_id: McpPolicyProposalId,
     pub workspace_id: WorkspaceId,
@@ -187,6 +235,10 @@ pub struct PolicyProposalView {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum McpCallerProvenance {
     MachineSession {
         central_session_id: workspace_ids::CentralSessionId,
@@ -204,6 +256,10 @@ pub enum McpCallerProvenance {
 /// One `mcp_tool_call` approval card on `/approvals`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct McpToolApprovalCard {
     pub approval_id: McpToolApprovalId,
     pub operation_id: McpOperationId,
@@ -260,6 +316,10 @@ pub struct ExposedTool {
 /// What Central asks Vault to prepare for one connect ceremony.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct PreparedCeremony {
     pub account_id: McpAccountId,
     pub ceremony_id: McpCeremonyId,
