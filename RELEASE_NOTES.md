@@ -1,5 +1,15 @@
 # Release Notes
 
+## 0.1.267
+
+**Questions from agents**
+
+- An agent can ask for a number, or for a text with a rule such as "at most 20 characters". You see the rule in words and answer. Before, the whole question was refused, nobody was asked, and the agent's turn was cancelled. (#746)
+- When your answer does not fit the rule, the agent gets the rule and your answer and can ask again. (#746)
+- When a question cannot be shown, the agent is told why and goes on working. (#746)
+
+**Only for the Macs.** Nothing changes at Central or on the website, nothing stored changes. The order of installation of 0.1.259 still holds.
+
 ## 0.1.259
 
 **Before you install**
