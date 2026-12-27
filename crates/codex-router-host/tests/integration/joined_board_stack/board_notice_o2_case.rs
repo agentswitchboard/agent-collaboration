@@ -404,8 +404,25 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
                 && (probed_at_mark || round >= rounds / 2)
                 && (mark_ts > chosen || !central_notices(&stack).await.is_empty())
             {
-                stack.clock.advance_to(wake).unwrap();
-                later_wake = None;
+                stack.wait_link_at_rest().await;
+                let waiting_for_offer = stack.mac.system.central_calls().registered_link().is_ok()
+                    && round < rounds / 2
+                    && stack
+                        .mac_inbox()
+                        .await
+                        .pending_receipts()
+                        .await
+                        .unwrap()
+                        .healthy
+                        .is_empty();
+                if !waiting_for_offer {
+                    stack
+                        .wait_until_receipt_wake_armed(wake, MAX_ROUNDS, YIELDS_PER_ROUND)
+                        .await;
+                    stack.wait_link_at_rest().await;
+                    stack.clock.advance_to(wake).unwrap();
+                    later_wake = None;
+                }
             }
             if delivered(&stack).await && probed_at_mark {
                 let scan = stack
@@ -503,6 +520,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let first_eligible_mark_secs = delivery_mark_secs + 60;
     let first_eligible_mark = Timestamp::from_timestamp(first_eligible_mark_secs, 0).unwrap();
     stack.renew_mac_credential().await;
+    stack.wait_link_at_rest().await;
     move_clock(
         &stack.clock,
         stack
@@ -519,6 +537,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     }
     // Advance exactly half a mark (+30s) inside `first_eligible_mark` so STALLED_MAC_SESSION's
     // equal share expires and NEIGHBOUR is served inside `[first_eligible_mark, +60s)`.
+    stack.wait_link_at_rest().await;
     move_clock(
         &stack.clock,
         stack.clock.wall_deadline(SyncTime::from_unix_millis(

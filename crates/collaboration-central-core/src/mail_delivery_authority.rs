@@ -4,8 +4,8 @@ use crate::{
     workspace_collaboration_checkpoints::MailAdmissionFailure,
 };
 use central_link_protocol::{
-    DataFrame, DeliveryMessage, LinkFrame, NotOffered, SocketDirectMailOffers, TimeLeft,
-    encode_central_egress,
+    DataFrame, DeliveryMessage, EgressReader, LinkFrame, MacVocabulary, NotOffered,
+    SocketDirectMailOffers, TimeLeft, encode_central_egress,
 };
 use central_storage::StoreFailure;
 use fleet_contracts::mail_link::{
@@ -177,6 +177,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         attachment: &MachineConnectionAttachment,
         message_id: &MessageId,
         offers: &mut SocketDirectMailOffers,
+        vocabulary: MacVocabulary,
     ) -> Result<PreparedMailOffer, StoreFailure> {
         let decision = match self
             .read_mail_offer_in_held_turn(attachment, message_id, self.execution.now()?)
@@ -214,12 +215,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
             None
         };
-        let encoded = encode_central_egress(&LinkFrame::Data(DataFrame::Deliver {
-            message: Box::new(DeliveryMessage::from(*delivery.message)),
-            sender: delivery.sender,
-            time_left,
-            target_generation: delivery.target_generation,
-        }))
+        let encoded = encode_central_egress(
+            &LinkFrame::Data(DataFrame::Deliver {
+                message: Box::new(DeliveryMessage::from(*delivery.message)),
+                sender: delivery.sender,
+                time_left,
+                target_generation: delivery.target_generation,
+            }),
+            EgressReader::Mac(vocabulary),
+        )
         .map_err(|_| StoreFailure::Unavailable)?;
         if self.execution.now()?.timestamp() >= attachment.effective_expires_at().0 {
             return Ok(PreparedMailOffer::AuthorityLapsed(

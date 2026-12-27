@@ -82,6 +82,7 @@ pub struct HostPlan {
     pub tailscale: PathBuf,
     pub deadline: DateTime<FixedOffset>,
     pub protected: Vec<ProcessIdentity>,
+    pub admitted_session_id: String,
 }
 
 const fn default_https_port() -> u16 {
@@ -142,6 +143,11 @@ impl HostPlan {
                     "plan paths must be absolute without parent traversal",
                 ));
             }
+        }
+        if self.admitted_session_id.is_empty() || self.admitted_session_id.contains('\0') {
+            return Err(DriverError::Invalid(
+                "admitted session id must be non-empty without NUL",
+            ));
         }
         Ok(())
     }

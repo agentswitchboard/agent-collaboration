@@ -184,7 +184,6 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         CollaborationApiListener::LoopbackTcp {
             allow_switchboard_ticket: true,
             address: tcp_addr,
-            proxy_authority: None,
         },
     );
     let tcp_task = tokio::spawn(serve_collaboration_api(

@@ -92,6 +92,7 @@ base64 = "0.22.1"
 central-link-protocol.workspace = true
 chrono.workspace = true
 switchboard-central-link.workspace = true
+switchboard-message-system.workspace = true
 switchboard-session-read-service = { workspace = true, features = ["test-support"] }
 switchboard-session-ports = { workspace = true, features = ["test-support"] }
 tokio-tungstenite.workspace = true

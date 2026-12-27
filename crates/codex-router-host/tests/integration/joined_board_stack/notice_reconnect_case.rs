@@ -54,20 +54,10 @@ async fn a_board_notice_lost_at_the_first_write_is_delivered_on_the_replacement_
     };
     assert_eq!(text(&window[0]).parse::<Timestamp>().unwrap(), due);
     let mut waits = stack.mac.driver_waits.clone();
-    drop(
-        waits
-            .wait_for(|wait| *wait == DriverWait::Idle)
-            .await
-            .unwrap(),
-    );
+    stack.wait_link_at_rest().await;
     stack.clock.advance(Duration::from_secs(20)).unwrap();
     waits.changed().await.unwrap();
-    drop(
-        waits
-            .wait_for(|wait| *wait == DriverWait::Idle)
-            .await
-            .unwrap(),
-    );
+    stack.wait_link_at_rest().await;
     let calls = stack.mac.system.central_calls();
     let original = calls.registered_link().unwrap();
     assert!(stack.central_has_mac_link());
@@ -127,10 +117,13 @@ async fn a_board_notice_lost_at_the_first_write_is_delivered_on_the_replacement_
     drop(inbox);
     let mark = SyncTime::from_unix_millis(due.timestamp_millis() + 60_000);
     let jitter = MachineFlushJitter::new(&stack.author.address().machine_id).jitter_millis(mark);
+    let wake = SyncTime::from_unix_millis(mark.unix_millis() + jitter);
+    stack.wait_link_at_rest().await;
     stack
-        .clock
-        .advance_to(SyncTime::from_unix_millis(mark.unix_millis() + jitter))
-        .unwrap();
+        .wait_until_receipt_wake_armed(wake, MAX_ROUNDS, YIELDS_PER_ROUND)
+        .await;
+    stack.wait_link_at_rest().await;
+    stack.clock.advance_to(wake).unwrap();
     for _ in 0..MAX_ROUNDS {
         let rows = stack.read_central(NOTICE_ROWS).await;
         if let [delivered] = rows.as_slice()

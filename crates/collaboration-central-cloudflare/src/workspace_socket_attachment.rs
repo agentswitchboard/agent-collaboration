@@ -1,6 +1,6 @@
 //! Authority and service registration kept with the physical hibernating socket.
 
-use central_link_protocol::{SocketDirectMailOffers, SocketMacCallState};
+use central_link_protocol::{MacVocabulary, SocketDirectMailOffers, SocketMacCallState};
 use collaboration_central_core::ticket_authority_feed::{
     MAX_MACHINE_SESSIONS_PER_SOCKET, MAX_PERSON_SESSIONS_PER_SOCKET, PersistedTicketFeedCursor,
     TicketAuthorityScope,
@@ -18,6 +18,8 @@ pub(super) const SOCKET_TAG_PREFIX: &str = "typed-link:";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SocketAttachment {
     pub(super) authority: MachineConnectionAttachment,
+    #[serde(default, skip_serializing_if = "MacVocabulary::is_zero")]
+    pub(super) mac_vocabulary: MacVocabulary,
     pub(super) registered_run: Option<RouterRunId>,
     /// The announcement and bounded delivery ledger belong to this physical
     /// socket across hibernation. A reconnect inherits neither.
@@ -177,9 +179,13 @@ impl SocketTicketFeedState {
 }
 
 impl SocketAttachment {
-    pub(super) fn new(authority: MachineConnectionAttachment) -> Self {
+    pub(super) fn new(
+        authority: MachineConnectionAttachment,
+        mac_vocabulary: MacVocabulary,
+    ) -> Self {
         Self {
             authority,
+            mac_vocabulary,
             registered_run: None,
             mac_calls: SocketMacCallState::default(),
             mail_offers: SocketDirectMailOffers::default(),

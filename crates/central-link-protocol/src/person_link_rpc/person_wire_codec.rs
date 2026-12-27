@@ -8,6 +8,13 @@
 //! and TypeScript both describe it as required. A record that
 //! names `check = path;` is refused on decode when that cross-field check fails.
 
+/// `schemars(required)` describes an `Option` as the bare value. The key must be there, but null
+/// is one of its values.
+pub(crate) fn also_null(schema: &mut schemars::Schema) {
+    let value = std::mem::take(schema);
+    *schema = schemars::json_schema!({ "anyOf": [value, { "type": "null" }] });
+}
+
 macro_rules! person_wire_record {
     (
         $(check = $check:path;)?
@@ -28,7 +35,7 @@ macro_rules! person_wire_record {
                 $(#[$field_attribute])*
                 $(
                     #[serde(deserialize_with = $field_decoder)]
-                    #[schemars(required)]
+                    #[schemars(required, transform = crate::person_link_rpc::person_wire_codec::also_null)]
                     #[cfg_attr(
                         all(feature = "wire-export", not(target_arch = "wasm32")),
                         specta(type = $field_type)
@@ -90,7 +97,7 @@ macro_rules! person_wire_union {
                         $(#[$field_attribute])*
                         $(
                             #[serde(deserialize_with = $field_decoder)]
-                            #[schemars(required)]
+                            #[schemars(required, transform = crate::person_link_rpc::person_wire_codec::also_null)]
                             #[cfg_attr(
                                 all(feature = "wire-export", not(target_arch = "wasm32")),
                                 specta(type = $field_type)

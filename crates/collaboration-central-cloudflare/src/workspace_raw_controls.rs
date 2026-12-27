@@ -366,8 +366,9 @@ async fn add_schedule_socket(
         return Response::error("expected one or two existing test links", 409);
     }
     // Unlike a normal reconnect, leave the prior socket open for this fixture.
+    let vocabulary = crate::workspace_link_entry::mac_vocabulary(request)?;
     let pair = worker::WebSocketPair::new()?;
-    SocketAttachment::new(connection.attachment()).save(&pair.server)?;
+    SocketAttachment::new(connection.attachment(), vocabulary).save(&pair.server)?;
     let physical = format!("{SOCKET_TAG_PREFIX}{}", object.link_ids.new_id());
     object
         .state

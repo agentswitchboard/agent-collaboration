@@ -24,8 +24,11 @@ mod portal_calls;
 mod proposal_rows;
 mod sql_columns;
 mod tool_approval_decisions;
+mod tool_approval_list_queries;
 mod tool_approval_rows;
 mod tool_approval_writes;
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub mod tool_arguments_scenario;
 mod tool_arming;
 mod tool_calls;
 mod tool_settlement;
@@ -70,5 +73,13 @@ mod test_fixtures;
 mod test_store;
 #[cfg(test)]
 pub(crate) use test_store::SqliteCentral;
+#[cfg(test)]
+mod tool_approval_list_cost_test;
+#[cfg(test)]
+mod tool_approval_list_test;
+#[cfg(test)]
+mod tool_arguments_slicing_test;
+#[cfg(test)]
+mod tool_arguments_test;
 #[cfg(test)]
 mod tool_calls_test;

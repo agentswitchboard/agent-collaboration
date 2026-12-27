@@ -44,3 +44,19 @@ async fn schedule_link_unavailability_is_a_typed_structured_tool_error() {
         Some(json!({"kind":"refused","value":{"kind":"noCentralLink"}}))
     );
 }
+
+#[test]
+fn schedule_central_busy_is_a_structured_tool_error() {
+    let refusal = ScheduleToolResult::Refused(ScheduleToolRefusal::CentralBusy);
+    let result = schedule_result(&refusal, schedule_answer_text(&refusal));
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        result.structured_content,
+        Some(json!({"kind":"refused","value":{"kind":"centralBusy"}}))
+    );
+    assert!(
+        serde_json::to_string(&result.content)
+            .unwrap()
+            .contains("Central is busy. Nothing was sent. Try again.")
+    );
+}

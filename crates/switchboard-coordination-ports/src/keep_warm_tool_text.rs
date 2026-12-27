@@ -141,6 +141,9 @@ fn format_refusal(refusal: &KeepWarmToolRefusal) -> String {
         KeepWarmToolRefusal::AnswerLost {
             operation_may_have_committed: false,
         } => "Keep-warm read lost its reply before settling.".to_owned(),
+        KeepWarmToolRefusal::CentralBusy {} => {
+            "Central is busy. Nothing was sent. Try again.".to_owned()
+        }
         KeepWarmToolRefusal::TransportUnavailable {} => {
             "Keep-warm request could not reach Central.".to_owned()
         }

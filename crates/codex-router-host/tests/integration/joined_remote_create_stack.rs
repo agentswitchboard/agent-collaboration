@@ -2,6 +2,10 @@
 //! for Goal #2 (Cross-Mac `CreateSession` over Central `CallMac`, #487), and for a live
 //! parent's approval tools and notices (`approvals/DEL-15`, V13 and V15).
 
+#[path = "joined_remote_create_stack/admitted_chat_refusal_cases.rs"]
+mod admitted_chat_refusal_cases;
+#[path = "joined_remote_create_stack/admitted_chat_session_tools_cases.rs"]
+mod admitted_chat_session_tools_cases;
 #[path = "joined_remote_create_stack/fixture.rs"]
 pub(super) mod fixture;
 #[path = "joined_remote_create_stack/fixture_admissions.rs"]
@@ -52,6 +56,8 @@ mod parent_notice_setting_wait_case;
 mod parent_notice_shutdown_case;
 #[path = "joined_remote_create_stack/parent_notice_wire_cases.rs"]
 mod parent_notice_wire_cases;
+#[path = "joined_remote_create_stack/vocabulary_close_reopen_case.rs"]
+mod vocabulary_close_reopen_case;
 
 use std::time::Duration;
 

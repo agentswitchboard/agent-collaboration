@@ -12,6 +12,12 @@ use crate::host_plan::{HostPlan, HttpsEndpoint};
 use crate::json_equality::same_json;
 use crate::mcp_observation::LoopbackEndpoint;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedServeBackend {
+    pub session: String,
+    pub backend: LoopbackEndpoint,
+}
+
 pub fn require_hash(path: &Path, expected: &str) -> DriverResult<()> {
     if !path.is_absolute() || sha256(path)? != expected {
         return Err(DriverError::Invalid("artifact hash mismatch"));
@@ -184,7 +190,7 @@ pub fn require_http_serve_backend(
     during: &Value,
     local: &LoopbackEndpoint,
     remote: &HttpsEndpoint,
-) -> DriverResult<String> {
+) -> DriverResult<OwnedServeBackend> {
     let foreground =
         during
             .get("Foreground")
@@ -198,7 +204,7 @@ pub fn require_http_serve_backend(
         .port_or_known_default()
         .ok_or(DriverError::Invalid("HTTPS port absent"))?
         .to_string();
-    let origin = local.origin()?;
+    let local_port = local.port()?;
     let mut matches = Vec::new();
     for (session, config) in foreground {
         let (Some(tcp), Some(web)) = (
@@ -221,18 +227,30 @@ pub fn require_http_serve_backend(
         let private = funnel
             .and_then(|value| value.get(&authority))
             .is_none_or(|value| value == &Value::Bool(false));
+        let Some(proxy_origin) = proxy.map(|value| value.trim_end_matches('/')) else {
+            continue;
+        };
+        let Ok(backend) = LoopbackEndpoint::parse(format!("{proxy_origin}/mcp/session")) else {
+            continue;
+        };
+        let Ok(backend_port) = backend.port() else {
+            continue;
+        };
         if https == Some(&Value::Bool(true))
-            && proxy.is_some_and(|value| value.trim_end_matches('/') == origin)
+            && backend_port != local_port
             && private
             && !session.is_empty()
         {
-            matches.push(session.clone());
+            matches.push(OwnedServeBackend {
+                session: session.clone(),
+                backend,
+            });
         }
     }
-    let [session] = matches.as_slice() else {
+    let [found] = matches.as_slice() else {
         return Err(DriverError::Invalid(
-            "expected exactly one private foreground HTTP backend matching the actual MCP listener",
+            "expected exactly one private foreground HTTP backend on a distinct loopback port",
         ));
     };
-    Ok(session.clone())
+    Ok(found.clone())
 }

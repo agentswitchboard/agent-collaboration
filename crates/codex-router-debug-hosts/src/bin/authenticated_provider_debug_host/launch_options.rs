@@ -1,7 +1,7 @@
 use super::HostResult;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Parser)]
 pub(super) struct Arguments {
@@ -13,6 +13,8 @@ pub(super) struct Arguments {
     run_directory: Option<PathBuf>,
     #[arg(long)]
     resume_run_directory: Option<PathBuf>,
+    #[arg(long)]
+    admit_directory: Option<PathBuf>,
     #[arg(long,requires_all=["port","claude_acp_executable"])]
     router_binary: Option<PathBuf>,
     #[arg(long, requires = "router_binary")]
@@ -48,6 +50,7 @@ pub(super) struct ClaudeProxy {
 pub(super) struct LaunchOptions {
     pub run: PathBuf,
     pub mode: LaunchMode,
+    pub admit_directory: Option<PathBuf>,
     pub provider: ProviderCommand,
     pub proxy: Option<ClaudeProxy>,
 }
@@ -69,6 +72,27 @@ fn executable(path: PathBuf) -> HostResult<PathBuf> {
     }
     Ok(path)
 }
+fn validate_admit_directory(
+    admit: PathBuf,
+    raw_run: &Path,
+    canonical_run: &Path,
+) -> HostResult<PathBuf> {
+    if !admit.is_absolute() {
+        return Err("admit directory must be an absolute path inside the run directory".into());
+    }
+    let relative = admit
+        .strip_prefix(canonical_run)
+        .or_else(|_| admit.strip_prefix(raw_run))
+        .map_err(|_| "admit directory must be inside the run directory")?;
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("admit directory must be a normal subdirectory of the run directory".into());
+    }
+    Ok(canonical_run.join(relative))
+}
 impl Arguments {
     pub fn validate(self, home: &Path, claude: Option<PathBuf>) -> HostResult<LaunchOptions> {
         let (path, mode) = match (self.run_directory, self.resume_run_directory) {
@@ -81,6 +105,10 @@ impl Arguments {
             return Err("run directory must be directly beneath /tmp".into());
         }
         let run = tmp.join(path.file_name().ok_or("missing run name")?);
+        let admit_directory = self
+            .admit_directory
+            .map(|admit| validate_admit_directory(admit, &path, &run))
+            .transpose()?;
         let (provider, proxy) = match (self.claude_acp_executable, self.cursor_acp_executable) {
             (Some(adapter), None) => {
                 let port = self.port.ok_or("missing port")?;
@@ -125,6 +153,7 @@ impl Arguments {
         Ok(LaunchOptions {
             mode,
             run,
+            admit_directory,
             provider,
             proxy,
         })

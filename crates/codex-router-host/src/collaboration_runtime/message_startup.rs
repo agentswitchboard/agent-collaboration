@@ -499,7 +499,8 @@ pub(super) async fn start_message_services(
 }
 
 /// Startup reload of admitted sessions' tokens runs before the MCP endpoints serve. A
-/// missing or refused token file leaves its session bearer-required; the operator re-admits.
+/// missing or refused token file leaves its session usable over MCP; the operator re-admits
+/// to repair its command line.
 /// A store that cannot be read leaves every interactive proof refused (fail closed) until an
 /// admission reloads successfully; the Host keeps serving managed sessions meanwhile.
 pub(super) fn log_bearer_reload(
@@ -519,7 +520,7 @@ pub(super) fn log_bearer_reload(
                 );
             }
             for (_, refusal) in report.refused {
-                tracing::warn!(%refusal, next_step = refusal.next_step(), "an admitted session's token file was refused; bearerless calls for it stay refused");
+                tracing::warn!(%refusal, next_step = refusal.next_step(), "an admitted session's token file was refused; its MCP tools work, its command line stays refused");
             }
         }
         Err(error) => {

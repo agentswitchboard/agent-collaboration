@@ -17,7 +17,8 @@ When a directly opened chat needs admission or gets `sessionNotAdmitted`, **run 
 
 1. Run `codex-router session admit --json` without `--wait`. A new request returns `approvalId` immediately and cannot self-approve. Give the Mac owner `approvalUrl` if present. If `approvalUrlWarning` replaces the link, keep the ID and point the owner to the pending admission in Switchboard. Then run `codex-router session admit --approval-id <id> --wait --json` with the returned ID. Omit `--wait` if already approved. Use `--wait` on the first call only in a background task whose output you can read while continuing your turn. Resume dependent work only after admission succeeds.
 2. If workspace selection is ambiguous, run `codex-router session default-workspace show --json`. It lists allowed workspaces and defaults without person OAuth. A sole allowed workspace wins, then the nearest folder default, then the Mac default. Confirm the intended workspace if still unclear, then repeat step 1 with `--workspace <workspace-id>` on both calls. Never run `codex-router central workspaces` or `codex-router central login` for chat admission.
-3. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
+3. Once admitted, use the agent-router MCP tools in the same chat at once. They need no token, header or client restart; name this chat in the argument the tool has for its caller. If the MCP tools aren't advertised, the CLI makes the same calls.
+4. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
 
 ## Identity
 
@@ -76,6 +77,7 @@ Read the detailed cause before retrying. Hold dependent work until the refusal i
 | Refusal | Next action |
 |---|---|
 | `sessionNotAdmitted` | Follow [Admitted chats](#admitted-chats) according to who opened the chat. |
+| `authenticationRequired` from an MCP tool | In a chat its owner opened, follow [Admitted chats](#admitted-chats) if it isn't admitted. If it is, check that the call names this chat exactly: its session ID in `callerSessionId`, or its whole `SessionRef` in `createdBy`, `requestedBy` or `actor`. In a session Router started, report it: the client didn't send the header it was given. |
 | `authenticationRequired` from `conversation create` | Check the caller, reason, and requested access. Follow the admission route only if the reason identifies missing admission. If the reason says a delegate session cannot create another delegate, stop and return the commission need to the ordinary-session parent. If it refuses a full-access bypass mode on remote create, pick a non-full-access `--mode`. |
 | `creatorNotAllowed` | A delegate asked to create a child session: return the creation need to its ordinary parent. A session asked to create an ordinary session: an owner or Router operator start is required instead. |
 | `unsupportedCapability` from remote `conversation create` | Check all three causes: the endpoint is not `claude-local`, `cursor-local`, or `antigravity-local` (`codex-local` delegates are local-only on the same Mac); the target Mac does not advertise remote session creation; or the target Mac does not support the requested agent program. Report the capability gap instead of retrying. |
@@ -85,6 +87,7 @@ Read the detailed cause before retrying. Hold dependent work until the refusal i
 | `invalidAddress` | Verify both recipient IDs and the JSON pair. |
 | `invalidRequestId` (exit 2) | A refused send needs a valid UUIDv7. A status check needs the original send ID. Without it, report the unresolved send. |
 | `invalidArguments` from `wake send` | Check the arguments, UTC five-minute grid and expiry limits in `agent-collaboration --help`. |
+| `centralBusy` (exit 3) | Central is busy. Nothing was sent. Try again. |
 | `centralUnavailable` or `noCentralLink` | Report the Central link failure and inspect any uncertain effect before retrying later. |
 | `transportUnavailable` (exit 3) | The socket, transport or Router service is unavailable. Report sanitized stderr and the results of `whoami --json` and `endpoints list --json`. For an uncertain send check `message status --request-id <id> --json`. If the ID is missing, report the uncertainty. Do not loop. |
 

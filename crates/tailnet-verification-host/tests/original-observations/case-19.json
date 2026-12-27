@@ -29,6 +29,6 @@
     }
   ],
   "expected": {
-    "result": "owned"
+    "refused": true
   }
 }
