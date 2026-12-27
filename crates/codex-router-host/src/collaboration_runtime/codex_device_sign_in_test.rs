@@ -187,7 +187,7 @@ async fn a_sign_in_ends_a_server_that_never_becomes_ready() {
     let servers = rig.servers.clone();
     let work =
         tokio::spawn(async move { servers.start_for(id(3).as_uuid(), &session).await.map(drop) });
-    let silent = rig.codex.next_server().await;
+    let mut silent = rig.codex.next_server().await;
     let ports = super::super::Ports {
         runtime: rig.accounts.clone(),
         clock: rig.clock.clone(),
@@ -196,9 +196,12 @@ async fn a_sign_in_ends_a_server_that_never_becomes_ready() {
     let account = store.load_profile(id(3)).await.unwrap().unwrap();
     let sign_in =
         tokio::spawn(async move { begun(&ports, account, OnboardingMethod::DeviceCode).await });
+    // The clock stands until the server says that it was told. Time that passed meanwhile
+    // would be its grace, and it would be killed before it could say so.
+    silent
+        .until(|event| *event == crate::codex_stand_in_test_support::Event::ToldToStop)
+        .await;
     let mut login = drive(&rig.clock, IDLE_LOOK, rig.codex.next_server()).await;
-    let told = silent.rest().await;
-    assert!(told.contains(&crate::codex_stand_in_test_support::Event::ToldToStop));
     let refused = work.await.unwrap().err().unwrap().to_string();
     assert!(refused.contains("sign"), "{refused}");
     login.listen().await;
