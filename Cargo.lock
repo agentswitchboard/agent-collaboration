@@ -1431,6 +1431,7 @@ dependencies = [
  "switchboard-account-controller",
  "switchboard-account-store",
  "switchboard-credentials-store",
+ "switchboard-harness-setup",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "switchboard-outbound-tls",
@@ -1603,8 +1604,10 @@ dependencies = [
  "switchboard-coordination-ports",
  "switchboard-credential-custody",
  "switchboard-credentials-store",
+ "switchboard-harness-baseline",
  "switchboard-harness-contracts",
  "switchboard-harness-controller",
+ "switchboard-harness-setup",
  "switchboard-harness-shared-mechanics",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
@@ -1631,6 +1634,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "turmoil",
@@ -1825,6 +1829,7 @@ name = "codex-router-test-support"
 version = "0.1.266"
 dependencies = [
  "agent-client-protocol",
+ "axum",
  "codex-native-integration",
  "codex-router-cli",
  "codex-router-core",
@@ -2183,6 +2188,7 @@ dependencies = [
  "sqlx",
  "switchboard-central-link",
  "switchboard-coordination-ports",
+ "switchboard-harness-baseline",
  "switchboard-outbound-tls",
  "switchboard-session-calls",
  "switchboard-session-command-service",
@@ -6682,6 +6688,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-harness-baseline"
+version = "0.1.266"
+dependencies = [
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "switchboard-harness-contracts"
 version = "0.1.266"
 dependencies = [
@@ -6723,6 +6737,20 @@ dependencies = [
  "tracing",
  "uuid",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-harness-setup"
+version = "0.1.266"
+dependencies = [
+ "codex-router-test-support",
+ "router-clock",
+ "serde_json",
+ "switchboard-harness-baseline",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
