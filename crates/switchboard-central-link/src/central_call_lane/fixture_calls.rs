@@ -57,7 +57,7 @@ impl CentralCallHandle {
         let request = *write.request.take()?;
         write.flushed();
         advance();
-        self.0.lock().expire(clock.monotonic_now());
+        self.0.lock().expire(clock.monotonic_now(), &self.0);
         Some(request)
     }
 
