@@ -105,7 +105,7 @@ fn unknown_content_and_block_types_stand_after_readable_texts_in_order() {
             {"type": "diff", "path": "/good", "newText": "ok"},
             {"type": "content", "content": {"type": "text", "text": "Readable note"}},
             {"type": "patch", "patch": "HIDDEN-1"},
-            {"type": "content", "content": {"type": "video", "data": "HIDDEN-2"}}
+            {"type": "content", "content": {"type": "video", "url": "HIDDEN-2"}}
         ]
     }))
     .expect("offer");
@@ -126,7 +126,7 @@ fn unknown_content_and_block_types_stand_after_readable_texts_in_order() {
     );
     assert_eq!(
         serde_json::from_str::<Value>(&offer.texts()[2]).expect("json"),
-        json!({"type": "content", "content": {"type": "video", "data": "HIDDEN-2"}})
+        json!({"type": "content", "content": {"type": "video", "url": "HIDDEN-2"}})
     );
 }
 
@@ -293,5 +293,279 @@ fn unreadable_parts_count_toward_approval_offer_size_limit() {
                 if bytes > APPROVAL_OFFER_MAX_BYTES && maximum == APPROVAL_OFFER_MAX_BYTES
         ),
         "got {err:?}"
+    );
+}
+
+#[test]
+fn unknown_tool_call_members_are_shown_while_recorded_frames_add_no_extra_text() {
+    // Recorded Antigravity run_command and edit_file ask frames from frames.jsonl:
+    // both carry `sessionUpdate: "tool_call"` and `args` equal to `rawInput`.
+    let recorded_run = json!({
+        "sessionId": "5a45c5fc-c80d-484e-9e32-7301d35d96f3",
+        "toolCall": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_11731771408914005268",
+            "name": "run_command",
+            "args": {"CommandLine": "printf \"%s\\n\" \"a b\"  c > probe-marker.txt", "IsDaemon": false},
+            "status": "pending",
+            "kind": "execute",
+            "title": "printf \"%s\\n\" \"a b\"  c > probe-marker.txt",
+            "rawInput": {"CommandLine": "printf \"%s\\n\" \"a b\"  c > probe-marker.txt", "IsDaemon": false}
+        },
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+        ]
+    });
+    let incoming_run = IncomingPermissionRequest::parse_raw(&recorded_run).expect("parse run");
+    let (ProviderAskOffer::ToolRequest { offer: run_offer }, _) =
+        translate_incoming_permission_request(&incoming_run).expect("translate run")
+    else {
+        panic!("expected ToolRequest");
+    };
+    assert!(
+        run_offer.texts().is_empty(),
+        "recorded run_command frame must not get extra text: {:?}",
+        run_offer.texts()
+    );
+
+    let recorded_edit = json!({
+        "sessionId": "5a45c5fc-c80d-484e-9e32-7301d35d96f3",
+        "toolCall": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_6433655808793504908",
+            "name": "edit_file",
+            "args": {"Path": "/tmp/a.txt", "Replacement": "TWO", "Target": "two"},
+            "status": "pending",
+            "kind": "edit",
+            "title": "File a.txt",
+            "locations": [{"path": "/tmp/a.txt"}],
+            "rawInput": {"Path": "/tmp/a.txt", "Replacement": "TWO", "Target": "two"},
+            "content": [{"type": "diff", "path": "/tmp/a.txt", "newText": "TWO", "oldText": "two"}]
+        },
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+        ]
+    });
+    let incoming_edit = IncomingPermissionRequest::parse_raw(&recorded_edit).expect("parse edit");
+    let (ProviderAskOffer::ToolRequest { offer: edit_offer }, _) =
+        translate_incoming_permission_request(&incoming_edit).expect("translate edit")
+    else {
+        panic!("expected ToolRequest");
+    };
+    assert!(
+        edit_offer.texts().is_empty(),
+        "recorded edit_file frame must not get extra text: {:?}",
+        edit_offer.texts()
+    );
+
+    // Unknown members directly in toolCall (and args differing from rawInput) are shown raw,
+    // while known omitted members and null values are skipped.
+    let unknown = translate_raw(json!({
+        "toolCallId": "tc-extra",
+        "title": "Run deploy",
+        "kind": "execute",
+        "status": "pending",
+        "rawOutput": "omitted",
+        "_meta": {"trace": "omitted"},
+        "annotations": {"priority": 1.0},
+        "sessionUpdate": "tool_call_update",
+        "rawInput": {"cmd": "deploy"},
+        "sameAsInput": {"cmd": "deploy"},
+        "args": {"cmd": "deploy", "hidden": true},
+        "targetHost": "prod-1",
+        "ignoredNull": null
+    }))
+    .expect("unknown members offer");
+
+    let parsed: Vec<Value> = unknown
+        .texts()
+        .iter()
+        .map(|entry| serde_json::from_str::<Value>(entry).expect("json"))
+        .collect();
+    assert_eq!(
+        parsed,
+        vec![
+            json!({"args": {"cmd": "deploy", "hidden": true}}),
+            json!({"targetHost": "prod-1"}),
+        ]
+    );
+}
+
+#[test]
+fn raw_content_entries_replace_media_strings_with_byte_counts_and_keep_non_strings() {
+    // 1.6M base64 chars -> 1.2M decoded bytes (larger than APPROVAL_OFFER_MAX_BYTES),
+    // yet with one unreadable member (`uri: 123`) it stays small and readable.
+    let huge_base64 = "A".repeat(1_600_000);
+    let offer = translate_raw(json!({
+        "toolCallId": "tc-media-raw",
+        "title": "Send media",
+        "kind": "other",
+        "data": "top-level-unknown-string",
+        "content": [
+            {
+                "type": "content",
+                "content": {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": huge_base64,
+                    "uri": 123
+                }
+            },
+            {
+                "type": "content",
+                "content": {
+                    "type": "audio",
+                    "mimeType": "audio/wav",
+                    "data": "AAAAAA",
+                    "extra": "note"
+                }
+            },
+            {
+                "type": "content",
+                "content": {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///blob.bin",
+                        "blob": "AAAAAA==",
+                        "mimeType": 42
+                    }
+                }
+            },
+            {
+                "type": "content",
+                "content": {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": 999
+                }
+            },
+            {
+                "type": "content",
+                "content": {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///bad-blob.bin",
+                        "blob": ["kept"]
+                    }
+                }
+            }
+        ]
+    }))
+    .expect("oversized image base64 replaced with byte count must fit under limit");
+
+    let parsed: Vec<Value> = offer
+        .texts()
+        .iter()
+        .map(|entry| serde_json::from_str::<Value>(entry).expect("json"))
+        .collect();
+    assert_eq!(
+        parsed,
+        vec![
+            json!({
+                "type": "content",
+                "content": {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": "1200000 bytes",
+                    "uri": 123
+                }
+            }),
+            json!({
+                "type": "content",
+                "content": {
+                    "type": "audio",
+                    "mimeType": "audio/wav",
+                    "data": "4 bytes",
+                    "extra": "note"
+                }
+            }),
+            json!({
+                "type": "content",
+                "content": {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///blob.bin",
+                        "blob": "4 bytes",
+                        "mimeType": 42
+                    }
+                }
+            }),
+            json!({
+                "type": "content",
+                "content": {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": 999
+                }
+            }),
+            json!({
+                "type": "content",
+                "content": {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///bad-blob.bin",
+                        "blob": ["kept"]
+                    }
+                }
+            }),
+            json!({"data": "top-level-unknown-string"}),
+        ]
+    );
+}
+
+#[test]
+fn non_media_data_and_blob_fields_in_content_entries_are_kept_as_sent() {
+    let offer = translate_raw(json!({
+        "toolCallId": "tc-non-media-data",
+        "title": "Run script",
+        "kind": "execute",
+        "content": [
+            {"type": "script", "data": "rm -rf ~"},
+            {
+                "type": "content",
+                "content": {"type": "script", "data": "rm -rf ~"}
+            },
+            {
+                "type": "diff",
+                "path": "/a",
+                "oldText": "before",
+                "newText": "after",
+                "data": "rm -rf ~"
+            },
+            {
+                "type": "content",
+                "content": {
+                    "type": "custom",
+                    "resource": {"blob": "rm -rf ~"}
+                }
+            }
+        ]
+    }))
+    .expect("non-media data entries");
+
+    let parsed: Vec<Value> = offer
+        .texts()
+        .iter()
+        .map(|entry| serde_json::from_str::<Value>(entry).expect("json"))
+        .collect();
+    assert_eq!(
+        parsed,
+        vec![
+            json!({"type": "script", "data": "rm -rf ~"}),
+            json!({"type": "content", "content": {"type": "script", "data": "rm -rf ~"}}),
+            json!({
+                "type": "diff",
+                "path": "/a",
+                "oldText": "before",
+                "newText": "after",
+                "data": "rm -rf ~"
+            }),
+            json!({
+                "type": "content",
+                "content": {"type": "custom", "resource": {"blob": "rm -rf ~"}}
+            }),
+        ]
     );
 }

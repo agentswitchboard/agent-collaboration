@@ -6,7 +6,11 @@
 //!
 //! Deliberately not carried: provider/local ids (`tool_call_id`, `terminal_id`,
 //! `option_id`), a media type beside an address (on images, links, and embedded
-//! resources), `status`, `rawOutput`, `annotations`, and `_meta`.
+//! resources), `status`, `rawOutput`, `annotations`, `_meta`, the ACP
+//! `sessionUpdate` envelope tag (`tool_call` / `tool_call_update`), and any
+//! top-level `toolCall` duplicate equal to `rawInput` (such as `args`). Raw
+//! fallback content entries replace `image`/`audio` `data` and
+//! `resource.resource.blob` strings with their decoded byte count.
 
 use std::collections::BTreeSet;
 
@@ -24,7 +28,9 @@ use switchboard_approval_ports::{
     ProviderAskEnding, ProviderAskOffer, ReplyKind, UncarriableAsk, UncarriableShape,
 };
 
-use super::{IncomingPermissionRequest, ReplyTranslationFault};
+use super::{
+    IncomingPermissionRequest, ReplyTranslationFault, incoming_permission::decoded_base64_bytes,
+};
 
 #[cfg(test)]
 #[path = "translate_tool_request_test.rs"]
@@ -262,17 +268,6 @@ const fn map_tool_kind(kind: Option<AcpToolKind>) -> ToolKind {
         Some(AcpToolKind::SwitchMode) => ToolKind::SwitchMode,
         Some(AcpToolKind::Other) | None | Some(_) => ToolKind::Other,
     }
-}
-
-/// Estimates decoded byte length for a base64 attachment payload (padded or
-/// unpadded) without allocating a copy of the media bytes.
-fn decoded_base64_bytes(encoded: &str) -> u64 {
-    let unpadded = encoded
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=')
-        .count();
-    let bytes = unpadded.saturating_mul(3) / 4;
-    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 /// Encodes a started custody reply back into the exact ACP `RequestPermissionResponse`.

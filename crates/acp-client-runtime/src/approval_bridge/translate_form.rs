@@ -129,11 +129,14 @@ pub fn translate_form_request(
                     .transpose()
                     .map_err(|_| unsupported())?;
                 if let Some(titled) = &string_schema.one_of {
-                    let (options, option_values) = build_choice_options(
-                        titled
-                            .iter()
-                            .map(|opt| (opt.value.as_str(), opt.title.as_str())),
-                    )?;
+                    let (options, option_values) =
+                        build_choice_options(titled.iter().map(|opt| {
+                            (
+                                opt.value.as_str(),
+                                opt.title.as_str(),
+                                opt.description.as_deref(),
+                            )
+                        }))?;
                     (
                         QuestionField::SingleChoice {
                             field_id: field_id.clone(),
@@ -145,8 +148,9 @@ pub fn translate_form_request(
                         FormFieldKind::SingleChoice { option_values },
                     )
                 } else if let Some(values) = &string_schema.enum_values {
-                    let (options, option_values) =
-                        build_choice_options(values.iter().map(|v| (v.as_str(), v.as_str())))?;
+                    let (options, option_values) = build_choice_options(
+                        values.iter().map(|v| (v.as_str(), v.as_str(), None)),
+                    )?;
                     (
                         QuestionField::SingleChoice {
                             field_id: field_id.clone(),
@@ -198,15 +202,18 @@ pub fn translate_form_request(
                     .transpose()
                     .map_err(|_| unsupported())?;
                 let (options, option_values) = match &array_schema.items {
-                    MultiSelectItems::String(items) => {
-                        build_choice_options(items.values.iter().map(|v| (v.as_str(), v.as_str())))?
-                    }
-                    MultiSelectItems::Titled(items) => build_choice_options(
-                        items
-                            .options
-                            .iter()
-                            .map(|opt| (opt.value.as_str(), opt.title.as_str())),
+                    MultiSelectItems::String(items) => build_choice_options(
+                        items.values.iter().map(|v| (v.as_str(), v.as_str(), None)),
                     )?,
+                    MultiSelectItems::Titled(items) => {
+                        build_choice_options(items.options.iter().map(|opt| {
+                            (
+                                opt.value.as_str(),
+                                opt.title.as_str(),
+                                opt.description.as_deref(),
+                            )
+                        }))?
+                    }
                     _ => return Err(unsupported()),
                 };
                 let min = array_schema
@@ -271,21 +278,28 @@ pub fn translate_form_request(
 }
 
 fn build_choice_options<'a>(
-    entries: impl Iterator<Item = (&'a str, &'a str)>,
+    entries: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>,
 ) -> Result<(ChoiceOptions, Vec<String>), UncarriableAsk> {
     let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);
     let mut seen = BTreeSet::new();
     let mut options = Vec::new();
     let mut values = Vec::new();
-    for (index, (value, title)) in entries.enumerate() {
-        if index >= MAX_OFFERED_OPTIONS || !seen.insert(value) {
+    for (index, (value, title, description)) in entries.enumerate() {
+        if index >= MAX_OFFERED_OPTIONS || !seen.insert(value) || title.trim().is_empty() {
             return Err(invalid());
         }
         let option_id = u8::try_from(index + 1)
             .ok()
             .and_then(|ordinal| OfferedOptionId::new(ordinal).ok())
             .ok_or_else(invalid)?;
-        let label = Label::new(title.to_owned()).map_err(|_| invalid())?;
+        let display = match description
+            .map(str::trim)
+            .filter(|desc| !desc.is_empty() && *desc != title.trim())
+        {
+            Some(desc) => format!("{title} \u{2013} {desc}"),
+            None => title.to_owned(),
+        };
+        let label = Label::new(display).map_err(|_| invalid())?;
         options.push(ChoiceOption { option_id, label });
         values.push(value.to_owned());
     }

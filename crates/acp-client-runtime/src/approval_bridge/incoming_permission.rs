@@ -102,11 +102,11 @@ fn collect_unreadable_parts(raw: &Value, typed: &RequestPermissionRequest) -> Ve
             Value::Array(items) => {
                 for item in items {
                     if content_entry_lost_data(item) {
-                        push_raw_entry(item, &mut parts);
+                        push_raw_entry(item, true, &mut parts);
                     }
                 }
             }
-            other => push_raw_field("content", other, &mut parts),
+            other => push_raw_field("content", other, true, &mut parts),
         }
     }
 
@@ -115,15 +115,46 @@ fn collect_unreadable_parts(raw: &Value, typed: &RequestPermissionRequest) -> Ve
             Value::Array(items) => {
                 for item in items {
                     if location_entry_lost_data(item) {
-                        push_raw_entry(item, &mut parts);
+                        push_raw_entry(item, false, &mut parts);
                     }
                 }
             }
-            other => push_raw_field("locations", other, &mut parts),
+            other => push_raw_field("locations", other, false, &mut parts),
         }
     }
 
+    let raw_input = tool_call.get("rawInput");
+    for (key, raw_value) in tool_call {
+        if raw_value.is_null() || is_known_tool_call_member(key, raw_value, raw_input) {
+            continue;
+        }
+        push_raw_field(key, raw_value, false, &mut parts);
+    }
+
     parts
+}
+
+fn is_known_tool_call_member(key: &str, value: &Value, raw_input: Option<&Value>) -> bool {
+    if matches!(
+        key,
+        "title"
+            | "name"
+            | "kind"
+            | "content"
+            | "locations"
+            | "rawInput"
+            | "toolCallId"
+            | "status"
+            | "rawOutput"
+            | "_meta"
+            | "annotations"
+    ) {
+        return true;
+    }
+    if key == "sessionUpdate" && matches!(value.as_str(), Some("tool_call" | "tool_call_update")) {
+        return true;
+    }
+    raw_input.is_some_and(|input| input == value)
 }
 
 fn check_scalar_field(
@@ -139,7 +170,7 @@ fn check_scalar_field(
         .as_ref()
         .is_some_and(|rt| !raw_lost_data(raw_value, rt));
     if !matches {
-        push_raw_field(field_name, raw_value, parts);
+        push_raw_field(field_name, raw_value, false, parts);
     }
 }
 
@@ -187,30 +218,74 @@ fn raw_lost_data(raw: &Value, roundtrip: &Value) -> bool {
     }
 }
 
-/// Removes provider-local `terminalId` fields before showing any raw entry to
-/// a person (R13).
-fn strip_terminal_id(value: &Value) -> Value {
+/// Estimates decoded byte length for a base64 attachment payload (padded or
+/// unpadded) without allocating a copy of the media bytes.
+pub(super) fn decoded_base64_bytes(encoded: &str) -> u64 {
+    let unpadded = encoded
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=')
+        .count();
+    let bytes = unpadded.saturating_mul(3) / 4;
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+/// Removes provider-local `terminalId` fields (R13) and, inside content blocks,
+/// replaces string `data` on `image`/`audio` objects and string `blob` on the
+/// `resource` object of a `resource` block with their decoded byte size.
+fn sanitize_raw_value(value: &Value, redact_media: bool, in_resource_body: bool) -> Value {
     match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .filter(|(key, _)| key.as_str() != "terminalId")
-                .map(|(key, val)| (key.clone(), strip_terminal_id(val)))
+        Value::Object(map) => {
+            let object_type = map.get("type").and_then(Value::as_str);
+            let is_image_or_audio = redact_media && matches!(object_type, Some("image" | "audio"));
+            let is_resource_wrapper = redact_media && object_type == Some("resource");
+            Value::Object(
+                map.iter()
+                    .filter(|(key, _)| key.as_str() != "terminalId")
+                    .map(|(key, val)| {
+                        let sanitized = if is_image_or_audio
+                            && key.as_str() == "data"
+                            && let Some(encoded) = val.as_str()
+                        {
+                            Value::String(format!("{} bytes", decoded_base64_bytes(encoded)))
+                        } else if in_resource_body
+                            && key.as_str() == "blob"
+                            && let Some(encoded) = val.as_str()
+                        {
+                            Value::String(format!("{} bytes", decoded_base64_bytes(encoded)))
+                        } else {
+                            let child_in_resource =
+                                is_resource_wrapper && key.as_str() == "resource";
+                            sanitize_raw_value(val, redact_media, child_in_resource)
+                        };
+                        (key.clone(), sanitized)
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| sanitize_raw_value(item, redact_media, false))
                 .collect(),
         ),
-        Value::Array(items) => Value::Array(items.iter().map(strip_terminal_id).collect()),
         other => other.clone(),
     }
 }
 
-fn push_raw_entry(raw_item: &Value, parts: &mut Vec<String>) {
-    let sanitized = strip_terminal_id(raw_item);
+fn push_raw_entry(raw_item: &Value, redact_media: bool, parts: &mut Vec<String>) {
+    let sanitized = sanitize_raw_value(raw_item, redact_media, false);
     if let Ok(encoded) = serde_json::to_string(&sanitized) {
         parts.push(encoded);
     }
 }
 
-fn push_raw_field(field_name: &str, raw_value: &Value, parts: &mut Vec<String>) {
-    let sanitized = strip_terminal_id(raw_value);
+fn push_raw_field(
+    field_name: &str,
+    raw_value: &Value,
+    redact_media: bool,
+    parts: &mut Vec<String>,
+) {
+    let sanitized = sanitize_raw_value(raw_value, redact_media, false);
     if let Ok(encoded) = serde_json::to_string(&json!({ field_name: sanitized })) {
         parts.push(encoded);
     }

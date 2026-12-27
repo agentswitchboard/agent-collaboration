@@ -516,3 +516,84 @@ fn form_elicitation_keeps_schema_title_and_description_without_duplicating_messa
         "Deploy target: confirm\nApplies to staging only"
     );
 }
+
+#[test]
+fn form_choice_options_include_distinct_description_and_answer_by_id() {
+    let form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-choices",
+        "message": "Pick targets",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "env": {
+                    "type": "string",
+                    "oneOf": [
+                        {"const": "stg", "title": "Staging", "description": "Safe test cluster"},
+                        {"const": "prod", "title": "Prod", "description": "Prod"},
+                        {"const": "dev", "title": "Dev"}
+                    ]
+                },
+                "regions": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"const": "us", "title": "US East", "description": "Primary region"},
+                            {"const": "eu", "title": "EU", "description": "EU"}
+                        ]
+                    }
+                }
+            },
+            "required": ["env", "regions"]
+        }
+    }))
+    .expect("valid form");
+
+    let (_, offer, table) = translate_form_request(&form).expect("translate");
+    let ProviderAskOffer::ProviderQuestion { offer } = offer else {
+        panic!("expected ProviderQuestion");
+    };
+    let fields = offer.fields().as_slice();
+    let QuestionField::SingleChoice { options, .. } = &fields[0] else {
+        panic!("expected SingleChoice");
+    };
+    let labels: Vec<&str> = options
+        .as_slice()
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Staging \u{2013} Safe test cluster", "Prod", "Dev"]
+    );
+    let QuestionField::MultiChoice { selection, .. } = &fields[1] else {
+        panic!("expected MultiChoice");
+    };
+    let multi: Vec<&str> = selection
+        .options()
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(multi, vec!["US East \u{2013} Primary region", "EU"]);
+
+    let pick = |field: u8, opt: u8| QuestionFieldAnswer {
+        field_id: QuestionFieldId::new(field).expect("field"),
+        value: QuestionAnswerValue::SelectedOptions {
+            selected_option_ids: vec![OfferedOptionId::new(opt).expect("opt")],
+        },
+    };
+    let answer = QuestionAnswer::answered(vec![pick(1, 1), pick(2, 1)]).expect("answer");
+    let ending = HolderEnding::Decided {
+        answer,
+        by: test_decider(),
+    };
+    let reply = encode_form_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion { ending }),
+    )
+    .expect("encode reply");
+    assert_eq!(
+        reply,
+        json!({"action": "accept", "content": {"env": "stg", "regions": ["us"]}})
+    );
+}
