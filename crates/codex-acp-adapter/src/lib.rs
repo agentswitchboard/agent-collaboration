@@ -49,7 +49,7 @@ pub use scratch_scope_register::{ScratchScopeLease, ScratchScopeRegister};
 pub use session_connection_registry::{
     AcpSessionRegistry, HeldBindingCheckout, SessionRegistryError, UnmaterializedBindingStore,
 };
-pub use stored_session_listing::NativeStoredSessions;
+pub use stored_session_listing::{AccountThreadFolders, NativeStoredSessions};
 mod tool_progress_projection;
 pub use assistant_text_projection::{PromptTarget, TextProjectionError, project_assistant_text};
 pub use collaboration_protocol::{

@@ -14,7 +14,7 @@ async fn invalid_source_binding_cannot_reach_runtime_session_reads() {
         .push(repeated);
     for invalid in [foreign, duplicate] {
         let (mut client, peer) = connect_fixture(vec![("endpoints_list", invalid)]).await;
-        let result = load_runtime_records(&mut client, &[], false).await;
+        let result = load_runtime_records(&mut client, &[], false, &Default::default()).await;
         assert!(result.is_err());
         assert_eq!(peer.await.unwrap().len(), 1, "reject before sessionList");
     }

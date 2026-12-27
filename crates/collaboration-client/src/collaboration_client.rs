@@ -420,6 +420,23 @@ impl CollaborationClient {
         Ok(result)
     }
 
+    /// Where the managed Codex accounts keep their sessions. `None` for a Router that is older
+    /// than the managed accounts and does not know the call.
+    pub async fn codex_account_folders(
+        &self,
+    ) -> Result<Option<collaboration_protocol::CodexAccountFolders>, ClientError> {
+        let answer = self.session_call("codex_account_folders", json!({})).await;
+        match answer {
+            Err(ClientError::Rejected {
+                code: -32602,
+                data: None,
+            }) => Ok(None),
+            answer => serde_json::from_value(answer?)
+                .map(Some)
+                .map_err(|_| ClientError::Protocol("invalid Codex account folders")),
+        }
+    }
+
     /// Which Codex server on this Mac has the session. The programs are updated before the
     /// Router is restarted, so an older Router may not know this call. It has no account
     /// servers: every session is on the shared one.
@@ -440,6 +457,24 @@ impl CollaborationClient {
             answered => answered?,
         };
         serde_json::from_value(value)
+            .map_err(|_| ClientError::Protocol("invalid Codex session server"))
+    }
+
+    /// The Codex server of this session, for work on it. The Router starts a stopped server of
+    /// a managed account first, however long that takes.
+    pub async fn open_codex_session_server(
+        &self,
+        session_id: collaboration_protocol::SessionId,
+    ) -> Result<collaboration_protocol::CodexSessionServer, ClientError> {
+        let request = collaboration_protocol::CodexSessionServerRequest {
+            session_id: session_id.clone(),
+            purpose: collaboration_protocol::CodexSessionServerPurpose::Open,
+        };
+        let answer = self
+            .connection
+            .call_on_session("codex_session_server", json!(request), session_id)
+            .await?;
+        serde_json::from_value(answer)
             .map_err(|_| ClientError::Protocol("invalid Codex session server"))
     }
 

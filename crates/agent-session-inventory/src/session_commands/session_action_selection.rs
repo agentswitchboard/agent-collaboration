@@ -14,6 +14,8 @@ pub struct SessionActionSelection {
     pub source_context: Option<crate::source_inventory_request::PickerSourceContext>,
     pub model_choice: ResumeModelChoice,
     pub model_diagnostic: Option<StoredModelDiagnostic>,
+    /// The managed Codex account that the session belongs to, by its label.
+    pub account: Option<String>,
 }
 
 impl SessionActionSelection {
@@ -28,6 +30,7 @@ impl SessionActionSelection {
             source_context: record.source_context.clone(),
             model_choice: ResumeModelChoice::from_stored_values(model, effort),
             model_diagnostic,
+            account: record.account.clone(),
         }
     }
 
@@ -38,7 +41,14 @@ impl SessionActionSelection {
             source_context: None,
             model_choice,
             model_diagnostic: None,
+            account: None,
         }
+    }
+
+    #[must_use]
+    pub fn on_account(mut self, account: Option<String>) -> Self {
+        self.account = account;
+        self
     }
 
     /// Consumed only after the picker has returned and the dispatcher validated the session.

@@ -1316,8 +1316,10 @@ version = "0.1.257"
 dependencies = [
  "codex-router-test-support",
  "futures-util",
+ "hegeltest",
  "jsonschema",
  "message-board",
+ "reach-test-support",
  "rustls",
  "serde",
  "serde_json",

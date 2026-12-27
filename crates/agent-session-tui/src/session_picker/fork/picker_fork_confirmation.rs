@@ -91,7 +91,8 @@ impl ForkConfirmation {
             record.source_context,
             Some(PickerSourceContext::ConfiguredHosted(_))
         );
-        let (directory_label, directory_origin) = if configured {
+        // A fork on a managed account keeps the folder of its source.
+        let (directory_label, directory_origin) = if configured || record.account.is_some() {
             (
                 record
                     .cwd

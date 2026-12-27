@@ -8,7 +8,7 @@ use super::{
     ProviderSessionInspectResult, ProviderSessionListParams, ProviderSessionListResult,
     application_result, failure, success_result, tool, tool_router, typed_failure_result,
 };
-use collaboration_protocol::{CodexSessionServer, CodexSessionServerRequest};
+use collaboration_protocol::{CodexAccountFolders, CodexSessionServer, CodexSessionServerRequest};
 
 #[tool_router(router = session_tool_router, vis = "pub(super)")]
 impl CollaborationMcpServer {
@@ -21,6 +21,19 @@ impl CollaborationMcpServer {
             self.application.sessions().installation_show(),
             OperationEffect::None,
         )
+    }
+
+    /// The owner's own list of stored sessions reads the accounts' folders itself. It gets
+    /// their labels too, so this is answered on the owner's own socket alone.
+    #[tool(name = "codex_account_folders", description = "Names the folders of this Mac's managed Codex accounts. For the clients of this Mac, on the owner socket.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<CodexAccountFolders>>())]
+    pub(super) async fn codex_account_folders(
+        &self,
+        Parameters(EmptyToolInput {}): Parameters<EmptyToolInput>,
+    ) -> CallToolResult {
+        if !self.owner_socket {
+            return super::validation_failure("this call is answered on the owner socket only");
+        }
+        success_result(&self.application.sessions().codex_account_folders().await)
     }
 
     /// The clients of this Mac ask this before they talk to Codex themselves. It names

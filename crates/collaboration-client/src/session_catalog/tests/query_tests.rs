@@ -75,6 +75,7 @@ fn cwd_scope_defers_all_symlink_spellings_to_the_final_matcher() {
     let mut page_query = codex_native_integration::stored_thread_page_query(&native_query);
     let query_sql = page_query.build().sql().as_str().to_owned();
     let record = StoredSessionRecord {
+        account: None,
         session_id: "thread-symlink".to_owned(),
         rollout_path: None,
         cwd: Some(persisted_cwd.display().to_string()),
@@ -113,6 +114,7 @@ fn checkout_scope_with_broken_git_metadata_uses_exact_cwd_filter() {
     std::fs::write(fixture_root.join(".git"), "gitdir: missing\n")
         .expect("write broken git metadata");
     let query = SessionCatalogQuery {
+        accounts: Vec::new(),
         codex_home: fixture_root.join("codex-home"),
         current_dir,
         root: SessionCatalogRoot::Checkout,
@@ -206,6 +208,7 @@ async fn stored_picker_treats_upstream_empty_string_first_message_as_empty() {
     pool.close().await;
 
     let query = SessionCatalogQuery {
+        accounts: Vec::new(),
         codex_home: home.path().to_owned(),
         current_dir: home.path().to_owned(),
         root: SessionCatalogRoot::Any,
@@ -224,6 +227,7 @@ async fn stored_picker_treats_upstream_empty_string_first_message_as_empty() {
         .expect("default stored inventory");
     assert_eq!(
         visible
+            .sessions
             .iter()
             .map(|record| record.session_id.as_str())
             .collect::<Vec<_>>(),
@@ -235,7 +239,7 @@ async fn stored_picker_treats_upstream_empty_string_first_message_as_empty() {
     })
     .await
     .expect("explicit empty-session inventory");
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.sessions.len(), 2);
 }
 
 #[tokio::test]
@@ -271,6 +275,7 @@ async fn stored_picker_hides_upstream_empty_string_rows_by_default() {
     pool.close().await;
 
     let query = SessionCatalogQuery {
+        accounts: Vec::new(),
         codex_home: directory.path().to_owned(),
         current_dir: directory.path().to_owned(),
         root: SessionCatalogRoot::Any,
@@ -289,6 +294,7 @@ async fn stored_picker_hides_upstream_empty_string_rows_by_default() {
         .expect("default stored inventory");
     assert_eq!(
         visible
+            .sessions
             .iter()
             .map(|record| record.session_id.as_str())
             .collect::<Vec<_>>(),
@@ -300,7 +306,7 @@ async fn stored_picker_hides_upstream_empty_string_rows_by_default() {
     })
     .await
     .expect("explicit empty-session inventory");
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.sessions.len(), 2);
 }
 
 #[test]

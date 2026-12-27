@@ -261,10 +261,47 @@ fn note_config_assignment(overrides: &mut CallerOverrides, assignment: &str) {
     }
 }
 
+/// Whether these arguments ask Codex for settings that the session was not loaded with. Codex
+/// then reloads a session that nobody else watches, and loses the tools it was loaded with.
+#[must_use]
+pub fn asks_for_other_thread_settings(codex_args: &[OsString]) -> bool {
+    const SETTINGS: [&str; 15] = [
+        "-m",
+        "--model",
+        "-c",
+        "--config",
+        "-C",
+        "--cd",
+        "-p",
+        "--profile",
+        "--enable",
+        "--disable",
+        "--oss",
+        "--local-provider",
+        "--search",
+        "--add-dir",
+        "--dangerously-bypass-hook-trust",
+    ];
+    codex_args
+        .iter()
+        .filter_map(|argument| argument.to_str())
+        .any(|argument| {
+            SETTINGS.iter().any(|setting| {
+                let attached = argument.strip_prefix(setting);
+                attached.is_some_and(|value| {
+                    // A short option can have its value attached, a long one after `=`.
+                    value.is_empty() || value.starts_with('=') || !setting.starts_with("--")
+                })
+            })
+        })
+}
+
 /// Root Codex arguments for a direct native app-server attachment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionLaunch {
-    profile: SessionProfile,
+    /// None on a managed account: its folder has no Router profile, and one would name
+    /// another provider.
+    profile: Option<SessionProfile>,
     arguments: Vec<OsString>,
 }
 
@@ -273,7 +310,7 @@ impl SessionLaunch {
     #[must_use]
     pub fn new(socket_path: &Path, invoking_cwd: &Path, user_arguments: &[OsString]) -> Self {
         Self {
-            profile: SessionProfile::Router,
+            profile: Some(SessionProfile::Router),
             arguments: root_arguments(socket_path, invoking_cwd, user_arguments),
         }
     }
@@ -282,7 +319,7 @@ impl SessionLaunch {
     #[must_use]
     pub fn local(invoking_cwd: &Path, user_arguments: &[OsString]) -> Self {
         Self {
-            profile: SessionProfile::Router,
+            profile: Some(SessionProfile::Router),
             arguments: local_root_arguments(invoking_cwd, user_arguments),
         }
     }
@@ -308,7 +345,7 @@ impl SessionLaunch {
             OsString::from(session_id),
         ]);
         Self {
-            profile: SessionProfile::Router,
+            profile: Some(SessionProfile::Router),
             arguments,
         }
     }
@@ -329,7 +366,7 @@ impl SessionLaunch {
             OsString::from(session_id),
         ]);
         Self {
-            profile: SessionProfile::Router,
+            profile: Some(SessionProfile::Router),
             arguments,
         }
     }
@@ -355,7 +392,7 @@ impl SessionLaunch {
             OsString::from(session_id),
         ]);
         Self {
-            profile: SessionProfile::Router,
+            profile: Some(SessionProfile::Router),
             arguments,
         }
     }
@@ -376,7 +413,58 @@ impl SessionLaunch {
             OsString::from(session_id),
         ]);
         Self {
-            profile: SessionProfile::Router,
+            profile: Some(SessionProfile::Router),
+            arguments,
+        }
+    }
+
+    /// Builds arguments for resuming a session on the server of its managed account. They name
+    /// no folder and no model: the session is loaded there with its own and with the Router's
+    /// tools, and keeps them as long as nothing else is asked for.
+    #[must_use]
+    pub fn resume_on_account(
+        socket_path: &Path,
+        user_arguments: &[OsString],
+        session_id: &str,
+    ) -> Self {
+        Self::on_account(
+            socket_path,
+            user_arguments,
+            Vec::new(),
+            "resume",
+            session_id,
+        )
+    }
+
+    /// Builds arguments for forking such a session. The fork is a session of its own, and gets
+    /// the model of its source.
+    #[must_use]
+    pub fn fork_on_account(
+        socket_path: &Path,
+        user_arguments: &[OsString],
+        session_id: &str,
+        model_choice: &ResumeModelChoice,
+    ) -> Self {
+        let model = model_choice.overrides_for(caller_overrides(user_arguments));
+        Self::on_account(socket_path, user_arguments, model, "fork", session_id)
+    }
+
+    fn on_account(
+        socket_path: &Path,
+        user_arguments: &[OsString],
+        model: Vec<OsString>,
+        action: &str,
+        session_id: &str,
+    ) -> Self {
+        let mut arguments = vec![
+            OsString::from("--remote"),
+            OsString::from(format!("unix://{}", socket_path.display())),
+        ];
+        arguments.extend(hosted_resume_arguments(user_arguments));
+        arguments.extend(model);
+        arguments.extend([action, "--", session_id].map(OsString::from));
+        Self {
+            profile: None,
             arguments,
         }
     }
@@ -384,20 +472,21 @@ impl SessionLaunch {
     /// Selects the launcher-owned Codex configuration profile.
     #[must_use]
     pub const fn with_profile(mut self, profile: SessionProfile) -> Self {
-        self.profile = profile;
+        self.profile = Some(profile);
         self
     }
 
     /// Returns the projected root arguments.
     #[must_use]
     pub fn arguments(&self) -> Vec<OsString> {
-        [
-            OsString::from("--profile"),
-            OsString::from(self.profile.name()),
-        ]
-        .into_iter()
-        .chain(self.arguments.iter().cloned())
-        .collect()
+        let profile = self
+            .profile
+            .map(|profile| ["--profile", profile.name()].map(OsString::from));
+        profile
+            .into_iter()
+            .flatten()
+            .chain(self.arguments.iter().cloned())
+            .collect()
     }
 }
 

@@ -74,6 +74,14 @@ impl SessionsCommandRunner for ProcessSessionsCommandRunner {
         ) {
             return Err(SessionsCommandError::SessionSourceUnqualified);
         }
+        if selection.account.is_some() {
+            return super::managed_codex_sessions::run_managed_codex(
+                &self.launch_target,
+                codex_args,
+                selection,
+                super::managed_codex_sessions::ManagedSessionAction::Resume,
+            );
+        }
         self.launch_target.ensure_profile_allows_remote_resume()?;
         self.launch_target
             .resolve_for_selection(&selection.identity)?;
@@ -105,6 +113,14 @@ impl SessionsCommandRunner for ProcessSessionsCommandRunner {
             Some(crate::source_inventory_request::PickerSourceContext::ConfiguredHosted(_))
         ) {
             return Err(SessionsCommandError::SessionSourceUnqualified);
+        }
+        if selection.account.is_some() {
+            return super::managed_codex_sessions::run_managed_codex(
+                &self.launch_target,
+                codex_args,
+                selection,
+                super::managed_codex_sessions::ManagedSessionAction::Fork,
+            );
         }
         self.launch_target.ensure_profile_allows_remote_resume()?;
         self.launch_target

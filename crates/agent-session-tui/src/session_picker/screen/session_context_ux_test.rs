@@ -375,3 +375,24 @@ fn assert_context(
     );
     position
 }
+
+/// Whose account a session uses is seen before it is opened, and only on that session.
+#[tokio::test]
+async fn a_managed_session_shows_its_account_in_its_row_and_its_details() {
+    let mut request = picker_request();
+    request.records[0].account = Some("work account".to_owned());
+    request.managed_sessions =
+        agent_session_inventory::picker_runtime_status::ManagedSessionCoverage::Missing;
+    let frame = render_picker_capture_at(request.clone(), 120, 36, vec![ctrl_key('d')]).await;
+    assert_eq!(frame.matches("work account").count(), 1, "{frame}");
+    let missing = "Sessions of Codex accounts are missing";
+    assert!(frame.contains(missing), "{frame}");
+
+    let details = vec![ContextSurface::Details.opening(), ctrl_key('d')];
+    request.managed_sessions = Default::default();
+    let frame = render_picker_capture_at(request, 120, 36, details).await;
+    let body = dialog_text(&frame, dialog_bounds(&frame, "Session details"));
+    assert!(body.contains("Codex account:"), "{frame}");
+    assert!(body.contains("work account"), "{frame}");
+    assert!(!frame.contains(missing), "{frame}");
+}

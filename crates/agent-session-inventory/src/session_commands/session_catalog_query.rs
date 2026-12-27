@@ -1,10 +1,11 @@
 //! CLI conversion into the reusable stored-session catalog.
 
 use super::{
-    DEFAULT_SESSION_RECORD_LIMIT, RepositoryIdentity, SessionRecord, SessionsCommand,
-    SessionsCommandError, SessionsPickerDataQuery, SessionsProvider, SessionsRoot, SessionsSort,
-    SessionsSource,
+    DEFAULT_SESSION_RECORD_LIMIT, ManagedSessionFolders, RepositoryIdentity, SessionRecord,
+    SessionsCommand, SessionsCommandError, SessionsPickerDataQuery, SessionsProvider, SessionsRoot,
+    SessionsSort, SessionsSource,
 };
+use crate::picker_runtime_status::ManagedSessionCoverage;
 use collaboration_client::session_catalog::{
     SessionCatalogProvider, SessionCatalogQuery, SessionCatalogRoot, SessionCatalogSort,
     SessionCatalogSource, load_stored_sessions,
@@ -75,16 +76,25 @@ impl SessionRecordQuery {
     }
 }
 
+/// The sessions of one query, and what it knows about those of the managed accounts.
+#[derive(Debug)]
+pub struct SessionRecords {
+    pub records: Vec<SessionRecord>,
+    pub managed_sessions: ManagedSessionCoverage,
+}
+
 pub async fn load_session_records(
     command: SessionsCommand,
     codex_home: &Path,
     current_dir: &Path,
-) -> Result<Vec<SessionRecord>, SessionsCommandError> {
+    folders: &ManagedSessionFolders,
+) -> Result<SessionRecords, SessionsCommandError> {
     load_session_records_for_query_with_identity(
         SessionRecordQuery::from_command(&command),
         codex_home,
         current_dir,
         None,
+        folders,
     )
     .await
 }
@@ -94,9 +104,11 @@ pub async fn load_session_records_for_query_with_identity(
     codex_home: &Path,
     current_dir: &Path,
     repository_identity: Option<RepositoryIdentity>,
-) -> Result<Vec<SessionRecord>, SessionsCommandError> {
-    Ok(load_stored_sessions(SessionCatalogQuery {
+    folders: &ManagedSessionFolders,
+) -> Result<SessionRecords, SessionsCommandError> {
+    let stored = load_stored_sessions(SessionCatalogQuery {
         codex_home: codex_home.to_path_buf(),
+        accounts: folders.accounts.clone(),
         current_dir: current_dir.to_path_buf(),
         root: query.root,
         provider: query.provider,
@@ -108,7 +120,11 @@ pub async fn load_session_records_for_query_with_identity(
         search: query.search,
         repository_identity,
     })
-    .await?)
+    .await?;
+    Ok(SessionRecords {
+        records: stored.sessions,
+        managed_sessions: folders.coverage.after_reading(stored.incomplete),
+    })
 }
 
 fn catalog_root(root: SessionsRoot) -> SessionCatalogRoot {

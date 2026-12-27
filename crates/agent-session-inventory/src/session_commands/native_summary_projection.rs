@@ -18,6 +18,7 @@ impl SessionPickerRecord {
         };
         let mut record = Self::from_record_in_path_space(
             &SessionRecord {
+                account: None,
                 session_id: String::from(summary.target.session_id.clone()),
                 rollout_path: None,
                 cwd: Some(String::from(summary.working_directory.clone())),

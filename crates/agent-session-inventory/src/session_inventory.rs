@@ -51,6 +51,9 @@ pub use session_catalog_records::{
     SessionConversationPreview, SessionConversationSource, SessionPickerIdentity,
     SessionPickerRecord, SessionRowProvenance,
 };
+#[path = "session_commands/managed_codex_sessions.rs"]
+pub mod managed_codex_sessions;
+pub use managed_codex_sessions::{ManagedSessionFolders, read_managed_session_folders};
 #[path = "session_commands/session_action_selection.rs"]
 pub mod session_action_selection;
 pub use session_action_selection::SessionActionSelection;
@@ -58,7 +61,8 @@ pub use session_action_selection::SessionActionSelection;
 pub mod session_catalog_query;
 pub use codex_native_integration::ResumeModelChoice;
 pub use session_catalog_query::{
-    SessionRecordQuery, load_session_records, load_session_records_for_query_with_identity,
+    SessionRecordQuery, SessionRecords, load_session_records,
+    load_session_records_for_query_with_identity,
 };
 
 #[path = "session_commands/router_connection_registry.rs"]

@@ -25,7 +25,7 @@ async fn active_membership_matches_unfiltered_pages_and_seeks_by_id() {
     .await
     .unwrap();
     let listing = StoredThreadCatalog::open(home.path()).await.unwrap();
-    let catalog = StoredThreadCatalog::open_for_recipient_lookup(home.path())
+    let catalog = StoredThreadCatalog::open_with_short_wait(home.path())
         .await
         .unwrap();
     for (reader, expected_ms) in [(&listing, 0_i64), (&catalog, 250)] {

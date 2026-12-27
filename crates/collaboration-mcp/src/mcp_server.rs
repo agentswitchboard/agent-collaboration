@@ -103,8 +103,8 @@ use tool_output_contract::{McpToolError, McpToolOutput};
 #[serde(deny_unknown_fields)]
 struct EmptyToolInput {}
 
-/// A call between this Mac's own programs. It is served and never listed.
-const UNLISTED_TOOL: &str = "codex_session_server";
+/// Calls between this Mac's own programs. They are served and never listed.
+const UNLISTED_TOOLS: [&str; 2] = ["codex_account_folders", "codex_session_server"];
 
 /// One endpoint's tools, routed and with their schemas bound once; every server copy for that
 /// endpoint offers exactly these.
@@ -125,7 +125,7 @@ impl ToolSurface {
             &router,
             native_definitions.map(NativeSchemaDefinitions::definitions),
         );
-        tools.retain(|tool| tool.name != UNLISTED_TOOL);
+        tools.retain(|tool| !UNLISTED_TOOLS.contains(&tool.name.as_ref()));
         // The session read and command tools are answered in front of the MCP library, so they
         // take only read credentials. The read tools' and the body range read's replies are
         // handed over inside the revocation gate's lock; the other command tools' replies, which
@@ -185,7 +185,7 @@ pub fn endpoint_tool_names(endpoint: McpEndpoint) -> Vec<String> {
     let mut names: Vec<String> = endpoint_tool_router(endpoint)
         .list_all()
         .into_iter()
-        .filter(|tool| tool.name != UNLISTED_TOOL)
+        .filter(|tool| !UNLISTED_TOOLS.contains(&tool.name.as_ref()))
         .map(|tool| tool.name.to_string())
         .chain(intercepted_tools_served_on(endpoint).map(str::to_owned))
         .collect();

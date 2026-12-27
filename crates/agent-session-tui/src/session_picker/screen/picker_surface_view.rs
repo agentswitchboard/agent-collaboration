@@ -222,6 +222,9 @@ fn inventory_notices(model: &SessionsPickerModel) -> Vec<String> {
     if let Some(notice) = model.runtime_coverage.notice() {
         lines.push(notice.to_owned());
     }
+    if let Some(notice) = model.managed_sessions.notice() {
+        lines.push(notice.to_owned());
+    }
     let incomplete = model
         .native_live_coverage
         .iter()
@@ -286,6 +289,10 @@ fn PickerSessionRow(props: &PickerSessionRowProps, hooks: Hooks) -> impl Into<An
             Text(content:"·",color:theme.foreground(TextRole::Muted))
             Text(content:record.machine_label(),color:theme.foreground(TextRole::Muted),wrap:TextWrap::NoWrap)
             Text(content:"·",color:theme.foreground(TextRole::Muted))
+            #(record.account.as_ref().map(|account|element!(View(column_gap:1,flex_shrink:0.0_f32) {
+                Text(content:account.clone(),color:theme.foreground(TextRole::Muted),wrap:TextWrap::NoWrap)
+                Text(content:"·",color:theme.foreground(TextRole::Muted))
+            })))
             Text(content:format!("⎇ {}",record.branch),color:theme.foreground(TextRole::Muted),wrap:TextWrap::NoWrap)
             Text(content:"·",color:theme.foreground(TextRole::Muted))
             View(flex_grow:1.0_f32,min_width:0,overflow:Overflow::Hidden) {Text(content:format!("📂 {}",record.cwd.as_deref().unwrap_or("-")),color:theme.foreground(TextRole::Muted),wrap:TextWrap::NoWrap)}

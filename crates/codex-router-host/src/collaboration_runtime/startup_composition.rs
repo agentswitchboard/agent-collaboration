@@ -567,10 +567,12 @@ impl CollaborationRuntime {
             publication.admission_gate(),
         )?
         .with_connection_budget(std::sync::Arc::clone(&permits));
-        let stored = std::sync::Arc::new(codex_acp_adapter::NativeStoredSessions::new(
+        let stored = codex_acp_adapter::NativeStoredSessions::new(
             inputs.codex_home.clone(),
             String::from(service_id.clone()),
-        ));
+        );
+        let accounts = collaboration_runtime::AccountFolders(codex_servers.clone());
+        let stored = std::sync::Arc::new(stored.with_accounts(std::sync::Arc::new(accounts)));
         let recorder =
             crate::codex_conversation_recording_composition::adapter_recorder(codex_recorder);
         let application = match codex_lifecycle {

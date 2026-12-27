@@ -2,7 +2,7 @@
 use crate::AcpStoredSessions;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use codex_native_integration::{
-    StoredThreadCatalog, StoredThreadCursor, StoredThreadProvider, StoredThreadQuery,
+    MergedThreadCatalogs, StoredThreadCursor, StoredThreadProvider, StoredThreadQuery,
     StoredThreadRoot, StoredThreadSort, StoredThreadSource,
 };
 use serde::{Deserialize, Serialize};
@@ -14,16 +14,35 @@ use std::{
     io,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::Arc,
 };
+
+/// The folders of the managed accounts, whose sessions are in the same list as the owner's.
+pub trait AccountThreadFolders: Send + Sync {
+    fn folders(&self) -> Pin<Box<dyn Future<Output = io::Result<Vec<PathBuf>>> + Send + '_>>;
+}
 
 pub struct NativeStoredSessions {
     codex_home: PathBuf,
     scope: String,
+    accounts: Option<Arc<dyn AccountThreadFolders>>,
 }
 impl NativeStoredSessions {
     #[must_use]
     pub fn new(codex_home: PathBuf, scope: String) -> Self {
-        Self { codex_home, scope }
+        Self {
+            codex_home,
+            scope,
+            accounts: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_accounts(self, accounts: Arc<dyn AccountThreadFolders>) -> Self {
+        Self {
+            accounts: Some(accounts),
+            ..self
+        }
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -76,7 +95,13 @@ impl NativeStoredSessions {
                 })
             })
             .transpose()?;
-        let catalog = StoredThreadCatalog::open(&self.codex_home)
+        let accounts = match &self.accounts {
+            Some(accounts) => accounts.folders().await,
+            None => Ok(Vec::new()),
+        };
+        let accounts_known = accounts.is_ok();
+        let accounts = accounts.unwrap_or_default();
+        let mut catalogues = MergedThreadCatalogs::open(&self.codex_home, &accounts)
             .await
             .map_err(io::Error::other)?;
         let mut query = StoredThreadQuery {
@@ -92,16 +117,16 @@ impl NativeStoredSessions {
         let mut exhausted = false;
         // Bounded scans may yield an empty page with continuation; absence is not deletion.
         for _ in 0..10 {
-            let rows = catalog.read_page(&query).await.map_err(io::Error::other)?;
-            exhausted = rows.len() < 100;
-            for row in rows {
-                let session_id: String = row.try_get("id").map_err(io::Error::other)?;
-                let recency: Option<i64> =
-                    row.try_get("recency_at_ms").map_err(io::Error::other)?;
-                query.cursor = Some(StoredThreadCursor {
-                    sort_value: recency,
-                    session_id: session_id.clone(),
-                });
+            let page = catalogues
+                .read_page(&query)
+                .await
+                .map_err(io::Error::other)?;
+            exhausted = !page.has_more;
+            for thread in page.threads {
+                let row = thread.row;
+                let session_id = thread.position.session_id.clone();
+                let recency = thread.position.sort_value;
+                query.cursor = Some(thread.position);
                 let directory: Option<String> = row.try_get("cwd").map_err(io::Error::other)?;
                 let Some(directory) =
                     directory.filter(|directory| Path::new(directory).is_absolute())
@@ -124,7 +149,8 @@ impl NativeStoredSessions {
                 break;
             }
         }
-        catalog.close().await;
+        let incomplete = !accounts_known || catalogues.is_incomplete();
+        catalogues.close().await;
         let cursor = if exhausted {
             None
         } else {
@@ -141,7 +167,15 @@ impl NativeStoredSessions {
                 })
                 .transpose()?
         };
-        Ok(json!({"sessions":sessions,"nextCursor":cursor}))
+        let mut page = json!({"sessions":sessions,"nextCursor":cursor});
+        if incomplete && let Some(page) = page.as_object_mut() {
+            // Sessions of an account are missing, because its folder could not be read.
+            page.insert(
+                "_meta".to_owned(),
+                json!({"codexRouter":{"incomplete":true}}),
+            );
+        }
+        Ok(page)
     }
 }
 fn invalid_cursor() -> io::Error {

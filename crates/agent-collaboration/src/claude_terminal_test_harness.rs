@@ -62,6 +62,7 @@ pub(crate) fn run() -> io::Result<()> {
         details_inspector: Arc::new(|_| Box::pin(async { Err(SourceReadError::InvalidReply) })),
     };
     let request = SessionsPickerRequest {
+        managed_sessions: Default::default(),
         current_dir: std::env::current_dir()?,
         native_arguments: ["--model", "haiku"].map(std::ffi::OsString::from).to_vec(),
         ..SessionsPickerRequest::default()

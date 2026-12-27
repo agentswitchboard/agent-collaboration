@@ -1,6 +1,6 @@
 use crate::sessions::{
     RepositoryIdentity, SessionPickerRecord, SessionRecordQuery,
-    load_session_records_for_query_with_identity,
+    load_session_records_for_query_with_identity, read_managed_session_folders,
 };
 use crate::sessions::{configured_inventory_loader, picker_runtime_inventory};
 use crate::source_inventory_request::SourceInventoryLoader;
@@ -47,7 +47,8 @@ pub fn session_picker_record_loader(
             let query = request.query.clone();
             let include_empty_sessions = query.include_empty_sessions;
             let record_query = SessionRecordQuery::from_picker_query(query);
-            let records = match load_session_records_for_query_with_identity(
+            let folders = read_managed_session_folders(service_directory.as_deref()).await;
+            let loaded = match load_session_records_for_query_with_identity(
                 record_query,
                 match codex_home.as_deref() {
                     Some(home) => home,
@@ -60,10 +61,11 @@ pub fn session_picker_record_loader(
                 },
                 &current_dir,
                 Some(repository_identity),
+                &folders,
             )
             .await
             {
-                Ok(records) => records,
+                Ok(loaded) => loaded,
                 Err(_) => {
                     return SourceInventoryResult::Rejected {
                         request,
@@ -71,18 +73,25 @@ pub fn session_picker_record_loader(
                     };
                 }
             };
-            let stored = records
+            let stored = loaded
+                .records
                 .iter()
                 .map(SessionPickerRecord::from_record)
                 .collect();
             let mut inventory = runtime_inventory.lock().await;
-            let snapshot = match inventory
-                .refresh(service_directory.as_deref(), stored, include_empty_sessions)
+            let mut snapshot = match inventory
+                .refresh(
+                    service_directory.as_deref(),
+                    stored,
+                    include_empty_sessions,
+                    &folders,
+                )
                 .await
             {
                 Ok(snapshot) => snapshot,
                 Err(reason) => return SourceInventoryResult::Rejected { request, reason },
             };
+            snapshot.managed_sessions = loaded.managed_sessions;
             SourceInventoryResult::Ready {
                 progress: crate::source_inventory_request::InventoryPageProgress::Complete,
                 binding: None,

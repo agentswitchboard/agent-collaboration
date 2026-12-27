@@ -106,7 +106,13 @@ pub struct NativeSessionSummary {
 pub struct NativeSessionListResult {
     pub endpoint: EndpointRef,
     pub observed_at: ObservationTimestamp,
+    /// The generation of the endpoint. The sessions of a managed account run on a server of
+    /// their own, whose generation session_inspect names.
     pub generation: Option<CodexGeneration>,
+    /// Sessions of a managed account are missing here, because its folder or its server could
+    /// not be read in time. Present only when that is so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     #[schemars(length(max = 100))]
     pub sessions: Vec<NativeSessionSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -14,8 +14,13 @@ pub fn human_session_row(record: &SessionRecord) -> String {
         .as_deref()
         .map(session_context_from_cwd)
         .unwrap_or_else(|| "-".to_owned());
+    let account = record
+        .account
+        .as_ref()
+        .map(|account| format!("  account={account}"))
+        .unwrap_or_default();
     format!(
-        "{}\n  {}  {}  {}  {}  id={}",
+        "{}\n  {}  {}  {}  {}  id={}{account}",
         display_title_from_session_fields(
             record.name.as_deref(),
             record.title.as_deref(),

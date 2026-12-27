@@ -64,7 +64,8 @@ mod codex_generation_sequence;
 mod native_control_backend;
 pub use codex_account_backends::{CodexAccountBackends, CodexAccountServers};
 pub use codex_backend_directory::{
-    CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, CodexCatalogue, SharedCodexBackend,
+    AccountFolders, CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, CodexCatalogue,
+    SharedCodexBackend,
 };
 pub use codex_generation_sequence::CodexGenerationSequence;
 pub use native_control_backend::{BackendPublicity, NativeControlBackend};

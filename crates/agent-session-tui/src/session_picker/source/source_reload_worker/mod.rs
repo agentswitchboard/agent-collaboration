@@ -9,7 +9,9 @@ use crate::session_picker::source::source_reload_progress::SourceReadState;
 use crate::session_picker::source::source_reload_progress::SourceRecordsUpdate;
 use crate::session_picker::source::source_reload_progress::SourceReloadUpdate;
 use agent_session_inventory::picker_runtime_status::PickerRecordsSnapshot;
-use agent_session_inventory::picker_runtime_status::PickerRuntimeCoverage;
+use agent_session_inventory::picker_runtime_status::{
+    ManagedSessionCoverage, PickerRuntimeCoverage,
+};
 use agent_session_inventory::sessions::SessionPickerIdentity;
 use agent_session_inventory::sessions::SessionPickerRecord;
 use agent_session_inventory::sessions::SessionRowProvenance;
@@ -299,6 +301,7 @@ fn validate_source_page(
             }
         }
         previous.runtime_coverage = snapshot.runtime_coverage;
+        previous.managed_sessions = snapshot.managed_sessions;
         previous.native_live_coverage = snapshot.native_live_coverage;
         for part in &previous.native_live_coverage {
             SessionPickerRecord::apply_native_conflicts(&mut previous.records, part);
@@ -369,6 +372,7 @@ fn merge_source_snapshots(
 ) -> PickerRecordsSnapshot {
     let mut records = BTreeMap::new();
     let mut coverage = PickerRuntimeCoverage::Unavailable;
+    let mut managed_sessions = ManagedSessionCoverage::default();
     let mut native_live_coverage = BTreeMap::new();
     let labels = qualified_alias_projection::qualified_alias_labels(source_order, snapshots);
     for source in source_order {
@@ -397,6 +401,10 @@ fn merge_source_snapshots(
                 .entry((part.endpoint.clone(), part.service_epoch.clone(), part.view))
                 .or_insert_with(|| part.clone());
         }
+        // Only this Mac's own list can say something about its accounts.
+        if snapshot.managed_sessions != ManagedSessionCoverage::NotAsked {
+            managed_sessions = snapshot.managed_sessions;
+        }
         if snapshot.runtime_coverage == PickerRuntimeCoverage::Available {
             coverage = PickerRuntimeCoverage::Available;
         } else if coverage != PickerRuntimeCoverage::Available {
@@ -404,6 +412,7 @@ fn merge_source_snapshots(
         }
     }
     PickerRecordsSnapshot {
+        managed_sessions,
         native_live_coverage: native_live_coverage.into_values().collect(),
         records: records.into_values().collect(),
         runtime_coverage: coverage,

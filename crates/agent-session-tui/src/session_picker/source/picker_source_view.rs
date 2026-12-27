@@ -115,6 +115,7 @@ impl SessionsPickerModel {
                     != crate::session_picker::source::picker_machine_controls::PickerMachineFilter::Default
                 {
                     self.replace_records(agent_session_inventory::picker_runtime_status::PickerRecordsSnapshot {
+                        managed_sessions: Default::default(),
                         native_live_coverage: Vec::new(),
                         records: vec![],
                         runtime_coverage:
@@ -226,6 +227,7 @@ impl SessionsPickerModel {
             .collect();
         self.replace_records(
             agent_session_inventory::picker_runtime_status::PickerRecordsSnapshot {
+                managed_sessions: self.managed_sessions,
                 native_live_coverage: self.native_live_coverage.clone(),
                 records,
                 runtime_coverage: self.runtime_coverage,

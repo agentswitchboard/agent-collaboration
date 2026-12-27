@@ -3,10 +3,11 @@ use super::{NativeSessionFailure, NativeSessionFailureKind, NativeSessionStage, 
 use crate::inventory_failures::NATIVE_FAILURE_MESSAGE;
 use codex_native_integration::{NativeConnectionError, NativeOperation, NativeProtocolConnection};
 use collaboration_protocol::{
-    ChannelDescription, CodexGeneration, CodexSessionServer, CodexSessionServerPurpose,
-    CodexSessionServerRequest, EndpointDescription, NativeInspectParams, NativeInspectResult,
-    NativeInterruptKind, NativeInterruptParams, NativeInterruptResult, NativeRenameParams,
-    NativeRenameResult, SessionRef, SettingsObservation, SettingsUnavailableReason,
+    ChannelDescription, CodexAccountFolder, CodexAccountFolders, CodexGeneration,
+    CodexSessionServer, CodexSessionServerPurpose, CodexSessionServerRequest, EndpointDescription,
+    NativeInspectParams, NativeInspectResult, NativeInterruptKind, NativeInterruptParams,
+    NativeInterruptResult, NativeRenameParams, NativeRenameResult, SessionRef, SettingsObservation,
+    SettingsUnavailableReason,
 };
 use collaboration_runtime::{
     BackendPublicity, CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, NativeAdmission,
@@ -37,6 +38,30 @@ impl NativeSessionControl {
             directory,
             servers,
             permission_modes,
+        }
+    }
+
+    /// Where the managed accounts keep their sessions, for the owner's own programs.
+    pub(crate) async fn codex_account_folders(&self) -> CodexAccountFolders {
+        let Some(servers) = &self.servers else {
+            return CodexAccountFolders::default();
+        };
+        let Ok(folders) = servers.catalogues().await else {
+            return CodexAccountFolders {
+                unavailable: true,
+                ..CodexAccountFolders::default()
+            };
+        };
+        let accounts = folders.into_iter().filter_map(|folder| {
+            folder.account?;
+            Some(CodexAccountFolder {
+                codex_home: folder.codex_home,
+                label: folder.label.unwrap_or_default(),
+            })
+        });
+        CodexAccountFolders {
+            accounts: accounts.collect(),
+            unavailable: false,
         }
     }
 

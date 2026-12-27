@@ -7,7 +7,7 @@ use codex_acp_adapter::{
         recording_scratch_scopes::RecordingScratchScopes,
     },
 };
-use collaboration_runtime::AcpChannelListener;
+use collaboration_runtime::{AccountFolders, AcpChannelListener};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines},
@@ -35,10 +35,10 @@ impl Client {
             &path,
             SERVICE.to_owned().try_into().unwrap(),
             rig.servers.clone(),
-            Arc::new(NativeStoredSessions::new(
-                rig.shared.home().to_owned(),
-                "fixture".into(),
-            )),
+            Arc::new(
+                NativeStoredSessions::new(rig.shared.home().to_owned(), "fixture".into())
+                    .with_accounts(Arc::new(AccountFolders(rig.servers.clone()))),
+            ),
             Arc::new(UnmaterializedThreadHolder::new()),
             Arc::new(AcceptingConversationRecorder),
             Arc::new(RecordingScratchScopes::default()),
@@ -243,5 +243,38 @@ async fn a_prompt_for_a_session_that_was_never_opened_here_starts_no_turn_anywhe
             "{calls:?}"
         );
     }
+    client.stop().await;
+}
+
+/// The Router answers the list itself, from every folder. No account's server is started.
+#[tokio::test]
+async fn the_acp_list_has_the_sessions_of_every_folder_and_says_when_one_is_missing() {
+    let rig = Rig::new().await;
+    let [first, second] = &rig.accounts.0;
+    rig.shared.store_listed_thread("owned", 20, "hello").await;
+    first.codex.store_listed_thread("first", 30, "hello").await;
+    second
+        .codex
+        .store_listed_thread("second", 10, "hello")
+        .await;
+    let mut client = Client::connect(&rig).await;
+    let listed = |answer: &Value| -> Vec<String> {
+        let sessions = answer["result"]["sessions"].as_array().unwrap().iter();
+        sessions
+            .map(|session| session["sessionId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    client.send(1, "session/list", json!({})).await;
+    let answer = client.answer(1).await;
+    assert_eq!(listed(&answer), ["first", "owned", "second"]);
+    assert!(answer["result"]["_meta"].is_null(), "{answer}");
+
+    second.codex.break_catalogue();
+    client.send(2, "session/list", json!({})).await;
+    let answer = client.answer(2).await;
+    assert_eq!(listed(&answer), ["first", "owned"]);
+    let incomplete = answer.pointer("/result/_meta/codexRouter/incomplete");
+    assert_eq!(incomplete, Some(&json!(true)));
+    assert_eq!((first.starts(), second.starts()), (0, 0));
     client.stop().await;
 }

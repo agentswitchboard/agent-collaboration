@@ -70,6 +70,7 @@ pub struct FakeCodex {
     folder: tempfile::TempDir,
     pub backend: NativeControlBackend,
     calls: Arc<Mutex<Vec<Call>>>,
+    loaded: Arc<Mutex<Vec<String>>>,
     accepting: tokio::task::JoinHandle<()>,
 }
 impl Drop for FakeCodex {
@@ -90,10 +91,17 @@ impl FakeCodex {
         .unwrap();
         let calls = Arc::<Mutex<Vec<Call>>>::default();
         let recorded = calls.clone();
+        let loaded = Arc::<Mutex<Vec<String>>>::default();
+        let listed = loaded.clone();
         let accepting = tokio::spawn(async move {
             let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, recorded.clone(), names.clone()));
+                tokio::spawn(serve(
+                    stream,
+                    recorded.clone(),
+                    names.clone(),
+                    listed.clone(),
+                ));
             }
         });
         Self {
@@ -105,6 +113,7 @@ impl FakeCodex {
             },
             folder,
             calls,
+            loaded,
             accepting,
         }
     }
@@ -139,6 +148,41 @@ impl FakeCodex {
             .unwrap();
         catalogue.close().await.unwrap();
     }
+    /// The thread is loaded on this server.
+    pub fn load(&self, thread: &str) {
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.push(thread.to_owned());
+    }
+    /// Store a thread with everything that a list of sessions reads.
+    pub async fn store_listed_thread(&self, thread: &str, updated_at_ms: i64, said: &str) {
+        let options = SqliteConnectOptions::new()
+            .filename(self.home().join("state_5.sqlite"))
+            .create_if_missing(true);
+        let mut catalogue = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, archived INTEGER,
+              rollout_path TEXT, cwd TEXT, model_provider TEXT, model TEXT, reasoning_effort TEXT,
+              source TEXT, thread_source TEXT, git_branch TEXT, git_origin_url TEXT, name TEXT,
+              title TEXT, preview TEXT, first_user_message TEXT, created_at_ms INTEGER,
+              updated_at_ms INTEGER);
+             CREATE INDEX IF NOT EXISTS idx_threads_updated_at_ms
+              ON threads(updated_at_ms DESC, id DESC);",
+        )
+        .execute(&mut catalogue)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO threads (id, archived, cwd, source, first_user_message, updated_at_ms)
+             VALUES (?, 0, '/tmp', 'cli', ?, ?)",
+        )
+        .bind(thread)
+        .bind(said)
+        .bind(updated_at_ms)
+        .execute(&mut catalogue)
+        .await
+        .unwrap();
+        catalogue.close().await.unwrap();
+    }
     pub fn break_catalogue(&self) {
         std::fs::write(self.home().join("state_5.sqlite"), "not a database").unwrap();
     }
@@ -148,6 +192,7 @@ async fn serve(
     stream: tokio::net::UnixStream,
     calls: Arc<Mutex<Vec<Call>>>,
     names: Arc<Mutex<BTreeMap<String, String>>>,
+    loaded: Arc<Mutex<Vec<String>>>,
 ) {
     let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
     while let Some(Ok(Message::Text(text))) = wire.next().await {
@@ -179,7 +224,16 @@ async fn serve(
                     "activePermissionProfile":{"id":"router-workspace-write","extends":":workspace"},
                     "sandbox":applied_router_sandbox(&request),"thread":about
                 }),
-                "thread/turns/list" | "thread/loaded/list" => json!({"data":[],"nextCursor":null}),
+                "thread/turns/list" => json!({"data":[],"nextCursor":null}),
+                // One thread for a page; the cursor is the place of the next one.
+                "thread/loaded/list" => {
+                    let loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+                    let cursor = request["params"]["cursor"].as_str().unwrap_or("0");
+                    let place: usize = cursor.parse().unwrap();
+                    let next = (place + 1 < loaded.len()).then(|| (place + 1).to_string());
+                    let page: Vec<_> = loaded.iter().skip(place).take(1).collect();
+                    json!({"data":page,"nextCursor":next})
+                }
                 "thread/queue/add" => json!({"queuedSubmission":{"id":"queued-one"}}),
                 "turn/start" => json!({"turn":{"id":"turn-one"}}),
                 _ => json!({}),
@@ -282,6 +336,7 @@ impl CodexAccountServers for Accounts {
         let folders = self.0.iter().map(|account| CodexCatalogue {
             codex_home: account.codex.home().to_owned(),
             account: Some(account.id),
+            label: Some("work".to_owned()),
         });
         Box::pin(std::future::ready(Ok(folders.collect())))
     }

@@ -28,6 +28,8 @@ pub enum FakeReply {
     /// delivery succeeds; a refused, rejected or unknown delivery is a tool error that still
     /// carries the receipt.
     Receipt(Value),
+    /// What a Router that does not know the tool answers.
+    UnknownTool,
     /// Reads the call, then closes the connection without answering.
     Disconnect,
 }
@@ -45,9 +47,38 @@ impl FakeCollaborationApi {
     pub fn new(service_id: &str, service_epoch: &str) -> FakeResult<Self> {
         let directory = tempfile::tempdir_in("/tmp")?;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
-        let listener = UnixListener::bind(directory.path().join("control.sock"))?;
+        let service = directory.path().to_owned();
+        Self::serving(directory, service, service_id, service_epoch)
+    }
+
+    /// The same in the place where a program finds the Router of this Router root.
+    pub fn in_router_root(service_id: &str, service_epoch: &str) -> FakeResult<Self> {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let service = collaboration_client::resolve_service_directory(
+            collaboration_client::ServiceDirectoryOptions {
+                explicit_directory: None,
+                debug_defaults: true,
+                use_home_default: false,
+                debug_router_root: Some(root.path().as_os_str().to_owned()),
+                home_directory: None,
+            },
+        )?;
+        for folder in [root.path(), &service] {
+            std::fs::create_dir_all(folder)?;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Self::serving(root, service, service_id, service_epoch)
+    }
+
+    fn serving(
+        directory: tempfile::TempDir,
+        service: std::path::PathBuf,
+        service_id: &str,
+        service_epoch: &str,
+    ) -> FakeResult<Self> {
+        let listener = UnixListener::bind(service.join("control.sock"))?;
         let manifest = serde_json::from_value(manifest_json(service_id, service_epoch))?;
-        let publication = ManifestPublication::publish(directory.path(), &manifest)?;
+        let publication = ManifestPublication::publish(&service, &manifest)?;
         Ok(Self {
             directory,
             listener: Some(listener),
@@ -55,6 +86,7 @@ impl FakeCollaborationApi {
         })
     }
 
+    /// The service directory of `new`, or the root of `in_router_root`.
     pub fn directory(&self) -> &Path {
         self.directory.path()
     }
@@ -175,6 +207,11 @@ async fn answer_next_call(listener: &UnixListener, reply: FakeReply) -> FakeResu
             stream.shutdown().await?;
             return Ok(call);
         }
+        FakeReply::UnknownTool => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32602, "message": "tool not found"}
+        }),
         FakeReply::Result(structured) => json!({
             "jsonrpc": "2.0",
             "id": id,

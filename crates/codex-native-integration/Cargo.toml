@@ -30,6 +30,8 @@ tokio-tungstenite.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+reach-test-support.workspace = true
 codex-router-test-support = { default-features = false, path = "../codex-router-test-support", version = "0.1.4" }
 tempfile = "3.27.0"
 

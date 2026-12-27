@@ -145,7 +145,7 @@ async fn lookup_catalogue(codex_home: &Path, session_id: &SessionId) -> ThreadOb
         Ok(true) => {}
         Err(_) => return ThreadObservation::Incomplete,
     }
-    let Ok(catalog) = StoredThreadCatalog::open_for_recipient_lookup(codex_home).await else {
+    let Ok(catalog) = StoredThreadCatalog::open_with_short_wait(codex_home).await else {
         return ThreadObservation::Incomplete;
     };
     let found = catalog.contains_active_thread(session_id.as_str()).await;

@@ -40,8 +40,43 @@ impl PickerRuntimeCoverage {
     }
 }
 
+/// What a list knows about the sessions of this Mac's managed Codex accounts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ManagedSessionCoverage {
+    /// Nobody asked: another machine's list, or the local mode.
+    #[default]
+    NotAsked,
+    Complete,
+    /// An account's folder could not be read.
+    Incomplete,
+    /// The Router did not name the accounts.
+    Missing,
+}
+
+impl ManagedSessionCoverage {
+    pub const fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::NotAsked | Self::Complete => None,
+            Self::Incomplete => Some("Sessions of a Codex account could not be read"),
+            Self::Missing => {
+                Some("Sessions of Codex accounts are missing: the Router is not running or older")
+            }
+        }
+    }
+
+    /// The same after the folders were read.
+    #[must_use]
+    pub const fn after_reading(self, incomplete: bool) -> Self {
+        match self {
+            Self::Complete if incomplete => Self::Incomplete,
+            known => known,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PickerRecordsSnapshot {
+    pub managed_sessions: ManagedSessionCoverage,
     pub records: Vec<crate::sessions::SessionPickerRecord>,
     pub runtime_coverage: PickerRuntimeCoverage,
     pub native_live_coverage: Vec<NativeLiveCoverage>,

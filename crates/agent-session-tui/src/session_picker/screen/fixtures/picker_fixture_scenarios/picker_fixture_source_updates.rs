@@ -95,6 +95,7 @@ pub(in crate::session_picker) fn record_loader(
 
 fn snapshot(change: FixtureSourceChange) -> PickerRecordsSnapshot {
     PickerRecordsSnapshot {
+        managed_sessions: Default::default(),
         records: change.updated_records(),
         native_live_coverage: Vec::new(),
         runtime_coverage: PickerRuntimeCoverage::Available,

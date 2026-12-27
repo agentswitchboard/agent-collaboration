@@ -197,6 +197,7 @@ impl SourceAliasGroups {
                     alias.clone(),
                     binding.clone(),
                     PickerRecordsSnapshot {
+                        managed_sessions: Default::default(),
                         native_live_coverage: native_coverage.clone(),
                         records: Vec::new(),
                         runtime_coverage: *coverage,

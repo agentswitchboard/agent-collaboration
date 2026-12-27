@@ -41,6 +41,17 @@ pub enum SessionsCommandError {
     /// The selected configured source has no qualified native attachment/policy route.
     #[error("selected machine execution route needs verification")]
     SessionSourceUnqualified,
+    /// The Router owns the servers of the managed accounts, so the local mode has none.
+    #[error(
+        "this session belongs to a Codex account of the Router; open it without --local while the Router runs"
+    )]
+    ManagedSessionNeedsRouter,
+    /// The Router did not open the session's account.
+    #[error("could not open this Codex account's session: {reason}")]
+    ManagedSessionRefused {
+        /// The Router's own reason.
+        reason: String,
+    },
     /// The selected source has no native route in this launch context.
     #[error("selected session source is unavailable in this launch context")]
     SessionSourceUnavailable,

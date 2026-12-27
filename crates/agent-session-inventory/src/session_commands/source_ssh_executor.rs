@@ -345,6 +345,30 @@ fn verify_service(endpoint: &EndpointRef, service: &UuidIdentity) -> Result<(), 
     }
 }
 
+/// The carrier to another Mac reaches the shared Codex server only.
+async fn refuse_managed_session(
+    client: &CollaborationClient,
+    target: &collaboration_client::protocol::SessionRef,
+) -> Result<(), SourceRejection> {
+    use collaboration_client::protocol::{
+        CodexSessionServer, CodexSessionServerPurpose, CodexSessionServerRequest,
+    };
+    let server = client
+        .codex_session_server(CodexSessionServerRequest {
+            session_id: target.session_id.clone(),
+            purpose: CodexSessionServerPurpose::Observe,
+        })
+        .await
+        .map_err(|_| SourceRejection::SourceUnavailable)?;
+    match server {
+        CodexSessionServer::Shared => Ok(()),
+        CodexSessionServer::Account { .. }
+        | CodexSessionServer::NotRunning
+        | CodexSessionServer::Starting => Err(SourceRejection::ManagedAccountSession),
+        CodexSessionServer::Refused { .. } => Err(SourceRejection::SessionUnavailable),
+    }
+}
+
 async fn prepare_source(
     client: &CollaborationClient,
     action: &SourceSessionAction,
@@ -400,6 +424,7 @@ async fn prepare_source(
     let directory = match action {
         SourceSessionAction::New { directory } => directory.clone(),
         SourceSessionAction::Resume { target, .. } | SourceSessionAction::Fork { target, .. } => {
+            refuse_managed_session(client, target).await?;
             let inspection = client
                 .inspect_session(target)
                 .await

@@ -104,7 +104,7 @@ async fn holds_thread(codex_home: &Path, thread: &str) -> Result<bool, Unread> {
         Ok(true) => {}
         Err(_) => return Err(Unread),
     }
-    let catalogue = StoredThreadCatalog::open_for_recipient_lookup(codex_home)
+    let catalogue = StoredThreadCatalog::open_with_short_wait(codex_home)
         .await
         .map_err(|_| Unread)?;
     let found = catalogue.contains_thread(thread).await;
@@ -131,6 +131,9 @@ impl CodexBackendDirectory for CodexAccountBackends {
                 CodexBackendUse::Dispatch => self.accounts.start_for(account, session).await,
             }
         })
+    }
+    fn running_account(&self, account: Uuid) -> Result<NativeControlBackend, CodexBackendRefusal> {
+        self.accounts.running(account)
     }
     fn catalogues(&self) -> BoxFuture<'_, io::Result<Vec<CodexCatalogue>>> {
         Box::pin(async move {

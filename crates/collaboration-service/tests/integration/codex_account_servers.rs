@@ -23,6 +23,8 @@ use workspace_model::s4b_schedule_wire::ScheduleRunOutcome;
 
 #[path = "codex_account_servers/one_acp_connection.rs"]
 mod one_acp_connection;
+#[path = "codex_account_servers/session_lists.rs"]
+mod session_lists;
 
 fn thread() -> String {
     Uuid::now_v7().to_string()

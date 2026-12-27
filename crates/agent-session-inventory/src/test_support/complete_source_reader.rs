@@ -50,6 +50,7 @@ pub async fn read_complete_source(
                             request: initial,
                             binding,
                             snapshot: crate::picker_runtime_status::PickerRecordsSnapshot {
+                                managed_sessions: snapshot.managed_sessions,
                                 native_live_coverage: snapshot.native_live_coverage,
                                 records: rows,
                                 runtime_coverage: snapshot.runtime_coverage,

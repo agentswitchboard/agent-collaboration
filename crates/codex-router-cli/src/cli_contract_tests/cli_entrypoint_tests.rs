@@ -574,7 +574,7 @@ fn sessions_catalog_reads_codex_state_read_only_via_sqlx() {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../codex-native-integration/src/stored_thread_catalog.rs"),
     ));
-    assert!(sdk_sessions_source.contains("StoredThreadCatalog::open"));
+    assert!(sdk_sessions_source.contains("MergedThreadCatalogs::open"));
     assert!(catalog_source.contains("SqliteConnectOptions"));
     assert!(catalog_source.contains(".read_only(true)"));
     assert!(!catalog_source.contains("rusqlite"));

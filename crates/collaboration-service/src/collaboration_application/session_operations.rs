@@ -74,6 +74,11 @@ impl SessionOperations {
     ) -> Result<ProviderSessionListResult, ProviderInventoryFailure> {
         self.provider_inventory.list(request, budget).await
     }
+    /// Where the managed Codex accounts keep their sessions, for the owner's own programs.
+    pub async fn codex_account_folders(&self) -> collaboration_protocol::CodexAccountFolders {
+        self.native.codex_account_folders().await
+    }
+
     pub async fn codex_session_server(
         &self,
         request: collaboration_protocol::CodexSessionServerRequest,

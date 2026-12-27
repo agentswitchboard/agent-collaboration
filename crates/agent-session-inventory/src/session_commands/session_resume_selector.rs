@@ -1,8 +1,8 @@
 //! Resolve explicit CLI identifiers without guessing a provider or starting a process.
 use super::{
-    SessionRecordQuery, SessionsCommand, SessionsCommandError, SessionsProvider,
-    claude_launch_target::ClaudeLaunchTarget, load_session_records_for_query_with_identity,
-    validate_exact_uuid_session_id,
+    ManagedSessionFolders, SessionRecordQuery, SessionsCommand, SessionsCommandError,
+    SessionsProvider, claude_launch_target::ClaudeLaunchTarget,
+    load_session_records_for_query_with_identity, validate_exact_uuid_session_id,
 };
 use collaboration_client::protocol::ProviderSessionSummary;
 use std::path::Path;
@@ -12,6 +12,7 @@ pub async fn resolve_session_resume_selector(
     codex_home: &Path,
     current_directory: &Path,
     claude: Option<&ClaudeLaunchTarget>,
+    folders: &ManagedSessionFolders,
 ) -> Result<(), SessionsCommandError> {
     let Some(selector) = command.id.as_deref() else {
         return Ok(());
@@ -63,8 +64,10 @@ pub async fn resolve_session_resume_selector(
                     codex_home,
                     current_directory,
                     None,
+                    folders,
                 )
                 .await?
+                .records
                 {
                     if matches_selector(&record.session_id, selector, exact) {
                         let title = record

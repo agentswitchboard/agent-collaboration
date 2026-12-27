@@ -613,6 +613,7 @@ impl CodexAccountServers for ManagedCodexServers {
                 .map(|profile| CodexCatalogue {
                     codex_home: accounts.homes.profile_folder(profile.profile_id),
                     account: Some(profile.profile_id.as_uuid()),
+                    label: Some(profile.label.as_str().to_owned()),
                 })
                 .collect())
         })

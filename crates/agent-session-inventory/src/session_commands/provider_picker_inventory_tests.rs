@@ -342,7 +342,7 @@ async fn hosted_refresh_keeps_equal_provider_and_codex_ids_as_two_rows() {
         &json!({"source":"cli"}),
     );
     let rows = PickerRuntimeInventory::default()
-        .refresh(Some(root.path()), vec![codex], false)
+        .refresh(Some(root.path()), vec![codex], false, &Default::default())
         .await
         .unwrap()
         .records;

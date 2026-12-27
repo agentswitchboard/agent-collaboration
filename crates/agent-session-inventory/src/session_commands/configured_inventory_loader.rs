@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     picker_runtime_status::{
-        NativeCatalogueView, NativeLiveCoverage, NativeLiveReadState, NativeLiveUnavailableReason,
-        PickerRecordsSnapshot, PickerRuntimeCoverage,
+        ManagedSessionCoverage, NativeCatalogueView, NativeLiveCoverage, NativeLiveReadState,
+        NativeLiveUnavailableReason, PickerRecordsSnapshot, PickerRuntimeCoverage,
     },
     source_inventory_binding::{InventoryEndpointKind, SourceInventoryBinding},
     source_inventory_request::{
@@ -176,6 +176,7 @@ async fn read_page(
     Ok(ConfiguredReadOutcome::Page(
         binding,
         PickerRecordsSnapshot {
+            managed_sessions: ManagedSessionCoverage::default(),
             native_live_coverage,
             records: rows,
             runtime_coverage: PickerRuntimeCoverage::Unavailable,

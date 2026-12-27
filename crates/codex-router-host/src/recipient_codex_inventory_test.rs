@@ -82,10 +82,14 @@ impl CodexBackendDirectory for StoppedAccount {
         assert_eq!(purpose, CodexBackendUse::Observe, "a lookup starts nothing");
         Box::pin(std::future::ready(Err(CodexBackendRefusal::NotRunning)))
     }
+    fn running_account(&self, _: uuid::Uuid) -> Result<NativeControlBackend, CodexBackendRefusal> {
+        Err(CodexBackendRefusal::NotRunning)
+    }
     fn catalogues(&self) -> BoxFuture<'_, std::io::Result<Vec<CodexCatalogue>>> {
         let folder = |home: &Path, account| CodexCatalogue {
             codex_home: home.to_owned(),
             account,
+            label: None,
         };
         Box::pin(std::future::ready(Ok(vec![
             folder(&self.shared.codex_home, None),

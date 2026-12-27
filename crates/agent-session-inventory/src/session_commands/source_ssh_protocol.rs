@@ -436,6 +436,10 @@ pub enum SourceRejection {
     InvalidNativeChannel,
     #[error("source session is unavailable")]
     SessionUnavailable,
+    #[error(
+        "this session belongs to a Codex account of its own Mac; open it there with agent-sessions"
+    )]
+    ManagedAccountSession,
     #[error("source working directory is unavailable")]
     DirectoryUnavailable,
     #[error("source profile contains a permission override")]

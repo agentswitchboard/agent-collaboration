@@ -17,8 +17,8 @@ impl StoredThreadCatalog {
         Self::open_with_busy_timeout(codex_home, Duration::ZERO).await
     }
 
-    /// Only custody waits briefly through contention. Session listings must fail fast.
-    pub async fn open_for_recipient_lookup(codex_home: &Path) -> Result<Self, sqlx::Error> {
+    /// Waits up to 250 ms while Codex writes. A list of the owner's own threads does not wait.
+    pub async fn open_with_short_wait(codex_home: &Path) -> Result<Self, sqlx::Error> {
         Self::open_with_busy_timeout(codex_home, Duration::from_millis(250)).await
     }
 

@@ -8,6 +8,7 @@ fn search_consistency_record(
     first_user_message: Option<&str>,
 ) -> SessionRecord {
     SessionRecord {
+        account: None,
         session_id: "thread-search-consistency".to_owned(),
         rollout_path: None,
         cwd: Some("/history/app.impl-search".to_owned()),

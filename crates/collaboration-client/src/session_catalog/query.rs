@@ -1,5 +1,7 @@
 //! Reusable stored-session filtering, keyset paging and provider selection.
 
+use codex_native_integration::ThreadFolder;
+use collaboration_protocol::CodexAccountFolder;
 use sqlx::Row;
 use std::{
     fs,
@@ -53,6 +55,8 @@ pub enum SessionCatalogSort {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionCatalogQuery {
     pub codex_home: PathBuf,
+    /// The folders of the managed Codex accounts. Their sessions are in the same list.
+    pub accounts: Vec<CodexAccountFolder>,
     pub current_dir: PathBuf,
     pub root: SessionCatalogRoot,
     pub provider: SessionCatalogProvider,
@@ -63,6 +67,13 @@ pub struct SessionCatalogQuery {
     pub limit: usize,
     pub search: String,
     pub repository_identity: Option<RepositoryIdentity>,
+}
+
+#[derive(Debug, Default)]
+pub struct StoredSessions {
+    pub sessions: Vec<StoredSessionRecord>,
+    /// Sessions of an account are missing, because its folder could not be read.
+    pub incomplete: bool,
 }
 
 /// Failures produced by neutral stored-session discovery.
@@ -85,10 +96,17 @@ pub enum SessionCatalogError {
 /// Loads raw stored records through the provider-owned read-only SQLite adapter.
 pub async fn load_stored_sessions(
     query: SessionCatalogQuery,
-) -> Result<Vec<StoredSessionRecord>, SessionCatalogError> {
+) -> Result<StoredSessions, SessionCatalogError> {
     let root_filter = RootFilter::from_query(&query);
     let provider_filter = ProviderFilter::from_query(&query.provider, &query.codex_home)?;
-    let catalog = codex_native_integration::StoredThreadCatalog::open(&query.codex_home).await?;
+    let account_homes: Vec<PathBuf> = query
+        .accounts
+        .iter()
+        .map(|account| account.codex_home.clone())
+        .collect();
+    let mut catalogues =
+        codex_native_integration::MergedThreadCatalogs::open(&query.codex_home, &account_homes)
+            .await?;
 
     let mut records = Vec::new();
     let search_expression = SessionSearchExpression::parse(&query.search);
@@ -103,24 +121,26 @@ pub async fn load_stored_sessions(
             SESSION_RECORD_PAGE_SIZE,
             page_cursor.as_ref(),
         );
-        let rows = catalog.read_page(&page_query).await?;
-        if rows.is_empty() {
+        let page = catalogues.read_page(&page_query).await?;
+        let Some(last) = page.threads.last() else {
             break;
-        }
-        let page_was_full = rows.len() == SESSION_RECORD_PAGE_SIZE;
-        page_cursor = rows.last().map(|row| SessionRecordPageCursor {
-            sort_value: match query.sort {
-                SessionCatalogSort::Created => row.get::<Option<i64>, _>("created_at_ms"),
-                SessionCatalogSort::Updated => row.get::<Option<i64>, _>("recency_at_ms"),
-            },
-            session_id: row.get("id"),
+        };
+        page_cursor = Some(SessionRecordPageCursor {
+            sort_value: last.position.sort_value,
+            session_id: last.position.session_id.clone(),
         });
 
-        for row in rows {
+        for thread in page.threads {
+            let row = thread.row;
+            let account = match thread.folder {
+                ThreadFolder::Owner => None,
+                ThreadFolder::Account(index) => query.accounts.get(index),
+            };
             let record = StoredSessionRecord {
+                account: account.map(|account| account.label.clone()),
                 session_id: row.get("id"),
                 rollout_path: SessionHistorySource::from_catalog_path(
-                    &query.codex_home,
+                    account.map_or(&query.codex_home, |account| &account.codex_home),
                     row.get::<Option<String>, _>("rollout_path").as_deref(),
                 ),
                 cwd: row.get("cwd"),
@@ -154,12 +174,16 @@ pub async fn load_stored_sessions(
                 break;
             }
         }
-        if !page_was_full {
+        if !page.has_more {
             break;
         }
     }
-    catalog.close().await;
-    Ok(records)
+    let incomplete = catalogues.is_incomplete();
+    catalogues.close().await;
+    Ok(StoredSessions {
+        sessions: records,
+        incomplete,
+    })
 }
 
 /// Resolves the configured provider from the router profile and then the default profile.
@@ -337,6 +361,7 @@ pub(super) fn session_record_page_query(
     let current_dir = PathBuf::from("/test/current");
     let query = SessionCatalogQuery {
         codex_home: PathBuf::from("/test/codex"),
+        accounts: Vec::new(),
         current_dir,
         root,
         provider,

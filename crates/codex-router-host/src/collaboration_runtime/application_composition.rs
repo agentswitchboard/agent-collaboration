@@ -62,8 +62,7 @@ pub(super) fn compose_collaboration_application(
     let codex_inventory = CodexSessionInventory::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
-        // Listing the accounts' own folders as well is Pass 3C.
-        Some(inputs.codex_servers.shared().clone()),
+        Some(inputs.codex_servers.clone()),
     );
     let shared = inputs.provider_store.clone().map(|store| {
         Arc::new(switchboard_session_store::SharedSessionStore::new(store))

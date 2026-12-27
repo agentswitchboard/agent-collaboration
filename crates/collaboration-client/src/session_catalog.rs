@@ -11,7 +11,8 @@ pub use history::{
 };
 pub use query::{
     SessionCatalogError, SessionCatalogProvider, SessionCatalogQuery, SessionCatalogRoot,
-    SessionCatalogSort, SessionCatalogSource, current_session_provider, load_stored_sessions,
+    SessionCatalogSort, SessionCatalogSource, StoredSessions, current_session_provider,
+    load_stored_sessions,
 };
 pub use records::StoredSessionRecord;
 pub use repository::{

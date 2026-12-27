@@ -67,6 +67,8 @@ pub struct SessionsPickerModel {
     pub(crate) details_dialog:
         Option<crate::session_picker::details::details_dialog_state::SessionDetailsDialog>,
     pub(crate) runtime_coverage: PickerRuntimeCoverage,
+    pub(crate) managed_sessions:
+        agent_session_inventory::picker_runtime_status::ManagedSessionCoverage,
     pub(crate) native_live_coverage:
         Vec<agent_session_inventory::picker_runtime_status::NativeLiveCoverage>,
     focus: SessionsPickerFocus,
@@ -96,6 +98,7 @@ impl SessionsPickerModel {
             source: request.source,
             runtime_view: SessionsPickerRuntimeView::All,
             sort: request.sort,
+            managed_sessions: request.managed_sessions,
             request,
             width,
             machine_controls: crate::session_picker::source::picker_machine_controls::PickerMachineControls::default(),
@@ -325,6 +328,7 @@ impl SessionsPickerModel {
             }
         }
         self.runtime_coverage = snapshot.runtime_coverage;
+        self.managed_sessions = snapshot.managed_sessions;
         self.native_live_coverage = snapshot.native_live_coverage;
         self.rebuild_visible_rows();
         self.restore_focus_or_fallback(previous_index);

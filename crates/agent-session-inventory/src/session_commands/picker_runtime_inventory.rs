@@ -1,5 +1,5 @@
 //! Read-only runtime inventory joined with the existing stored picker catalog.
-use super::{SessionPickerIdentity, SessionPickerRecord, SessionRecord};
+use super::{ManagedSessionFolders, SessionPickerIdentity, SessionPickerRecord, SessionRecord};
 use crate::picker_runtime_status::{
     PickerRecordsSnapshot, PickerRuntimeCoverage, PickerRuntimeStatus,
 };
@@ -30,6 +30,7 @@ pub async fn load_runtime_records(
     client: &mut CollaborationClient,
     metadata: &[SessionPickerRecord],
     include_empty_sessions: bool,
+    folders: &ManagedSessionFolders,
 ) -> Result<(EndpointRef, Vec<SessionPickerRecord>), ClientError> {
     let (endpoint, generation) = selected_generation(client).await?;
     let known: BTreeMap<_, _> = metadata
@@ -61,15 +62,21 @@ pub async fn load_runtime_records(
                 (*row).clone()
             } else {
                 let inspected = client.inspect_session(&summary.target).await?;
-                if inspected.generation != generation {
-                    return Err(ClientError::Protocol("runtime metadata generation changed"));
-                }
-                runtime_record(
+                let account = if inspected.generation == generation {
+                    None
+                } else {
+                    let account = account_serving(client, &summary.target, &inspected.generation);
+                    let codex_home = account.await?;
+                    Some(folders.label_of(&codex_home).unwrap_or_default().to_owned())
+                };
+                let mut row = runtime_record(
                     &id,
                     &summary.title,
                     &String::from(summary.working_directory.clone()),
                     &inspected.thread,
-                )
+                );
+                row.account = account;
+                row
             };
             row.identity = observed.identity;
             if row.model.is_none() {
@@ -104,6 +111,32 @@ async fn load_provider_records(
         tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     )
     .await
+}
+
+/// The folder of the managed account whose own server answered for this session. Any other
+/// generation than the endpoint's says that the shared server was replaced meanwhile.
+async fn account_serving(
+    client: &CollaborationClient,
+    target: &collaboration_client::protocol::SessionRef,
+    generation: &CodexGeneration,
+) -> Result<std::path::PathBuf, ClientError> {
+    use collaboration_client::protocol::{
+        CodexSessionServer, CodexSessionServerPurpose, CodexSessionServerRequest,
+    };
+    let answer = client
+        .codex_session_server(CodexSessionServerRequest {
+            session_id: target.session_id.clone(),
+            purpose: CodexSessionServerPurpose::Observe,
+        })
+        .await?;
+    match answer {
+        CodexSessionServer::Account {
+            codex_home,
+            generation: serving,
+            ..
+        } if serving == *generation => Ok(codex_home),
+        _ => Err(ClientError::Protocol("runtime metadata generation changed")),
+    }
 }
 
 async fn selected_generation(
@@ -170,6 +203,7 @@ fn runtime_record(
             }
         });
     let mut row = SessionPickerRecord::from_record(&SessionRecord {
+        account: None,
         session_id: id.to_owned(),
         rollout_path: None,
         cwd: Some(cwd.to_owned()),
@@ -223,6 +257,7 @@ impl PickerRuntimeInventory {
         directory: Option<&Path>,
         stored: Vec<SessionPickerRecord>,
         include_empty_sessions: bool,
+        folders: &ManagedSessionFolders,
     ) -> Result<PickerRecordsSnapshot, crate::source_inventory_request::SourceInventoryRejection>
     {
         if directory.is_none() {
@@ -252,7 +287,7 @@ impl PickerRuntimeInventory {
                 )
                 .await?;
 
-                load_runtime_records(&mut client, &metadata, include_empty_sessions).await
+                load_runtime_records(&mut client, &metadata, include_empty_sessions, folders).await
             };
             let deadline = std::time::Duration::from_secs(5);
             let (providers, native) =
@@ -337,6 +372,7 @@ impl PickerRuntimeInventory {
             }
         }
         Ok(PickerRecordsSnapshot {
+            managed_sessions: folders.coverage,
             native_live_coverage,
             records: combined.into_values().collect(),
             runtime_coverage,

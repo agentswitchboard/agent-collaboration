@@ -194,6 +194,7 @@ pub(crate) fn capture_record(
         machine_display_label: None,
         provenance: agent_session_inventory::sessions::SessionRowProvenance::LocalHomeCatalog,
         endpoint_label: None,
+        account: None,
         provider_state: None,
         native_background: None,
         native_peer: None,

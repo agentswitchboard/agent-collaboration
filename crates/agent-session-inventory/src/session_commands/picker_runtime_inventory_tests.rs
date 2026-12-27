@@ -85,7 +85,7 @@ async fn malformed_runtime_continuation_is_rejected_before_another_read() {
         ("sessions_list", malformed),
     ])
     .await;
-    let result = load_runtime_records(&mut client, &[], false).await;
+    let result = load_runtime_records(&mut client, &[], false, &Default::default()).await;
     assert!(
         matches!(
             result,
@@ -162,7 +162,9 @@ async fn paged_runtime_only_threads_include_metadata_and_blocked_status_without_
     ];
     let (mut client, peer) = connect_fixture(steps).await;
     // Act
-    let (_, rows) = load_runtime_records(&mut client, &[], false).await.unwrap();
+    let (_, rows) = load_runtime_records(&mut client, &[], false, &Default::default())
+        .await
+        .unwrap();
     let requests = peer.await.unwrap();
     // Assert
     assert_eq!(rows.len(), 2);
@@ -196,7 +198,7 @@ async fn runtime_picker_passes_the_empty_session_opt_in_to_inventory() {
     ])
     .await;
 
-    let (_, records) = load_runtime_records(&mut client, &[], true)
+    let (_, records) = load_runtime_records(&mut client, &[], true, &Default::default())
         .await
         .expect("explicitly opted-in inventory");
     let requests = peer.await.unwrap();
@@ -222,7 +224,11 @@ async fn replacement_during_refresh_discards_the_entire_runtime_result() {
     ])
     .await;
     // Act / Assert: no mixture of generations may become live picker state.
-    assert!(load_runtime_records(&mut client, &[], false).await.is_err());
+    assert!(
+        load_runtime_records(&mut client, &[], false, &Default::default())
+            .await
+            .is_err()
+    );
     peer.await.unwrap();
 }
 
@@ -233,7 +239,11 @@ async fn unavailable_endpoint_does_not_attempt_to_load_or_inspect_threads() {
     unavailable["endpoints"][0]["availability"] = json!({"state":"unprobed"});
     let (mut client, peer) = connect_fixture(vec![("endpoints_list", unavailable)]).await;
     // Act / Assert
-    assert!(load_runtime_records(&mut client, &[], false).await.is_err());
+    assert!(
+        load_runtime_records(&mut client, &[], false, &Default::default())
+            .await
+            .is_err()
+    );
     assert_eq!(peer.await.unwrap().len(), 1);
 }
 
@@ -261,7 +271,7 @@ async fn stored_metadata_is_preserved_while_runtime_status_is_refreshed() {
     ])
     .await;
     // Act
-    let (_, rows) = load_runtime_records(&mut client, &[stored], false)
+    let (_, rows) = load_runtime_records(&mut client, &[stored], false, &Default::default())
         .await
         .unwrap();
     peer.await.unwrap();
@@ -285,7 +295,7 @@ async fn unavailable_service_retains_remembered_rows_without_stale_active_claims
     let missing =
         std::env::temp_dir().join(format!("missing-picker-service-{}", std::process::id()));
     let snapshot = inventory
-        .refresh(Some(&missing), vec![], false)
+        .refresh(Some(&missing), vec![], false, &Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -368,7 +378,7 @@ async fn unavailable_service_clears_remembered_provider_state() {
     let missing =
         std::env::temp_dir().join(format!("missing-provider-picker-{}", std::process::id()));
     let snapshot = inventory
-        .refresh(Some(&missing), vec![], false)
+        .refresh(Some(&missing), vec![], false, &Default::default())
         .await
         .unwrap();
     assert_eq!(snapshot.records.len(), 1);
@@ -395,7 +405,10 @@ async fn local_picker_never_reuses_provider_rows() {
     let mut inventory = PickerRuntimeInventory {
         remembered: vec![provider],
     };
-    let snapshot = inventory.refresh(None, vec![codex], false).await.unwrap();
+    let snapshot = inventory
+        .refresh(None, vec![codex], false, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(snapshot.records.len(), 1);
     assert!(matches!(
         snapshot.records[0].identity,
@@ -414,7 +427,10 @@ async fn remembered_runtime_rows_refresh_age_labels_from_their_timestamps() {
         remembered: vec![row],
     };
 
-    let snapshot = inventory.refresh(None, vec![], false).await.unwrap();
+    let snapshot = inventory
+        .refresh(None, vec![], false, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(
         snapshot.runtime_coverage,
         crate::picker_runtime_status::PickerRuntimeCoverage::LocalOnly
@@ -463,3 +479,48 @@ fn hosted_display_attribution_is_separate_from_actual_runtime_observation() {
 
 #[path = "provider_picker_inventory_tests.rs"]
 mod provider_partitions;
+
+/// A session of a managed account runs on a server of its own, so its details name another
+/// generation than the endpoint. The Router says whose it is, and only that explains it.
+#[tokio::test]
+async fn a_loaded_session_of_an_account_gets_its_label_and_a_foreign_generation_ends_the_list() {
+    let of_account = json!({"serviceEpoch":EPOCH,"generation":7});
+    let mut details = inspected("managed");
+    details["generation"] = of_account.clone();
+    let folders = ManagedSessionFolders {
+        accounts: vec![collaboration_client::protocol::CodexAccountFolder {
+            codex_home: "/accounts/one".into(),
+            label: "work account".to_owned(),
+        }],
+        coverage: crate::picker_runtime_status::ManagedSessionCoverage::Complete,
+    };
+    let account = json!({"kind":"account","codexHome":"/accounts/one",
+        "socket":"/s/one.sock","generation":of_account});
+    let listed = || {
+        vec![
+            ("endpoints_list", inventory()),
+            (
+                "sessions_list",
+                page("managed", json!({"type":"idle"}), Value::Null),
+            ),
+            ("session_inspect", details.clone()),
+        ]
+    };
+    let mut steps = listed();
+    steps.push(("codex_session_server", account));
+    steps.push(("endpoints_list", inventory()));
+    let (mut client, peer) = connect_fixture(steps).await;
+    let rows = load_runtime_records(&mut client, &[], false, &folders).await;
+    let (_, rows) = rows.unwrap();
+    assert_eq!(rows[0].account.as_deref(), Some("work account"));
+    let asked = peer.await.unwrap();
+    assert_eq!(asked[3]["arguments"]["purpose"], "observe");
+
+    // The session is on the shared server, and that was replaced since the list began.
+    let mut steps = listed();
+    steps.push(("codex_session_server", json!({"kind":"shared"})));
+    let (mut client, peer) = connect_fixture(steps).await;
+    let replaced = load_runtime_records(&mut client, &[], false, &folders).await;
+    assert!(replaced.is_err());
+    peer.await.unwrap();
+}

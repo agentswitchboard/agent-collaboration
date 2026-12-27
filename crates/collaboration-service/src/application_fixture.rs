@@ -227,7 +227,9 @@ impl ApplicationFixture {
         let codex_inventory = crate::CodexSessionInventory::new(
             self.router_identity(),
             self.directory.clone(),
-            self.native_backend.clone(),
+            self.codex_servers
+                .clone()
+                .or_else(|| self.native_backend.clone().map(Into::into)),
         );
         let provider_inventory = crate::ProviderSessionInventory::new(
             self.router_identity(),

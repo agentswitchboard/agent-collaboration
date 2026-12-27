@@ -5,8 +5,12 @@ mod codex_project_trust;
 pub use codex_project_trust::{
     CodexHomeProjectTrust, CodexProjectTrustLookup, ProjectTrustAnswer, ProjectTrustMatchKind,
 };
+mod merged_thread_catalogs;
 mod stored_thread_catalog;
 mod stored_thread_query;
+pub use merged_thread_catalogs::{
+    MergedThread, MergedThreadCatalogs, MergedThreadPage, ThreadFolder,
+};
 pub use stored_thread_catalog::StoredThreadCatalog;
 pub use stored_thread_query::path_sql_values;
 pub use stored_thread_query::{
@@ -47,6 +51,7 @@ pub use native_session_launch::NativeWorkingDirectoryMetadata;
 pub use native_session_launch::ResumeModelChoice;
 pub use native_session_launch::SessionLaunch;
 pub use native_session_launch::SessionProfile;
+pub use native_session_launch::asks_for_other_thread_settings;
 pub use native_session_launch::caller_overrides;
 pub use native_session_launch::native_working_directory_metadata;
 pub use native_state_paths::CodexPaths;

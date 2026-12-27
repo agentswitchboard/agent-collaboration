@@ -214,6 +214,9 @@ fn render_structured_details(
             fields.push(field("Peer status:", format!("{:?}", peer.status), true));
         }
     }
+    if let Some(account) = &record.account {
+        fields.push(field("Codex account:", account.clone(), true));
+    }
     fields.push(field(
         "Working directory:",
         record.cwd.clone().unwrap_or_else(|| "-".to_owned()),

@@ -77,6 +77,7 @@ fn hosted_fork_stops_before_launch_when_the_profile_sets_a_permission_key() {
 #[test]
 fn hosted_selection_cannot_fall_back_to_a_local_process_for_resume_or_fork() {
     let selection = crate::sessions::SessionActionSelection {
+        account: None,
         identity: crate::sessions::SessionPickerIdentity::HostedCodex(
             serde_json::from_value(serde_json::json!({
                 "endpoint": {"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},

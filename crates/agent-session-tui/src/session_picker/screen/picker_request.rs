@@ -21,6 +21,7 @@ pub struct SessionsPickerRequest {
     pub native_arguments: Vec<std::ffi::OsString>,
     pub include_empty_sessions: bool,
     pub records: Vec<SessionPickerRecord>,
+    pub managed_sessions: agent_session_inventory::picker_runtime_status::ManagedSessionCoverage,
     pub router_registry: agent_session_inventory::sessions::RouterRegistryRead,
     pub machine_mode: crate::session_picker::PickerMachineSourceMode,
 }
@@ -47,6 +48,7 @@ impl Default for SessionsPickerRequest {
             native_arguments: Vec::new(),
             include_empty_sessions: false,
             records: Vec::new(),
+            managed_sessions: Default::default(),
             router_registry: agent_session_inventory::sessions::RouterRegistryRead::Missing,
             machine_mode: crate::session_picker::PickerMachineSourceMode::HostedDefault,
         }

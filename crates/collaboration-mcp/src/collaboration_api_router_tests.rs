@@ -416,9 +416,15 @@ async fn where_a_codex_session_runs_is_not_said_to_agents_nor_listed() {
     let refused = agents.call_tool("codex_session_server", request).await;
     assert_eq!(refused.is_error, Some(true));
     assert!(structured(&refused).to_string().contains("owner socket"));
+    // The accounts' folders come with what the owner calls the accounts.
+    let refused = agents.call_tool("codex_account_folders", json!({})).await;
+    assert_eq!(refused.is_error, Some(true));
+    assert!(structured(&refused).to_string().contains("owner socket"));
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
     let (_, listed) = agents.post_to(McpEndpoint::Session, &list).await;
-    assert!(!listed.to_string().contains("codex_session_server"));
+    for tool in ["codex_session_server", "codex_account_folders"] {
+        assert!(!listed.to_string().contains(tool), "{tool}");
+    }
     // How a Router says that it does not know a call. Clients take it for an older Router.
     let unknown = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":"no_such_tool","arguments":{}}});

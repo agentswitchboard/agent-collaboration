@@ -9,11 +9,12 @@ use crate::CliContext;
 use crate::session_environment::{codex_home, current_provider_for_picker, sessions_launch_target};
 use agent_session_inventory::picker_data_query::SessionsPickerRoot;
 use agent_session_inventory::sessions::{
-    ProcessSessionsCommandRunner, RouterRegistryRead, SessionActionSelection, SessionPickerRecord,
-    SessionRecord, SessionRecordQuery, SessionsCommand, SessionsCommandError,
-    SessionsCommandRunner, SessionsFormat, SessionsLaunchTarget, discover_repository_identity,
-    human_session_row, load_session_records, load_session_records_for_query_with_identity,
-    normalize_path, run_claude_sessions_command, validate_exact_uuid_session_id,
+    ManagedSessionFolders, ProcessSessionsCommandRunner, RouterRegistryRead,
+    SessionActionSelection, SessionPickerRecord, SessionRecord, SessionRecordQuery,
+    SessionsCommand, SessionsCommandError, SessionsCommandRunner, SessionsFormat,
+    SessionsLaunchTarget, discover_repository_identity, human_session_row, load_session_records,
+    load_session_records_for_query_with_identity, normalize_path, read_managed_session_folders,
+    run_claude_sessions_command, validate_exact_uuid_session_id,
 };
 use agent_session_inventory::{
     session_picker_record_loader::session_picker_record_loader,
@@ -124,14 +125,18 @@ fn resolve_resume_selector(
     } else {
         None
     };
-    runtime.block_on(
+    let home = codex_home(context)?;
+    runtime.block_on(async {
+        let folders = managed_folders(context, command.local).await;
         agent_session_inventory::sessions::session_resume_selector::resolve_session_resume_selector(
             command,
-            &codex_home(context)?,
+            &home,
             context.current_dir(),
             claude.as_ref(),
-        ),
-    )
+            &folders,
+        )
+        .await
+    })
 }
 
 fn run_session_listing<W: Write>(
@@ -156,49 +161,82 @@ fn run_id_session<W: Write>(
     if validate_exact_uuid_session_id(session_id).is_err() {
         return Err(SessionsCommandError::InvalidResumeSessionId);
     }
-    let model_choice = stored_model_choice_for_session(context, session_id);
+    let (model_choice, account) = stored_choices_for_session(context, session_id, command.local);
     if command.dry_run {
-        write_codex_resume_dry_run(
+        return write_codex_resume_dry_run(
             stdout,
             launch_target,
             &command.codex_args,
             session_id,
             &model_choice,
-        )?;
-        return Ok(());
+            account.as_deref(),
+        );
     }
     runner.run_codex_resume(
         &command.codex_args,
-        &SessionActionSelection::default_catalog(session_id.to_owned(), model_choice),
+        &SessionActionSelection::default_catalog(session_id.to_owned(), model_choice)
+            .on_account(account),
     )
 }
 
-/// Reads the model and reasoning effort one stored session last ran with.
+/// Reads the model and reasoning effort one stored session last ran with, and the managed
+/// account that it belongs to.
 ///
 /// A session that is no longer in the catalog resumes exactly as it did before.
-fn stored_model_choice_for_session(context: &CliContext, session_id: &str) -> ResumeModelChoice {
+fn stored_choices_for_session(
+    context: &CliContext,
+    session_id: &str,
+    local: bool,
+) -> (ResumeModelChoice, Option<String>) {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return ResumeModelChoice::default();
+        return Default::default();
     };
     let Ok(codex_home) = codex_home(context) else {
-        return ResumeModelChoice::default();
+        return Default::default();
     };
-    let records = runtime.block_on(load_session_records_for_query_with_identity(
-        SessionRecordQuery::for_session_id(session_id),
-        &codex_home,
-        context.current_dir(),
-        None,
-    ));
-    let Ok(records) = records else {
-        return ResumeModelChoice::default();
+    let loaded = runtime.block_on(async {
+        let folders = managed_folders(context, local).await;
+        load_session_records_for_query_with_identity(
+            SessionRecordQuery::for_session_id(session_id),
+            &codex_home,
+            context.current_dir(),
+            None,
+            &folders,
+        )
+        .await
+    });
+    let Ok(loaded) = loaded else {
+        return Default::default();
     };
+    let mut records = loaded.records.into_iter();
     records
-        .iter()
         .find(|record| record.session_id == session_id)
-        .map_or_else(ResumeModelChoice::default, stored_model_choice_from_record)
+        .map(|record| (stored_model_choice_from_record(&record), record.account))
+        .unwrap_or_default()
+}
+
+/// The accounts of this Mac's Router. The local mode asks no Router.
+async fn managed_folders(context: &CliContext, local: bool) -> ManagedSessionFolders {
+    let directory = crate::session_environment::collaboration_service_directory(context);
+    let directory = directory.ok().filter(|_| !local);
+    read_managed_session_folders(directory.as_deref()).await
+}
+
+/// The sessions of one command. What the list lacks goes to the person, not into the output.
+async fn listed_records(
+    command: SessionsCommand,
+    context: &CliContext,
+) -> Result<Vec<SessionRecord>, SessionsCommandError> {
+    let folders = managed_folders(context, command.local).await;
+    let home = codex_home(context)?;
+    let listed = load_session_records(command, &home, context.current_dir(), &folders).await?;
+    if let Some(notice) = listed.managed_sessions.notice() {
+        eprintln!("agent-sessions: {notice}");
+    }
+    Ok(listed.records)
 }
 
 fn write_sessions_json<W: Write>(
@@ -210,11 +248,7 @@ fn write_sessions_json<W: Write>(
         .enable_all()
         .build()
         .map_err(SessionsCommandError::Runtime)?;
-    let records = runtime.block_on(load_session_records(
-        command,
-        &codex_home(context)?,
-        context.current_dir(),
-    ))?;
+    let records = runtime.block_on(listed_records(command, context))?;
     serde_json::to_writer(&mut *stdout, &records).map_err(SessionsCommandError::Json)?;
     writeln!(stdout).map_err(SessionsCommandError::Stdout)?;
     Ok(())
@@ -229,11 +263,7 @@ fn write_sessions_table<W: Write>(
         .enable_all()
         .build()
         .map_err(SessionsCommandError::Runtime)?;
-    let records = runtime.block_on(load_session_records(
-        command,
-        &codex_home(context)?,
-        context.current_dir(),
-    ))?;
+    let records = runtime.block_on(listed_records(command, context))?;
     for (index, record) in records.iter().enumerate() {
         if index > 0 {
             writeln!(stdout).map_err(SessionsCommandError::Stdout)?;
@@ -260,12 +290,19 @@ fn run_interactive_session(
         .build()
         .map_err(SessionsCommandError::Runtime)?;
     let repository_identity = discover_repository_identity(context.current_dir());
-    let records = runtime.block_on(load_session_records_for_query_with_identity(
-        SessionRecordQuery::from_command(&command),
-        &codex_home(context)?,
-        context.current_dir(),
-        Some(repository_identity.clone()),
-    ))?;
+    let home = codex_home(context)?;
+    let loaded = runtime.block_on(async {
+        let local = matches!(launch_target, SessionsLaunchTarget::Local { .. });
+        let folders = managed_folders(context, local).await;
+        load_session_records_for_query_with_identity(
+            SessionRecordQuery::from_command(&command),
+            &home,
+            context.current_dir(),
+            Some(repository_identity.clone()),
+            &folders,
+        )
+        .await
+    })?;
     drop(runtime);
     let request = SessionsPickerRequest {
         root: picker_root,
@@ -295,7 +332,9 @@ fn run_interactive_session(
                 agent_session_tui::session_picker::PickerMachineSourceMode::LocalCodex
             }
         },
-        records: records
+        managed_sessions: loaded.managed_sessions,
+        records: loaded
+            .records
             .iter()
             .map(SessionPickerRecord::from_record)
             .collect(),
@@ -360,11 +399,7 @@ fn run_last_session<W: Write>(
         .enable_all()
         .build()
         .map_err(SessionsCommandError::Runtime)?;
-    let mut records = runtime.block_on(load_session_records(
-        command,
-        &codex_home(context)?,
-        context.current_dir(),
-    ))?;
+    let mut records = runtime.block_on(listed_records(command, context))?;
     let Some(record) = records.drain(..).next() else {
         return Err(SessionsCommandError::NoSessionsMatch);
     };
@@ -372,19 +407,20 @@ fn run_last_session<W: Write>(
     let model_choice = stored_model_choice_from_record(&record);
 
     if dry_run {
-        write_codex_resume_dry_run(
+        return write_codex_resume_dry_run(
             stdout,
             launch_target,
             &codex_args,
             &record.session_id,
             &model_choice,
-        )?;
-        return Ok(());
+            record.account.as_deref(),
+        );
     }
 
     runner.run_codex_resume(
         &codex_args,
-        &SessionActionSelection::default_catalog(record.session_id, model_choice),
+        &SessionActionSelection::default_catalog(record.session_id, model_choice)
+            .on_account(record.account),
     )
 }
 
@@ -418,7 +454,16 @@ fn write_codex_resume_dry_run<W: Write>(
     codex_args: &[OsString],
     session_id: &str,
     model_choice: &ResumeModelChoice,
+    account: Option<&str>,
 ) -> Result<(), SessionsCommandError> {
+    if let Some(account) = account {
+        // Asking for the server would start it, and a dry run starts nothing.
+        return writeln!(
+            stdout,
+            "codex --remote <the server of Codex account {account}> resume -- {session_id}"
+        )
+        .map_err(SessionsCommandError::Stdout);
+    }
     write!(stdout, "codex").map_err(SessionsCommandError::Stdout)?;
     write_codex_args(
         stdout,

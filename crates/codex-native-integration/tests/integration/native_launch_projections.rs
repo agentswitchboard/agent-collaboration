@@ -628,3 +628,44 @@ fn emitted_file_and_actual_argv_preserve_native_compaction_capability() {
         }
     }
 }
+
+/// The account's folder has no Router profile. A session there keeps the tools it was loaded
+/// with only while nothing else is asked for, so its own folder and model are not repeated.
+#[test]
+fn a_session_of_an_account_is_opened_without_profile_folder_and_model() {
+    use codex_native_integration::{ResumeModelChoice, SessionLaunch};
+    let text = |launch: SessionLaunch| -> Vec<String> {
+        let arguments = launch.arguments().into_iter();
+        arguments
+            .map(|argument| argument.into_string().unwrap())
+            .collect()
+    };
+    let socket = std::path::Path::new("/s/account.sock");
+    let given = ["--sandbox", "read-only", "--no-alt-screen"].map(std::ffi::OsString::from);
+    let resume = SessionLaunch::resume_on_account(socket, &given, "thread-one");
+    assert_eq!(
+        text(resume),
+        [
+            "--remote",
+            "unix:///s/account.sock",
+            "--no-alt-screen",
+            "resume",
+            "--",
+            "thread-one"
+        ]
+    );
+    let model = ResumeModelChoice::from_stored_values(Some("gpt-5.6-sol"), None);
+    let fork = SessionLaunch::fork_on_account(socket, &[], "thread-one", &model);
+    assert_eq!(
+        text(fork),
+        [
+            "--remote",
+            "unix:///s/account.sock",
+            "-c",
+            "model=\"gpt-5.6-sol\"",
+            "fork",
+            "--",
+            "thread-one"
+        ]
+    );
+}

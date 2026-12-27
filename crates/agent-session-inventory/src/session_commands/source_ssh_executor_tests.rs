@@ -345,3 +345,40 @@ async fn source_native_verified_connection_forwards_only_the_consumers_literal_r
     drop(backend);
     fixture.finish().await;
 }
+
+/// Only the shared Codex server is reached from another Mac. The refusal says where a managed
+/// session can be opened, and nothing is started to find that out.
+#[tokio::test]
+async fn a_managed_accounts_session_is_refused_to_another_mac() {
+    use crate::test_support::fake_api_support::{FakeCollaborationApi, FakeReply};
+    use serde_json::json;
+    const SERVICE: &str = "00000000-0000-4000-8000-000000000001";
+    let target: collaboration_client::protocol::SessionRef = serde_json::from_value(json!({
+        "endpoint":{"serviceId":SERVICE,"endpointId":"codex-local"},"sessionId":"managed"
+    }))
+    .unwrap();
+    for (server, refused) in [
+        (json!({"kind":"shared"}), None),
+        (
+            json!({"kind":"notRunning"}),
+            Some(SourceRejection::ManagedAccountSession),
+        ),
+        (
+            json!({"kind":"refused","reason":"unknown"}),
+            Some(SourceRejection::SessionUnavailable),
+        ),
+    ] {
+        let mut router =
+            FakeCollaborationApi::new(SERVICE, "00000000-0000-4000-8000-000000000002").unwrap();
+        let calls = router.serve(vec![FakeReply::Result(server)]);
+        let client = CollaborationClient::connect(router.directory(), "source", "0")
+            .await
+            .unwrap();
+        let answer = refuse_managed_session(&client, &target).await;
+        assert_eq!(answer.err(), refused);
+        let calls = calls.await.unwrap().unwrap();
+        assert_eq!(calls[0]["arguments"]["purpose"], "observe");
+    }
+    let reason = SourceRejection::ManagedAccountSession.to_string();
+    assert!(reason.contains("open it there"), "{reason}");
+}

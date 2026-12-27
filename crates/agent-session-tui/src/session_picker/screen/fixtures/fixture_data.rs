@@ -13,6 +13,7 @@ pub fn observed_records(
     records: Vec<SessionPickerRecord>,
 ) -> agent_session_inventory::picker_runtime_status::PickerRecordsSnapshot {
     agent_session_inventory::picker_runtime_status::PickerRecordsSnapshot {
+        managed_sessions: Default::default(),
         native_live_coverage: Vec::new(),
         records,
         runtime_coverage:
@@ -22,6 +23,7 @@ pub fn observed_records(
 
 pub fn picker_request() -> SessionsPickerRequest {
     SessionsPickerRequest {
+        managed_sessions: Default::default(),
         root: SessionsPickerRoot::Cwd,
         provider: SessionsProvider::Any,
         source: SessionsSource::Interactive,
@@ -82,6 +84,7 @@ pub fn picker_record(
         machine_display_label: None,
         provenance: agent_session_inventory::sessions::SessionRowProvenance::LocalHomeCatalog,
         endpoint_label: None,
+        account: None,
         provider_state: None,
         native_background: None,
         native_peer: None,

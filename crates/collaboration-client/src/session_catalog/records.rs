@@ -8,6 +8,9 @@ use super::repository::normalize_git_origin_url;
 #[derive(Clone, Debug, Serialize)]
 pub struct StoredSessionRecord {
     pub session_id: String,
+    /// What the owner calls the managed account whose session this is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     #[serde(skip)]
     pub rollout_path: Option<SessionHistorySource>,
     #[serde(skip_serializing_if = "Option::is_none")]
