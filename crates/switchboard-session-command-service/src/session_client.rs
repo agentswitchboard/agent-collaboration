@@ -1,6 +1,6 @@
 //! Ticket admission and hand-over for the version two session tools.
 use crate::{
-    SessionCommandService,
+    SessionCommandService, SessionFolder,
     command_core::{DRIVE, NotAdmitted, READ},
 };
 use std::sync::Arc;
@@ -77,24 +77,15 @@ impl SessionCommandService {
         )
         .is_some();
         let owner = core.agent.owns_machine(&admitted.person);
-        let mut answer = core
+        let open = !core
             .agent
-            .capabilities_for_client(&admitted.log_key, driver, owner)
+            .check_saved_state(&admitted.log_key, crate::SavedSessionCommand::Prompt)
+            .await
+            .is_err_and(not_open);
+        let answer = core
+            .agent
+            .capabilities_for_client(&admitted.log_key, driver, owner, open)
             .await;
-        if let Some(view) = &mut answer
-            && view.working_directory.is_some()
-            && core
-                .agent
-                .check_saved_state(&admitted.log_key, crate::SavedSessionCommand::Prompt)
-                .await
-                .is_err_and(not_open)
-        {
-            use switchboard_session_payloads::session_client::{ActionAvailability, ActionReason};
-            let closed = ActionAvailability::No(ActionReason::NotOpen);
-            view.can.change_settings = closed;
-            view.can.attach = closed;
-            view.can.compact = closed;
-        }
         self.client_reply(admitted.fence, answer)
     }
 }
@@ -122,17 +113,28 @@ impl SessionCommandService {
             ));
         };
         let mut folders = Vec::new();
-        let mut folders_truncated = keys.len() == 200;
+        let mut unreadable = 0;
+        let candidates = keys.len();
+        let mut folders_truncated = candidates == 200;
         for key in keys {
-            if let Some(folder) = core.agent.working_directory(&key).await
-                && !folders.contains(&folder)
-            {
+            let folder = match core.agent.working_directory(&key).await {
+                SessionFolder::Available(folder) => folder,
+                SessionFolder::Missing => continue,
+                SessionFolder::StoreUnavailable => {
+                    unreadable += 1;
+                    continue;
+                }
+            };
+            if !folders.contains(&folder) {
                 if folders.len() == 50 {
                     folders_truncated = true;
                     break;
                 }
                 folders.push(folder);
             }
+        }
+        if unreadable > 0 && unreadable == candidates {
+            return self.client_reply(fence, None);
         }
         let agents = core.agent.start_agents().await;
         self.client_reply(
@@ -171,7 +173,11 @@ impl SessionCommandService {
         if !core.gate.holds(&admitted.fence) {
             return denied(NotAdmitted::Refused);
         }
-        let Some(view) = core.agent.capabilities_for_client(key, true, true).await else {
+        let Some(view) = core
+            .agent
+            .capabilities_for_client(key, true, true, true)
+            .await
+        else {
             return denied(NotAdmitted::Unavailable(
                 UnavailableReason::StoreUnavailable,
             ));
@@ -188,7 +194,7 @@ impl SessionCommandService {
         } else {
             ClientSetting::Mode
         };
-        if view.agent_program == AgentProgram::Codex && view.working_directory.is_none() {
+        if view.agent_program == AgentProgram::Codex {
             result.refused = Some(SettingRefusal {
                 setting: first,
                 reason: SettingReason::NotOffered,
@@ -212,11 +218,10 @@ impl SessionCommandService {
                     detail: "Could not read this session's saved state.".into(),
                 }
             });
-        } else if view.agent_program != AgentProgram::Codex
-            && request
-                .mode
-                .as_deref()
-                .is_some_and(|mode| core.agent.needs_approval(key, mode))
+        } else if request
+            .mode
+            .as_deref()
+            .is_some_and(|mode| core.agent.needs_approval(key, mode))
         {
             result.refused = Some(SettingRefusal {
                 setting: ClientSetting::Mode,
@@ -229,28 +234,24 @@ impl SessionCommandService {
                 (ClientSetting::Effort, request.effort),
                 (ClientSetting::Mode, request.mode),
             ];
-            if let Some((first, _)) = changes.iter().find(|(_, value)| value.is_some()) {
+            if changes.iter().any(|(_, value)| value.is_some()) {
                 if !core.gate.holds(&admitted.fence) {
                     return denied(NotAdmitted::Refused);
                 }
-                if view.agent_program == AgentProgram::Codex {
-                    result.refused = Some(SettingRefusal {
-                        setting: *first,
-                        reason: SettingReason::NotOffered,
-                        detail: "The Router has no catalogue for Codex.".into(),
-                    });
-                } else if view.state == AgentLoadState::NotLoaded {
+                if view.state == AgentLoadState::NotLoaded {
                     if matches!(
                         core.agent.restore_session(key).await,
                         crate::RestoreOutcome::Restored
-                    ) && let Some(loaded) =
-                        core.agent.capabilities_for_client(key, true, true).await
+                    ) && let Some(loaded) = core
+                        .agent
+                        .capabilities_for_client(key, true, true, true)
+                        .await
                         && loaded.state == AgentLoadState::Loaded
                     {
                         result.current = loaded.current;
                     } else {
                         result.refused = Some(SettingRefusal {
-                            setting: *first,
+                            setting: first,
                             reason: SettingReason::NotKnown,
                             detail: "Could not load this session.".into(),
                         });
@@ -300,24 +301,15 @@ impl SessionCommandService {
                             ClientSetting::Effort => (&mut result.applied.effort, &current.effort),
                             ClientSetting::Mode => (&mut result.applied.mode, &current.mode),
                         };
-                        if confirmed
-                            .as_ref()
-                            .is_some_and(|observed| observed != &value)
-                        {
-                            result.refused = Some(SettingRefusal {
-                                setting,
-                                reason: SettingReason::AgentRefused,
-                                detail: "The agent reported a different value.".into(),
-                            });
-                        } else {
-                            *applied = Some(value);
-                        }
+                        *applied = Some(confirmed.clone().unwrap_or(value));
                         result.current = current;
                     }
                     Err(refusal) => {
                         result.refused = Some(refusal);
-                        if let Some(view) =
-                            core.agent.capabilities_for_client(key, true, true).await
+                        if let Some(view) = core
+                            .agent
+                            .capabilities_for_client(key, true, true, true)
+                            .await
                         {
                             result.current = view.current;
                         }
@@ -353,13 +345,17 @@ impl SessionCommandService {
         let lease = self
             .searches
             .start((admitted.log_key.clone(), admitted.person));
-        let Some(folder) = core.agent.working_directory(&admitted.log_key).await else {
-            return self.client_reply(
-                admitted.fence,
-                Some(FileResults::Refused {
-                    refused: FileRefusal::FolderMissing,
-                }),
-            );
+        let folder = match core.agent.working_directory(&admitted.log_key).await {
+            SessionFolder::Available(folder) => folder,
+            SessionFolder::Missing => {
+                return self.client_reply(
+                    admitted.fence,
+                    Some(FileResults::Refused {
+                        refused: FileRefusal::FolderMissing,
+                    }),
+                );
+            }
+            SessionFolder::StoreUnavailable => return self.client_reply(admitted.fence, None),
         };
         if !core.gate.holds(&admitted.fence) {
             return denied(NotAdmitted::Refused);

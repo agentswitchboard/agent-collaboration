@@ -78,6 +78,26 @@ async fn attachment_queries_seek_past_other_sessions() {
     for n in [100, 5000] {
         let (_dir, mut store, key) = store_with_session("cost").await;
         let log = store.head(&key).await.unwrap().unwrap().session_log_id;
+        let orphan = store.ids().mint_text(AT_MS);
+        let CommandEvent::Queued { mut receipt, .. } = queued_command(1) else {
+            panic!("queue receipt")
+        };
+        let ReceiptAction::Prompt { prompt } = &mut receipt.action else {
+            panic!("prompt")
+        };
+        prompt.verb = crate::PromptVerb::Start { auto: true };
+        let events = vec![
+            command_event(&store, &orphan, CommandEvent::Received { receipt }),
+            command_event(
+                &store,
+                &orphan,
+                CommandEvent::Claimed {
+                    turn_id: None,
+                    admission_id: store.ids().mint_text(AT_MS),
+                },
+            ),
+        ];
+        crate::session_log_test_support::save_commands(&mut store, &key, events).await;
         let db = store.connection.get().await.unwrap();
         sqlx::query("INSERT INTO session_headers(session_log_id,session_key,current_history_id,created_at,updated_at) VALUES('019abcde-f001-7a23-8b45-6789abcdef29','other','019abcde-f001-7a23-8b45-6789abcdef30',0,0)").execute(&mut *db).await.unwrap();
         sqlx::query("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<?)
@@ -175,11 +195,21 @@ async fn attachment_queries_seek_past_other_sessions() {
                 .unwrap()
                 .is_some()
         );
+        let db = store.connection.get().await.unwrap();
+        let before_recovery = steps.load(Ordering::Relaxed);
+        let claims =
+            sqlx::query_as::<_, (String, String)>(crate::restart_recovery::RECOVER_CLAIMS_SQL)
+                .fetch_all(&mut *db)
+                .await
+                .unwrap();
+        let recovery = steps.load(Ordering::Relaxed) - before_recovery;
+        assert_eq!(claims, vec![(log.clone(), orphan)]);
+        assert!(recovery > 0);
+        eprintln!("unrelated files {n}, recovery steps {recovery}");
         let pull = CommandEvent::EntryChanged {
             target_request_id: id.parse().unwrap(),
             change: WaitingEntryChange::PulledBack,
         };
-        let db = store.connection.get().await.unwrap();
         project_command(db, &log, &id, &pull, AT_MS).await.unwrap();
         let file = store
             .prompt_attachment(&key, &sender, &row.id, None, AT_MS)

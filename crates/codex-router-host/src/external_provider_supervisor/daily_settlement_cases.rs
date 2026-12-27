@@ -545,7 +545,7 @@ impl Case<'_> {
             );
             let view = self
                 .adapter
-                .capabilities_for_client(&native, true, true)
+                .capabilities_for_client(&native, true, true, true)
                 .await
                 .unwrap();
             assert!(view.working_directory.is_none());
@@ -553,7 +553,24 @@ impl Case<'_> {
                 view.agent_program,
                 switchboard_session_payloads::session_client::AgentProgram::Codex
             );
-            assert!(self.adapter.working_directory(&native).await.is_none());
+            assert_eq!(
+                self.adapter.working_directory(&native).await,
+                switchboard_session_command_service::SessionFolder::Missing
+            );
+            use switchboard_session_payloads::session_client::{ActionAvailability, ActionReason};
+            for (driver, owner, reason) in [
+                (false, true, ActionReason::NotDriver),
+                (true, false, ActionReason::NotOwner),
+            ] {
+                let view = self
+                    .adapter
+                    .capabilities_for_client(&native, driver, owner, true)
+                    .await
+                    .unwrap();
+                for action in [view.can.change_settings, view.can.find_files, view.can.fork] {
+                    assert_eq!(action, ActionAvailability::No(reason));
+                }
+            }
         }
         let start = ConversationCreateRequest {
             operation_id: OperationId::generate(),

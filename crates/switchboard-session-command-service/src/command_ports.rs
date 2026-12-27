@@ -252,6 +252,13 @@ pub enum SavedAdmission {
     CompletingArchive,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum SessionFolder {
+    Available(String),
+    Missing,
+    StoreUnavailable,
+}
+
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
     fn attachment_limits<'a>(
@@ -259,7 +266,7 @@ pub trait CommandAgentPort: Send + Sync {
         key: &'a SessionLogKey,
     ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
         Box::pin(async move {
-            self.capabilities_for_client(key, true, false)
+            self.capabilities_for_client(key, true, false, true)
                 .await
                 .filter(|v| {
                     v.state == switchboard_session_payloads::session_client::AgentLoadState::Loaded
@@ -308,11 +315,8 @@ pub trait CommandAgentPort: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
-    fn working_directory<'a>(
-        &'a self,
-        _session: &'a SessionLogKey,
-    ) -> PortCall<'a, Option<String>> {
-        Box::pin(async { None })
+    fn working_directory<'a>(&'a self, _session: &'a SessionLogKey) -> PortCall<'a, SessionFolder> {
+        Box::pin(async { SessionFolder::Missing })
     }
 
     fn owns_machine(&self, _person: &PersonId) -> bool {
@@ -324,6 +328,7 @@ pub trait CommandAgentPort: Send + Sync {
         _session: &'a SessionLogKey,
         _driver: bool,
         _owner: bool,
+        _open: bool,
     ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
         Box::pin(async { None })
     }

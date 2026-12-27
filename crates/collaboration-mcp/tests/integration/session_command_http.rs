@@ -495,7 +495,41 @@ async fn settings_load_an_idle_saved_session_but_codex_stays_unloaded() {
 }
 
 #[tokio::test]
-async fn accepted_mode_and_reported_mode_are_separate() {
+async fn a_folder_store_error_is_not_an_absent_folder() {
+    use crate::read_ticket_fixture::workspace;
+    use switchboard_session_payloads::{CommandRefusalCode, session_client::AgentProgram};
+    let rig = CommandRig::with_saved_state(
+        ReadTicketFixture::synced(1),
+        Some(1),
+        Some(AgentProgram::Claude),
+        Some(CommandRefusalCode::RecordingBehind),
+    )
+    .await;
+    let owner = [ticket(&ReadTicketFixture::ticket_granting(
+        OWNER,
+        1,
+        WorkspacePermissions::ReadWrite,
+    ))];
+    for (tool, args) in [
+        (
+            "session_files_find",
+            json!({"address":rig.session.address(),"readVersion":2,"kind":"any","limit":50,"query":"a"}),
+        ),
+        (
+            "session_start_options",
+            json!({"workspaceId":workspace(1),"readVersion":2}),
+        ),
+    ] {
+        assert_eq!(
+            rig.call(tool, &args, &owner).await.2,
+            json!({"kind":"unavailable","reason":"storeUnavailable"}),
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn successful_mode_uses_the_reported_value_or_the_request_if_silent() {
     let rig = CommandRig::open(ReadTicketFixture::synced(1), Some(1)).await;
     let owner = [ticket(&ReadTicketFixture::ticket_granting(
         OWNER,
@@ -516,9 +550,9 @@ async fn accepted_mode_and_reported_mode_are_separate() {
         json!({"applied":{"mode":"silent"},"current":{}})
     );
     let other = change("other").await;
-    assert_eq!(other["applied"], json!({}));
+    assert_eq!(other["applied"], json!({"mode":"reported"}));
     assert_eq!(other["current"]["mode"], "reported");
-    assert_eq!(other["refused"]["reason"], "agentRefused");
+    assert!(other.get("refused").is_none(), "{other}");
     assert_eq!(change("unknown").await["refused"]["reason"], "notKnown");
 }
 

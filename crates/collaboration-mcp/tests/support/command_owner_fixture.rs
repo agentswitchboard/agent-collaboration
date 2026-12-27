@@ -10,7 +10,7 @@ use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
     CentralSessionCommandPort, CommandAgentPort, CommandLimits, CommandServiceParts, ForkOutcome,
     ForkedChild, NoCommandSteps, PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService,
-    StopOutcome,
+    SessionFolder, StopOutcome,
 };
 use switchboard_session_events::SessionLogKey;
 use switchboard_session_payloads::{ItemId, TurnId};
@@ -74,17 +74,23 @@ impl CommandAgentPort for AgentWithRunningTurn {
         _: &'a SessionLogKey,
         driver: bool,
         owner: bool,
+        open: bool,
     ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
         use switchboard_session_calls::session_client::*;
         Box::pin(async move {
-            let can = if self.program == AgentProgram::Codex {
-                ActionAvailability::No(ActionReason::NoCatalogue)
-            } else if !driver {
-                ActionAvailability::No(ActionReason::NotDriver)
-            } else if !owner {
-                ActionAvailability::No(ActionReason::NotOwner)
-            } else {
-                ActionAvailability::Yes(Confirmed)
+            let can = |owner_only: bool, needs_open: bool, codex: ActionReason| {
+                let reason = if !driver {
+                    ActionReason::NotDriver
+                } else if owner_only && !owner {
+                    ActionReason::NotOwner
+                } else if self.program == AgentProgram::Codex {
+                    codex
+                } else if needs_open && !open {
+                    ActionReason::NotOpen
+                } else {
+                    return ActionAvailability::Yes(Confirmed);
+                };
+                ActionAvailability::No(reason)
             };
             Some(SessionCapabilities {
                 agent_program: self.program,
@@ -111,20 +117,28 @@ impl CommandAgentPort for AgentWithRunningTurn {
                     max_count: 32,
                 },
                 can: SessionActions {
-                    change_settings: can,
-                    fork: can,
-                    compact: can,
-                    attach: can,
-                    find_files: can,
+                    change_settings: can(true, true, ActionReason::NoCatalogue),
+                    fork: can(true, false, ActionReason::AgentCannot),
+                    compact: can(false, true, ActionReason::AgentCannot),
+                    attach: can(false, true, ActionReason::AgentCannot),
+                    find_files: can(true, false, ActionReason::AgentCannot),
                 },
             })
         })
     }
 
-    fn working_directory<'a>(&'a self, _: &'a SessionLogKey) -> PortCall<'a, Option<String>> {
+    fn working_directory<'a>(&'a self, _: &'a SessionLogKey) -> PortCall<'a, SessionFolder> {
         Box::pin(async move {
-            (self.program != switchboard_session_calls::session_client::AgentProgram::Codex)
-                .then(|| "/work".to_owned())
+            if self.refusal
+                == Some(switchboard_session_payloads::CommandRefusalCode::RecordingBehind)
+            {
+                SessionFolder::StoreUnavailable
+            } else if self.program == switchboard_session_calls::session_client::AgentProgram::Codex
+            {
+                SessionFolder::Missing
+            } else {
+                SessionFolder::Available("/work".into())
+            }
         })
     }
 

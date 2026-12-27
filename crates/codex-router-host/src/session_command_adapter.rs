@@ -18,7 +18,8 @@ use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CommandAgentPort, CommandSender,
-    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
+    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, SessionFolder,
+    StopOutcome, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
@@ -249,14 +250,17 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         Box::pin(std::future::ready(self.supervisor.client_start_agents()))
     }
 
-    fn working_directory<'a>(&'a self, session: &'a SessionLogKey) -> PortCall<'a, Option<String>> {
+    fn working_directory<'a>(&'a self, session: &'a SessionLogKey) -> PortCall<'a, SessionFolder> {
         Box::pin(async move {
-            let target = provider_session(session)?;
+            let Some(target) = provider_session(session) else {
+                return SessionFolder::Missing;
+            };
             match self.store.session_record(&target).await {
-                Ok(record) => record.map(|row| String::from(row.working_directory)),
+                Ok(Some(row)) => SessionFolder::Available(String::from(row.working_directory)),
+                Ok(None) => SessionFolder::Missing,
                 Err(_) => {
                     tracing::warn!("session folder could not be read");
-                    None
+                    SessionFolder::StoreUnavailable
                 }
             }
         })
@@ -280,17 +284,19 @@ impl CommandAgentPort for HostSessionCommandAdapter {
         session: &'a SessionLogKey,
         driver: bool,
         owner: bool,
+        open: bool,
     ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::SessionCapabilities>>
     {
         Box::pin(async move {
             let target = provider_session(session)?;
             let Some(record) = self.store.session_record(&target).await.ok()? else {
+                use switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor as Controller;
                 return self
                     .is_codex_session(session)
-                    .then(switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor::native_codex_capabilities);
+                    .then(|| Controller::native_codex_capabilities(driver, owner, open));
             };
             self.supervisor
-                .client_capabilities(record, driver, owner)
+                .client_capabilities(record, driver, owner, open)
                 .await
         })
     }

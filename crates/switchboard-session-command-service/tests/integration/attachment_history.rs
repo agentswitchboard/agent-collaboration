@@ -278,6 +278,43 @@ async fn fixed_attachment_histories() {
 mod sequence;
 
 #[tokio::test]
+async fn revocation_after_restore_prevents_opening_an_upload_stage() {
+    use crate::support::made_up_agent::CallHold;
+    use switchboard_session_command_service::RestoreOutcome;
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("revoked-upload", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    rig.agent.set_loaded(false);
+    rig.agent.set_restore(RestoreOutcome::Restored);
+    let hold = std::sync::Arc::new(CallHold::default());
+    *rig.agent
+        .attachment_limits_hold
+        .lock()
+        .expect("limits hold") = Some(hold.clone());
+    let manifest = begin_image(&rig, &session);
+    {
+        let begin = rig.service.begin_stage(&sender, manifest);
+        tokio::pin!(begin);
+        tokio::select! {
+            () = hold.arrived() => {},
+            reply = &mut begin => panic!("answered before limits {reply:?}"),
+        }
+        assert_eq!(rig.agent.call_count(), 1, "restore must have finished");
+        rig.gate.advance_workspace_auth_epoch(&person(1), &w, 2);
+        hold.release();
+        assert!(matches!(
+            begin.await,
+            StageResponse::Command {
+                response: CommandResponse::Refused
+            }
+        ));
+    }
+    assert_eq!(rig.agent.call_count(), 1);
+    rig.close().await;
+}
+
+#[tokio::test]
 async fn only_new_authorized_uploads_restore_history() {
     use crate::support::command_rig::reader;
     use switchboard_session_command_service::RestoreOutcome;

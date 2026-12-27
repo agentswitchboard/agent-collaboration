@@ -100,6 +100,7 @@ pub struct MadeUpAgent {
     pub fork_hold: Mutex<Option<Arc<CallHold>>>,
     pub placement_hold: Mutex<Option<Arc<CallHold>>>,
     pub restore_hold: Mutex<Option<Arc<CallHold>>>,
+    pub attachment_limits_hold: Mutex<Option<Arc<CallHold>>>,
     script: Mutex<AgentScript>,
     /// A hold the next live-state read waits on, so the command making it stays in flight
     /// under its session's owner until the test releases it.
@@ -159,6 +160,7 @@ impl MadeUpAgent {
             fork_hold: Mutex::default(),
             placement_hold: Mutex::new(None),
             restore_hold: Mutex::new(None),
+            attachment_limits_hold: Mutex::new(None),
         }
     }
 
@@ -406,11 +408,21 @@ impl CommandAgentPort for MadeUpAgent {
         &'a self,
         _: &'a SessionLogKey,
     ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
-        let script = self.script();
-        ready(if script.loaded {
-            script.attachment_limits.clone()
-        } else {
-            None
+        let hold = self
+            .attachment_limits_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+            let script = self.script();
+            if script.loaded {
+                script.attachment_limits.clone()
+            } else {
+                None
+            }
         })
     }
     fn compact_session<'a>(

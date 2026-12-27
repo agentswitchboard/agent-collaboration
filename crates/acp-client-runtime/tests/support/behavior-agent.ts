@@ -7,7 +7,13 @@ import { listenForHeldRelease } from "../../../../verification/fixtures/held-rel
 import { requireArgument } from "../../../../verification/fixtures/acp-stdio.ts";
 const receipt = requireArgument(2);
 const compactCase = process.argv[3] ?? "manual";
-const clientOffers = compactCase === "client-offers";
+const autoFallback =
+  compactCase === "claude-offers"
+    ? "acceptEdits"
+    : compactCase === "antigravity-offers"
+      ? "default"
+      : undefined;
+const clientOffers = compactCase === "client-offers" || autoFallback !== undefined;
 const dailyCommands = clientOffers || compactCase === "daily-commands";
 const lifecycleProfile = compactCase === "lifecycle" || dailyCommands;
 const primaryEnter = [
@@ -164,7 +170,8 @@ function savePrimaryEnterState(): void {
     );
 }
 let updatedCatalogue = false;
-let clientMode = "agent";
+let clientMode = autoFallback ?? "agent";
+const offeredModes = autoFallback ? ["auto", "plan", autoFallback] : ["agent", "ask", "plan"];
 function settingsOptions(): unknown[] {
   return [
     {
@@ -188,9 +195,11 @@ function settingsOptions(): unknown[] {
       currentValue: currentEffort,
       options: (compactCase === "primary-enter-select" && currentModel === "new"
         ? ["low"]
-        : primaryEnter || currentModel === "new" || (clientOffers && updatedCatalogue)
-          ? ["low", "high"]
-          : ["low"]
+        : clientOffers && currentModel === "new"
+          ? ["low", "medium", "high"]
+          : primaryEnter || currentModel === "new" || (clientOffers && currentEffort === "high")
+            ? ["low", "high"]
+            : ["low"]
       ).map((value) => ({
         value,
         name: value,
@@ -204,7 +213,7 @@ function settingsOptions(): unknown[] {
             category: "mode",
             type: "select",
             currentValue: clientMode,
-            options: ["agent", "ask", "plan"].map((value) => ({ value, name: value })),
+            options: offeredModes.map((value) => ({ value, name: value })),
           },
         ]
       : []),
@@ -424,7 +433,7 @@ for (;;) {
     savePrimaryEnterState();
     agent.respond(request, {
       sessionId,
-      ...(dailyCommands
+      ...(dailyCommands && autoFallback === undefined
         ? {
             modes: {
               currentModeId: "plan",
@@ -460,10 +469,11 @@ for (;;) {
       continue;
     }
     if (clientOffers && configId === "mode" && typeof value === "string") {
-      clientMode = value === "plan" ? "ask" : value;
+      if (autoFallback !== undefined) clientMode = value === "auto" ? autoFallback : value;
+      else clientMode = value === "plan" ? "ask" : value;
     } else if (clientOffers && configId === "model" && value === "redirect") {
       currentModel = "new";
-      currentEffort = "low";
+      currentEffort = "medium";
     } else if (clientOffers && configId === "effort" && value === "high") {
       currentEffort = "low";
     } else if (configId === "model" && (value === "old" || value === "new")) {
@@ -489,6 +499,15 @@ for (;;) {
     const text = field(first, "text");
     if (clientOffers && text === "refresh client catalogue") {
       updatedCatalogue = true;
+      publishUpdate(
+        { sessionUpdate: "config_option_update", configOptions: settingsOptions() },
+        sessionId,
+      );
+    }
+    if (clientOffers && text === "agent changes all three settings") {
+      currentModel = "old";
+      currentEffort = "high";
+      clientMode = "agent";
       publishUpdate(
         { sessionUpdate: "config_option_update", configOptions: settingsOptions() },
         sessionId,

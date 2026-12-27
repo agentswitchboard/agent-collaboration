@@ -237,6 +237,71 @@ impl V10Stack {
         stack
     }
 
+    pub(super) async fn start_mode_offers(endpoint: &str) -> Self {
+        use codex_router_host::{ExternalProviderLaunchBinding, ExternalProviderStartup};
+        if endpoint == "cursor-local" {
+            return Self::start_client_offers().await;
+        }
+        let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
+        let mut stack =
+            Self::prepare_sessions(Exposure::LoopbackOnly, StackSessions::DailyCommands, clock)
+                .await;
+        let arguments = |profile: &str| {
+            vec![
+                BEHAVIOR_AGENT.to_owned(),
+                stack.work_directory().join(profile).display().to_string(),
+                profile.to_owned(),
+            ]
+        };
+        let node = PathBuf::from("node");
+        let binding = match endpoint {
+            "claude-local" => {
+                let mut binding =
+                    ExternalProviderLaunchBinding::claude(node, arguments("claude-offers"))
+                        .expect("scripted Claude");
+                codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+                    &stack.router_root,
+                    &mut binding.launch.environment,
+                )
+                .expect("test-owned global Claude executable");
+                binding
+            }
+            "antigravity-local" => {
+                let mut binding = ExternalProviderLaunchBinding::antigravity(
+                    node,
+                    arguments("antigravity-offers"),
+                )
+                .expect("scripted Antigravity")
+                .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                    executable: PathBuf::from("/fixture/bin/codex-router"),
+                    arguments: vec!["mcp-stdio-bridge".to_owned()],
+                });
+                binding
+                    .register_fixture_profile(
+                        &stack.router_root,
+                        uuid::Uuid::from_u128(0x00000000000070008000000000000001),
+                    )
+                    .await
+                    .expect("enroll the fixture profile");
+                binding
+            }
+            _ => panic!("unknown adapter {endpoint}"),
+        };
+        let (ticket_ready, ready) = watch::channel(false);
+        stack.ticket_ready = ready;
+        let fixture = observed_message_system_fixture(
+            Arc::clone(&stack.enrolled),
+            stack.link.clone(),
+            stack.clock.clone(),
+            ticket_ready,
+        );
+        let providers = vec![ExternalProviderStartup::Launch(binding)];
+        stack
+            .start_configured(fixture, providers, stack.clock.clone())
+            .await;
+        stack
+    }
+
     async fn start_with_sessions(exposure: Exposure, sessions: StackSessions) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
         let mut stack = Self::prepare_sessions(exposure, sessions, clock).await;

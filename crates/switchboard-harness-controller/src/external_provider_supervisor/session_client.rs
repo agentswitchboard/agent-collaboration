@@ -65,44 +65,46 @@ fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode
     (models, modes)
 }
 
-fn actions(
-    driver: bool,
-    owner: bool,
+struct ActionFacts {
     program: AgentProgram,
+    open: bool,
+    has_record: bool,
     state: AgentLoadState,
-    capabilities: Option<&session_event_model::CapabilityReport>,
-    compact: bool,
-    attach: bool,
-) -> SessionActions {
+    fork: Option<bool>,
+    compact: Option<bool>,
+    attach: Option<bool>,
+}
+
+fn actions(driver: bool, owner: bool, facts: ActionFacts) -> SessionActions {
     use ActionAvailability::{No, Yes};
-    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOwner};
-    let available = |owner_only: bool, reason: Option<ActionReason>| {
+    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner};
+    let codex = facts.program == AgentProgram::Codex;
+    let available = |owner_only: bool, needs_open: bool, reason: Option<ActionReason>| {
         if !driver {
             No(NotDriver)
         } else if owner_only && !owner {
             No(NotOwner)
+        } else if needs_open && !facts.open && !codex {
+            No(NotOpen)
         } else {
             reason.map_or(Yes(Confirmed), No)
         }
     };
-    let live = |supported: bool| {
-        if program == AgentProgram::Codex {
+    let live = |support: Option<bool>| {
+        if codex || support == Some(false) {
             Some(AgentCannot)
-        } else if state == AgentLoadState::NotLoaded {
+        } else if facts.state == AgentLoadState::NotLoaded {
             Some(NotLoaded)
         } else {
-            (!supported).then_some(AgentCannot)
+            (support != Some(true)).then_some(AgentCannot)
         }
     };
     SessionActions {
-        change_settings: available(
-            true,
-            (program == AgentProgram::Codex).then_some(NoCatalogue),
-        ),
-        find_files: available(true, None),
-        fork: available(true, live(capabilities.is_some_and(|c| c.fork))),
-        compact: available(false, live(compact)),
-        attach: available(false, live(attach)),
+        change_settings: available(true, true, codex.then_some(NoCatalogue)),
+        find_files: available(true, false, (!facts.has_record).then_some(AgentCannot)),
+        fork: available(true, false, live(facts.fork)),
+        compact: available(false, true, live(facts.compact)),
+        attach: available(false, true, live(facts.attach)),
     }
 }
 
@@ -141,8 +143,7 @@ impl ExternalProviderSupervisor {
     }
 
     #[must_use]
-    pub fn native_codex_capabilities() -> SessionCapabilities {
-        let cannot = ActionAvailability::No(ActionReason::AgentCannot);
+    pub fn native_codex_capabilities(driver: bool, owner: bool, open: bool) -> SessionCapabilities {
         SessionCapabilities {
             agent_program: AgentProgram::Codex,
             state: AgentLoadState::NotLoaded,
@@ -155,13 +156,19 @@ impl ExternalProviderSupervisor {
             commands: vec![],
             skills_note: None,
             attachments: attachment_limits(None),
-            can: SessionActions {
-                change_settings: ActionAvailability::No(ActionReason::NoCatalogue),
-                compact: cannot,
-                attach: cannot,
-                find_files: cannot,
-                fork: cannot,
-            },
+            can: actions(
+                driver,
+                owner,
+                ActionFacts {
+                    program: AgentProgram::Codex,
+                    open,
+                    has_record: false,
+                    state: AgentLoadState::NotLoaded,
+                    fork: None,
+                    compact: None,
+                    attach: None,
+                },
+            ),
         }
     }
 
@@ -170,6 +177,7 @@ impl ExternalProviderSupervisor {
         record: ProviderSessionRecord,
         driver: bool,
         owner: bool,
+        open: bool,
     ) -> Option<SessionCapabilities> {
         let target = &record.target;
         let agent_program = program(&target.endpoint)?;
@@ -249,11 +257,15 @@ impl ExternalProviderSupervisor {
         let can = actions(
             driver,
             owner,
-            agent_program,
-            state,
-            report,
-            compact,
-            !attachments.media_types.is_empty(),
+            ActionFacts {
+                program: agent_program,
+                open,
+                has_record: true,
+                state,
+                fork: report.map(|c| c.fork),
+                compact: snapshot.as_ref().map(|_| compact),
+                attach: report.map(|_| !attachments.media_types.is_empty()),
+            },
         );
         Some(SessionCapabilities {
             agent_program,

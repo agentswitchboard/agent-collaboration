@@ -599,6 +599,8 @@ async fn client_catalogue_changes_refusals_and_closed_state_cross_the_acp_wire()
     let updated = call("session_start_options", options.clone()).await;
     assert_eq!(live["models"][2]["id"], "redirect", "{live}");
     assert_eq!(models(&updated), live["models"]);
+    assert_eq!(live["current"]["effort"], "low", "{live}");
+    assert_eq!(live["models"][0]["efforts"], json!(["low"]), "{live}");
     for (changes, field, actual) in [
         (
             json!({"model":"redirect","effort":"high","mode":"plan"}),
@@ -617,13 +619,36 @@ async fn client_catalogue_changes_refusals_and_closed_state_cross_the_acp_wire()
         assert_eq!(refused["refused"]["setting"], field);
         assert_eq!(refused["applied"], json!({}));
         assert_eq!(refused["current"][field], actual, "{refused}");
+        if field == "model" {
+            assert_eq!(refused["current"]["effort"], "medium", "{refused}");
+            let readback = call("session_capabilities", inspect.clone()).await;
+            assert_eq!(readback["current"]["effort"], "medium", "{readback}");
+            assert_eq!(
+                readback["models"][1]["efforts"],
+                json!(["low", "medium", "high"]),
+                "{readback}"
+            );
+        }
     }
-    let accepted = call(
-        "session_settings_change",
-        json!({"address":address,"readVersion":2,"model":"old"}),
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000df63",
+        "agent changes all three settings",
     )
     .await;
-    assert_eq!(accepted["applied"]["model"], "old", "{accepted}");
+    let changed = call("session_capabilities", inspect.clone()).await;
+    assert_eq!(
+        changed["current"],
+        json!({"model":"old","effort":"high","mode":"agent"}),
+        "{changed}"
+    );
+    let accepted = call(
+        "session_settings_change",
+        json!({"address":address,"readVersion":2,"model":"new"}),
+    )
+    .await;
+    assert_eq!(accepted["applied"]["model"], "new", "{accepted}");
     for (action, expected) in [
         (Action::CloseSession, "closed"),
         (Action::ArchiveSession, "archived"),
@@ -644,7 +669,7 @@ async fn client_catalogue_changes_refusals_and_closed_state_cross_the_acp_wire()
         assert_eq!(view["can"]["findFiles"]["yes"], true);
         let changed = call(
             "session_settings_change",
-            json!({"address":address,"readVersion":2,"model":"new"}),
+            json!({"address":address,"readVersion":2,"model":"old"}),
         )
         .await;
         assert_eq!(changed["refused"]["reason"], "notOpen", "{changed}");
@@ -656,6 +681,50 @@ async fn client_catalogue_changes_refusals_and_closed_state_cross_the_acp_wire()
         assert_eq!(models(&last)[2]["id"], "redirect");
     }
     stack.stop().await;
+}
+
+#[tokio::test]
+async fn auto_reports_the_realized_mode_through_each_adapter() {
+    use serde_json::json;
+    for (endpoint, first_mode, expected) in [
+        ("cursor-local", "ask", "agent"),
+        ("claude-local", "plan", "acceptEdits"),
+        ("antigravity-local", "plan", "default"),
+    ] {
+        let mut stack = Box::pin(V10Stack::start_mode_offers(endpoint)).await;
+        let target = super::live_session::create_for_endpoint(
+            &stack.supervisor(),
+            &stack.session,
+            stack.work_directory(),
+            stack.owner(),
+            "019f0000-0000-7000-8000-00000000df71",
+            None,
+            endpoint,
+        )
+        .await;
+        let ticket = ticket_credential(&stack.owner_ticket().await);
+        stack.reader = super::read_client::DirectReader::unix_socket(
+            &stack.work_directory().join("c/control.sock"),
+        );
+        stack.inspect_when_ready(&ticket).await;
+        let address = stack.address_of(&String::from(target.session_id));
+        for (mode, actual) in [(first_mode, first_mode), ("auto", expected)] {
+            let reply = stack
+                .reader
+                .call(
+                    "session_settings_change",
+                    &json!({"address":address,"readVersion":2,"mode":mode}),
+                    Some(&ticket),
+                )
+                .await
+                .expect("settings reply")
+                .structured();
+            assert!(reply.get("refused").is_none(), "{endpoint} {reply}");
+            assert_eq!(reply["applied"]["mode"], actual, "{endpoint} {reply}");
+            assert_eq!(reply["current"]["mode"], actual, "{endpoint} {reply}");
+        }
+        stack.stop().await;
+    }
 }
 
 #[tokio::test]

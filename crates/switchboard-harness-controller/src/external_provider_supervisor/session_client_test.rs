@@ -4,7 +4,8 @@ use hegel::generators as gs;
 #[test]
 fn drive_and_ownership_gate_every_program_and_load_state() {
     use ActionAvailability::{No, Yes};
-    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOwner};
+    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner};
+    let mut flags = std::collections::BTreeMap::new();
     let mut reached = std::collections::BTreeMap::new();
     hegel::Hegel::new(|case| {
         let bits = case.draw(gs::integers::<u16>());
@@ -31,81 +32,112 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
             fork,
             ..Default::default()
         });
-        let result = actions(
-            driver,
-            owner,
-            program,
-            state,
-            report.as_ref(),
-            compact,
-            attach,
-        );
+        let open = bits & 512 != 0;
+        let has_record = !codex || bits & 1024 != 0;
+        let result = if has_record {
+            actions(
+                driver,
+                owner,
+                ActionFacts {
+                    program,
+                    open,
+                    has_record,
+                    state,
+                    fork: report.as_ref().map(|c| c.fork),
+                    compact: loaded.then_some(compact),
+                    attach: report.as_ref().map(|_| attach),
+                },
+            )
+        } else {
+            ExternalProviderSupervisor::native_codex_capabilities(driver, owner, open).can
+        };
         let yes = Yes(Confirmed);
         let drive = if driver { yes } else { No(NotDriver) };
-        let own = if !driver {
-            drive
-        } else if owner {
-            yes
-        } else {
+        let own = if driver && !owner {
             No(NotOwner)
-        };
-        let live = if !driver {
-            drive
-        } else if codex {
-            No(AgentCannot)
-        } else if loaded {
-            yes
         } else {
-            No(NotLoaded)
+            drive
         };
-        assert_eq!(result.find_files, own);
-        assert_eq!(
-            result.change_settings,
-            if own == yes && codex {
-                No(NoCatalogue)
-            } else {
-                own
-            }
-        );
-        let support = |allowed: bool| {
-            if live == yes && !allowed {
+        let live = |allowed: bool, known: bool| {
+            if codex || (known && !allowed) {
                 No(AgentCannot)
+            } else if !loaded {
+                No(NotLoaded)
+            } else if known && allowed {
+                yes
             } else {
-                live
+                No(AgentCannot)
             }
         };
-        assert_eq!(
-            result.fork,
-            if own == yes {
-                support(fork && report.is_some())
+        let expected = if !driver {
+            [drive; 5]
+        } else {
+            let settings = if !owner {
+                own
+            } else if codex {
+                No(NoCatalogue)
+            } else if !open {
+                No(NotOpen)
+            } else {
+                yes
+            };
+            let files = if !owner || has_record {
+                own
+            } else {
+                No(AgentCannot)
+            };
+            let fork = if owner {
+                live(fork, report.is_some())
             } else {
                 own
-            }
+            };
+            let (compact, attach) = if open || codex {
+                (live(compact, loaded), live(attach, report.is_some()))
+            } else {
+                (No(NotOpen), No(NotOpen))
+            };
+            [settings, files, fork, compact, attach]
+        };
+        assert_eq!(
+            [
+                result.change_settings,
+                result.find_files,
+                result.fork,
+                result.compact,
+                result.attach
+            ],
+            expected
         );
-        assert_eq!(result.compact, support(compact));
-        assert_eq!(result.attach, support(attach));
         *reached
-            .entry((program_id, driver, owner, loaded))
+            .entry((
+                program_id,
+                driver,
+                owner,
+                loaded && has_record,
+                open,
+                has_record,
+            ))
             .or_insert(0u32) += 1;
         for (n, flag) in [fork, compact, attach, report.is_some()]
             .into_iter()
             .enumerate()
         {
-            *reached
-                .entry((4 + u16::try_from(n).unwrap(), flag, false, false))
-                .or_insert(0) += 1;
+            *flags.entry((n, flag)).or_insert(0u32) += 1;
         }
     })
-    .settings(hegel::Settings::new().test_cases(2048).seed(Some(138)))
+    .settings(hegel::Settings::new().test_cases(4096).seed(Some(138)))
     .run();
     eprintln!("ticket, load and program combinations {reached:?}");
-    assert_eq!(reached.len(), 40);
+    // Four programs with records x 16 combinations plus eight native Codex cases.
+    assert_eq!(reached.len(), 72);
+    assert_eq!(flags.len(), 8);
+    assert!(flags.into_values().all(|n| n >= 2));
     assert!(reached.into_values().all(|n| n >= 2));
 }
 
 #[test]
 fn native_codex_without_a_provider_row_does_not_offer_a_folder() {
-    let view = ExternalProviderSupervisor::native_codex_capabilities();
+    let view = ExternalProviderSupervisor::native_codex_capabilities(true, true, true);
     assert_eq!(view.agent_program, AgentProgram::Codex);
     assert!(
         view.models.is_empty()
