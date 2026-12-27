@@ -103,3 +103,20 @@ fn restore_comparison_rejects_missing_or_foreign_skill_roots() {
     launch.read_only_skill_roots.push("/sibling/skills".into());
     assert!(!launch.matches_home(&expected));
 }
+
+#[test]
+fn a_launch_reads_the_settings_that_its_own_profile_has() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut spec = oauth_spec();
+    spec.profile_home = folder.path().to_owned();
+    assert_eq!(spec.settings().unwrap(), serde_json::Value::Null);
+    let settings = folder.path().join("gemini/app-data/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"permissions":{"deny":["mcp(*)"]}}"#).unwrap();
+    assert_eq!(
+        spec.settings().unwrap(),
+        serde_json::json!({"permissions": {"deny": ["mcp(*)"]}})
+    );
+    std::fs::write(&settings, "{").unwrap();
+    assert!(spec.settings().is_err(), "a deny is never read as absent");
+}

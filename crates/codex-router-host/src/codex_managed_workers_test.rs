@@ -69,6 +69,7 @@ impl Rig {
             codex: dir.path().join("codex"),
             claude: dir.path().join(".claude"),
             gemini: dir.path().join(".gemini"),
+            router: None,
         };
         let codex = StandInCodex::install(&homes.codex, &dir.path().join("c.sock"));
         let service: collaboration_protocol::UuidIdentity = String::from(id(1)).try_into().unwrap();

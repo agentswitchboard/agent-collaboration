@@ -87,3 +87,31 @@ fn each_server_carries_exactly_its_endpoint_s_tools() {
             .any(|tool| tool == "endpoints_list")
     );
 }
+
+/// A program drops a tool with a longer name without a word.
+#[test]
+fn every_router_tool_keeps_a_name_that_every_program_offers() {
+    use super::endpoint_of;
+    use switchboard_harness_baseline::{
+        LONGEST_TOOL_NAME, RouterTools, antigravity_session_tool_name, antigravity_tool_name,
+        claude_tool_name, codex_tool_name,
+    };
+    let mut names = 0;
+    for tools in RouterTools::ALL {
+        for tool in collaboration_mcp::endpoint_tool_names(endpoint_of(tools)) {
+            let (own, plain) = (tools.session_server(), tools.plain_server());
+            for name in [
+                claude_tool_name(own, &tool),
+                claude_tool_name(plain, &tool),
+                codex_tool_name(own, &tool),
+                codex_tool_name(plain, &tool),
+                antigravity_session_tool_name(own, &tool),
+                antigravity_tool_name(plain, &tool),
+            ] {
+                assert!(name.len() <= LONGEST_TOOL_NAME, "{name} has {}", name.len());
+                names += 1;
+            }
+        }
+    }
+    assert!(names > 0);
+}

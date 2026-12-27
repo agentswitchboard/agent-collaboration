@@ -140,6 +140,7 @@ impl<const ANTIGRAVITY: bool> Rig<ANTIGRAVITY> {
                 codex: root.join("default-codex"),
                 claude: root.join(".claude"),
                 gemini: root.join(".gemini"),
+                router: None,
             },
             clock.clone(),
             ProviderSessionAccountPinStore::new(

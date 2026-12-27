@@ -28,7 +28,7 @@ pub use switchboard_account_machines::RuntimeState;
 #[cfg(test)]
 mod test_fixtures;
 
-pub use acp_settings::{ACP_OUTBOUND_PERMISSION, is_router_mcp_cache_name};
+pub use acp_settings::ACP_OUTBOUND_PERMISSION;
 pub use adapter::AntigravityAccountAdapter;
 pub use api_key::{
     GEMINI_API_KEY_HARNESS_TAG, GEMINI_API_KEY_KIND, GEMINI_API_KEY_SCHEMA_REVISION,
@@ -65,6 +65,7 @@ pub fn prepare_profile_home(
 pub async fn sync_profile_home(
     router_root: &std::path::Path,
     default_gemini_dir: std::path::PathBuf,
+    router: Option<switchboard_harness_baseline::RouterEndpoints>,
     profile: &switchboard_account_contracts::AccountProfile,
     end: switchboard_account_contracts::WaitEnd,
     clock: &dyn AntigravityClock,
@@ -73,6 +74,7 @@ pub async fn sync_profile_home(
     AntigravityAdapterError,
 > {
     let sync = AntigravityHomeManager::for_router_root(router_root, default_gemini_dir)?
+        .with_router(router)
         .sync_profile_with_retry(profile, end, clock)
         .await?;
     Ok(sync.workspaces)

@@ -72,6 +72,7 @@ fn refuses_redirected_or_shared_profile_entries() {
     fs::remove_dir(dir.join("plugins/cache")).unwrap();
     fs::remove_dir(dir.join("plugins")).unwrap();
     fs::remove_dir(dir.join("skills")).unwrap();
+    fs::remove_dir_all(dir.join("rules")).unwrap();
     fs::remove_file(dir.join("config.toml")).unwrap();
     fs::remove_file(dir.join("profile.lock")).unwrap();
     fs::remove_dir(&dir).unwrap();

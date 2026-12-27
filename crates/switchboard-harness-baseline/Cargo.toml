@@ -1,0 +1,19 @@
+[package]
+name = "switchboard-harness-baseline"
+autotests = false
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+toml = "1.1.2"
+
+[dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+reach-test-support.workspace = true

@@ -361,9 +361,11 @@ async fn with_accounts_a_worker_uses_the_owners_compiled_profile_and_tool_enviro
         personal_home.join("CLAUDE.md")
     );
     let settings = std::fs::read(config_dir.join("settings.json")).unwrap();
+    let mut expected = serde_json::json!({"env":{"ANTHROPIC_MODEL":"fixture"}});
+    switchboard_harness_baseline::allow_in_claude(expected.as_object_mut().unwrap()).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&settings).unwrap(),
-        serde_json::json!({"env":{"ANTHROPIC_MODEL":"fixture"}})
+        expected
     );
     let accounts = boot.runtime.harness_accounts().unwrap();
     assert!(matches!(

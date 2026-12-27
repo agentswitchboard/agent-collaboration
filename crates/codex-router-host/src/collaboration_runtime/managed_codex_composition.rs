@@ -26,6 +26,9 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
+use switchboard_harness_baseline::{
+    RouterEndpoints, RouterTools, plain_codex_servers_off, run_without_asking,
+};
 use switchboard_session_registration::{
     ProviderSessionRegistration,
     managed_codex_lifecycle::{
@@ -180,11 +183,34 @@ impl CodexCreateAccounts {
     }
 }
 
+/// The connectors are other people's tools, so they stay asked for.
+fn is_routers_own(server: &str) -> bool {
+    RouterTools::ALL
+        .into_iter()
+        .any(|tools| tools.session_server() == server)
+}
+
+/// What a new thread on an account's server needs besides its servers: the Router's own run
+/// without a question, and the plain set of the account's configuration is off.
+fn thread_server_settings(
+    servers: &[McpHttpServer],
+    router: &RouterEndpoints,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut settings = plain_codex_servers_off(router);
+    for server in servers.iter().filter(|server| is_routers_own(&server.name)) {
+        let mut entry = serde_json::Map::new();
+        run_without_asking(&mut entry);
+        settings.insert(server.name.clone(), serde_json::Value::Object(entry));
+    }
+    settings
+}
+
 /// The tools of a session that this Router created, with the session's own credential file.
 pub(super) struct RouterToolsOfCodex {
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub credentials: ManagedSessionTokenFiles,
     pub servers: Vec<McpHttpServer>,
+    pub router: RouterEndpoints,
     pub bridge: Option<McpStdioBridge>,
 }
 
@@ -212,9 +238,13 @@ impl RouterToolsOfThread for RouterToolsOfCodex {
                     && let Some(serde_json::Value::String(name)) = entry.remove("name")
                 {
                     entry.insert("env".to_owned(), serde_json::json!({}));
+                    if is_routers_own(&name) {
+                        run_without_asking(&mut entry);
+                    }
                     servers.insert(name, serde_json::Value::Object(entry));
                 }
             }
+            servers.extend(plain_codex_servers_off(&self.router));
             Ok(servers)
         })
     }
@@ -228,6 +258,7 @@ pub(super) struct CodexCreateAdapter {
     pub recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
     pub scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
     pub servers: Vec<McpHttpServer>,
+    pub router: RouterEndpoints,
     pub bridge: Option<McpStdioBridge>,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
 }
@@ -241,6 +272,7 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
             let launch = NativeLaunch {
                 params: create.session_new,
                 servers: self.servers.clone(),
+                router: self.router.clone(),
                 bridge: self.bridge.clone(),
                 accounts: self.accounts.clone(),
                 codex_servers: self.codex_servers.clone(),
@@ -280,6 +312,7 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
 struct NativeLaunch {
     params: serde_json::Value,
     servers: Vec<McpHttpServer>,
+    router: RouterEndpoints,
     bridge: Option<McpStdioBridge>,
     accounts: CodexCreateAccounts,
     codex_servers: Arc<dyn CodexBackendDirectory>,
@@ -418,6 +451,11 @@ impl ManagedCodexLaunchPort for NativeLaunch {
             scratch_scopes: self.scopes.clone(),
             operation: self.operation.clone(),
             endpoint: self.endpoint.clone(),
+            server_settings: if self.managed.is_some() {
+                thread_server_settings(&self.servers, &self.router)
+            } else {
+                serde_json::Map::new()
+            },
         });
         let (target, binding) = native.launch(self.params.take()).await?;
         self.launched = Some(target.clone());

@@ -12,15 +12,61 @@ use tokio::sync::Mutex;
 
 #[tokio::test]
 async fn api_key_worker_is_ready_only_after_acp_authenticates_without_environment_keys() {
-    check_api_key_worker(false).await;
+    check_api_key_worker(Case::Accepts).await;
 }
 
 #[tokio::test]
 async fn an_antigravity_cli_probe_cannot_override_an_acp_authentication_refusal() {
-    check_api_key_worker(true).await;
+    check_api_key_worker(Case::Refuses).await;
 }
 
-async fn check_api_key_worker(refuse: bool) {
+#[tokio::test]
+async fn the_router_leaves_a_tool_that_the_persons_rules_deny_to_the_person() {
+    check_api_key_worker(Case::OnlyLaunched).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Accepts,
+    Refuses,
+    /// The launch is looked at, and no program is started.
+    OnlyLaunched,
+}
+
+const PERSONAL_SETTINGS: &str =
+    r#"{"permissions":{"deny":["mcp(agent-router-session/session_rename)"]}}"#;
+
+/// The program answers for the Router's tools, except where the person's own rules deny one.
+async fn assert_persons_deny_holds(
+    workers: &ManagedWorkers<AntigravityProgram>,
+    profile: AccountProfileId,
+) {
+    let spec = workers.program.prepare(profile).await;
+    let spec = spec.map_err(|error| format!("{error:?}")).unwrap();
+    let launched = workers.program.launch(&workers.template, &spec).await;
+    let (_, behavior) = launched.unwrap();
+    for (tool, answer) in [("endpoints_list", Some("allow")), ("session_rename", None)] {
+        let offer = serde_json::json!({
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "c", "name": "call_mcp_tool", "kind": "execute",
+                "title": format!("MCP Tool {tool}"),
+                "rawInput": {"ServerName": "router-session", "ToolName": tool, "Arguments": {}}},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        let chosen = acp_client_runtime::router_mcp_tool_allowance_for_test(
+            offer,
+            &[
+                ("router-session", "endpoints_list"),
+                ("router-session", "session_rename"),
+            ],
+            behavior.as_ref(),
+        );
+        assert_eq!(chosen.unwrap().as_deref(), answer, "{tool}");
+    }
+}
+
+async fn check_api_key_worker(case: Case) {
+    let refuse = case == Case::Refuses;
     use std::os::unix::fs::PermissionsExt;
     use switchboard_account_contracts::{
         AccountHarnessKind, AccountProfile, AccountProfileStorePort, HarnessAuthMethod,
@@ -50,9 +96,12 @@ async fn check_api_key_worker(refuse: bool) {
         identity.clone(),
         String::from(identity.clone()).parse().unwrap(),
     );
+    let personal = root.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&personal).unwrap();
+    std::fs::write(personal.join("settings.json"), PERSONAL_SETTINGS).unwrap();
     let accounts = crate::harness_accounts_composition::compose_host_accounts(
         &root,
-        &root.join(".codex"),
+        &crate::HarnessDefaultHomes::beside_codex_home(&root.join(".codex")).unwrap(),
         clock.clone(),
         pins,
         Arc::default(),
@@ -122,6 +171,9 @@ async fn check_api_key_worker(refuse: bool) {
             has_stdio_bridge: false,
         },
     };
+    if case == Case::OnlyLaunched {
+        return assert_persons_deny_holds(&workers, profile.profile_id).await;
+    }
     let binding = ProviderBindingIdentity {
         endpoint,
         binding_id: ProviderBindingId::try_from("api-key-worker".to_owned()).unwrap(),

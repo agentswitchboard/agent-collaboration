@@ -360,3 +360,42 @@ fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
     ));
     assert!(!waits(-32_603, "Internal error"));
 }
+
+/// The person's deny or ask rule is not outvoted by the Router's own answer, whichever of the
+/// server's names it uses, also when Antigravity has added its hash.
+#[test]
+fn a_router_tool_that_the_persons_rules_restrict_is_theirs_to_answer() {
+    let answer = |settings: Value, offer: Value| {
+        acp_client_runtime::router_mcp_tool_allowance_for_test(
+            offer,
+            &[
+                ("router-session", "endpoints_list"),
+                ("router-session", "session_inspect"),
+            ],
+            &AntigravityAcpBehavior::default().with_settings(settings),
+        )
+        .expect("valid ACP permission request")
+    };
+    for server in ["router-session", "router-session_14574590"] {
+        for offer in [dispatched_offer, direct_offer] {
+            for rule in [
+                "mcp(agent-router-session/endpoints_list)",
+                "mcp(router-session/*)",
+            ] {
+                for list in ["deny", "ask"] {
+                    let settings = json!({"permissions": {list: [rule]}});
+                    assert_eq!(
+                        answer(settings, offer(server, "endpoints_list")),
+                        None,
+                        "{list} {rule}"
+                    );
+                }
+            }
+            let other = json!({"permissions": {"deny": ["mcp(router-session/endpoints_list)"]}});
+            assert_eq!(
+                answer(other, offer(server, "session_inspect")).as_deref(),
+                Some("allow")
+            );
+        }
+    }
+}

@@ -75,6 +75,16 @@ impl<C: ClaudeCliPort> ClaudeAccountAdapter<C> {
         Ok(Self::new(homes, cli, custody, custody_store, clock))
     }
 
+    /// The running Router, for the profiles that this adapter compiles.
+    #[must_use]
+    pub fn with_router(
+        mut self,
+        router: Option<switchboard_harness_baseline::RouterEndpoints>,
+    ) -> Self {
+        self.homes = self.homes.with_router(router);
+        self
+    }
+
     fn now_ms(&self) -> i64 {
         self.clock.utc_now().timestamp_millis()
     }

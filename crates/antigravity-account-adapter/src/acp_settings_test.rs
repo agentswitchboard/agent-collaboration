@@ -11,6 +11,12 @@ fn manager() -> (tempfile::TempDir, AntigravityHomeManager) {
     )
 }
 
+/// `settings` with the rules for our own commands behind its others.
+fn with_our_commands(mut settings: Value) -> Value {
+    allow_in_antigravity_session(settings.as_object_mut().unwrap()).unwrap();
+    settings
+}
+
 #[test]
 fn outbound_permission_is_added_once_and_other_rules_survive() {
     let (_dir, homes) = manager();
@@ -22,7 +28,10 @@ fn outbound_permission_is_added_once_and_other_rules_survive() {
         .app_data_dir
         .join("settings.json");
     let written: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
-    assert_eq!(written, json!({"permissions": {"allow": ["read_url(*)"]}}));
+    assert_eq!(
+        written,
+        with_our_commands(json!({"permissions": {"allow": ["read_url(*)"]}}))
+    );
     let inode = fs::metadata(&settings_path).unwrap().ino();
     homes.sync_profile(&profile).unwrap();
     assert_eq!(fs::metadata(&settings_path).unwrap().ino(), inode);
@@ -35,8 +44,8 @@ fn outbound_permission_is_added_once_and_other_rules_survive() {
     let merged: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
     assert_eq!(
         merged,
-        json!({"theme": "dark", "permissions": {
-            "allow": ["run_shell(ls)", "read_url(*)"], "deny": ["x"]}})
+        with_our_commands(json!({"theme": "dark", "permissions": {
+            "allow": ["run_shell(ls)", "read_url(*)"], "deny": ["x"]}}))
     );
     let directory = settings_path.parent().unwrap();
     let leftovers: Vec<_> = fs::read_dir(directory)
@@ -198,7 +207,8 @@ fn empty_settings_never_erase_a_deny_rule() {
     fs::create_dir_all(&user).unwrap();
     let source = user.join("settings.json");
     let read = || serde_json::from_slice::<Value>(&fs::read(&copy).unwrap()).unwrap();
-    let denied = json!({"permissions": {"deny": ["x"], "allow": ["read_url(*)"]}});
+    let denied =
+        with_our_commands(json!({"permissions": {"deny": ["x"], "allow": ["read_url(*)"]}}));
     for empty in [&b""[..], b" \n\t "] {
         fs::write(&source, br#"{"permissions":{"deny":["x"]}}"#).unwrap();
         homes.sync_profile(&profile).unwrap();
@@ -206,10 +216,13 @@ fn empty_settings_never_erase_a_deny_rule() {
         fs::write(&source, empty).unwrap();
         homes.sync_profile(&profile).unwrap();
         assert_eq!(read(), denied);
-        // Both are empty: only the Router's own rule is left to write.
+        // Both are empty: only the Router's own rules are left to write.
         fs::write(&copy, empty).unwrap();
         homes.sync_profile(&profile).unwrap();
-        assert_eq!(read(), json!({"permissions": {"allow": ["read_url(*)"]}}));
+        assert_eq!(
+            read(),
+            with_our_commands(json!({"permissions": {"allow": ["read_url(*)"]}}))
+        );
         // The profile's file alone is empty: the owner's rule comes back.
         fs::write(&copy, empty).unwrap();
         fs::write(&source, br#"{"permissions":{"deny":["x"]}}"#).unwrap();

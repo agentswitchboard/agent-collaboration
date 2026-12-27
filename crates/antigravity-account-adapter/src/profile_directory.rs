@@ -15,6 +15,7 @@ use switchboard_credential_custody::{
     MissingFolder, ensure_private_directory, open_grouping_child, open_private_child,
     open_private_file, open_router_directory,
 };
+use switchboard_harness_baseline::RouterEndpoints;
 
 const ACCOUNTS: &str = "accounts";
 const ANTIGRAVITY: &str = "antigravity";
@@ -64,6 +65,7 @@ pub struct AntigravityHomeManager {
     pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     pub(crate) router_root: PathBuf,
     pub(crate) default_gemini_dir: PathBuf,
+    pub(crate) router: Option<RouterEndpoints>,
 }
 
 pub struct AntigravityDirectoryLockGuard {
@@ -128,9 +130,18 @@ impl AntigravityHomeManager {
             router_root: router_root.to_owned(),
             locks: Default::default(),
             default_gemini_dir,
+            router: None,
         };
         manager.check_default_overlap()?;
         Ok(manager)
+    }
+
+    /// The running Router. Its servers are left out of what a profile copies from the
+    /// person's settings, also under a name that is not ours.
+    #[must_use]
+    pub fn with_router(mut self, router: Option<RouterEndpoints>) -> Self {
+        self.router = router;
+        self
     }
 
     fn managed_root(&self) -> PathBuf {

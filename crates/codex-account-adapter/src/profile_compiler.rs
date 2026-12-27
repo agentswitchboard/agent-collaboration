@@ -1,6 +1,7 @@
 //! Compile only profile entries owned by Switchboard, while the caller holds profile.lock.
 use crate::{CodexAdapterError as Error, profile_config};
 use std::{fs, io::ErrorKind, path::Path};
+use switchboard_harness_baseline::{CODEX_RULES_FILE, RouterEndpoints, codex_rules};
 use switchboard_workspace_extensions::skill_projection::{
     WorkspaceResults, link_if_present, project_workspaces, sync_codex_skills, write_if_changed,
 };
@@ -17,11 +18,12 @@ pub(crate) fn sync_profile_files(
     router_root: &Path,
     user: &Path,
     profile: &Path,
+    router: Option<&RouterEndpoints>,
 ) -> Result<WorkspaceResults, Error> {
     let user = std::path::absolute(user)?;
     let profile = std::path::absolute(profile)?;
     ensure_profile_outputs(&profile)?;
-    let (config, marketplaces) = profile_config::compiled_config(&user, &profile)?;
+    let (config, marketplaces) = profile_config::compiled_config(&user, &profile, router)?;
     sync_marketplace_links(&user, &profile, &marketplaces)?;
     for entry in [BUNDLED_MARKETPLACE, "AGENTS.md", "prompts", "themes"] {
         link_if_present(&user.join(entry), &profile.join(entry))?;
@@ -30,6 +32,11 @@ pub(crate) fn sync_profile_files(
         write_if_changed(&profile.join("hooks.json"), &hooks, 0o644)?;
     }
     copy_rules(&user.join("rules"), &profile.join("rules"))?;
+    write_if_changed(
+        &profile.join("rules").join(CODEX_RULES_FILE),
+        codex_rules().as_bytes(),
+        0o644,
+    )?;
     write_if_changed(&profile.join("config.toml"), config.as_bytes(), 0o644)?;
     let skills = profile.join("skills");
     fs::create_dir_all(&skills)?;
@@ -106,6 +113,8 @@ fn copy_rules(source: &Path, destination: &Path) -> Result<(), Error> {
             .extension()
             .is_some_and(|extension| extension == "rules")
             && path.is_file()
+            // The profile has its own.
+            && entry.file_name() != CODEX_RULES_FILE
         {
             let mut name = std::ffi::OsString::from("_switchboard-global-");
             name.push(entry.file_name());

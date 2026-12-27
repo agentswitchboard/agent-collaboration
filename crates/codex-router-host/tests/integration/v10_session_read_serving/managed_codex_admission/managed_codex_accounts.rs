@@ -116,6 +116,43 @@ impl Journey {
     }
 }
 
+/// The thread has the Router's own set and runs it without a question. The plain set of the
+/// account's configuration, which chats begun in the terminal use, is off for this thread.
+fn assert_one_set(asked: &serde_json::Value, configured: &std::path::Path) {
+    let configured: toml::Table = std::fs::read_to_string(configured)
+        .expect("the account's configuration")
+        .parse()
+        .expect("TOML");
+    let plain = configured["mcp_servers"].as_table().expect("servers");
+    assert_eq!(plain.len(), 3);
+    let given = asked
+        .pointer("/config/mcp_servers")
+        .and_then(serde_json::Value::as_object)
+        .expect("tools");
+    // With accounts on, the workspace's shared connectors are the seventh.
+    assert_eq!(given.len(), 7);
+    for tools in ["session", "coordination", "workspace"] {
+        let configured = &plain[&format!("agent-router-{tools}")];
+        assert_eq!(
+            configured["default_tools_approval_mode"].as_str(),
+            Some("approve")
+        );
+        let url = configured["url"].as_str().expect("an address");
+        assert!(url.ends_with(&format!("/mcp/{tools}")), "{url}");
+        assert_eq!(
+            given[&format!("agent-router-{tools}")],
+            json!({"url": url, "enabled": false})
+        );
+        let own = &given[&format!("router-{tools}")];
+        assert_eq!(own["default_tools_approval_mode"], "approve");
+        assert!(own["command"].is_string() && own.get("enabled").is_none());
+        assert!(own["args"].to_string().contains(url), "the same Router");
+    }
+    // Other people's tools stay asked for.
+    let connectors = &given["agent-router-connectors"];
+    assert!(connectors.get("default_tools_approval_mode").is_none());
+}
+
 fn lead_access(stack: &ManagedCodexStack) -> CollaborationAccess {
     let token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
         .read(INTERACTIVE_LEAD)
@@ -152,11 +189,8 @@ async fn a_new_session_belongs_to_its_account_from_its_first_row_and_after_a_res
     };
     let ((), mut server) = Box::pin(journey.with_new_server(registering)).await;
     let started = server.asked("thread/start").await;
-    assert!(
-        started
-            .pointer("/config/mcp_servers/router-session")
-            .is_some()
-    );
+    let configured = server.started.codex_home.join("config.toml");
+    assert_one_set(&started, &configured);
     let account = Some(journey.account.as_uuid());
     assert_eq!(journey.stored_account(&launched).await, account);
     assert!(!journey.shared_server_heard_of(FIRST_MANAGED_CHAT).await);
@@ -186,20 +220,7 @@ async fn a_new_session_belongs_to_its_account_from_its_first_row_and_after_a_res
     let resumed = server.asked("thread/resume").await;
     assert_eq!(resumed["threadId"], FIRST_MANAGED_CHAT);
     // Its new server gave it the Router's tools again.
-    let tools = resumed.pointer("/config/mcp_servers");
-    let tools = tools.and_then(serde_json::Value::as_object).expect("tools");
-    let mut names: Vec<&str> = tools.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    // With accounts on, the workspace's shared connectors are the fourth.
-    assert_eq!(
-        names,
-        [
-            "agent-router-connectors",
-            "router-coordination",
-            "router-session",
-            "router-workspace"
-        ]
-    );
+    assert_one_set(&resumed, &server.started.codex_home.join("config.toml"));
     assert!(
         !resumed
             .to_string()

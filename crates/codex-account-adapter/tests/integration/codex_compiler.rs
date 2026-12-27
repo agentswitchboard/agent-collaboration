@@ -37,7 +37,7 @@ fn refresh_copies_hooks_and_rules_links_tools_and_preserves_the_running_profile(
     fs::create_dir(user.join("rules")).unwrap();
     fs::write(user.join("rules/default.rules"), "allow").unwrap();
     fs::write(user.join("rules/readme.md"), "skip").unwrap();
-    fs::create_dir(profile_dir.join("rules")).unwrap();
+    fs::create_dir_all(profile_dir.join("rules")).unwrap();
     fs::write(profile_dir.join("rules/manual.rules"), "manual").unwrap();
     fs::write(user.join("hooks.json"), r#"{"hooks":{}}"#).unwrap();
     let protected = [
@@ -255,6 +255,7 @@ fn profile_outputs_cannot_write_through_a_link_into_user_rules() {
     let rules = user.join("rules");
     fs::create_dir_all(&rules).unwrap();
     fs::write(rules.join("default.rules"), "keep").unwrap();
+    fs::remove_dir_all(profile_dir.join("rules")).unwrap();
     symlink(&rules, profile_dir.join("rules")).unwrap();
     assert!(homes.sync_profile(&account).is_err());
     assert_eq!(fs::read_dir(&rules).unwrap().count(), 1);
@@ -379,4 +380,88 @@ fn the_persons_codex_skills_are_linked_and_only_read() {
     fs::remove_dir_all(&skills).unwrap();
     homes.sync_profile(&account).unwrap();
     assert!(fs::symlink_metadata(&link).is_err());
+}
+
+fn running_router() -> switchboard_harness_baseline::RouterEndpoints {
+    use switchboard_harness_baseline::{RouterEndpoints, RouterTools};
+    RouterEndpoints::at(([127, 0, 0, 1], 28_000).into(), |tools| match tools {
+        RouterTools::Session => "/mcp/session",
+        RouterTools::Coordination => "/mcp/coordination",
+        RouterTools::Workspace => "/mcp/workspace",
+    })
+}
+
+/// A chat that a person begins in the terminal on this account has the plain set, under the
+/// running Router's address, and never a command under one of our names: Codex refuses a
+/// thread that switches off a server with a command.
+#[test]
+fn a_profile_has_the_plain_set_and_our_rules_and_the_persons_other_servers() {
+    let (_guard, root) = fixture_root();
+    let user = std::path::absolute(root.join("user/.codex")).unwrap();
+    fs::create_dir_all(user.join("rules")).unwrap();
+    let personal = r#"
+[mcp_servers.agent-router-session]
+command = "/usr/bin/true"
+[mcp_servers.my-name-for-it]
+url = "http://localhost:28000/mcp/session"
+[mcp_servers.notes]
+command = "notes"
+"#;
+    fs::write(user.join("config.toml"), personal).unwrap();
+    fs::write(user.join("rules/switchboard.rules"), "the chats' own copy").unwrap();
+    fs::write(user.join("rules/default.rules"), "mine").unwrap();
+    let homes = CodexHomeManager::new(root.join("state"), user.clone());
+    let account = profile(1);
+    let synced = |homes: &CodexHomeManager| {
+        let home = homes.sync_profile(&account).unwrap().home.root_dir;
+        let config: Table = fs::read_to_string(home.join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        (home, config)
+    };
+    let (home, config) = synced(&homes.clone().with_router(Some(running_router())));
+    let servers = config["mcp_servers"].as_table().unwrap();
+    assert_eq!(servers.len(), 4);
+    assert_eq!(servers["notes"]["command"].as_str(), Some("notes"));
+    for tools in ["session", "coordination", "workspace"] {
+        let plain = servers[&format!("agent-router-{tools}")]
+            .as_table()
+            .unwrap();
+        assert_eq!(
+            plain["url"].as_str().unwrap(),
+            format!("http://127.0.0.1:28000/mcp/{tools}")
+        );
+        assert_eq!(
+            plain["default_tools_approval_mode"].as_str(),
+            Some("approve")
+        );
+        assert!(!plain.contains_key("command"));
+    }
+    let rules = home.join("rules");
+    assert_eq!(
+        fs::read_to_string(rules.join("switchboard.rules")).unwrap(),
+        switchboard_harness_baseline::codex_rules()
+    );
+    assert!(!rules.join("_switchboard-global-switchboard.rules").exists());
+    assert!(rules.join("_switchboard-global-default.rules").is_file());
+
+    // A sync that does not know the address keeps the set that is there.
+    assert_eq!(synced(&homes).1, config_with_the_other_name(&config));
+    assert_eq!(
+        fs::read_to_string(user.join("config.toml")).unwrap(),
+        personal,
+        "only read"
+    );
+}
+
+/// Without the address a server under the person's own name is not known to be the Router.
+fn config_with_the_other_name(config: &Table) -> Table {
+    let mut config = config.clone();
+    let servers = config["mcp_servers"].as_table_mut().unwrap();
+    servers.insert(
+        "my-name-for-it".into(),
+        toml::toml! { url = "http://localhost:28000/mcp/session" }.into(),
+    );
+    config
 }

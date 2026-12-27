@@ -14,6 +14,7 @@ use switchboard_credential_custody::{
     CustodyError, MissingFolder, open_grouping_child, open_private_child, open_private_file,
     open_router_directory,
 };
+use switchboard_harness_baseline::RouterEndpoints;
 use switchboard_workspace_extensions::skill_projection::{ProfileSync, project_workspaces};
 use unicode_normalization::UnicodeNormalization;
 use workspace_ids::WorkspaceId;
@@ -40,6 +41,7 @@ pub struct ClaudeHomeManager {
     pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     router_root: PathBuf,
     default_claude_home: PathBuf,
+    router: Option<RouterEndpoints>,
 }
 
 pub struct ClaudeDirectoryLockGuard {
@@ -120,9 +122,18 @@ impl ClaudeHomeManager {
             ),
             locks: Default::default(),
             default_claude_home,
+            router: None,
         };
         manager.check_default_overlap()?;
         Ok(manager)
+    }
+
+    /// The running Router. Its servers are left out of what a profile copies from the
+    /// person's settings, also under a name that is not ours.
+    #[must_use]
+    pub fn with_router(mut self, router: Option<RouterEndpoints>) -> Self {
+        self.router = router;
+        self
     }
 
     fn managed_root(&self) -> PathBuf {
@@ -218,7 +229,11 @@ impl ClaudeHomeManager {
     ) -> Result<ProfileSync<ClaudeProfileHome>, Error> {
         let _lock = self.acquire_lock(profile)?;
         let mut home = self.home_paths(profile)?;
-        sync_personal_files(&self.default_claude_home, &home.config_dir)?;
+        sync_personal_files(
+            &self.default_claude_home,
+            &home.config_dir,
+            self.router.as_ref(),
+        )?;
         if let Some(user_home) = self.default_claude_home.parent() {
             let shared = user_home.join(".agents/skills");
             if shared.is_dir() {

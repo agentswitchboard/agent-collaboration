@@ -59,6 +59,7 @@ dependencies = [
  "serde_json",
  "session-event-model",
  "sqlx",
+ "switchboard-harness-baseline",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -452,6 +453,7 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-harness-baseline",
  "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
@@ -1209,10 +1211,12 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-harness-baseline",
  "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
  "unicode-normalization",
  "workspace-ids",
  "zeroize",
@@ -1270,6 +1274,7 @@ dependencies = [
  "switchboard-account-machines",
  "switchboard-account-profile-lock",
  "switchboard-credential-custody",
+ "switchboard-harness-baseline",
  "switchboard-workspace-extensions",
  "tempfile",
  "thiserror 2.0.18",
@@ -1620,6 +1625,7 @@ dependencies = [
  "switchboard-credential-custody",
  "switchboard-credentials-store",
  "switchboard-harness-account-link",
+ "switchboard-harness-baseline",
  "switchboard-harness-contracts",
  "switchboard-harness-controller",
  "switchboard-harness-shared-mechanics",
@@ -1649,6 +1655,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "turmoil",
@@ -6786,6 +6793,17 @@ dependencies = [
  "tracing-subscriber",
  "workspace-ids",
  "zeroize",
+]
+
+[[package]]
+name = "switchboard-harness-baseline"
+version = "0.1.258"
+dependencies = [
+ "hegeltest",
+ "reach-test-support",
+ "serde_json",
+ "thiserror 2.0.18",
+ "toml",
 ]
 
 [[package]]

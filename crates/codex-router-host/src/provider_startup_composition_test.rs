@@ -92,7 +92,7 @@ async fn cursor_probe_resolution_does_not_override_the_configured_acp_launch() {
     assert_eq!(cli.cursor.as_deref(), Some(executable.as_path()));
     let accounts = crate::harness_accounts_composition::compose_host_accounts(
         &root,
-        &root.join("codex"),
+        &crate::HarnessDefaultHomes::beside_codex_home(&root.join("codex")).unwrap(),
         clock.clone(),
         pins,
         Arc::default(),

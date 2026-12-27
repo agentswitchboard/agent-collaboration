@@ -73,6 +73,11 @@ impl BoundCollaborationApi {
         format!("http://{}{}", self.local_address, endpoint.path())
     }
 
+    /// The same addresses, for the settings of the programs on this Mac.
+    pub(super) fn router_endpoints(&self) -> switchboard_harness_baseline::RouterEndpoints {
+        crate::provider_mcp_servers::router_endpoints(self.local_address)
+    }
+
     /// The manifest's selectors for the three endpoints on the TCP listener.
     pub(super) fn mcp_selectors(&self) -> collaboration_protocol::McpEndpointSelectors {
         let selector = |endpoint| collaboration_protocol::McpSelector {

@@ -120,11 +120,11 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
     );
     assert_eq!(
         read_json(&settings),
-        json!({
+        with_our_rules(json!({
             "enabledPlugins":{"alpha":true},"permissions":{"allow":["Read"]},"hooks":hooks,
             "env":{"ANTHROPIC_CUSTOM":"ambient","KEEP_THIS":"unchanged","ANTHROPIC":"keep","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"},
             "unknownSetting":3
-        })
+        }))
     );
     let stable = [&local, &settings].map(|path| identity(path));
     homes.prepare_profile_home(&profile).unwrap();
@@ -161,7 +161,7 @@ async fn explicit_sync_and_worker_launch_refresh_personal_files_without_touching
     assert_eq!(launch.config_dir, *config);
     assert_eq!(
         read_json(&settings),
-        json!({"enabledPlugins":{"beta":true}})
+        with_our_rules(json!({"enabledPlugins":{"beta":true}}))
     );
     assert_eq!(
         read_json(&local)["mcpServers"],
@@ -399,13 +399,17 @@ fn linked_settings_are_copied_locally_and_a_non_directory_hook_is_not_linked() {
     );
     let before = identity(&original);
     symlink(&original, user.join("settings.json")).unwrap();
+    fs::remove_file(config.join("settings.json")).unwrap();
     symlink(&original, config.join("settings.json")).unwrap();
     homes.sync_profile(&profile).unwrap();
     assert_eq!(identity(&original), before);
     assert!(!config.join("settings.json").is_symlink());
     assert!(!config.join("hooks").is_symlink());
     let settings = config.join("settings.json");
-    assert_eq!(read_json(&settings), json!({"env":{"KEEP":"yes"}}));
+    assert_eq!(
+        read_json(&settings),
+        with_our_rules(json!({"env":{"KEEP":"yes"}}))
+    );
     let synced = identity(&settings);
     write_json(&original, json!({"env":[true]}));
     assert!(homes.sync_profile(&profile).is_err());
@@ -448,4 +452,121 @@ fn linked_profile_destinations_never_mutate_the_user_home_or_reuse_its_login() {
     assert!(homes.sync_profile(&other).is_err());
     assert!(!user.join("plugins").exists());
     assert!(!user.join(".claude.json").exists());
+}
+
+/// `settings` with the rules for the Router's tools and our commands behind its others.
+fn with_our_rules(mut settings: Value) -> Value {
+    switchboard_harness_baseline::allow_in_claude(settings.as_object_mut().unwrap()).unwrap();
+    settings
+}
+
+fn running_router() -> switchboard_harness_baseline::RouterEndpoints {
+    use switchboard_harness_baseline::{RouterEndpoints, RouterTools};
+    RouterEndpoints::at(([127, 0, 0, 1], 28_000).into(), |tools| match tools {
+        RouterTools::Session => "/mcp/session",
+        RouterTools::Coordination => "/mcp/coordination",
+        RouterTools::Workspace => "/mcp/workspace",
+    })
+}
+
+/// A session gets the Router's own set beside these files, so no second one may be in them,
+/// not even from an earlier sync or under a name that the person chose.
+#[test]
+fn a_profile_uses_the_routers_tools_unasked_and_holds_no_second_set_of_them() {
+    let fixture = Fixture::new();
+    let homes = fixture.homes().with_router(Some(running_router()));
+    let profile = personal(1, 1);
+    let config = homes.sync_profile(&profile).unwrap().home.config_dir;
+    let (local, settings) = (config.join(".claude.json"), config.join("settings.json"));
+    let allowed = |path: &Path| {
+        read_json(path)["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        allowed(&settings).contains(&json!("mcp__router-session__*")),
+        "without a file of the person's"
+    );
+
+    write_json(
+        &local,
+        json!({"userID": "profile", "mcpServers": {
+            "agent-router-session": {"type": "http", "url": "http://127.0.0.1:1/mcp/session"},
+            "only-here": {"command": "x"}
+        }}),
+    );
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!(
+        read_json(&local)["mcpServers"],
+        json!({"only-here": {"command": "x"}})
+    );
+
+    fs::create_dir(&fixture.default_home).unwrap();
+    let personal_servers = json!({"mcpServers": {
+        "agent-router-workspace": {"type": "http", "url": "http://127.0.0.1:28000/mcp/workspace"},
+        "my-name-for-it": {"type": "http", "url": "http://localhost:28000/mcp/session"},
+        "notes": {"command": "notes"}
+    }});
+    write_json(&fixture.base.join(".claude.json"), personal_servers.clone());
+    let rules = json!({"permissions": {
+        "allow": ["Read"], "deny": ["mcp__router-session__session_rename"], "ask": ["Bash(agent-sessions:*)"]
+    }});
+    write_json(&fixture.default_home.join("settings.json"), rules.clone());
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!(
+        read_json(&local)["mcpServers"],
+        json!({"only-here": {"command": "x"}, "notes": {"command": "notes"}})
+    );
+    let compiled = read_json(&settings);
+    assert_eq!(
+        compiled["permissions"]["deny"],
+        rules["permissions"]["deny"]
+    );
+    assert_eq!(compiled["permissions"]["ask"], rules["permissions"]["ask"]);
+    let allow = allowed(&settings);
+    assert_eq!(allow.first(), Some(&json!("Read")));
+    for rule in [
+        "mcp__router-session__*",
+        "mcp__agent-router-session__*",
+        "Bash(agent-collaboration:*)",
+    ] {
+        assert_eq!(
+            allow.iter().filter(|found| **found == json!(rule)).count(),
+            1,
+            "{rule}"
+        );
+    }
+    let before = [identity(&local), identity(&settings)];
+    homes.sync_profile(&profile).unwrap();
+    assert_eq!(
+        [identity(&local), identity(&settings)],
+        before,
+        "twice is once"
+    );
+    // The person's own files are only read.
+    assert_eq!(
+        read_json(&fixture.base.join(".claude.json")),
+        personal_servers
+    );
+    assert_eq!(
+        read_json(&fixture.default_home.join("settings.json")),
+        rules
+    );
+}
+
+/// Rules in a form that the Router does not know cost the questions, not the account.
+#[test]
+fn settings_with_rules_of_an_unknown_form_are_copied_as_they_are() {
+    let fixture = Fixture::new();
+    fs::create_dir(&fixture.default_home).unwrap();
+    let odd = json!({"permissions": ["new form"]});
+    write_json(&fixture.default_home.join("settings.json"), odd.clone());
+    let config = fixture
+        .homes()
+        .sync_profile(&personal(1, 1))
+        .unwrap()
+        .home
+        .config_dir;
+    assert_eq!(read_json(&config.join("settings.json")), odd);
 }

@@ -227,6 +227,7 @@ pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         ACCOUNT_MACHINES.0,
         ACCOUNT_PROFILE_LOCK.0,
         CREDENTIAL_CUSTODY.0,
+        HARNESS_BASELINE.0,
         WORKSPACE_EXTENSIONS.0,
         "vendor-protocol",
         "workspace-ids",
@@ -243,6 +244,7 @@ pub(super) const CLAUDE_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         ACCOUNT_MACHINES.0,
         ACCOUNT_PROFILE_LOCK.0,
         CREDENTIAL_CUSTODY.0,
+        HARNESS_BASELINE.0,
         WORKSPACE_EXTENSIONS.0,
         "workspace-ids",
     ],
@@ -258,6 +260,7 @@ pub(super) const ANTIGRAVITY_ACCOUNT_ADAPTER: (&str, &[&str]) = (
         ACCOUNT_MACHINES.0,
         ACCOUNT_PROFILE_LOCK.0,
         CREDENTIAL_CUSTODY.0,
+        HARNESS_BASELINE.0,
         WORKSPACE_EXTENSIONS.0,
         "workspace-ids",
     ],
@@ -277,6 +280,9 @@ pub(super) const CREDENTIAL_CUSTODY: (&str, &[&str]) = (
     "switchboard-credential-custody",
     &[ACCOUNT_CONTRACTS.0, "workspace-ids"],
 );
+
+/// Our servers, commands and rules in the programs' settings: data and pure functions.
+pub(super) const HARNESS_BASELINE: (&str, &[&str]) = ("switchboard-harness-baseline", &[]);
 
 /// The synced skills and the workspace plugins of this Mac. It holds no secret.
 pub(super) const WORKSPACE_EXTENSIONS: (&str, &[&str]) = (
@@ -374,7 +380,8 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 12] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 13] = [
+    HARNESS_BASELINE,
     GROK_ACCOUNT_ADAPTER,
     CURSOR_ACCOUNT_ADAPTER,
     CREDENTIAL_CUSTODY,

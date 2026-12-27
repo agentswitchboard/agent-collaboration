@@ -26,6 +26,8 @@ use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, S
 #[derive(Default)]
 pub struct AntigravityAcpBehavior {
     api_key: Option<Box<dyn AsRef<str> + Send + Sync>>,
+    /// The settings this program runs on, for the person's own rules.
+    settings: Value,
 }
 
 impl AntigravityAcpBehavior {
@@ -33,7 +35,16 @@ impl AntigravityAcpBehavior {
     pub fn with_api_key(key: impl AsRef<str> + Send + Sync + 'static) -> Self {
         Self {
             api_key: Some(Box::new(key)),
+            settings: Value::Null,
         }
+    }
+
+    /// A Router tool that the person's rules in `settings` deny, or want to be asked for, is
+    /// theirs to answer.
+    #[must_use]
+    pub fn with_settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
     }
 }
 
@@ -147,6 +158,10 @@ impl ProviderBehavior for AntigravityAcpBehavior {
         server: &str,
         tool: &str,
     ) -> bool {
+        if switchboard_harness_baseline::antigravity_settings_restrict(&self.settings, server, tool)
+        {
+            return false;
+        }
         // agy 1.5.32 reports the dispatcher as Execute. Only this form can
         // qualify under Execute, and the server and tool live in rawInput.
         if candidate.name == "call_mcp_tool" {

@@ -87,7 +87,9 @@ async fn launch_seeds_personal_links_and_sync_refreshes_user_config_without_touc
     assert_eq!(load(&local_mcp), mcp);
     assert_eq!(
         load(&local_settings),
-        json!({"model":"m1","theme":"dark","permissions":{"allow":["shell","read_url(*)"],"deny":["read_file(/a)"]}})
+        with_our_commands(
+            json!({"model":"m1","theme":"dark","permissions":{"allow":["shell","read_url(*)"],"deny":["read_file(/a)"]}})
+        )
     );
     let updated_hooks = json!({"hooks":{"onStart":["one","two"],"new":["added"]}});
     let updated_mcp = json!({"mcpServers":{"alpha":{"command":"one","args":["a"]},"beta":{}}});
@@ -134,9 +136,9 @@ async fn launch_seeds_personal_links_and_sync_refreshes_user_config_without_touc
     assert_eq!(load(&local_mcp), updated_mcp);
     assert_eq!(
         load(&local_settings),
-        json!({"model":"m2","theme":"light","permissions":{
+        with_our_commands(json!({"model":"m2","theme":"light","permissions":{
             "allow":["shell","read_url(*)"],"deny":["read_file(/a)","read_file(/added-deny)"]
-        }})
+        }}))
     );
     let configs = [
         local_hooks,
@@ -189,7 +191,9 @@ fn resync_clears_deleted_hook_and_mcp_files_but_keeps_denies_without_source_sett
     assert!(!config.join("mcp_config.json").exists());
     assert_eq!(
         load(&settings),
-        json!({"permissions":{"allow":["read_url(*)"],"deny":["read_file(/a)"]}})
+        with_our_commands(
+            json!({"permissions":{"allow":["read_url(*)"],"deny":["read_file(/a)"]}})
+        )
     );
     assert_eq!(identity(&settings), before);
 }
@@ -360,4 +364,63 @@ fn adding_the_local_name_does_not_charge_the_wire_budget_twice() {
     );
     manager.sync_profile(&profile).unwrap();
     assert_eq!(before, identity(&entry));
+}
+
+/// `settings` with the rules for our own commands behind its others.
+fn with_our_commands(mut settings: Value) -> Value {
+    switchboard_harness_baseline::allow_in_antigravity_session(settings.as_object_mut().unwrap())
+        .unwrap();
+    settings
+}
+
+fn running_router() -> switchboard_harness_baseline::RouterEndpoints {
+    use switchboard_harness_baseline::{RouterEndpoints, RouterTools};
+    RouterEndpoints::at(([127, 0, 0, 1], 28_000).into(), |tools| match tools {
+        RouterTools::Session => "/mcp/session",
+        RouterTools::Coordination => "/mcp/coordination",
+        RouterTools::Workspace => "/mcp/workspace",
+    })
+}
+
+/// The Router answers for its own tools in these sessions, so only our commands get rules.
+#[test]
+fn a_profile_runs_our_commands_unasked_and_holds_no_second_set_of_the_routers_tools() {
+    let fixture = Fixture::new();
+    let homes = fixture.homes().with_router(Some(running_router()));
+    let user = &fixture.default_gemini;
+    fs::create_dir_all(user.join("config")).unwrap();
+    fs::create_dir_all(user.join("antigravity-cli")).unwrap();
+    let servers = json!({"theme": 1, "mcpServers": {
+        "agent-router-session": {"serverUrl": "http://127.0.0.1:1/mcp/session"},
+        "my-name-for-it": {"serverUrl": "http://localhost:28000/mcp/session"},
+        "notes": {"command": "notes"}
+    }});
+    save(&user.join("config/mcp_config.json"), servers.clone());
+    let deny = json!([
+        "mcp(agent-router-session/session_rename)",
+        "command(agent-sessions)"
+    ]);
+    save(
+        &user.join("antigravity-cli/settings.json"),
+        json!({"permissions": {"deny": deny}}),
+    );
+    let home = homes.sync_profile(&oauth_profile(1, 1)).unwrap().home;
+    assert_eq!(
+        load(&home.gemini_dir.join("config/mcp_config.json")),
+        json!({"theme": 1, "mcpServers": {"notes": {"command": "notes"}}})
+    );
+    let compiled = load(&home.app_data_dir.join("settings.json"));
+    assert_eq!(compiled["permissions"]["deny"], deny);
+    let allow = compiled["permissions"]["allow"].as_array().unwrap();
+    assert!(allow.contains(&json!("command(codex-router session admit)")));
+    assert!(
+        !allow
+            .iter()
+            .any(|rule| rule.as_str().unwrap().starts_with("mcp("))
+    );
+    assert_eq!(
+        load(&user.join("config/mcp_config.json")),
+        servers,
+        "only read"
+    );
 }

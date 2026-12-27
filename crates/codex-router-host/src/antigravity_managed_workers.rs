@@ -62,6 +62,8 @@ impl AccountProgram for AntigravityProgram {
                 acp_provider_adapters::AntigravityAcpBehavior::default,
                 acp_provider_adapters::AntigravityAcpBehavior::with_api_key,
             );
+            let settings = spec.settings().map_err(|error| error.to_string())?;
+            let behavior = behavior.with_settings(settings);
             Ok((launch, Arc::new(behavior) as Arc<dyn ProviderBehavior>))
         })
     }

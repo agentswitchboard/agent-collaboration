@@ -87,6 +87,27 @@ fn acp_arguments(gemini_dir: &Path) -> Result<Vec<String>, Error> {
     ])
 }
 
+impl AntigravityLaunchSpec {
+    /// The settings the program starts on: the person's, as the profile has them.
+    ///
+    /// # Errors
+    /// The file cannot be read, or is not JSON.
+    pub fn settings(&self) -> Result<serde_json::Value, Error> {
+        let path = self.profile_home.join("gemini/app-data/settings.json");
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| Error::InvalidProfileDirectory {
+                    reason: "invalid Gemini JSON configuration",
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(serde_json::Value::Null)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 pub(crate) fn build_launch_spec(
     home: &AntigravityProfileHome,
     epoch: DoorEpoch,

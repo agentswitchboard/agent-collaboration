@@ -50,6 +50,7 @@ impl HarnessDefaultHomes {
                 let claude = compose_claude(
                     &root,
                     self.claude,
+                    self.router,
                     CLAUDE_EXECUTABLE.into(),
                     clock,
                     backend,
@@ -66,6 +67,7 @@ impl HarnessDefaultHomes {
                 let agy = compose_antigravity(
                     &root,
                     self.gemini,
+                    self.router,
                     harness_launch_ambient(),
                     clock,
                     backend,

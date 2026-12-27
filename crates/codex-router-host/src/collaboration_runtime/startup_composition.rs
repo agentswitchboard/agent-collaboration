@@ -321,6 +321,7 @@ impl CollaborationRuntime {
         let harness_mcp_servers =
             crate::provider_mcp_servers::HarnessMcpEndpoints::for_accounts(accounts_on)
                 .servers(|endpoint| collaboration_api.url(endpoint));
+        let router_endpoints = collaboration_api.router_endpoints();
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
         // The one session-log writer: its startup repair closes the earlier run's open work
@@ -371,6 +372,7 @@ impl CollaborationRuntime {
                         super::account_startup::StartupAccountInputs {
                             root,
                             codex_home: &inputs.codex_home,
+                            router: router_endpoints.clone(),
                             service_id: &service_id,
                             provider_store: provider_store.as_ref(),
                             clock: worker_clock.clone(),
@@ -475,6 +477,7 @@ impl CollaborationRuntime {
                         &inputs.directory,
                     ),
                     servers: harness_mcp_servers.clone(),
+                    router: router_endpoints.clone(),
                     bridge: inputs.mcp_stdio_bridge.clone(),
                 },
             ))?;
@@ -585,6 +588,7 @@ impl CollaborationRuntime {
                     recorder: recorder.clone(),
                     scopes: open_scratch_scopes.clone(),
                     servers: harness_mcp_servers,
+                    router: router_endpoints,
                     bridge: inputs.mcp_stdio_bridge,
                     clock: worker_clock.clone(),
                 }))

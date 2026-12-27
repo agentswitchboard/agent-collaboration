@@ -25,6 +25,7 @@ members = [
     "crates/switchboard-account-contracts",
     "crates/switchboard-account-machines",
     "crates/switchboard-account-profile-lock",
+    "crates/switchboard-harness-baseline",
     "crates/switchboard-credential-custody",
     "crates/switchboard-workspace-extensions",
     "crates/switchboard-connector-relay",
@@ -157,6 +158,7 @@ antigravity-account-adapter = { path = "crates/antigravity-account-adapter", ver
 switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.258" }
 switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.258" }
 switchboard-account-profile-lock = { path = "crates/switchboard-account-profile-lock", version = "0.1.258" }
+switchboard-harness-baseline = { path = "crates/switchboard-harness-baseline", version = "0.1.258" }
 switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.258" }
 switchboard-workspace-extensions = { path = "crates/switchboard-workspace-extensions", version = "0.1.258" }
 switchboard-connector-relay = { path = "crates/switchboard-connector-relay", version = "0.1.258" }

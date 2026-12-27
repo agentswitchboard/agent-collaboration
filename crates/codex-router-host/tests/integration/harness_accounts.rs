@@ -224,6 +224,7 @@ impl Fixture {
             codex: self.root.join("default"),
             claude: self.root.join(".claude"),
             gemini: self.root.join(".gemini"),
+            router: None,
         }
     }
     async fn runtime<H: AccountRouterHookPort>(

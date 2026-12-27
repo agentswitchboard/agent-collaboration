@@ -25,6 +25,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+switchboard-harness-baseline.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 prost = "0.14.4"
 sqlx = { workspace = true, features = ["sqlite"] }

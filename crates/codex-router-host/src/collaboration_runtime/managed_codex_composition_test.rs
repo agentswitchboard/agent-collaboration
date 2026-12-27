@@ -24,6 +24,7 @@ async fn a_fork_keeps_the_server_of_its_source_until_its_launch_is_over() {
     let mut launch = NativeLaunch {
         params: serde_json::json!({"_meta":{"codexRouter":{"forkThreadId":source.session_id}}}),
         servers: Vec::new(),
+        router: crate::provider_mcp_servers::router_endpoints(([127, 0, 0, 1], 1).into()),
         bridge: None,
         accounts: CodexCreateAccounts::On(rig.servers.clone()),
         codex_servers: Arc::new(CodexAccountBackends::new(

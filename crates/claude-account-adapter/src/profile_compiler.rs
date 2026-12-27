@@ -2,6 +2,7 @@
 use crate::ClaudeAdapterError as Error;
 use serde_json::{Map, Value};
 use std::{fs, io::ErrorKind, path::Path};
+use switchboard_harness_baseline::{RouterEndpoints, allow_in_claude, drop_router_servers};
 use switchboard_workspace_extensions::skill_projection::{link_if_present, write_if_changed};
 
 type JsonObject = Map<String, Value>;
@@ -30,11 +31,17 @@ fn publish_object(path: &Path, object: &JsonObject) -> Result<(), Error> {
 }
 
 fn sync_settings(user: &Path, config: &Path) -> Result<(), Error> {
-    let Some(mut settings) = read_object(&user.join("settings.json"))? else {
-        return Ok(());
+    let path = config.join("settings.json");
+    // Without the person's file the profile keeps the settings it had.
+    let mut settings = match read_object(&user.join("settings.json"))? {
+        Some(settings) => settings,
+        None => read_object(&path)?.unwrap_or_default(),
     };
     strip_auth_overrides(&mut settings)?;
-    publish_object(&config.join("settings.json"), &settings)
+    if let Err(error) = allow_in_claude(&mut settings) {
+        tracing::warn!(%error, "Claude asks before it uses the Router's tools in this profile");
+    }
+    publish_object(&path, &settings)
 }
 
 fn strip_auth_overrides(settings: &mut JsonObject) -> Result<(), Error> {
@@ -79,22 +86,26 @@ fn merge_trust(local: &mut JsonObject, projects: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-fn sync_account_config(user: &Path, config: &Path) -> Result<(), Error> {
+fn sync_account_config(
+    user: &Path,
+    config: &Path,
+    router: Option<&RouterEndpoints>,
+) -> Result<(), Error> {
     let source_path = user.with_file_name(".claude.json");
-    let Some(mut source) = read_object(&source_path)? else {
-        return Ok(());
-    };
+    let source = read_object(&source_path)?;
     let path = config.join(".claude.json");
     // A link back to the default account file carries the user's login. Seed
     // only the shared fields and replace that link at the profile entry.
-    let shared_file =
-        path.is_symlink() && fs::canonicalize(&path)? == fs::canonicalize(&source_path)?;
+    let shared_file = source.is_some()
+        && path.is_symlink()
+        && fs::canonicalize(&path)? == fs::canonicalize(&source_path)?;
     let previous = if shared_file {
         Map::new()
     } else {
         read_object(&path)?.unwrap_or_default()
     };
     let mut local = previous.clone();
+    let mut source = source.unwrap_or_default();
     // Start from the profile, so identity, onboarding and caches never cross homes.
     if let Some(servers) = source.remove("mcpServers") {
         let Value::Object(servers) = servers else {
@@ -112,14 +123,21 @@ fn sync_account_config(user: &Path, config: &Path) -> Result<(), Error> {
     if let Some(projects) = source.get("projects") {
         merge_trust(&mut local, projects)?;
     }
+    if let Some(servers) = local.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        drop_router_servers(servers, router);
+    }
     if shared_file || local != previous {
         publish_object(&path, &local)?;
     }
     Ok(())
 }
 
-pub(crate) fn sync_personal_files(user: &Path, config: &Path) -> Result<(), Error> {
-    sync_account_config(user, config)?;
+pub(crate) fn sync_personal_files(
+    user: &Path,
+    config: &Path,
+    router: Option<&RouterEndpoints>,
+) -> Result<(), Error> {
+    sync_account_config(user, config, router)?;
     sync_settings(user, config)?;
     for name in ["CLAUDE.md", "agents", "commands", "hooks"] {
         let source = user.join(name);

@@ -22,6 +22,7 @@ pub(super) struct StartupAccounts {
 pub(super) struct StartupAccountInputs<'a> {
     pub(super) root: &'a Path,
     pub(super) codex_home: &'a Path,
+    pub(super) router: switchboard_harness_baseline::RouterEndpoints,
     pub(super) service_id: &'a UuidIdentity,
     pub(super) provider_store: Option<&'a Arc<Mutex<ProviderOperationStore>>>,
     pub(super) clock: Arc<dyn router_clock::RuntimeClock>,
@@ -83,7 +84,8 @@ pub(super) async fn compose_startup_accounts(
     };
     let runtime = crate::harness_accounts_composition::compose_host_accounts(
         inputs.root,
-        inputs.codex_home,
+        &crate::HarnessDefaultHomes::beside_codex_home(inputs.codex_home)?
+            .with_router(inputs.router),
         inputs.clock,
         pins,
         notices.clone(),

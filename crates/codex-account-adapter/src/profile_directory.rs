@@ -14,6 +14,7 @@ use switchboard_credential_custody::{
     CustodyError, MissingFolder, ensure_private_directory, open_grouping_child,
     open_owned_directory, open_private_child, open_private_directory, open_private_file,
 };
+use switchboard_harness_baseline::RouterEndpoints;
 use switchboard_workspace_extensions::skill_projection::ProfileSync;
 
 const GROUPING_FOLDER: &str = "harness-profiles";
@@ -72,6 +73,7 @@ pub struct CodexHomeManager {
     pub(crate) locks: switchboard_account_profile_lock::ProfileLocks,
     state_root: PathBuf,
     default_codex_home: PathBuf,
+    router: Option<RouterEndpoints>,
 }
 
 /// An account's folder, brought up to date, with its lock. Whoever starts a program in the
@@ -186,7 +188,16 @@ impl CodexHomeManager {
             locks: Default::default(),
             state_root,
             default_codex_home,
+            router: None,
         }
+    }
+
+    /// The running Router. A profile gets its servers under their plain names, for the chats
+    /// that a person begins there.
+    #[must_use]
+    pub fn with_router(mut self, router: Option<RouterEndpoints>) -> Self {
+        self.router = router;
+        self
     }
 
     fn private_root(&self) -> Result<(), Error> {
@@ -324,6 +335,7 @@ impl CodexHomeManager {
             &self.state_root,
             &self.default_codex_home,
             &home.root_dir,
+            self.router.as_ref(),
         )?;
         Ok((ProfileSync { home, workspaces }, guard))
     }

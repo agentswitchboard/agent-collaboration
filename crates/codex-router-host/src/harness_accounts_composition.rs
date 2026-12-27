@@ -295,7 +295,8 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             Duration::from_secs(1),
         ));
         let homes = CodexHomeManager::for_router_root(root, default_home.to_owned())
-            .map_err(std::io::Error::other)?;
+            .map_err(std::io::Error::other)?
+            .with_router(default_homes.router.clone());
         let codex_servers = CodexServersSlot::default();
         let adapter = Arc::new(Adapter::new(
             homes.clone(),
@@ -312,6 +313,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         let claude = Arc::new(compose_claude(
             root,
             default_homes.claude.clone(),
+            default_homes.router.clone(),
             cli.claude
                 .unwrap_or_else(|| PathBuf::from(CLAUDE_EXECUTABLE)),
             clock.clone(),
@@ -331,6 +333,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         let antigravity = Arc::new(compose_antigravity(
             root,
             default_homes.gemini.clone(),
+            default_homes.router.clone(),
             harness_launch_ambient(),
             clock.clone(),
             custody.backend.clone(),
@@ -514,7 +517,7 @@ pub(crate) fn entropy() -> Result<[u8; 10], AdapterPortError> {
 
 pub(crate) async fn compose_host_accounts(
     root: &Path,
-    default_home: &Path,
+    default_homes: &HarnessDefaultHomes,
     clock: Arc<dyn RuntimeClock>,
     pins: ProviderSessionAccountPinStore,
     hooks: Hooks,
@@ -522,7 +525,7 @@ pub(crate) async fn compose_host_accounts(
 ) -> std::io::Result<Arc<HarnessAccountsRuntime>> {
     HarnessAccountsRuntime::compose_with_cli_paths(
         root,
-        &HarnessDefaultHomes::beside_codex_home(default_home)?,
+        default_homes,
         clock,
         pins,
         hooks,

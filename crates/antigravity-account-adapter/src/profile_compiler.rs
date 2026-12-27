@@ -65,12 +65,13 @@ impl AntigravityHomeManager {
             write_if_changed(&marker, b"", 0o644)?;
         }
         for file in ["hooks.json", "mcp_config.json"] {
-            refresh_config(&user_config, &config, file)?;
+            refresh_config(&user_config, &config, file, self.router.as_ref())?;
         }
         refresh_config(
             &self.default_gemini_dir.join("antigravity-cli"),
             &home.app_data_dir,
             "settings.json",
+            self.router.as_ref(),
         )?;
         for path in ["config/plugins", "config/skills", "GEMINI.md"] {
             link_if_present(

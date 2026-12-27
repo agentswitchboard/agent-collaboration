@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    ffi::OsStr,
     fs::{self, DirBuilder, OpenOptions},
     future::Future,
     io::{self, Write},
@@ -250,19 +249,6 @@ fn managed_profile_home(router_root: &Path, profile_home: &Path) -> io::Result<O
     Ok(Some(profile))
 }
 
-fn is_router_mcp_cache_name(name: &OsStr) -> bool {
-    let Some((server_name, hash)) = name.to_str().and_then(|name| name.rsplit_once('_')) else {
-        return false;
-    };
-    matches!(
-        server_name,
-        "router-session" | "router-coordination" | "router-workspace" | "agent-router-connectors"
-    ) && hash.len() == 8
-        && hash
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Discard MCP caches for the previous Host listener before starting a managed AGY profile.
 pub fn prune_stale_router_mcp_cache_dirs(
     router_root: &Path,
@@ -283,7 +269,11 @@ pub fn prune_stale_router_mcp_cache_dirs(
     let mut pruned = 0;
     for entry in fs::read_dir(mcp_dir)? {
         let result = entry.and_then(|entry| {
-            if !is_router_mcp_cache_name(&entry.file_name()) {
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(switchboard_harness_baseline::is_antigravity_mcp_cache)
+            {
                 return Ok(false);
             }
             let path = entry.path();

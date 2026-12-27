@@ -32,6 +32,7 @@ impl AntigravityClock for RuntimeClockPort {
 pub(crate) fn compose_antigravity(
     root: &Path,
     default_gemini_dir: PathBuf,
+    router: Option<switchboard_harness_baseline::RouterEndpoints>,
     ambient: Vec<(String, String)>,
     clock: Arc<dyn RuntimeClock>,
     custody: Arc<dyn SecretCustodyBackend>,
@@ -51,7 +52,8 @@ pub(crate) fn compose_antigravity(
         store,
         clock.clone(),
     )
-    .map_err(std::io::Error::other)?;
+    .map_err(std::io::Error::other)?
+    .with_router(router);
     Ok(AntigravitySessionCoordinator::new(
         adapter,
         clock,

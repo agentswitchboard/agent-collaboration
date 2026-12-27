@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 use switchboard_account_contracts::{AccountHarnessKind, AccountProfile, AdapterPortError};
+use switchboard_harness_baseline::RouterEndpoints;
 
 /// The person's own provider homes. The Router never manages, writes or overlaps them.
 #[derive(Clone, Debug)]
@@ -17,6 +18,9 @@ pub struct HarnessDefaultHomes {
     pub claude: PathBuf,
     /// Antigravity reads user configuration here and runs from a separate profile directory.
     pub gemini: PathBuf,
+    /// The running Router, when it is known. Its servers go into a Codex profile, and are left
+    /// out of what the other profiles copy.
+    pub router: Option<RouterEndpoints>,
 }
 
 impl HarnessDefaultHomes {
@@ -36,7 +40,14 @@ impl HarnessDefaultHomes {
             codex: codex_home.to_owned(),
             claude: home.join(".claude"),
             gemini: home.join(".gemini"),
+            router: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_router(mut self, router: RouterEndpoints) -> Self {
+        self.router = Some(router);
+        self
     }
 
     /// Compile local files under the adapter's profile lock without loading credentials.
@@ -62,6 +73,7 @@ impl HarnessDefaultHomes {
         Ok(match profile.harness {
             AccountHarnessKind::Codex => {
                 CodexHomeManager::for_router_root(&root, self.codex)?
+                    .with_router(self.router)
                     .sync_profile_with_retry(
                         profile,
                         switchboard_account_contracts::WaitEnd::UntilFree,
@@ -74,6 +86,7 @@ impl HarnessDefaultHomes {
                 claude_account_adapter::sync_profile_home(
                     &root,
                     self.claude,
+                    self.router,
                     profile,
                     switchboard_account_contracts::WaitEnd::UntilFree,
                     clock.as_ref(),
@@ -84,6 +97,7 @@ impl HarnessDefaultHomes {
                 antigravity_account_adapter::sync_profile_home(
                     &root,
                     self.gemini,
+                    self.router,
                     profile,
                     switchboard_account_contracts::WaitEnd::UntilFree,
                     &crate::harness_accounts_antigravity_compose::RuntimeClockPort(clock),

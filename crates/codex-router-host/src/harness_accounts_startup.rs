@@ -70,6 +70,7 @@ pub(crate) fn open_harness_token_custody(
 pub(crate) fn compose_claude(
     root: &Path,
     default_claude_home: PathBuf,
+    router: Option<switchboard_harness_baseline::RouterEndpoints>,
     claude_cli: PathBuf,
     clock: Arc<dyn RuntimeClock>,
     backend: Arc<dyn SecretCustodyBackend>,
@@ -88,7 +89,8 @@ pub(crate) fn compose_claude(
         store,
         clock.clone(),
     )
-    .map_err(std::io::Error::other)?;
+    .map_err(std::io::Error::other)?
+    .with_router(router);
     Ok(ClaudeSessionCoordinator::new(
         adapter,
         clock,

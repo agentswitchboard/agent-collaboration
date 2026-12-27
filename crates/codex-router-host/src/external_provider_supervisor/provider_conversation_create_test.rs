@@ -81,7 +81,7 @@ async fn check_managed_catalog(scenario: Scenario) {
     let mut providers = vec![ExternalProviderStartup::Launch(binding)];
     let accounts = crate::harness_accounts_composition::compose_host_accounts(
         &root,
-        &root.join("codex"),
+        &crate::HarnessDefaultHomes::beside_codex_home(&root.join("codex")).unwrap(),
         clock.clone(),
         pins,
         Arc::default(),

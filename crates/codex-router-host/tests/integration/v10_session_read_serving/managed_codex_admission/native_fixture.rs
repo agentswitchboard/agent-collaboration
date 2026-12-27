@@ -252,7 +252,8 @@ fn assert_stdio_token(params: &Value, service: &Path) {
     ] {
         let server = servers.get(name).expect("Router MCP server");
         assert_eq!(server["command"], "/bin/sh");
-        assert!(server.get("type").is_none());
+        // The shared server is the person's own: its thread gets these three words and no more.
+        assert_eq!(server.as_object().map(serde_json::Map::len), Some(3));
         assert_eq!(server["env"], json!({}));
         let args = server["args"].as_array().expect("bridge arguments");
         let [command, url_flag, url, token_flag, path] = args.as_slice() else {

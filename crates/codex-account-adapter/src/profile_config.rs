@@ -1,19 +1,29 @@
 //! Rebase the user's Codex configuration for an isolated app-server.
 use crate::CodexAdapterError as Error;
 use std::{fs, io::ErrorKind, path::Path};
+use switchboard_harness_baseline::{RouterEndpoints, place_plain_codex_servers};
 use toml::{Table, Value};
 
 pub(crate) const BUNDLED_MARKETPLACE: &str = ".tmp/bundled-marketplaces/openai-bundled";
 
-pub(crate) fn compiled_config(user: &Path, profile: &Path) -> Result<(String, Vec<String>), Error> {
+pub(crate) fn compiled_config(
+    user: &Path,
+    profile: &Path,
+    router: Option<&RouterEndpoints>,
+) -> Result<(String, Vec<String>), Error> {
     let mut config = read_config(profile)?;
     let mut personal = read_config(user)?;
     rekey_hooks(&mut personal, user, profile)?;
 
     // MCP is a mirror. A server removed by the owner must not stay active here.
-    config.remove("mcp_servers");
+    let earlier_servers = config.remove("mcp_servers");
     config.remove("marketplaces");
     merge_settings(&mut config, personal)?;
+    place_plain_codex_servers(
+        &mut config,
+        earlier_servers.as_ref().and_then(Value::as_table),
+        router,
+    );
     isolate_settings(&mut config);
     if let Some(profiles) = config.get_mut("profiles").and_then(Value::as_table_mut) {
         for settings in profiles

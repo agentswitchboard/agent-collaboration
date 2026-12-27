@@ -4,35 +4,23 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    ffi::OsStr,
     fs::{self, File},
     io::{ErrorKind, Write},
     path::Path,
 };
 use switchboard_account_contracts::AccountProfile;
+use switchboard_harness_baseline::{
+    RouterEndpoints, allow_in_antigravity_session, drop_router_servers, is_antigravity_mcp_cache,
+};
 
-/// The one outbound rule the Router grants; other user rules are kept as they are.
+/// The one outbound rule the Router grants, besides those for its own commands. The user's
+/// rules are kept as they are.
 pub const ACP_OUTBOUND_PERMISSION: &str = "read_url(*)";
 const SETTINGS: &str = "settings.json";
 const MCP_CACHE: &str = "mcp";
 
 fn invalid(reason: &'static str) -> Error {
     Error::InvalidProfileDirectory { reason }
-}
-
-/// The name of one of the Router's MCP servers and `_`, plus an eight-digit lowercase
-/// hexadecimal listener hash.
-pub fn is_router_mcp_cache_name(name: &OsStr) -> bool {
-    let Some((server_name, hash)) = name.to_str().and_then(|name| name.rsplit_once('_')) else {
-        return false;
-    };
-    matches!(
-        server_name,
-        "router-session" | "router-coordination" | "router-workspace" | "agent-router-connectors"
-    ) && hash.len() == 8
-        && hash
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 enum ConfigFile {
@@ -91,7 +79,12 @@ fn grant_outbound(settings: &mut Value) -> Result<(), Error> {
 
 /// The user file is authoritative on each sync. If settings disappear or are empty, retain
 /// the last profile permissions so missing input cannot erase a deny rule.
-pub(crate) fn refresh_config(user: &Path, profile: &Path, name: &str) -> Result<(), Error> {
+pub(crate) fn refresh_config(
+    user: &Path,
+    profile: &Path,
+    name: &str,
+    router: Option<&RouterEndpoints>,
+) -> Result<(), Error> {
     let source = match read_config(&user.join(name))? {
         ConfigFile::Empty if name == SETTINGS => None,
         file @ (ConfigFile::Missing | ConfigFile::Empty | ConfigFile::Object(_)) => file.content(),
@@ -115,6 +108,15 @@ pub(crate) fn refresh_config(user: &Path, profile: &Path, name: &str) -> Result<
     };
     if name == SETTINGS {
         grant_outbound(&mut refreshed)?;
+        if let Some(settings) = refreshed.as_object_mut() {
+            allow_in_antigravity_session(settings)
+                .map_err(|_| invalid("ACP settings permissions have an unexpected shape"))?;
+        }
+    } else if let Some(servers) = refreshed
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+    {
+        drop_router_servers(servers, router);
     }
     if current.as_ref() == Some(&refreshed) && !rewrite {
         return Ok(());
@@ -143,7 +145,11 @@ impl AntigravityHomeManager {
         let mut pruned = 0;
         for entry in fs::read_dir(&mcp)? {
             let entry = entry?;
-            if !is_router_mcp_cache_name(&entry.file_name()) {
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(is_antigravity_mcp_cache)
+            {
                 continue;
             }
             let path = entry.path();

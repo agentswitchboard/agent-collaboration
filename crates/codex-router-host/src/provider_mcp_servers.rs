@@ -2,6 +2,8 @@
 //! named HTTP servers those become in its session requests.
 use acp_client_runtime::McpHttpServer;
 use collaboration_protocol::McpEndpoint;
+use std::net::SocketAddr;
+use switchboard_harness_baseline::{CONNECTORS_SERVER, RouterEndpoints, RouterTools};
 
 /// The endpoints a harness is configured with, in order and each once. Every harness gets the
 /// three with the Router's own tools, and with accounts on the connectors too: per-client
@@ -48,11 +50,24 @@ impl HarnessMcpEndpoints {
 /// The name a harness shows for one endpoint's MCP server; its tools appear under it.
 pub(crate) const fn harness_server_name(endpoint: McpEndpoint) -> &'static str {
     match endpoint {
-        McpEndpoint::Session => "router-session",
-        McpEndpoint::Coordination => "router-coordination",
-        McpEndpoint::Workspace => "router-workspace",
-        McpEndpoint::Connectors => "agent-router-connectors",
+        McpEndpoint::Session => RouterTools::Session.session_server(),
+        McpEndpoint::Coordination => RouterTools::Coordination.session_server(),
+        McpEndpoint::Workspace => RouterTools::Workspace.session_server(),
+        McpEndpoint::Connectors => CONNECTORS_SERVER,
     }
+}
+
+const fn endpoint_of(tools: RouterTools) -> McpEndpoint {
+    match tools {
+        RouterTools::Session => McpEndpoint::Session,
+        RouterTools::Coordination => McpEndpoint::Coordination,
+        RouterTools::Workspace => McpEndpoint::Workspace,
+    }
+}
+
+/// Where the Router that listens at `address` serves its own tools.
+pub(crate) fn router_endpoints(address: SocketAddr) -> RouterEndpoints {
+    RouterEndpoints::at(address, |tools| endpoint_of(tools).path())
 }
 
 #[cfg(test)]
