@@ -1,6 +1,6 @@
 # Architecture, runtime, signing, and TUI
 
-Load this reference from `<merge-base>` when a change touches Host, CLI, clock/automation, proxy/auth/quota, accounts, collaboration/MCP, harnesses, link/switchboard/fleet runtime, TUI crates, `workspace-architecture-check`, `architecture/**`, workspace manifests/lints, signing scripts, or `docs/upstream-workarounds/**`.
+Load this reference at the policy revision when a change touches Host, CLI, clock/automation, proxy/auth/quota, accounts, collaboration/MCP, harnesses (including `providers/claude-acp/**`, whose `claude_metadata.mjs` is embedded by `claude_launch.rs`), link/switchboard/fleet runtime, TUI crates, `workspace-architecture-check`, `architecture/**`, workspace manifests/lints, signing scripts, or `docs/upstream-workarounds/**`.
 
 For protocol portability, signing, TLS, or joined session lifecycles, also load [di-and-pq-cryptography.md](di-and-pq-cryptography.md).
 

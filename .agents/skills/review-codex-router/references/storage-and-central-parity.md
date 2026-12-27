@@ -1,6 +1,6 @@
 # Storage, SQLx metadata, Central dual-host parity, and wire contracts
 
-Load this reference from `<merge-base>` when a change touches Central (`collaboration-central-*`, `sqlx-durable-object*`), `fleet-*`, `central-storage`, `central-engine-model`, `workspace-*`, `message-board`, `agent-automation`, `central-link-*`, `central-person-link*`, `approval-request-protocol`, SQLite store crates (`switchboard-*-store`, `switchboard-session-log`, `codex-router-state`, `sqlite-storage-maintenance`, `ui-preference-store`), migrations, `.sqlx/**`, or any crate inside `collaboration-central-cloudflare`'s production dependency closure.
+Load this reference at the policy revision when a change touches Central (`collaboration-central-*`, `sqlx-durable-object*`), `fleet-*`, `central-storage`, `central-engine-model`, `workspace-*`, `message-board`, `agent-automation`, `central-link-*`, `central-person-link*`, `approval-request-protocol`, SQLite store crates (`switchboard-*-store`, `switchboard-session-log`, `codex-router-state`, `sqlite-storage-maintenance`, `ui-preference-store`), migrations, `.sqlx/**`, or any crate inside `collaboration-central-cloudflare`'s production dependency closure.
 
 ## 1. SQLite schema, validation, and migrations (`AGENTS.md`)
 

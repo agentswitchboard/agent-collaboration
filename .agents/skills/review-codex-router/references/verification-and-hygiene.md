@@ -1,6 +1,6 @@
 # Verification, tests, and public hygiene
 
-Load this reference from `<merge-base>` for `review/**`, `REVIEW.md`, `verification/**`, `scripts/verification/tui/**`, `providers/claude-acp/**`, `.agents/skills/**`, `.claude/skills/**`, `agent-skills/**`, `RELEASE.md`, `VERIFICATION.md`, `.github/**`, `scripts/**`, `docs/**`, any fallback path, or any behavioral change.
+Load this reference at the policy revision for `review/**`, `REVIEW.md`, `verification/**`, `crates/*-test-support/**`, `crates/node-test-fixture/**`, `crates/tailnet-verification-host/**`, `scripts/verification/tui/**`, `.agents/skills/**`, `.claude/skills/**`, `agent-skills/**`, `RELEASE.md`, `VERIFICATION.md`, `.github/**`, `scripts/**`, `docs/**`, any fallback path, or any behavioral change.
 
 ## 1. Proof matching the claim
 
@@ -24,12 +24,12 @@ General testing craft (choosing layers, writing falsifiable assertions, property
 
 ## 4. Three-surface public/privacy hygiene and skills
 
-- **Inspect all three surfaces:** added diff lines (`git diff <merge-base>..<target> -U0`), commit messages (`git log --format=fuller <merge-base>..<target>`), and the PR description (if no PR body exists yet, record PR-description hygiene as open). Run a regex scan as a lead generator **and** review manually:
+- **Inspect all three surfaces:** added diff lines (`git diff <policy-revision>..<target> -U0`), commit messages (`git log --format=fuller <policy-revision>..<target>`), and the PR description (if no PR body exists yet, record PR-description hygiene as open). Run a regex scan as a lead generator **and** review manually:
 
   ```sh
   PATTERN='/(Users|home)/[^/ ]+/|op:/{2}|BEGIN [A-Z ]*PRIVATE KEY|\b[0-9a-f]{32}\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\.workers\.dev|\.ts\.net|bearer [a-z0-9._-]{20,}'
-  git diff <merge-base>..<target> -U0 | grep -E '^\+' | grep -nEi "$PATTERN"
-  git log --format=fuller <merge-base>..<target> | grep -nEi "$PATTERN"
+  git diff <policy-revision>..<target> -U0 | grep -E '^\+' | grep -nEi "$PATTERN"
+  git log --format=fuller <policy-revision>..<target> | grep -nEi "$PATTERN"
   ```
 
   - **Blocking:** local user paths, credential/secret-manager URIs, private keys, bearer tokens, Cloudflare account/database IDs, deployed private hostnames, real machine names, internal session IDs, or raw `review-checks.ts` output (absolute paths). Deterministic synthetic test UUIDs and public repo identifiers already committed in `AGENTS.md` / `scripts/cargo_debug_signing_runner.sh` are fine.
