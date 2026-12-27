@@ -219,6 +219,7 @@ dependencies = [
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "switchboard-agent-skill",
  "switchboard-outbound-tls",
  "switchboard-session-store",
  "switchboard-session-store-contracts",
@@ -1430,6 +1431,7 @@ dependencies = [
  "switchboard-account-contracts",
  "switchboard-account-controller",
  "switchboard-account-store",
+ "switchboard-agent-skill",
  "switchboard-credentials-store",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
@@ -1597,6 +1599,7 @@ dependencies = [
  "switchboard-account-controller",
  "switchboard-account-machines",
  "switchboard-account-store",
+ "switchboard-agent-skill",
  "switchboard-approval-custody",
  "switchboard-approval-ports",
  "switchboard-central-link",
@@ -6519,6 +6522,21 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-agent-skill"
+version = "0.1.259"
+dependencies = [
+ "hegeltest",
+ "nix",
+ "reach-test-support",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

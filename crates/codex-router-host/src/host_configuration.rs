@@ -66,6 +66,7 @@ pub fn router_collaboration_directory(root: &Path) -> PathBuf {
 /// Validated host inputs with router-owned and Codex-owned paths kept separate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostConfig {
+    agent_skills: Option<switchboard_agent_skill::AgentSkills>,
     owner_human_id: Option<message_board::HumanId>,
     collaboration_directory: Option<PathBuf>,
     collaboration_codex_home: Option<PathBuf>,
@@ -117,6 +118,7 @@ impl HostConfig {
     #[must_use]
     pub fn new(inputs: HostConfigInputs) -> Self {
         Self {
+            agent_skills: None,
             owner_human_id: None,
             collaboration_directory: None,
             collaboration_codex_home: None,
@@ -154,6 +156,18 @@ impl HostConfig {
     pub fn with_mcp_stdio_bridge(mut self, bridge: crate::McpStdioBridge) -> Self {
         self.mcp_stdio_bridge = Some(bridge);
         self
+    }
+
+    /// The skills that come with this version, for the person's own programs.
+    #[must_use]
+    pub fn with_agent_skills(mut self, skills: switchboard_agent_skill::AgentSkills) -> Self {
+        self.agent_skills = Some(skills);
+        self
+    }
+
+    #[must_use]
+    pub const fn agent_skills(&self) -> Option<&switchboard_agent_skill::AgentSkills> {
+        self.agent_skills.as_ref()
     }
 
     #[must_use]

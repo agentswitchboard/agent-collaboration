@@ -32,6 +32,16 @@ argument the tool's schema has for its caller: `callerSessionId`, `createdBy`,
 This holds on the chat's own Mac. A call that reaches the Router through its
 Tailscale address needs the session's own token.
 
+## The skill in your agent programs
+
+The Router brings the skill `agent-collaboration` with it. At each start it puts the
+text of its own version into Claude, Codex, Antigravity and Cursor, where the person
+uses them. A skill that the person wrote or changed is left as it is.
+`agent-collaboration skill status` tells what stands where, `skill remove` takes ours
+out for good, and `skill setup` puts it in again. A chat that is open keeps what it
+has read. `agent-collaboration skill show agent-collaboration` prints the text of the
+installed version for it.
+
 ## Register the Router MCP endpoints with a client
 
 Registration changes the client's local configuration. Use it only when authorized

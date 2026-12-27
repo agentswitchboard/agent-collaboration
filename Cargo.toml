@@ -133,6 +133,7 @@ members = [
     "crates/codex-router-test-support",
     "crates/owned-process-test-support",
     "crates/switchboard-outbound-tls",
+    "crates/switchboard-agent-skill",
     "crates/outbound-tls-peer-test-support",
     "prototypes/ux_prototype",
     "crates/workspace-architecture-check",
@@ -229,6 +230,7 @@ switchboard-session-store = { path = "crates/switchboard-session-store", version
 switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }
 # The one installer of each native process's rustls provider (pq-cryptography/DEL-03).
 switchboard-outbound-tls = { path = "crates/switchboard-outbound-tls", version = "0.1.194" }
+switchboard-agent-skill = { path = "crates/switchboard-agent-skill", version = "0.1.259" }
 outbound-tls-peer-test-support = { path = "crates/outbound-tls-peer-test-support", version = "0.1.194" }
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }
 aes-gcm = { version = "=0.11.1", features = ["zeroize"] }

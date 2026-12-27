@@ -92,6 +92,16 @@ pub(crate) struct LocalDoctorReport {
     pub enrollment: EnrollmentDoctorReport,
     pub settings: SettingsDoctorReport,
     pub providers: Vec<ProviderBinaryReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_skills: Option<AgentSkillDoctorReport>,
+}
+
+/// The skills that come with the Router, in the person's own programs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct AgentSkillDoctorReport {
+    /// `null` when it cannot be read.
+    pub enabled: Option<bool>,
+    pub skills: Vec<switchboard_agent_skill::SkillReport>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -211,7 +221,20 @@ pub(crate) async fn collect_doctor_report(
         enrollment,
         settings,
         providers,
+        agent_skills: inspect_agent_skills(router_root, context),
     }
+}
+
+fn inspect_agent_skills(
+    router_root: &Path,
+    context: &CliContext,
+) -> Option<AgentSkillDoctorReport> {
+    let home = PathBuf::from(context.env_var("HOME")?);
+    let skills = switchboard_agent_skill::AgentSkills::new(home, router_root.to_owned());
+    Some(AgentSkillDoctorReport {
+        enabled: switchboard_agent_skill::is_enabled(router_root).ok(),
+        skills: skills.status(),
+    })
 }
 
 fn inspect_router_root(router_root: &Path) -> RouterRootReport {

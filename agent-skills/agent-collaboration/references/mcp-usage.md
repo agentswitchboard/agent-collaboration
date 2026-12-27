@@ -1,6 +1,8 @@
 # agent-router MCP usage
 
-Use the authorized operation, selected Router service, current caller identity and exact target supplied by the workflow. For registration, follow the [agent-collaboration guide](../../../docs/agent-guidance/agent-collaboration.md#register-the-router-mcp-endpoints-with-a-client).
+Use the authorized operation, selected Router service, current caller identity and exact target supplied by the workflow.
+
+If the chat has no such tools, the CLI makes the same calls. To connect a client for the person, and only when authorized to change its settings, read the three URLs at `mcp.session.url`, `mcp.coordination.url` and `mcp.workspace.url` in the Router's `service.json` (by default in `~/.codex-router/agent-communication/`). Add each as a Streamable HTTP server under its name in the table below, without a token, a header or a bridge. Never guess a port, and never restart the Router to get the file.
 
 ## Choose the MCP endpoint
 

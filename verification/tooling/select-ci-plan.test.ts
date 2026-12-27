@@ -37,8 +37,10 @@ const packages: readonly FixturePackage[] = [
   {
     name: "codex-router-cli",
     dir: "crates/codex-router-cli",
-    dependencies: ["agent-session-inventory"],
+    dependencies: ["agent-session-inventory", "switchboard-agent-skill"],
   },
+  { name: "switchboard-agent-skill", dir: "crates/switchboard-agent-skill" },
+  { name: "fleet-actor-identity", dir: "crates/fleet-actor-identity" },
   { name: "agent-session-inventory", dir: "crates/agent-session-inventory" },
   {
     name: "codex-router-quota-reset-test-harness",
@@ -172,7 +174,6 @@ test("documentation-only changes need neither Cargo nor any job beyond the gate"
 
 test("each agent guidance tree reaches the TypeScript checks alongside ordinary docs", (): void => {
   for (const guidancePath of [
-    "agent-skills/agent-collaboration/SKILL.md",
     "docs/agent-guidance/agent-collaboration.md",
     ".agents/skills/verify-codex-router/references/interactive-session-admission.md",
   ]) {
@@ -188,6 +189,22 @@ test("each agent guidance tree reaches the TypeScript checks alongside ordinary 
     assert.equal(guidancePlan.runTs, true, guidancePath);
     assert.equal(guidancePlan.runRust, false, guidancePath);
     assert.equal(guidancePlan.runTests, false, guidancePath);
+  }
+});
+
+test("a skill is compiled into the programs, so its text alone runs the crates that carry and check it", (): void => {
+  const changed = ["agent-skills/agent-collaboration/references/new.md"];
+  assert.deepEqual(evaluatePrecheck("pull_request", changed, verificationInputs), {
+    needsCargo: true,
+    docsOnly: false,
+    tsOnly: false,
+  });
+  const skillPlan = plan(changed);
+  assert.equal(skillPlan.mode, "scoped");
+  assert.equal(skillPlan.runRust, true);
+  assert.equal(skillPlan.runTests, true);
+  for (const name of ["switchboard-agent-skill", "fleet-actor-identity", "codex-router-cli"]) {
+    assert.ok(skillPlan.testPackages.includes(name), name);
   }
 });
 

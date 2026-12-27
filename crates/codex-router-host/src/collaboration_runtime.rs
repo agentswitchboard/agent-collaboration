@@ -421,6 +421,8 @@ fn create_private_socket_directory(path: &std::path::Path) -> io::Result<()> {
     }
 }
 
+#[path = "collaboration_runtime/agent_skill_startup.rs"]
+pub(crate) mod agent_skill_startup;
 #[path = "collaboration_runtime/provider_retention.rs"]
 mod provider_retention;
 #[path = "collaboration_runtime/scratch_sweep.rs"]

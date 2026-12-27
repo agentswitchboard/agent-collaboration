@@ -36,6 +36,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+switchboard-agent-skill.workspace = true
 switchboard-harness-controller.workspace = true
 switchboard-harness-shared-mechanics.workspace = true
 codex-account-adapter.workspace = true

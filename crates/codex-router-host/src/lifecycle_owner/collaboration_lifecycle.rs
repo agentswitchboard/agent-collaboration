@@ -8,6 +8,7 @@ use std::{io, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct CollaborationLifecycle {
+    agent_skills: Option<switchboard_agent_skill::AgentSkills>,
     owner_human_id: Option<message_board::HumanId>,
     directory: PathBuf,
     message_roots: Option<crate::collaboration_runtime::HostMessageStartup>,
@@ -65,6 +66,7 @@ impl CollaborationLifecycle {
             clock.as_ref(),
         );
         let mut owner = Self {
+            agent_skills: config.agent_skills().cloned(),
             owner_human_id: config.owner_human_id().cloned(),
             directory: directory.to_owned(),
             message_roots: config
@@ -211,6 +213,11 @@ impl CollaborationLifecycle {
                 std::sync::Arc::new(crate::LoggedScratchSweepEvents),
             ) {
                 tracing::warn!(%error, "scratch sweep not started; folders are kept");
+            }
+            if let Some(skills) = self.agent_skills.take() {
+                drop(crate::collaboration_runtime::agent_skill_startup::start(
+                    skills,
+                ));
             }
             self.runtime = Some(runtime);
             self.schema_digest = digest;
