@@ -58,6 +58,7 @@ pub enum ApprovalMacCall<Attempt> {
 /// Outcome of offering a committed ending on a selected physical socket.
 pub enum EndingSendOutcome {
     Settled,
+    LedgerFull,
     Replied(TypedCallResult<Envelope<ApprovalHolderTarget, DeliverEndingReply>>),
 }
 
@@ -76,6 +77,7 @@ pub enum ApprovalAttemptEnd {
     Done,
     Settled,
     Missed,
+    Deferred,
 }
 
 pub struct SelectedApprovalSocket {
@@ -97,6 +99,14 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
         &self,
         machine: &ValidatedMachineConnection,
     ) -> Option<Arc<crate::SocketApprovalRounds>>;
+    /// Ledger keys already offered (not `Missed`) at the start of a notice recovery pass
+    /// so offering an evicted notice cannot cascade-evict and re-offer earlier `Done` notices.
+    fn excluded_from_recovery_pass(
+        &self,
+        _machine: &ValidatedMachineConnection,
+    ) -> Vec<MacCallDeliveryKey> {
+        Vec::new()
+    }
     fn wait_for_retry(&self) -> LinkCallCompletion;
 
     fn offer_notice(
@@ -318,6 +328,10 @@ where
             Ok(EndingSendOutcome::Settled) => {
                 (selected.finish)(ApprovalAttemptEnd::Settled).await;
                 return OfferOutcome::Done;
+            }
+            Ok(EndingSendOutcome::LedgerFull) => {
+                (selected.finish)(ApprovalAttemptEnd::Deferred).await;
+                return OfferOutcome::LedgerFull;
             }
             Ok(EndingSendOutcome::Replied(TypedCallResult::Answered { reply })) => reply.body,
             Ok(EndingSendOutcome::Replied(TypedCallResult::Refused {

@@ -26,8 +26,8 @@ use super::{
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, answer_ending, next_ending, provider_ask, receive_frame, register_run,
-        require_receipt, send_frame,
+        ApprovalLinkFixture, EnrollmentLoginEnd, answer_ending, next_ending, provider_ask,
+        receive_frame, register_run, require_receipt, send_frame,
     },
     approval_seed::create_bound,
     session_link_scenarios::{answer as session_answer, call as session_call, end},
@@ -60,12 +60,18 @@ pub async fn killed_between_commit_and_answer_replays_same_end(
     {
         require_receipt(reply)?;
     }
-    let first_end = session_answer::<EndFleetSessionRpc>(
+    let EndFleetSessionReply::Settled {
+        central_session_id,
+        address,
+        settlement,
+    } = session_answer::<EndFleetSessionRpc>(
         session_call::<EndFleetSessionRpc>(&mut socket, organization, end(session_a.clone()))
             .await?,
         organization,
-    )?;
-    assert!(matches!(first_end, EndFleetSessionReply::Settled { .. }));
+    )?
+    else {
+        return Err("first EndFleetSession did not return Settled".into());
+    };
     socket.close(CloseCode::Normal, None).await?;
     fixture.reopen_after_clock_rollback().await?;
 
@@ -79,7 +85,14 @@ pub async fn killed_between_commit_and_answer_replays_same_end(
             .await?,
         organization,
     )?;
-    assert_eq!(replayed_end, first_end);
+    assert_eq!(
+        replayed_end,
+        EndFleetSessionReply::AlreadySettled {
+            central_session_id,
+            address,
+            settlement,
+        }
+    );
     assert_eq!(
         count_sql(
             fixture,
@@ -138,9 +151,22 @@ pub async fn killed_between_commit_and_answer_replays_same_end(
         require_receipt(reply)?;
     }
     socket.close(CloseCode::Normal, None).await?;
-    fixture.end_enrollment().await?;
+    fixture
+        .end_enrollment_through_login(EnrollmentLoginEnd::Revoke)
+        .await?;
     fixture.reopen_after_clock_rollback().await?;
-    fixture.end_enrollment().await?;
+    match fixture
+        .end_enrollment_through_login(EnrollmentLoginEnd::Revoke)
+        .await
+    {
+        Err(error) if error.to_string().contains("enrollment was not revoked") => {}
+        other => {
+            return Err(format!(
+                "replayed enrollment revoke should report AlreadyEnded (no second revoke), got: {other:?}"
+            )
+            .into());
+        }
+    }
     assert_eq!(
         count_sql(
             fixture,
@@ -302,6 +328,18 @@ pub async fn reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss(
     }
     let (_, page4_first) = next_ending(&mut leg1_socket, &target).await?;
     assert!(!confirmed_leg1.contains(page4_first.request_id()));
+    for _ in 0..2048 {
+        if count_sql(
+            fixture,
+            "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='received_by_holder'",
+        )
+        .await?
+            == i64::try_from(FIRST_LEG_PAGES)?
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     leg1_socket.close(CloseCode::Normal, None).await?;
     assert_eq!(
         count_sql(

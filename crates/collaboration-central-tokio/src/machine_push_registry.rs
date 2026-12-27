@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 use tokio::sync::{Notify, mpsc};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use workspace_ids::{CentralSessionId, MachineId, MessageId};
 
 type MachineKey = (OrganizationId, MachineId);
@@ -29,7 +29,10 @@ struct PushSocket {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct MachinePushRegistry(Arc<Mutex<HashMap<MachineKey, Vec<PushSocket>>>>);
+pub(crate) struct MachinePushRegistry(
+    Arc<Mutex<HashMap<MachineKey, Vec<PushSocket>>>>,
+    Arc<Mutex<Option<(TaskTracker, CancellationToken)>>>,
+);
 
 fn unique_schedule_socket(sockets: &[PushSocket]) -> Option<&PushSocket> {
     let mut capable = sockets
@@ -40,6 +43,45 @@ fn unique_schedule_socket(sockets: &[PushSocket]) -> Option<&PushSocket> {
 }
 
 impl MachinePushRegistry {
+    pub(crate) fn bind_link_tasks(&self, tasks: TaskTracker, stop: CancellationToken) {
+        *self.1.lock().unwrap_or_else(PoisonError::into_inner) = Some((tasks, stop));
+    }
+
+    pub(crate) fn spawn_socket_completion(
+        &self,
+        replaced: CancellationToken,
+        completion: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let bound = self
+            .1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match bound {
+            Some((tasks, stop)) => {
+                tasks.spawn(async move {
+                    tokio::select! {
+                        biased;
+                        () = stop.cancelled() => {}
+                        () = replaced.cancelled() => {}
+                        () = completion => {}
+                    }
+                });
+            }
+            None => {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        tokio::select! {
+                            biased;
+                            () = replaced.cancelled() => {}
+                            () = completion => {}
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     pub(crate) fn register(
         &self,
         connection: &ValidatedMachineConnection,
@@ -141,6 +183,22 @@ impl MachinePushRegistry {
             .and_then(|sockets| sockets.last())
             .filter(|socket| &socket.enrollment == machine.enrollment_id())
             .and_then(|socket| socket.calls.approval_rounds(None))
+    }
+
+    pub(crate) fn excluded_from_recovery_pass(
+        &self,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Vec<central_link_protocol::MacCallDeliveryKey> {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sockets
+            .get(&(
+                machine.organization_id().clone(),
+                machine.machine_id().clone(),
+            ))
+            .and_then(|sockets| sockets.last())
+            .filter(|socket| &socket.enrollment == machine.enrollment_id())
+            .map(|socket| socket.calls.excluded_from_recovery_pass())
+            .unwrap_or_default()
     }
 
     pub(crate) fn select_delivery_socket(

@@ -476,6 +476,21 @@ pub async fn uncapped_1000_open_requests_lifecycle_and_paging(
     }
     assert_eq!(decided_ids.len(), 20);
 
+    // Wait for all 20 Received replies to commit before advancing the fixture clock past the
+    // 5-second Mac-call reply timeout.
+    for _ in 0..2048 {
+        if count_sql(
+            link,
+            "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='received_by_holder'",
+        )
+        .await?
+            == 20
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
     // Advance to the first 20 requests' deadline, renewing token along the way, and fire alarm.
     while link.now_seconds() + 500 < alarm_deadline {
         link.advance(500).await?;

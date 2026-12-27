@@ -14,8 +14,8 @@ use approval_request_protocol::{
     OfferedOptions, OptionEffect, OptionLifetime, ProviderHolder, Raise, RouterRunId, Title,
 };
 use central_link_protocol::{
-    HandledMacCalls, MacCallAddress, MacCallDeliveryKey, MacCallKind, MacCallSkip,
-    SocketMacCallState, TypedCallResult,
+    HandledMacCalls, MAX_PENDING_TYPED_CALLS, MacCallAddress, MacCallDeliveryKey, MacCallKind,
+    MacCallSkip, SocketMacCallState, TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeReply},
 };
 use collaboration_central_core::{LinkCallCompletion, ValidatedMachineConnection};
@@ -71,13 +71,24 @@ impl LiveSocket {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MacAnswerMode {
+    Received,
+    HolderNotReady,
+    Silent,
+}
+
 pub(super) struct HegelLedgerTransport {
     machine: ValidatedMachineConnection,
     run: RouterRunId,
     state: Mutex<Option<LiveSocket>>,
     in_flight: Mutex<Vec<PendingMacCall>>,
+    settled_endings: Mutex<std::collections::BTreeSet<ApprovalRequestId>>,
+    retry_waits: Mutex<Vec<oneshot::Sender<()>>>,
+    socket_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(super) delivery: OnceLock<ApprovalDelivery<StoreTx>>,
     pub(super) saw_saturation: AtomicBool,
+    pub(super) saw_typed_call_cap: AtomicBool,
     pub(super) saw_deferred_recovery: AtomicBool,
 }
 
@@ -88,8 +99,12 @@ impl HegelLedgerTransport {
             run,
             state: Mutex::new(Some(LiveSocket::open())),
             in_flight: Mutex::new(Vec::new()),
+            settled_endings: Mutex::new(std::collections::BTreeSet::new()),
+            retry_waits: Mutex::new(Vec::new()),
+            socket_tasks: Mutex::new(Vec::new()),
             delivery: OnceLock::new(),
             saw_saturation: AtomicBool::new(false),
+            saw_typed_call_cap: AtomicBool::new(false),
             saw_deferred_recovery: AtomicBool::new(false),
         }
     }
@@ -102,7 +117,7 @@ impl HegelLedgerTransport {
             .map(|live| live.rounds.clone())
     }
 
-    pub(super) fn drop_socket(&self) -> Option<Arc<SocketApprovalRounds>> {
+    pub(super) async fn drop_socket(&self) -> Option<Arc<SocketApprovalRounds>> {
         let previous = self
             .state
             .lock()
@@ -125,7 +140,59 @@ impl HegelLedgerTransport {
                 }
             }
         }
+        let tasks = std::mem::take(
+            &mut *self
+                .socket_tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for task in &tasks {
+            task.abort();
+        }
+        let waits = std::mem::take(
+            &mut *self
+                .retry_waits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(waits);
+        for task in tasks {
+            let _ = task.await;
+        }
         previous
+    }
+
+    pub(super) fn spawn_socket_task(&self, fut: impl Future<Output = ()> + 'static) {
+        let handle = tokio::task::spawn_local(fut);
+        self.socket_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handle);
+    }
+
+    pub(super) fn open_retry_waits(&self) -> usize {
+        let mut waits = self
+            .retry_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        waits.retain(|wake| !wake.is_closed());
+        waits.len()
+    }
+
+    pub(super) fn release_retry_waits(&self) -> usize {
+        let waits = std::mem::take(
+            &mut *self
+                .retry_waits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let mut woken = 0;
+        for wake in waits {
+            if wake.send(()).is_ok() {
+                woken += 1;
+            }
+        }
+        woken
     }
 
     pub(super) fn reconnect(&self) -> Arc<SocketApprovalRounds> {
@@ -135,42 +202,146 @@ impl HegelLedgerTransport {
         rounds
     }
 
-    fn maybe_resume_recovery(&self) -> Option<LinkCallCompletion> {
-        let rounds = self.current_rounds()?;
+    /// Starts recovery on this socket's own task list synchronously (never awaited by caller).
+    pub(super) fn schedule_socket_recovery(&self) {
+        let Some(rounds) = self.current_rounds() else {
+            return;
+        };
         if rounds.mark_recovery_due_if_active(Some(self.run.clone()), true) {
             self.saw_deferred_recovery.store(true, Ordering::SeqCst);
-            return None;
+            return;
         }
-        let delivery = self.delivery.get()?.clone();
-        Some(delivery.recover_round(self.machine.clone(), Some(self.run.clone()), true))
+        let Some(delivery) = self.delivery.get().cloned() else {
+            return;
+        };
+        let machine = self.machine.clone();
+        let run = self.run.clone();
+        let handle = tokio::task::spawn_local(delivery.recover_round(machine, Some(run), true));
+        self.socket_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handle);
+    }
+
+    pub(super) fn all_socket_tasks_finished(&self) -> bool {
+        let mut tasks = self
+            .socket_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tasks.retain(|handle| !handle.is_finished());
+        tasks.is_empty()
+    }
+
+    pub(super) async fn join_socket_tasks(&self) {
+        let tasks = std::mem::take(
+            &mut *self
+                .socket_tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for handle in tasks {
+            let _ = handle.await;
+        }
+    }
+
+    /// Claims one ledger slot guarded by `Drop` (for testing dropped attempts freeing a place).
+    pub(super) fn claim_guarded_ending(
+        &self,
+        request_id: ApprovalRequestId,
+    ) -> Option<TestAttempt> {
+        let item = MacCallDeliveryKey::Ending(request_id, self.run.clone());
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = guard.as_mut()?;
+        match ApprovalTry::New.claim(&mut live.ledger, item.clone()) {
+            Ok(()) => Some(TestAttempt {
+                transport: None,
+                claimed_rounds: live.rounds.clone(),
+                item: Some(item),
+            }),
+            Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated) => {
+                self.saw_saturation.store(true, Ordering::SeqCst);
+                None
+            }
+            Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => None,
+        }
+    }
+
+    pub(super) fn attach_transport_to_attempt(
+        self: &Arc<Self>,
+        mut attempt: TestAttempt,
+    ) -> TestAttempt {
+        attempt.transport = Some(Arc::clone(self));
+        attempt
+    }
+
+    pub(super) fn saturate_with_dummy(&self, request_id: ApprovalRequestId) {
+        let item = MacCallDeliveryKey::Ending(request_id, self.run.clone());
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(live) = guard.as_mut()
+            && matches!(
+                ApprovalTry::New.claim(&mut live.ledger, item),
+                Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated)
+            )
+        {
+            self.saw_saturation.store(true, Ordering::SeqCst);
+        }
     }
 
     pub(super) fn answer_random(&self, pick: usize) -> Option<ApprovalRequestId> {
+        self.answer_random_with_mode(pick, |_| MacAnswerMode::Received)
+            .0
+    }
+
+    pub(super) fn answer_random_with_mode(
+        &self,
+        pick: usize,
+        choose_mode: impl FnOnce(&ApprovalRequestId) -> MacAnswerMode,
+    ) -> (Option<ApprovalRequestId>, Option<MacAnswerMode>) {
         let mut queue = self
             .in_flight
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if queue.is_empty() {
-            return None;
+            return (None, None);
         }
         let index = pick % queue.len();
         let call = queue.swap_remove(index);
         drop(queue);
         match call {
             PendingMacCall::Ending { id, target, reply } => {
-                let _ = reply.send(Ok(EndingSendOutcome::Replied(TypedCallResult::Answered {
-                    reply: Envelope {
-                        target,
-                        body: DeliverEndingReply::Received {},
-                    },
-                })));
-                Some(id)
+                let mode = choose_mode(&id);
+                match mode {
+                    MacAnswerMode::Received => {
+                        let _ =
+                            reply.send(Ok(EndingSendOutcome::Replied(TypedCallResult::Answered {
+                                reply: Envelope {
+                                    target,
+                                    body: DeliverEndingReply::Received {},
+                                },
+                            })));
+                        (Some(id), Some(mode))
+                    }
+                    MacAnswerMode::HolderNotReady => {
+                        let _ =
+                            reply.send(Ok(EndingSendOutcome::Replied(TypedCallResult::Answered {
+                                reply: Envelope {
+                                    target,
+                                    body: DeliverEndingReply::HolderNotReady {},
+                                },
+                            })));
+                        (None, Some(mode))
+                    }
+                    MacAnswerMode::Silent => {
+                        let _ = reply.send(Err(CallFailure::AnswerLost));
+                        (None, Some(mode))
+                    }
+                }
             }
             PendingMacCall::Notice { reply } => {
                 let _ = reply.send(Ok(ApprovalMacCall::Attempted(Ok(
                     ApprovalNoticeReply::Received {},
                 ))));
-                None
+                (None, None)
             }
         }
     }
@@ -180,6 +351,54 @@ impl HegelLedgerTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
+    }
+}
+
+pub(super) struct TestAttempt {
+    transport: Option<Arc<HegelLedgerTransport>>,
+    claimed_rounds: Arc<SocketApprovalRounds>,
+    item: Option<MacCallDeliveryKey>,
+}
+
+impl TestAttempt {
+    fn finish(mut self, outcome: ApprovalAttemptEnd) {
+        self.finish_item(outcome);
+    }
+
+    fn finish_item(&mut self, outcome: ApprovalAttemptEnd) {
+        let Some(item) = self.item.take() else {
+            return;
+        };
+        let Some(transport) = self.transport.take() else {
+            return;
+        };
+        let resume = {
+            let have_typed_call_room = transport.in_flight_len() < MAX_PENDING_TYPED_CALLS;
+            let mut guard = transport
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.as_mut().is_some_and(|live| {
+                Arc::ptr_eq(&live.rounds, &self.claimed_rounds)
+                    && match outcome {
+                        ApprovalAttemptEnd::Done => live.ledger.finish_done(&item),
+                        ApprovalAttemptEnd::Settled => live.ledger.finish_settled(&item),
+                        ApprovalAttemptEnd::Missed => live.ledger.finish(&item),
+                        ApprovalAttemptEnd::Deferred => {
+                            live.ledger.defer_for_capacity(&item, have_typed_call_room)
+                        }
+                    }
+            })
+        };
+        if resume {
+            transport.schedule_socket_recovery();
+        }
+    }
+}
+
+impl Drop for TestAttempt {
+    fn drop(&mut self) {
+        self.finish_item(ApprovalAttemptEnd::Missed);
     }
 }
 
@@ -209,7 +428,15 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
     }
 
     fn wait_for_retry(&self) -> LinkCallCompletion {
-        Box::pin(tokio::task::yield_now())
+        let (tx, rx) = oneshot::channel();
+        self.0
+            .retry_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(tx);
+        Box::pin(async move {
+            let _ = rx.await;
+        })
     }
 
     fn offer_notice(
@@ -241,32 +468,39 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             Ok(rounds) => rounds,
             Err(skip) => return Box::pin(async move { Ok(ApprovalMacCall::Skipped(skip)) }),
         };
+        let attempt_guard = TestAttempt {
+            transport: Some(Arc::clone(&inner)),
+            claimed_rounds,
+            item: Some(item),
+        };
         let (tx, rx) = oneshot::channel();
-        inner
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(PendingMacCall::Notice { reply: tx });
+        {
+            let mut queue = inner
+                .in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if queue.len() >= MAX_PENDING_TYPED_CALLS {
+                drop(queue);
+                inner.saw_typed_call_cap.store(true, Ordering::SeqCst);
+                attempt_guard.finish(ApprovalAttemptEnd::Deferred);
+                return Box::pin(async {
+                    Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::LedgerFull))
+                });
+            }
+            queue.push(PendingMacCall::Notice { reply: tx });
+        }
         Box::pin(async move {
             let outcome = match rx.await {
                 Ok(result) => result,
                 Err(_) => Err(CallFailure::AnswerLost),
             };
-            let resume = {
-                let mut guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.as_mut().is_some_and(|live| {
-                    Arc::ptr_eq(&live.rounds, &claimed_rounds)
-                        && match &outcome {
-                            Ok(ApprovalMacCall::Attempted(Ok(
-                                ApprovalNoticeReply::Received {},
-                            ))) => live.ledger.finish_done(&item),
-                            _ => live.ledger.finish(&item),
-                        }
-                })
+            let end = match &outcome {
+                Ok(ApprovalMacCall::Attempted(Ok(ApprovalNoticeReply::Received {}))) => {
+                    ApprovalAttemptEnd::Done
+                }
+                _ => ApprovalAttemptEnd::Missed,
             };
-            if resume && let Some(recovery) = inner.maybe_resume_recovery() {
-                recovery.await;
-            }
+            attempt_guard.finish(end);
             outcome
         })
     }
@@ -309,19 +543,47 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
         let send_inner = Arc::clone(&inner);
         let send_id = request_id;
         let send_target = target;
-        let finish_inner = Arc::clone(&inner);
+        let attempt_guard = TestAttempt {
+            transport: Some(Arc::clone(&inner)),
+            claimed_rounds,
+            item: Some(item),
+        };
         Box::pin(async move {
             let send = Box::new(move |_request: Box<DeliverEndingRequest>| {
-                let (tx, rx) = oneshot::channel();
-                send_inner
-                    .in_flight
+                if send_inner
+                    .settled_endings
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .push(PendingMacCall::Ending {
+                    .contains(&send_id)
+                {
+                    return Box::pin(async { Ok(EndingSendOutcome::Settled) })
+                        as Pin<
+                            Box<dyn Future<Output = Result<EndingSendOutcome, CallFailure>> + Send>,
+                        >;
+                }
+                let (tx, rx) = oneshot::channel();
+                {
+                    let mut queue = send_inner
+                        .in_flight
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if queue.len() >= MAX_PENDING_TYPED_CALLS {
+                        drop(queue);
+                        send_inner.saw_typed_call_cap.store(true, Ordering::SeqCst);
+                        return Box::pin(async { Ok(EndingSendOutcome::LedgerFull) })
+                            as Pin<
+                                Box<
+                                    dyn Future<Output = Result<EndingSendOutcome, CallFailure>>
+                                        + Send,
+                                >,
+                            >;
+                    }
+                    queue.push(PendingMacCall::Ending {
                         id: send_id,
                         target: send_target,
                         reply: tx,
                     });
+                }
                 Box::pin(async move {
                     match rx.await {
                         Ok(outcome) => outcome,
@@ -333,27 +595,8 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             let apply_answer =
                 Box::new(move |apply: crate::ApplyEndingAnswer| apply(machine_for_answer));
             let finish = Box::new(move |outcome: ApprovalAttemptEnd| {
-                Box::pin(async move {
-                    let resume = {
-                        let mut guard = finish_inner
-                            .state
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        guard.as_mut().is_some_and(|live| {
-                            Arc::ptr_eq(&live.rounds, &claimed_rounds)
-                                && match outcome {
-                                    ApprovalAttemptEnd::Done => live.ledger.finish_done(&item),
-                                    ApprovalAttemptEnd::Settled => {
-                                        live.ledger.finish_settled(&item)
-                                    }
-                                    ApprovalAttemptEnd::Missed => live.ledger.finish(&item),
-                                }
-                        })
-                    };
-                    if resume && let Some(recovery) = finish_inner.maybe_resume_recovery() {
-                        recovery.await;
-                    }
-                }) as LinkCallCompletion
+                attempt_guard.finish(outcome);
+                Box::pin(async {}) as LinkCallCompletion
             });
             Ok(ApprovalMacCall::Attempted(SelectedApprovalSocket {
                 finish,
@@ -370,14 +613,21 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
         _address: MacCallAddress,
         item: MacCallDeliveryKey,
     ) -> LinkCallCompletion {
+        if let MacCallDeliveryKey::Ending(ref id, _) = item {
+            self.0
+                .settled_endings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone());
+        }
         let resume = {
             let mut guard = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
             guard
                 .as_mut()
                 .is_some_and(|live| live.ledger.reclaim_settled(&item))
         };
-        if resume && let Some(recovery) = self.0.maybe_resume_recovery() {
-            return recovery;
+        if resume {
+            self.0.schedule_socket_recovery();
         }
         Box::pin(async {})
     }

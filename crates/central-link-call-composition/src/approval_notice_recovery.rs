@@ -1,6 +1,13 @@
 //! Re-offer unread approvals after the destination machine reconnects.
-use std::sync::Arc;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+use approval_request_protocol::RouterRunId;
 use central_link_protocol::{
     MacCallAddress,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeEnvelope},
@@ -10,11 +17,16 @@ use collaboration_central_core::{
     LinkCallCompletion, ValidatedMachineConnection, recheck_lent_link_authority,
 };
 use fleet_approvals::{
-    ActorApprovalSessionFacts, ApprovalCommitScope, ApprovalEnrollment, ApprovalNoticeCursor,
-    ApprovalNoticeRecovery, ApprovalSession, ApprovalStoreTransaction, PendingApprovalEffects,
+    ActorApprovalSessionFacts, ApprovalCommitScope, ApprovalEndingCursor, ApprovalEnrollment,
+    ApprovalNoticeCursor, ApprovalNoticeRecovery, ApprovalSession, ApprovalStoreTransaction,
+    CommittedApprovalNotice, CommittedApprovalOffer, PendingApprovalEffects,
 };
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{Clock, IdSource};
+use futures_util::{
+    future::join,
+    stream::{self, StreamExt},
+};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
@@ -27,8 +39,16 @@ use crate::{
         ApprovalApplyingClock, ApprovalApplyingIds, ApprovalStore, HolderApplied, HolderCommand,
         HolderReply,
     },
+    approval_round::{ApprovalTry, Offer, SocketApprovalRounds},
+    approval_round_offers::{OPEN_OFFERS, OfferOutcome},
     approval_transaction::commit_approval,
 };
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StreamPassOutcome {
+    needs_retry: bool,
+    ledger_full: bool,
+}
 
 impl<Transactions, Db> ApprovalDelivery<Transactions>
 where
@@ -172,26 +192,49 @@ where
             loop {
                 #[cfg(feature = "test-support")]
                 let has_run = current.run.is_some();
-                if let Some(run) = current.run {
-                    #[cfg(feature = "test-support")]
+                #[cfg(feature = "test-support")]
+                if has_run {
                     delivery
                         .transport
                         .fixture_mac_delivery_event(
                             crate::approval_round::FixtureMacDeliveryEvent::MacEndingRecoveryStarted,
                         )
                         .await;
-                    delivery
-                        .recover_ending_pages(&machine, &socket, run, current.notices)
-                        .await;
-                } else if current.notices {
-                    let mut recovered = fleet_approvals::CommittedApprovalEffects::default();
-                    delivery
-                        .collect_notice_pages(&machine, &mut recovered)
-                        .await;
-                    if !recovered.is_empty() {
-                        let _ = delivery
-                            .offer_rounds(recovered, crate::ApprovalTry::Recovery)
-                            .await;
+                }
+                let (endings, notices) = delivery
+                    .run_recovery_pass(
+                        &machine,
+                        &socket,
+                        current.run.as_ref(),
+                        current.notices,
+                        ApprovalTry::Recovery,
+                    )
+                    .await;
+                let ledger_full = endings.ledger_full || notices.ledger_full;
+                let retry_run = endings.needs_retry.then_some(current.run).flatten();
+                let retry_notices = notices.needs_retry;
+                if !ledger_full && (retry_run.is_some() || retry_notices) {
+                    let still_live = delivery
+                        .transport
+                        .rounds_for_machine(&machine)
+                        .is_some_and(|active| Arc::ptr_eq(&active, &socket));
+                    if still_live {
+                        delivery.transport.wait_for_retry().await;
+                        let still_live = delivery
+                            .transport
+                            .rounds_for_machine(&machine)
+                            .is_some_and(|active| Arc::ptr_eq(&active, &socket));
+                        if still_live {
+                            let _ = delivery
+                                .run_recovery_pass(
+                                    &machine,
+                                    &socket,
+                                    retry_run.as_ref(),
+                                    retry_notices,
+                                    ApprovalTry::Second,
+                                )
+                                .await;
+                        }
                     }
                 }
                 #[cfg(feature = "test-support")]
@@ -225,153 +268,322 @@ where
         self.recover_round(machine, None, true)
     }
 
-    pub(crate) async fn recover_ending_pages(
+    async fn run_recovery_pass(
         &self,
         machine: &ValidatedMachineConnection,
-        initial_socket: &Arc<crate::SocketApprovalRounds>,
-        run: approval_request_protocol::RouterRunId,
+        socket: &Arc<SocketApprovalRounds>,
+        run: Option<&RouterRunId>,
         notices: bool,
-    ) {
-        let mut pending_notices = fleet_approvals::CommittedApprovalEffects::default();
-        if notices {
-            self.collect_notice_pages(machine, &mut pending_notices)
-                .await;
-        }
+        attempt: ApprovalTry,
+    ) -> (StreamPassOutcome, StreamPassOutcome) {
+        let stop_reading = Arc::new(AtomicBool::new(false));
+        let ending_pass = async {
+            let Some(run) = run else {
+                return StreamPassOutcome::default();
+            };
+            self.stream_ending_pass(machine, socket, run.clone(), attempt, &stop_reading)
+                .await
+        };
+        let notice_pass = async {
+            if !notices {
+                return StreamPassOutcome::default();
+            }
+            self.stream_notice_pass(machine, socket, attempt, &stop_reading)
+                .await
+        };
+        join(ending_pass, notice_pass).await
+    }
+
+    async fn stream_ending_pass(
+        &self,
+        machine: &ValidatedMachineConnection,
+        initial_socket: &Arc<SocketApprovalRounds>,
+        run: RouterRunId,
+        attempt: ApprovalTry,
+        stop_reading: &Arc<AtomicBool>,
+    ) -> StreamPassOutcome {
         let address = MacCallAddress::DeliverEnding(ApprovalHolderTarget {
             organization_id: machine.organization_id().clone(),
             machine_id: machine.machine_id().clone(),
             enrollment_id: machine.enrollment_id().clone(),
             router_run: run.clone(),
         });
-        let mut cursor = None;
-        loop {
-            match self
-                .application
-                .apply_holder(
-                    machine.clone(),
-                    run.clone(),
-                    HolderCommand::Recover { after: cursor },
-                )
-                .await
-            {
-                Ok(HolderApplied::Answer {
-                    reply: HolderReply::Recover(Ok(next)),
-                    mut offers,
-                    ..
-                }) => {
-                    if !pending_notices.is_empty() {
-                        let mut first_notices = std::mem::take(&mut pending_notices);
-                        offers
-                            .settled_mac_calls
-                            .append(&mut first_notices.settled_mac_calls);
-                        offers.notices.append(&mut first_notices.notices);
-                    }
-                    let progress = if !offers.is_empty() {
-                        self.offer_rounds(offers, crate::ApprovalTry::Recovery)
-                            .await
-                    } else {
-                        crate::approval_round_offers::BatchProgress::Completed
-                    };
-                    if progress == crate::approval_round_offers::BatchProgress::LedgerFull {
-                        // Do not advance past a page that met a full ledger; the next freed
-                        // place starts a fresh pass from the beginning.
-                        return;
-                    }
-                    cursor = next;
-                    if cursor.is_none() {
-                        return;
-                    }
-                    let still_live = self
-                        .transport
-                        .rounds_for(&address, None)
-                        .is_some_and(|current| Arc::ptr_eq(initial_socket, &current));
-                    if !still_live {
-                        return;
-                    }
+        struct EndingStreamState<Transactions> {
+            delivery: ApprovalDelivery<Transactions>,
+            machine: ValidatedMachineConnection,
+            initial_socket: Arc<SocketApprovalRounds>,
+            run: RouterRunId,
+            address: MacCallAddress,
+            stop_reading: Arc<AtomicBool>,
+            cursor: Option<ApprovalEndingCursor>,
+            page: VecDeque<CommittedApprovalOffer>,
+            done: bool,
+        }
+        let initial = EndingStreamState {
+            delivery: self.clone(),
+            machine: machine.clone(),
+            initial_socket: Arc::clone(initial_socket),
+            run,
+            address,
+            stop_reading: Arc::clone(stop_reading),
+            cursor: None,
+            page: VecDeque::new(),
+            done: false,
+        };
+        let offers = stream::unfold(initial, |mut state| async move {
+            loop {
+                if state.stop_reading.load(Ordering::SeqCst) {
+                    return None;
                 }
-                Ok(HolderApplied::Answer {
-                    reply: HolderReply::Recover(Err(refusal)),
-                    ..
-                }) => {
-                    tracing::debug!(
-                        ?refusal,
-                        "registered holder no longer has approval authority"
-                    );
-                    break;
+                if let Some(item) = state.page.pop_front() {
+                    return Some((item, state));
                 }
-                Ok(HolderApplied::Answer {
-                    reply:
-                        HolderReply::Register(_)
-                        | HolderReply::Raise(_)
-                        | HolderReply::Stop(_)
-                        | HolderReply::DeliveryAnswer,
-                    ..
-                }) => {
-                    tracing::error!("approval recovery returned the wrong reply");
-                    break;
+                if state.done {
+                    return None;
                 }
-                Ok(HolderApplied::AuthorityLapsed(cause)) => {
-                    tracing::debug!(?cause, "registered approval link authority lapsed");
-                    break;
+                let still_live = state
+                    .delivery
+                    .transport
+                    .rounds_for(&state.address, None)
+                    .is_some_and(|current| Arc::ptr_eq(&state.initial_socket, &current));
+                if !still_live {
+                    return None;
                 }
-                Err(failure) => {
-                    tracing::warn!(?failure, "approval ending recovery failed");
-                    break;
+                match state
+                    .delivery
+                    .application
+                    .apply_holder(
+                        state.machine.clone(),
+                        state.run.clone(),
+                        HolderCommand::Recover {
+                            after: state.cursor.take(),
+                        },
+                    )
+                    .await
+                {
+                    Ok(HolderApplied::Answer {
+                        reply: HolderReply::Recover(Ok(next)),
+                        offers,
+                        ..
+                    }) => {
+                        state
+                            .delivery
+                            .reclaim_settled(offers.settled_mac_calls)
+                            .await;
+                        state.page.extend(offers.endings);
+                        state.cursor = next;
+                        if state.cursor.is_none() {
+                            state.done = true;
+                        }
+                    }
+                    Ok(HolderApplied::Answer {
+                        reply: HolderReply::Recover(Err(refusal)),
+                        ..
+                    }) => {
+                        tracing::debug!(
+                            ?refusal,
+                            "registered holder no longer has approval authority"
+                        );
+                        return None;
+                    }
+                    Ok(HolderApplied::Answer {
+                        reply:
+                            HolderReply::Register(_)
+                            | HolderReply::Raise(_)
+                            | HolderReply::Stop(_)
+                            | HolderReply::DeliveryAnswer,
+                        ..
+                    }) => {
+                        tracing::error!("approval recovery returned the wrong reply");
+                        return None;
+                    }
+                    Ok(HolderApplied::AuthorityLapsed(cause)) => {
+                        tracing::debug!(?cause, "registered approval link authority lapsed");
+                        return None;
+                    }
+                    Err(failure) => {
+                        tracing::warn!(?failure, "approval ending recovery failed");
+                        return None;
+                    }
                 }
             }
+        });
+        let delivery = self.clone();
+        let initial_socket = Arc::clone(initial_socket);
+        let stop_reading = Arc::clone(stop_reading);
+        let mut attempts = std::pin::pin!(
+            offers
+                .map(move |ending| {
+                    let delivery = delivery.clone();
+                    let socket = Arc::clone(&initial_socket);
+                    let stop = Arc::clone(&stop_reading);
+                    async move {
+                        let offer = Offer::Ending(ending);
+                        let _guard = socket.begin_recovery_offer(&offer.key());
+                        #[cfg(feature = "test-support")]
+                        delivery
+                            .transport
+                            .fixture_mac_delivery_event(offer.before())
+                            .await;
+                        let outcome = delivery.offer_single_item(&socket, &offer, attempt).await;
+                        if outcome == OfferOutcome::LedgerFull {
+                            stop.store(true, Ordering::SeqCst);
+                        }
+                        #[cfg(feature = "test-support")]
+                        delivery
+                            .transport
+                            .fixture_mac_delivery_event(offer.after())
+                            .await;
+                        outcome
+                    }
+                })
+                .buffer_unordered(OPEN_OFFERS)
+        );
+        let mut summary = StreamPassOutcome::default();
+        while let Some(outcome) = attempts.next().await {
+            match outcome {
+                OfferOutcome::Done => {}
+                OfferOutcome::Retry => summary.needs_retry = true,
+                OfferOutcome::LedgerFull => summary.ledger_full = true,
+            }
         }
-        if !pending_notices.is_empty() {
-            let _ = self
-                .offer_rounds(pending_notices, crate::ApprovalTry::Recovery)
-                .await;
-        }
+        summary
     }
 
-    pub(crate) async fn collect_notice_pages(
+    async fn stream_notice_pass(
         &self,
         machine: &ValidatedMachineConnection,
-        offers: &mut fleet_approvals::CommittedApprovalEffects,
-    ) {
-        let mut cursor = None;
-        loop {
-            let organization = machine.organization_id().clone();
-            let connection = machine.clone();
-            let clock = self.application.clock.clone();
-            let ids = self.application.ids.clone();
-            let outcome = commit_approval(
-                self.application.transactions.clone(),
-                organization,
-                ApprovalAlarmPublication::WithCommit,
-                move |loan, scope| recover_page(loan, scope, connection, cursor, clock, ids),
-            )
-            .await;
-            let (proof, pending) = match outcome {
-                Ok((_, None)) => return,
-                Ok((proof, Some(pending))) => (proof, pending),
-                Err(failure) => {
-                    tracing::warn!(?failure, "approval notice recovery failed");
-                    return;
+        initial_socket: &Arc<SocketApprovalRounds>,
+        attempt: ApprovalTry,
+        stop_reading: &Arc<AtomicBool>,
+    ) -> StreamPassOutcome {
+        struct NoticeStreamState<Transactions> {
+            delivery: ApprovalDelivery<Transactions>,
+            machine: ValidatedMachineConnection,
+            initial_socket: Arc<SocketApprovalRounds>,
+            stop_reading: Arc<AtomicBool>,
+            excluded: Vec<central_link_protocol::MacCallDeliveryKey>,
+            cursor: Option<ApprovalNoticeCursor>,
+            page: VecDeque<CommittedApprovalNotice>,
+            done: bool,
+        }
+        let initial = NoticeStreamState {
+            delivery: self.clone(),
+            machine: machine.clone(),
+            initial_socket: Arc::clone(initial_socket),
+            stop_reading: Arc::clone(stop_reading),
+            excluded: self.transport.excluded_from_recovery_pass(machine),
+            cursor: None,
+            page: VecDeque::new(),
+            done: false,
+        };
+        let offers = stream::unfold(initial, |mut state| async move {
+            loop {
+                if state.stop_reading.load(Ordering::SeqCst) {
+                    return None;
                 }
-            };
-            let (next, effects) = pending;
-            match effects.release(&proof) {
-                Ok(mut effects) => {
-                    offers
-                        .settled_mac_calls
-                        .append(&mut effects.settled_mac_calls);
-                    offers.endings.append(&mut effects.endings);
-                    offers.notices.append(&mut effects.notices);
+                if let Some(item) = state.page.pop_front() {
+                    let (_, destination, request_id) = item.clone().into_destination();
+                    let key = central_link_protocol::MacCallDeliveryKey::Notice(
+                        request_id,
+                        destination.session_id,
+                    );
+                    if state.excluded.contains(&key) {
+                        continue;
+                    }
+                    return Some((item, state));
                 }
-                Err(error) => {
-                    tracing::warn!(?error, "approval notice recovery lost its commit proof");
-                    return;
+                if state.done {
+                    return None;
+                }
+                let still_live = state
+                    .delivery
+                    .transport
+                    .rounds_for_machine(&state.machine)
+                    .is_some_and(|current| Arc::ptr_eq(&state.initial_socket, &current));
+                if !still_live {
+                    return None;
+                }
+                let organization = state.machine.organization_id().clone();
+                let connection = state.machine.clone();
+                let clock = state.delivery.application.clock.clone();
+                let ids = state.delivery.application.ids.clone();
+                let cursor = state.cursor.take();
+                let outcome = commit_approval(
+                    state.delivery.application.transactions.clone(),
+                    organization,
+                    ApprovalAlarmPublication::WithCommit,
+                    move |loan, scope| recover_page(loan, scope, connection, cursor, clock, ids),
+                )
+                .await;
+                let (proof, pending) = match outcome {
+                    Ok((_, None)) => return None,
+                    Ok((proof, Some(pending))) => (proof, pending),
+                    Err(failure) => {
+                        tracing::warn!(?failure, "approval notice recovery failed");
+                        return None;
+                    }
+                };
+                let (next, effects) = pending;
+                match effects.release(&proof) {
+                    Ok(effects) => {
+                        state
+                            .delivery
+                            .reclaim_settled(effects.settled_mac_calls)
+                            .await;
+                        state.page.extend(effects.notices);
+                        state.cursor = next;
+                        if state.cursor.is_none() {
+                            state.done = true;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "approval notice recovery lost its commit proof");
+                        return None;
+                    }
                 }
             }
-            cursor = next;
-            if cursor.is_none() {
-                return;
+        });
+        let delivery = self.clone();
+        let initial_socket = Arc::clone(initial_socket);
+        let stop_reading = Arc::clone(stop_reading);
+        let mut attempts = std::pin::pin!(
+            offers
+                .map(move |notice| {
+                    let delivery = delivery.clone();
+                    let socket = Arc::clone(&initial_socket);
+                    let stop = Arc::clone(&stop_reading);
+                    async move {
+                        let offer = Offer::Notice(notice);
+                        let _guard = socket.begin_recovery_offer(&offer.key());
+                        #[cfg(feature = "test-support")]
+                        delivery
+                            .transport
+                            .fixture_mac_delivery_event(offer.before())
+                            .await;
+                        let outcome = delivery.offer_single_item(&socket, &offer, attempt).await;
+                        if outcome == OfferOutcome::LedgerFull {
+                            stop.store(true, Ordering::SeqCst);
+                        }
+                        #[cfg(feature = "test-support")]
+                        delivery
+                            .transport
+                            .fixture_mac_delivery_event(offer.after())
+                            .await;
+                        outcome
+                    }
+                })
+                .buffer_unordered(OPEN_OFFERS)
+        );
+        let mut summary = StreamPassOutcome::default();
+        while let Some(outcome) = attempts.next().await {
+            match outcome {
+                OfferOutcome::Done => {}
+                OfferOutcome::Retry => summary.needs_retry = true,
+                OfferOutcome::LedgerFull => summary.ledger_full = true,
             }
         }
+        summary
     }
 }
 

@@ -6,7 +6,7 @@ use central_link_protocol::{
 };
 use fleet_approvals::{CommittedApprovalNotice, CommittedApprovalOffer};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
@@ -175,19 +175,6 @@ impl Offer {
             }
         }
     }
-
-    fn round_key(&self) -> RoundKey {
-        match self {
-            Self::Ending(ending) => RoundKey::Ending(
-                ending.request_id().clone(),
-                ending.holder_address().run.router_run.clone(),
-            ),
-            Self::Notice(notice) => {
-                let (_, destination, request) = notice.clone().into_destination();
-                RoundKey::Notice(request, destination.session_id)
-            }
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -207,53 +194,6 @@ impl RoundKey {
             }
             MacCallDeliveryKey::ScheduleRunStart(..) => None,
         }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Round {
-    items: Vec<(Offer, ApprovalTry)>,
-    positions: HashMap<RoundKey, usize>,
-}
-
-impl Round {
-    pub(crate) fn from_single(offer: Offer, attempt: ApprovalTry) -> Self {
-        let mut round = Self::default();
-        round.push(offer, attempt);
-        round
-    }
-
-    pub(crate) fn push(&mut self, offer: Offer, attempt: ApprovalTry) {
-        let key = offer.round_key();
-        if let Some(&slot) = self.positions.get(&key) {
-            if attempt == ApprovalTry::Recovery
-                && let Some((_, pending)) = self.items.get_mut(slot)
-            {
-                *pending = attempt;
-            }
-        } else {
-            let slot = self.items.len();
-            self.items.push((offer, attempt));
-            self.positions.insert(key, slot);
-        }
-    }
-
-    pub(crate) fn first(&self) -> Option<&(Offer, ApprovalTry)> {
-        self.items.first()
-    }
-
-    pub(crate) fn into_sorted_items(mut self) -> Vec<(Offer, ApprovalTry)> {
-        self.items
-            .sort_by_key(|(offer, _)| matches!(offer, Offer::Notice(_)));
-        self.items
-    }
-
-    #[cfg(test)]
-    fn ending_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|(offer, _)| matches!(offer, Offer::Ending(_)))
-            .count()
     }
 }
 
@@ -293,8 +233,10 @@ struct SocketActivity {
     live: Vec<MacCallDeliveryKey>,
     recovery_run: bool,
     recovery_due: Option<RecoveryDemand>,
-    recovery: Option<ActiveRound>,
+    recovery_offers: HashSet<RoundKey>,
     renewal: Option<PendingRenewal>,
+    #[cfg(test)]
+    active_endings: usize,
     #[cfg(test)]
     peak_held_endings: usize,
     #[cfg(test)]
@@ -310,7 +252,9 @@ struct PendingRenewal {
 
 impl SocketActivity {
     fn wake_if_idle(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
-        if !self.recovery_run && self.recovery.is_none() && self.renewal.as_ref()?.prior.is_empty()
+        if !self.recovery_run
+            && self.recovery_offers.is_empty()
+            && self.renewal.as_ref()?.prior.is_empty()
         {
             self.renewal.take().map(|renewal| renewal.wake)
         } else {
@@ -327,15 +271,6 @@ impl SocketActivity {
         } else {
             self.recovery_due = Some(demand);
         }
-    }
-
-    #[cfg(test)]
-    fn record_peak(&mut self) {
-        let held = self
-            .recovery
-            .as_ref()
-            .map_or(0, |active| active.active_endings);
-        self.peak_held_endings = self.peak_held_endings.max(held);
     }
 }
 
@@ -356,18 +291,27 @@ impl Drop for LiveOffer {
     }
 }
 
-struct ActiveRound {
-    keys: HashSet<RoundKey>,
+pub(crate) struct RecoveryOfferGuard {
+    rounds: Arc<SocketApprovalRounds>,
+    key: Option<RoundKey>,
     #[cfg(test)]
-    active_endings: usize,
+    is_ending: bool,
 }
 
-impl ActiveRound {
-    fn started(round: &Round) -> Self {
-        Self {
-            keys: round.positions.keys().cloned().collect(),
-            #[cfg(test)]
-            active_endings: round.ending_count(),
+impl Drop for RecoveryOfferGuard {
+    fn drop(&mut self) {
+        let mut pending = self.rounds.pending();
+        if let Some(key) = self.key.take() {
+            pending.recovery_offers.remove(&key);
+        }
+        #[cfg(test)]
+        if self.is_ending {
+            pending.active_endings = pending.active_endings.saturating_sub(1);
+        }
+        let wake = pending.wake_if_idle();
+        drop(pending);
+        if let Some(wake) = wake {
+            wake();
         }
     }
 }
@@ -381,7 +325,7 @@ impl SocketApprovalRounds {
     /// takes a fresh ledger snapshot only after the offers have finished.
     pub fn defer_renewal(&self, wake: impl FnOnce() + Send + 'static) -> bool {
         let mut pending = self.pending();
-        if !pending.recovery_run && pending.recovery.is_none() && pending.live.is_empty() {
+        if !pending.recovery_run && pending.recovery_offers.is_empty() && pending.live.is_empty() {
             return false;
         }
         // New traffic after this event must not keep postponing the read.
@@ -392,11 +336,11 @@ impl SocketApprovalRounds {
         true
     }
 
-    /// When a recovery run or active round is already running on this socket, record that
-    /// another recovery pass is due and return `true` immediately without waiting.
+    /// When a recovery run is already active on this socket, record that another
+    /// recovery pass is due and return `true` immediately without waiting.
     pub fn mark_recovery_due_if_active(&self, run: Option<RouterRunId>, notices: bool) -> bool {
         let mut pending = self.pending();
-        if pending.recovery_run || pending.recovery.is_some() {
+        if pending.recovery_run {
             pending.record_due(RecoveryDemand::new(run, notices));
             return true;
         }
@@ -406,12 +350,8 @@ impl SocketApprovalRounds {
     pub fn is_active(&self, key: &MacCallDeliveryKey) -> bool {
         let state = self.pending();
         state.live.contains(key)
-            || RoundKey::from_delivery_key(key).is_some_and(|round_key| {
-                state
-                    .recovery
-                    .as_ref()
-                    .is_some_and(|active| active.keys.contains(&round_key))
-            })
+            || RoundKey::from_delivery_key(key)
+                .is_some_and(|round_key| state.recovery_offers.contains(&round_key))
     }
 
     #[cfg(test)]
@@ -421,10 +361,7 @@ impl SocketApprovalRounds {
 
     #[cfg(test)]
     pub(crate) fn current_held_endings(&self) -> usize {
-        self.pending()
-            .recovery
-            .as_ref()
-            .map_or(0, |active| active.active_endings)
+        self.pending().active_endings
     }
 
     #[cfg(test)]
@@ -437,10 +374,45 @@ impl SocketApprovalRounds {
         self.pending().recovery_due.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        let state = self.pending();
+        !state.recovery_run
+            && state.recovery_due.is_none()
+            && state.recovery_offers.is_empty()
+            && state.live.is_empty()
+    }
+
     /// Marks one new offer as open for as long as the returned value lives.
     pub(crate) fn begin_live(self: &Arc<Self>, key: MacCallDeliveryKey) -> LiveOffer {
         self.pending().live.push(key.clone());
         LiveOffer(self.clone(), key)
+    }
+
+    /// Marks one streamed recovery offer as open for as long as the returned guard lives.
+    pub(crate) fn begin_recovery_offer(
+        self: &Arc<Self>,
+        key: &MacCallDeliveryKey,
+    ) -> RecoveryOfferGuard {
+        let round_key = RoundKey::from_delivery_key(key);
+        #[cfg(test)]
+        let is_ending = matches!(key, MacCallDeliveryKey::Ending(..));
+        let mut pending = self.pending();
+        if let Some(round_key) = &round_key {
+            pending.recovery_offers.insert(round_key.clone());
+        }
+        #[cfg(test)]
+        if is_ending {
+            pending.active_endings += 1;
+            pending.peak_held_endings = pending.peak_held_endings.max(pending.active_endings);
+        }
+        drop(pending);
+        RecoveryOfferGuard {
+            rounds: self.clone(),
+            key: round_key,
+            #[cfg(test)]
+            is_ending,
+        }
     }
 
     pub(crate) async fn notice_place(&self) -> approval_notice_slots::NoticePermit<'_> {
@@ -448,7 +420,7 @@ impl SocketApprovalRounds {
     }
 
     /// Claims sole ownership of the socket's recovery run, or merges `demand` into the
-    /// `recovery_due` mark and returns `None` immediately if a run or round is already active.
+    /// `recovery_due` mark and returns `None` immediately if a run is already active.
     pub(crate) fn try_begin_recovery(
         self: &Arc<Self>,
         demand: RecoveryDemand,
@@ -457,7 +429,7 @@ impl SocketApprovalRounds {
             return None;
         }
         let mut pending = self.pending();
-        if pending.recovery_run || pending.recovery.is_some() {
+        if pending.recovery_run {
             pending.record_due(demand);
             return None;
         }
@@ -469,18 +441,6 @@ impl SocketApprovalRounds {
                 pending.peak_recovery_runs.max(pending.active_recovery_runs);
         }
         Some((RecoveryRunOwner(Some(self.clone())), demand))
-    }
-
-    /// Marks one recovery page as active on this socket until the returned guard drops.
-    pub(crate) fn begin_round(self: &Arc<Self>, round: &Round) -> Option<RoundOwner> {
-        let mut pending = self.pending();
-        if pending.recovery.is_some() {
-            return None;
-        }
-        pending.recovery = Some(ActiveRound::started(round));
-        #[cfg(test)]
-        pending.record_peak();
-        Some(RoundOwner(Some(self.clone())))
     }
 }
 
@@ -519,22 +479,6 @@ impl Drop for RecoveryRunOwner {
             {
                 state.active_recovery_runs = state.active_recovery_runs.saturating_sub(1);
             }
-            let wake = state.wake_if_idle();
-            drop(state);
-            if let Some(wake) = wake {
-                wake();
-            }
-        }
-    }
-}
-
-pub(crate) struct RoundOwner(Option<Arc<SocketApprovalRounds>>);
-
-impl Drop for RoundOwner {
-    fn drop(&mut self) {
-        if let Some(owner) = self.0.take() {
-            let mut state = owner.pending();
-            state.recovery = None;
             let wake = state.wake_if_idle();
             drop(state);
             if let Some(wake) = wake {
