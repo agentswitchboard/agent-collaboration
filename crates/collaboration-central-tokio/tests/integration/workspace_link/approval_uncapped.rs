@@ -10,6 +10,7 @@ use collaboration_central_conformance::{
         verify_paged_settlement_query_plans,
     },
     approval_uncapped_scenarios::{
+        full_link_retries_authority_read_after_one_second,
         killed_between_commit_and_answer_replays_same_end,
         reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss,
         session_end_1000_live_link_delivers_all_once,
@@ -69,6 +70,19 @@ async fn tokio_reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss(
 async fn tokio_session_end_1000_live_link_delivers_all_once() -> Result<()> {
     let link = fresh_link().await?;
     let observed = session_end_1000_live_link_delivers_all_once(&link).await;
+    link.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_full_link_retries_authority_read_after_one_second() -> Result<()> {
+    let link = fresh_link().await?;
+    let runtime = link.link.host.central(&link.link.organization_id).await?;
+    let observed = full_link_retries_authority_read_after_one_second(&link, || async {
+        runtime.fail_machine_restore_after(0, central_storage::StoreFailure::Unavailable);
+        Ok(())
+    })
+    .await;
     link.link.close().await?;
     observed
 }

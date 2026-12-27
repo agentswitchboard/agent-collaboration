@@ -39,8 +39,11 @@ use crate::{
     },
 };
 
+#[path = "approval_authority_retry_scenario.rs"]
+mod authority_retry;
 #[path = "approval_uncapped_recovery_scenarios.rs"]
 mod recovery;
+pub use authority_retry::full_link_retries_authority_read_after_one_second;
 pub use recovery::{
     killed_between_commit_and_answer_replays_same_end,
     reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss,

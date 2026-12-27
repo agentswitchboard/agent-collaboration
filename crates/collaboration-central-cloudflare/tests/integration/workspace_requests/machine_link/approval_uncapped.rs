@@ -8,6 +8,7 @@ use collaboration_central_conformance::{
         verify_paged_settlement_query_plans,
     },
     approval_uncapped_scenarios::{
+        full_link_retries_authority_read_after_one_second,
         killed_between_commit_and_answer_replays_same_end,
         reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss,
         session_end_1000_live_link_delivers_all_once,
@@ -46,6 +47,21 @@ async fn cloudflare_reconnect_1000_owed_endings_with_large_answers_and_mid_link_
 async fn cloudflare_session_end_1000_live_link_delivers_all_once() -> Result<()> {
     let fixture = Fixture::with_production_dispatcher().await?;
     let observed = session_end_1000_live_link_delivers_all_once(&fixture).await;
+    fixture.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn cloudflare_full_link_retries_authority_read_after_one_second() -> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let observed = full_link_retries_authority_read_after_one_second(&fixture, || async {
+        fixture
+            .runtime()
+            .fail_machine_restore_after(0, central_storage::StoreFailure::Unavailable)
+            .await?;
+        Ok(())
+    })
+    .await;
     fixture.close().await?;
     observed
 }

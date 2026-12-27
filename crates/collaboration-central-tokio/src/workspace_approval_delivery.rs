@@ -564,8 +564,8 @@ fn schedule_socket_recovery(
                     machine = Some(admitted);
                     break;
                 }
-                Ok(_) | Err(central_storage::StoreFailure::Corrupt { .. }) => return,
-                Err(_) => continue,
+                Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) => continue,
+                Ok(MachineLinkRequestAuthority::Refused(_)) | Err(_) => return,
             }
         }
         let Some(machine) = machine else {
