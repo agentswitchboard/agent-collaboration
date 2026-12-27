@@ -144,7 +144,7 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
             "mode": "auto"})
     };
     let mut remote = create("claude-local");
-    remote["targetMachineId"] = json!("01a22cde-9655-7901-9dfd-3bd58f3bab84");
+    remote["targetMachineId"] = json!("019f0000-0000-7000-8000-000000002522");
     let control = json!({"operationId": OPERATION, "target": target, "requestedBy": actor,
         "approver": actor});
     let with = |more: Value| {
