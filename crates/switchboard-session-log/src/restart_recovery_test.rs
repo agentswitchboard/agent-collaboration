@@ -70,8 +70,11 @@ async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_
     let (_folder, mut store, key) = store_with_session("repair").await;
     open_turn_item_and_wait(&mut store, &key).await;
 
-    let first = store.repair_open_work(AT_MS).await.expect("repair");
-    let second = store.repair_open_work(AT_MS).await.expect("second repair");
+    let first = store.repair_open_work(AT_MS + 9_999).await.expect("repair");
+    let second = store
+        .repair_open_work(AT_MS + 10_000)
+        .await
+        .expect("second repair");
     let head = store.head(&key).await.expect("head").expect("session");
     let events = store
         .events_after(&head.history_id, 3, 10)
@@ -81,10 +84,19 @@ async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_
     let waits = store.approval_waits().await.expect("waits");
 
     assert_eq!((first.items, first.turns, first.waits), (1, 1, 1));
+    assert_eq!(
+        first.closed_turns,
+        vec![crate::RepairedTurn {
+            session: key.clone(),
+            turn_id: "turn-1".parse().expect("turn id"),
+            started_at_ms: AT_MS,
+        }]
+    );
     assert!(
         !second.closed_anything(),
         "a repair already saved is skipped"
     );
+    assert!(second.closed_turns.is_empty());
     assert_eq!(
         events
             .iter()

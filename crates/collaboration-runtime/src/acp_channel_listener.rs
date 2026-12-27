@@ -24,6 +24,7 @@ pub struct AcpChannelListener {
     scratch_scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
     providers: Vec<ProviderRouteBackend>,
     permits: Arc<Semaphore>,
+    codex_turn_observer: Option<Arc<dyn codex_acp_adapter::CodexPromptTurnObserver>>,
     #[cfg(test)]
     fail_accept: bool,
 }
@@ -48,9 +49,18 @@ impl AcpChannelListener {
             scratch_scopes,
             providers: Vec::new(),
             permits: Arc::new(Semaphore::new(32)),
+            codex_turn_observer: None,
             #[cfg(test)]
             fail_accept: false,
         })
+    }
+    #[must_use]
+    pub fn with_codex_turn_observer(
+        mut self,
+        observer: Arc<dyn codex_acp_adapter::CodexPromptTurnObserver>,
+    ) -> Self {
+        self.codex_turn_observer = Some(observer);
+        self
     }
     #[must_use]
     pub fn with_connection_budget(mut self, permits: Arc<Semaphore>) -> Self {
@@ -96,6 +106,7 @@ impl AcpChannelListener {
                         holder: Arc::clone(&self.holder),
                         recorder: Arc::clone(&self.recorder),
                         scratch_scopes: Arc::clone(&self.scratch_scopes),
+                        turn_observer: self.codex_turn_observer.clone(),
                     };
                     let mut routes: Vec<Box<dyn AcpSessionRoute>> = vec![
                         lazy_codex_session_route(Arc::new(admission), self.service_id.clone()),
@@ -154,11 +165,16 @@ struct GateCodexAdmissionSource {
     holder: Arc<crate::UnmaterializedThreadHolder>,
     recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
     scratch_scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
+    turn_observer: Option<Arc<dyn codex_acp_adapter::CodexPromptTurnObserver>>,
 }
 
 impl CodexAdmissionSource for GateCodexAdmissionSource {
     fn managed_access(&self) -> Option<&dyn codex_acp_adapter::CodexSessionAccess> {
         self.holder.managed_access()
+    }
+
+    fn turn_observer(&self) -> Option<Arc<dyn codex_acp_adapter::CodexPromptTurnObserver>> {
+        self.turn_observer.clone()
     }
 
     fn acquire(&self) -> io::Result<AcpConnectionInputs> {

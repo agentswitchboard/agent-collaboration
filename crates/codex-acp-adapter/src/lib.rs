@@ -42,6 +42,7 @@ pub use lazy_codex_session_route::{
 };
 pub use prompt_connection_task::{
     PromptCommand, PromptTaskCompletion, PromptTaskInputs, run_prompt_task,
+    run_prompt_task_with_observer,
 };
 pub use queued_frame_budget::{AcpOutputSender, QueuedAcpFrame, bounded_acp_output};
 pub use scratch_scope_register::{ScratchScopeLease, ScratchScopeRegister};
@@ -60,7 +61,10 @@ pub use conversation_operation_recorder::{
 };
 pub use history_projection::{HistoryProjectionError, project_history};
 pub use mcp_configuration::{McpConfiguration, McpConfigurationError};
-pub use native_prompt_execution::{PendingAcpPrompt, PromptEvent, PromptExecutionError};
+pub use native_prompt_execution::{
+    CodexPromptTurnEnded, CodexPromptTurnObserver, PendingAcpPrompt, PromptEvent,
+    PromptExecutionError,
+};
 pub use permission_translation::{PendingPermission, PermissionReply, PermissionTranslationError};
 pub use prompt_content_translation::{
     PromptContentError, TranslatedPrompt, translate_prompt_content,

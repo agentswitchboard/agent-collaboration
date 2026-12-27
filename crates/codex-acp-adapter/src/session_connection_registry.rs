@@ -1,7 +1,7 @@
 //! Per-ACP-connection session bindings and prompt actors; native state stays in Codex.
 use crate::{
-    AcpOutputSender, AcpSchemaCatalog, AcpSessionBinding, PromptCommand, PromptTaskInputs,
-    run_prompt_task, translate_prompt_content,
+    AcpOutputSender, AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnObserver, PromptCommand,
+    PromptTaskInputs, run_prompt_task_with_observer, translate_prompt_content,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
@@ -51,6 +51,7 @@ pub struct AcpSessionRegistry {
     output: AcpOutputSender,
     retired: CancellationToken,
     holder: Arc<dyn UnmaterializedBindingStore>,
+    turn_observer: Option<Arc<dyn CodexPromptTurnObserver>>,
 }
 impl AcpSessionRegistry {
     #[must_use]
@@ -66,7 +67,17 @@ impl AcpSessionRegistry {
             output,
             retired,
             holder,
+            turn_observer: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_turn_observer(
+        mut self,
+        turn_observer: Option<Arc<dyn CodexPromptTurnObserver>>,
+    ) -> Self {
+        self.turn_observer = turn_observer;
+        self
     }
     pub fn insert(
         &mut self,
@@ -119,15 +130,19 @@ impl AcpSessionRegistry {
         *slot = SessionSlot::Busy(sender);
         let output = self.output.clone();
         let retired = self.retired.clone();
+        let turn_observer = self.turn_observer.clone();
         let prompt_task = async move {
-            let binding = run_prompt_task(PromptTaskInputs {
-                session: *session,
-                request_id,
-                params,
-                commands,
-                output,
-                retired,
-            })
+            let binding = run_prompt_task_with_observer(
+                PromptTaskInputs {
+                    session: *session,
+                    request_id,
+                    params,
+                    commands,
+                    output,
+                    retired,
+                },
+                turn_observer,
+            )
             .await;
             (id, binding)
         };

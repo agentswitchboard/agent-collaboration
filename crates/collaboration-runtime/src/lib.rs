@@ -90,6 +90,7 @@ pub mod test_support;
 
 pub mod turn_observation;
 
+pub mod helper_turn_notifier;
 mod native_scheduled_prompt_runner;
 mod native_thread_status;
 pub mod provider_cache_warm;

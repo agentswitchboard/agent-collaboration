@@ -46,15 +46,17 @@ pub(crate) struct HostPushDelivery {
     pub(crate) directory:
         Arc<dyn switchboard_message_custody::recipient_sessions::RecipientSessionDirectory>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
+    pub(crate) helper_turn_notifier:
+        Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
 }
 
 impl HostPushDelivery {
     pub(crate) fn notice_port(&self, machine: &MachineId) -> Arc<dyn ManagedNoticePort> {
         let managed_acp = self.provider_supervisor.as_ref().map(|supervisor| {
-            Arc::new(ManagedAcpNoticeAdapter::new(
-                supervisor.clone(),
-                machine.clone(),
-            )) as Arc<dyn ManagedNoticePort>
+            Arc::new(
+                ManagedAcpNoticeAdapter::new(supervisor.clone(), machine.clone())
+                    .with_helper_turn_notifier(self.helper_turn_notifier.clone()),
+            ) as Arc<dyn ManagedNoticePort>
         });
         Arc::new(
             CompositeManagedNoticePort::new(

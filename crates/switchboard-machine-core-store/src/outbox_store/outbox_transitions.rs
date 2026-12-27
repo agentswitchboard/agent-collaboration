@@ -382,6 +382,7 @@ async fn claim_row(
         caller: row.caller,
         payload,
         sent_at: row.sent_at,
+        notify_sender: row.notify_sender,
     }))
 }
 

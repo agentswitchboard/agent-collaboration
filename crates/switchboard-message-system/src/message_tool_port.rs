@@ -5,7 +5,7 @@ use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MachineId, MessageDeliveryObservation, MessageId,
     MessageInboxPage, MessageInboxRead, MessageOperationFuture, MessageSendOutcome, MessageStatus,
     MessageSubmitRefusal, MessageToolRefusal, MessageUnitPort, MessageWriteStatus, RequestId,
-    Timestamp,
+    SessionRef, Timestamp,
 };
 use switchboard_machine_core_store::{
     LocalOutboxRefusal, OutboxCancellation, OutboxCentralRefusal, OutboxRefusal,
@@ -65,45 +65,15 @@ impl MessageUnitPort for MessageFront {
         caller: &'call AdmittedLocalSession,
         write: DirectMessageWrite,
     ) -> MessageOperationFuture<'call, MessageSendOutcome> {
-        Box::pin(async move {
-            let handle = self.outbox_and_inbox()?;
-            let admission = handle.reserve().await.map_err(|_| self.stopped_tool())?;
-            let result = admission
-                .submit(
-                    Caller::Session(caller.address().clone()),
-                    SubmissionPayload::SendMessage {
-                        request: write.request_id.clone(),
-                        message: SendMessageRequest {
-                            to: write.to,
-                            body: write.body,
-                            delivery: MessageDelivery::Auto,
-                            reply_to: None,
-                        },
-                    },
-                )
-                .resolve()
-                .await;
-            match result {
-                Submission::InOutbox(receipt) => Ok(MessageSendOutcome::InOutbox {
-                    request_id: receipt.id,
-                    flush_at: mark_time(receipt.flush_at.unix_millis())?,
-                }),
-                Submission::Answered(reply) => Ok(MessageSendOutcome::Answered {
-                    request_id: write.request_id,
-                    message_id: answered_message(reply)?,
-                }),
-                Submission::Uncertain { request, .. } => Ok(MessageSendOutcome::Uncertain {
-                    request_id: request,
-                }),
-                Submission::Refused(reason) => {
-                    if matches!(reason, SubmitRefusal::OutboxUnavailable) {
-                        self.check_available()?;
-                    }
-                    Err(MessageToolRefusal::Submission(submit_refusal(reason)))
-                }
-                Submission::ReadAnswerLost => Err(MessageToolRefusal::ReadAnswerLost),
-            }
-        })
+        self.submit_direct_message(caller.address(), write, true)
+    }
+
+    fn submit_silent<'call>(
+        &'call self,
+        sender: &'call SessionRef,
+        write: DirectMessageWrite,
+    ) -> MessageOperationFuture<'call, MessageSendOutcome> {
+        self.submit_direct_message(sender, write, false)
     }
 
     fn request_status<'call>(
@@ -213,6 +183,59 @@ async fn delivery_observation(
 }
 
 impl MessageFront {
+    fn submit_direct_message<'call>(
+        &'call self,
+        sender: &'call SessionRef,
+        write: DirectMessageWrite,
+        notify_sender: bool,
+    ) -> MessageOperationFuture<'call, MessageSendOutcome> {
+        Box::pin(async move {
+            let handle = self.outbox_and_inbox()?;
+            let admission = handle.reserve().await.map_err(|_| self.stopped_tool())?;
+            let message = SendMessageRequest {
+                to: write.to,
+                body: write.body,
+                delivery: MessageDelivery::Auto,
+                reply_to: None,
+            };
+            let payload = if notify_sender {
+                SubmissionPayload::SendMessage {
+                    request: write.request_id.clone(),
+                    message,
+                }
+            } else {
+                SubmissionPayload::SilentSendMessage {
+                    request: write.request_id.clone(),
+                    message,
+                }
+            };
+            let result = admission
+                .submit(Caller::Session(sender.clone()), payload)
+                .resolve()
+                .await;
+            match result {
+                Submission::InOutbox(receipt) => Ok(MessageSendOutcome::InOutbox {
+                    request_id: receipt.id,
+                    flush_at: mark_time(receipt.flush_at.unix_millis())?,
+                }),
+                Submission::Answered(reply) => Ok(MessageSendOutcome::Answered {
+                    request_id: write.request_id,
+                    message_id: answered_message(reply)?,
+                }),
+                Submission::Uncertain { request, .. } => Ok(MessageSendOutcome::Uncertain {
+                    request_id: request,
+                }),
+                Submission::Refused(reason) => {
+                    if matches!(reason, SubmitRefusal::OutboxUnavailable) {
+                        self.check_available()?;
+                    }
+                    Err(MessageToolRefusal::Submission(submit_refusal(reason)))
+                }
+                Submission::ReadAnswerLost => Err(MessageToolRefusal::ReadAnswerLost),
+            }
+        })
+    }
+
     fn inbox_error(&self, error: InboxReadError) -> MessageToolRefusal {
         match error {
             InboxReadError::Closed => self.stopped_tool(),

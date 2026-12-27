@@ -53,6 +53,12 @@ impl CollaborationRuntime {
         for cache_warm in std::mem::take(&mut self.provider_cache_warms) {
             cache_warm.shutdown().await;
         }
+        if let Some(notifier) = self.helper_turn_notifier.take() {
+            notifier.stop_for_router_shutdown();
+        }
+        if let Some(task) = self.helper_turn_notifier_task.take() {
+            let _ = task.await;
+        }
         self.harness_accounts.take();
         if let Some(system) = self.message_system.take() {
             let report = system.close().await;

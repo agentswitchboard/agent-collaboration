@@ -43,6 +43,7 @@ fn item(seed: u16, body: &str, flush_at: i64) -> NewOutboxItem {
         caller: caller(1),
         payload: post(&request, 60_001, body),
         flush_at_ms: flush_at,
+        notify_sender: true,
     }
 }
 /// A direct message: 15 minutes from its creation stamp (outbox_deadline).
@@ -60,6 +61,7 @@ fn message(seed: u16, body: &str, flush_at: i64) -> NewOutboxItem {
             .unwrap(),
         },
         flush_at_ms: flush_at,
+        notify_sender: true,
     }
 }
 const FIFTEEN_MINUTES_MS: i64 = 15 * 60 * 1000;

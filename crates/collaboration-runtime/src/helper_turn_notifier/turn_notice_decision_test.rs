@@ -1,0 +1,487 @@
+use super::{
+    HelperNoticeDecision, HelperTurnEndedCandidate, HelperTurnTracker, decide_notice,
+    format_helper_turn_notice, helper_turn_request_id, outcome_phrase,
+};
+use crate::helper_turn_notifier::{HelperParentLookup, HelperTurnFact, HelperTurnOutcome};
+use session_event_model::{InputId, LocalCause, StopReason, TurnLostReason};
+use workspace_model::SessionRef;
+
+const START_MS: i64 = 1_763_380_800_123;
+const END_MS: i64 = START_MS + 4_500;
+
+fn session(machine_tail: u16, id: &str) -> SessionRef {
+    SessionRef {
+        machine_id: format!("019f0000-0000-7000-8000-{machine_tail:012}")
+            .parse()
+            .unwrap(),
+        session_id: id.parse().unwrap(),
+    }
+}
+
+fn input(id: &str) -> InputId {
+    InputId::new(id.to_owned()).unwrap()
+}
+
+fn normal_end() -> HelperTurnOutcome {
+    HelperTurnOutcome::Ended {
+        stop_reason: StopReason::EndTurn,
+        local_cause: None,
+    }
+}
+
+#[test]
+fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
+    let cases = [
+        (normal_end(), "finished its turn"),
+        (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::Cancelled,
+                local_cause: None,
+            },
+            "was stopped",
+        ),
+        (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::Refusal,
+                local_cause: None,
+            },
+            "refused to go on",
+        ),
+        (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::MaxTokens,
+                local_cause: None,
+            },
+            "stopped at a limit",
+        ),
+        (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::MaxTurnRequests,
+                local_cause: None,
+            },
+            "stopped at a limit",
+        ),
+        (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::Cancelled,
+                local_cause: Some(LocalCause::OutputOverflow),
+            },
+            "stopped at a limit",
+        ),
+        (
+            HelperTurnOutcome::Lost {
+                reason: TurnLostReason::ProviderRetired,
+            },
+            "lost its turn: its program ended",
+        ),
+        (
+            HelperTurnOutcome::Lost {
+                reason: TurnLostReason::ProviderTurnFailed,
+            },
+            "lost its turn: its program reported a failure",
+        ),
+        (
+            HelperTurnOutcome::Lost {
+                reason: TurnLostReason::EndNotObservable,
+            },
+            "lost its turn: the Router could not see how it ended",
+        ),
+        (
+            HelperTurnOutcome::RouterStopped,
+            "was cut off because the Router stopped",
+        ),
+    ];
+
+    for (outcome, expected_phrase) in cases {
+        assert_eq!(outcome_phrase(&outcome), expected_phrase);
+        let with_title = format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &outcome);
+        assert_eq!(
+            with_title,
+            format!(
+                "Router notice: your helper \"Code Reviewer\" (session helper-1) {expected_phrase}. Read what it said with session_read_page, or send it the next prompt."
+            )
+        );
+        assert!(!with_title.contains('\n'));
+    }
+
+    let without_title = format_helper_turn_notice(None, "helper-1", &normal_end());
+    assert_eq!(
+        without_title,
+        "Router notice: your helper (session helper-1) finished its turn. Read what it said with session_read_page, or send it the next prompt."
+    );
+    let blank_title = format_helper_turn_notice(Some("  \n\t "), "helper-1", &normal_end());
+    assert_eq!(blank_title, without_title);
+}
+
+#[test]
+fn quiet_start_sends_nothing_and_refused_quiet_start_is_dropped() {
+    let mut tracker = HelperTurnTracker::new();
+    let warm_id = input("warm-1");
+    tracker.register_quiet_input(warm_id.clone());
+
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t1".to_owned(),
+                input_id: Some(warm_id),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnEnded {
+                session_id: "h1".to_owned(),
+                turn_id: "t1".to_owned(),
+                outcome: normal_end(),
+                at_ms: END_MS,
+            })
+            .is_none()
+    );
+
+    // A refused submit drops its quiet registration so an ordinary turn is unaffected.
+    let refused_id = input("warm-refused");
+    tracker.register_quiet_input(refused_id.clone());
+    tracker.forget_quiet_input(&refused_id);
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t2".to_owned(),
+                input_id: Some(refused_id),
+                started_at_ms: START_MS + 10,
+            })
+            .is_none()
+    );
+    let candidate = tracker.observe(HelperTurnFact::TurnEnded {
+        session_id: "h1".to_owned(),
+        turn_id: "t2".to_owned(),
+        outcome: normal_end(),
+        at_ms: END_MS + 10,
+    });
+    assert_eq!(
+        candidate,
+        Some(HelperTurnEndedCandidate {
+            session_id: "h1".to_owned(),
+            turn_id: "t2".to_owned(),
+            outcome: normal_end(),
+            started_at_ms: START_MS + 10,
+        })
+    );
+}
+
+#[test]
+fn quiet_start_plus_joined_input_sends_one_notice() {
+    let mut tracker = HelperTurnTracker::new();
+    let quiet_id = input("outcomes-only-1");
+    let work_id = input("real-steer-1");
+    tracker.register_quiet_input(quiet_id.clone());
+
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t1".to_owned(),
+                input_id: Some(quiet_id.clone()),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    // Echoing the same quiet input id keeps the turn quiet.
+    assert!(
+        tracker
+            .observe(HelperTurnFact::InputAccepted {
+                session_id: "h1".to_owned(),
+                turn_id: "t1".to_owned(),
+                input_id: quiet_id,
+            })
+            .is_none()
+    );
+    // A real steered input joins the turn and promotes it to notify on end.
+    assert!(
+        tracker
+            .observe(HelperTurnFact::InputAccepted {
+                session_id: "h1".to_owned(),
+                turn_id: "t1".to_owned(),
+                input_id: work_id,
+            })
+            .is_none()
+    );
+
+    let candidate = tracker.observe(HelperTurnFact::TurnEnded {
+        session_id: "h1".to_owned(),
+        turn_id: "t1".to_owned(),
+        outcome: normal_end(),
+        at_ms: END_MS,
+    });
+    assert_eq!(
+        candidate,
+        Some(HelperTurnEndedCandidate {
+            session_id: "h1".to_owned(),
+            turn_id: "t1".to_owned(),
+            outcome: normal_end(),
+            started_at_ms: START_MS,
+        })
+    );
+}
+
+#[test]
+fn replay_sends_nothing_and_previous_turn_ended_sends_one() {
+    let mut tracker = HelperTurnTracker::new();
+    assert!(tracker.observe(HelperTurnFact::Replayed).is_none());
+
+    // Start turn 1 with real work, then turn 2 starts while turn 1 is still settling.
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t1".to_owned(),
+                input_id: Some(input("work-1")),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    assert!(
+        tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t2".to_owned(),
+                input_id: Some(input("work-2")),
+                started_at_ms: START_MS + 100,
+            })
+            .is_none()
+    );
+    let previous = tracker.observe(HelperTurnFact::PreviousTurnEnded {
+        session_id: "h1".to_owned(),
+        turn_id: "t1".to_owned(),
+        outcome: normal_end(),
+        at_ms: END_MS,
+    });
+    assert_eq!(
+        previous,
+        Some(HelperTurnEndedCandidate {
+            session_id: "h1".to_owned(),
+            turn_id: "t1".to_owned(),
+            outcome: normal_end(),
+            started_at_ms: START_MS,
+        })
+    );
+}
+
+#[test]
+fn person_none_or_self_parent_sends_nothing_and_same_turn_gives_same_id() {
+    let helper = session(1, "helper-1");
+    let parent = session(1, "parent-1");
+    let candidate = HelperTurnEndedCandidate {
+        session_id: "helper-1".to_owned(),
+        turn_id: "turn-42".to_owned(),
+        outcome: normal_end(),
+        started_at_ms: START_MS,
+    };
+
+    assert_eq!(
+        decide_notice(&candidate, &helper, HelperParentLookup::NoneOrPerson, None),
+        HelperNoticeDecision::Skip
+    );
+    assert_eq!(
+        decide_notice(
+            &candidate,
+            &helper,
+            HelperParentLookup::Session(helper.clone()),
+            None
+        ),
+        HelperNoticeDecision::Skip
+    );
+    assert_eq!(
+        decide_notice(
+            &candidate,
+            &helper,
+            HelperParentLookup::Unreadable("store offline".to_owned()),
+            None
+        ),
+        HelperNoticeDecision::LogUnreadableParent {
+            reason: "store offline".to_owned()
+        }
+    );
+
+    let first = decide_notice(
+        &candidate,
+        &helper,
+        HelperParentLookup::Session(parent.clone()),
+        Some("Worker"),
+    );
+    let second = decide_notice(
+        &candidate,
+        &helper,
+        HelperParentLookup::Session(parent.clone()),
+        Some("Worker"),
+    );
+    assert_eq!(first, second);
+    let HelperNoticeDecision::Send(write) = first else {
+        panic!("expected Send decision");
+    };
+    assert_eq!(write.helper, helper);
+    assert_eq!(write.parent, parent);
+    assert_eq!(
+        write.request_id,
+        helper_turn_request_id(&helper, &parent, "turn-42", START_MS).unwrap()
+    );
+    let other_turn = helper_turn_request_id(&helper, &parent, "turn-43", START_MS).unwrap();
+    assert_ne!(write.request_id, other_turn);
+}
+
+#[test]
+fn clean_stop_repair_and_normal_end_share_exact_start_time_request_id_and_skip_quiet_open_turns() {
+    let helper = session(1, "h1");
+    let parent = session(1, "lead-1");
+
+    // 1. Clean stop drains every open non-quiet turn (skipping quiet open turns) using started_at_ms.
+    let mut stop_tracker = HelperTurnTracker::new();
+    let warm = input("warm-open");
+    stop_tracker.register_quiet_input(warm.clone());
+    assert!(
+        stop_tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t-quiet".to_owned(),
+                input_id: Some(warm),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    assert!(
+        stop_tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t-open".to_owned(),
+                input_id: Some(input("real-work")),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    let stopped = stop_tracker.drain_open_for_router_stop();
+    assert_eq!(
+        stopped,
+        vec![HelperTurnEndedCandidate {
+            session_id: "h1".to_owned(),
+            turn_id: "t-open".to_owned(),
+            outcome: HelperTurnOutcome::RouterStopped,
+            started_at_ms: START_MS,
+        }]
+    );
+
+    // 2. Startup repair on the same turn uses started_at_ms from TurnStarted.
+    let mut repair_tracker = HelperTurnTracker::new();
+    let repaired = repair_tracker
+        .observe(HelperTurnFact::RestartInterrupted {
+            session_id: "h1".to_owned(),
+            turn_id: "t-open".to_owned(),
+            started_at_ms: START_MS,
+        })
+        .expect("repair emits candidate");
+
+    // 3. Normal turn end (at a later END_MS) still uses START_MS from its tracked TurnStarted.
+    let mut normal_tracker = HelperTurnTracker::new();
+    assert!(
+        normal_tracker
+            .observe(HelperTurnFact::TurnStarted {
+                session_id: "h1".to_owned(),
+                turn_id: "t-open".to_owned(),
+                input_id: Some(input("real-work")),
+                started_at_ms: START_MS,
+            })
+            .is_none()
+    );
+    let ended = normal_tracker
+        .observe(HelperTurnFact::TurnEnded {
+            session_id: "h1".to_owned(),
+            turn_id: "t-open".to_owned(),
+            outcome: normal_end(),
+            at_ms: END_MS,
+        })
+        .expect("normal end emits candidate");
+
+    let ids: Vec<_> = [&stopped[0], &repaired, &ended]
+        .into_iter()
+        .map(|candidate| {
+            let HelperNoticeDecision::Send(write) = decide_notice(
+                candidate,
+                &helper,
+                HelperParentLookup::Session(parent.clone()),
+                None,
+            ) else {
+                panic!("expected Send decision");
+            };
+            write.request_id
+        })
+        .collect();
+    assert_eq!(
+        ids[0], ids[1],
+        "clean stop and repair must share request_id"
+    );
+    assert_eq!(
+        ids[1], ids[2],
+        "repair and normal end must share request_id"
+    );
+}
+
+#[test]
+fn two_level_helpers_notify_each_parent_of_its_own_helper_only() {
+    let lead_l = session(1, "lead-l");
+    let helper_a = session(1, "helper-a");
+    let helper_b = session(1, "helper-b");
+
+    let candidate_b = HelperTurnEndedCandidate {
+        session_id: "helper-b".to_owned(),
+        turn_id: "turn-b".to_owned(),
+        outcome: normal_end(),
+        started_at_ms: START_MS,
+    };
+    let decision_b = decide_notice(
+        &candidate_b,
+        &helper_b,
+        HelperParentLookup::Session(helper_a.clone()),
+        Some("Sub-helper B"),
+    );
+    let HelperNoticeDecision::Send(write_b) = decision_b else {
+        panic!("expected helper B's end to notify helper A");
+    };
+    assert_eq!(write_b.helper, helper_b);
+    assert_eq!(write_b.parent, helper_a);
+    assert_ne!(write_b.parent, lead_l);
+
+    let candidate_a = HelperTurnEndedCandidate {
+        session_id: "helper-a".to_owned(),
+        turn_id: "turn-a".to_owned(),
+        outcome: normal_end(),
+        started_at_ms: START_MS + 1,
+    };
+    let decision_a = decide_notice(
+        &candidate_a,
+        &helper_a,
+        HelperParentLookup::Session(lead_l.clone()),
+        Some("Helper A"),
+    );
+    let HelperNoticeDecision::Send(write_a) = decision_a else {
+        panic!("expected helper A's end to notify lead L");
+    };
+    assert_eq!(write_a.helper, helper_a);
+    assert_eq!(write_a.parent, lead_l);
+
+    let candidate_l = HelperTurnEndedCandidate {
+        session_id: "lead-l".to_owned(),
+        turn_id: "turn-l".to_owned(),
+        outcome: normal_end(),
+        started_at_ms: START_MS + 2,
+    };
+    assert_eq!(
+        decide_notice(
+            &candidate_l,
+            &lead_l,
+            HelperParentLookup::NoneOrPerson,
+            None
+        ),
+        HelperNoticeDecision::Skip
+    );
+}

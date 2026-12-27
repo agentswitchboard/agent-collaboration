@@ -68,6 +68,7 @@ pub(super) async fn apply_row_event(
                     request_id: next.request.clone(),
                     target: profile.target.clone(),
                     reason,
+                    notify_sender: next.notify_sender,
                 })
             }
             OutboxRowEffect::StoreOutcome => {

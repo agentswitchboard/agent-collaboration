@@ -46,9 +46,11 @@ fn accepted(caller: &SessionRef, index: u8) -> FlushedWriteAnswer {
     FlushedWriteAnswer {
         request: request(index),
         caller: Caller::Session(caller.clone()),
+        target: Some(OutboxWriteTarget::Session { to: session(9) }),
         reply: ReplyPayload::Mail(CentralMailResult::Done(CentralMailAnswer::Queued {
             message_id: message(index),
         })),
+        notify_sender: true,
     }
 }
 
@@ -56,9 +58,11 @@ fn refused(caller: &SessionRef, index: u8) -> FlushedWriteAnswer {
     FlushedWriteAnswer {
         request: request(index),
         caller: Caller::Session(caller.clone()),
+        target: Some(OutboxWriteTarget::Session { to: session(9) }),
         reply: ReplyPayload::Mail(CentralMailResult::Refused(
             CentralMailRefusal::RecipientSessionEnded { target: session(9) },
         )),
+        notify_sender: true,
     }
 }
 
@@ -68,6 +72,7 @@ fn ended(caller: &SessionRef, index: u8, reason: OutboxCancellation) -> EndedWri
         request_id: request(index),
         target: OutboxWriteTarget::Session { to: session(9) },
         reason,
+        notify_sender: true,
     }
 }
 
@@ -81,6 +86,7 @@ fn delivery(caller: &SessionRef, index: u8, outcome: MessageOutcome) -> AppliedS
             outcome,
             reported_at: chrono::DateTime::from_timestamp_millis(1_763_380_800_000).unwrap(),
         },
+        notify_sender: true,
     }
 }
 
@@ -196,10 +202,12 @@ fn failures_alone_still_state_zero_accepted_and_workspace_refusals_use_their_rea
     let workspace_refusal = FlushedWriteAnswer {
         request: request(1),
         caller: Caller::Session(sender.clone()),
+        target: None,
         reply: ReplyPayload::Workspace(WorkspaceReply {
             result: WorkspaceResult::Refused(RefusalReason::SessionEnded),
             actors: Vec::new(),
         }),
+        notify_sender: true,
     };
 
     // Act
@@ -232,7 +240,9 @@ fn unsettled_answers_and_person_callers_record_nothing() {
     let unavailable = FlushedWriteAnswer {
         request: request(1),
         caller: Caller::Session(sender),
+        target: None,
         reply: ReplyPayload::Mail(CentralMailResult::CentralUnavailable),
+        notify_sender: true,
     };
     let from_person = FlushedWriteAnswer {
         caller: person(),
@@ -432,4 +442,46 @@ fn any_minute_of_outcomes_makes_at_most_one_exact_entry_per_sender(case: hegel::
         }
     }
     assert!(digest.take_all().is_empty());
+}
+
+#[test]
+fn silent_writes_skip_the_outcome_digest_while_ordinary_writes_keep_it() {
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let silent_accepted = FlushedWriteAnswer {
+        notify_sender: false,
+        ..accepted(&sender, 1)
+    };
+    let silent_refused = FlushedWriteAnswer {
+        notify_sender: false,
+        ..refused(&sender, 2)
+    };
+    let silent_ended = EndedWrite {
+        notify_sender: false,
+        ..ended(&sender, 3, OutboxCancellation::NotSentWithin15Minutes)
+    };
+    let silent_delivery = AppliedSenderNotice {
+        notify_sender: false,
+        ..delivery(&sender, 4, MessageOutcome::DeliveryNotConfirmed)
+    };
+
+    digest.record_flush_report(&FlushReport {
+        answered: vec![silent_accepted, silent_refused],
+        ended: vec![silent_ended],
+        sender_notices: vec![silent_delivery],
+        issues: Vec::new(),
+    });
+    assert!(
+        digest.take_all().is_empty(),
+        "notify_sender = false must never enter the sender's outcome digest"
+    );
+
+    digest.record_flush_report(&FlushReport {
+        answered: vec![accepted(&sender, 5)],
+        ..FlushReport::default()
+    });
+    assert_eq!(
+        digest.take_all()[&sender].format_text(),
+        "Outbox outcomes: 1 accepted."
+    );
 }

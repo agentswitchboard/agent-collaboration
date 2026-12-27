@@ -164,6 +164,18 @@ pub trait MessageUnitPort: Send + Sync {
         write: DirectMessageWrite,
     ) -> MessageOperationFuture<'call, MessageSendOutcome>;
 
+    /// Submits a Router-authored direct message in `sender`'s name without active-caller
+    /// admission and with `notify_sender = 0` so its outbox outcomes are logged rather than
+    /// injected back into `sender`.
+    fn submit_silent<'call>(
+        &'call self,
+        sender: &'call SessionRef,
+        write: DirectMessageWrite,
+    ) -> MessageOperationFuture<'call, MessageSendOutcome> {
+        let _ = (sender, write);
+        Box::pin(std::future::ready(Err(MessageToolRefusal::NoMessageLink)))
+    }
+
     fn request_status<'call>(
         &'call self,
         caller: &'call AdmittedLocalSession,

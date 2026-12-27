@@ -1,6 +1,7 @@
 use crate::conversation_operation_recorder;
 use codex_acp_adapter::{
-    AcpSchemaCatalog, AcpSessionBinding, PendingAcpPrompt, PromptEvent, SessionSetupInputs,
+    AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnEnded, CodexPromptTurnObserver,
+    PendingAcpPrompt, PromptEvent, SessionSetupInputs,
 };
 use codex_native_integration::{
     NativePayloadSchemas, NativeProtocolConnection, NativeSchemaBundle,
@@ -8,7 +9,11 @@ use codex_native_integration::{
 use conversation_operation_recorder::AcceptingConversationRecorder;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use session_event_model::{StopReason, TurnLostReason, TurnOutcome};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
@@ -199,4 +204,188 @@ async fn failed_native_turn_keeps_its_error_instead_of_projecting_a_result() {
     assert!(terminal.get("result").is_none());
     drop(prompt);
     backend.await.unwrap();
+}
+
+#[derive(Default)]
+struct RecordingCodexTurnObserver {
+    started: Mutex<Vec<(String, String)>>,
+    ended: Mutex<Vec<CodexPromptTurnEnded>>,
+}
+
+impl CodexPromptTurnObserver for RecordingCodexTurnObserver {
+    fn observe_turn_started(&self, session_id: String, turn_id: String) {
+        self.started.lock().unwrap().push((session_id, turn_id));
+    }
+
+    fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
+        self.ended.lock().unwrap().push(ended);
+    }
+}
+
+fn permissive_native_schemas() -> Arc<NativePayloadSchemas> {
+    let definitions: serde_json::Map<String, Value> = [
+        "ThreadRead",
+        "ThreadResume",
+        "ThreadStart",
+        "ThreadLoadedList",
+        "TurnStart",
+        "TurnSteer",
+        "TurnInterrupt",
+    ]
+    .into_iter()
+    .flat_map(|name| {
+        [
+            (format!("{name}Params"), json!({"type":"object"})),
+            (format!("{name}Response"), json!({"type":"object"})),
+        ]
+    })
+    .collect();
+    let bundle = NativeSchemaBundle::from_documents(BTreeMap::from([(
+        "codex_app_server_protocol.schemas.json".to_owned(),
+        serde_json::to_vec(&json!({"definitions":{"v2":definitions,"ServerRequest":{"type":"object"},"ServerNotification":{"type":"object"}}})).unwrap(),
+    )]))
+    .unwrap();
+    Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap())
+}
+
+#[tokio::test]
+async fn prompt_turn_observer_fires_once_with_session_turn_and_stop_reason() {
+    for (status, expected_outcome) in [
+        (
+            "completed",
+            TurnOutcome::Ended {
+                stop_reason: StopReason::EndTurn,
+                local_cause: None,
+            },
+        ),
+        (
+            "failed",
+            TurnOutcome::Lost {
+                reason: TurnLostReason::ProviderTurnFailed,
+            },
+        ),
+    ] {
+        let mut catalog = AcpSchemaCatalog::load().unwrap();
+        let schemas = permissive_native_schemas();
+        let generation = serde_json::from_value(
+            json!({"serviceEpoch":"00000000-0000-4000-8000-000000000001","generation":1}),
+        )
+        .unwrap();
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let connection = NativeProtocolConnection::from_websocket(
+            WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+        );
+        let backend = tokio::spawn(async move {
+            let mut socket = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+            for (method, result) in [
+                (
+                    "thread/resume",
+                    json!({"cwd":"/work","thread":{"id":"thread-a","cwd":"/work","status":{"type":"idle"},"turns":[]}}),
+                ),
+                (
+                    "thread/read",
+                    json!({"thread":{"id":"thread-a","status":{"type":"idle"},"turns":[]}}),
+                ),
+                ("turn/start", json!({"turn":{"id":"turn-a"}})),
+            ] {
+                let frame = socket.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], method);
+                socket
+                    .send(Message::Text(
+                        json!({"id":request["id"],"result":result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            socket
+                .send(Message::Text(
+                    json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":status}}})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            if status == "completed" {
+                let frame = socket.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], "thread/read");
+                socket
+                    .send(Message::Text(
+                        json!({
+                            "id": request["id"],
+                            "result": {
+                                "thread": {
+                                    "id": "thread-a",
+                                    "status": {"type": "idle"},
+                                    "model": "gpt-5",
+                                    "reasoningEffort": "medium",
+                                    "createdAt": 1,
+                                    "turns": []
+                                }
+                            }
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            if let Some(Ok(frame)) = socket.next().await {
+                assert!(
+                    frame.is_close(),
+                    "unexpected trailing native frame: {frame}"
+                );
+            }
+        });
+        let (session, _) = AcpSessionBinding::load_existing(
+            &mut catalog,
+            SessionSetupInputs {
+                scratch_scopes: std::sync::Arc::new(
+                    crate::recording_scratch_scopes::RecordingScratchScopes::default(),
+                ),
+                operation_id: None,
+                recorder: Arc::new(AcceptingConversationRecorder),
+                connection,
+                schemas,
+                generation,
+                params: json!({"sessionId":"thread-a","cwd":"/work","mcpServers":[]}),
+            },
+        )
+        .await
+        .unwrap();
+        let observer = Arc::new(RecordingCodexTurnObserver::default());
+        let mut prompt = PendingAcpPrompt::start(
+            session,
+            &mut catalog,
+            json!("prompt"),
+            &json!({"sessionId":"thread-a","prompt":[{"type":"text","text":"work"}]}),
+        )
+        .await
+        .unwrap()
+        .with_turn_observer(Some(
+            Arc::clone(&observer) as Arc<dyn CodexPromptTurnObserver>
+        ));
+        assert_eq!(
+            observer.started.lock().unwrap().as_slice(),
+            &[("thread-a".to_owned(), "turn-a".to_owned())],
+            "observer must record turn start once for status={status}"
+        );
+        let Some(PromptEvent::Terminal(_)) = prompt.next_event(&mut catalog).await.unwrap() else {
+            panic!("terminal event was not delivered for status={status}");
+        };
+        assert_eq!(
+            observer.ended.lock().unwrap().as_slice(),
+            &[CodexPromptTurnEnded {
+                session_id: "thread-a".to_owned(),
+                turn_id: "turn-a".to_owned(),
+                outcome: expected_outcome,
+            }],
+            "observer must fire exactly once for status={status}"
+        );
+        drop(prompt);
+        backend.await.unwrap();
+    }
 }

@@ -11,7 +11,7 @@ use switchboard_session_payloads::{
 };
 
 use crate::{
-    SessionLogEventId, SessionLogEventPayload, SessionLogStoreError,
+    SessionLogEventId, SessionLogEventPayload, SessionLogKey, SessionLogStoreError,
     body_blobs::{BodySweepReport, sweep_bodies},
     command_events::{CommandEvent, QueuePauseReason},
     draft_journal::{DraftText, item_draft_texts},
@@ -22,8 +22,18 @@ use crate::{
     session_rows::stored_count,
 };
 
+/// One open turn closed by startup repair (R40, T-0286).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepairedTurn {
+    pub session: SessionLogKey,
+    pub turn_id: switchboard_session_payloads::TurnId,
+    /// Millisecond timestamp from the turn's `TurnStarted` event so a clean stop, crash
+    /// repair, and normal turn end derive the same deterministic notice request id.
+    pub started_at_ms: i64,
+}
+
 /// What one repair closed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionLogRepairReport {
     pub histories: u64,
     pub items: u64,
@@ -32,6 +42,8 @@ pub struct SessionLogRepairReport {
     /// Sessions whose waiting prompts were paused by this restart (D35).
     pub paused_sessions: u64,
     pub bodies: BodySweepReport,
+    /// Every open turn closed by this repair, in history and turn order.
+    pub closed_turns: Vec<RepairedTurn>,
 }
 
 impl SessionLogRepairReport {
@@ -62,6 +74,7 @@ pub(crate) async fn repair_open_work(
         report.items = report.items.saturating_add(closed.items);
         report.turns = report.turns.saturating_add(closed.turns);
         report.waits = report.waits.saturating_add(closed.waits);
+        report.closed_turns.extend(closed.closed_turns);
     }
     report.paused_sessions = pause_waiting_prompts(&mut scope, at_ms).await?;
     report.bodies = sweep_body_store(&mut scope, at_ms).await?;
@@ -225,19 +238,41 @@ async fn repair_history(
             item: with_saved_text(item, &drafts),
         });
     }
-    let turns: Vec<String> = sqlx::query_scalar(
-        "SELECT turn_id FROM session_turns WHERE history_id = ? AND turn_state = 'open' \
-             ORDER BY turn_row_id",
+    let session_key: String = sqlx::query_scalar(
+        "SELECT headers.session_key \
+         FROM session_histories AS histories \
+         JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
+         WHERE histories.history_id = ?",
+    )
+    .bind(history_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    let session = SessionLogKey::new(session_key);
+    let turns = sqlx::query(
+        "SELECT turn_id, started_event_id, created_at FROM session_turns \
+         WHERE history_id = ? AND turn_state = 'open' ORDER BY turn_row_id",
     )
     .bind(history_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    for turn_id in &turns {
+    let mut closed_turns = Vec::with_capacity(turns.len());
+    for row in &turns {
+        let turn_id: String = row.get(0);
+        let started_event_id: String = row.get(1);
+        let created_at: i64 = row.get(2);
+        let parsed: switchboard_session_payloads::TurnId = turn_id
+            .parse()
+            .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?;
+        let started_at_ms = uuid_v7_timestamp_ms(&started_event_id).unwrap_or(created_at);
         events.push(SessionLogEventPayload::TurnInterrupted {
-            turn_id: turn_id
-                .parse()
-                .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?,
+            turn_id: parsed.clone(),
+        });
+        closed_turns.push(RepairedTurn {
+            session: session.clone(),
+            turn_id: parsed,
+            started_at_ms,
         });
     }
     let newest: i64 = sqlx::query_scalar(
@@ -294,8 +329,19 @@ async fn repair_history(
         items: item_count,
         turns: u64::try_from(turns.len()).unwrap_or(u64::MAX),
         waits: u64::try_from(waits.len()).unwrap_or(u64::MAX),
+        closed_turns,
         ..SessionLogRepairReport::default()
     })
+}
+
+fn uuid_v7_timestamp_ms(event_id: &str) -> Option<i64> {
+    let parsed = uuid::Uuid::try_parse(event_id).ok()?;
+    let timestamp = parsed.get_timestamp()?;
+    let (secs, nanos) = timestamp.to_unix();
+    let millis = secs
+        .checked_mul(1_000)?
+        .checked_add(u64::from(nanos / 1_000_000))?;
+    i64::try_from(millis).ok()
 }
 
 /// The item as it reads after a restart: its last saved draft text in place of its body's

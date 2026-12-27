@@ -63,6 +63,7 @@ async fn unanswered_claims_keep_their_reconciliation_projection_across_two_reope
             },
             deadline_ms: post_created + FIFTEEN_MINUTES_MS,
             payload: post.payload.clone(),
+            notify_sender: true,
         },
         UnansweredOutboxClaim {
             key: OutboxRequestKey {
@@ -75,6 +76,7 @@ async fn unanswered_claims_keep_their_reconciliation_projection_across_two_reope
             },
             deadline_ms: direct_created + FIFTEEN_MINUTES_MS,
             payload: direct.payload.clone(),
+            notify_sender: true,
         },
     ];
 

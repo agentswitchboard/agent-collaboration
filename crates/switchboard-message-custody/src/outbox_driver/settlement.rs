@@ -53,6 +53,7 @@ struct MemberSettlement {
     key: RequestId,
     caller: Caller,
     payload: OutboxQueuedWrite,
+    notify_sender: bool,
     evidence: MemberEvidence,
 }
 
@@ -61,6 +62,7 @@ pub(crate) struct SettlementWrite {
     request: RequestId,
     caller: Caller,
     payload: OutboxQueuedWrite,
+    notify_sender: bool,
 }
 
 impl From<StoredOutboxWrite> for SettlementWrite {
@@ -69,6 +71,7 @@ impl From<StoredOutboxWrite> for SettlementWrite {
             request: write.request,
             caller: write.caller,
             payload: write.payload,
+            notify_sender: write.notify_sender,
         }
     }
 }
@@ -79,6 +82,7 @@ impl From<UnansweredOutboxClaim> for SettlementWrite {
             request: claim.key.request_id,
             caller: claim.caller,
             payload: claim.payload,
+            notify_sender: claim.notify_sender,
         }
     }
 }
@@ -124,6 +128,7 @@ impl LocalSettlements {
                 key: write.request,
                 caller: write.caller,
                 payload: write.payload,
+                notify_sender: write.notify_sender,
                 evidence,
             },
             report,
@@ -158,6 +163,7 @@ impl LocalSettlements {
                     request_id: write.request.clone(),
                     target,
                     reason: OutboxCancellation::NotConfirmedWithin15Minutes,
+                    notify_sender: write.notify_sender,
                 }))
             }
             OutboxRequestStatus::Answered(_) | OutboxRequestStatus::Refused(_) => Ok(None),
@@ -181,6 +187,7 @@ impl LocalSettlements {
                 key: write.request,
                 caller: write.caller,
                 payload: write.payload,
+                notify_sender: write.notify_sender,
                 evidence: departure.into_evidence(),
             },
             report,
@@ -207,6 +214,7 @@ impl LocalSettlements {
                 key: claim.key.request_id,
                 caller: claim.caller,
                 payload: claim.payload,
+                notify_sender: claim.notify_sender,
                 evidence: departure.into_evidence(),
             },
             report,
@@ -249,7 +257,9 @@ impl LocalSettlements {
                     report.answered.push(FlushedWriteAnswer {
                         request: settled.key,
                         caller: settled.caller,
+                        target: queued_write_target(&settled.payload),
                         reply: answer.wire_reply,
+                        notify_sender: settled.notify_sender,
                     });
                 }
             }
@@ -379,6 +389,7 @@ impl MemberSettlement {
                     request_id: self.key.clone(),
                     target: queued_write_target(&self.payload)?,
                     reason,
+                    notify_sender: self.notify_sender,
                 }])
             }
             (MemberEvidence::NotTransmitted, OutboxRequestStatus::Ended { .. }) => Some(Vec::new()),

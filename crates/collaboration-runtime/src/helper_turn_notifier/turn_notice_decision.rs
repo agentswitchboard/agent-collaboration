@@ -1,0 +1,326 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Pure turn-end tracking, notice wording, and deterministic request-id derivation (T-0286).
+
+use super::turn_notice_ports::{
+    HelperParentLookup, HelperTurnFact, HelperTurnNoticeWrite, HelperTurnOutcome,
+};
+use session_event_model::{InputId, LocalCause, StopReason, TurnLostReason};
+use sha2::{Digest, Sha512};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
+use workspace_model::{PostText, RequestId, SessionRef};
+
+const REQUEST_ID_DOMAIN: &[u8] = b"switchboard.helper-turn-ended.v1";
+
+/// A non-quiet turn end ready for parent lookup and notice formatting.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HelperTurnEndedCandidate {
+    pub session_id: String,
+    pub turn_id: String,
+    pub outcome: HelperTurnOutcome,
+    /// Millisecond timestamp of the turn's start event so normal end, clean stop, and restart
+    /// repair derive the exact same deterministic UUIDv7 request id.
+    pub started_at_ms: i64,
+}
+
+/// Pure result of combining an ended helper turn with its resolved parent and optional title.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HelperNoticeDecision {
+    Send(HelperTurnNoticeWrite),
+    Skip,
+    LogUnreadableParent { reason: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OpenTurnState {
+    started_at_ms: i64,
+    quiet_start_input: Option<InputId>,
+}
+
+/// Pure in-memory tracker of open helper turns and quiet-starting inputs (keep-warm and
+/// accepted-outcomes-only).
+///
+/// Tracks every open turn (its start timestamp and whether it started quiet) so that:
+/// 1. Normal ends and restart repair stamp the deterministic request id with the same start time.
+/// 2. A clean Router stop emits `"was cut off because the Router stopped"` for every open
+///    non-quiet turn before `message_system.close()`.
+/// 3. Quiet-started turns emit nothing unless a non-quiet `InputAccepted` joins the turn.
+#[derive(Debug, Default)]
+pub struct HelperTurnTracker {
+    quiet_inputs: HashSet<InputId>,
+    open_turns: BTreeMap<(String, String), OpenTurnState>,
+}
+
+impl HelperTurnTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_quiet_input(&mut self, input_id: InputId) {
+        self.quiet_inputs.insert(input_id);
+    }
+
+    pub fn forget_quiet_input(&mut self, input_id: &InputId) {
+        self.quiet_inputs.remove(input_id);
+    }
+
+    /// Drains every open non-quiet turn when the Router performs a clean stop, emitting one
+    /// `RouterStopped` candidate per open non-quiet turn using its original `started_at_ms`.
+    #[must_use]
+    pub fn drain_open_for_router_stop(&mut self) -> Vec<HelperTurnEndedCandidate> {
+        let open = std::mem::take(&mut self.open_turns);
+        open.into_iter()
+            .filter_map(|((session_id, turn_id), state)| {
+                state
+                    .quiet_start_input
+                    .is_none()
+                    .then_some(HelperTurnEndedCandidate {
+                        session_id,
+                        turn_id,
+                        outcome: HelperTurnOutcome::RouterStopped,
+                        started_at_ms: state.started_at_ms,
+                    })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn observe(&mut self, fact: HelperTurnFact) -> Option<HelperTurnEndedCandidate> {
+        match fact {
+            HelperTurnFact::TurnStarted {
+                session_id,
+                turn_id,
+                input_id,
+                started_at_ms,
+            } => {
+                let quiet_start_input =
+                    input_id.and_then(|id| self.quiet_inputs.remove(&id).then_some(id));
+                self.open_turns.insert(
+                    (session_id, turn_id),
+                    OpenTurnState {
+                        started_at_ms,
+                        quiet_start_input,
+                    },
+                );
+                None
+            }
+            HelperTurnFact::InputAccepted {
+                session_id,
+                turn_id,
+                input_id,
+            } => {
+                let joined_was_quiet = self.quiet_inputs.remove(&input_id);
+                let key = (session_id, turn_id);
+                if let Some(state) = self.open_turns.get_mut(&key)
+                    && let Some(start_input) = &state.quiet_start_input
+                    && !joined_was_quiet
+                    && *start_input != input_id
+                {
+                    state.quiet_start_input = None;
+                }
+                None
+            }
+            HelperTurnFact::TurnEnded {
+                session_id,
+                turn_id,
+                outcome,
+                at_ms,
+            }
+            | HelperTurnFact::PreviousTurnEnded {
+                session_id,
+                turn_id,
+                outcome,
+                at_ms,
+            } => {
+                let open = self
+                    .open_turns
+                    .remove(&(session_id.clone(), turn_id.clone()));
+                if open
+                    .as_ref()
+                    .is_some_and(|state| state.quiet_start_input.is_some())
+                {
+                    return None;
+                }
+                let started_at_ms = open.map_or(at_ms, |state| state.started_at_ms);
+                Some(HelperTurnEndedCandidate {
+                    session_id,
+                    turn_id,
+                    outcome,
+                    started_at_ms,
+                })
+            }
+            HelperTurnFact::RestartInterrupted {
+                session_id,
+                turn_id,
+                started_at_ms,
+            } => {
+                self.open_turns
+                    .remove(&(session_id.clone(), turn_id.clone()));
+                Some(HelperTurnEndedCandidate {
+                    session_id,
+                    turn_id,
+                    outcome: HelperTurnOutcome::RouterStopped,
+                    started_at_ms,
+                })
+            }
+            HelperTurnFact::Replayed => None,
+        }
+    }
+}
+
+/// Decides whether to send, skip, or log an unreadable parent for one ended helper turn.
+#[must_use]
+pub fn decide_notice(
+    candidate: &HelperTurnEndedCandidate,
+    helper: &SessionRef,
+    parent: HelperParentLookup,
+    title: Option<&str>,
+) -> HelperNoticeDecision {
+    let parent = match parent {
+        HelperParentLookup::Session(parent) => parent,
+        HelperParentLookup::NoneOrPerson => return HelperNoticeDecision::Skip,
+        HelperParentLookup::Unreadable(reason) => {
+            return HelperNoticeDecision::LogUnreadableParent { reason };
+        }
+    };
+    if parent == *helper {
+        return HelperNoticeDecision::Skip;
+    }
+    let Some(request_id) =
+        helper_turn_request_id(helper, &parent, &candidate.turn_id, candidate.started_at_ms)
+    else {
+        return HelperNoticeDecision::LogUnreadableParent {
+            reason: "turn start timestamp out of UUIDv7 range".to_owned(),
+        };
+    };
+    let text = format_helper_turn_notice(title, helper.session_id.as_str(), &candidate.outcome);
+    let body = PostText::try_from(text).or_else(|_| {
+        PostText::try_from(format_helper_turn_notice(
+            None,
+            helper.session_id.as_str(),
+            &candidate.outcome,
+        ))
+    });
+    let Ok(body) = body else {
+        return HelperNoticeDecision::LogUnreadableParent {
+            reason: "rendered helper turn notice exceeded message bounds".to_owned(),
+        };
+    };
+    HelperNoticeDecision::Send(HelperTurnNoticeWrite {
+        helper: helper.clone(),
+        parent,
+        request_id,
+        body,
+    })
+}
+
+/// Deterministic UUIDv7 request id over `switchboard.helper-turn-ended.v1`, helper, parent,
+/// and turn id, stamped with `started_at_ms` (the turn's start time). No generation is included.
+#[must_use]
+pub fn helper_turn_request_id(
+    helper: &SessionRef,
+    parent: &SessionRef,
+    turn_id: &str,
+    started_at_ms: i64,
+) -> Option<RequestId> {
+    let mut hash = Sha512::new();
+    hash.update(REQUEST_ID_DOMAIN);
+    for address in [helper, parent] {
+        hash.update(address.machine_id.as_str().as_bytes());
+        let session = address.session_id.as_str().as_bytes();
+        hash.update(u64::try_from(session.len()).ok()?.to_be_bytes());
+        hash.update(session);
+    }
+    let turn = turn_id.as_bytes();
+    hash.update(u64::try_from(turn.len()).ok()?.to_be_bytes());
+    hash.update(turn);
+    let stamp = u64::try_from(started_at_ms).ok()?;
+    let digest = hash.finalize();
+    let mut bytes = [0_u8; 10];
+    bytes.copy_from_slice(digest.first_chunk::<10>()?);
+    uuid::Builder::from_unix_timestamp_millis(stamp, &bytes)
+        .into_uuid()
+        .to_string()
+        .parse()
+        .ok()
+}
+
+/// Exact single-paragraph wording for a helper turn-ended notice.
+#[must_use]
+pub fn format_helper_turn_notice(
+    title: Option<&str>,
+    helper_session_id: &str,
+    outcome: &HelperTurnOutcome,
+) -> String {
+    let phrase = outcome_phrase(outcome);
+    let cleaned_title = title.and_then(clean_inline_title);
+    match cleaned_title {
+        Some(title) => format!(
+            "Router notice: your helper \"{title}\" (session {helper_session_id}) {phrase}. Read what it said with session_read_page, or send it the next prompt."
+        ),
+        None => format!(
+            "Router notice: your helper (session {helper_session_id}) {phrase}. Read what it said with session_read_page, or send it the next prompt."
+        ),
+    }
+}
+
+/// Human phrase for each turn end outcome (`DESIGN-2.md` §9, `CHANGE-1.md` §2).
+#[must_use]
+pub fn outcome_phrase(outcome: &HelperTurnOutcome) -> Cow<'static, str> {
+    match outcome {
+        HelperTurnOutcome::Ended {
+            local_cause: Some(LocalCause::OutputOverflow),
+            ..
+        } => Cow::Borrowed("stopped at a limit"),
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::EndTurn,
+            ..
+        } => Cow::Borrowed("finished its turn"),
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::Cancelled,
+            ..
+        } => Cow::Borrowed("was stopped"),
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::Refusal,
+            ..
+        } => Cow::Borrowed("refused to go on"),
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::MaxTokens | StopReason::MaxTurnRequests,
+            ..
+        } => Cow::Borrowed("stopped at a limit"),
+        HelperTurnOutcome::Ended {
+            stop_reason: StopReason::Unknown(code),
+            ..
+        } => {
+            let trimmed = code.trim();
+            if trimmed.is_empty() {
+                Cow::Borrowed("lost its turn: unknown stop reason")
+            } else {
+                Cow::Owned(format!("lost its turn: {trimmed}"))
+            }
+        }
+        HelperTurnOutcome::Lost { reason } => match reason {
+            TurnLostReason::ProviderRetired => Cow::Borrowed("lost its turn: its program ended"),
+            TurnLostReason::ProviderTurnFailed => {
+                Cow::Borrowed("lost its turn: its program reported a failure")
+            }
+            TurnLostReason::EndNotObservable => {
+                Cow::Borrowed("lost its turn: the Router could not see how it ended")
+            }
+        },
+        HelperTurnOutcome::RouterStopped => Cow::Borrowed("was cut off because the Router stopped"),
+    }
+}
+
+fn clean_inline_title(raw: &str) -> Option<String> {
+    let single_line: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!single_line.is_empty()).then_some(single_line)
+}
+
+#[cfg(test)]
+#[path = "turn_notice_decision_test.rs"]
+mod tests;

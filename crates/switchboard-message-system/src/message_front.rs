@@ -31,11 +31,27 @@ impl MessageFront {
             .map_err(|reason| *reason)
     }
 
-    pub(crate) fn forwarding_machine(&self) -> Result<MachineId, FrontRefusal> {
+    pub fn forwarding_machine(&self) -> Result<MachineId, FrontRefusal> {
         self.0
             .borrow()
             .as_ref()
             .map(|front| front.machine_id.clone())
             .map_err(|reason| *reason)
+    }
+
+    /// Waits until the message front leaves startup/restart transitions so startup-queued
+    /// Router notices do not race initial enrollment load.
+    pub async fn wait_until_settled(&self) {
+        let mut watch = self.0.clone();
+        let _ = watch
+            .wait_for(|state| {
+                !matches!(
+                    state,
+                    Err(FrontRefusal::AwaitingFirstRead
+                        | FrontRefusal::Starting
+                        | FrontRefusal::Restarting)
+                )
+            })
+            .await;
     }
 }

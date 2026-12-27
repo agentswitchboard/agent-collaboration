@@ -19,6 +19,7 @@ pub(in crate::outbox_store) fn direct_write(seed: u16) -> NewOutboxItem {
             .unwrap(),
         },
         flush_at_ms: MARK,
+        notify_sender: true,
     }
 }
 
