@@ -177,6 +177,7 @@ impl ApprovalDeliveryTransport for BackpressureTransport {
     > {
         let live = self.current_socket().is_some();
         let machine = self.machine.clone();
+        let machine_for_select = self.machine.clone();
         let events = self.events.clone();
         let large_answer_lengths = self.large_answer_lengths.clone();
         Box::pin(async move {
@@ -218,7 +219,7 @@ impl ApprovalDeliveryTransport for BackpressureTransport {
                 Box::new(|_outcome: ApprovalAttemptEnd| Box::pin(async {}) as LinkCallCompletion);
             Ok(ApprovalMacCall::Attempted(SelectedApprovalSocket {
                 finish,
-                machine: self.machine.clone(),
+                machine: machine_for_select,
                 ended: Box::pin(std::future::pending()),
                 apply_answer,
                 send,

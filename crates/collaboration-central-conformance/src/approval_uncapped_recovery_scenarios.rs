@@ -11,7 +11,7 @@ use approval_request_protocol::{
     QuestionOffer, Raise, RegisterRunReply, RouterRunId,
 };
 use central_link_protocol::{
-    CentralLinkRpc, CorrelationId, DataFrame, LinkFrame, MacCall, TypedCallResult,
+    CentralLinkRpc, CorrelationId, DataFrame, LinkFrame, MacCall,
     approval_rpc::{DecideApprovalAsSessionRpc, RaiseApprovalRpc},
     session_lifecycle_rpc::EndFleetSessionRpc,
 };
@@ -464,13 +464,14 @@ pub async fn session_end_live_link_delivers_all_once(
                 rpc_ms = started.elapsed().as_secs_f64() * 1_000.0;
                 end_replied = true;
             }
-            LinkFrame::Data(DataFrame::MacCall {
+            LinkFrame::Data(DataFrame::CallMac {
                 correlation_id,
-                call,
+                request,
             }) => {
-                let MacCall::DeliverEnding(envelope) = *call else {
+                let MacCall::DeliverEnding(envelope) = *request else {
                     return Err(
-                        format!("expected DeliverEnding during session end, got {call:?}").into(),
+                        format!("expected DeliverEnding during session end, got {request:?}")
+                            .into(),
                     );
                 };
                 if envelope.target != target {
