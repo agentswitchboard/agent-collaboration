@@ -320,3 +320,25 @@ impl Write for LogCapture {
         Ok(())
     }
 }
+
+/// Waits until `clock` has an active, polled wait registered strictly after `checkpoint`
+/// with the exact `deadline`. Unlike `ManualClock::not_due_check_now`, this cannot be
+/// satisfied by an earlier RPC or unrelated timer that happened to share `(deadline, now)`.
+pub(super) async fn wait_for_active_wait_since(
+    clock: &router_clock::ManualClock,
+    checkpoint: usize,
+    deadline: router_clock::ClockInstant,
+) -> router_clock::WaitRegistration {
+    loop {
+        if let Some(wait) = clock
+            .wait_registrations_since(checkpoint)
+            .into_iter()
+            .find(|wait| {
+                wait.deadline == deadline && wait.first_polled_at.is_some() && !wait.dropped
+            })
+        {
+            return wait;
+        }
+        tokio::task::yield_now().await;
+    }
+}

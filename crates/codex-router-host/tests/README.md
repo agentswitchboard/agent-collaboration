@@ -266,6 +266,16 @@ SQLite records the interrupted item and turn. The recovered page shows the
 same item and the exact saved prefix. This exercises process death on a
 manual clock. It supplies no power-loss or real-provider timing measurement.
 
+`whole_way` (T-0252) is ignored by default. An enrolled Host starts the installed Claude and the
+installed Codex, whose own settings hold the plain set of the Router's tools, and a stand-in for
+the model calls those tools. Nobody is signed in. A run that reaches the production Router's
+ports ends at once. Build and sign `codex-router` first, then name it and a folder for the raw
+output:
+
+```sh
+CODEX_ROUTER_BINARY="$PWD/target/debug/codex-router" WHOLE_WAY_OUTPUT="$PWD/tmp" cargo nextest run --locked -p codex-router-host --test integration --run-ignored only -E 'test(/::whole_way::/)'
+```
+
 `live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
 `V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
 `V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),

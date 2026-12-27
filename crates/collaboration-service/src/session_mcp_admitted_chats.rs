@@ -43,14 +43,17 @@ impl SessionMcpTokenRegistry {
 /// its own is never answered: it proves itself with that token.
 pub(super) fn admitted_chat(state: &RegistryState, session_id: &SessionId) -> Option<SessionRef> {
     let chat = state.admitted_chats.get(session_id)?;
-    let router_launched = state.by_digest.values().any(|entry| {
+    (!is_router_launched(state, session_id)).then(|| chat.clone())
+}
+
+pub(super) fn is_router_launched(state: &RegistryState, session_id: &SessionId) -> bool {
+    state.by_digest.values().any(|entry| {
         matches!(
             entry,
             TokenEntry::Bound { session, holder: TokenHolder::RouterLaunched, .. }
                 if session.session_id == *session_id
         )
-    });
-    (!router_launched).then(|| chat.clone())
+    })
 }
 
 #[cfg(test)]

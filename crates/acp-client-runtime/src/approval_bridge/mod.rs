@@ -1,18 +1,25 @@
 //! ACP-side approval translation, inline hand-over point, and ended-event emission.
 
 mod attachment;
+mod form_decimal;
+mod form_reply_encode;
+mod form_rules;
 mod handover;
 mod incoming_permission;
 mod translate_form;
 mod translate_permission;
 mod translate_question;
 mod unanswered_ask;
+mod unanswered_ask_reason;
+mod unanswered_ask_words;
 
 pub use attachment::{AcpApprovalCustodyAttachment, ConnectionApprovalScope};
 pub(crate) use attachment::{AdmitTranslatedAskError, AdmittedAskScope};
+pub use form_reply_encode::{FormReplyOutcome, encode_form_reply};
+pub(crate) use form_rules::diagnose_unreadable_form;
 pub use handover::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey};
 pub use incoming_permission::IncomingPermissionRequest;
-pub use translate_form::{FormReplyTable, encode_form_reply, translate_form_request};
+pub use translate_form::{FormReplyTable, translate_form_request};
 pub use translate_permission::{
     PermissionReplyTable, encode_permission_reply, translate_incoming_permission_request,
     translate_permission_request,
@@ -22,10 +29,12 @@ pub use translate_question::{
     translate_cursor_question_request,
 };
 pub(crate) use unanswered_ask::OpenAsk;
-pub use unanswered_ask::{
+pub(crate) use unanswered_ask_reason::on_unshowable_ask;
+pub use unanswered_ask_reason::{
     AskingRun, NoAnswerCarriers, NoAnswerReason, OpenAskCount, UnansweredAsk, UnansweredAskSink,
-    correction_message, no_answer_reason,
+    no_answer_reason,
 };
+pub use unanswered_ask_words::correction_message;
 
 /// Hard translation fault when an incoming reply cannot be mapped losslessly back to ACP.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -47,6 +56,14 @@ pub enum ReplyTranslationFault {
 #[cfg(test)]
 #[path = "translate_test.rs"]
 mod translate_tests;
+
+#[cfg(test)]
+#[path = "form_rules_hegel_test.rs"]
+mod form_rules_hegel_tests;
+
+#[cfg(test)]
+#[path = "form_borders_test.rs"]
+mod form_borders_tests;
 
 #[cfg(test)]
 #[path = "unanswered_ask_test.rs"]

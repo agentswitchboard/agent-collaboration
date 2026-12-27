@@ -17,6 +17,7 @@ name = "agent-sessions"
 path = "src/bin/agent-sessions.rs"
 
 [dependencies]
+switchboard-agent-skill.workspace = true
 agent-session-inventory = { version = "0.1.105", path = "../agent-session-inventory" }
 agent-session-tui = { version = "0.1.105", path = "../agent-session-tui" }
 chrono.workspace = true

@@ -22,6 +22,7 @@ fn documented_top_level_subcommands_match_the_collaboration_dispatcher() {
         ("keep_warm", include_str!("keep_warm_commands.rs")),
         ("message", include_str!("message_commands.rs")),
         ("schedule", include_str!("schedule_commands.rs")),
+        ("skill", include_str!("skill_command.rs")),
         ("wake", include_str!("wake_commands.rs")),
     ];
     let mut commands: Vec<&str> = LINK_COMMAND_GROUPS.iter().map(|group| group.name).collect();

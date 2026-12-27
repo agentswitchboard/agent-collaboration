@@ -87,6 +87,37 @@ impl ProviderSessionLoadRejection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SavedSessionStateReadFailed;
+
+/// Reads a session's saved desired state through the active registrar when installed, falling
+/// back to the local provider store. Shared by scheduled runs and sleeping-parent approval
+/// wakes so both observe the same saved-state rule.
+pub(crate) async fn saved_session_desired_state(
+    supervisor: &ExternalProviderSupervisor,
+    store: &Arc<Mutex<ProviderOperationStore>>,
+    session_id: &str,
+) -> Result<
+    Option<switchboard_session_store_contracts::SessionDesiredState>,
+    SavedSessionStateReadFailed,
+> {
+    let id = session_id
+        .parse()
+        .map_err(|_| SavedSessionStateReadFailed)?;
+    if let Some(registrar) = supervisor.registration_slot().get() {
+        return registrar
+            .session_desired_state_by_id(&id)
+            .await
+            .map_err(|_| SavedSessionStateReadFailed);
+    }
+    store
+        .lock()
+        .await
+        .session_desired_state_by_id(&id)
+        .await
+        .map_err(|_| SavedSessionStateReadFailed)
+}
+
 pub(crate) async fn ensure_provider_session_loaded(
     supervisor: &ExternalProviderSupervisor,
     store: &Arc<Mutex<ProviderOperationStore>>,

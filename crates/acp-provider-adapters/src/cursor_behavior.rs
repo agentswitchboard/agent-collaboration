@@ -13,7 +13,20 @@ use std::collections::{HashMap, HashSet};
 
 pub struct CursorAcpBehavior;
 
+const INVALID_REQUEST: i32 = -32600;
+const FOLDER_NOT_TRUSTED: &str = "Cursor does not trust this folder yet. Open it once in Cursor's own terminal program and trust it, then start the session again.";
+
 impl ProviderBehavior for CursorAcpBehavior {
+    fn explain_session_refusal(
+        &self,
+        code: i32,
+        data: Option<&serde_json::Value>,
+    ) -> Option<&'static str> {
+        // Cursor names the folder that it does not trust, and nothing else, in its data.
+        (code == INVALID_REQUEST && data?.get("workspacePath")?.is_string())
+            .then_some(FOLDER_NOT_TRUSTED)
+    }
+
     fn restore_invalid_params_means_session_not_found(
         &self,
         requested_session_id: &str,
@@ -129,6 +142,12 @@ impl ProviderBehavior for CursorAcpBehavior {
             UnansweredAskKind::Permission => NoAnswerCarrier::Cancelled,
             UnansweredAskKind::Question => NoAnswerCarrier::CancelledThenMessage,
         }
+    }
+
+    /// When an ask cannot be shown at all, Cursor's permission also uses the
+    /// follow-up message so the agent hears why instead of a bare cancellation.
+    fn unshowable_carrier(&self, _ask: UnansweredAskKind) -> NoAnswerCarrier {
+        NoAnswerCarrier::CancelledThenMessage
     }
 }
 

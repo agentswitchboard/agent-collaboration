@@ -34,6 +34,7 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 //   replay-on-load: initialize advertises session/load, and a load replays one
 //     old turn of the named session (a user message and its answer) before it
 //     is answered.
+//   resumes: initialize advertises session/resume, which is answered at once.
 //   first-effort-change-unconfirmed: sessions offer an effort setting; the
 //     first change to it is answered with effort unchanged, as by an agent
 //     that did not apply it, and later changes apply at once.
@@ -48,6 +49,7 @@ const sendRaceBehaviourNames = [
   "first-turn-ends-max-tokens",
   "hold-each-prompt",
   "replay-on-load",
+  "resumes",
   "first-effort-change-unconfirmed",
 ] as const;
 type SendRaceBehaviour = (typeof sendRaceBehaviourNames)[number];
@@ -100,6 +102,19 @@ function replayOldTurn(agent: AcpExchange, request: Record<string, unknown>): vo
   agent.respond(request, {});
 }
 
+/** Answers a load or a resume as the behaviours say. */
+function restoreSession(
+  agent: AcpExchange,
+  request: Record<string, unknown>,
+  behaviours: ReadonlySet<SendRaceBehaviour>,
+): void {
+  if (request.method === "session/load" && behaviours.has("replay-on-load"))
+    replayOldTurn(agent, request);
+  else if (request.method === "session/resume" && behaviours.has("resumes"))
+    agent.respond(request, {});
+  else methodNotFound(agent, request);
+}
+
 /** The session effort, and how many changes to it the agent has answered. */
 class EffortSetting {
   value = "medium";
@@ -132,6 +147,7 @@ async function initializeSendRace(
     agentCapabilities: {
       promptCapabilities: { image: true },
       ...(behaviours.has("replay-on-load") ? { loadSession: true } : {}),
+      ...(behaviours.has("resumes") ? { sessionCapabilities: { resume: {} } } : {}),
     },
     ...(behaviours.has("no-steering") ? {} : { _meta: { steering: { supported: true } } }),
   });
@@ -184,8 +200,8 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
         });
         break;
       case "session/load":
-        if (behaviours.has("replay-on-load")) replayOldTurn(agent, request);
-        else methodNotFound(agent, request);
+      case "session/resume":
+        restoreSession(agent, request, behaviours);
         break;
       case "session/prompt": {
         prompts += 1;

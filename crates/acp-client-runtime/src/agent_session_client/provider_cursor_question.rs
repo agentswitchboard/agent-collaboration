@@ -10,7 +10,10 @@ use session_event_model::{
     QuestionResponse,
 };
 
-use super::OwnerApprovalBindings;
+use super::{
+    OwnerApprovalBindings,
+    managed_refusal_reason::{CustodyFallthrough, refine_managed_refusal},
+};
 use crate::{AcpRequestPayloads, AcpRequestPolicy, owner_callback_routing::OwnerCallbackRouting};
 
 #[derive(Deserialize)]
@@ -235,42 +238,84 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
         };
         let port = Arc::clone(&self.request_policy);
         let request_cancellation = responder.cancellation();
-        let custody_translated = if let Some(custody_scope) =
-            self.approval_bindings.approval_custody()
-            && let Some(admitted_turn) = context.turn
-            && let Ok(wire) = serde_json::from_value::<crate::approval_bridge::CursorAskQuestionWire>(
-                request.params().clone(),
-            ) {
-            match crate::approval_bridge::translate_cursor_question_request(&wire) {
-                Ok((offer, table)) => Some((custody_scope, admitted_turn, wire, offer, table)),
-                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes, maximum }) => {
-                    let title = wire.title.as_deref().unwrap_or("Answer questions");
-                    let ask = crate::approval_bridge::OpenAsk::new(
-                        crate::approval_bridge::AskingRun {
-                            provider_session_id: session_id,
-                            incarnation: context.incarnation,
-                            generation: context.generation,
-                        },
-                        crate::UnansweredAskKind::Question,
-                        title,
-                        self.no_answer_carriers,
-                        custody_scope.unanswered_ask_sink(),
-                    );
-                    ask.finish_too_large(
-                        bytes,
-                        maximum,
-                        responder,
-                        response_guard,
-                        &self.callback_claims,
-                        || json!({"outcome":{"outcome":"cancelled"}}),
-                    )?;
-                    return Ok(Handled::Yes);
+        let (custody_translated, mut fallthrough) =
+            match (self.approval_bindings.approval_custody(), context.turn) {
+                (None, _) => (None, Some(CustodyFallthrough::NoApprovalCustody)),
+                (Some(_), None) => (None, Some(CustodyFallthrough::NoPromptTurn)),
+                (Some(custody_scope), Some(admitted_turn)) => {
+                    let wire = serde_json::from_value::<
+                        crate::approval_bridge::CursorAskQuestionWire,
+                    >(request.params().clone());
+                    let title = cursor.title.as_deref().unwrap_or("Answer questions");
+                    match wire {
+                        Ok(wire) => {
+                            match crate::approval_bridge::translate_cursor_question_request(&wire) {
+                                Ok((offer, table)) => (
+                                    Some((custody_scope, admitted_turn, wire, offer, table)),
+                                    None,
+                                ),
+                                Err(uncarriable) => {
+                                    let ask = crate::approval_bridge::OpenAsk::new(
+                                        crate::approval_bridge::AskingRun {
+                                            provider_session_id: session_id,
+                                            incarnation: context.incarnation,
+                                            generation: context.generation,
+                                        },
+                                        crate::UnansweredAskKind::Question,
+                                        title,
+                                        self.no_answer_carriers,
+                                        custody_scope.unanswered_ask_sink(),
+                                    );
+                                    match uncarriable {
+                                        switchboard_approval_ports::UncarriableAsk::TooLarge {
+                                            bytes,
+                                            maximum,
+                                        } => ask.finish_too_large(
+                                            bytes,
+                                            maximum,
+                                            responder,
+                                            response_guard,
+                                            &self.callback_claims,
+                                            || json!({"outcome":{"outcome":"cancelled"}}),
+                                        )?,
+                                        other => ask.finish_unshowable(
+                                            &other,
+                                            responder,
+                                            response_guard,
+                                            &self.callback_claims,
+                                            || json!({"outcome":{"outcome":"cancelled"}}),
+                                        )?,
+                                    }
+                                    return Ok(Handled::Yes);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            let ask = crate::approval_bridge::OpenAsk::new(
+                                crate::approval_bridge::AskingRun {
+                                    provider_session_id: session_id,
+                                    incarnation: context.incarnation,
+                                    generation: context.generation,
+                                },
+                                crate::UnansweredAskKind::Question,
+                                title,
+                                self.no_answer_carriers,
+                                custody_scope.unanswered_ask_sink(),
+                            );
+                            ask.finish_unshowable(
+                                &switchboard_approval_ports::UncarriableAsk::InvalidOffer(
+                                    switchboard_approval_ports::UncarriableShape::UnsupportedShape,
+                                ),
+                                responder,
+                                response_guard,
+                                &self.callback_claims,
+                                || json!({"outcome":{"outcome":"cancelled"}}),
+                            )?;
+                            return Ok(Handled::Yes);
+                        }
+                    }
                 }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
+            };
         let (responder, response_guard) =
             if let Some((custody_scope, admitted_turn, wire, offer, table)) = custody_translated {
                 let sdk_id = responder.id().clone();
@@ -323,14 +368,18 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                                     ..
                                 },
                             response_guard,
-                        } => (responder, response_guard),
+                        } => {
+                            fallthrough = Some(CustodyFallthrough::SessionUnbound);
+                            (responder, response_guard)
+                        }
                         _ => return Ok(Handled::Yes),
                     },
                 }
             } else {
                 (responder, response_guard)
             };
-        if let Some(refusal) = context.managed_refusal(port.as_ref()) {
+        if let Some(policy_refusal) = context.managed_refusal(port.as_ref()) {
+            let refusal = refine_managed_refusal(policy_refusal, fallthrough);
             let claims = Arc::clone(&self.callback_claims);
             self.approval_bindings
                 .spawn_callback(&connection, async move {
