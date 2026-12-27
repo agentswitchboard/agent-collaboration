@@ -35,8 +35,8 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 //     old turn of the named session (a user message and its answer) before it
 //     is answered.
 //   first-effort-change-unconfirmed: sessions offer an effort setting; the
-//     first change to it is answered with effort unchanged, as by an agent
-//     that did not apply it, and later changes apply at once.
+//     first change to it is answered without any options, so nobody knows its
+//     effort, and later changes apply at once.
 const sendRaceBehaviourNames = [
   "no-steering",
   "cursor-login",
@@ -118,6 +118,12 @@ class EffortSetting {
       this.changes += 1;
       if (this.changes > 1) this.value = value;
     }
+  }
+
+  /** The reply to a change; one that was not applied leaves the options out. */
+  answer({ configId, value }: ReturnType<typeof requestParameters>): object {
+    const unconfirmed = configId === "effort" && this.value !== String(value);
+    return unconfirmed ? {} : { configOptions: effortOptions(this.value) };
   }
 }
 
@@ -236,7 +242,7 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
         const parameters = requestParameters(request);
         if (parameters.configId === "effort")
           await effort.change(behaviours, receiptPath, String(parameters.value));
-        agent.respond(request, { configOptions: effortOptions(effort.value) });
+        agent.respond(request, effort.answer(parameters));
         break;
       }
       default:
