@@ -311,6 +311,117 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 json!({ "sessions": [], "next": null }),
             ),
         ),
+        56 => (
+            "downgrade:v2_tool_request_waiting",
+            call_reply(
+                id,
+                "readApprovalForSession",
+                json!({ "organizationId": org }),
+                json!({
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerToolRequest",
+                        "requestId": id,
+                        "sessionId": other,
+                        "offer": {
+                            "title": "Run tests",
+                            "tool": "run_command",
+                            "kind": "execute",
+                            "input": { "kind": "reported", "json": "{\"command\":\"cargo test\"}" },
+                            "changes": [{ "path": "src/lib.rs", "oldText": "a", "newText": "b" }],
+                            "texts": ["Run unit tests"],
+                            "locations": [{ "path": "src/lib.rs", "line": 10 }],
+                            "attachments": [{ "kind": "resource", "name": "spec.md", "size": 42 }],
+                            "options": [
+                                { "id": 1, "label": "Allow", "effect": "allow", "lasts": { "kind": "thisRequest" } },
+                                { "id": 2, "label": "Decline", "effect": "decline", "lasts": { "kind": "thisRequest" } }
+                            ]
+                        },
+                        "state": { "kind": "waiting", "status": "pending" },
+                        "window": {
+                            "raisedAt": "2030-01-01T00:00:00Z",
+                            "deadline": "2030-01-01T01:00:00Z"
+                        }
+                    }
+                }),
+            ),
+        ),
+        57 => (
+            "downgrade:v2_tool_request_ended_giver",
+            call_reply(
+                id,
+                "readApprovalForSession",
+                json!({ "organizationId": org }),
+                json!({
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerToolRequest",
+                        "requestId": id,
+                        "sessionId": other,
+                        "offer": {
+                            "title": "Read file",
+                            "tool": null,
+                            "kind": "read",
+                            "input": { "kind": "notReported" },
+                            "changes": [],
+                            "texts": [],
+                            "locations": [],
+                            "attachments": [{ "kind": "terminal", "name": null, "size": null }],
+                            "options": [
+                                { "id": 1, "label": "Allow", "effect": "allow", "lasts": { "kind": "thisRequest" } }
+                            ]
+                        },
+                        "state": {
+                            "kind": "ended",
+                            "ending": {
+                                "kind": "giver",
+                                "decision": {
+                                    "by": { "kind": "session", "session": other },
+                                    "answer": 1
+                                }
+                            },
+                            "endedAt": ts,
+                            "delivery": { "kind": "receivedByHolder" }
+                        },
+                        "window": {
+                            "raisedAt": "2030-01-01T00:00:00Z",
+                            "deadline": "2030-01-01T01:00:00Z"
+                        }
+                    }
+                }),
+            ),
+        ),
+        58 => (
+            "downgrade:v2_question_oversized",
+            call_reply(
+                id,
+                "readApprovalForSession",
+                json!({ "organizationId": org }),
+                json!({
+                    "kind": "request",
+                    "view": {
+                        "kind": "providerQuestion",
+                        "requestId": id,
+                        "sessionId": other,
+                        "offer": {
+                            "prompt": "p".repeat(2_005),
+                            "fields": [{
+                                "kind": "text",
+                                "fieldId": 33,
+                                "label": "l".repeat(250),
+                                "description": "d".repeat(2_005),
+                                "required": true
+                            }]
+                        },
+                        "state": { "kind": "waiting", "status": "pending" },
+                        "window": {
+                            "raisedAt": "2030-01-01T00:00:00Z",
+                            "deadline": "2030-01-01T01:00:00Z"
+                        }
+                    }
+                }),
+            ),
+        ),
         other => panic!("unexpected downgrade variant index {other}"),
     }
 }

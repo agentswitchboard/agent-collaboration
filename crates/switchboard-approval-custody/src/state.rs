@@ -261,6 +261,11 @@ pub(crate) fn build_raise(
             holder,
             offer,
         },
+        ProviderAskOffer::ToolRequest { offer } => Raise::ToolRequest {
+            request_id,
+            holder,
+            offer,
+        },
         ProviderAskOffer::ProviderQuestion { offer } => Raise::ProviderQuestion {
             request_id,
             holder,

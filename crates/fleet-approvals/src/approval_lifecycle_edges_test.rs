@@ -142,18 +142,19 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
             session_id: id(8).parse().unwrap(),
             router_run: key.run.router_run.clone(),
         },
-        offer: ApprovalOffer {
-            title: Title::new("Matrix").unwrap(),
-            description: None,
-            subject: None,
-            options: OfferedOptions::new(vec![OfferedOption {
+        offer: ApprovalOffer::new(
+            Title::new("Matrix").unwrap(),
+            None,
+            None,
+            OfferedOptions::new(vec![OfferedOption {
                 id: OfferedOptionId::new(1).unwrap(),
                 label: Label::new("Allow").unwrap(),
                 effect: OptionEffect::Allow,
                 lasts: OptionLifetime::ThisRequest {},
             }])
             .unwrap(),
-        },
+        )
+        .unwrap(),
     };
     let start = |routing, provider_session, outstanding| ApprovalEvent::Raise {
         key: key.clone(),

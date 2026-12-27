@@ -10,8 +10,8 @@ use super::workspace_socket_attachment::{
 use super::{CentralObject, OrgRuntime, OrganizationId};
 use crate::{cloudflare_transport, object_location::ObjectAddress};
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, EgressReader, MacCall, MacCallAddress, MacCallReply,
-    MacLinkRpc, MacVocabulary, TypedCallResult,
+    CentralCall, CorrelationId, DataFrame, EgressReader, MacCall, MacCallAddress, MacCallKind,
+    MacCallReply, MacLinkRpc, MacVocabulary, TypedCallResult,
 };
 use collaboration_central_core::{
     MacCallResult, TYPED_LINK_CALL_TIMEOUT, TypedCallCarrier, TypedCentralCallDispatch,
@@ -204,11 +204,10 @@ impl CentralObject {
             };
             let recover_after_registration = (current.registered_run.is_none()
                 || current.mac_calls.has_missed_ending())
-                && current
-                    .mac_calls
-                    .handles(central_link_protocol::MacCallKind::DeliverEnding);
+                && current.mac_calls.handles(MacCallKind::DeliverEnding);
             (
                 TypedCallCarrier::Approval {
+                    vocabulary,
                     registered_run: current.registered_run,
                     recover_after_registration,
                 },
@@ -216,7 +215,11 @@ impl CentralObject {
                 turn,
             )
         } else {
-            (TypedCallCarrier::Session, authority.clone(), None)
+            (
+                TypedCallCarrier::Session { vocabulary },
+                authority.clone(),
+                None,
+            )
         };
         let dispatched = if matches!(request, Some(CentralCall::CreateSession(_))) {
             let Some(tag) = socket_tag(&self.state, socket) else {

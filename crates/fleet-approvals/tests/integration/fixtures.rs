@@ -90,12 +90,7 @@ pub(super) fn provider(
             session_id: requester.session_id.clone(),
             router_run: key.run.router_run.clone(),
         },
-        offer: ApprovalOffer {
-            title: Title::new(title).unwrap(),
-            description: None,
-            subject: None,
-            options: options(),
-        },
+        offer: ApprovalOffer::new(Title::new(title).unwrap(), None, None, options()).unwrap(),
     }
 }
 
@@ -250,7 +245,7 @@ pub(super) enum ObservedReply {
     Raise(approval_request_protocol::RaiseReply),
     Stop(approval_request_protocol::StopReply),
     Decide(fleet_approvals::ApprovalDecisionReply),
-    Read(Option<approval_request_protocol::RequestView>),
+    Read(Option<Box<approval_request_protocol::RequestView>>),
     PassOn(approval_request_protocol::PassOnReply),
 }
 
@@ -270,7 +265,8 @@ pub(super) fn reply(effects: &[ApprovalCollectionEffect]) -> ObservedReply {
             bound
                 .for_recipient(bound.request(), bound.recipient())
                 .unwrap()
-                .clone(),
+                .clone()
+                .map(Box::new),
         ),
         ApprovalReceipt::PassOn(bound) => ObservedReply::PassOn(
             bound

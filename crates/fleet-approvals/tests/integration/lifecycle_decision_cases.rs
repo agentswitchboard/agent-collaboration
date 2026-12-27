@@ -200,16 +200,17 @@ fn provider_question_uses_its_declared_fields_and_offers_the_exact_answer() {
             session_id: requester.session_id,
             router_run: run.router_run.clone(),
         },
-        offer: QuestionOffer {
-            prompt: Description::new("Proceed?").unwrap(),
-            fields: QuestionFields::new(vec![QuestionField::Boolean {
+        offer: QuestionOffer::new(
+            Description::new("Proceed?").unwrap(),
+            QuestionFields::new(vec![QuestionField::Boolean {
                 field_id: field_id.clone(),
                 label: Label::new("Continue").unwrap(),
                 description: None,
                 required: true,
             }])
             .unwrap(),
-        },
+        )
+        .unwrap(),
     };
     run_event(&mut book, raise_event(&run, raise, routing(None)), 0);
     let decide = |operation, fields| {
@@ -218,7 +219,7 @@ fn provider_question_uses_its_declared_fields_and_offers_the_exact_answer() {
             person(10),
             operation,
             Answer::Question {
-                answer: QuestionAnswer::Answered { fields },
+                answer: QuestionAnswer::answered(fields).unwrap(),
             },
         )
     };
@@ -241,7 +242,7 @@ fn provider_question_uses_its_declared_fields_and_offers_the_exact_answer() {
         frame.into_ending(),
         Ending::Decided {
             answer: approval_request_protocol::ProviderAnswer::Question {
-                answer: QuestionAnswer::Answered { fields }
+                answer: QuestionAnswer::answered(fields).unwrap()
             },
             by: DecidedBy::Person {
                 person_id: person_id(10)

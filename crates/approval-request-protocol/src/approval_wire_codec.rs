@@ -99,7 +99,10 @@ macro_rules! approval_wire_union {
                 #[derive(serde::Deserialize)]
                 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
                 enum NamedArms $(<$($parameter),+>)? {
-                    $($variant { $($(#[serde(deserialize_with = $field_decoder)])? $field: $field_type),* }),+
+                    $(
+                        $(#[$variant_attribute])*
+                        $variant { $($(#[serde(deserialize_with = $field_decoder)])? $field: $field_type),* }
+                    ),+
                 }
 
                 Ok(match $crate::approval_wire_codec::decode_named_map::<NamedArms $(<$($parameter),+>)?, _>(deserializer)? {

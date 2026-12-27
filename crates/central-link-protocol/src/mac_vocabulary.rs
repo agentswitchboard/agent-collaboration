@@ -44,8 +44,10 @@ pub struct MacVocabulary(u16);
 impl MacVocabulary {
     /// What `v0.1.256` Macs can read.
     pub const V0: Self = Self(0);
+    /// What `v0.1.257` Macs can read (adds closed-session words and replies).
+    pub const V1: Self = Self(1);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(1);
+    pub const CURRENT: Self = Self(2);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -126,3 +128,7 @@ mod schema_tests;
 #[cfg(test)]
 #[path = "mac_vocabulary_downgrade_test.rs"]
 mod downgrade_tests;
+
+#[cfg(test)]
+#[path = "mac_vocabulary_v2_downgrade_test.rs"]
+mod v2_downgrade_tests;

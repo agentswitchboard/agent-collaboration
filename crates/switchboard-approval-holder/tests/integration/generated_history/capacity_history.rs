@@ -96,7 +96,7 @@ pub(super) fn check(withdrew: bool) {
         WaitInput::Publish(CallAttempt::new(4)),
     );
     assert!(
-        matches!(publication.as_deref(), Some([Observation::Wait(RequestEffect::Stop { request, .. })]) if request.cause() == cause)
+        matches!(publication.as_deref(), Some([Observation::Wait(effect)]) if matches!(effect.as_ref(), RequestEffect::Stop { request, .. } if request.cause() == cause))
     );
     let ending = StopReceiptEnding::Cancelled {
         reason: CancelReason::Stopped { cause },
@@ -110,7 +110,7 @@ pub(super) fn check(withdrew: bool) {
                 reply: StopReply::Stands { ending }
             }
         ),
-        Some(vec![Observation::Wait(RequestEffect::StopReconciled(
+        Some(vec![Observation::wait(RequestEffect::StopReconciled(
             ending
         ))])
     );

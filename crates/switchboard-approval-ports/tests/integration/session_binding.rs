@@ -63,15 +63,15 @@ fn submit_ask(
     let turn = ApprovalTurnId::parse("01890f2e-7b4c-7cc0-98c4-000000000003")?;
     let scope = ApprovalScope::from_admitted_turn(binding, NonZeroU64::MIN, turn);
     let offer = ProviderAskOffer::ProviderQuestion {
-        offer: QuestionOffer {
-            prompt: "Confirm the ask".to_owned().try_into()?,
-            fields: QuestionFields::new(vec![QuestionField::Boolean {
+        offer: QuestionOffer::new(
+            "Confirm the ask".to_owned().try_into()?,
+            QuestionFields::new(vec![QuestionField::Boolean {
                 field_id: QuestionFieldId::new(1)?,
                 label: "Confirm".to_owned().try_into()?,
                 description: None,
                 required: true,
             }])?,
-        },
+        )?,
     };
     custody.admit_ask(harness.admitted_ask(scope, wait_nonce.parse()?, offer));
     Ok(())

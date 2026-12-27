@@ -4,6 +4,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary_downgrade_v2.rs"]
+mod below_two;
+
 use fleet_rpc::Envelope;
 use workspace_model::{
     WorkspaceAnswer, WorkspaceReply, WorkspaceResult,
@@ -40,9 +43,15 @@ pub(super) fn adapt_link_frame_for_number(frame: &LinkFrame, vocabulary: u16) ->
 
 fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<DataFrame> {
     let mut adapted: Option<DataFrame> = None;
-    // Future vocabulary steps stand here in descending number order (e.g.
-    // `if vocabulary < 2 { ... }`), each keyed by a fixed number rather than
-    // `MacVocabulary::CURRENT` so a bump never downgrades newer Macs.
+    // Vocabulary steps stand in descending number order, each keyed by a fixed
+    // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
+    // newer Macs.
+    if vocabulary < 2 {
+        let current = adapted.as_ref().unwrap_or(frame);
+        if let Some(next) = below_two::adapt_data_frame_below_2(current) {
+            adapted = Some(next);
+        }
+    }
     if vocabulary < 1 {
         let current = adapted.as_ref().unwrap_or(frame);
         if let Some(next) = adapt_data_frame_below_1(current) {

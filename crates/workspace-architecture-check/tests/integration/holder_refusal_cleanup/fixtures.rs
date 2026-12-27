@@ -62,12 +62,7 @@ pub(super) fn provider(
             session_id: requester.session_id.clone(),
             router_run: key.run.router_run.clone(),
         },
-        offer: ApprovalOffer {
-            title: Title::new(title).unwrap(),
-            description: None,
-            subject: None,
-            options: options(),
-        },
+        offer: ApprovalOffer::new(Title::new(title).unwrap(), None, None, options()).unwrap(),
     }
 }
 

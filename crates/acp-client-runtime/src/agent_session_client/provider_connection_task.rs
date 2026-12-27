@@ -8,8 +8,8 @@ use super::{
     HashMap, Lines, MAX_ACP_FRAME_BYTES, Ordering, OwnerApprovalBindings, PermissionDispatchState,
     ProviderAuthStatusHandler, ProviderCursorCreatePlanHandler, ProviderCursorQuestionHandler,
     ProviderCursorTodoHandler, ProviderFormElicitationHandler, ProviderFrameObservation,
-    ProviderRequestFallback, ProviderRequestSessionGuard, RequestPermissionRequest,
-    SessionEventSink, handle_incoming_permission_request, initialize_provider_connection,
+    ProviderRequestFallback, ProviderRequestSessionGuard, SessionEventSink,
+    handle_incoming_permission_request, initialize_provider_connection,
     provider_lifecycle_requests,
 };
 impl<P: AcpRequestPayloads> AgentSessionClient<P> {
@@ -111,6 +111,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         let todo_state = owner_wire.cursor_plan_items();
         let connection_behavior = Arc::clone(&behavior);
         let permission_behavior = Arc::clone(&behavior);
+        let no_answer_carriers = crate::approval_bridge::NoAnswerCarriers::of(behavior.as_ref());
         // The names of the Router MCP servers this connection's sessions
         // carry, known once the agent's hello says which transport it takes.
         let injected_mcp_names = Arc::new(std::sync::OnceLock::<
@@ -295,7 +296,9 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     ),
                 )
                 .on_receive_request(
-                    async move |request: RequestPermissionRequest, responder, connection| {
+                    async move |request: crate::approval_bridge::IncomingPermissionRequest,
+                                responder,
+                                connection| {
                         #[cfg(any(test, feature = "test-observation"))]
                         callback_permission_request_count.fetch_add(1, Ordering::Relaxed);
                         let dispatch_state = PermissionDispatchState {
@@ -344,6 +347,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     callback_question_bindings,
                     callback_question_port,
                     question_claims,
+                    no_answer_carriers,
                 ))
                 .with_handler(ProviderCursorCreatePlanHandler::new(
                     Arc::clone(&callbacks),
@@ -358,6 +362,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     callback_elicitation_bindings,
                     callback_elicitation_port,
                     elicitation_claims,
+                    no_answer_carriers,
                 ))
                 .with_handler(ProviderCursorTodoHandler::new(
                     callbacks,

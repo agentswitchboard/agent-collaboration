@@ -105,7 +105,13 @@ async fn registration_reply(
 ) -> RegisterFleetSessionReply {
     let call = registration_call(agent_session_id, execute);
     let work = dispatcher
-        .dispatch(machine, call, TypedCallCarrier::Session)
+        .dispatch(
+            machine,
+            call,
+            TypedCallCarrier::Session {
+                vocabulary: central_link_protocol::MacVocabulary::CURRENT,
+            },
+        )
         .await
         .expect("register dispatch ok");
     let Ok(TypedCallResult::Answered {
@@ -464,7 +470,9 @@ async fn answer_lost_on_grant_registration_keeps_grant_fenced_against_second_cla
                 .dispatch(
                     &machine,
                     registration_call("lost-answer", &execute),
-                    TypedCallCarrier::Session,
+                    TypedCallCarrier::Session {
+                        vocabulary: central_link_protocol::MacVocabulary::CURRENT,
+                    },
                 )
                 .await;
             assert!(matches!(first, Err(StoreFailure::AnswerLost)));
