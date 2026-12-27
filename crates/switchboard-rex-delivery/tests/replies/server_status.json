@@ -1,0 +1,53 @@
+{
+  "endpoint": "unix:///SOCKET",
+  "pid": 24971,
+  "instance_id": "eab43686-ae38-4ff7-8d2b-4e761c024b57",
+  "host_id": "6b2bfebe-8bdd-477c-aeb9-2e713d635a36",
+  "started_at": "2026-12-27T17:01:23.035831Z",
+  "rex_version": "1.0.2-preview.3",
+  "api_revision": 41,
+  "exit_empty": false,
+  "session_count": 24,
+  "log_path": "",
+  "tailscale": {
+    "state": "disabled",
+    "allow_tailnet_members": false
+  },
+  "listeners": [
+    {
+      "endpoint": "unix:///SOCKET",
+      "addresses": [
+        "/SOCKET"
+      ],
+      "transport": "unix",
+      "admission": "peer_credentials",
+      "primary": true
+    }
+  ],
+  "device_policy": {
+    "managed": false,
+    "remote_access": {
+      "allowed": true
+    },
+    "tailscale": {
+      "allowed": true
+    },
+    "anonymous": {
+      "allowed": true
+    },
+    "pairing": {
+      "allowed": true
+    },
+    "websocket_origins": {
+      "any": true
+    }
+  },
+  "you": {
+    "kind": "peer",
+    "transport": "unix",
+    "display": "uid 501",
+    "uid": 501,
+    "gid": 20,
+    "pid": 76818
+  }
+}

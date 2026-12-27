@@ -1,5 +1,8 @@
 //! Verify the Host maps all four Rex harnesses to session registration and releases its slot.
-use super::{AdmittedSessionLookupPort, LocalAdmission, RexInteractiveHarness, SessionRef};
+use super::{
+    AdmittedSessionLookupPort, LocalAdmission, RexBindingStorePort, RexInteractiveHarness,
+    SavedPanes, SavedRexPane, SessionRef,
+};
 use codex_router_secret_store::{
     data_key_custody::KeychainDataKeyCustody, test_support::DeterministicTestKeychainAccess,
 };
@@ -70,6 +73,9 @@ async fn rex_local_admission_maps_harnesses_and_holds_the_session_service_weakly
     let lookup = LocalAdmission {
         sessions: Arc::downgrade(&sessions),
     };
+    let saved = SavedPanes {
+        credentials: Arc::downgrade(&store),
+    };
     for (index, (harness, program, endpoint)) in [
         (
             RexInteractiveHarness::Codex,
@@ -126,6 +132,27 @@ async fn rex_local_admission_maps_harnesses_and_holds_the_session_service_weakly
                 .await
                 .unwrap()
         );
+        let pane = SavedRexPane {
+            binding_id: format!("019f0000-0000-7000-8000-00000000db0{index}")
+                .parse()
+                .unwrap(),
+            harness,
+            server: "unix:///private/rex.sock".into(),
+            block: "block:019f0000-0000-7000-8000-000000000001".into(),
+            rex_session_id: "session:019f0000-0000-7000-8000-000000000002".into(),
+            rex_instance_id: "eab43686-ae38-4ff7-8d2b-4e761c024b57".parse().unwrap(),
+            harness_pid: 41,
+            harness_started_at_ms: 1_234,
+            program_name: "agy.123.old".into(),
+            bound_at_ms: 5_678,
+        };
+        saved.save(&target, pane.clone()).await.unwrap();
+        assert_eq!(
+            saved.load().await.unwrap(),
+            [(target.clone(), pane.clone())]
+        );
+        saved.remove(&target, pane.binding_id).await.unwrap();
+        assert!(saved.load().await.unwrap().is_empty());
     }
     drop(sessions);
     assert!(
@@ -135,6 +162,7 @@ async fn rex_local_admission_maps_harnesses_and_holds_the_session_service_weakly
             .is_err()
     );
     drop(store);
+    assert!(saved.load().await.is_err());
     assert!(matches!(
         mac.system.close().await,
         switchboard_message_system::CloseReport::Closed

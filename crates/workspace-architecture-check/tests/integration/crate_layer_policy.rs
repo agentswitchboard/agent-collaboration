@@ -513,6 +513,8 @@ const LAYER_POLICY: [(&str, &[&str]); 81] = [
             "collaboration-service",
             // Its binaries install the post-quantum TLS provider first.
             "switchboard-outbound-tls",
+            // Its binary makes the clock that bounds the Rex pane announcement.
+            "router-clock",
         ],
     ),
     session_owner_layers::SESSION_STORE_CONTRACTS,

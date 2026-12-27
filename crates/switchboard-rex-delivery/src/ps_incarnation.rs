@@ -6,15 +6,12 @@ use std::{process::Stdio, sync::Arc, time::Duration};
 
 pub struct PsProcessIncarnationAdapter(pub Arc<dyn RuntimeClock>);
 impl PsProcessIncarnationAdapter {
-    async fn field(&self, pid: i32, field: &str) -> Option<String> {
-        if pid <= 0 {
-            return None;
-        }
+    async fn ps(&self, arguments: &[&str]) -> Option<String> {
         let output = timeout(
             self.0.as_ref(),
             Duration::from_secs(3),
             tokio::process::Command::new("/bin/ps")
-                .args(["-p", &pid.to_string(), "-o", field])
+                .args(arguments)
                 .env_clear()
                 .env("LC_ALL", "C")
                 .env("TZ", "UTC")
@@ -38,14 +35,15 @@ impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
     fn started_at_ms(&self, pid: i32) -> BoxFuture<'_, Option<i64>> {
         Box::pin(async move {
             test_kill_process(Pid::from_raw(pid)?).ok()?;
-            let field = self.field(pid, "lstart=").await?;
+            let field = self.ps(&["-p", &pid.to_string(), "-o", "lstart="]).await?;
             parse_start_ms(&field)
         })
     }
-    fn is_same_or_descendant(&self, caller: i32, ancestor: i32) -> BoxFuture<'_, bool> {
-        Box::pin(walk_ancestors(caller, ancestor, move |pid| async move {
-            self.field(pid, "ppid=").await?.trim().parse().ok()
-        }))
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
+        Box::pin(async move {
+            let table = self.ps(&["-A", "-o", "pid=,ppid="]).await;
+            ancestry(caller, table.as_deref().unwrap_or_default())
+        })
     }
 }
 
@@ -54,28 +52,26 @@ fn parse_start_ms(field: &str) -> Option<i64> {
     Some(start.and_utc().timestamp_millis())
 }
 
-async fn walk_ancestors<F: Future<Output = Option<i32>>>(
-    mut caller: i32,
-    ancestor: i32,
-    mut parent_of: impl FnMut(i32) -> F,
-) -> bool {
-    if caller <= 1 || ancestor <= 1 {
-        return false;
+/// The caller first. A process that is gone has no ancestors, and process 1 adopts every orphan,
+/// so it is nobody's ancestor here.
+fn ancestry(caller: i32, table: &str) -> Vec<i32> {
+    let parents: std::collections::BTreeMap<i32, i32> = table
+        .lines()
+        .filter_map(|line| {
+            let mut pids = line.split_whitespace().map(str::parse);
+            Some((pids.next()?.ok()?, pids.next()?.ok()?))
+        })
+        .collect();
+    let mut chain = Vec::new();
+    let mut next = caller;
+    while next > 1
+        && !chain.contains(&next)
+        && let Some(parent) = parents.get(&next)
+    {
+        chain.push(next);
+        next = *parent;
     }
-    let mut visited = std::collections::BTreeSet::new();
-    for _ in 0..32 {
-        if caller == ancestor {
-            return true;
-        }
-        if !visited.insert(caller) {
-            return false;
-        }
-        let Some(parent) = parent_of(caller).await.filter(|pid| *pid > 1) else {
-            return false;
-        };
-        caller = parent;
-    }
-    caller == ancestor
+    chain
 }
 
 #[cfg(test)]

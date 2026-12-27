@@ -188,24 +188,27 @@ async fn rex_ten_second_write_holds_neither_the_notice_gate_nor_wake_delivery() 
     fake.state().input_delay = Some((clock.clone(), Duration::from_secs(10)));
     fake.state().focused = false;
     let services = RexServices {
-        registry: Default::default(),
+        registry: switchboard_rex_delivery::binding_registry::RexBindingRegistry::new(fake.clone()),
         delivery: fake.clone(),
         process: fake.clone(),
         admission: fake.clone(),
         clock: clock.clone(),
     };
     let target = mail_target(MACHINE);
-    RexBindingRegistrar(services.clone())
-        .bind(RexBindRequest {
-            session: target.clone(),
-            harness: RexInteractiveHarness::Codex,
-            server: "unix:///private/rex.sock",
-            block: "block:019f0000-0000-7000-8000-000000000001",
-            peer_uid: 501,
-            peer_pid: 41,
-        })
-        .await
-        .unwrap();
+    RexBindingRegistrar {
+        services: services.clone(),
+        enabled: true,
+    }
+    .bind(RexBindRequest {
+        session: target.clone(),
+        harness: RexInteractiveHarness::Codex,
+        server: "unix:///private/rex.sock",
+        block: "block:019f0000-0000-7000-8000-000000000001",
+        peer_uid: 501,
+        peer_pid: 41,
+    })
+    .await
+    .unwrap();
     let (handle, worker) = RexFallbackNudgeWorker::new(
         services,
         RexFallbackConfig {

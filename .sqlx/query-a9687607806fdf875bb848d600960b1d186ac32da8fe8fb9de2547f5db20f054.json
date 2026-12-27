@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM rex_pane_bindings WHERE binding_id = ?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "a9687607806fdf875bb848d600960b1d186ac32da8fe8fb9de2547f5db20f054"
+}

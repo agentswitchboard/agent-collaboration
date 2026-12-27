@@ -2,6 +2,18 @@
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// The process in the foreground of a pane, as Rex found it.
+pub struct Foreground {
+    pub pid: i32,
+    pub user_id: u32,
+    /// File name of the running executable.
+    pub name: String,
+    /// The running executable with its links resolved.
+    pub path: Option<String>,
+    /// The script an interpreter runs.
+    pub script: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RexInteractiveHarness {
     Antigravity,
@@ -40,24 +52,73 @@ impl RexInteractiveHarness {
         )
     }
 
-    pub fn accepts(self, name: &str, script: Option<&str>) -> bool {
+    /// Whether this program is what really runs in the pane, told by the running file. The name a
+    /// process gives itself (`argv0`) is never asked. Three of the programs keep running from a
+    /// file that is not named after them, or no longer:
+    ///
+    /// - Claude and Cursor keep each version under `<product>/versions/`, so the file is called
+    ///   `2.1.358` or `node`. Cursor hides an old version (`versions/.<v>`) while it may still
+    ///   run, and its script is then not found any more.
+    /// - Antigravity renames its running file when it updates itself.
+    pub fn accepts(self, foreground: &Foreground) -> bool {
+        let name = foreground.name.as_str();
         if Self::is_shell(name) {
             return false;
         }
+        let script = foreground.script.as_deref().map(Path::new);
         let interpreter = |needle: &str| {
             matches!(name, "node" | "bun")
                 && script
-                    .and_then(|s| Path::new(s).file_name())
+                    .and_then(Path::file_name)
                     .and_then(|s| s.to_str())
                     .is_some_and(|s| s.contains(needle))
         };
+        let folder = foreground
+            .path
+            .as_deref()
+            .map(Path::new)
+            .and_then(Path::parent);
         match self {
-            Self::Antigravity => matches!(name, "agy" | "antigravity"),
-            Self::Claude => name == "claude" || interpreter("claude"),
+            Self::Antigravity => {
+                matches!(name, "agy" | "antigravity") || is_replaced_antigravity(name)
+            }
+            Self::Claude => {
+                name == "claude"
+                    || interpreter("claude")
+                    || folder.is_some_and(|folder| holds_versions_of(folder, "claude"))
+            }
             Self::Codex => name == "codex" || interpreter("codex"),
-            Self::Cursor => matches!(name, "agent" | "cursor") || interpreter("cursor"),
+            Self::Cursor => {
+                matches!(name, "agent" | "cursor")
+                    || interpreter("cursor")
+                    || (name == "node"
+                        && folder.is_some_and(|version| runs_cursor_version(version, script)))
+            }
         }
     }
+}
+
+fn holds_versions_of(folder: &Path, product: &str) -> bool {
+    folder.ends_with(Path::new(product).join("versions"))
+}
+/// `agy.<digits>.old`, the name that Antigravity gives its running file when it updates itself.
+fn is_replaced_antigravity(name: &str) -> bool {
+    name.strip_prefix("agy.")
+        .and_then(|name| name.strip_suffix(".old"))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+fn runs_cursor_version(version: &Path, script: Option<&Path>) -> bool {
+    let hidden = version
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('.'));
+    version
+        .parent()
+        .is_some_and(|versions| holds_versions_of(versions, "cursor-agent"))
+        && match script {
+            Some(script) => script == version.join("index.js"),
+            None => hidden,
+        }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,8 +190,75 @@ pub struct VerifiedRexBinding {
     pub rex_instance_id: RexInstanceId,
     pub harness_pid: i32,
     pub harness_started_at_ms: i64,
+    /// The running file's name when the chat was bound.
+    pub program_name: String,
     pub owner_uid: u32,
     pub bound_at_ms: i64,
+}
+
+impl VerifiedRexBinding {
+    /// Whether the bound program is still in front. The caller has compared the process and its
+    /// start, so this only rules out that the process became another program meanwhile. When the
+    /// running file was deleted, Rex knows no path and gives the name the system started it by.
+    pub(crate) fn still_runs(&self, foreground: &Foreground) -> bool {
+        self.harness.accepts(foreground)
+            || (foreground.path.is_none()
+                && !RexInteractiveHarness::is_shell(&foreground.name)
+                && foreground.name == self.program_name)
+    }
+}
+
+/// A binding as the store keeps it: plain values, believed only after they parse again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedRexPane {
+    pub binding_id: Uuid,
+    pub harness: RexInteractiveHarness,
+    pub server: String,
+    pub block: String,
+    pub rex_session_id: String,
+    pub rex_instance_id: Uuid,
+    pub harness_pid: i32,
+    pub harness_started_at_ms: i64,
+    pub program_name: String,
+    pub bound_at_ms: i64,
+}
+impl From<&VerifiedRexBinding> for SavedRexPane {
+    fn from(binding: &VerifiedRexBinding) -> Self {
+        Self {
+            binding_id: binding.binding_id,
+            harness: binding.harness,
+            server: binding.target.server.uri.clone(),
+            block: binding.target.rex_block_id.0.clone(),
+            rex_session_id: binding.rex_session_id.0.clone(),
+            rex_instance_id: binding.rex_instance_id.0,
+            harness_pid: binding.harness_pid,
+            harness_started_at_ms: binding.harness_started_at_ms,
+            program_name: binding.program_name.clone(),
+            bound_at_ms: binding.bound_at_ms,
+        }
+    }
+}
+impl SavedRexPane {
+    pub(crate) fn into_binding(self, owner_uid: u32) -> Option<VerifiedRexBinding> {
+        if self.harness_pid <= 1 || self.rex_session_id.is_empty() || self.program_name.is_empty() {
+            return None;
+        }
+        Some(VerifiedRexBinding {
+            binding_id: self.binding_id,
+            target: VerifiedRexTarget {
+                server: RexServerUri::parse(&self.server)?,
+                rex_block_id: RexBlockId::parse(&self.block)?,
+            },
+            harness: self.harness,
+            rex_session_id: RexSessionId(self.rex_session_id),
+            rex_instance_id: RexInstanceId(self.rex_instance_id),
+            harness_pid: self.harness_pid,
+            harness_started_at_ms: self.harness_started_at_ms,
+            program_name: self.program_name,
+            owner_uid,
+            bound_at_ms: self.bound_at_ms,
+        })
+    }
 }
 
 pub const REX_INBOX_NUDGE_TEXT: &str =
@@ -145,6 +273,7 @@ pub enum RexNudgeKind {
     Combined,
 }
 impl RexNudgeKind {
+    pub const ALL: [Self; 3] = [Self::Inbox, Self::Approval, Self::Combined];
     pub fn text(self) -> &'static str {
         match self {
             Self::Inbox => REX_INBOX_NUDGE_TEXT,
@@ -155,13 +284,27 @@ impl RexNudgeKind {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerState {
+    /// Surely empty: nothing, or only the program's own suggestion.
     Empty,
     NonEmpty,
+    /// Exactly one of our lines and nothing else, left there without its Enter.
+    HoldsOurLine(RexNudgeKind),
+    /// Empty, but the program works and would drop its work for a new line.
+    ProgramWorking,
+    /// No recorded shape: a menu, a question, another view, or a new version of the program.
     Unrecognized,
+}
+/// The two states of an input line in which our line may be submitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyInputLine {
+    Empty,
+    /// Only Enter is missing.
+    HoldsOurLine(RexNudgeKind),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RexNudgeOutcome {
-    Nudged,
+    /// The line that was submitted. It can be an earlier one that still lacked its Enter.
+    Nudged(RexNudgeKind),
     SkippedForegroundMismatch(RexSkipReason),
     SkippedCoalesced(RexCoalesced),
     Unavailable(RexUnavailableReason),
@@ -187,6 +330,7 @@ pub enum RexSkipReason {
     FocusedByClient,
     ComposerNonEmpty,
     ComposerUnrecognized,
+    ProgramWorking,
     QuietWindowPending,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,10 +344,19 @@ pub enum RexUnavailableReason {
     BlockClosed,
     NonTerminalBlock,
     Timeout,
-    ProtocolError,
+    /// Rex answered in a shape we do not know; the field that was missing or odd.
+    ProtocolError(&'static str),
+    /// Rex before API revision 41 cannot send a paste and Enter in one step.
+    RexTooOld,
+    /// Our line was typed, but the input line did not hold exactly it, so Enter was not pressed.
+    LineLeftUnsent,
     QueueFull,
     NotAdmitted,
+    /// The Router could not look up whether the chat is admitted.
+    AdmissionUnknown,
     InvalidPeer,
+    OtherProgramInPane,
+    ChatNotInPane,
 }
 impl From<RexUnavailableReason> for RexNudgeOutcome {
     fn from(reason: RexUnavailableReason) -> Self {

@@ -1,0 +1,23 @@
+{
+  "clients": [
+    {
+      "client_id": "client:01a2b883-abc0-79be-9658-27bbf704bc11",
+      "principal": {
+        "kind": "peer",
+        "transport": "unix",
+        "display": "uid 501",
+        "uid": 501,
+        "gid": 20,
+        "pid": 76929
+      },
+      "info": {
+        "kind": "cli",
+        "platform": "macos",
+        "name": "rex",
+        "version": "1.0.2-preview.3"
+      },
+      "connected_at": "2026-12-27T12:19:26.65685-05:00",
+      "connection_state": "connected"
+    }
+  ]
+}

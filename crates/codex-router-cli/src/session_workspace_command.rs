@@ -14,7 +14,7 @@ use std::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DefaultWorkspaceCommand {
     action: WorkspaceAction,
-    router_root: Option<PathBuf>,
+    pub(super) router_root: Option<PathBuf>,
     json: bool,
 }
 

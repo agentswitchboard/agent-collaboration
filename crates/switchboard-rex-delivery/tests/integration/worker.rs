@@ -5,6 +5,7 @@ use switchboard_message_custody::fallback_nudge::{
     FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload as Payload,
 };
 use switchboard_rex_delivery::{
+    binding_registry::RexBindingRegistry,
     domain::{ComposerState, RexFallbackConfig, RexInteractiveHarness, RexNudgeKind},
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
@@ -14,12 +15,14 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::{ApprovalRequestId, MessageId, SessionRef};
 #[path = "worker_history.rs"]
 mod history;
+#[path = "saved_panes.rs"]
+mod saved_panes;
 use history::{ApprovalHistory, CampaignReach, draw_config};
 
 fn id(n: u16) -> String {
     format!("019f0000-0000-7000-8000-{n:012}")
 }
-fn session(n: u16) -> SessionRef {
+pub(super) fn session(n: u16) -> SessionRef {
     SessionRef {
         machine_id: id(1).parse().unwrap(),
         session_id: format!("chat-{n}").parse().unwrap(),
@@ -31,12 +34,12 @@ fn message(n: u16) -> MessageId {
 fn approval(n: u16) -> ApprovalRequestId {
     id(n).parse().unwrap()
 }
-fn direct(n: u16) -> Payload {
+pub(super) fn direct(n: u16) -> Payload {
     Payload::Direct {
         message_ids: vec![message(n)],
     }
 }
-fn notice(n: u16) -> Payload {
+pub(super) fn notice(n: u16) -> Payload {
     Payload::ApprovalNotice {
         approval_ids: vec![approval(n)],
     }
@@ -60,29 +63,41 @@ impl Rig {
         .await
     }
     async fn configured(config: RexFallbackConfig) -> Self {
-        let fake = Arc::new(FakeRex::default());
-        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let rig = Self::start(
+            Arc::new(FakeRex::default()),
+            Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            config,
+        );
+        assert!(rig.bind(1).await);
+        rig.fake.state().calls.clear();
+        rig
+    }
+    /// Another run of the Router: only Rex, the clock and the store go on.
+    fn restarted(&self, config: RexFallbackConfig) -> Self {
+        Self::start(self.fake.clone(), self.clock.clone(), config)
+    }
+    fn start(fake: Arc<FakeRex>, clock: Arc<ManualClock>, config: RexFallbackConfig) -> Self {
         let services = RexServices {
-            registry: Default::default(),
+            registry: RexBindingRegistry::new(fake.clone()),
             delivery: fake.clone(),
             process: fake.clone(),
             admission: fake.clone(),
             clock: clock.clone(),
         };
-        let registrar = RexBindingRegistrar(services.clone());
+        let registrar = RexBindingRegistrar {
+            services: services.clone(),
+            enabled: config.enabled,
+        };
         let (port, worker) = RexFallbackNudgeWorker::new(services, config);
         let stop = CancellationToken::new();
-        let rig = Self {
+        Self {
             fake,
             clock,
             port,
             worker: Box::pin(worker.run(stop.clone())),
             stop,
             registrar,
-        };
-        assert!(rig.bind(1).await);
-        rig.fake.state().calls.clear();
-        rig
+        }
     }
     async fn bind(&self, n: u16) -> bool {
         self.registrar
@@ -138,13 +153,13 @@ async fn quiet_probe_does_not_delay_another_session_or_submit_a_draft() {
         r.fake
             .state()
             .calls
-            .ends_with(&["format", "ps", "process", "input"])
+            .ends_with(&["ps", "process", "view", "clients", "format", "input"])
     );
     r.stop.cancel();
     r.worker.await;
 }
 #[tokio::test]
-async fn only_positive_nonhuman_or_lost_clients_bypass_sampling() {
+async fn only_positive_nonhuman_or_lost_clients_bypass_the_quiet_window() {
     for (client, lost, fast) in [
         (None, false, false),
         (Some("other"), false, false),
@@ -160,7 +175,7 @@ async fn only_positive_nonhuman_or_lost_clients_bypass_sampling() {
         r.enqueue(1, direct(1));
         r.drive(0).await;
         assert_eq!(!r.sent().is_empty(), fast);
-        assert_eq!(r.fake.state().calls.contains(&"format"), !fast);
+        assert!(r.fake.state().calls.contains(&"format"));
         r.drive(5).await;
         assert_eq!(r.sent(), [RexNudgeKind::Inbox]);
     }
@@ -178,7 +193,7 @@ async fn registration_and_each_pre_send_refusal_are_fail_closed() {
     r.fake.state().descendant = true;
     r.fake.state().admitted = false;
     assert!(!r.bind(2).await);
-    for reason in 0..15 {
+    for reason in 0..19 {
         let mut r = Rig::new(false).await;
         {
             let mut s = r.fake.state();
@@ -198,15 +213,20 @@ async fn registration_and_each_pre_send_refusal_are_fail_closed() {
                 11 => s.closed = true,
                 12 => s.instance = id(5).parse().unwrap(),
                 13 => s.started = Some(2235),
-                _ => s.admitted = false,
+                14 => s.admitted = false,
+                // Nobody looks at this pane, and still its input line decides.
+                15 => s.composer = ComposerState::NonEmpty,
+                16 => s.composer = ComposerState::Unrecognized,
+                17 => s.composer = ComposerState::ProgramWorking,
+                _ => s.failure = Some("format"),
             }
         }
         r.enqueue(1, direct(1));
         r.drive(0).await;
         assert!(r.sent().is_empty(), "{reason}");
         assert_eq!(
-            r.registrar.0.registry.get(&session(1)).is_none(),
-            reason >= 10
+            r.registrar.services.registry.get(&session(1)).is_none(),
+            (10..14).contains(&reason)
         );
     }
 }
@@ -347,7 +367,7 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
     let mut sequence = history::boundary_steps(&case, window, cooldown);
     sequence.extend((0..steps).map(|_| {
         (
-            case.draw(gs::integers::<u8>().max_value(12)),
+            case.draw(gs::integers::<u8>().max_value(13)),
             case.draw(gs::integers::<u16>().min_value(1).max_value(8)),
             case.draw(gs::integers::<u64>().max_value(80)),
         )
@@ -356,7 +376,7 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
         .build()
         .unwrap()
         .block_on(async {
-            let mut r = Rig::configured(config).await;
+            let mut r = Rig::configured(config.clone()).await;
             let mut last = None;
             let mut quiet = None;
             let mut approvals = ApprovalHistory::default();
@@ -388,10 +408,13 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                     3 => r.fake.state().pid = if n % 2 == 0 { 40 } else { 41 },
                     4 => r.fake.state().focused = n % 2 == 0,
                     5 => {
-                        r.fake.state().composer = if n % 2 == 0 {
-                            ComposerState::Empty
-                        } else {
-                            ComposerState::NonEmpty
+                        r.fake.state().composer = match n {
+                            1 => ComposerState::NonEmpty,
+                            2 => ComposerState::Unrecognized,
+                            3 => ComposerState::ProgramWorking,
+                            4 => ComposerState::HoldsOurLine(RexNudgeKind::Inbox),
+                            5 => ComposerState::HoldsOurLine(RexNudgeKind::Approval),
+                            _ => ComposerState::Empty,
                         }
                     }
                     6 => {
@@ -420,29 +443,57 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                         // Every restart is a new server incarnation, even between two probes.
                         instance_number += 1;
                         r.fake.state().instance = id(instance_number).parse().unwrap();
-                        restarted = r.registrar.0.registry.get(&session(1)).is_some();
+                        // Rex ends the programs of its panes; the chat is opened anew.
+                        r.fake.state().started = Some(i64::from(instance_number) * 10_000);
+                        restarted = r.registrar.services.registry.get(&session(1)).is_some();
                         valid = false;
                     }
-                    _ => {
-                        let invalidated =
-                            restarted && r.registrar.0.registry.get(&session(1)).is_none();
-                        r.fake.state().closed = false;
-                        r.fake.state().pid = 40;
-                        assert!(r.bind(1).await);
-                        if invalidated {
-                            assert!(r.registrar.0.registry.get(&session(1)).is_some());
-                            reach.rebound();
-                        }
+                    13 => {
+                        // What was told is forgotten with the Router; what waits is offered again.
+                        r = r.restarted(config.clone());
+                        r.drive(0).await;
                         restarted = false;
                         approvals = ApprovalHistory::default();
                         known.clear();
                         pending.clear();
                         last = None;
                         quiet = None;
+                        if valid {
+                            assert!(r.registrar.services.registry.get(&session(1)).is_some());
+                            reach.kept_over_restart();
+                        } else {
+                            assert!(r.registrar.services.registry.get(&session(1)).is_none());
+                            assert!(r.fake.state().saved.is_empty());
+                        }
+                    }
+                    _ => {
+                        let binding = |r: &Rig| {
+                            let bound = r.registrar.services.registry.get(&session(1));
+                            bound.map(|bound| bound.binding_id)
+                        };
+                        let before = binding(&r);
+                        r.fake.state().closed = false;
+                        r.fake.state().pid = 40;
+                        assert!(r.bind(1).await);
+                        if restarted && before.is_none() {
+                            reach.rebound();
+                        }
+                        restarted = false;
                         valid = true;
+                        // A binding that still holds stays, with all that waits for it.
+                        if binding(&r) != before {
+                            approvals = ApprovalHistory::default();
+                            known.clear();
+                            pending.clear();
+                            last = None;
+                            quiet = None;
+                        } else {
+                            reach.kept_when_asked_again();
+                        }
                     }
                 }
                 let count = r.sent().len();
+                let composer = r.fake.state().composer;
                 r.fake.state().calls.clear();
                 r.drive(elapsed).await;
                 let now = r.clock.monotonic_now();
@@ -451,9 +502,20 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                 if state.sent.len() > count {
                     assert_eq!(state.sent.len(), count + 1);
                     assert!(valid && !state.closed && state.status == "working" && state.pid == 40);
-                    assert!(state.calls.ends_with(&["ps", "process", "input"]));
+                    // Watched or not, the input line is asked for last and was surely ours.
+                    assert!(
+                        state
+                            .calls
+                            .ends_with(&["process", "view", "clients", "format", "input"])
+                    );
+                    let kind = state.sent.last().unwrap().1;
+                    let left_over = composer == ComposerState::HoldsOurLine(kind);
+                    assert!(composer == ComposerState::Empty || left_over);
+                    if left_over {
+                        reach.left_over();
+                    }
                     if state.focused {
-                        assert!(!skip && sampled && state.composer == ComposerState::Empty);
+                        assert!(!skip);
                         assert!(
                             quiet.is_some_and(|at| now.saturating_duration_since(at) >= window)
                         );
@@ -464,12 +526,11 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                     }
                     last = Some(now);
                     quiet = None;
-                    let kind = state.sent.last().unwrap().1;
                     if kind != RexNudgeKind::Inbox {
-                        approvals.record_delivery(now);
+                        approvals.record_delivery(now, left_over);
                     }
                     if kind != RexNudgeKind::Approval {
-                        assert!(!pending.is_empty());
+                        assert!(left_over || !pending.is_empty());
                         known.append(&mut pending);
                     }
                     if kind == RexNudgeKind::Combined {
@@ -483,8 +544,10 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                 {
                     reach.cooldown();
                 } else if sampled
-                    && state.composer == ComposerState::Empty
-                    && !state.calls.contains(&"ps")
+                    && matches!(
+                        composer,
+                        ComposerState::Empty | ComposerState::HoldsOurLine(_)
+                    )
                 {
                     quiet.get_or_insert(now);
                 } else if !state.calls.is_empty() {
@@ -516,6 +579,8 @@ async fn transient_foreground_changes_and_replacement_do_not_lose_or_duplicate_m
     r.fake.state().focused = true;
     r.enqueue(1, notice(4));
     r.drive(0).await;
+    // The chat was opened anew in its pane. What waited for the old one is not told to it.
+    r.fake.state().started = Some(99_999);
     assert!(r.bind(1).await);
     r.drive(5).await;
     assert_eq!(r.sent().len(), 2);
@@ -523,6 +588,19 @@ async fn transient_foreground_changes_and_replacement_do_not_lose_or_duplicate_m
     r.drive(0).await;
     r.drive(5).await;
     assert_eq!(r.sent().len(), 3);
+}
+
+#[tokio::test]
+async fn an_earlier_line_that_lacked_its_enter_counts_only_for_what_it_said() {
+    let mut r = Rig::new(false).await;
+    r.fake.state().focused = false;
+    r.fake.state().composer = ComposerState::HoldsOurLine(RexNudgeKind::Inbox);
+    r.enqueue(1, direct(1));
+    r.enqueue(1, notice(2));
+    r.drive(0).await;
+    assert_eq!(r.sent(), [RexNudgeKind::Inbox]);
+    r.drive(60).await;
+    assert_eq!(r.sent(), [RexNudgeKind::Inbox, RexNudgeKind::Approval]);
 }
 
 #[tokio::test]
@@ -537,13 +615,13 @@ async fn two_restarts_inside_one_quiet_window_retire_the_binding() {
     rig.fake.state().instance = id(52).parse().unwrap();
     rig.drive(3).await;
     assert!(rig.sent().is_empty());
-    assert!(rig.registrar.0.registry.get(&session(1)).is_none());
+    assert!(rig.registrar.services.registry.get(&session(1)).is_none());
 }
 
 #[tokio::test]
 async fn foreign_uid_missing_pid_or_wrong_harness_cannot_replace_an_existing_binding() {
     let rig = Rig::new(false).await;
-    let original = rig.registrar.0.registry.get(&session(1)).unwrap();
+    let original = rig.registrar.services.registry.get(&session(1)).unwrap();
     assert_eq!(original.binding_id.get_version_num(), 7);
     for (uid, pid, harness) in [
         (502, 41, RexInteractiveHarness::Codex),
@@ -564,7 +642,7 @@ async fn foreign_uid_missing_pid_or_wrong_harness_cannot_replace_an_existing_bin
         assert!(result.is_err());
         assert_eq!(
             rig.registrar
-                .0
+                .services
                 .registry
                 .get(&session(1))
                 .unwrap()

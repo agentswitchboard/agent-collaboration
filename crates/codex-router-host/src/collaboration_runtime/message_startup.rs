@@ -253,10 +253,13 @@ pub(super) async fn start_message_services(
         &router_root,
         enrolled_machine.as_ref(),
         Arc::downgrade(&interactive_sessions),
+        &credentials_store,
         clock.clone(),
         inventories.shutdown.clone(),
     )?;
-    let fallback = rex_binding.as_ref().map(|binding| binding.fallback.clone());
+    let fallback = rex_binding
+        .as_ref()
+        .and_then(|binding| binding.fallback.clone());
     if let Some(supervisor) = &inventories.provider_supervisor {
         events = events.with_remote_create_executor(supervisor.remote_create_executor());
     }

@@ -1,12 +1,13 @@
 //! Deterministic ports with typed screen outcomes only.
 use crate::{
     domain::{
-        ComposerState, RexInstanceId, RexInteractiveHarness, RexNudgeKind, RexSessionId,
-        RexUnavailableReason, VerifiedRexTarget,
+        ComposerState, Foreground, ReadyInputLine, RexInstanceId, RexInteractiveHarness,
+        RexNudgeKind, RexSessionId, RexUnavailableReason, SavedRexPane, VerifiedRexTarget,
     },
     ports::{
-        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, Foreground,
-        ProcessIncarnationPort, RexDeliveryPort, RexResult, RexSessionClient, TerminalState,
+        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, ProcessIncarnationPort,
+        RexBindingStoreError, RexBindingStorePort, RexDeliveryPort, RexResult, RexSessionClient,
+        TerminalState,
     },
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,6 +34,10 @@ pub struct Surface {
     pub failure: Option<&'static str>,
     pub calls: Vec<&'static str>,
     pub sent: Vec<(String, RexNudgeKind)>,
+    /// What a Router restart keeps.
+    pub saved: Vec<(SessionRef, SavedRexPane)>,
+    /// What stood in the input line each time a line was submitted.
+    pub submitted_over: Vec<ComposerState>,
 }
 impl Default for Surface {
     fn default() -> Self {
@@ -57,6 +62,8 @@ impl Default for Surface {
             failure: None,
             calls: Vec::new(),
             sent: Vec::new(),
+            saved: Vec::new(),
+            submitted_over: Vec::new(),
         }
     }
 }
@@ -98,8 +105,38 @@ impl ProcessIncarnationPort for FakeRex {
         state.calls.push("ps");
         Box::pin(std::future::ready(state.started))
     }
-    fn is_same_or_descendant(&self, _: i32, _: i32) -> BoxFuture<'_, bool> {
-        Box::pin(std::future::ready(self.state().descendant))
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
+        let state = self.state();
+        Box::pin(std::future::ready(if state.descendant {
+            vec![caller, state.pid]
+        } else {
+            vec![caller]
+        }))
+    }
+}
+impl RexBindingStorePort for FakeRex {
+    fn load(&self) -> BoxFuture<'_, Result<Vec<(SessionRef, SavedRexPane)>, RexBindingStoreError>> {
+        Box::pin(std::future::ready(Ok(self.state().saved.clone())))
+    }
+    fn save<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        pane: SavedRexPane,
+    ) -> BoxFuture<'a, Result<(), RexBindingStoreError>> {
+        let mut state = self.state();
+        state.saved.retain(|(saved, _)| saved != session);
+        state.saved.push((session.clone(), pane));
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn remove<'a>(
+        &'a self,
+        _: &'a SessionRef,
+        binding: uuid::Uuid,
+    ) -> BoxFuture<'a, Result<(), RexBindingStoreError>> {
+        self.state()
+            .saved
+            .retain(|(_, pane)| pane.binding_id != binding);
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 impl RexDeliveryPort for FakeRex {
@@ -152,15 +189,18 @@ impl RexDeliveryPort for FakeRex {
                 pid: s.pid,
                 user_id: s.uid,
                 name: s.name.clone(),
+                path: None,
                 script: None,
             })
         })
     }
-    fn send_atomic_nudge<'a>(
+    fn submit_nudge<'a>(
         &'a self,
         t: &'a VerifiedRexTarget,
+        _: RexInteractiveHarness,
+        line: ReadyInputLine,
         kind: RexNudgeKind,
-    ) -> RexResult<'a, ()> {
+    ) -> RexResult<'a, RexNudgeKind> {
         Box::pin(async move {
             let delay = self.state().input_delay.clone();
             if let Some((clock, duration)) = delay {
@@ -168,8 +208,15 @@ impl RexDeliveryPort for FakeRex {
             }
             let mut surface = self.state();
             surface.calls.push("input");
-            surface.sent.push((t.block().as_str().into(), kind));
-            Ok(())
+            let submitted = match line {
+                ReadyInputLine::Empty => kind,
+                ReadyInputLine::HoldsOurLine(typed) => typed,
+            };
+            let found = surface.composer;
+            surface.submitted_over.push(found);
+            surface.sent.push((t.block().as_str().into(), submitted));
+            surface.composer = ComposerState::Empty;
+            Ok(submitted)
         })
     }
 }

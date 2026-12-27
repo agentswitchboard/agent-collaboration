@@ -33,6 +33,7 @@ iocraft.workspace = true
 agent-collaboration-tui.workspace = true
 jsonc-parser.workspace = true
 reqwest = { workspace = true, features = ["json"] }
+router-clock.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 rustls.workspace = true
 switchboard-outbound-tls.workspace = true

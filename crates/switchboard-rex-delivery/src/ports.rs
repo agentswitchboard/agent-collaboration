@@ -1,7 +1,7 @@
 //! Only the adapter can see terminal text or construct an input operation.
 use crate::domain::{
-    ComposerState, RexInstanceId, RexInteractiveHarness, RexNudgeKind, RexSessionId,
-    RexUnavailableReason, VerifiedRexTarget,
+    ComposerState, Foreground, ReadyInputLine, RexInstanceId, RexInteractiveHarness, RexNudgeKind,
+    RexSessionId, RexUnavailableReason, SavedRexPane, VerifiedRexTarget,
 };
 use std::{future::Future, pin::Pin};
 use workspace_ids::SessionRef;
@@ -9,12 +9,6 @@ use workspace_ids::SessionRef;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type RexResult<'a, T> = BoxFuture<'a, Result<T, RexUnavailableReason>>;
 
-pub struct Foreground {
-    pub pid: i32,
-    pub user_id: u32,
-    pub name: String,
-    pub script: Option<String>,
-}
 pub struct TerminalState {
     pub canonical: bool,
     pub echo: bool,
@@ -50,16 +44,38 @@ pub trait RexDeliveryPort: Send + Sync {
         harness: RexInteractiveHarness,
     ) -> RexResult<'a, ComposerState>;
     fn process<'a>(&'a self, target: &'a VerifiedRexTarget) -> RexResult<'a, Option<Foreground>>;
-    fn send_atomic_nudge<'a>(
+    /// Submits our line and answers which one it was.
+    fn submit_nudge<'a>(
         &'a self,
         target: &'a VerifiedRexTarget,
+        harness: RexInteractiveHarness,
+        line: ReadyInputLine,
         kind: RexNudgeKind,
-    ) -> RexResult<'a, ()>;
+    ) -> RexResult<'a, RexNudgeKind>;
 }
 pub trait ProcessIncarnationPort: Send + Sync {
     fn owner_uid(&self) -> u32;
     fn started_at_ms(&self, pid: i32) -> BoxFuture<'_, Option<i64>>;
-    fn is_same_or_descendant(&self, caller: i32, ancestor: i32) -> BoxFuture<'_, bool>;
+    /// The caller itself, its parent and so on, from one look at all processes.
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>>;
+}
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct RexBindingStoreError(pub String);
+type SavedPanes = Vec<(SessionRef, SavedRexPane)>;
+/// Where bindings outlive the Router: one pane for each chat.
+pub trait RexBindingStorePort: Send + Sync {
+    fn load(&self) -> BoxFuture<'_, Result<SavedPanes, RexBindingStoreError>>;
+    fn save<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        pane: SavedRexPane,
+    ) -> BoxFuture<'a, Result<(), RexBindingStoreError>>;
+    fn remove<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        binding: uuid::Uuid,
+    ) -> BoxFuture<'a, Result<(), RexBindingStoreError>>;
 }
 #[derive(Debug)]
 pub struct AdmittedSessionLookupError;

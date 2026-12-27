@@ -147,6 +147,10 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
         "{text}"
     );
     assert!(text.contains("host: not running\n"), "{text}");
+    assert!(
+        text.contains("rex: unknown (the Host does not run)\n"),
+        "{text}"
+    );
     assert!(text.contains("enrollment: not enrolled\n"), "{text}");
     assert!(text.contains("(absent; using defaults)\n"), "{text}");
     assert!(
@@ -419,8 +423,9 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
     use codex_router_host::{
         AppServerCondition, ExecutableRelation, HostPhase, HostPortSelection, HostPortSource,
         HostSnapshot, HostSnapshotDimensions, HostTerminalResponse, RecoveryBudget,
-        RemoteControlCondition, RouterCondition, RouterExecutableRelation, SelectedHostPort,
-        TerminalClassification, decode_operator_request, encode_operator_frame,
+        RemoteControlCondition, RexChatReport, RexPaneReport, RexPanesReport, RexTryReport,
+        RouterCondition, RouterExecutableRelation, SelectedHostPort, TerminalClassification,
+        decode_operator_request, encode_operator_frame,
     };
     use switchboard_credentials_store::{
         CREDENTIALS_DATABASE, CredentialsStore, EnrollmentRowChange, EnrollmentRowWrite,
@@ -487,7 +492,7 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
     assert_eq!(applied, EnrollmentRowWrite::Applied);
     store.close().await.expect("close store");
 
-    // Serve one Status response on the Host operator socket.
+    // Answer Status and then RexPanes on the Host operator socket.
     let paths = HostCoordinationPaths::for_router_root(&router_root);
     let listener = UnixListener::bind(paths.operator_socket()).expect("bind operator socket");
     let snapshot = HostSnapshot::new(HostSnapshotDimensions {
@@ -520,22 +525,54 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
     let reply = OperatorFrame::terminal(HostTerminalResponse::new(
         OperatorRequest::Status,
         TerminalClassification::Ready,
-        snapshot,
+        snapshot.clone(),
         "ready".to_owned(),
     ));
-    let encoded_reply = encode_operator_frame(&reply).expect("encode reply");
+    let panes = RexPanesReport {
+        enabled: false,
+        chats: vec![
+            RexChatReport {
+                session_id: "chat-1".into(),
+                pane: RexPaneReport::Bound,
+                last_try: Some(RexTryReport {
+                    at: "1970-01-01T00:00:01+00:00".into(),
+                    outcome: "the line was sent".into(),
+                }),
+            },
+            RexChatReport {
+                session_id: "chat-2".into(),
+                pane: RexPaneReport::NotBound {
+                    reason: "Rex was restarted".into(),
+                },
+                last_try: None,
+            },
+        ],
+        omitted: 3,
+    };
+    let listed = OperatorFrame::terminal(
+        HostTerminalResponse::new(
+            OperatorRequest::RexPanes,
+            TerminalClassification::Succeeded,
+            snapshot,
+            "chats in Rex".to_owned(),
+        )
+        .with_rex_panes(panes.clone()),
+    );
     let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("accept status request");
-        let mut request = Vec::new();
-        stream
-            .read_to_end(&mut request)
-            .await
-            .expect("read request");
-        assert_eq!(
-            decode_operator_request(&request).expect("decode"),
-            OperatorRequest::Status
-        );
-        stream.write_all(&encoded_reply).await.expect("write reply");
+        for (expected, reply) in [
+            (OperatorRequest::Status, reply),
+            (OperatorRequest::RexPanes, listed),
+        ] {
+            let (mut stream, _) = listener.accept().await.expect("accept request");
+            let mut request = Vec::new();
+            stream
+                .read_to_end(&mut request)
+                .await
+                .expect("read request");
+            assert_eq!(decode_operator_request(&request).expect("decode"), expected);
+            let encoded = encode_operator_frame(&reply).expect("encode reply");
+            stream.write_all(&encoded).await.expect("write reply");
+        }
     });
 
     let report = collect_doctor_report(&router_root, &CliContext::new(Vec::new())).await;
@@ -566,6 +603,17 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
             sign_in: SIGN_IN.to_owned(),
         }
     );
+    assert_eq!(report.rex, RexDoctorReport::Listed(panes));
+    let mut text = Vec::new();
+    super::render::write_text_report(&mut text, &report).expect("render");
+    let text = String::from_utf8(text).expect("utf-8 doctor text");
+    let expected = "\
+rex: messages off (rex_fallback.enabled in settings.jsonc), so no message reaches these chats
+  chat-1: bound; last try 1970-01-01T00:00:01+00:00: the line was sent
+  chat-2: not bound, Rex was restarted; no message waited yet
+  and 3 more
+";
+    assert!(text.ends_with(expected), "{text}");
     assert_eq!(report.settings.status, SettingsStatus::Valid);
     assert_eq!(report.providers[1].provider, "cursor");
     assert!(!report.providers[1].enabled);

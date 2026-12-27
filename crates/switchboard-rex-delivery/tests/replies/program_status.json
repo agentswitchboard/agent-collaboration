@@ -1,0 +1,14 @@
+{
+  "records": [
+    {
+      "state": "idle",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "updated_at": "2026-12-27T12:12:00.120971-05:00",
+      "owner": {
+        "pid": 50221,
+        "name": "2.1.358"
+      }
+    }
+  ]
+}

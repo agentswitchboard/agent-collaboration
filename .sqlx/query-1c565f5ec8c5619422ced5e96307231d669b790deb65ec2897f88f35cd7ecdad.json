@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO rex_pane_bindings (\n    binding_id, agent_session_id, machine_id, agent_program, rex_server, rex_block_id,\n    rex_session_id, rex_instance_id, program_pid, program_started_at_ms, program_name,\n    created_at, updated_at\n)\nSELECT ?, agent_session_id, machine_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\nFROM session_credentials\nWHERE agent_session_id = ? AND machine_id = ?\nON CONFLICT (agent_session_id) DO UPDATE SET\n    binding_id = excluded.binding_id,\n    machine_id = excluded.machine_id,\n    agent_program = excluded.agent_program,\n    rex_server = excluded.rex_server,\n    rex_block_id = excluded.rex_block_id,\n    rex_session_id = excluded.rex_session_id,\n    rex_instance_id = excluded.rex_instance_id,\n    program_pid = excluded.program_pid,\n    program_started_at_ms = excluded.program_started_at_ms,\n    program_name = excluded.program_name,\n    updated_at = excluded.updated_at\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "1c565f5ec8c5619422ced5e96307231d669b790deb65ec2897f88f35cd7ecdad"
+}

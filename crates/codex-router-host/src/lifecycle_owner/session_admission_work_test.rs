@@ -30,7 +30,7 @@ fn snapshot() -> HostSnapshot {
     debug_assertions,
     any(feature = "runtime-test-support", feature = "test-support")
 ))]
-async fn rex_disabled_binding_fails_through_the_operator_socket() {
+async fn an_unenrolled_mac_says_so_through_the_operator_socket() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let root = tempfile::tempdir().unwrap();
     let paths = crate::HostCoordinationPaths::for_router_root(root.path());
@@ -66,12 +66,12 @@ async fn rex_disabled_binding_fails_through_the_operator_socket() {
         panic!("missing binding reply")
     };
     assert_eq!(reply.request(), &request);
-    assert_eq!(reply.classification(), TerminalClassification::Failed);
-    assert_eq!(reply.message(), "Rex binding unavailable");
+    assert_eq!(reply.classification(), TerminalClassification::Unavailable);
+    assert_eq!(reply.message(), "this Mac is not enrolled");
 }
 
 #[tokio::test]
-async fn rex_bind_requires_a_configured_binding_known_harness_and_kernel_peer() {
+async fn rex_bind_names_the_reason_and_the_listing_shows_the_chat() {
     use switchboard_rex_delivery::{
         domain::RexFallbackConfig,
         registrar::{RexBindingRegistrar, RexServices},
@@ -80,7 +80,7 @@ async fn rex_bind_requires_a_configured_binding_known_harness_and_kernel_peer() 
     };
     let fake = Arc::new(FakeRex::default());
     let services = RexServices {
-        registry: Default::default(),
+        registry: switchboard_rex_delivery::binding_registry::RexBindingRegistry::new(fake.clone()),
         delivery: fake.clone(),
         process: fake.clone(),
         admission: fake.clone(),
@@ -95,23 +95,53 @@ async fn rex_bind_requires_a_configured_binding_known_harness_and_kernel_peer() 
     );
     let binding = crate::rex_composition::RexHostBinding {
         machine: "019f0000-0000-7000-8000-000000000011".parse().unwrap(),
-        registrar: RexBindingRegistrar(services),
-        fallback,
+        registrar: RexBindingRegistrar {
+            services,
+            enabled: true,
+        },
+        fallback: Some(fallback),
     };
     let target = workspace_ids::SessionRef {
         machine_id: binding.machine.clone(),
         session_id: "chat-1".parse().unwrap(),
     };
     let valid_peer = Some((501, 41));
-    use TerminalClassification::{Failed, Succeeded, Unavailable};
-    for (enabled, harness, peer, expected) in [
-        (false, "codex", valid_peer, Failed),
-        (true, "unknown", valid_peer, Unavailable),
-        (true, "codex", None, Unavailable),
-        (true, "codex", Some((502, 41)), Unavailable),
-        (true, "codex", Some((501, 0)), Unavailable),
-        (true, "codex", valid_peer, Succeeded),
+    use TerminalClassification::{Succeeded, Unavailable};
+    let stranger = "the request does not come from this Mac's owner";
+    for (enrolled, harness, peer, expected, message) in [
+        (
+            false,
+            "codex",
+            valid_peer,
+            Unavailable,
+            "this Mac is not enrolled",
+        ),
+        (
+            true,
+            "unknown",
+            valid_peer,
+            Unavailable,
+            "the Router does not know the program \"unknown\"",
+        ),
+        (
+            true,
+            "codex",
+            None,
+            Unavailable,
+            "the Router could not tell which program asked",
+        ),
+        (true, "codex", Some((502, 41)), Unavailable, stranger),
+        (true, "codex", Some((501, 0)), Unavailable, stranger),
+        (
+            true,
+            "claude",
+            valid_peer,
+            Unavailable,
+            "the pane runs another program than the chat's",
+        ),
+        (true, "codex", valid_peer, Succeeded, "Rex surface bound"),
     ] {
+        fake.state().calls.clear();
         let request = OperatorRequest::BindRexSurface {
             session_id: target.session_id.to_string(),
             harness: harness.to_owned(),
@@ -120,7 +150,7 @@ async fn rex_bind_requires_a_configured_binding_known_harness_and_kernel_peer() 
         };
         let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
         super::bind_rex_surface(
-            enabled.then(|| binding.clone()),
+            enrolled.then(|| binding.clone()),
             peer,
             request.clone(),
             snapshot(),
@@ -131,14 +161,36 @@ async fn rex_bind_requires_a_configured_binding_known_harness_and_kernel_peer() 
             panic!("missing binding response")
         };
         assert_eq!(reply.request(), &request);
-        assert_eq!(reply.classification(), expected);
+        assert_eq!(
+            (reply.classification(), reply.message()),
+            (expected, message)
+        );
         assert!(receiver.recv().await.is_none());
         assert_eq!(
-            binding.registrar.0.registry.get(&target).is_some(),
+            binding.registrar.services.registry.get(&target).is_some(),
             expected == Succeeded
         );
-        assert_eq!(fake.state().calls.is_empty(), expected != Succeeded);
+        // Only a request that could be true reaches Rex.
+        assert_eq!(
+            fake.state().calls.is_empty(),
+            expected != Succeeded && harness != "claude"
+        );
+        let listed = super::list_rex_panes(Some(&binding), OperatorRequest::RexPanes, snapshot());
+        let panes = listed.rex_panes().unwrap();
+        assert!(panes.enabled && panes.omitted == 0);
+        assert_eq!(
+            panes.chats.first().map(|chat| chat.pane.clone()),
+            match (harness, expected) {
+                ("claude", _) => Some(crate::RexPaneReport::NotBound {
+                    reason: message.into()
+                }),
+                (_, Succeeded) => Some(crate::RexPaneReport::Bound),
+                _ => None,
+            }
+        );
     }
+    let absent = super::list_rex_panes(None, OperatorRequest::RexPanes, snapshot());
+    assert!(!absent.rex_panes().unwrap().enabled && absent.rex_panes().unwrap().chats.is_empty());
 }
 
 #[tokio::test]
