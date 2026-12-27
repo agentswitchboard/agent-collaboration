@@ -285,7 +285,7 @@ fn build_choice_options<'a>(
     let mut options = Vec::new();
     let mut values = Vec::new();
     for (index, (value, title, description)) in entries.enumerate() {
-        if index >= MAX_OFFERED_OPTIONS || !seen.insert(value) || title.trim().is_empty() {
+        if index >= MAX_OFFERED_OPTIONS || !seen.insert(value) {
             return Err(invalid());
         }
         let option_id = u8::try_from(index + 1)
@@ -296,6 +296,7 @@ fn build_choice_options<'a>(
             .map(str::trim)
             .filter(|desc| !desc.is_empty() && *desc != title.trim())
         {
+            Some(desc) if title.trim().is_empty() => desc.to_owned(),
             Some(desc) => format!("{title} \u{2013} {desc}"),
             None => title.to_owned(),
         };
@@ -418,3 +419,7 @@ pub fn encode_form_reply(
         ReplyKind::LocalRefusal(_) => Ok(json!({"action": "cancel"})),
     }
 }
+
+#[cfg(test)]
+#[path = "translate_form_test.rs"]
+mod tests;
