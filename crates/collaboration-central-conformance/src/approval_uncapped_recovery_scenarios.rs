@@ -469,10 +469,10 @@ pub async fn session_end_live_link_delivers_all_once(
                 request,
             }) => {
                 let MacCall::DeliverEnding(envelope) = *request else {
-                    return Err(
-                        format!("expected DeliverEnding during session end, got {request:?}")
-                            .into(),
-                    );
+                    return Err(format!(
+                        "expected DeliverEnding during session end, got {request:?}"
+                    )
+                    .into());
                 };
                 if envelope.target != target {
                     return Err("DeliverEnding target mismatch during live session end".into());
