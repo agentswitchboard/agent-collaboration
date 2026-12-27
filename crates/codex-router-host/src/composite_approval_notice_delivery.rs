@@ -26,6 +26,9 @@ use crate::{
         WakeStartMode, single_notice_prompt,
     },
     host_push_delivery::HostPushDelivery,
+    saved_session_program::{
+        CentralTargetLookup as Lookup, ResolvedNoticeTarget, lookup_by_central_id,
+    },
 };
 use claude_code_peer_messaging::ClaudeCodeSessionRegistry;
 use collaboration_protocol::EndpointRef;
@@ -53,18 +56,6 @@ use wake_bridge::CompositeWakeBridge;
 
 const APPROVAL_TIER_WRITE_BUDGET: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ResolvedNoticeTarget {
-    target: SessionRef,
-    /// Saved program from `credentials.sqlite` (`None` only in synthetic unit tests).
-    program: Option<StoredCredentialHarness>,
-}
-
-type Lookup = Arc<
-    dyn Fn(CentralSessionId) -> BoxFuture<'static, Result<Option<ResolvedNoticeTarget>, ()>>
-        + Send
-        + Sync,
->;
 type CodexTier =
     Arc<dyn Fn(&MachineId, SessionRef, String) -> BoxFuture<'static, Answer> + Send + Sync>;
 type TerminalCheck =
@@ -144,28 +135,6 @@ pub(crate) struct CompositeApprovalNoticeDeliveryPort {
     codex: CodexTier,
     fallback: Option<Arc<dyn FallbackNudgePort>>,
     clock: Arc<dyn RuntimeClock>,
-}
-
-fn credentials_lookup(credentials: NoticeCredentials) -> Lookup {
-    Arc::new(move |session| {
-        let slot = credentials.clone();
-        Box::pin(async move {
-            let store = slot.get().ok_or(())?;
-            let row = store
-                .lock()
-                .await
-                .lookup_session_credential_by_central_id(&session)
-                .await
-                .map_err(|_| ())?;
-            Ok(row.map(|r| ResolvedNoticeTarget {
-                target: SessionRef {
-                    machine_id: r.machine_id,
-                    session_id: r.agent_session_id,
-                },
-                program: Some(r.agent_program),
-            }))
-        })
-    })
 }
 
 async fn run_terminal_tier(
@@ -265,7 +234,7 @@ impl CompositeApprovalNoticeDeliveryPort {
 
     pub(super) fn assemble(assembly: ApprovalNoticeAssembly) -> Self {
         let book = NoticeBook::default();
-        let lookup = credentials_lookup(assembly.credentials.clone());
+        let lookup = lookup_by_central_id(assembly.credentials.clone());
         let codex_route = assembly.codex_route;
         let codex_endpoint = assembly.codex_endpoint;
         let codex_clock = assembly.clock.clone();

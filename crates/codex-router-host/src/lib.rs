@@ -175,6 +175,7 @@ pub mod recipient_session_inventory;
 mod recipient_terminal_inventory;
 mod router_compatibility;
 mod router_executable_observation;
+mod saved_session_program;
 mod session_message_route_composition;
 
 pub use app_server_endpoint_guard::AppServerEndpointError;

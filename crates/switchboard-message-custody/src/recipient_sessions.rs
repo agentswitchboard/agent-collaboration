@@ -279,10 +279,10 @@ fn count_admitted_once(
     if admitted.proved() == 0 {
         return sighted.merge(CombinedEvidence::Clear(admitted));
     }
-    match sighted {
-        CombinedEvidence::UnresolvedDuplicate { .. } => sighted,
-        CombinedEvidence::Clear(answer) if answer.proved() >= 2 => sighted,
-        CombinedEvidence::Clear(_) => CombinedEvidence::Clear(SessionInventoryAnswer::Complete(1)),
+    if sighted.proved() >= 2 {
+        sighted
+    } else {
+        CombinedEvidence::Clear(SessionInventoryAnswer::Complete(1))
     }
 }
 

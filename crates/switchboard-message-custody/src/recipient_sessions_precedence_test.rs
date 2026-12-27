@@ -255,15 +255,32 @@ async fn unavailable_saved_state_stays_could_not_tell_even_with_one_proved_match
 }
 
 #[test]
-fn unresolved_local_duplicate_stays_could_not_tell_even_with_admitted_credential() {
+fn admitted_credential_resolves_local_duplicate_beside_unreadable_managed_as_known_once() {
     use SessionInventoryAnswer::{AtLeast, Complete};
-    use SessionInventorySource::{AdmittedInteractive, ClaudeTerminal, ManagedClaude};
+    use SessionInventorySource::{AdmittedInteractive, ClaudeTerminal, Independent, ManagedClaude};
     assert_eq!(
         resolve_recipient_parts([
             (ManagedClaude, AtLeast(0)),
             (ClaudeTerminal, Complete(2)),
             (AdmittedInteractive, Complete(1)),
         ]),
+        RecipientSessionAnswer::KnownOnce
+    );
+    assert_eq!(
+        resolve_recipient_parts([
+            (ManagedClaude, AtLeast(0)),
+            (ClaudeTerminal, Complete(2)),
+            (AdmittedInteractive, Complete(0)),
+        ]),
         RecipientSessionAnswer::CouldNotTell
+    );
+    assert_eq!(
+        resolve_recipient_parts([
+            (ManagedClaude, AtLeast(0)),
+            (ClaudeTerminal, Complete(2)),
+            (Independent, Complete(1)),
+            (AdmittedInteractive, Complete(1)),
+        ]),
+        RecipientSessionAnswer::AmbiguousSession
     );
 }

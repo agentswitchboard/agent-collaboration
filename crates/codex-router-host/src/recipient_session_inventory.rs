@@ -37,13 +37,27 @@ const fn complete(at_least: usize) -> SessionInventoryAnswer {
     SessionInventoryAnswer::Complete(at_least)
 }
 
+struct EndpointReadability {
+    store: InventoryReadabilityLog,
+    corrupt_row: InventoryReadabilityLog,
+}
+
+impl EndpointReadability {
+    const fn new(program: &'static str) -> Self {
+        Self {
+            store: InventoryReadabilityLog::new(program),
+            corrupt_row: InventoryReadabilityLog::new(program),
+        }
+    }
+}
+
 /// The managed sessions of every built-in agent endpoint on this Host.
 pub struct ManagedProviderSessionInventory {
     /// Each built-in endpoint, with the source its evidence is reported as.
     endpoints: Vec<(
         EndpointRef,
         SessionInventorySource,
-        Arc<InventoryReadabilityLog>,
+        Arc<EndpointReadability>,
     )>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     supervisor: Option<Arc<ExternalProviderSupervisor>>,
@@ -75,7 +89,7 @@ impl ManagedProviderSessionInventory {
                 Ok((
                     endpoint,
                     source,
-                    Arc::new(InventoryReadabilityLog::new(program)),
+                    Arc::new(EndpointReadability::new(program)),
                 ))
             })
             .collect::<Result<Vec<_>, collaboration_protocol::IdentityError>>()?;
@@ -85,7 +99,7 @@ impl ManagedProviderSessionInventory {
                 endpoint_id: EndpointId::try_from(ManagedEndpoint::CodexLocal.as_str().to_owned())?,
             },
             SessionInventorySource::ManagedCodex,
-            Arc::new(InventoryReadabilityLog::new("managed_codex")),
+            Arc::new(EndpointReadability::new("managed_codex")),
         ));
         Ok(Self {
             endpoints,
@@ -98,7 +112,7 @@ impl ManagedProviderSessionInventory {
         &self,
         target: SessionRef,
         source: SessionInventorySource,
-        readability: Arc<InventoryReadabilityLog>,
+        readability: Arc<EndpointReadability>,
     ) -> SessionInventoryPart<'_> {
         let owner_knows = self
             .supervisor
@@ -116,16 +130,26 @@ impl ManagedProviderSessionInventory {
             observed,
             read: Box::pin(async move {
                 let Some(store) = &self.store else {
-                    readability.record_unreadable("store_unconfigured");
+                    readability.store.record_unreadable("store_unconfigured");
                     return observed;
                 };
                 match store.lock().await.session_record(&target).await {
                     Ok(record) => {
-                        readability.record_readable();
+                        readability.store.record_readable();
                         complete(usize::from(owner_knows || record.is_some()))
                     }
+                    Err(
+                        switchboard_session_store::ProviderOperationStoreError::InvalidRecord
+                        | switchboard_session_store::ProviderOperationStoreError::InvalidIdentity,
+                    ) => {
+                        readability.store.record_readable();
+                        readability
+                            .corrupt_row
+                            .record_unreadable("corrupt_session_record");
+                        observed
+                    }
                     Err(_) => {
-                        readability.record_unreadable("store_read_failed");
+                        readability.store.record_unreadable("store_read_failed");
                         observed
                     }
                 }

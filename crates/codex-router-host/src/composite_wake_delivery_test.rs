@@ -389,3 +389,85 @@ async fn rex_hint_requires_current_generation_and_three_nonowners() {
         assert_eq!(recv.try_recv().ok(), expect_hint.then_some(expected));
     }
 }
+
+#[tokio::test]
+async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unreadable_claude() {
+    use switchboard_credentials_store::StoredCredentialHarness;
+    use switchboard_message_custody::fallback_nudge::{
+        FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
+    };
+
+    struct Sink(tokio::sync::mpsc::Sender<WaitingFallbackBatch>);
+    impl FallbackNudgePort for Sink {
+        fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
+            self.0.try_send(batch).unwrap();
+        }
+        fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {
+        }
+        fn notify_approvals_observed(
+            &self,
+            _: &workspace_ids::SessionRef,
+            _: &[workspace_ids::ApprovalRequestId],
+        ) {
+        }
+    }
+
+    let unreadable_claude = PeerRegistry::unreadable_live();
+    let writer = RecordingPeerWriter::written();
+    for (program, expected_asked, expect_rex) in [
+        (
+            Ok(Some(StoredCredentialHarness::Antigravity)),
+            vec!["acp"],
+            true,
+        ),
+        (Ok(Some(StoredCredentialHarness::Cursor)), vec!["acp"], true),
+        (
+            Ok(Some(StoredCredentialHarness::Codex)),
+            vec!["acp", "codex"],
+            true,
+        ),
+        (
+            Ok(Some(StoredCredentialHarness::Claude)),
+            vec!["acp"],
+            false,
+        ),
+        (Ok(None), vec!["acp", "codex"], false),
+        (Err(()), vec!["acp"], false),
+    ] {
+        let log = Log::default();
+        let (send, mut recv) = tokio::sync::mpsc::channel(1);
+        let port = composite(
+            ScriptedProof::Issued(GENERATION),
+            WakeDeliveryTiers {
+                managed_acp: Some(tier(&log, "acp", WakeTierOutcome::NotMine)),
+                codex_app_server: tier(&log, "codex", WakeTierOutcome::NotMine),
+                claude_peer: claude_tier(&unreadable_claude, writer.clone()),
+            },
+        )
+        .with_saved_program(Arc::new(move |_| {
+            let answer = program;
+            Box::pin(std::future::ready(answer))
+        }))
+        .with_fallback(Some(Arc::new(Sink(send))));
+
+        let request = wake_request(MessageDelivery::Auto, true);
+        let expected_batch = WaitingFallbackBatch {
+            target: request.target.clone(),
+            payload: WaitingFallbackPayload::Wake {
+                message_ids: vec![request.message_id.clone()],
+            },
+        };
+        assert_eq!(
+            port.deliver_wake(request).await,
+            Ok(WakeHandoverOutcome::Deferred),
+            "program={program:?}"
+        );
+        assert_eq!(asked(&log), expected_asked, "program={program:?}");
+        assert_eq!(
+            recv.try_recv().ok(),
+            expect_rex.then_some(expected_batch),
+            "program={program:?}"
+        );
+    }
+    assert!(writer.writes().is_empty());
+}

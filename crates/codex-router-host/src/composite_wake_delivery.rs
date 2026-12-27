@@ -15,6 +15,8 @@ use switchboard_message_custody::wake_handover::{
 };
 use switchboard_message_system::wake_tool_port::LocalSessionProofProvider;
 
+use crate::saved_session_program::{AwakeTierPlan, SavedProgramLookup};
+
 /// What one harness did with a wake it was offered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WakeTierOutcome {
@@ -43,16 +45,9 @@ pub(crate) struct WakeDeliveryTiers {
     pub(crate) claude_peer: Arc<dyn WakeDeliveryTier>,
 }
 
-impl WakeDeliveryTiers {
-    fn in_precedence_order(&self) -> impl Iterator<Item = &Arc<dyn WakeDeliveryTier>> {
-        self.managed_acp
-            .iter()
-            .chain([&self.codex_app_server, &self.claude_peer])
-    }
-}
-
 pub(crate) struct CompositeWakeDeliveryPort {
     fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
+    saved_program: Option<SavedProgramLookup>,
     machine: MachineId,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     directory: Arc<dyn RecipientSessionDirectory>,
@@ -67,6 +62,12 @@ impl CompositeWakeDeliveryPort {
         self.fallback = fallback;
         self
     }
+
+    pub(crate) fn with_saved_program(mut self, saved_program: SavedProgramLookup) -> Self {
+        self.saved_program = Some(saved_program);
+        self
+    }
+
     pub(crate) fn new(
         machine: MachineId,
         proof_provider: Arc<dyn LocalSessionProofProvider>,
@@ -75,6 +76,7 @@ impl CompositeWakeDeliveryPort {
     ) -> Self {
         Self {
             fallback: None,
+            saved_program: None,
             machine,
             proof_provider,
             directory,
@@ -105,7 +107,29 @@ impl WakeDeliveryPort for CompositeWakeDeliveryPort {
             {
                 return Ok(outcome);
             }
-            for tier in self.tiers.in_precedence_order() {
+            if let Some(managed) = &self.tiers.managed_acp {
+                match managed.offer_wake(&request).await {
+                    WakeTierOutcome::NotMine => {}
+                    WakeTierOutcome::Handled(outcome) => return outcome,
+                }
+            }
+            let program = match &self.saved_program {
+                Some(lookup) => match lookup(request.target.clone()).await {
+                    Ok(program) => program,
+                    Err(()) => return Ok(WakeHandoverOutcome::Deferred),
+                },
+                None => None,
+            };
+            let awake_tiers: &[&Arc<dyn WakeDeliveryTier>] =
+                match AwakeTierPlan::for_program(program) {
+                    AwakeTierPlan::CodexOnly => &[&self.tiers.codex_app_server],
+                    AwakeTierPlan::ClaudeOnly => &[&self.tiers.claude_peer],
+                    AwakeTierPlan::Neither => &[],
+                    AwakeTierPlan::CodexThenClaude => {
+                        &[&self.tiers.codex_app_server, &self.tiers.claude_peer]
+                    }
+                };
+            for tier in awake_tiers {
                 match tier.offer_wake(&request).await {
                     WakeTierOutcome::NotMine => {}
                     WakeTierOutcome::Handled(outcome) => return outcome,

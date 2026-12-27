@@ -313,3 +313,71 @@ async fn a_supervisor_without_the_session_lets_the_notice_reach_the_open_termina
         vec!["You have 1 new message. Read them with message_inbox.".to_owned()]
     );
 }
+
+#[tokio::test]
+async fn saved_program_routes_only_to_its_own_awake_harness_and_skips_unreadable_claude() {
+    use switchboard_credentials_store::StoredCredentialHarness;
+    use switchboard_message_custody::handover_notice::HarnessKind;
+
+    let unreadable_claude = PeerRegistry::unreadable_live();
+    let writer = RecordingPeerWriter::written();
+    for (program, endpoint, expected_asked, expected_result) in [
+        (
+            Ok(Some(StoredCredentialHarness::Antigravity)),
+            Ok(None),
+            vec!["acp"],
+            Err(NoticeDeferred::NotOpen),
+        ),
+        (
+            Ok(Some(StoredCredentialHarness::Cursor)),
+            Ok(Some(HarnessKind::Cursor)),
+            vec!["acp"],
+            Err(NoticeDeferred::NoWayIn),
+        ),
+        (
+            Ok(Some(StoredCredentialHarness::Codex)),
+            Ok(Some(HarnessKind::Codex)),
+            vec!["acp", "codex"],
+            Err(NoticeDeferred::NoWayIn),
+        ),
+        (
+            Ok(Some(StoredCredentialHarness::Claude)),
+            Ok(Some(HarnessKind::Claude)),
+            vec!["acp"],
+            Err(NoticeDeferred::UnprovedRecipient),
+        ),
+        (
+            Ok(None),
+            Ok(None),
+            vec!["acp", "codex"],
+            Err(NoticeDeferred::UnprovedRecipient),
+        ),
+        (
+            Err(()),
+            Ok(None),
+            vec!["acp"],
+            Err(NoticeDeferred::UnprovedRecipient),
+        ),
+    ] {
+        let tiers = Tiers::new();
+        let port = CompositeManagedNoticePort::new(
+            Some(tiers.tier("acp", Err(NoticeDeferred::NotOpen))),
+            tiers.tier("codex", Err(NoticeDeferred::NotOpen)),
+            Arc::new(ClaudePeerNoticeAdapter::new(
+                unreadable_claude.terminals(writer.clone(), manual_clock()),
+            )),
+        )
+        .with_saved_program(Arc::new(move |_| {
+            let answer = program;
+            Box::pin(std::future::ready(answer))
+        }))
+        .with_endpoints(Arc::new(Endpoint(endpoint)));
+        assert_eq!(
+            hand_over(&port).await,
+            expected_result,
+            "program={program:?}"
+        );
+        assert_eq!(tiers.asked(), expected_asked, "program={program:?}");
+    }
+    assert!(writer.writes().is_empty());
+}
