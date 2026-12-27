@@ -6,12 +6,16 @@ use std::{
     },
 };
 
-use central_link_protocol::approval_rpc::ApprovalHolderTarget;
+use central_link_protocol::{
+    MacWorkRpc as _,
+    approval_rpc::{ApprovalHolderTarget, StopApprovalRpc},
+};
 use router_clock::ManualClock;
+use serde_json::json;
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks, ApprovalLinkPort, CallAttempt, CallKey, DeliverEndingReply,
     DeliverEndingRequest, DialAttempt, LinkAttempt, LinkAttemptDisposition, RouterRunId,
-    RunAuthority, RunGateEvent, WaitingRequestId,
+    RunAuthority, RunGateEvent, StopRequest, WaitingRequestId,
 };
 use switchboard_central_link::lease_source::WorkLinkEnrollment;
 
@@ -186,11 +190,21 @@ impl ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64> for ReenteringEndGene
                 },
                 attempt: CallAttempt::new(1),
             };
-            // Re-acquiring `bridge.state` synchronously from inside the callback deadlocks if
-            // `end_generation` held its `MutexGuard` across the custody callback.
+            // Re-acquiring `bridge.state` synchronously through the real submission check deadlocks
+            // if `end_generation` held its `MutexGuard` across the custody callback.
+            let stop: StopRequest = serde_json::from_value(json!({
+                "kind": "provider",
+                "requestId": "01934a50-1000-7000-8000-000000000099",
+                "routerRun": authority.router_run,
+                "contentsDigest": "A".repeat(43),
+                "cause": "turnStopped"
+            }))
+            .expect("valid stop request");
             assert!(
                 self.bridge
-                    .lookup_live_and_callbacks(&authority, &call)
+                    .try_submit_live_call(&authority, &call, |target| {
+                        StopApprovalRpc::work_request(target, stop)
+                    })
                     .is_none()
             );
             assert!(self.bridge.current_router_run().is_none());

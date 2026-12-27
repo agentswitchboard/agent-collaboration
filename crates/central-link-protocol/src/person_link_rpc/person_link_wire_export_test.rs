@@ -2,6 +2,7 @@
 
 mod compiler;
 mod machine_wire_fixtures;
+mod mcp_person_wire_fixtures;
 use compiler::compile_specimens;
 
 use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
@@ -25,6 +26,7 @@ use super::{
     WorkspaceJoinRequestOp, WorkspaceJoinRequestReply, WorkspaceMembershipReply,
     WorkspaceMembershipRequest,
 };
+use crate::mcp_control_plane_rpc::{McpPersonOp, McpPersonReply};
 use crate::{FrameDirection, LinkCallRefusal, PersonLinkCloseCode, TypedCallResult};
 use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, ApprovalReadReply};
 use fleet_identity_protocol::OrganizationId;
@@ -72,7 +74,7 @@ macro_rules! person_link_calls {
             $($call(PersonLinkBody<Box<$reply>>)),+
         }
 
-        const RPC_ROOTS: [(&str, &str); 24] = [
+        const RPC_ROOTS: [(&str, &str); 25] = [
             $((stringify!($request), stringify!($reply))),+
         ];
     };
@@ -103,6 +105,7 @@ person_link_calls! {
     PostToThread => (PostToThread, PersonPostToThreadReply),
     FetchPersonInbox => (FetchPersonInbox, PersonInboxPage),
     SendPersonDirectNudge => (SendPersonDirectNudge, PersonDirectNudgeReply),
+    McpPerson => (McpPersonOp, McpPersonReply),
 }
 
 #[derive(Serialize)]
@@ -159,6 +162,7 @@ fn exported_typescript() -> String {
         {
             definition.name = "ApprovalDescription".into();
         }
+        mcp_person_wire_fixtures::rewrite_mcp_i64_fields(definition, &number);
         let Some(DataType::Struct(record)) = &mut definition.ty else {
             return;
         };
@@ -399,6 +403,7 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
                    "targetSessionId":"design-session","body":"Ready"}),
             json!({"result":"delivered","messageId":POST}),
         ),
+        mcp_person_wire_fixtures::mcp_person(),
     ]
 }
 
@@ -443,6 +448,7 @@ fn canonical_person_link_fixtures_typecheck_in_typescript() {
         .unwrap();
     }
     machine_wire_fixtures::append_machine_variants(&mut assignments);
+    mcp_person_wire_fixtures::append_mcp_person_variants(&mut assignments);
     // The reader also accepts null where the writer omits an unset value.
     let unscoped = json!({"filter":"all","cursor":null,"sessionId":null});
     let request: ListPersonApprovals = serde_json::from_value(unscoped.clone()).unwrap();
@@ -568,6 +574,19 @@ fn invalid_person_link_fixtures_fail_at_marked_specimens() {
             json!({"kind":"centralCallReply","correlationId":CORRELATION,
             "result":{"kind":"answered","reply":{"call":"readPersonApproval","envelope":{
             "target":ORGANIZATION,"body":{"result":"posted","postId":POST}}}}}),
+        ),
+        ("McpToolArguments", json!({"kind":"expired","extra":1})),
+        (
+            "McpPersonOp",
+            json!({"operation":"readMcpToolArguments","approvalId":APPROVAL,"fromByte":"0"}),
+        ),
+        (
+            "McpPersonOp",
+            json!({"operation":"listMcpToolApprovals","workspaceId":null,"cursor":null,"limit":50}),
+        ),
+        (
+            "McpPersonOp",
+            json!({"operation":"listMcpToolApprovals","workspaceId":null,"filter":"waiting","after":APPROVAL,"limit":50}),
         ),
     ] {
         assert!(declarations.contains(&format!("export type {root} =")));

@@ -52,11 +52,16 @@ and two enrolled Macs. It checks the Central and `credentials.sqlite` rows,
 the private token files, local and cross-Mac delegates (including the CLI's
 `--target-machine-id` client path over the owner socket) and idempotent
 re-admission. It then checks that a restarted token registry keeps every
-admitted chat bearer-required, that bearerless HTTP calls naming a chat whose
-file was lost or shared are refused on `/mcp/coordination` and
-`/mcp/workspace`, that re-admission repairs a lost or refused token file, and
-that each refusal names the repair for the file, its directory or the Router
-root. `interactive_admission_guard_cases` checks the guards: a bearerless call
+admitted chat bearer-required, that a chat whose file was lost or shared still
+starts delegates over HTTP without a header, that re-admission repairs a lost or
+refused token file, and that each refusal names the repair for the file, its
+directory or the Router root. `admitted_chat_session_tools_cases` drives the
+session tools as an admitted chat's own MCP client does, without a header:
+create here and on the other Mac, create and prompt, prompt, both settings
+tools, close and reopen. `admitted_chat_refusal_cases` holds whom that listener
+doesn't believe: a Router session, also after an admit was tried for it, an
+undecided chat, one of an earlier enrollment, every chat before the stored
+admissions are read, a right ID under a wrong endpoint, and a person. `interactive_admission_guard_cases` checks the guards: a bearerless call
 running before admission holds the credential commit until it ends, a retired
 admission service writes and binds nothing, an unreadable `credentials.sqlite`
 keeps every interactive proof refused until a reload succeeds, and a credential
@@ -72,7 +77,9 @@ The operator-socket journey itself, through the lifecycle owner's dispatch into
 the shipping runtime, is the library case
 `collaboration_runtime::message_startup_cases::interactive_admission_startup`;
 it also reads Central's answer to the admitted Cursor chat's direct message and
-its `workspace_list` on `/mcp/workspace`.
+its `workspace_list` on `/mcp/workspace`. Beside it, `admitted_chat_mcp_startup`
+calls every coordination and workspace family of the shipping Host as an
+admitted chat, without a header, before and after a restart.
 The joined approval push case in `interactive_admission_cases::reconciliation`
 observes the Mac's wake receipt on the machine link, its saved session
 credential, and its private bearer file without advancing the fixture clock.

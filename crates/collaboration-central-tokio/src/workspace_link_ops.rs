@@ -15,8 +15,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use central_link_protocol::{
-    DataFrame, LinkFrame, LinkRequest, MachineLinkCloseCode, ReplyPayload, TokenRenewalRefusal,
-    TokenRenewalResult,
+    DataFrame, LinkFrame, LinkRequest, MAC_VOCABULARY_HEADER, MacVocabulary, MachineLinkCloseCode,
+    ReplyPayload, TokenRenewalRefusal, TokenRenewalResult,
 };
 use collaboration_central_core::{
     ApplyingRequestFailure, MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination,
@@ -46,6 +46,7 @@ pub(super) async fn upgrade_link(
         Err(status) => return status.into_response(),
     };
     let token = token.as_str();
+    let vocabulary = mac_vocabulary_from_headers(&headers);
     let Ok(upgrade) = upgrade else {
         return StatusCode::UPGRADE_REQUIRED.into_response();
     };
@@ -115,9 +116,18 @@ pub(super) async fn upgrade_link(
     upgrade
         .on_upgrade(move |socket| async move {
             let _task = task;
-            serve_link(socket, state, runtime, connection, welcome).await;
+            serve_link(socket, state, runtime, connection, welcome, vocabulary).await;
         })
         .into_response()
+}
+
+fn mac_vocabulary_from_headers(headers: &HeaderMap) -> MacVocabulary {
+    let values: Vec<&str> = headers
+        .get_all(MAC_VOCABULARY_HEADER)
+        .iter()
+        .map(|value| value.to_str().unwrap_or("\0"))
+        .collect();
+    MacVocabulary::from_header_values(&values)
 }
 
 /// R40/V32 renewal on the open connection: a renewed connection replaces the

@@ -87,4 +87,12 @@ impl InteractiveSessionBearers for HostInteractiveSessionBearers {
             Err(error) => Err(self.refusal(session, error)),
         }
     }
+
+    fn believe(&self, session: &SessionRef) {
+        self.registry.admit_interactive_chat(session);
+    }
+
+    fn believe_only(&self, sessions: Vec<SessionRef>) {
+        self.registry.replace_admitted_interactive_chats(sessions);
+    }
 }

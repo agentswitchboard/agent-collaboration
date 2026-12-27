@@ -372,7 +372,7 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
     )
     .unwrap();
 
-    // The restarted Host re-binds the intact files and keeps every admitted chat
+    // The restarted Host re-binds the intact files and marks every admitted chat
     // bearer-required, including the two whose files could not be used.
     let restarted_tokens = Arc::new(
         SessionMcpTokenRegistry::with_stdio_token_dir(
@@ -418,43 +418,26 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
         };
         assert_eq!(restarted_tokens.authenticate(token), expected);
     }
-    // Over HTTP, on both endpoints, a bearerless call naming the chat whose file was lost
-    // or the chat whose file was shared is refused before any tool runs.
-    for (chat, path, tool) in [
-        (
-            &lost_id,
-            collaboration_protocol::COORDINATION_MCP_PATH,
-            "wake_list",
-        ),
-        (
-            &shared_id,
-            collaboration_protocol::COORDINATION_MCP_PATH,
-            "wake_list",
-        ),
-        (
-            &lost_id,
-            collaboration_protocol::WORKSPACE_MCP_PATH,
-            "workspace_list",
-        ),
-        (
-            &shared_id,
-            collaboration_protocol::WORKSPACE_MCP_PATH,
-            "workspace_list",
-        ),
+    // Only the command line reads the token files. Over HTTP, the chat whose file was lost and
+    // the chat whose file was shared go on working after the restart, without any header.
+    for (chat, op_id) in [
+        (&lost_chat, "019a0000-0000-7000-8000-000000003203"),
+        (&shared_chat, "019a0000-0000-7000-8000-000000003204"),
     ] {
+        let call = create_call(op_id, mac_a, chat, false);
         let answer = mac_a
             .mcp_call_with_tokens(
                 restarted_tokens.clone(),
-                path,
+                collaboration_protocol::SESSION_MCP_PATH,
                 None,
-                tool,
-                json!({"callerSessionId": chat, "includeArchived": false,
-                    "cursor": {"order": "oldestFirst", "position": null}, "limit": 20}),
+                "conversation_create",
+                call.pointer("/params/arguments").unwrap().clone(),
             )
             .await;
         assert!(
-            answer.to_string().contains("authenticationRequired"),
-            "{path} {tool} naming {chat}: {answer}"
+            answer.get("result").is_some()
+                && answer.pointer("/result/isError") != Some(&json!(true)),
+            "{chat:?}: {answer}"
         );
     }
 

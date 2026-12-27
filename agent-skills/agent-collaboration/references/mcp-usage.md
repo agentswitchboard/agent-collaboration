@@ -1,6 +1,6 @@
 # agent-router MCP usage
 
-Use the authorized operation, selected Router service, current caller identity and exact target supplied by the workflow. For registration, follow the [agent-collaboration guide](../../../docs/agent-guidance/agent-collaboration.md#register-the-router-mcp-endpoint-with-codex).
+Use the authorized operation, selected Router service, current caller identity and exact target supplied by the workflow. For registration, follow the [agent-collaboration guide](../../../docs/agent-guidance/agent-collaboration.md#register-the-router-mcp-endpoints-with-a-client).
 
 ## Choose the MCP endpoint
 
@@ -36,7 +36,7 @@ Find the board context with `workspace_*`, `area_*` and `project_*`. Track work 
 
 1. Verify the discovered service identity against the selected service and any supplied target. Check the provider endpoint for a conversation. Stop on a mismatch, missing capability or denial. Never switch identities, services or transports to bypass a denial.
 2. Read the selected tool's description and input and output schemas. CLI flags do not define MCP arguments. If a Host upgrade leaves the client validating against stale schemas, have the owner reconnect the affected MCP connection.
-3. Resolve the caller with `agent-collaboration whoami --json` and use the schema's attribution fields. Preserve the complete conversation `SessionRef` (service ID, endpoint ID, session ID) or Central recipient pair (enrolled machine ID, session ID). Titles, folders and board roots cannot identify a session.
+3. Resolve the caller with `agent-collaboration whoami --json` and use the schema's attribution fields. An admitted chat is recognized by them alone: `callerSessionId` with its session ID, or `createdBy`, `requestedBy` or `actor` with its whole `SessionRef`. Never add a token to the client's settings. Preserve the complete conversation `SessionRef` (service ID, endpoint ID, session ID) or Central recipient pair (enrolled machine ID, session ID). Titles, folders and board roots cannot identify a session.
 4. Dispatch the authorized operation once. Preserve any created target even if a later prompt fails. If the response is lost or the effect is unknown, inspect the operation or target before another mutation. Never automatically replay it.
 
 ## Observe the outcome

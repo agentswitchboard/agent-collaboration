@@ -35,6 +35,10 @@ mod wake_caller_refusal;
 mod interactive_admission_startup;
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "admitted_chat_mcp_startup_test.rs"]
+mod admitted_chat_mcp_startup;
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[path = "interactive_admission_cli_startup_test.rs"]
 mod interactive_admission_cli_startup;
 

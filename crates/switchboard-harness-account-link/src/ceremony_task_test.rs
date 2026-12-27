@@ -331,7 +331,7 @@ impl Fixture {
         let attempt = self.registration.link.connection();
         if self.traffic.refuse_all {
             self.lane
-                .take_and_settle_next_for_test(attempt, self.clock.clone(), |call| {
+                .settle_next_for_test(attempt, self.clock.clone(), |call| {
                     let key = match call {
                         CentralCall::PublishMachineHarnessSnapshot(r) => {
                             format!("{:?}", r.body.snapshot.harness)

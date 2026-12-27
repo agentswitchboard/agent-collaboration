@@ -9,8 +9,8 @@ use super::call_fixtures::{Pending, org_world, pending};
 use super::governance_test::{approval_id, personal_world};
 use super::test_fixtures::{ALICE, BOT, QUINN, W, World, at, person, tool, workspace};
 use central_link_protocol::mcp_control_plane_rpc::{
-    ConnectorDefaults, ConnectorScope, McpPersonOp, McpPersonRefusal, McpPersonReply,
-    McpToolApprovalDecision,
+    ApprovalListFilter, ConnectorDefaults, ConnectorScope, McpPersonOp, McpPersonRefusal,
+    McpPersonReply, McpToolApprovalDecision,
 };
 use central_storage::StoreFailure;
 use fleet_workspace_access::ActorIdentityPlan;
@@ -370,7 +370,14 @@ INSERT INTO workspace_members(membership_id,workspace_id,person_id,role,state,me
     );
     let plane = world.plane();
     let McpPersonReply::Approvals { approvals, .. } = plane
-        .list_tool_approvals(&person(CARA), None, None, 50)
+        .list_tool_approvals(
+            &person(CARA),
+            None,
+            ApprovalListFilter::Waiting,
+            None,
+            50,
+            at(2),
+        )
         .await
         .unwrap()
     else {
@@ -439,7 +446,8 @@ async fn the_wire_operations_keep_a_personal_approval_to_its_owner() {
     };
     let list = || McpPersonOp::ListMcpToolApprovals {
         workspace_id: None,
-        after: None,
+        filter: ApprovalListFilter::Waiting,
+        cursor: None,
         limit: 50,
     };
     let decide = || McpPersonOp::DecideMcpToolApproval {

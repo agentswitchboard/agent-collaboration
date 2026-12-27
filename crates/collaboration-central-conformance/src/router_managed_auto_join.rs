@@ -189,7 +189,11 @@ pub async fn check_auto_join(
             }),
         }),
     });
-    let (wire, oversized) = encode_central_egress(&frame)?.into_parts();
+    let (wire, oversized) = encode_central_egress(
+        &frame,
+        central_link_protocol::EgressReader::Mac(central_link_protocol::MacVocabulary::CURRENT),
+    )?
+    .into_parts();
     assert_eq!(oversized, None);
     assert!((512 * 256 * 6..=1_048_562).contains(&wire.len()));
     println!("D136 machine-link frame {} bytes", wire.len());

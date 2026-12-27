@@ -51,35 +51,28 @@ async fn assert_hop_one(mac: &MacNode, tokens: Arc<SessionMcpTokenRegistry>, id:
         tokens.authenticate(&token),
         McpTokenAuthOutcome::Authenticated(session.clone())
     );
-    let refused = mac
-        .mcp_call_with_tokens(
-            tokens.clone(),
-            collaboration_protocol::COORDINATION_MCP_PATH,
-            None,
-            "wake_list",
-            json!({"callerSessionId":id}),
-        )
-        .await;
-    assert!(
-        refused.to_string().contains("authenticationRequired"),
-        "{refused}"
-    );
-    let call = create_call("019a0000-0000-7000-8000-000000003711", mac, &session, false);
-    let answer = mac
-        .mcp_call_with_tokens(
-            tokens,
-            collaboration_protocol::SESSION_MCP_PATH,
-            Some(&token),
-            "conversation_create",
-            call.pointer("/params/arguments").unwrap().clone(),
-        )
-        .await;
-    assert!(
-        answer.get("error").is_none()
-            && answer.get("result").is_some()
-            && answer.pointer("/result/isError") != Some(&json!(true)),
-        "{answer}"
-    );
+    // The chat's own MCP client sends no header; the command line sends the token.
+    for (operation_id, bearer) in [
+        ("019a0000-0000-7000-8000-000000003711", Some(token.as_str())),
+        ("019a0000-0000-7000-8000-000000003712", None),
+    ] {
+        let call = create_call(operation_id, mac, &session, false);
+        let answer = mac
+            .mcp_call_with_tokens(
+                tokens.clone(),
+                collaboration_protocol::SESSION_MCP_PATH,
+                bearer,
+                "conversation_create",
+                call.pointer("/params/arguments").unwrap().clone(),
+            )
+            .await;
+        assert!(
+            answer.get("error").is_none()
+                && answer.get("result").is_some()
+                && answer.pointer("/result/isError") != Some(&json!(true)),
+            "{answer}"
+        );
+    }
 }
 
 fn queued_service(mac: &MacNode) -> Arc<InteractiveSessionAdmissionService> {

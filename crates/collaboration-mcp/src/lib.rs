@@ -37,6 +37,8 @@ pub mod request_slot_holder;
 pub mod test_support;
 
 #[cfg(test)]
+mod admitted_chat_http_tests;
+#[cfg(test)]
 mod api_test_harness;
 #[cfg(test)]
 mod approval_tools_http_tests;
@@ -46,6 +48,8 @@ mod carrier_response_loss_http_tests;
 mod codex_conversation_cancel_http_tests;
 #[cfg(test)]
 mod collaboration_api_router_tests;
+#[cfg(test)]
+mod connector_trust_http_tests;
 #[cfg(test)]
 mod mcp_remediation_tests;
 #[cfg(test)]

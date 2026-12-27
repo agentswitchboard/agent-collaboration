@@ -9,6 +9,7 @@ pub mod host_lifecycle;
 pub mod host_plan;
 pub mod host_qualification;
 pub mod json_equality;
+pub mod mcp_boundary_probes;
 pub mod mcp_observation;
 pub mod owned_host;
 pub mod process_identity;

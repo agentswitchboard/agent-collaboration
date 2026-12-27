@@ -326,10 +326,16 @@ async fn actual_mcp_readiness(
     };
     let router = collaboration_mcp::collaboration_api_router(
         &config,
-        CollaborationApiListener::LoopbackTcp {
-            allow_switchboard_ticket: true,
-            address,
-            proxy_authority: allowed,
+        match allowed {
+            Some(proxy_authority) => CollaborationApiListener::ProxiedLoopbackTcp {
+                allow_switchboard_ticket: true,
+                address,
+                proxy_authority,
+            },
+            None => CollaborationApiListener::LoopbackTcp {
+                allow_switchboard_ticket: true,
+                address,
+            },
         },
     );
     let server = tokio::spawn(collaboration_mcp::serve_collaboration_api(

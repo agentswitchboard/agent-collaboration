@@ -28,14 +28,13 @@ use switchboard_connector_relay::{
 use tokio_util::sync::CancellationToken;
 
 use super::session_read_http::{payload_too_large, transport_refusal};
-use crate::{ProxyAuthority, session_read_admission::VerifiedHttpCaller};
+use crate::session_read_admission::VerifiedHttpCaller;
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
 #[derive(Clone)]
 pub(crate) struct ConnectorEndpoint {
     relay: ConnectorRelay,
-    proxy_authority: Option<ProxyAuthority>,
     max_request_body_bytes: usize,
     shutdown: CancellationToken,
     running: RunningCalls,
@@ -44,33 +43,25 @@ pub(crate) struct ConnectorEndpoint {
 impl ConnectorEndpoint {
     pub(crate) fn new(
         relay: ConnectorRelay,
-        proxy_authority: Option<ProxyAuthority>,
         max_request_body_bytes: usize,
         shutdown: CancellationToken,
     ) -> Self {
         Self {
             relay,
-            proxy_authority,
             max_request_body_bytes,
             shutdown,
             running: RunningCalls::default(),
         }
     }
+}
 
-    /// A Tailscale proxy reaches this same listener. It keeps the host its client named and
-    /// says for whom it forwards.
-    fn came_through_a_proxy(&self, headers: &HeaderMap) -> bool {
-        headers.contains_key(FORWARDED_FOR)
-            || headers
-                .keys()
-                .any(|name| name.as_str().starts_with("tailscale-"))
-            || self.proxy_authority.as_ref().is_some_and(|authority| {
-                headers.get(header::HOST).is_some_and(|host| {
-                    host.as_bytes()
-                        .eq_ignore_ascii_case(authority.authority().as_bytes())
-                })
-            })
-    }
+/// Other devices' calls have a listener of their own, which serves no connectors. A proxy that
+/// was pointed at this Mac's own listener by hand still says for whom it forwards.
+fn came_through_a_proxy(headers: &HeaderMap) -> bool {
+    headers.contains_key(FORWARDED_FOR)
+        || headers
+            .keys()
+            .any(|name| name.as_str().starts_with("tailscale-"))
 }
 
 /// Answers connector requests of a session that its own bearer names, and of nobody else.
@@ -79,7 +70,7 @@ pub(crate) async fn serve_connectors(
     request: Request,
     next: Next,
 ) -> Response {
-    if endpoint.came_through_a_proxy(request.headers()) {
+    if came_through_a_proxy(request.headers()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(caller) = request
