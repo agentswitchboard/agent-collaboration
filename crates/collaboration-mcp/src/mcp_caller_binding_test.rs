@@ -133,9 +133,9 @@ async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordinat
     assert_eq!(detail["stage"], "authentication");
     assert_eq!(detail["effect"], "none");
     let guidance = detail["message"].as_str().unwrap();
-    assert!(guidance.starts_with("session requires a Hop 1 bearer token"));
+    // The Router started this session, so the refusal names the server that sends its token.
     assert!(
-        guidance.contains("sends the token its MCP configuration already holds"),
+        guidance.ends_with("Use the same tool of `router-coordination`."),
         "{guidance}"
     );
     assert!(!guidance.contains("agent-collaboration"), "{guidance}");
@@ -167,9 +167,9 @@ async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordinat
     assert_eq!(detail["stage"], "authentication");
     assert_eq!(detail["effect"], "none");
     let guidance = detail["message"].as_str().unwrap();
-    assert!(guidance.starts_with("session requires a Hop 1 bearer token"));
+    // The Router started this session, so the refusal names the server that sends its token.
     assert!(
-        guidance.contains("sends the token its MCP configuration already holds"),
+        guidance.ends_with("Use the same tool of `router-workspace`."),
         "{guidance}"
     );
     assert!(!guidance.contains("agent-collaboration"), "{guidance}");
