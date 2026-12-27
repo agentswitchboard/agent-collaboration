@@ -9,8 +9,8 @@
 Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must load
 `AGENTS.md`, [REVIEW.md](REVIEW.md),
 [review-codex-router/SKILL.md](.agents/skills/review-codex-router/SKILL.md), and the matching
-references that `REVIEW.md` routes to, at the policy revision defined in
-[Where the rules are read from](REVIEW.md#where-the-rules-are-read-from).
+references that `REVIEW.md` routes to, at the policy revision (the destination branch's commit
+before the change's own commits; see [Where the rules are read from](REVIEW.md#where-the-rules-are-read-from)).
 
 - Read [VERIFICATION.md](VERIFICATION.md) to match changed paths to mandatory
   verification checks and their recipes in
