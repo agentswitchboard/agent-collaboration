@@ -59,7 +59,6 @@ async fn run_one_hegel_case(
 ) {
     const ENDINGS: usize = 128;
     const NOTICES: usize = 4;
-    const MAX_STEPS: usize = 40_000;
 
     let store = Arc::new(CompositionStore::open().await);
     let machine = store.machine().await;
@@ -171,7 +170,7 @@ async fn run_one_hegel_case(
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
-            let tasks = vec![tokio::task::spawn_local(delivery.offer_all(burst_offers))];
+            transport.spawn_driver_task(delivery.offer_all(burst_offers));
             let mut sockets = vec![first_socket];
             let mut answered_endings = 0_usize;
             let mut answered_before_drop = BTreeSet::new();
@@ -182,12 +181,8 @@ async fn run_one_hegel_case(
             let mut pick_cursor = 0_usize;
             let mut fault_cursor = 0_usize;
             let mut notice_cursor = 0_usize;
-            let mut terminated = false;
 
-            for _step in 0..MAX_STEPS {
-                for _ in 0..4 {
-                    tokio::task::yield_now().await;
-                }
+            loop {
                 while notice_cursor < notice_at.len()
                     && usize::from(notice_at[notice_cursor]) <= answered_endings
                 {
@@ -215,6 +210,11 @@ async fn run_one_hegel_case(
                         true,
                     ));
                 }
+
+                let notified = transport.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+
                 if transport.in_flight_len() > 0 {
                     let pick = usize::from(answer_picks[pick_cursor % answer_picks.len()]);
                     pick_cursor += 1;
@@ -265,13 +265,6 @@ async fn run_one_hegel_case(
                     continue;
                 }
                 if transport.open_retry_waits() > 0 {
-                    // Let all ready tasks settle before advancing the 1 s retry pause.
-                    for _ in 0..16 {
-                        tokio::task::yield_now().await;
-                    }
-                    if transport.in_flight_len() > 0 {
-                        continue;
-                    }
                     if transport.release_retry_waits() > 0 {
                         pass2_started = true;
                         transactions.disarm_failure();
@@ -279,18 +272,7 @@ async fn run_one_hegel_case(
                     }
                     continue;
                 }
-                // Idle point: yield once more to let any ready task progress, then check the
-                // core invariant: while an ending is owed and the socket is alive, something
-                // MUST be under way (in-flight call, active run/mark, open retry pause, or task).
-                for _ in 0..16 {
-                    tokio::task::yield_now().await;
-                }
-                if transport.in_flight_len() > 0 || transport.open_retry_waits() > 0 {
-                    continue;
-                }
-                let tasks_done = tasks.iter().all(tokio::task::JoinHandle::is_finished)
-                    && transport.all_socket_tasks_finished();
-                if tasks_done {
+                if transport.all_tasks_finished() {
                     let owed = store
                         .count(
                             "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='owed'",
@@ -309,17 +291,11 @@ async fn run_one_hegel_case(
                         owed, 0,
                         "executor became idle with {owed} endings still owed"
                     );
-                    terminated = true;
                     break;
                 }
+                notified.await;
             }
-            assert!(
-                terminated,
-                "delivery and recovery did not finish within {MAX_STEPS} steps"
-            );
-            for handle in tasks {
-                handle.await.unwrap();
-            }
+            transport.join_driver_tasks().await;
             transport.join_socket_tasks().await;
             for socket in &sockets {
                 assert!(
@@ -553,29 +529,75 @@ fn peer_connection_drop_does_not_abort_first_sockets_recovery_run() {
                 transport.saturate_with_dummy(sat_id);
 
                 // Connection H runs a reclaim/drop on P that frees one slot, then H's task ends
-                // and is immediately dropped/aborted while P's recovery run keeps going on P!
+                // and is immediately dropped/aborted while P's recovery run keeps going on P.
+                // Hold the other 95 guards until P's first pass admits 1 ending and meets "full"
+                // on the rest, then answer that ending with HolderNotReady so the pass delivers
+                // nothing and enters the 1 s retry pause when the remaining guards release.
+                transport.saw_saturation.store(false, Ordering::SeqCst);
+                let (freed_tx, freed_rx) = tokio::sync::oneshot::channel();
                 let peer_transport = Arc::clone(&transport);
                 let first_guard = guards.remove(0);
                 let peer_h_task = tokio::task::spawn_local(async move {
                     drop(first_guard);
-                    // Simulate connection H carrying more work that gets aborted immediately.
+                    let _ = freed_tx.send(());
                     let _ = peer_transport.in_flight_len();
                     std::future::pending::<()>().await;
                 });
-                tokio::task::yield_now().await;
+                freed_rx.await.unwrap();
                 peer_h_task.abort();
                 let _ = peer_h_task.await;
-                // Release remaining dummy guards so all 120 real endings can drain cleanly.
-                drop(guards);
 
-                let mut seen = BTreeSet::new();
-                for _ in 0..20_000 {
-                    tokio::task::yield_now().await;
-                    if let Some(id) = transport.answer_random(0) {
-                        assert!(seen.insert(id));
-                    } else if transport.all_socket_tasks_finished() {
+                loop {
+                    let notified = transport.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if transport.in_flight_len() > 0
+                        && transport.saw_saturation.load(Ordering::SeqCst)
+                    {
                         break;
                     }
+                    notified.await;
+                }
+                let (received, mode) =
+                    transport.answer_random_with_mode(0, |_| MacAnswerMode::HolderNotReady);
+                assert!(received.is_none());
+                assert_eq!(mode, Some(MacAnswerMode::HolderNotReady));
+
+                // Release remaining dummy guards: marks recovery_due on P's active run while the
+                // zero-delivery full pass finishes and enters wait_for_retry.
+                drop(guards);
+                loop {
+                    let notified = transport.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if transport.open_retry_waits() > 0 {
+                        break;
+                    }
+                    assert!(
+                        !transport.all_socket_tasks_finished(),
+                        "recovery ended without pausing after a zero-delivery full pass"
+                    );
+                    notified.await;
+                }
+                assert_eq!(transport.release_retry_waits(), 1);
+
+                let mut seen = BTreeSet::new();
+                loop {
+                    let notified = transport.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if let Some(id) = transport.answer_random(0) {
+                        assert!(seen.insert(id));
+                        continue;
+                    }
+                    if transport.open_retry_waits() > 0 {
+                        let _ = transport.release_retry_waits();
+                        continue;
+                    }
+                    if transport.all_socket_tasks_finished() {
+                        break;
+                    }
+                    notified.await;
                 }
                 transport.join_socket_tasks().await;
                 assert_eq!(seen, expected);
@@ -688,16 +710,38 @@ fn dropped_attempt_freeing_last_place_starts_recovery_and_delivers_rest() {
                 // start recovery on the socket's task list, and releasing the rest delivers all 40.
                 let last_guard = guards.pop().unwrap();
                 drop(last_guard);
+                loop {
+                    let notified = transport.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if transport.in_flight_len() > 0 {
+                        break;
+                    }
+                    assert!(
+                        !transport.all_socket_tasks_finished(),
+                        "dropping the last guard ended recovery without offering an ending"
+                    );
+                    notified.await;
+                }
                 drop(guards);
 
                 let mut seen = BTreeSet::new();
-                for _ in 0..20_000 {
-                    tokio::task::yield_now().await;
+                loop {
+                    let notified = transport.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
                     if let Some(id) = transport.answer_random(0) {
                         assert!(seen.insert(id));
-                    } else if transport.all_socket_tasks_finished() {
+                        continue;
+                    }
+                    if transport.open_retry_waits() > 0 {
+                        let _ = transport.release_retry_waits();
+                        continue;
+                    }
+                    if transport.all_socket_tasks_finished() {
                         break;
                     }
+                    notified.await;
                 }
                 transport.join_socket_tasks().await;
                 assert_eq!(seen, expected);

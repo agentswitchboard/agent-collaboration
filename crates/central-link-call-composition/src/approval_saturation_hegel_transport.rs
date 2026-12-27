@@ -24,7 +24,7 @@ use fleet_approvals::{
     ApprovalSession, CommittedApprovalNotice,
 };
 use fleet_rpc::{CallFailure, Envelope};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 use crate::{
@@ -151,6 +151,18 @@ pub(super) enum MacAnswerMode {
     Silent,
 }
 
+struct TaskDoneGuard {
+    active_tasks: Arc<AtomicUsize>,
+    events: Arc<Notify>,
+}
+
+impl Drop for TaskDoneGuard {
+    fn drop(&mut self) {
+        self.active_tasks.fetch_sub(1, Ordering::SeqCst);
+        self.events.notify_one();
+    }
+}
+
 pub(super) struct HegelLedgerTransport {
     machine: ValidatedMachineConnection,
     run: RouterRunId,
@@ -159,6 +171,10 @@ pub(super) struct HegelLedgerTransport {
     settled_endings: Mutex<std::collections::BTreeSet<ApprovalRequestId>>,
     retry_waits: Mutex<Vec<oneshot::Sender<()>>>,
     socket_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    driver_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    active_socket_tasks: Arc<AtomicUsize>,
+    active_driver_tasks: Arc<AtomicUsize>,
+    events: Arc<Notify>,
     pub(super) delivery: OnceLock<ApprovalDelivery<FaultyStoreTx>>,
     pub(super) saw_saturation: AtomicBool,
     pub(super) saw_typed_call_cap: AtomicBool,
@@ -175,11 +191,23 @@ impl HegelLedgerTransport {
             settled_endings: Mutex::new(std::collections::BTreeSet::new()),
             retry_waits: Mutex::new(Vec::new()),
             socket_tasks: Mutex::new(Vec::new()),
+            driver_tasks: Mutex::new(Vec::new()),
+            active_socket_tasks: Arc::new(AtomicUsize::new(0)),
+            active_driver_tasks: Arc::new(AtomicUsize::new(0)),
+            events: Arc::new(Notify::new()),
             delivery: OnceLock::new(),
             saw_saturation: AtomicBool::new(false),
             saw_typed_call_cap: AtomicBool::new(false),
             saw_deferred_recovery: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.events.notified()
+    }
+
+    fn notify_event(&self) {
+        self.events.notify_one();
     }
 
     pub(super) fn current_rounds(&self) -> Option<Arc<SocketApprovalRounds>> {
@@ -236,8 +264,32 @@ impl HegelLedgerTransport {
     }
 
     pub(super) fn spawn_socket_task(&self, fut: impl Future<Output = ()> + 'static) {
-        let handle = tokio::task::spawn_local(fut);
+        self.active_socket_tasks.fetch_add(1, Ordering::SeqCst);
+        let guard = TaskDoneGuard {
+            active_tasks: Arc::clone(&self.active_socket_tasks),
+            events: Arc::clone(&self.events),
+        };
+        let handle = tokio::task::spawn_local(async move {
+            let _guard = guard;
+            fut.await;
+        });
         self.socket_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handle);
+    }
+
+    pub(super) fn spawn_driver_task(&self, fut: impl Future<Output = ()> + 'static) {
+        self.active_driver_tasks.fetch_add(1, Ordering::SeqCst);
+        let guard = TaskDoneGuard {
+            active_tasks: Arc::clone(&self.active_driver_tasks),
+            events: Arc::clone(&self.events),
+        };
+        let handle = tokio::task::spawn_local(async move {
+            let _guard = guard;
+            fut.await;
+        });
+        self.driver_tasks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(handle);
@@ -289,20 +341,38 @@ impl HegelLedgerTransport {
         };
         let machine = self.machine.clone();
         let run = self.run.clone();
-        let handle = tokio::task::spawn_local(delivery.recover_round(machine, Some(run), true));
-        self.socket_tasks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(handle);
+        self.spawn_socket_task(delivery.recover_round(machine, Some(run), true));
     }
 
     pub(super) fn all_socket_tasks_finished(&self) -> bool {
+        if self.active_socket_tasks.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
         let mut tasks = self
             .socket_tasks
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         tasks.retain(|handle| !handle.is_finished());
         tasks.is_empty()
+    }
+
+    pub(super) fn all_tasks_finished(&self) -> bool {
+        if self.active_driver_tasks.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        self.all_socket_tasks_finished()
+    }
+
+    pub(super) async fn join_driver_tasks(&self) {
+        let tasks = std::mem::take(
+            &mut *self
+                .driver_tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for handle in tasks {
+            handle.await.unwrap();
+        }
     }
 
     pub(super) async fn join_socket_tasks(&self) {
@@ -507,6 +577,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(tx);
+        self.0.notify_event();
         Box::pin(async move {
             let _ = rx.await;
         })
@@ -530,6 +601,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                 Ok(()) => Ok(live.rounds.clone()),
                 Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated) => {
                     inner.saw_saturation.store(true, Ordering::SeqCst);
+                    inner.notify_event();
                     Err(ApprovalMacCallSkip::LedgerFull)
                 }
                 Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => {
@@ -555,6 +627,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             if queue.len() >= MAX_PENDING_TYPED_CALLS {
                 drop(queue);
                 inner.saw_typed_call_cap.store(true, Ordering::SeqCst);
+                inner.notify_event();
                 attempt_guard.finish(ApprovalAttemptEnd::Deferred);
                 return Box::pin(async {
                     Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::LedgerFull))
@@ -562,6 +635,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             }
             queue.push(PendingMacCall::Notice { reply: tx });
         }
+        inner.notify_event();
         Box::pin(async move {
             let outcome = match rx.await {
                 Ok(result) => result,
@@ -600,6 +674,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                 Ok(()) => Ok(live.rounds.clone()),
                 Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated) => {
                     inner.saw_saturation.store(true, Ordering::SeqCst);
+                    inner.notify_event();
                     Err(ApprovalMacCallSkip::LedgerFull)
                 }
                 Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => {
@@ -643,6 +718,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                     if queue.len() >= MAX_PENDING_TYPED_CALLS {
                         drop(queue);
                         send_inner.saw_typed_call_cap.store(true, Ordering::SeqCst);
+                        send_inner.notify_event();
                         return Box::pin(async { Ok(EndingSendOutcome::LedgerFull) })
                             as Pin<
                                 Box<
@@ -657,6 +733,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                         reply: tx,
                     });
                 }
+                send_inner.notify_event();
                 Box::pin(async move {
                     match rx.await {
                         Ok(outcome) => outcome,
