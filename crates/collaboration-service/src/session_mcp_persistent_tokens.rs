@@ -8,8 +8,9 @@
 //! the file's lifetime belongs to admission.
 //!
 //! An admitted session is marked bearer-required before its token is bound and stays
-//! marked even when its token file is missing or refused, so a bearerless call naming it
-//! is refused instead of falling back to the session's stored Central credential.
+//! marked even when its token file is missing or refused, so a call nobody has proven is
+//! refused instead of falling back to the session's stored Central credential. Whom an MCP
+//! call may name without a token is the separate set in [`super::admitted_chats`].
 
 use std::{
     io,
@@ -21,7 +22,8 @@ use collaboration_protocol::{SessionId, SessionRef};
 use interactive_session_token_file::{InteractiveSessionTokenFiles, TokenFileError};
 
 use super::{
-    RegistryState, SessionMcpTokenRegistry, TokenEntry, generate_bearer_token, token_digest,
+    RegistryState, SessionMcpTokenRegistry, TokenEntry, TokenHolder, generate_bearer_token,
+    token_digest,
 };
 
 /// Whether admission found a usable token already on disk or wrote a new one.
@@ -156,7 +158,7 @@ impl SessionMcpTokenRegistry {
             Some(_) => return Err(PersistentTokenError::BoundToAnotherSession),
             None => {}
         }
-        state.install_bound(digest, session, None, None);
+        state.install_bound(digest, session, None, None, TokenHolder::InteractiveChat);
         Ok(())
     }
 }

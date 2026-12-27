@@ -228,6 +228,37 @@ async fn all_http_tool_catalogs_serve_re2_schemas_only_for_the_exact_query() {
     assert_eq!(get.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
+#[tokio::test]
+async fn antigravity_gets_schemas_it_can_read_without_asking_and_other_clients_the_usual_form() {
+    let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
+    let list = list_tools();
+    for endpoint in McpEndpoint::WITH_ROUTER_TOOLS {
+        let agent = |name: &str| [("user-agent", name.to_owned())];
+        let antigravity =
+            response_json(rig.post(endpoint, &list, &agent("antigravity-client/1.6.4"))).await;
+        let inspected = antigravity["result"]["tools"]
+            .as_array()
+            .expect("Antigravity tools")
+            .iter()
+            .map(|tool| {
+                assert_re2_patterns(&tool["inputSchema"])
+                    + assert_re2_patterns(&tool["outputSchema"])
+            })
+            .sum::<usize>();
+        assert!(inspected > 0, "{endpoint:?} must have validated patterns");
+
+        let usual = response_text(rig.post(endpoint, &list, &[])).await;
+        assert!(usual.contains(r"\\u"), "{endpoint:?} usual form");
+        for other in ["claude-code/2.1.358", "my-antigravity-client/1"] {
+            assert_eq!(
+                usual,
+                response_text(rig.post(endpoint, &list, &agent(other))).await,
+                "{endpoint:?} {other}"
+            );
+        }
+    }
+}
+
 const DATA_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
 
 #[test]

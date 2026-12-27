@@ -16,14 +16,14 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let authenticated = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_settings_caller(
-            self.owner_socket,
+            self.trust.is_owner_socket(),
             &authenticated,
             self.mcp_token_authenticator.as_deref(),
             &request.actor,
         ) {
             return *refused;
         }
-        let transport = if self.owner_socket {
+        let transport = if self.trust.is_owner_socket() {
             collaboration_contracts::SettingsTransportAuthority::OwnerSocket
         } else {
             collaboration_contracts::SettingsTransportAuthority::ModelTcp
@@ -45,14 +45,14 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let authenticated = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_settings_caller(
-            self.owner_socket,
+            self.trust.is_owner_socket(),
             &authenticated,
             self.mcp_token_authenticator.as_deref(),
             &request.actor,
         ) {
             return *refused;
         }
-        let transport = if self.owner_socket {
+        let transport = if self.trust.is_owner_socket() {
             collaboration_contracts::SettingsTransportAuthority::OwnerSocket
         } else {
             collaboration_contracts::SettingsTransportAuthority::ModelTcp
@@ -101,7 +101,7 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let caller = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_session_control_caller(
-            self.owner_socket,
+            self.trust.is_owner_socket(),
             &caller,
             &request.requested_by,
             &request.operation_id,
@@ -125,7 +125,7 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         let caller = super::caller_auth::authenticated_caller(&context);
         if let Err(refused) = super::caller_auth::enforce_session_control_caller(
-            self.owner_socket,
+            self.trust.is_owner_socket(),
             &caller,
             &request.requested_by,
             &request.operation_id,

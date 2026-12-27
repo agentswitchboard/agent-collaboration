@@ -124,6 +124,7 @@ pub(super) struct MacNode {
 struct MacStartOptions<'a> {
     service_folder: &'a str,
     admission_push: Option<Arc<SessionAdmissionPushWake>>,
+    drop_vocabulary_header: bool,
 }
 
 impl MacNode {
@@ -139,6 +140,7 @@ impl MacNode {
         let MacStartOptions {
             service_folder,
             admission_push,
+            drop_vocabulary_header,
         } = options;
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
@@ -218,7 +220,11 @@ impl MacNode {
             .unwrap(),
         );
 
-        let wire = WireTap::start(&central.origin()).await;
+        let wire = if drop_vocabulary_header {
+            WireTap::start_dropping_vocabulary_header(&central.origin()).await
+        } else {
+            WireTap::start(&central.origin()).await
+        };
         let dial = DialAddress::test_loopback(
             &wire.dial_url(&central.url(central.organization_id.as_str())),
         )
@@ -379,7 +385,6 @@ impl MacNode {
             CollaborationApiListener::LoopbackTcp {
                 allow_switchboard_ticket: true,
                 address: mcp_addr,
-                proxy_authority: None,
             },
         );
         let api_task = tokio::spawn(serve_collaboration_api(
@@ -524,21 +529,26 @@ impl TwoMacRemoteCreateStack {
     pub(super) async fn start() -> Self {
         // The in-process client receives its bearer directly. Keep the real
         // control socket below SUN_LEN even with a long temporary root.
-        Self::start_with_options("api", None).await
+        Self::start_with_options("api", None, false).await
+    }
+
+    pub(super) async fn start_without_mac_vocabulary_header() -> Self {
+        Self::start_with_options("api", None, true).await
     }
 
     pub(super) async fn start_for_cli() -> Self {
         // The compiled client discovers tokens only beside this exact directory.
-        Self::start_with_options("agent-communication", None).await
+        Self::start_with_options("agent-communication", None, false).await
     }
 
     pub(super) async fn start_with_admission_push(wake: Arc<SessionAdmissionPushWake>) -> Self {
-        Self::start_with_options("api", Some(wake)).await
+        Self::start_with_options("api", Some(wake), false).await
     }
 
     async fn start_with_options(
         service_folder: &str,
         admission_push: Option<Arc<SessionAdmissionPushWake>>,
+        drop_mac_a_vocabulary_header: bool,
     ) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
         let central = start_session_link_fixture(clock.clone()).await.unwrap();
@@ -590,6 +600,7 @@ impl TwoMacRemoteCreateStack {
             MacStartOptions {
                 service_folder,
                 admission_push,
+                drop_vocabulary_header: drop_mac_a_vocabulary_header,
             },
         )
         .await;
@@ -603,6 +614,7 @@ impl TwoMacRemoteCreateStack {
             MacStartOptions {
                 service_folder,
                 admission_push: None,
+                drop_vocabulary_header: false,
             },
         )
         .await;

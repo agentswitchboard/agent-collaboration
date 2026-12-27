@@ -11,7 +11,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use central_link_protocol::MachineTokenText;
+use central_link_protocol::{MAC_VOCABULARY_HEADER, MacVocabulary, MachineTokenText};
 use futures_util::future::try_join;
 use http_body_util::Empty;
 use hyper::{
@@ -165,6 +165,7 @@ impl DialAddress {
         let request = Request::get(request_target.as_str())
             .header(HOST, authority.as_str())
             .header(AUTHORIZATION, value)
+            .header(MAC_VOCABULARY_HEADER, MacVocabulary::CURRENT.header_value())
             .header(CONNECTION, "Upgrade")
             .header(UPGRADE, "websocket")
             .header(SEC_WEBSOCKET_KEY, websocket_key.as_str())

@@ -414,11 +414,14 @@ fn keep_warm_reply(
         }
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::AuthorityLapsed { .. })
         | CentralWorkOutcome::RefusedByLink(_) => Err(KeepWarmToolRefusal::NoCentralLink {}),
+        CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => {
+            Err(KeepWarmToolRefusal::CentralBusy {})
+        }
         CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame)
         | CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame) => {
             Err(KeepWarmToolRefusal::UnexpectedReply {})
         }
-        CentralWorkOutcome::NotReached(_)
+        CentralWorkOutcome::NotReached(CallNotReached::Ended(_))
         | CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::UnknownCall
             | LinkCallRefusal::WrongTarget
@@ -441,3 +444,7 @@ fn keep_warm_reply(
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "keep_warm_tool_port_test.rs"]
+mod tests;
