@@ -353,7 +353,13 @@ async fn saved_program_routes_only_to_its_own_awake_harness_and_skips_unreadable
             Err(NoticeDeferred::UnprovedRecipient),
         ),
         (
-            Err(()),
+            Err(crate::saved_session_program::SavedProgramLookupError::StoreUnreadable),
+            Ok(None),
+            vec!["acp", "codex"],
+            Err(NoticeDeferred::UnprovedRecipient),
+        ),
+        (
+            Err(crate::saved_session_program::SavedProgramLookupError::CorruptRow),
             Ok(None),
             vec!["acp", "codex"],
             Err(NoticeDeferred::UnprovedRecipient),
@@ -422,7 +428,7 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_and_logs_trans
     let lookup_broken = |flag: Arc<AtomicBool>| -> SavedProgramLookup {
         Arc::new(move |_: MailSessionRef| {
             let answer = if flag.load(Ordering::Acquire) {
-                Err(())
+                Err(crate::saved_session_program::SavedProgramLookupError::StoreUnreadable)
             } else {
                 Ok(None)
             };
@@ -484,4 +490,44 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_and_logs_trans
     let after_recover = captured.0.lock().unwrap().clone();
     assert_eq!(after_recover.len(), before_claude + 2, "{after_recover:?}");
     assert_eq!(after_recover[before_claude + 1].0, tracing::Level::INFO);
+
+    // 3. One corrupt row alternating with readable rows logs once without flapping.
+    let corrupt_flag = Arc::new(AtomicBool::new(true));
+    let corrupt_lookup: SavedProgramLookup = {
+        let corrupt_flag = corrupt_flag.clone();
+        Arc::new(move |_: MailSessionRef| {
+            let answer = if corrupt_flag.load(Ordering::Acquire) {
+                Err(crate::saved_session_program::SavedProgramLookupError::CorruptRow)
+            } else {
+                Ok(None)
+            };
+            Box::pin(std::future::ready(answer))
+        })
+    };
+    let corrupt_tiers = Tiers::new();
+    let corrupt_port = CompositeManagedNoticePort::new(
+        Some(corrupt_tiers.tier("acp", Err(NoticeDeferred::NotOpen))),
+        corrupt_tiers.tier("codex", Ok(())),
+        corrupt_tiers.tier("claude", Ok(())),
+    )
+    .with_saved_program(corrupt_lookup);
+    let before_corrupt = captured.0.lock().unwrap().len();
+    for is_corrupt in [true, false, true, false, true] {
+        corrupt_flag.store(is_corrupt, Ordering::Release);
+        assert!(hand_over(&corrupt_port).await.is_ok());
+    }
+    let after_corrupt = captured.0.lock().unwrap().clone();
+    assert_eq!(
+        after_corrupt.len(),
+        before_corrupt + 1,
+        "one corrupt row beside good rows must log once without flapping: {after_corrupt:?}"
+    );
+    assert_eq!(after_corrupt[before_corrupt].0, tracing::Level::WARN);
+    assert!(
+        after_corrupt[before_corrupt]
+            .1
+            .contains("failure=\"corrupt_saved_program\""),
+        "{}",
+        after_corrupt[before_corrupt].1
+    );
 }

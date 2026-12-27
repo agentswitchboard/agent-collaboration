@@ -6,8 +6,12 @@
 use std::sync::{Arc, OnceLock};
 
 use futures_util::future::BoxFuture;
-use switchboard_credentials_store::{CredentialsStore, StoredCredentialHarness};
+use switchboard_credentials_store::{
+    CredentialsStore, SessionCredentialStoreError, StoredCredentialHarness,
+};
 use workspace_ids::{CentralSessionId, SessionRef};
+
+use crate::recipient_inventory_readability::InventoryReadabilityLog;
 
 /// `credentials.sqlite`, installed once the Host opens it.
 pub(crate) type NoticeCredentials = Arc<OnceLock<Arc<tokio::sync::Mutex<CredentialsStore>>>>;
@@ -26,11 +30,60 @@ pub(crate) type CentralTargetLookup = Arc<
         + Sync,
 >;
 
+/// Why reading a session's saved program from `credentials.sqlite` failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SavedProgramLookupError {
+    /// The credentials store is not ready or could not be queried.
+    StoreUnreadable,
+    /// One stored credential row could not be decoded; the store itself is readable.
+    CorruptRow,
+}
+
 pub(crate) type SavedProgramLookup = Arc<
-    dyn Fn(SessionRef) -> BoxFuture<'static, Result<Option<StoredCredentialHarness>, ()>>
+    dyn Fn(
+            SessionRef,
+        )
+            -> BoxFuture<'static, Result<Option<StoredCredentialHarness>, SavedProgramLookupError>>
         + Send
         + Sync,
 >;
+
+/// Tracks store-level readability separately from single corrupt credential rows so a
+/// damaged row beside readable rows never flaps the log on every mark.
+pub(crate) struct SavedProgramReadability {
+    store: InventoryReadabilityLog,
+    corrupt_row: InventoryReadabilityLog,
+}
+
+impl SavedProgramReadability {
+    pub(crate) const fn new() -> Self {
+        Self {
+            store: InventoryReadabilityLog::new("saved_session_program"),
+            corrupt_row: InventoryReadabilityLog::new("saved_session_program"),
+        }
+    }
+
+    pub(crate) fn record_outcome(
+        &self,
+        result: Result<Option<StoredCredentialHarness>, SavedProgramLookupError>,
+    ) -> Option<StoredCredentialHarness> {
+        match result {
+            Ok(program) => {
+                self.store.record_readable();
+                program
+            }
+            Err(SavedProgramLookupError::CorruptRow) => {
+                self.store.record_readable();
+                self.corrupt_row.record_unreadable("corrupt_saved_program");
+                None
+            }
+            Err(SavedProgramLookupError::StoreUnreadable) => {
+                self.store.record_unreadable("saved_program_unreadable");
+                None
+            }
+        }
+    }
+}
 
 /// Which awake delivery tiers a message notice or wake should ask, in order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,13 +136,24 @@ pub(crate) fn lookup_saved_program(credentials: NoticeCredentials) -> SavedProgr
     Arc::new(move |target| {
         let slot = credentials.clone();
         Box::pin(async move {
-            let store = slot.get().ok_or(())?;
+            let store = slot.get().ok_or(SavedProgramLookupError::StoreUnreadable)?;
             let row = store
                 .lock()
                 .await
                 .lookup_session_credential_by_agent_session_id(&target.session_id)
                 .await
-                .map_err(|_| ())?;
+                .map_err(|error| match error {
+                    SessionCredentialStoreError::InvalidRecord => {
+                        SavedProgramLookupError::CorruptRow
+                    }
+                    SessionCredentialStoreError::Collision
+                    | SessionCredentialStoreError::StaleAttachmentGeneration { .. }
+                    | SessionCredentialStoreError::TransitionConflict
+                    | SessionCredentialStoreError::NotFound
+                    | SessionCredentialStoreError::Database(_) => {
+                        SavedProgramLookupError::StoreUnreadable
+                    }
+                })?;
             Ok(row
                 .filter(|r| r.machine_id == target.machine_id)
                 .map(|r| r.agent_program))

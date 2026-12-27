@@ -153,15 +153,26 @@ async fn dead_app_server_alternating_known_and_unknown_sessions_logs_only_once()
 }
 
 #[tokio::test]
-async fn hung_codex_app_server_dropped_at_deadline_logs_no_answer_in_time_once_and_recovers() {
+async fn hung_codex_app_server_timed_out_by_directory_logs_no_answer_in_time_once_and_recovers() {
     use codex_native_integration::{NativePayloadSchemas, NativeSchemaBundle};
     use futures_util::{SinkExt as _, StreamExt as _};
     use router_clock::{ManualClock, RuntimeClock as _};
     use serde_json::{Value, json};
     use std::time::Duration;
+    use switchboard_message_custody::recipient_sessions::{
+        CombinedRecipientSessionDirectory, InventoryRead, RecipientSessionAnswer,
+        RecipientSessionDirectory as _, RecipientSessionSources,
+    };
     use tokio::net::UnixListener;
     use tokio_tungstenite::tungstenite::Message;
     use tracing_subscriber::layer::SubscriberExt;
+
+    struct EmptyInventory;
+    impl SessionInventory for EmptyInventory {
+        fn lookup_session<'lookup>(&'lookup self, _: &'lookup SessionId) -> InventoryRead<'lookup> {
+            Box::pin(std::future::ready(SessionInventoryAnswer::Complete(0)))
+        }
+    }
 
     let root = tempfile::tempdir().unwrap();
     let socket_path = root.path().join("native.sock");
@@ -204,18 +215,26 @@ async fn hung_codex_app_server_dropped_at_deadline_logs_no_answer_in_time_once_a
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
 
-    let inventory = CodexSessionInventory::new(
+    let inventory = Arc::new(CodexSessionInventory::new(
         root.path().to_owned(),
         Arc::new(UnmaterializedThreadHolder::new()),
         gate,
-    );
+    ));
+    let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+        codex: inventory,
+        managed_providers: Arc::new(EmptyInventory),
+        claude_terminal: Arc::new(EmptyInventory),
+        antigravity_cli: Arc::new(EmptyInventory),
+    });
     let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
     let target: SessionId = "019f0000-0000-7000-8000-00000000c0de".parse().unwrap();
 
-    // One mock server accepts two hung lookups (dropped at deadline) followed by one clean answer.
+    // Attempt 1: caller drops before deadline (no warning).
+    // Attempts 2 & 3: directory times out (1 WARN "no_answer_in_time").
+    // Attempt 4: Codex answers cleanly (1 INFO "readable again").
     let (list_seen_tx, mut list_seen_rx) = tokio::sync::watch::channel(0usize);
     let server = tokio::spawn(async move {
-        for attempt in 1..=3usize {
+        for attempt in 1..=4usize {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(text))) = ws.next().await {
@@ -231,8 +250,7 @@ async fn hung_codex_app_server_dropped_at_deadline_logs_no_answer_in_time_once_a
                     .unwrap();
                 } else if req["method"] == "thread/loaded/list" {
                     let _ = list_seen_tx.send(attempt);
-                    if attempt <= 2 {
-                        // Hang until the caller drops the lookup at its deadline.
+                    if attempt <= 3 {
                         let _ = ws.next().await;
                     } else {
                         ws.send(Message::Text(
@@ -249,28 +267,38 @@ async fn hung_codex_app_server_dropped_at_deadline_logs_no_answer_in_time_once_a
         }
     });
 
-    // Two hung lookups dropped at the caller's deadline emit one WARN ("no_answer_in_time").
-    for attempt in 1..=2usize {
+    // Attempt 1: caller drops the lookup before the deadline -> zero log lines.
+    {
         let deadline = clock.monotonic_now().after(Duration::from_secs(5));
-        let mut lookup = inventory.lookup_session(&target);
-        let clock_ref = clock.clone();
-        let timed_out = tokio::select! {
+        let mut lookup = directory.query_until(&target, clock.as_ref(), deadline);
+        tokio::select! {
             biased;
-            _ = &mut lookup => false,
-            () = async {
-                list_seen_rx.wait_for(|&seen| seen >= attempt).await.unwrap();
-                clock_ref.advance(Duration::from_secs(5)).unwrap();
-                clock_ref.sleep_until(deadline).await;
-            } => true,
-        };
+            _ = &mut lookup => panic!("attempt 1 should still be pending"),
+            _ = list_seen_rx.wait_for(|&seen| seen >= 1) => {}
+        }
         drop(lookup);
-        assert!(
-            timed_out,
-            "attempt {attempt} must drop unfinished at deadline"
-        );
+    }
+    assert!(
+        captured.0.lock().unwrap().is_empty(),
+        "dropping a caller before deadline must emit no warning: {:?}",
+        captured.0.lock().unwrap()
+    );
+
+    // Attempts 2 & 3: directory hits its deadline -> exactly one WARN ("no_answer_in_time").
+    for attempt in 2..=3usize {
+        let deadline = clock.monotonic_now().after(Duration::from_secs(5));
+        let mut lookup = directory.query_until(&target, clock.as_ref(), deadline);
+        let clock_ref = clock.clone();
+        let (answer, ()) = tokio::join!(&mut lookup, async {
+            list_seen_rx
+                .wait_for(|&seen| seen >= attempt)
+                .await
+                .unwrap();
+            clock_ref.advance(Duration::from_secs(5)).unwrap();
+        });
+        assert_eq!(answer, RecipientSessionAnswer::CouldNotTell);
     }
 
-    // Still exactly 1 WARN after two consecutive hangs.
     let after_hangs = captured.0.lock().unwrap().clone();
     assert_eq!(after_hangs.len(), 1, "{after_hangs:?}");
     assert_eq!(after_hangs[0].0, tracing::Level::WARN);
@@ -285,10 +313,13 @@ async fn hung_codex_app_server_dropped_at_deadline_logs_no_answer_in_time_once_a
         after_hangs[0].1
     );
 
-    // Third lookup answers cleanly -> Complete(0) and 1 INFO recovery.
+    // Attempt 4: answers cleanly -> UnknownSession and one INFO recovery.
+    let deadline = clock.monotonic_now().after(Duration::from_secs(5));
     assert_eq!(
-        inventory.lookup_session(&target).await,
-        SessionInventoryAnswer::Complete(0)
+        directory
+            .query_until(&target, clock.as_ref(), deadline)
+            .await,
+        RecipientSessionAnswer::UnknownSession
     );
     server.await.unwrap();
 

@@ -125,6 +125,7 @@ impl ManagedProviderSessionInventory {
                 )
             });
         let observed = SessionInventoryAnswer::AtLeast(usize::from(owner_knows));
+        let timeout_readability = Arc::clone(&readability);
         SessionInventoryPart {
             source,
             observed,
@@ -133,10 +134,7 @@ impl ManagedProviderSessionInventory {
                     readability.store.record_unreadable("store_unconfigured");
                     return observed;
                 };
-                let pending = readability.store.track_pending();
-                let record = store.lock().await.session_record(&target).await;
-                pending.finish();
-                match record {
+                match store.lock().await.session_record(&target).await {
                     Ok(record) => {
                         readability.store.record_readable();
                         complete(usize::from(owner_knows || record.is_some()))
@@ -157,6 +155,11 @@ impl ManagedProviderSessionInventory {
                     }
                 }
             }),
+            on_timeout: Some(Box::new(move || {
+                timeout_readability
+                    .store
+                    .record_unreadable("no_answer_in_time");
+            })),
         }
     }
 
@@ -227,6 +230,7 @@ impl SessionInventory for ManagedProviderSessionInventory {
                 source: SessionInventorySource::ManagedClaude,
                 observed: UNAVAILABLE,
                 read: Box::pin(std::future::ready(UNAVAILABLE)),
+                on_timeout: None,
             }],
         }
     }
@@ -317,10 +321,7 @@ impl SessionInventory for AdmittedInteractiveSessionInventory {
             };
             // Only a credential under the active enrollment names a session on this Mac; a
             // managed, stale or earlier-enrollment row is not a sighting.
-            let pending = self.readability.track_pending();
-            let active = credentials.holds_active_credential(session_id).await;
-            pending.finish();
-            match active {
+            match credentials.holds_active_credential(session_id).await {
                 Ok(true) => {
                     self.readability.record_readable();
                     complete(1)
@@ -336,5 +337,20 @@ impl SessionInventory for AdmittedInteractiveSessionInventory {
                 }
             }
         })
+    }
+
+    fn lookup_parts<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+        _deadline: Option<router_clock::ClockInstant>,
+    ) -> Vec<SessionInventoryPart<'lookup>> {
+        vec![SessionInventoryPart {
+            source: SessionInventorySource::AdmittedInteractive,
+            observed: UNAVAILABLE,
+            read: self.lookup_session(session_id),
+            on_timeout: Some(Box::new(move || {
+                self.readability.record_unreadable("no_answer_in_time");
+            })),
+        }]
     }
 }

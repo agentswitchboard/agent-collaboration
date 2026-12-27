@@ -335,6 +335,8 @@ mod provider_owner;
 
 #[path = "recipient_authority_admission_test.rs"]
 mod authority_admission;
+#[path = "recipient_timeout_logging_test.rs"]
+mod timeout_logging;
 
 #[path = "recipient_native_list_fixture_test.rs"]
 mod native_list_fixture;

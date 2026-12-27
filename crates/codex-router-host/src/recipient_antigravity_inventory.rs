@@ -38,10 +38,7 @@ impl AntigravityCliSessionInventory {
             return SessionInventoryAnswer::Complete(0);
         }
         let path = self.conversations_directory.join(format!("{canonical}.db"));
-        let pending = self.readability.track_pending();
-        let metadata = tokio::fs::symlink_metadata(&path).await;
-        pending.finish();
-        match metadata {
+        match tokio::fs::symlink_metadata(&path).await {
             Ok(metadata) => {
                 self.readability.record_readable();
                 SessionInventoryAnswer::Complete(usize::from(metadata.is_file()))
@@ -75,6 +72,9 @@ impl SessionInventory for AntigravityCliSessionInventory {
             source: SessionInventorySource::AntigravityCli,
             observed: UNAVAILABLE,
             read: self.lookup_session(session_id),
+            on_timeout: Some(Box::new(move || {
+                self.readability.record_unreadable("no_answer_in_time");
+            })),
         }]
     }
 }

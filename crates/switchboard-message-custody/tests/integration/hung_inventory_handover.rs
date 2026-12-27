@@ -63,6 +63,7 @@ impl SessionInventory for FixedInventory {
             source: self.source,
             observed: SessionInventoryAnswer::AtLeast(0),
             read: self.lookup_session(session_id),
+            on_timeout: None,
         }]
     }
 }
@@ -97,6 +98,7 @@ impl SessionInventory for HungCodexInventory {
             source: SessionInventorySource::CodexCatalog,
             observed: SessionInventoryAnswer::AtLeast(0),
             read: Box::pin(pending()),
+            on_timeout: None,
         }]
     }
 }
@@ -234,23 +236,23 @@ async fn hung_codex_list_still_delivers_direct_and_board_notices_at_the_mark() {
             .unwrap(),
     );
 
-    // Enter the first mark. Each of the 4 visits (2 direct + 2 board) hits its half-visit
-    // lookup deadline, receives KnownOnce from the other program's list, and delivers in
-    // the remaining half of that visit — all inside the same mark.
+    // Enter the first mark. Each of the 4 visits (2 direct + 2 board) receives its full
+    // visit_deadline, cuts off the hung Codex list at half of the visit because the other
+    // program's list already answered KnownOnce, and delivers in the remaining half.
     clock.advance(TO_FIRST_MARK).unwrap();
     let mark = clock.monotonic_now();
     for visit in 1..=4 {
-        let (_, lookup_deadline) = *started
+        let (_, visit_deadline) = *started
             .wait_for(|&(count, _)| count >= visit)
             .await
             .unwrap();
-        let lookup_deadline = lookup_deadline.expect("handover lookup must supply a deadline");
-        let step = lookup_deadline.saturating_duration_since(clock.monotonic_now());
+        let visit_deadline = visit_deadline.expect("handover lookup must supply a deadline");
+        let half = visit_deadline.saturating_duration_since(clock.monotonic_now()) / 2;
         assert!(
-            step > Duration::ZERO,
-            "visit {visit} must receive a positive lookup share"
+            half > Duration::ZERO,
+            "visit {visit} must receive a positive half-visit lookup share"
         );
-        clock.advance(step).unwrap();
+        clock.advance(half).unwrap();
         port.wait_for_offers(visit).await;
     }
     let served_at = clock.monotonic_now();
@@ -314,5 +316,153 @@ async fn all_lists_readable_delivers_direct_and_board_notices_immediately_at_the
     verify_all_direct_and_board_delivered(&database, &offered)
         .await
         .unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// An inventory that knows `known`, but answers only after a delay (in the second half
+/// of the visit), reporting each lookup's deadline as it starts.
+struct SlowKnowingInventory {
+    source: SessionInventorySource,
+    known: &'static str,
+    clock: Arc<ManualClock>,
+    started: watch::Sender<(usize, Option<ClockInstant>)>,
+}
+
+impl SlowKnowingInventory {
+    fn new(
+        source: SessionInventorySource,
+        known: &'static str,
+        clock: Arc<ManualClock>,
+    ) -> (Arc<Self>, watch::Receiver<(usize, Option<ClockInstant>)>) {
+        let (started, rx) = watch::channel((0, None));
+        (
+            Arc::new(Self {
+                source,
+                known,
+                clock,
+                started,
+            }),
+            rx,
+        )
+    }
+}
+
+impl SessionInventory for SlowKnowingInventory {
+    fn lookup_session<'lookup>(&'lookup self, _: &'lookup SessionId) -> InventoryRead<'lookup> {
+        Box::pin(pending())
+    }
+
+    fn lookup_parts<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+        deadline: Option<ClockInstant>,
+    ) -> Vec<SessionInventoryPart<'lookup>> {
+        self.started.send_modify(|state| {
+            state.0 += 1;
+            state.1 = deadline;
+        });
+        let known = usize::from(self.known == session_id.as_str());
+        let clock = self.clock.clone();
+        let answer_at = deadline.map(|end| {
+            let now = clock.monotonic_now();
+            let left = end.saturating_duration_since(now);
+            // Answer three-quarters into the visit (well inside the second half).
+            now.after((left * 3) / 4)
+        });
+        vec![SessionInventoryPart {
+            source: self.source,
+            observed: SessionInventoryAnswer::AtLeast(0),
+            read: Box::pin(async move {
+                if let Some(at) = answer_at {
+                    clock.sleep_until(at).await;
+                }
+                SessionInventoryAnswer::Complete(known)
+            }),
+            on_timeout: None,
+        }]
+    }
+}
+
+#[tokio::test]
+async fn sole_knowing_list_answering_in_second_half_still_delivers_at_the_mark() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("machine_local.sqlite");
+    let clock = before_first_mark();
+    keep(
+        &database,
+        &clock,
+        vec![
+            direct_offer(CLAUDE_DIRECT, "claude-alpha"),
+            board_offer(CLAUDE_BOARD, "claude-alpha", &clock),
+        ],
+    )
+    .await;
+    let (slow_claude, mut started) = SlowKnowingInventory::new(
+        SessionInventorySource::ClaudeTerminal,
+        "claude-alpha",
+        clock.clone(),
+    );
+    let directory: Arc<dyn RecipientSessionDirectory> = Arc::new(
+        CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+            codex: Arc::new(FixedInventory {
+                source: SessionInventorySource::CodexCatalog,
+                known: None,
+            }),
+            managed_providers: Arc::new(FixedInventory {
+                source: SessionInventorySource::ManagedClaude,
+                known: None,
+            }),
+            claude_terminal: slow_claude,
+            antigravity_cli: Arc::new(FixedInventory {
+                source: SessionInventorySource::AntigravityCli,
+                known: None,
+            }),
+        }),
+    );
+    let port = ScriptedNoticePort::new([("claude-alpha", vec![written(&clock), written(&clock)])]);
+    let running = start(
+        custody_with_directory(&database, &clock, directory, port.clone())
+            .await
+            .unwrap(),
+    );
+
+    clock.advance(TO_FIRST_MARK).unwrap();
+    let mark = clock.monotonic_now();
+    for visit in 1..=2 {
+        let (_, visit_deadline) = *started
+            .wait_for(|&(count, _)| count >= visit)
+            .await
+            .unwrap();
+        let visit_deadline = visit_deadline.expect("handover lookup must supply a deadline");
+        let left = visit_deadline.saturating_duration_since(clock.monotonic_now());
+        // Pass the halfway point: because nothing has found the session yet, lookup must
+        // keep going into the second half rather than returning CouldNotTell early.
+        let half = left / 2;
+        clock.advance(half).unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            port.offered().len(),
+            visit - 1,
+            "visit {visit} must wait past half when nothing is found yet"
+        );
+        // Advance into the second half (3/4 of visit): the sole knowing list answers and
+        // delivers inside the remaining quarter of the visit.
+        let second_half_answer = (left * 3) / 4 - half;
+        clock.advance(second_half_answer).unwrap();
+        port.wait_for_offers(visit).await;
+    }
+    let served_at = clock.monotonic_now();
+    let offered = port.offered();
+    let failures = stop(running).await;
+
+    assert!(
+        served_at.saturating_duration_since(mark) < MINUTE,
+        "slow sole list answering in second half must deliver in the same mark"
+    );
+    assert_eq!(offered.len(), 2, "{offered:?}");
+    assert!(offered.iter().any(|n| n.board_notices.is_empty()));
+    assert!(offered.iter().any(
+        |n| n.board_notices == vec![CLAUDE_BOARD.parse::<workspace_ids::MessageId>().unwrap()]
+    ));
     assert!(failures.is_empty(), "{failures:?}");
 }

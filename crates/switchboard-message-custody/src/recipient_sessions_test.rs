@@ -458,6 +458,7 @@ impl SessionInventory for ScopedObservation {
             source: self.source,
             observed: SessionInventoryAnswer::AtLeast(0),
             read: self.lookup_session(target),
+            on_timeout: None,
         }]
     }
 }

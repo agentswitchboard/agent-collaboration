@@ -77,20 +77,6 @@ impl ClaudeTerminalSessionInventory {
     where
         TObserve: Future<Output = PeerCensusOutcome> + Send + 'static,
     {
-        let pending = self.readability.track_pending();
-        let answer = self.lookup_with_inner(cutoff, observe).await;
-        pending.finish();
-        answer
-    }
-
-    async fn lookup_with_inner<TObserve>(
-        &self,
-        cutoff: Option<ClockInstant>,
-        observe: impl FnOnce(OwnedSemaphorePermit, TerminalObservation) -> TObserve,
-    ) -> SessionInventoryAnswer
-    where
-        TObserve: Future<Output = PeerCensusOutcome> + Send + 'static,
-    {
         let deadline =
             cutoff.unwrap_or_else(|| self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET));
         let budget = self.clock.sleep_until(deadline);
@@ -240,6 +226,9 @@ impl SessionInventory for ClaudeTerminalSessionInventory {
             source: SessionInventorySource::ClaudeTerminal,
             observed: UNAVAILABLE,
             read: self.lookup(target, deadline),
+            on_timeout: Some(Box::new(move || {
+                self.readability.record_unreadable("no_answer_in_time");
+            })),
         }]
     }
 }

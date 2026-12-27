@@ -412,27 +412,19 @@ async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unrea
         }
     }
 
+    use crate::saved_session_program::SavedProgramLookupError as E;
+    use StoredCredentialHarness as H;
+
     let unreadable_claude = PeerRegistry::unreadable_live();
     let writer = RecordingPeerWriter::written();
     for (program, expected_asked, expect_rex) in [
-        (
-            Ok(Some(StoredCredentialHarness::Antigravity)),
-            vec!["acp"],
-            true,
-        ),
-        (Ok(Some(StoredCredentialHarness::Cursor)), vec!["acp"], true),
-        (
-            Ok(Some(StoredCredentialHarness::Codex)),
-            vec!["acp", "codex"],
-            true,
-        ),
-        (
-            Ok(Some(StoredCredentialHarness::Claude)),
-            vec!["acp"],
-            false,
-        ),
+        (Ok(Some(H::Antigravity)), vec!["acp"], true),
+        (Ok(Some(H::Cursor)), vec!["acp"], true),
+        (Ok(Some(H::Codex)), vec!["acp", "codex"], true),
+        (Ok(Some(H::Claude)), vec!["acp"], false),
         (Ok(None), vec!["acp", "codex"], false),
-        (Err(()), vec!["acp", "codex"], false),
+        (Err(E::StoreUnreadable), vec!["acp", "codex"], false),
+        (Err(E::CorruptRow), vec!["acp", "codex"], false),
     ] {
         let log = Log::default();
         let (send, mut recv) = tokio::sync::mpsc::channel(1);
@@ -502,20 +494,22 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedWakeLog {
 #[tokio::test]
 async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_logs_transitions_once()
  {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use crate::saved_session_program::SavedProgramLookupError;
+    use std::sync::atomic::{AtomicU8, Ordering};
     use tracing_subscriber::layer::SubscriberExt;
 
     let captured = CapturedWakeLog::default();
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
 
-    let broken = Arc::new(AtomicBool::new(true));
-    let lookup_broken = |flag: Arc<AtomicBool>| -> SavedProgramLookup {
+    // 0 = Ok(None), 1 = StoreUnreadable, 2 = CorruptRow
+    let mode = Arc::new(AtomicU8::new(1));
+    let lookup_mode = |state: Arc<AtomicU8>| -> SavedProgramLookup {
         Arc::new(move |_: workspace_ids::SessionRef| {
-            let answer = if flag.load(Ordering::Acquire) {
-                Err(())
-            } else {
-                Ok(None)
+            let answer = match state.load(Ordering::Acquire) {
+                1 => Err(SavedProgramLookupError::StoreUnreadable),
+                2 => Err(SavedProgramLookupError::CorruptRow),
+                _ => Ok(None),
             };
             Box::pin(std::future::ready(answer))
         })
@@ -531,7 +525,7 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_
             claude_peer: tier(&codex_log, "claude", ACCEPTED),
         },
     )
-    .with_saved_program(lookup_broken(broken.clone()));
+    .with_saved_program(lookup_mode(mode.clone()));
     assert!(matches!(
         codex_port
             .deliver_wake(wake_request(MessageDelivery::Auto, true))
@@ -540,8 +534,8 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_
     ));
     assert_eq!(asked(&codex_log), vec!["acp", "codex"]);
 
-    // 2. Store unreadable -> live Claude Code terminal still gets its wake (and repeated
-    //    failures log once, then recovery logs once).
+    // 2. Store unreadable -> live Claude Code terminal still gets its wake (logs once on
+    //    failure, once on recovery; corrupt row alternating with good rows logs once).
     let registry = PeerRegistry::writable();
     let writer = RecordingPeerWriter::written();
     let claude_log = Log::default();
@@ -553,9 +547,9 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_
             claude_peer: claude_tier(&registry, writer.clone()),
         },
     )
-    .with_saved_program(lookup_broken(broken.clone()));
+    .with_saved_program(lookup_mode(mode.clone()));
 
-    let before_claude = captured.0.lock().unwrap().len();
+    let base = captured.0.lock().unwrap().len();
     for _ in 0..2 {
         assert_eq!(
             claude_port
@@ -567,27 +561,29 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_
         );
     }
     assert_eq!(writer.writes().len(), 2);
-    let after_fail = captured.0.lock().unwrap().clone();
-    assert_eq!(after_fail.len(), before_claude + 1, "{after_fail:?}");
-    assert_eq!(after_fail[before_claude].0, tracing::Level::WARN);
-    assert!(
-        after_fail[before_claude]
-            .1
-            .contains("program=\"saved_session_program\""),
-        "{}",
-        after_fail[before_claude].1
-    );
-
-    broken.store(false, Ordering::Release);
+    mode.store(0, Ordering::Release);
     for _ in 0..2 {
-        assert!(matches!(
+        assert!(
             claude_port
                 .deliver_wake(wake_request(MessageDelivery::Auto, true))
-                .await,
-            Ok(WakeHandoverOutcome::Accepted { .. })
-        ));
+                .await
+                .is_ok()
+        );
     }
-    let after_recover = captured.0.lock().unwrap().clone();
-    assert_eq!(after_recover.len(), before_claude + 2, "{after_recover:?}");
-    assert_eq!(after_recover[before_claude + 1].0, tracing::Level::INFO);
+    for next_mode in [2u8, 0, 2, 0] {
+        mode.store(next_mode, Ordering::Release);
+        assert!(
+            claude_port
+                .deliver_wake(wake_request(MessageDelivery::Auto, true))
+                .await
+                .is_ok()
+        );
+    }
+    let events = captured.0.lock().unwrap().clone();
+    assert_eq!(events.len(), base + 3, "{events:?}");
+    assert_eq!(events[base].0, tracing::Level::WARN);
+    assert!(events[base].1.contains("saved_program_unreadable"));
+    assert_eq!(events[base + 1].0, tracing::Level::INFO);
+    assert_eq!(events[base + 2].0, tracing::Level::WARN);
+    assert!(events[base + 2].1.contains("corrupt_saved_program"));
 }
