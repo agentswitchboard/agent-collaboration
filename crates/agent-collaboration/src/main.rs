@@ -47,6 +47,9 @@ fn run_command(arguments: Vec<std::ffi::OsString>) -> i32 {
     if agent_collaboration::is_approval_command(&arguments) {
         return agent_collaboration::run_approval_command(arguments);
     }
+    if agent_collaboration::is_skill_command(&arguments) {
+        std::process::exit(agent_collaboration::run_skill_command(arguments));
+    }
     if let Some(exit) = agent_collaboration::refuse_retired_command_group(&arguments) {
         return exit;
     }

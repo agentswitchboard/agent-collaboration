@@ -94,6 +94,21 @@ pub(crate) struct LocalDoctorReport {
     pub settings: SettingsDoctorReport,
     pub providers: Vec<ProviderBinaryReport>,
     pub rex: RexDoctorReport,
+    pub agent_skills: AgentSkillDoctorReport,
+}
+
+/// The skills that come with the Router, in the person's own programs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum AgentSkillDoctorReport {
+    Looked {
+        /// `null` when it cannot be read.
+        enabled: Option<bool>,
+        skills: Vec<switchboard_agent_skill::SkillReport>,
+    },
+    CannotLook {
+        problem: &'static str,
+    },
 }
 
 /// The chats in Rex, as the running Host knows them.
@@ -223,6 +238,20 @@ pub(crate) async fn collect_doctor_report(
         settings,
         providers,
         rex,
+        agent_skills: inspect_agent_skills(router_root, context),
+    }
+}
+
+fn inspect_agent_skills(router_root: &Path, context: &CliContext) -> AgentSkillDoctorReport {
+    let Some(home) = context.env_var("HOME").map(PathBuf::from) else {
+        return AgentSkillDoctorReport::CannotLook {
+            problem: "cannot look: HOME is not set",
+        };
+    };
+    let skills = switchboard_agent_skill::AgentSkills::new(home, router_root.to_owned());
+    AgentSkillDoctorReport::Looked {
+        enabled: switchboard_agent_skill::is_enabled(router_root).ok(),
+        skills: skills.status(),
     }
 }
 

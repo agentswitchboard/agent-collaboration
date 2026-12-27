@@ -46,6 +46,25 @@ fn restore_invalid_params_only_recognizes_cursors_exact_missing_session_message(
     }
 }
 
+/// Known by its code and the folder in its data, never by its text.
+#[test]
+fn only_cursors_typed_refusal_of_a_folder_is_explained() {
+    let folder = serde_json::json!({"workspacePath":"/work"});
+    let explained = CursorAcpBehavior.explain_session_refusal(-32600, Some(&folder));
+    assert!(explained.is_some_and(|text| text.starts_with("Cursor does not trust this folder")));
+    for (code, data) in [
+        (-32603, Some(folder)),
+        (-32600, None),
+        (-32600, Some(serde_json::json!({"workspacePath":7}))),
+        (-32600, Some(serde_json::json!("Workspace Trust Required"))),
+    ] {
+        assert_eq!(
+            CursorAcpBehavior.explain_session_refusal(code, data.as_ref()),
+            None
+        );
+    }
+}
+
 fn command(name: &str, description: &str) -> ProviderCommand {
     ProviderCommand {
         invocation_name: name.into(),
@@ -175,6 +194,14 @@ fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
             .map(|ask| behavior.no_answer_carrier(ask)),
         [
             NoAnswerCarrier::Cancelled,
+            NoAnswerCarrier::CancelledThenMessage
+        ],
+    );
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.unshowable_carrier(ask)),
+        [
+            NoAnswerCarrier::CancelledThenMessage,
             NoAnswerCarrier::CancelledThenMessage
         ],
     );

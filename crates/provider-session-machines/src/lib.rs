@@ -5,6 +5,7 @@
 
 pub mod approval_notice_history;
 pub mod approval_notice_queue;
+pub mod approval_notice_wake;
 pub mod cache_warm_machine;
 pub mod cache_warm_policy;
 pub mod harness_lifecycle;

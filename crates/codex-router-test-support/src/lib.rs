@@ -21,6 +21,7 @@ pub mod router_health;
 #[cfg(all(test, feature = "router-fixtures"))]
 mod scenario_finalization;
 pub mod signal_recording;
+pub mod stand_in_model;
 pub mod transcript;
 
 /// Shared error boundary for Router and peer test fixtures.

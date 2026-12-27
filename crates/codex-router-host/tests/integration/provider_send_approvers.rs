@@ -342,7 +342,7 @@ async fn queued_entry_after_an_unknown_steer_ends_not_sent() {
     assert_eq!(
         String::from(not_sent.message.clone()),
         format!(
-            "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
+            "an earlier operation's outcome is unknown; `agent-collaboration conversation operation show --operation-id {0}` says what it was; if it was a prompt, check the session, then run operation reconcile for {0}",
             unknown.as_str()
         ),
         "{not_sent:?}"
