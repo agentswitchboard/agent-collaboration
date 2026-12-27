@@ -2,14 +2,16 @@
 #![forbid(unsafe_code)]
 
 mod board_dispatch;
-pub use board_dispatch::PersonBoardCall;
 use board_dispatch::board;
 mod connection_registry;
 mod gateway_policy;
+mod person_board_call;
+mod person_frame;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
 use gateway_policy::{gateway_permits, mcp_person, refusal, refuse_request, reply};
+pub use person_board_call::PersonBoardCall;
+pub use person_frame::PersonFrame;
 
-use fleet_identity_protocol::{AuthorizeSessionReattachment, OrganizationId};
 use fleet_signin::FleetPermission;
 pub use fleet_signin::person_proof::{PersonClientType, PersonSocketAttachment};
 mod connection_lifetime;
@@ -20,136 +22,12 @@ use central_link_protocol::{
     ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
     decode_text,
     mcp_control_plane_rpc::McpPersonOp,
-    owner_decision_rpc::OwnerDecisionRequest,
-    person_link_rpc::{
-        CreateOrganizationWorkspace, IssueMachineCapabilityTicket, ListOrganizationMachines,
-        ListOrganizationWorkspaces, ListPersonSessions, LookupOrganizationWorkspace,
-        OrganizationEngineRepairRequest, OrganizationTicketSigningKeysRequest,
-        PersonSessionApprovalOp, ReadOrganizationChangeRecords,
-        RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
-        UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
-    },
-    session_create_rpc::CreateRemoteSessionRequest,
-    ticket_authority_feed::{
-        SubscribeTicketAuthority, TicketAuthorityRefusal, TicketAuthorityRefused,
-    },
+    ticket_authority_feed::{TicketAuthorityRefusal, TicketAuthorityRefused},
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
     ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
 };
-
-pub enum PersonFrame {
-    Reply(Vec<LinkFrame>),
-    ListWorkspaces {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ListOrganizationWorkspaces>,
-    },
-    CreateWorkspace {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, CreateOrganizationWorkspace>,
-    },
-    LookupWorkspace {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, LookupOrganizationWorkspace>,
-    },
-    ReadChangeRecords {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ReadOrganizationChangeRecords>,
-    },
-    EngineRepair {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, OrganizationEngineRepairRequest>,
-    },
-    RevokeMachineEnrollment {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, RevokeOrganizationMachineEnrollment>,
-    },
-    ListMachines {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ListOrganizationMachines>,
-    },
-    SetMachineWorkspaceAllowance {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, SetMachineWorkspaceAllowance>,
-    },
-    WorkspaceCollaboration {
-        correlation: CorrelationId,
-        request: Envelope<
-            OrganizationId,
-            workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation,
-        >,
-    },
-    WorkspaceBot {
-        correlation: CorrelationId,
-        request:
-            Envelope<OrganizationId, workspace_model::workspace_bot_wire::WorkspaceBotOperation>,
-    },
-    WorkspaceMembership {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, WorkspaceMembershipRequest>,
-    },
-    WorkspaceJoinRequest {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, WorkspaceJoinRequestOp>,
-    },
-    UpdateOrgWorkspaceSettings {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, UpdateOrgWorkspaceSettings>,
-    },
-    PersonSessionApproval {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, PersonSessionApprovalOp>,
-    },
-    ListSessions {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, ListPersonSessions>,
-    },
-    /// One Board or nudge call; the workspace's permission is decided with
-    /// the floors, so a non-member gets a typed refusal.
-    Board {
-        correlation: CorrelationId,
-        call: PersonBoardCall,
-    },
-    Approval {
-        correlation: CorrelationId,
-        operation: ApprovalPersonOperation,
-    },
-    OwnerDecision {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, OwnerDecisionRequest>,
-    },
-    CreateSession {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, CreateRemoteSessionRequest>,
-    },
-    AuthorizeSessionReattachment {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, AuthorizeSessionReattachment>,
-    },
-    /// The person asks for a workspace-capability ticket for one machine (`sessions/DEL-23`).
-    OrganizationTicketSigningKeys {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, OrganizationTicketSigningKeysRequest>,
-    },
-    IssueMachineCapabilityTicket {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, IssueMachineCapabilityTicket>,
-    },
-    /// The person's daemon opens a ticket authority sync session for one target machine.
-    SubscribeTicketAuthority(SubscribeTicketAuthority),
-    /// One MCP control-plane call (`switchboard-mcp-portal` DEL-MP-1a): catalog,
-    /// connect, attach, grants, proposals, or a one-call tool approval. Who may
-    /// do it, F-35 included, is decided with the floors.
-    McpPerson {
-        correlation: CorrelationId,
-        request: Envelope<OrganizationId, McpPersonOp>,
-    },
-    /// A frame central will not serve; the socket closes with `reason`.
-    ProtocolViolation {
-        reason: &'static str,
-    },
-}
 
 fn approval(
     connection: &PersonSocketAttachment,

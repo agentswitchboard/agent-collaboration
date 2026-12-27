@@ -1,10 +1,11 @@
-use super::{PersonFrame, PersonSocketAttachment};
+use crate::person_frame::PersonFrame;
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, LinkCallRefusal, LinkFrame, ReplyPayload,
     TypedCallResult, mcp_control_plane_rpc::McpPersonOp,
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
+use fleet_signin::person_proof::PersonSocketAttachment;
 
 /// Another organization is refused before any read; a client that may not
 /// answer approvals cannot list, read, read arguments for, or decide MCP tool
