@@ -3,15 +3,20 @@
 //! Single non-blocking worker that turns observed helper turn facts into silent outbox writes.
 
 use super::{
-    turn_notice_decision::{HelperNoticeDecision, HelperTurnTracker, decide_notice},
+    turn_notice_decision::{
+        HelperNoticeDecision, HelperTurnEndedCandidate, HelperTurnTracker, decide_notice,
+    },
     turn_notice_ports::{HelperParentResolution, HelperTurnFact, HelperTurnNoticePorts},
 };
 use session_event_model::InputId;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 enum NotifierCommand {
@@ -141,98 +146,198 @@ impl HelperTurnNotifierInbox {
 }
 
 impl HelperTurnNotifierTask {
-    /// Processes queued commands in strict FIFO order until [`HelperTurnNotifier::stop_for_router_shutdown`]
-    /// is processed (after writing cut-off notices for all open non-quiet turns) or all handles drop.
+    /// Processes queued commands without letting one waiting helper stall other helpers.
+    /// Notices for the same helper run strictly in FIFO order; notices for different helpers
+    /// run concurrently with no bound on how many wait and no timers. On
+    /// [`HelperTurnNotifier::stop_for_router_shutdown`], waits end via `stop_waiting`, every
+    /// in-flight and queued notice plus open non-quiet turn cut-off notice is written, and
+    /// the task exits cleanly.
     pub async fn run(mut self) {
-        while let Some(command) = self.commands.recv().await {
-            match command {
-                NotifierCommand::RegisterQuietInput(input_id) => {
-                    self.tracker.register_quiet_input(input_id);
-                }
-                NotifierCommand::ForgetQuietInput(input_id) => {
-                    self.tracker.forget_quiet_input(&input_id);
-                }
-                NotifierCommand::Fact(fact) => {
-                    let Some(candidate) = self.tracker.observe(fact) else {
-                        continue;
-                    };
-                    let stopping = self.closed.load(Ordering::Acquire);
-                    self.dispatch_candidate(candidate, stopping).await;
-                }
-                NotifierCommand::StopForRouterShutdown => {
-                    let drain = self.tracker.drain_open_for_router_stop();
-                    for (session_id, turn_id) in drain.stale_older_turns {
-                        tracing::warn!(
-                            helper_session = %session_id,
-                            %turn_id,
-                            "skipping older still-open helper turn at Router stop; only newest open turn is notified"
+        let mut active_sessions: BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>> =
+            BTreeMap::new();
+        let mut in_flight: JoinSet<String> = JoinSet::new();
+
+        loop {
+            tokio::select! {
+                Some(completed) = in_flight.join_next(), if !in_flight.is_empty() => {
+                    if let Ok(session_id) = completed {
+                        start_next_for_session(
+                            &mut active_sessions,
+                            &mut in_flight,
+                            &self.ports,
+                            &self.closed,
+                            &session_id,
                         );
                     }
-                    for candidate in drain.candidates {
-                        self.dispatch_candidate(candidate, true).await;
+                }
+                command = self.commands.recv() => {
+                    match command {
+                        Some(NotifierCommand::RegisterQuietInput(input_id)) => {
+                            self.tracker.register_quiet_input(input_id);
+                        }
+                        Some(NotifierCommand::ForgetQuietInput(input_id)) => {
+                            self.tracker.forget_quiet_input(&input_id);
+                        }
+                        Some(NotifierCommand::Fact(fact)) => {
+                            let Some(candidate) = self.tracker.observe(fact) else {
+                                continue;
+                            };
+                            let stopping = self.closed.load(Ordering::Acquire);
+                            enqueue_or_spawn(
+                                &mut active_sessions,
+                                &mut in_flight,
+                                &self.ports,
+                                &self.closed,
+                                candidate,
+                                stopping,
+                            );
+                        }
+                        Some(NotifierCommand::StopForRouterShutdown) => {
+                            let drain = self.tracker.drain_open_for_router_stop();
+                            for (session_id, turn_id) in drain.stale_older_turns {
+                                tracing::warn!(
+                                    helper_session = %session_id,
+                                    %turn_id,
+                                    "skipping older still-open helper turn at Router stop; only newest open turn is notified"
+                                );
+                            }
+                            for candidate in drain.candidates {
+                                enqueue_or_spawn(
+                                    &mut active_sessions,
+                                    &mut in_flight,
+                                    &self.ports,
+                                    &self.closed,
+                                    candidate,
+                                    true,
+                                );
+                            }
+                            break;
+                        }
+                        None => break,
                     }
-                    return;
                 }
             }
         }
-    }
 
-    async fn dispatch_candidate(
-        &self,
-        candidate: super::turn_notice_decision::HelperTurnEndedCandidate,
-        stopping: bool,
-    ) {
-        let (helper, parent) = match self
-            .ports
-            .resolve_parent(&candidate.session_id, stopping)
-            .await
-        {
-            HelperParentResolution::Resolved { helper, parent } => (helper, parent),
-            HelperParentResolution::NotApplicable => return,
-            HelperParentResolution::Unreadable(reason) => {
-                tracing::warn!(
-                    helper_session = %candidate.session_id,
-                    turn_id = %candidate.turn_id,
-                    %reason,
-                    "helper turn-ended notice skipped because delegate parent could not be read"
+        while let Some(completed) = in_flight.join_next().await {
+            if let Ok(session_id) = completed {
+                start_next_for_session(
+                    &mut active_sessions,
+                    &mut in_flight,
+                    &self.ports,
+                    &self.closed,
+                    &session_id,
                 );
-                return;
-            }
-        };
-        let title = if matches!(
-            parent,
-            super::turn_notice_ports::HelperParentLookup::Session(_)
-        ) {
-            self.ports.helper_title(&candidate.session_id).await
-        } else {
-            None
-        };
-        match decide_notice(&candidate, &helper, parent, title.as_deref()) {
-            HelperNoticeDecision::Skip => {}
-            HelperNoticeDecision::LogUnreadableParent { reason } => {
-                tracing::warn!(
-                    helper = %helper.session_id.as_str(),
-                    turn_id = %candidate.turn_id,
-                    %reason,
-                    "helper turn-ended notice skipped because delegate parent could not be read"
-                );
-            }
-            HelperNoticeDecision::Send(write) => {
-                let helper_id = write.helper.session_id.as_str().to_owned();
-                let parent_id = write.parent.session_id.as_str().to_owned();
-                let request_id = write.request_id.clone();
-                if let Err(reason) = self.ports.send_notice(write, stopping).await {
-                    tracing::warn!(
-                        helper = %helper_id,
-                        parent = %parent_id,
-                        %request_id,
-                        %reason,
-                        "helper turn-ended notice could not be written to outbox"
-                    );
-                }
             }
         }
     }
+}
+
+fn enqueue_or_spawn(
+    active_sessions: &mut BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>>,
+    in_flight: &mut JoinSet<String>,
+    ports: &Arc<dyn HelperTurnNoticePorts>,
+    closed: &Arc<AtomicBool>,
+    candidate: HelperTurnEndedCandidate,
+    stopping: bool,
+) {
+    if let Some(queue) = active_sessions.get_mut(&candidate.session_id) {
+        queue.push_back((candidate, stopping));
+        return;
+    }
+    active_sessions.insert(candidate.session_id.clone(), VecDeque::new());
+    in_flight.spawn(dispatch_candidate(
+        Arc::clone(ports),
+        Arc::clone(closed),
+        candidate,
+        stopping,
+    ));
+}
+
+fn start_next_for_session(
+    active_sessions: &mut BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>>,
+    in_flight: &mut JoinSet<String>,
+    ports: &Arc<dyn HelperTurnNoticePorts>,
+    closed: &Arc<AtomicBool>,
+    session_id: &str,
+) {
+    let next = active_sessions
+        .get_mut(session_id)
+        .and_then(VecDeque::pop_front);
+    match next {
+        Some((candidate, stopping)) => {
+            in_flight.spawn(dispatch_candidate(
+                Arc::clone(ports),
+                Arc::clone(closed),
+                candidate,
+                stopping,
+            ));
+        }
+        None => {
+            active_sessions.remove(session_id);
+        }
+    }
+}
+
+async fn dispatch_candidate(
+    ports: Arc<dyn HelperTurnNoticePorts>,
+    closed: Arc<AtomicBool>,
+    candidate: HelperTurnEndedCandidate,
+    stopping: bool,
+) -> String {
+    let session_id = candidate.session_id.clone();
+    let resolve_stopping = stopping || closed.load(Ordering::Acquire);
+    let (helper, parent) = match ports
+        .resolve_parent(&candidate.session_id, resolve_stopping)
+        .await
+    {
+        HelperParentResolution::Resolved { helper, parent } => (helper, parent),
+        HelperParentResolution::NotApplicable => return session_id,
+        HelperParentResolution::Unreadable(reason) => {
+            tracing::warn!(
+                helper_session = %candidate.session_id,
+                turn_id = %candidate.turn_id,
+                %reason,
+                "helper turn-ended notice skipped because delegate parent could not be read"
+            );
+            return session_id;
+        }
+    };
+    let title = if matches!(
+        parent,
+        super::turn_notice_ports::HelperParentLookup::Session(_)
+    ) {
+        ports.helper_title(&candidate.session_id).await
+    } else {
+        None
+    };
+    match decide_notice(&candidate, &helper, parent, title.as_deref()) {
+        HelperNoticeDecision::Skip => {}
+        HelperNoticeDecision::LogUnreadableParent { reason } => {
+            tracing::warn!(
+                helper = %helper.session_id.as_str(),
+                turn_id = %candidate.turn_id,
+                %reason,
+                "helper turn-ended notice skipped because delegate parent could not be read"
+            );
+        }
+        HelperNoticeDecision::Send(write) => {
+            let helper_id = write.helper.session_id.as_str().to_owned();
+            let parent_id = write.parent.session_id.as_str().to_owned();
+            let request_id = write.request_id.clone();
+            let send_stopping = resolve_stopping || closed.load(Ordering::Acquire);
+            if let Err(reason) = ports.send_notice(write, send_stopping).await {
+                tracing::warn!(
+                    helper = %helper_id,
+                    parent = %parent_id,
+                    %request_id,
+                    %reason,
+                    "helper turn-ended notice could not be written to outbox"
+                );
+            }
+        }
+    }
+    session_id
 }
 
 #[cfg(test)]

@@ -241,7 +241,7 @@ pub async fn run_prompt_task_with_observer(
                 };
             }
             Ok(Some(PromptEvent::NativeCallback(_))) => {
-                let _cancel = pending.cancel().await;
+                let _cancel = pending.cancel_for_failure().await;
                 return PromptTaskCompletion {
                     cancellation_barrier: pending
                         .blocks_next_prompt()
@@ -257,7 +257,7 @@ pub async fn run_prompt_task_with_observer(
             }
             Err(error) => {
                 let message = error.to_string();
-                let _cancel = pending.cancel().await;
+                let _cancel = pending.cancel_for_failure().await;
                 return PromptTaskCompletion {
                     cancellation_barrier: pending
                         .blocks_next_prompt()

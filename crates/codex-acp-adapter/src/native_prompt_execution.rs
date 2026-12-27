@@ -173,7 +173,7 @@ impl PendingAcpPrompt {
         self
     }
 
-    fn finish_observed_turn(&mut self, outcome: TurnOutcome) {
+    fn finish_observed_turn(&mut self, outcome: impl Into<crate::CodexPromptTurnOutcome>) {
         if let Some(observed) = self.observed_turn.as_mut() {
             observed.finish(outcome);
         }
@@ -387,7 +387,7 @@ impl PendingAcpPrompt {
         Ok(Some(PromptEvent::NativeNotification(message)))
     }
     pub async fn cancel(&mut self) -> Option<Value> {
-        self.cancel_prompt(false).await
+        self.cancel_prompt(false, None).await
     }
 
     pub(crate) async fn write_callback_refusal(
@@ -402,10 +402,28 @@ impl PendingAcpPrompt {
     }
 
     pub(crate) async fn cancel_after_refusal(&mut self) -> Option<Value> {
-        self.cancel_prompt(true).await
+        self.cancel_prompt(
+            true,
+            Some(crate::CodexPromptTurnOutcome::ApprovalUnavailable),
+        )
+        .await
     }
 
-    async fn cancel_prompt(&mut self, reconcile_rejection: bool) -> Option<Value> {
+    pub(crate) async fn cancel_for_failure(&mut self) -> Option<Value> {
+        self.cancel_prompt(
+            false,
+            Some(crate::CodexPromptTurnOutcome::Turn(TurnOutcome::Lost {
+                reason: TurnLostReason::ProviderTurnFailed,
+            })),
+        )
+        .await
+    }
+
+    async fn cancel_prompt(
+        &mut self,
+        reconcile_rejection: bool,
+        confirmed_outcome: Option<crate::CodexPromptTurnOutcome>,
+    ) -> Option<Value> {
         if self.settlement.is_settled() {
             return None;
         }
@@ -428,13 +446,15 @@ impl PendingAcpPrompt {
                 .pointer("/result/_meta/codex-router~1nativeInterruption/state")
                 .and_then(Value::as_str)
             {
-                Some("confirmed") => TurnOutcome::Ended {
-                    stop_reason: StopReason::Cancelled,
-                    local_cause: None,
-                },
-                _ => TurnOutcome::Lost {
+                Some("confirmed") => confirmed_outcome.unwrap_or(
+                    crate::CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+                        stop_reason: StopReason::Cancelled,
+                        local_cause: None,
+                    }),
+                ),
+                _ => crate::CodexPromptTurnOutcome::Turn(TurnOutcome::Lost {
                     reason: TurnLostReason::EndNotObservable,
-                },
+                }),
             };
             self.finish_observed_turn(outcome);
         }

@@ -2,11 +2,12 @@ use super::test_support::Reports;
 use super::*;
 use crate::helper_turn_notifier::{
     HelperParentLookup, HelperParentResolution, HelperTurnFact, HelperTurnNoticePorts,
-    HelperTurnNoticeWrite, HelperTurnNotifier, NotifierFuture,
+    HelperTurnNoticeWrite, HelperTurnNotifier, HelperTurnOutcome, NotifierFuture,
 };
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnEnded, CodexPromptTurnObserver,
-    PromptTaskInputs, SessionSetupInputs, bounded_acp_output, run_prompt_task_with_observer,
+    CodexPromptTurnOutcome, PromptTaskInputs, SessionSetupInputs, bounded_acp_output,
+    run_prompt_task_with_observer,
     test_support::conversation_operation_recorder::AcceptingConversationRecorder,
 };
 use codex_native_integration::NativeSchemaBundle;
@@ -323,10 +324,16 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
                 self.started.notify_one();
             }
             fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
+                let outcome = match ended.outcome {
+                    CodexPromptTurnOutcome::Turn(turn) => turn.into(),
+                    CodexPromptTurnOutcome::ApprovalUnavailable => {
+                        HelperTurnOutcome::ApprovalUnavailable
+                    }
+                };
                 self.notifier.observe_fact(HelperTurnFact::TurnEnded {
                     session_id: ended.session_id,
                     turn_id: ended.turn_id,
-                    outcome: ended.outcome.into(),
+                    outcome,
                     at_ms: 1_893_492_005_000,
                 });
             }

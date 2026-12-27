@@ -68,7 +68,9 @@ pub use prompt_content_translation::{
     PromptContentError, TranslatedPrompt, translate_prompt_content,
 };
 pub use prompt_settlement::{NativeInterruptionState, NativePromptTerminal, PromptSettlement};
-pub use prompt_turn_observer::{CodexPromptTurnEnded, CodexPromptTurnObserver};
+pub use prompt_turn_observer::{
+    CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome,
+};
 pub use session_creation::{AcpSessionBinding, SessionSetupError, SessionSetupInputs};
 mod session_presence;
 pub use session_presence::CodexSessionPresence;

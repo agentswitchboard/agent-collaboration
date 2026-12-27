@@ -8,11 +8,11 @@ use crate::delegate_parent_resolution::{
     ResolvedDelegateParent, provider_session_target, resolve_delegate_parent,
     resolve_remote_parent_from_credentials,
 };
-use codex_acp_adapter::{CodexPromptTurnEnded, CodexPromptTurnObserver};
+use codex_acp_adapter::{CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome};
 use collaboration_protocol::UuidIdentity;
 use collaboration_runtime::helper_turn_notifier::{
     HelperParentLookup, HelperParentResolution, HelperTurnFact, HelperTurnNoticePorts,
-    HelperTurnNoticeWrite, HelperTurnNotifier, NotifierFuture,
+    HelperTurnNoticeWrite, HelperTurnNotifier, HelperTurnOutcome, NotifierFuture,
 };
 use router_clock::RuntimeClock;
 use std::sync::{Arc, OnceLock, Weak};
@@ -104,10 +104,14 @@ impl CodexPromptTurnObserver for CodexPromptTurnBridge {
 
     fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
         let at_ms = self.clock.utc_now().timestamp_millis();
+        let outcome = match ended.outcome {
+            CodexPromptTurnOutcome::Turn(turn) => turn.into(),
+            CodexPromptTurnOutcome::ApprovalUnavailable => HelperTurnOutcome::ApprovalUnavailable,
+        };
         self.notifier.observe_fact(HelperTurnFact::TurnEnded {
             session_id: ended.session_id,
             turn_id: ended.turn_id,
-            outcome: ended.outcome.into(),
+            outcome,
             at_ms,
         });
     }
@@ -200,35 +204,40 @@ impl HostHelperTurnNoticePorts {
         }
     }
 
+    /// Waits while startup read custody still hides `session_id` pending Central's check.
+    /// Returns `true` when the wait ended due to Router shutdown while the session was still
+    /// hidden (so the caller can report `Unreadable` and log one warning line with helper and
+    /// turn id rather than skipping silently).
     async fn wait_for_session_read_custody(
         &self,
         store: &Mutex<ProviderOperationStore>,
         session_id: &str,
         stopping: bool,
-    ) {
-        if stopping || self.stop_waiting.is_cancelled() {
-            return;
-        }
+    ) -> bool {
         let Some(slot) = self.registration.as_ref().and_then(Weak::upgrade) else {
-            return;
+            return false;
         };
+        let is_waiting = || {
+            slot.get()
+                .is_some_and(|reg| reg.is_session_waiting_for_startup_read_custody(session_id))
+        };
+        if stopping || self.stop_waiting.is_cancelled() {
+            return is_waiting();
+        }
         let mut scope_changes = store.lock().await.subscribe_read_scope_changes();
         loop {
-            if self.stop_waiting.is_cancelled() {
-                return;
+            if !is_waiting() {
+                return false;
             }
-            let waiting = slot
-                .get()
-                .is_some_and(|reg| reg.is_session_waiting_for_startup_read_custody(session_id));
-            if !waiting {
-                return;
+            if self.stop_waiting.is_cancelled() {
+                return true;
             }
             tokio::select! {
                 biased;
-                () = self.stop_waiting.cancelled() => return,
+                () = self.stop_waiting.cancelled() => return is_waiting(),
                 changed = scope_changes.changed() => {
                     if changed.is_err() {
-                        return;
+                        return is_waiting();
                     }
                 }
             }
@@ -247,8 +256,15 @@ impl HelperTurnNoticePorts for HostHelperTurnNoticePorts {
                 return HelperParentResolution::NotApplicable;
             };
             self.wait_for_front_unless_stopping(stopping).await;
-            self.wait_for_session_read_custody(&store, session_id, stopping)
-                .await;
+            if self
+                .wait_for_session_read_custody(&store, session_id, stopping)
+                .await
+            {
+                return HelperParentResolution::Unreadable(
+                    "session registration was still waiting for Central startup check when the Router stopped"
+                        .to_owned(),
+                );
+            }
             let machine_id = match self.front.forwarding_machine() {
                 Ok(machine) => machine,
                 Err(FrontRefusal::NotEnrolled | FrontRefusal::ShuttingDown) => {

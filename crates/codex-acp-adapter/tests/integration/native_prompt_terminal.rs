@@ -1,8 +1,8 @@
 use crate::conversation_operation_recorder;
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnEnded, CodexPromptTurnObserver,
-    PendingAcpPrompt, PromptCommand, PromptEvent, PromptTaskInputs, SessionSetupInputs,
-    bounded_acp_output, run_prompt_task_with_observer,
+    CodexPromptTurnOutcome, PendingAcpPrompt, PromptCommand, PromptEvent, PromptTaskInputs,
+    SessionSetupInputs, bounded_acp_output, run_prompt_task_with_observer,
 };
 use codex_native_integration::{
     NativePayloadSchemas, NativeProtocolConnection, NativeSchemaBundle,
@@ -25,29 +25,7 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 async fn prompt_rechecks_native_activity_before_starting_a_turn() {
     let mut catalog = AcpSchemaCatalog::load().unwrap();
-    let definitions: serde_json::Map<String, Value> = [
-        "ThreadRead",
-        "ThreadResume",
-        "ThreadStart",
-        "ThreadLoadedList",
-        "TurnStart",
-        "TurnSteer",
-        "TurnInterrupt",
-    ]
-    .into_iter()
-    .flat_map(|name| {
-        [
-            (format!("{name}Params"), json!({"type":"object"})),
-            (format!("{name}Response"), json!({"type":"object"})),
-        ]
-    })
-    .collect();
-    let bundle = NativeSchemaBundle::from_documents(BTreeMap::from([(
-        "codex_app_server_protocol.schemas.json".to_owned(),
-        serde_json::to_vec(&json!({"definitions":{"v2":definitions,"ServerRequest":{"type":"object"},"ServerNotification":{"type":"object"}}})).unwrap(),
-    )]))
-    .unwrap();
-    let schemas = Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap());
+    let schemas = permissive_native_schemas().unwrap();
     let generation = serde_json::from_value(
         json!({"serviceEpoch":"00000000-0000-4000-8000-000000000001","generation":1}),
     )
@@ -103,28 +81,7 @@ async fn prompt_rechecks_native_activity_before_starting_a_turn() {
 #[tokio::test]
 async fn failed_native_turn_keeps_its_error_instead_of_projecting_a_result() {
     let mut catalog = AcpSchemaCatalog::load().unwrap();
-    let definitions: serde_json::Map<String, Value> = [
-        "ThreadRead",
-        "ThreadResume",
-        "ThreadStart",
-        "ThreadLoadedList",
-        "TurnStart",
-        "TurnSteer",
-        "TurnInterrupt",
-    ]
-    .into_iter()
-    .flat_map(|name| {
-        [
-            (format!("{name}Params"), json!({"type":"object"})),
-            (format!("{name}Response"), json!({"type":"object"})),
-        ]
-    })
-    .collect();
-    let bundle = NativeSchemaBundle::from_documents(BTreeMap::from([(
-        "codex_app_server_protocol.schemas.json".to_owned(),
-        serde_json::to_vec(&json!({"definitions":{"v2":definitions,"ServerRequest":{"type":"object"},"ServerNotification":{"type":"object"}}})).unwrap(),
-    )])).unwrap();
-    let schemas = Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap());
+    let schemas = permissive_native_schemas().unwrap();
     let generation = serde_json::from_value(
         json!({"serviceEpoch":"00000000-0000-4000-8000-000000000001","generation":1}),
     )
@@ -393,7 +350,7 @@ async fn prompt_turn_observer_fires_once_with_session_turn_and_stop_reason() {
             &[CodexPromptTurnEnded {
                 session_id: "thread-a".to_owned(),
                 turn_id: "turn-a".to_owned(),
-                outcome: expected_outcome,
+                outcome: CodexPromptTurnOutcome::Turn(expected_outcome),
             }],
             "observer must fire exactly once for status={status}"
         );
@@ -488,9 +445,9 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             &[CodexPromptTurnEnded {
                 session_id: "thread-a".to_owned(),
                 turn_id: "turn-retired".to_owned(),
-                outcome: TurnOutcome::Lost {
+                outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Lost {
                     reason: TurnLostReason::ProviderRetired,
-                },
+                }),
             }],
             "retired prompt task must report ProviderRetired exactly once"
         );
@@ -560,10 +517,10 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             &[CodexPromptTurnEnded {
                 session_id: "thread-a".to_owned(),
                 turn_id: "turn-cancelled".to_owned(),
-                outcome: TurnOutcome::Ended {
+                outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
                     stop_reason: StopReason::Cancelled,
                     local_cause: None,
-                },
+                }),
             }],
             "confirmed cancel must report Cancelled exactly once"
         );
@@ -620,4 +577,95 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
         drop(completion);
         backend.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn prompt_task_observer_reports_approval_unavailable_on_refused_interaction() {
+    let schemas = permissive_native_schemas().unwrap();
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let connection = NativeProtocolConnection::from_websocket(
+        WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+    );
+    let backend = tokio::spawn(async move {
+        let mut socket = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        for (method, result) in [
+            (
+                "thread/resume",
+                json!({"cwd":"/work","thread":{"id":"thread-a","cwd":"/work","status":{"type":"idle"},"turns":[]}}),
+            ),
+            (
+                "thread/read",
+                json!({"thread":{"id":"thread-a","status":{"type":"idle"},"turns":[]}}),
+            ),
+            ("turn/start", json!({"turn":{"id":"turn-approval"}})),
+        ] {
+            let frame = socket.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(request["method"], method);
+            socket
+                .send(Message::Text(
+                    json!({"id":request["id"],"result":result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+        }
+        // Codex requests command execution approval; Router refuses and interrupts via cancel_after_refusal.
+        socket
+            .send(Message::Text(
+                json!({
+                    "id": 99,
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "thread-a", "turnId": "turn-approval"}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        // Expect the refusal reply for id 99, then turn/interrupt.
+        let reply = socket.next().await.unwrap().unwrap();
+        let reply_json: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply_json["id"], 99);
+        let interrupt = socket.next().await.unwrap().unwrap();
+        let interrupt_json: Value = serde_json::from_str(interrupt.to_text().unwrap()).unwrap();
+        assert_eq!(interrupt_json["method"], "turn/interrupt");
+        socket
+            .send(Message::Text(
+                json!({"id":interrupt_json["id"],"result":{}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let _ = socket.next().await;
+    });
+    let session = load_binding_for_task(connection, schemas).await.unwrap();
+    let observer = Arc::new(RecordingCodexTurnObserver::default());
+    let (_cmd_tx, cmd_rx) = mpsc::channel(4);
+    let (output, _out_rx) = bounded_acp_output(CancellationToken::new());
+    let completion = run_prompt_task_with_observer(
+        PromptTaskInputs {
+            session,
+            request_id: json!("prompt-approval"),
+            params: json!({"sessionId":"thread-a","prompt":[{"type":"text","text":"work"}]}),
+            commands: cmd_rx,
+            output,
+            retired: CancellationToken::new(),
+        },
+        Some(Arc::clone(&observer) as Arc<dyn CodexPromptTurnObserver>),
+    )
+    .await;
+    assert_eq!(
+        observer.ended.lock().unwrap().as_slice(),
+        &[CodexPromptTurnEnded {
+            session_id: "thread-a".to_owned(),
+            turn_id: "turn-approval".to_owned(),
+            outcome: CodexPromptTurnOutcome::ApprovalUnavailable,
+        }],
+        "cancel_after_refusal must report ApprovalUnavailable, never Cancelled"
+    );
+    drop(completion);
+    backend.await.unwrap();
 }
