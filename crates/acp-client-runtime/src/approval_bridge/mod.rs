@@ -16,6 +16,7 @@ mod unanswered_ask_words;
 pub use attachment::{AcpApprovalCustodyAttachment, ConnectionApprovalScope};
 pub(crate) use attachment::{AdmitTranslatedAskError, AdmittedAskScope};
 pub use form_reply_encode::{FormReplyOutcome, encode_form_reply};
+pub(crate) use form_rules::diagnose_unreadable_form;
 pub use handover::{AcpApprovalHarness, PendingAgentResponder, TurnWaitKey};
 pub use incoming_permission::IncomingPermissionRequest;
 pub use translate_form::{FormReplyTable, translate_form_request};

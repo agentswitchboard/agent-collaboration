@@ -424,7 +424,8 @@ async fn unshowable_asks_of_all_three_kinds_report_true_reason_in_both_carriers_
             assert_eq!(unreadable_wire["error"]["code"], -32000);
             let msg = unreadable_wire["error"]["message"].as_str().expect("msg");
             assert!(
-                msg.starts_with("This question could not be read: ")
+                msg.starts_with("This question could not be read: field \"port\": ")
+                    && msg.contains("0.5")
                     && msg.ends_with(". Nobody was asked. Ask in another way."),
                 "{msg}"
             );
@@ -530,7 +531,8 @@ async fn unshowable_asks_of_all_three_kinds_report_true_reason_in_both_carriers_
                     NoAnswerReason::CannotShow {
                         kind: UnansweredAskKind::Question,
                         detail,
-                    } if detail.starts_with("could not be read: ")
+                    } if detail.starts_with("could not be read: field \"port\": ")
+                        && detail.contains("0.5")
                 ),
                 "{:?}",
                 ended[4]

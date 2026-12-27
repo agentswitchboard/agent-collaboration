@@ -268,8 +268,8 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
                 if !is_url_mode
                     && let Some(custody_scope) = self.approval_bindings.approval_custody()
                 {
-                    let detail = parse_err.to_string();
-                    let detail = detail.trim_end_matches('.').to_owned();
+                    let detail =
+                        crate::approval_bridge::diagnose_unreadable_form(params, &parse_err);
                     let uncarriable = switchboard_approval_ports::UncarriableAsk::InvalidOffer(
                         switchboard_approval_ports::UncarriableShape::UnreadableForm { detail },
                     );

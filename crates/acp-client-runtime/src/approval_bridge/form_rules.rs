@@ -1,6 +1,9 @@
 //! Plain-English rule/default descriptions and Mac-side answer validation for ACP forms.
 
-use agent_client_protocol::schema::v1::StringFormat;
+use agent_client_protocol::schema::v1::{
+    BooleanPropertySchema, IntegerPropertySchema, MultiSelectPropertySchema, NumberPropertySchema,
+    StringFormat, StringPropertySchema,
+};
 use approval_request_protocol::{Description, QuestionNumber};
 use serde_json::Value;
 use switchboard_approval_ports::{UncarriableAsk, UncarriableShape};
@@ -478,6 +481,47 @@ pub(super) fn format_rule_violations(
         detail.push('.');
     }
     detail
+}
+
+/// When an ACP form elicitation fails to deserialize into `CreateElicitationRequest`,
+/// Serde's untagged-enum fallback often discards the concrete field error. Inspect
+/// `requestedSchema.properties` once against the concrete struct each property's `type`
+/// names; return the first concrete error as `field "<name>": <error>`, or fall back to
+/// the original parse error.
+#[must_use]
+pub(crate) fn diagnose_unreadable_form(params: &Value, fallback: &serde_json::Error) -> String {
+    if let Some(props) = params
+        .get("requestedSchema")
+        .and_then(|schema| schema.get("properties"))
+        .and_then(Value::as_object)
+    {
+        for (name, prop) in props {
+            let err = match prop.get("type").and_then(Value::as_str) {
+                Some("string") => {
+                    serde_json::from_value::<StringPropertySchema>(prop.clone()).err()
+                }
+                Some("number") => {
+                    serde_json::from_value::<NumberPropertySchema>(prop.clone()).err()
+                }
+                Some("integer") => {
+                    serde_json::from_value::<IntegerPropertySchema>(prop.clone()).err()
+                }
+                Some("boolean") => {
+                    serde_json::from_value::<BooleanPropertySchema>(prop.clone()).err()
+                }
+                Some("array") => {
+                    serde_json::from_value::<MultiSelectPropertySchema>(prop.clone()).err()
+                }
+                _ => None,
+            };
+            if let Some(err) = err {
+                let reason = err.to_string();
+                let reason = reason.trim_end_matches('.');
+                return format!("field \"{name}\": {reason}");
+            }
+        }
+    }
+    fallback.to_string().trim_end_matches('.').to_owned()
 }
 
 #[cfg(test)]

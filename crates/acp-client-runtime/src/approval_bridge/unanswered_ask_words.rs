@@ -106,8 +106,14 @@ fn format_limit_size(maximum: usize) -> String {
 
 /// The message that corrects a program which showed these asks as refused.
 /// `more` counts the asks past the listed ones.
+/// Strips any NUL bytes so agent-supplied titles/details can never cause
+/// `PromptText` to reject the correction prompt and block subsequent notes.
 #[must_use]
 pub fn correction_message(asks: &[UnansweredAsk], more: usize) -> String {
+    build_correction_message(asks, more).replace('\0', "")
+}
+
+fn build_correction_message(asks: &[UnansweredAsk], more: usize) -> String {
     if let ([ask], 0) = (asks, more) {
         if let NoAnswerReason::AnswerBreaksRule { detail } = &ask.reason {
             return format!(

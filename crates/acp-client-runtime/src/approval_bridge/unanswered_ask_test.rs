@@ -454,3 +454,33 @@ fn cannot_show_and_answer_breaks_rule_words_match_single_and_batched_contracts()
     );
     assert!(mixed_with_more.contains("and 2 more"), "{mixed_with_more}");
 }
+
+#[test]
+fn correction_message_strips_nul_characters_from_single_and_batched_notes() {
+    let nul_broken = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Bad\0title".to_owned(),
+        reason: NoAnswerReason::AnswerBreaksRule {
+            detail: "The answer to \"Po\0rt\" was 99999.".to_owned(),
+        },
+    };
+    let nul_unshowable = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Other\0ask".to_owned(),
+        reason: NoAnswerReason::CannotShow {
+            kind: UnansweredAskKind::Question,
+            detail: "could not be read: bad\0field".to_owned(),
+        },
+    };
+    for msg in [
+        correction_message(std::slice::from_ref(&nul_broken), 0),
+        correction_message(std::slice::from_ref(&nul_unshowable), 0),
+        correction_message(&[nul_broken, nul_unshowable], 0),
+    ] {
+        assert!(!msg.contains('\0'), "NUL leaked into correction: {msg:?}");
+        assert!(
+            session_event_model::PromptContent::text(msg.clone()).is_ok(),
+            "PromptContent::text rejected correction: {msg:?}"
+        );
+    }
+}
