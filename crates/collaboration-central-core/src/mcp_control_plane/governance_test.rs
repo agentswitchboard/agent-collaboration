@@ -4,8 +4,8 @@
 use super::AttachRequest;
 use super::test_fixtures::{ALICE, BOT, QUINN, W, World, at, person, workspace};
 use central_link_protocol::mcp_control_plane_rpc::{
-    AccountOwnership, AttachmentBindingRequest, McpPersonRefusal, McpPersonReply, McpPortalRefusal,
-    McpPortalReply, McpToolApprovalDecision, ToolRuleSetting,
+    AccountOwnership, ApprovalListFilter, AttachmentBindingRequest, McpPersonRefusal,
+    McpPersonReply, McpPortalRefusal, McpPortalReply, McpToolApprovalDecision, ToolRuleSetting,
 };
 use fleet_runtime_ports::IdSource;
 use serde_json::json;
@@ -154,7 +154,14 @@ async fn a_personal_approval_is_visible_and_decidable_only_by_its_owner() {
     );
     assert!(plane.may_see_card(&person(ALICE), &card).await.unwrap());
     let McpPersonReply::Approvals { approvals, .. } = plane
-        .list_tool_approvals(&person(QUINN), None, None, 50)
+        .list_tool_approvals(
+            &person(QUINN),
+            None,
+            ApprovalListFilter::All,
+            None,
+            50,
+            at(11),
+        )
         .await
         .unwrap()
     else {
@@ -181,7 +188,14 @@ async fn a_personal_approval_is_visible_and_decidable_only_by_its_owner() {
         refused(McpPersonRefusal::NotPermitted)
     );
     let McpPersonReply::Approvals { approvals, .. } = plane
-        .list_tool_approvals(&person(ALICE), None, None, 50)
+        .list_tool_approvals(
+            &person(ALICE),
+            None,
+            ApprovalListFilter::All,
+            None,
+            50,
+            at(11),
+        )
         .await
         .unwrap()
     else {

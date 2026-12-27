@@ -384,7 +384,6 @@ impl MacNode {
             CollaborationApiListener::LoopbackTcp {
                 allow_switchboard_ticket: true,
                 address: mcp_addr,
-                proxy_authority: None,
             },
         );
         let api_task = tokio::spawn(serve_collaboration_api(

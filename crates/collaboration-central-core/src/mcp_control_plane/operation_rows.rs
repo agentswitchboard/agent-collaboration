@@ -160,6 +160,28 @@ pub(crate) async fn read_operation(
     decode_one(&rows, "mcp_operations", decode_operation)
 }
 
+/// Read only `canonical_invocation_json` for one operation, without loading
+/// other columns or parsing JSON.
+/// - `Ok(None)`: no `mcp_operations` row exists for `operation`.
+/// - `Ok(Some(None))`: the row exists and `canonical_invocation_json` is NULL.
+/// - `Ok(Some(Some(text)))`: the stored text, character for character.
+pub(crate) async fn read_operation_canonical_invocation_json(
+    host: &impl CentralStore,
+    operation: &McpOperationId,
+) -> Result<Option<Option<String>>, StoreFailure> {
+    let rows = host
+        .read(Statement {
+            sql: "SELECT canonical_invocation_json FROM mcp_operations WHERE operation_id=?",
+            args: vec![text_value(operation)],
+        })
+        .await?;
+    decode_one(&rows, "mcp_operations", |row| {
+        Ok(row
+            .optional_text("canonical_invocation_json")?
+            .map(str::to_owned))
+    })
+}
+
 /// The operation one envelope key names for one verified principal.
 pub(crate) async fn read_operation_by_key(
     host: &impl CentralStore,
