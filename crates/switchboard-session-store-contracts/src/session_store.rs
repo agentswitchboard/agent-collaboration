@@ -3,7 +3,7 @@ use crate::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
     ProviderSessionRecord, ReadableProviderRegistration, SessionDesiredState, SessionStoreError,
-    StoredUncertainOperation, StoredUncertainOperationsScan,
+    StoredUncertainOperation,
 };
 use collaboration_protocol::{
     EndpointRef, OperationId, ProviderBindingIdentity, ProviderOperationEffect,
@@ -58,10 +58,6 @@ pub trait SessionStoreGuard: Send {
         &'call mut self,
         binding: &'call ProviderBindingIdentity,
     ) -> StoreFuture<'call, Vec<StoredUncertainOperation>>;
-    fn stored_uncertain_operations_scan<'call>(
-        &'call mut self,
-        binding: &'call ProviderBindingIdentity,
-    ) -> StoreFuture<'call, StoredUncertainOperationsScan>;
     fn mark_may_have_dispatched<'call>(
         &'call mut self,
         operation_id: &'call OperationId,

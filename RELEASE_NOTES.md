@@ -1,5 +1,12 @@
 # Release Notes
 
+## 0.1.270
+
+- A session that could not be started no longer blocks later starts of the same program. Before, one refused start of Cursor held back every other one until Cursor's program was started again. This also holds for refused starts that an older version has stored.
+- When Cursor does not trust a folder yet, the answer says so and what to do: open the folder once in Cursor's own terminal program and trust it, then start the session again.
+- When a message has to wait because the end of earlier work on the session is unknown, the answer advises a reconcile only where that helps, and otherwise says what does.
+- When a session cannot be started on another Mac, the answer names the program and where to look there.
+
 ## 0.1.269
 
 **The skill comes with the Router**

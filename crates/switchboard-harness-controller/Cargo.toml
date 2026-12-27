@@ -48,5 +48,6 @@ workspace-ids.workspace = true
 tempfile.workspace = true
 switchboard-session-store = { workspace = true, features = ["test-support"] }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+reach-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
