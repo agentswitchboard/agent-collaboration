@@ -26,11 +26,18 @@ pub(crate) async fn thread_server_settings(
     codex_home: &Path,
     has: impl Fn(&str) -> bool,
 ) -> Map<String, Value> {
-    let configuration = tokio::fs::read_to_string(codex_home.join("config.toml")).await;
-    let configuration: toml::Table = configuration
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or_default();
+    let path = codex_home.join("config.toml");
+    let configuration: toml::Table = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text.parse().unwrap_or_else(|_| {
+            tracing::warn!(path = %path.display(), "Codex's configuration is not TOML; the thread starts without what it says of the Router's tools");
+            toml::Table::new()
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => toml::Table::new(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "Codex's configuration cannot be read; the thread starts without what it says of the Router's tools");
+            toml::Table::new()
+        }
+    };
     let mut settings = switchboard_harness_baseline::codex_thread_servers(&configuration);
     for tools in RouterTools::ALL {
         if !has(tools.session_server()) {
@@ -107,3 +114,7 @@ pub(crate) async fn load_thread(
         Err(error) => Err(unavailable(error)),
     }
 }
+
+#[cfg(test)]
+#[path = "codex_thread_loading_test.rs"]
+mod tests;

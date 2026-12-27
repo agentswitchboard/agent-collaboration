@@ -1,7 +1,8 @@
 //! What the Router put into the person's settings, written down in the Router's own folder.
 
-use crate::owner_file::{self, FileProblem};
+use crate::owner_file::{self, ChangeLog, FileProblem, Trace};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -48,20 +49,70 @@ pub struct Added {
     /// What the file said when it was missing (`None`) or had nothing in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Emptiness>,
+    /// The whole text of a file that is ours alone. With any other text it is the person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
-    /// Each server by name, with its text where the file is TOML.
+    /// Each server that was not there, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub servers: BTreeMap<String, String>,
-    /// The earlier address of a server that the person had, by name.
+    pub servers: BTreeMap<String, AddedServer>,
+    /// Each server of the person's that got a new address, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub corrected: BTreeMap<String, String>,
+    pub corrected: BTreeMap<String, Corrected>,
     /// Objects and lists that were not there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened: Vec<Vec<String>>,
     /// Lists and objects that were there and empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filled: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddedServer {
+    /// The address that we wrote. With another one the server is the person's.
+    pub url: String,
+    /// Its text, where the file is TOML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Corrected {
+    /// The address that the person had.
+    pub from: String,
+    /// The one that we wrote.
+    pub to: String,
+}
+
+impl Added {
+    /// Forgets each server that has not the address any more that we wrote. `url_of` tells the
+    /// one that stands under a name now.
+    pub fn forget_changed_servers<'a>(&mut self, url_of: impl Fn(&str) -> Option<&'a str>) {
+        self.servers
+            .retain(|name, server| url_of(name) == Some(server.url.as_str()));
+        self.corrected
+            .retain(|name, address| url_of(name) == Some(address.to.as_str()));
+    }
+
+    /// A server got the address `to`: one of ours, or one of the person's.
+    pub fn note_address(&mut self, name: &str, from: &str, to: &str) {
+        if let Some(server) = self.servers.get_mut(name) {
+            to.clone_into(&mut server.url);
+            return;
+        }
+        let from = self
+            .corrected
+            .remove(name)
+            .map_or_else(|| from.to_owned(), |corrected| corrected.from);
+        if from != to {
+            let to = to.to_owned();
+            self.corrected
+                .insert(name.to_owned(), Corrected { from, to });
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -73,11 +124,34 @@ pub enum Emptiness {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Pending {
+    added: Added,
+    trace: Trace,
+}
+
+/// One server of Claude on its way from one entry to another. Claude makes the change itself,
+/// in two steps where an entry is replaced, and either can fail.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerSwap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Stored {
     version: u32,
     enabled: bool,
     #[serde(default)]
     files: BTreeMap<SettingsFile, Added>,
+    /// What a file gets next. Until its trace says that it came, `files` counts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<SettingsFile, Pending>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    swaps: BTreeMap<String, ServerSwap>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,6 +165,16 @@ pub enum RecordError {
 impl From<io::Error> for RecordError {
     fn from(error: io::Error) -> Self {
         Self::Unusable(error.kind().to_string())
+    }
+}
+
+impl Stored {
+    fn set(&mut self, file: SettingsFile, added: &Added) {
+        if *added == Added::default() {
+            self.files.remove(&file);
+        } else {
+            self.files.insert(file, added.clone());
+        }
     }
 }
 
@@ -108,6 +192,8 @@ fn stored(root: &Path) -> Result<Stored, RecordError> {
             version: VERSION,
             enabled: true,
             files: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            swaps: BTreeMap::new(),
         });
     };
     let stored: Stored =
@@ -133,11 +219,30 @@ impl SetupRecord {
             .open(root.join(LOCK))?;
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
             .map_err(|_| RecordError::Busy)?;
-        Ok(Self {
+        let mut record = Self {
             root: root.to_owned(),
             stored: stored(root)?,
             _lock: lock,
-        })
+        };
+        record
+            .settle_pending()
+            .map_err(|problem| RecordError::Unusable(problem.to_string()))?;
+        Ok(record)
+    }
+
+    /// An earlier setup ended between two steps. Each file tells whether its change came.
+    fn settle_pending(&mut self) -> Result<(), FileProblem> {
+        for (file, pending) in self.stored.pending.clone() {
+            let is_made = pending.trace.is_made()?;
+            self.save(|stored| {
+                stored.pending.remove(&file);
+                if is_made {
+                    stored.set(file, &pending.added);
+                }
+            })?;
+            pending.trace.clear()?;
+        }
+        Ok(())
     }
 
     pub const fn is_enabled(&self) -> bool {
@@ -153,11 +258,34 @@ impl SetupRecord {
     }
 
     pub fn set_added(&mut self, file: SettingsFile, added: &Added) -> Result<(), FileProblem> {
+        self.save(|stored| stored.set(file, added))
+    }
+
+    /// What writes down each change of `file`, which is at `path`.
+    pub fn log_of<'a>(&'a mut self, file: SettingsFile, path: &'a Path) -> FileLog<'a> {
+        FileLog {
+            record: self,
+            file,
+            path,
+        }
+    }
+
+    pub fn swaps(&self) -> BTreeMap<String, ServerSwap> {
+        self.stored.swaps.clone()
+    }
+
+    pub fn begin_swap(&mut self, name: &str, swap: &ServerSwap) -> Result<(), FileProblem> {
         self.save(|stored| {
-            if *added == Added::default() {
-                stored.files.remove(&file);
-            } else {
-                stored.files.insert(file, added.clone());
+            stored.swaps.insert(name.to_owned(), swap.clone());
+        })
+    }
+
+    /// The swap is over. With `added` it was made, and that is ours now.
+    pub fn end_swap(&mut self, name: &str, added: Option<&Added>) -> Result<(), FileProblem> {
+        self.save(|stored| {
+            stored.swaps.remove(name);
+            if let Some(added) = added {
+                stored.set(SettingsFile::ClaudeServers, added);
             }
         })
     }
@@ -170,11 +298,7 @@ impl SetupRecord {
         }
         let mut text = serde_json::to_string_pretty(&next).map_err(|_| FileProblem::UnknownForm)?;
         text.push('\n');
-        owner_file::change(
-            &self.root.join(RECORD),
-            |_| Ok((Some(text.clone()), ())),
-            |()| Ok(()),
-        )?;
+        owner_file::write(&self.root.join(RECORD), &text)?;
         self.stored = next;
         Ok(())
     }
@@ -194,7 +318,35 @@ impl SetupRecord {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        owner_file::change(&copy, |_| Ok((Some(text.clone()), ())), |()| Ok(()))
+        owner_file::write(&copy, &text)
+    }
+}
+
+pub struct FileLog<'a> {
+    record: &'a mut SetupRecord,
+    file: SettingsFile,
+    path: &'a Path,
+}
+
+impl ChangeLog<Added> for FileLog<'_> {
+    fn intend(&mut self, made: &Added, trace: &Trace) -> Result<(), FileProblem> {
+        self.record.keep_first_copy(self.file, self.path)?;
+        let pending = Pending {
+            added: made.clone(),
+            trace: trace.clone(),
+        };
+        self.record.save(|stored| {
+            stored.pending.insert(self.file, pending);
+        })
+    }
+
+    fn settle(&mut self, made: Option<&Added>) -> Result<(), FileProblem> {
+        self.record.save(|stored| {
+            stored.pending.remove(&self.file);
+            if let Some(added) = made {
+                stored.set(self.file, added);
+            }
+        })
     }
 }
 

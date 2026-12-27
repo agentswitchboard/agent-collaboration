@@ -209,7 +209,9 @@ pub(crate) async fn compose_provider_startup(
                 {
                     ProviderKind::Cursor => Arc::new(acp_provider_adapters::CursorAcpBehavior),
                     ProviderKind::Antigravity => {
-                        Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default())
+                        Arc::new(crate::antigravity_managed_workers::on_personal_settings(
+                            binding.personal_settings.as_ref(),
+                        ))
                     }
                     ProviderKind::ClaudeCode => {
                         let (prepared, behavior) = crate::claude_managed_workers::qualified(

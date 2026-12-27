@@ -108,7 +108,7 @@ impl ExternalProviderStartup {
         settings: Option<&switchboard_harness_setup::PersonalSettings>,
     ) -> Self {
         if let Self::Launch(binding) = &mut self {
-            binding.personal_settings = settings.cloned();
+            binding.personal_settings = settings.cloned().map(std::sync::Arc::new);
         }
         self
     }

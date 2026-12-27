@@ -42,6 +42,8 @@ pub(super) enum BusyAgent<'behaviours> {
     /// concurrent `session/prompt` as `agy acp` does, served as the
     /// Antigravity endpoint.
     Antigravity,
+    /// The same agent for a person whose own settings are in this home.
+    AntigravityOf(&'behaviours Path),
 }
 
 impl BusyAgent<'_> {
@@ -49,7 +51,7 @@ impl BusyAgent<'_> {
         match self {
             Self::SendRace(_) => "claude-local",
             Self::Cursor(_) => "cursor-local",
-            Self::Antigravity => "antigravity-local",
+            Self::Antigravity | Self::AntigravityOf(_) => "antigravity-local",
         }
     }
 
@@ -59,7 +61,9 @@ impl BusyAgent<'_> {
         let (program, scenario, behaviours) = match self {
             Self::SendRace(behaviours) => ("provider-steering-agent.ts", "send-race", behaviours),
             Self::Cursor(behaviours) => ("cursor-settings-agent.ts", "reactive", behaviours),
-            Self::Antigravity => ("antigravity-acp-agent.ts", "reactive", &[].as_slice()),
+            Self::Antigravity | Self::AntigravityOf(_) => {
+                ("antigravity-acp-agent.ts", "reactive", &[].as_slice())
+            }
         };
         let mut arguments = vec![
             node_test_fixture::fixture_program(program)
@@ -82,12 +86,20 @@ impl BusyAgent<'_> {
             }
             Self::Cursor(_) => ExternalProviderLaunchBinding::cursor(node, arguments)
                 .unwrap_or_else(|error| panic!("Cursor binding: {error}")),
-            Self::Antigravity => ExternalProviderLaunchBinding::antigravity(node, arguments)
-                .unwrap_or_else(|error| panic!("Antigravity binding: {error}"))
-                .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
-                    executable: PathBuf::from(ANTIGRAVITY_BRIDGE),
-                    arguments: vec!["mcp-stdio-bridge".to_owned()],
-                }),
+            Self::Antigravity | Self::AntigravityOf(_) => {
+                let mut binding = ExternalProviderLaunchBinding::antigravity(node, arguments)
+                    .unwrap_or_else(|error| panic!("Antigravity binding: {error}"))
+                    .with_mcp_stdio_bridge(codex_router_host::McpStdioBridge {
+                        executable: PathBuf::from(ANTIGRAVITY_BRIDGE),
+                        arguments: vec!["mcp-stdio-bridge".to_owned()],
+                    });
+                if let Self::AntigravityOf(home) = self {
+                    let settings =
+                        switchboard_harness_setup::PersonalSettings::in_home(home.to_path_buf());
+                    binding.personal_settings = Some(std::sync::Arc::new(settings));
+                }
+                binding
+            }
         }
     }
 }
@@ -210,7 +222,7 @@ impl AcpBusyHost {
             .unwrap_or_else(|error| panic!("private runtime root: {error}"));
         let receipt = root.path().join("wire.json");
         let mut binding = agent.binding(root.path(), &receipt);
-        if matches!(agent, BusyAgent::Antigravity) {
+        if matches!(agent, BusyAgent::Antigravity | BusyAgent::AntigravityOf(_)) {
             binding
                 .register_fixture_profile(
                     root.path(),

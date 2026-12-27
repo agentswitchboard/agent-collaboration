@@ -3,7 +3,7 @@
 use crate::{
     json_text::{self, UnknownForm},
     owner_file::FileProblem,
-    setup_record::{Added, Emptiness},
+    setup_record::{Added, AddedServer, Emptiness},
 };
 use serde_json::{Map, Value};
 use switchboard_harness_baseline::{PlainServer, json_server_url};
@@ -17,6 +17,13 @@ impl From<UnknownForm> for FileProblem {
     }
 }
 
+/// Where a server's entry has its address. The programs know three names for it.
+pub fn url_key(entry: &Value) -> Option<&'static str> {
+    ["url", "serverUrl", "httpUrl"]
+        .into_iter()
+        .find(|key| entry.get(key).is_some())
+}
+
 /// One settings file while entries go in or out, with what of it is ours.
 pub struct JsonSettings {
     text: String,
@@ -25,6 +32,22 @@ pub struct JsonSettings {
 
 fn owned(path: &[&str]) -> Vec<String> {
     path.iter().map(|&name| name.to_owned()).collect()
+}
+
+/// Forgets what is not ours any more. Where nothing is left, the person has written another
+/// file there, and its containers are theirs. A text that cannot be read is left alone.
+fn still_ours(text: &str, mut added: Added) -> Added {
+    let Ok(value) = json_text::read(text) else {
+        return added;
+    };
+    added.forget_changed_servers(|name| json_server_url(value.get(SERVERS)?.get(name)?));
+    let has_rule = switchboard_harness_baseline::settings_rules(&value, "allow")
+        .any(|rule| added.rules.iter().any(|ours| ours == rule));
+    if has_rule || !added.servers.is_empty() || !added.corrected.is_empty() {
+        added
+    } else {
+        Added::default()
+    }
 }
 
 impl JsonSettings {
@@ -36,7 +59,10 @@ impl JsonSettings {
             Some(_) => None,
         };
         let text = match (&before, text) {
-            (None, Some(text)) => text.to_owned(),
+            (None, Some(text)) => {
+                added = still_ours(text, added);
+                text.to_owned()
+            }
             (Some(_), _) | (None, None) => {
                 // Whatever was ours in it is gone with the rest.
                 added = Added {
@@ -170,35 +196,28 @@ impl JsonSettings {
         kind: impl Fn(&str, Option<&str>) -> PlainServer,
     ) -> Result<(), UnknownForm> {
         let servers = self.servers()?;
-        self.added
-            .servers
-            .retain(|name, _| servers.contains_key(name));
         for (name, url, entry) in wanted {
             let Some(found) = servers.get(*name) else {
                 self.open_container(&[], SERVERS, &Value::Object(Map::new()))?;
                 self.text = json_text::add_member(&self.text, &[SERVERS], name, entry)?;
-                self.added.servers.insert((*name).to_owned(), String::new());
+                let server = AddedServer {
+                    url: (*url).to_owned(),
+                    text: None,
+                };
+                self.added.servers.insert((*name).to_owned(), server);
                 continue;
             };
             let old = json_server_url(found);
             if let (PlainServer::Earlier, Some(old)) = (kind(name, old), old) {
                 self.replace_url(name, found, url)?;
-                if !self.added.servers.contains_key(*name) {
-                    let corrected = &mut self.added.corrected;
-                    corrected
-                        .entry((*name).to_owned())
-                        .or_insert(old.to_owned());
-                }
+                self.added.note_address(name, old, url);
             }
         }
         Ok(())
     }
 
     fn replace_url(&mut self, name: &str, entry: &Value, url: &str) -> Result<(), UnknownForm> {
-        let key = ["url", "serverUrl", "httpUrl"]
-            .into_iter()
-            .find(|key| entry.get(key).is_some())
-            .ok_or(UnknownForm)?;
+        let key = url_key(entry).ok_or(UnknownForm)?;
         self.text = json_text::replace_text(&self.text, &[SERVERS, name, key], url)?;
         Ok(())
     }
@@ -220,9 +239,9 @@ impl JsonSettings {
                 self.text = json_text::remove_member(&self.text, &[SERVERS], &name)?;
             }
         }
-        for (name, old) in std::mem::take(&mut self.added.corrected) {
+        for (name, address) in std::mem::take(&mut self.added.corrected) {
             if let Some(entry) = servers.get(&name).filter(|_| is_router(&name)) {
-                self.replace_url(&name, entry, &old)?;
+                self.replace_url(&name, entry, &address.from)?;
             }
         }
         self.close_containers()

@@ -356,3 +356,16 @@ pub fn plain_claude_servers(settings: &PersonalSettings) -> Vec<String> {
         .map(|server| server.name)
         .collect()
 }
+
+/// The person's Antigravity settings, for the rules in them. `Null` where there are none.
+///
+/// # Errors
+/// The text names the file and says why it cannot be read, and nothing of what is in it.
+pub fn antigravity_rules_in(settings: &PersonalSettings) -> Result<Value, String> {
+    let path = settings.path(HarnessProgram::Antigravity.rules_file());
+    let read = || match owner_file::read(&path)? {
+        Some(text) if !text.trim().is_empty() => Ok(json_text::read(&text)?),
+        Some(_) | None => Ok(Value::Null),
+    };
+    read().map_err(|problem: FileProblem| format!("{}: {problem}", settings.shown(&path)))
+}

@@ -146,10 +146,23 @@ fn may_change(context: &CliContext, root: &Path) -> bool {
     let (Some(owner), Some(home)) = (owner, home) else {
         return false;
     };
-    let is_owners_home = same_folder(&home, &owner);
+    let settings = personal_settings(context);
+    let is_in_owners_home = same_folder(&home, &owner)
+        || settings.is_none_or(|settings| lies_in(settings.codex_home(), &owner));
     let is_installed =
         !cfg!(debug_assertions) && same_folder(root, &home.join(crate::DEFAULT_ROUTER_ROOT_DIR));
-    !is_owners_home || is_installed
+    !is_in_owners_home || is_installed
+}
+
+/// Whether `path` is `folder` or below it, also through a link, and also when it is not there
+/// yet. A path of which nothing can be found counts as being there.
+fn lies_in(path: &Path, folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else {
+        return true;
+    };
+    path.ancestors()
+        .find_map(|there| there.canonicalize().ok())
+        .is_none_or(|there| there.starts_with(folder))
 }
 
 /// Whether two paths name one folder, also through a link.

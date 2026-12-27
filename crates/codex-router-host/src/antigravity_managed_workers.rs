@@ -18,6 +18,23 @@ pub(crate) struct AntigravityProgram {
     pub(crate) owner: PersonId,
 }
 
+/// A program on the person's own settings: their rules, as they are when a tool is called.
+pub(crate) fn on_personal_settings(
+    personal: Option<&Arc<switchboard_harness_setup::PersonalSettings>>,
+) -> acp_provider_adapters::AntigravityAcpBehavior {
+    let behavior = acp_provider_adapters::AntigravityAcpBehavior::default();
+    let Some(personal) = personal.cloned() else {
+        return behavior;
+    };
+    behavior.reading_settings(move || {
+        switchboard_harness_setup::antigravity_rules_in(&personal)
+            .inspect_err(|problem| {
+                tracing::warn!(%problem, "the person answers for the Router's tools in Antigravity");
+            })
+            .ok()
+    })
+}
+
 /// Checking the account needs its program and its folder, which can fail for a moment.
 /// Every other answer is about the account, and stays the same.
 fn refused_or_failed(error: &HarnessAccountsError) -> StartAttemptError<String> {

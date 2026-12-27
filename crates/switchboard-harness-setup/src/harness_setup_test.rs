@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     program_ports::{CodexDecision, CodexRuleCheck},
     setup_report::{EntryState, ProgramReport, check_codex_rules, report},
+    stop_point::step,
 };
 use futures_util::future::BoxFuture;
 use hegel::{Hegel, Settings, TestCase, generators as gs};
@@ -31,6 +32,9 @@ struct StandInClaude {
 impl StandInClaude {
     fn change(&self, said: String, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
         self.log.lock().unwrap().push(said);
+        if step().is_err() {
+            return false;
+        }
         if self
             .refuse
             .contains(&self.calls.fetch_add(1, Ordering::SeqCst))
@@ -47,7 +51,8 @@ impl StandInClaude {
             return false;
         }
         fs::write(&self.file, serde_json::to_string_pretty(&settings).unwrap()).unwrap();
-        true
+        // Claude can be stopped after it did its work.
+        step().is_ok()
     }
 
     fn answer(done: bool) -> BoxFuture<'static, Result<(), String>> {
@@ -75,12 +80,12 @@ impl ClaudeServers for StandInClaude {
     }
 }
 
-struct Home {
+pub(super) struct Home {
     folder: tempfile::TempDir,
     claude: Arc<StandInClaude>,
 }
 
-const FILES: [&str; 6] = [
+pub(super) const FILES: [&str; 6] = [
     ".claude.json",
     ".claude/settings.json",
     ".codex/config.toml",
@@ -89,7 +94,7 @@ const FILES: [&str; 6] = [
     ".gemini/antigravity-cli/settings.json",
 ];
 
-fn router(port: u16) -> RouterEndpoints {
+pub(super) fn router(port: u16) -> RouterEndpoints {
     RouterEndpoints::at(([127, 0, 0, 1], port).into(), |tools| match tools {
         RouterTools::Session => "/mcp/session",
         RouterTools::Coordination => "/mcp/coordination",
@@ -99,7 +104,7 @@ fn router(port: u16) -> RouterEndpoints {
 
 impl Home {
     /// A home in which all three programs were used, with `files`.
-    fn with(files: &[(&str, &str)]) -> Self {
+    pub(super) fn with(files: &[(&str, &str)]) -> Self {
         Self::refusing(files, Vec::new())
     }
 
@@ -122,17 +127,17 @@ impl Home {
         home
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.folder.path().join("home").join(name)
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(super) fn write(&self, name: &str, text: &str) {
         let path = self.path(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
-    fn text(&self, name: &str) -> Option<String> {
+    pub(super) fn text(&self, name: &str) -> Option<String> {
         fs::read_to_string(self.path(name)).ok()
     }
 
@@ -143,7 +148,7 @@ impl Home {
             .collect()
     }
 
-    fn setup(&self) -> HarnessSetup {
+    pub(super) fn setup(&self) -> HarnessSetup {
         HarnessSetup {
             root: self.folder.path().join("router"),
             settings: PersonalSettings::in_home(self.folder.path().join("home")),
@@ -151,7 +156,7 @@ impl Home {
         }
     }
 
-    async fn apply(&self, port: u16) -> Vec<SetupProblem> {
+    pub(super) async fn apply(&self, port: u16) -> Vec<SetupProblem> {
         let outcome = self
             .setup()
             .apply(&router(port), SetupReason::RouterStarts)
@@ -167,7 +172,7 @@ impl Home {
     }
 }
 
-fn block_on<T>(work: impl Future<Output = T>) -> T {
+pub(super) fn block_on<T>(work: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
@@ -305,6 +310,16 @@ async fn a_refused_correction_in_claude_puts_the_old_server_back() {
         "{}",
         problems[0]
     );
+    assert_eq!(home.apply(28_000).await, [], "the next start does it");
+    all_present(&home, 28_000);
+    let claude: Value = serde_json::from_str(&home.text(FILES[0]).unwrap()).unwrap();
+    assert_eq!(
+        claude["mcpServers"]["agent-router-session"],
+        json!({"headers": {"X": "1"}, "type": "http", "url": "http://127.0.0.1:28000/mcp/session"})
+    );
+    assert_eq!(home.setup().undo().await.unwrap(), []);
+    let claude: Value = serde_json::from_str(&home.text(FILES[0]).unwrap()).unwrap();
+    assert_eq!(claude, serde_json::from_str::<Value>(EARLIER[0].1).unwrap());
 }
 
 /// A rule for our name would hold for the person's server, so neither is written.

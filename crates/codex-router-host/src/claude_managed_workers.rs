@@ -22,7 +22,7 @@ pub(crate) struct ClaudeProgram {
 pub(crate) async fn qualified(
     launch: ExternalProviderLaunch,
     clock: &dyn router_clock::RuntimeClock,
-    personal: Option<&switchboard_harness_setup::PersonalSettings>,
+    personal: Option<&Arc<switchboard_harness_setup::PersonalSettings>>,
 ) -> (ExternalProviderLaunch, Arc<dyn ProviderBehavior>) {
     let prepared =
         acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
@@ -107,7 +107,7 @@ impl AccountProgram for ClaudeProgram {
 pub(crate) fn older_claude_sessions(
     template: &WorkerTemplate,
     launch: Result<ExternalProviderLaunch, String>,
-    personal: Option<&switchboard_harness_setup::PersonalSettings>,
+    personal: Option<&Arc<switchboard_harness_setup::PersonalSettings>>,
 ) -> OlderSessionsBoot {
     OlderSessionsBoot::Claude(launch.map(|launch| {
         let template = WorkerTemplate {

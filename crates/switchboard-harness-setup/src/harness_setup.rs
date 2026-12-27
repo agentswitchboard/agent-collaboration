@@ -1,20 +1,20 @@
 //! Puts our entries into the person's settings, and takes them out again.
 
 use crate::{
+    claude_setup::ClaudeSetup,
     codex_settings::CodexSettings,
     json_settings::JsonSettings,
-    json_text,
     owner_file::{self, FileProblem},
     personal_settings::{HarnessProgram, PersonalSettings},
     program_ports::ClaudeServers,
     server_kind::kind_of,
-    setup_record::{Added, Emptiness, RecordError, SettingsFile, SetupRecord},
+    setup_record::{Added, RecordError, SettingsFile, SetupRecord},
 };
 use serde_json::{Map, Value};
 use std::{path::PathBuf, sync::Arc};
 use switchboard_harness_baseline::{
     PlainServer, RouterEndpoints, RouterTools, antigravity_chat_rules, antigravity_server,
-    claude_rules, claude_server, codex_rules, json_server_url,
+    claude_rules, codex_rules, json_server_url,
 };
 
 /// One of the person's files or programs that did not take our entries.
@@ -144,7 +144,7 @@ impl HarnessSetup {
         );
     }
 
-    /// Changes one file. What is ours in it is written down before the file is replaced.
+    /// Changes one file. What is ours in it is in the record at every moment.
     fn change_file(
         &self,
         record: &mut SetupRecord,
@@ -153,21 +153,10 @@ impl HarnessSetup {
     ) -> Step {
         let path = self.settings.path(file);
         let earlier = record.added(file);
-        let record = std::cell::RefCell::new(record);
         let changed = owner_file::change(
             &path,
-            |text| {
-                let (after, added) = change(text, earlier.clone())?;
-                let is_new = after.as_deref() != text;
-                Ok((after, (added, is_new)))
-            },
-            |(added, is_new)| {
-                let mut record = record.borrow_mut();
-                if *is_new {
-                    record.keep_first_copy(file, &path)?;
-                }
-                record.set_added(file, added)
-            },
+            |text| change(text, earlier.clone()),
+            &mut record.log_of(file, &path),
         );
         changed.map(drop).map_err(|problem| (file, problem))
     }
@@ -242,30 +231,59 @@ impl HarnessSetup {
             Ok(())
         });
         let rules = self.change_file(record, SettingsFile::CodexRules, |text, added| match text {
-            Some(text) if added.before.is_none() && text != codex_rules() => {
-                Err(FileProblem::PersonsOwn)
+            Some(text) if added.whole.as_deref() != Some(text) => {
+                // The person can have the same rules in a file of their own.
+                let theirs = (Some(text.to_owned()), Added::default());
+                (text == codex_rules())
+                    .then_some(theirs)
+                    .ok_or(FileProblem::PersonsOwn)
             }
-            Some(_) if added.before.is_none() => Ok((text.map(str::to_owned), added)),
-            Some(_) | None => Ok((
-                Some(codex_rules()),
-                Added {
-                    before: Some(Emptiness::Missing),
+            Some(_) | None => {
+                let ours = Added {
+                    whole: Some(codex_rules()),
                     ..Added::default()
-                },
-            )),
+                };
+                Ok((ours.whole.clone(), ours))
+            }
         });
         vec![servers, rules]
     }
 
     fn remove_codex_rules(&self, record: &mut SetupRecord) -> Step {
-        self.change_file(record, SettingsFile::CodexRules, |text, added| {
-            let kept = text.filter(|_| added.before.is_none());
-            Ok((kept.map(str::to_owned), Added::default()))
-        })
+        let file = SettingsFile::CodexRules;
+        let was_ours = record.added(file).whole.is_some();
+        let is_theirs = std::cell::Cell::new(false);
+        self.change_file(record, file, |text, added| {
+            let theirs = text.filter(|&text| added.whole.as_deref() != Some(text));
+            is_theirs.set(theirs.is_some());
+            Ok((theirs.map(str::to_owned), Added::default()))
+        })?;
+        if was_ours && is_theirs.get() {
+            return Err((file, FileProblem::PersonsOwn));
+        }
+        Ok(())
+    }
+
+    fn claude<'a>(&'a self, record: &'a mut SetupRecord) -> ClaudeSetup<'a> {
+        ClaudeSetup {
+            settings: &self.settings,
+            claude: self.claude.as_ref(),
+            record,
+        }
+    }
+
+    async fn remove_from_claude(&self, record: &mut SetupRecord) -> Step {
+        let begun = self.claude(record).settle(None).await;
+        let removed = match begun {
+            Ok(()) => self.claude(record).remove().await,
+            Err(problem) => Err(problem),
+        };
+        removed.map_err(|problem| (SettingsFile::ClaudeServers, problem))
     }
 
     async fn apply_claude(&self, record: &mut SetupRecord, router: &RouterEndpoints) -> Vec<Step> {
-        let servers = self.claude_servers();
+        let begun = self.claude(record).settle(Some(router)).await;
+        let servers = begun.and_then(|()| self.claude(record).servers());
         let with_servers = servers
             .as_ref()
             .is_ok_and(|servers| !has_persons_server(servers));
@@ -273,149 +291,13 @@ impl HarnessSetup {
             change_rules(file, claude_rules(), "mcp__agent-router-", with_servers)
         });
         let servers = match servers {
-            Err(step) => Err(step),
-            Ok(_) if !with_servers => self.remove_from_claude(record).await,
-            Ok(servers) => self.place_in_claude(record, router, &servers).await,
-        };
+            Err(problem) => Err(problem),
+            Ok(_) if with_servers => self.claude(record).place(router).await,
+            Ok(_) => self.claude(record).remove().await,
+        }
+        .map_err(|problem| (SettingsFile::ClaudeServers, problem));
         vec![servers, rules]
     }
-
-    /// The servers that Claude has for every folder.
-    fn claude_servers(&self) -> Result<Map<String, Value>, (SettingsFile, FileProblem)> {
-        let file = SettingsFile::ClaudeServers;
-        let read = || {
-            let Some(text) = owner_file::read(&self.settings.path(file))? else {
-                return Ok(Map::new());
-            };
-            match json_text::read(&text)?
-                .get_mut("mcpServers")
-                .map(Value::take)
-            {
-                None => Ok(Map::new()),
-                Some(Value::Object(servers)) => Ok(servers),
-                Some(_) => Err(FileProblem::UnknownForm),
-            }
-        };
-        read().map_err(|problem| (file, problem))
-    }
-
-    async fn place_in_claude(
-        &self,
-        record: &mut SetupRecord,
-        router: &RouterEndpoints,
-        servers: &Map<String, Value>,
-    ) -> Step {
-        let file = SettingsFile::ClaudeServers;
-        let mut added = record.added(file);
-        added.servers.retain(|name, _| servers.contains_key(name));
-        for tools in RouterTools::ALL {
-            let (name, url) = (tools.plain_server(), router.url(tools));
-            let (entry, had) = match servers.get(name) {
-                None => {
-                    added.servers.insert(name.to_owned(), String::new());
-                    (claude_server(url), None)
-                }
-                Some(found) => {
-                    let old = json_server_url(found);
-                    let (PlainServer::Earlier, Some(old)) = (kind_of(Some(router), name, old), old)
-                    else {
-                        continue;
-                    };
-                    if !added.servers.contains_key(name) {
-                        let corrected = &mut added.corrected;
-                        corrected.entry(name.to_owned()).or_insert(old.to_owned());
-                    }
-                    (with_url(found, url), Some(found))
-                }
-            };
-            record
-                .keep_first_copy(file, &self.settings.path(file))
-                .and_then(|()| record.set_added(file, &added))
-                .map_err(|problem| (file, problem))?;
-            self.put_in_claude(name, &entry, had)
-                .await
-                .map_err(|problem| (file, problem))?;
-        }
-        record
-            .set_added(file, &added)
-            .map_err(|problem| (file, problem))
-    }
-
-    /// Claude has no way to change a server, so a present one is taken out first. If the new
-    /// one is refused, the old one goes back.
-    async fn put_in_claude(
-        &self,
-        name: &str,
-        entry: &Value,
-        had: Option<&Value>,
-    ) -> Result<(), FileProblem> {
-        let said =
-            |action: &str, reason: String| FileProblem::Program(format!("{action}: {reason}"));
-        if had.is_some() {
-            let removed = self.claude.remove(name).await;
-            removed.map_err(|reason| said("claude mcp remove", reason))?;
-        }
-        let Err(reason) = self.claude.add(name, entry).await else {
-            return Ok(());
-        };
-        if let Some(had) = had
-            && let Err(again) = self.claude.add(name, had).await
-        {
-            return Err(FileProblem::Program(format!(
-                "claude mcp add-json: {reason}. {name} was taken out for its new address and could not be put back: {again}"
-            )));
-        }
-        Err(said("claude mcp add-json", reason))
-    }
-
-    async fn remove_from_claude(&self, record: &mut SetupRecord) -> Step {
-        let file = SettingsFile::ClaudeServers;
-        let mut added = record.added(file);
-        if added == Added::default() {
-            return Ok(());
-        }
-        let servers = self.claude_servers()?;
-        let is_router = |name: &str| {
-            servers
-                .get(name)
-                .filter(|entry| kind_of(None, name, json_server_url(entry)) != PlainServer::Persons)
-        };
-        for name in added.servers.clone().into_keys() {
-            if is_router(&name).is_some() {
-                let removed = self.claude.remove(&name).await;
-                removed.map_err(|reason| {
-                    (
-                        file,
-                        FileProblem::Program(format!("claude mcp remove: {reason}")),
-                    )
-                })?;
-            }
-            added.servers.remove(&name);
-            record
-                .set_added(file, &added)
-                .map_err(|problem| (file, problem))?;
-        }
-        for (name, old) in added.corrected.clone() {
-            if let Some(entry) = is_router(&name) {
-                self.put_in_claude(&name, &with_url(entry, &old), Some(entry))
-                    .await
-                    .map_err(|problem| (file, problem))?;
-            }
-            added.corrected.remove(&name);
-            record
-                .set_added(file, &added)
-                .map_err(|problem| (file, problem))?;
-        }
-        Ok(())
-    }
-}
-
-fn with_url(entry: &Value, url: &str) -> Value {
-    let mut entry = entry.clone();
-    if let Some(place) = entry.get_mut("url") {
-        *place = Value::from(url);
-    }
-    entry
 }
 
 /// Whether the person has a server of their own under one of the plain names. Then none of
@@ -444,6 +326,9 @@ fn change_rules(
     Ok(file.allow(&rules)?)
 }
 
+#[cfg(test)]
+#[path = "interrupted_setup_test.rs"]
+mod interrupted;
 #[cfg(test)]
 #[path = "harness_setup_test.rs"]
 mod tests;

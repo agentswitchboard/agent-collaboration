@@ -135,6 +135,34 @@ fn a_debug_build_may_not_change_the_settings_of_this_macs_user() {
     ));
 }
 
+/// Codex can keep its settings elsewhere, and a link can lead there.
+#[test]
+fn a_debug_build_may_not_change_a_codex_home_of_this_macs_user() {
+    let owner = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .unwrap()
+        .unwrap()
+        .dir;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("link");
+    std::os::unix::fs::symlink(&owner, &link).unwrap();
+    let may = |codex_home: &Path| {
+        let environment = [("HOME", elsewhere.path()), ("CODEX_HOME", codex_home)];
+        let environment = environment
+            .map(|(name, path)| (name.to_owned(), path.display().to_string()))
+            .to_vec();
+        may_change(&CliContext::new(environment), elsewhere.path())
+    };
+    for of_owner in [
+        owner.clone(),
+        owner.join(".codex"),
+        owner.join("not-there/yet"),
+        link.join(".codex"),
+    ] {
+        assert!(!may(&of_owner), "{}", of_owner.display());
+    }
+    assert!(may(&elsewhere.path().join("codex")));
+}
+
 #[test]
 fn setup_help_names_its_actions() {
     let Ok(SetupParseOutcome::Help(help)) = SetupCommand::parse(vec!["--help".into()]) else {

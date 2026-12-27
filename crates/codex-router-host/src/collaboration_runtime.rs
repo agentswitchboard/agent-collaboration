@@ -85,7 +85,7 @@ pub struct ExternalProviderLaunchBinding {
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
     /// The person's own settings, when sessions of this agent run on them. A session that
     /// gets the Router's tools switches the same ones of the person's settings off.
-    pub personal_settings: Option<switchboard_harness_setup::PersonalSettings>,
+    pub personal_settings: Option<std::sync::Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ExternalProviderLaunchBinding {
     /// Sessions of an agent without HTTP MCP reach the Router's MCP

@@ -26,8 +26,35 @@ use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, S
 #[derive(Default)]
 pub struct AntigravityAcpBehavior {
     api_key: Option<Box<dyn AsRef<str> + Send + Sync>>,
-    /// The settings this program runs on, for the person's own rules.
-    settings: Value,
+    settings: ProgramSettings,
+}
+
+/// Reads the settings each time. `None` when they cannot be read.
+type ReadSettings = Box<dyn Fn() -> Option<Value> + Send + Sync>;
+
+/// The settings this program runs on, for the person's own rules.
+enum ProgramSettings {
+    AtStart(Value),
+    Now(ReadSettings),
+}
+
+impl Default for ProgramSettings {
+    fn default() -> Self {
+        Self::AtStart(Value::Null)
+    }
+}
+
+impl ProgramSettings {
+    /// Whether the answer is the person's. It is when nobody knows what they want.
+    fn restrict(&self, server: &str, tool: &str) -> bool {
+        let restricts = |settings: &Value| {
+            switchboard_harness_baseline::antigravity_settings_restrict(settings, server, tool)
+        };
+        match self {
+            Self::AtStart(settings) => restricts(settings),
+            Self::Now(read) => read().is_none_or(|settings| restricts(&settings)),
+        }
+    }
 }
 
 impl AntigravityAcpBehavior {
@@ -35,7 +62,7 @@ impl AntigravityAcpBehavior {
     pub fn with_api_key(key: impl AsRef<str> + Send + Sync + 'static) -> Self {
         Self {
             api_key: Some(Box::new(key)),
-            settings: Value::Null,
+            settings: ProgramSettings::default(),
         }
     }
 
@@ -43,7 +70,18 @@ impl AntigravityAcpBehavior {
     /// theirs to answer.
     #[must_use]
     pub fn with_settings(mut self, settings: Value) -> Self {
-        self.settings = settings;
+        self.settings = ProgramSettings::AtStart(settings);
+        self
+    }
+
+    /// The same for a program on the person's own settings, which they change while it runs.
+    /// `read` is asked for each tool call; `None` leaves the answer to the person.
+    #[must_use]
+    pub fn reading_settings(
+        mut self,
+        read: impl Fn() -> Option<Value> + Send + Sync + 'static,
+    ) -> Self {
+        self.settings = ProgramSettings::Now(Box::new(read));
         self
     }
 }
@@ -158,8 +196,7 @@ impl ProviderBehavior for AntigravityAcpBehavior {
         server: &str,
         tool: &str,
     ) -> bool {
-        if switchboard_harness_baseline::antigravity_settings_restrict(&self.settings, server, tool)
-        {
+        if self.settings.restrict(server, tool) {
             return false;
         }
         // agy 1.5.32 reports the dispatcher as Execute. Only this form can

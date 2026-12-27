@@ -194,6 +194,40 @@ async fn a_router_tool_permission_is_allowed_once_without_a_person() {
     stopped.expect("Host shutdown");
 }
 
+/// The person's rules in their own Antigravity settings, as they are when the tool is called.
+/// A tool that they deny, and every tool when the settings cannot be read, is theirs to
+/// answer; with nobody there it is cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_router_tool_that_the_person_denies_is_not_allowed_by_the_router() {
+    let denied = r#"{"permissions": {"deny": ["mcp(agent-router-session/*)"]}}"#;
+    let other = r#"{"permissions": {"deny": ["mcp(agent-router-workspace/*)"]}}"#;
+    for (settings, expected) in [
+        (denied, json!({"outcome": "cancelled"})),
+        ("{ not json", json!({"outcome": "cancelled"})),
+        (other, json!({"outcome": "selected", "optionId": "allow"})),
+    ] {
+        // Arrange: the person writes the rule while the program runs.
+        let home = tempfile::tempdir().expect("a home");
+        let mut host = AcpBusyHost::start(&BusyAgent::AntigravityOf(home.path())).await;
+        let folder = home.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&folder).expect("settings folder");
+        std::fs::write(folder.join("settings.json"), settings).expect("settings");
+
+        // Act
+        host.send_prompt(3, "call router tool").await;
+        host.response(3).await;
+        let frames = agent_frame_list(&host.receipt);
+        host.shutdown().await.expect("Host shutdown");
+
+        // Assert
+        let answer = frames
+            .iter()
+            .find(|frame| frame.get("method").is_none() && frame["id"] == "permission-1")
+            .unwrap_or_else(|| panic!("the permission request was answered: {frames:?}"));
+        assert_eq!(answer["result"]["outcome"], expected, "{settings}");
+    }
+}
+
 /// Oracle: the commission's scope — "never wildcard-allowing arbitrary
 /// third-party MCP servers". A call to another server's tool is not allowed
 /// by the Router on its own: it takes the ordinary approval path, which with

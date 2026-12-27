@@ -1,12 +1,6 @@
 use super::*;
-use std::{
-    os::unix::fs::symlink,
-    panic::{AssertUnwindSafe, catch_unwind},
-};
-
-fn write(path: &Path, text: &str) -> Result<(), FileProblem> {
-    change(path, |_| Ok((Some(text.to_owned()), ())), |()| Ok(()))
-}
+use crate::stop_point::{Stop, stopped_at};
+use std::os::unix::fs::symlink;
 
 #[test]
 fn a_file_keeps_its_mode_and_a_link_stays_a_link() {
@@ -74,7 +68,7 @@ fn a_file_that_changes_meanwhile_is_read_again_three_times_at_most() {
                 }
                 Ok((Some(format!("{text}+ours")), ()))
             },
-            |()| Ok(()),
+            &mut Unlogged,
         );
         assert_eq!(calls, 3);
         if ends {
@@ -91,30 +85,34 @@ fn a_file_that_changes_meanwhile_is_read_again_three_times_at_most() {
     }
 }
 
-/// The new file is complete beside the old one, and the writer ends there.
+/// Ended or refused between any two steps, the file is whole: the old one or the new one. The
+/// next writer clears what was left beside it.
 #[test]
-fn a_writer_that_is_killed_before_the_rename_leaves_the_old_file_whole() {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("settings");
-    fs::write(&path, "old").unwrap();
-    let killed = catch_unwind(AssertUnwindSafe(|| {
-        put(&path, Some("old"), Some("new"), || {
-            assert_eq!(fs::read_to_string(&path).unwrap(), "old");
-            std::panic::resume_unwind(Box::new("killed"));
-        })
-    }));
-    assert!(killed.is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
-    assert_eq!(
-        fs::read_dir(folder.path()).unwrap().count(),
-        2,
-        "its leftover"
-    );
-    write(&path, "newer").unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
-    assert_eq!(
-        fs::read_dir(folder.path()).unwrap().count(),
-        1,
-        "the next one clears it"
-    );
+fn a_writer_that_ends_between_two_steps_leaves_a_whole_file() {
+    for stop in [Stop::Killed, Stop::Refused] {
+        for (before, after) in [("old", Some("new")), ("old", None)] {
+            let mut steps = 0;
+            loop {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join("settings");
+                fs::write(&path, before).unwrap();
+                let (_, was_reached) = stopped_at(steps, stop, || {
+                    change(&path, |_| Ok((after.map(str::to_owned), ())), &mut Unlogged)
+                });
+                let found = read(&path).unwrap();
+                assert!(
+                    found.as_deref() == Some(before) || found.as_deref() == after,
+                    "{stop:?} after {steps}: {found:?}"
+                );
+                write(&path, "newer").unwrap();
+                assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+                assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+                if !was_reached {
+                    break;
+                }
+                steps += 1;
+            }
+            assert!(steps >= 4, "every step was tried");
+        }
+    }
 }

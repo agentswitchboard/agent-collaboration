@@ -3,7 +3,7 @@
 use crate::{
     owner_file::FileProblem,
     server_kind::kind_of,
-    setup_record::{Added, Emptiness},
+    setup_record::{Added, AddedServer, Emptiness},
     toml_text::{self, SERVERS, UnknownForm},
 };
 use switchboard_harness_baseline::{PlainServer, RouterTools, codex_server};
@@ -43,6 +43,12 @@ impl CodexSettings {
                 before: Some(Emptiness::Missing),
                 ..Added::default()
             };
+        } else if let Some(Ok(servers)) = text.map(servers) {
+            added.forget_changed_servers(|name| server_url(servers.get(name)?));
+            if added.servers.is_empty() && added.corrected.is_empty() {
+                // The person wrote another file there.
+                added = Added::default();
+            }
         }
         Self {
             text: text.unwrap_or_default().to_owned(),
@@ -73,28 +79,25 @@ impl CodexSettings {
         kind: impl Fn(&str, Option<&str>) -> PlainServer,
     ) -> Result<(), UnknownForm> {
         let servers = servers(&self.text)?;
-        self.added
-            .servers
-            .retain(|name, _| servers.contains_key(name));
         for (name, url) in wanted {
             let Some(found) = servers.get(*name) else {
                 let entry = codex_server(url);
                 let block = toml_text::block(&self.text, name, &entry);
                 self.text = toml_text::append(&self.text, name, &entry, &block)?;
-                self.added.servers.insert((*name).to_owned(), block);
+                let server = AddedServer {
+                    url: (*url).to_owned(),
+                    text: Some(block),
+                };
+                self.added.servers.insert((*name).to_owned(), server);
                 continue;
             };
             let old = server_url(found);
             if let (PlainServer::Earlier, Some(old)) = (kind(name, old), old) {
                 self.text = toml_text::replace_url(&self.text, name, url)?;
-                if let Some(block) = self.added.servers.get_mut(*name) {
-                    *block = block.replace(old, url);
-                } else {
-                    let corrected = &mut self.added.corrected;
-                    corrected
-                        .entry((*name).to_owned())
-                        .or_insert(old.to_owned());
+                if let Some(server) = self.added.servers.get_mut(*name) {
+                    server.text = server.text.take().map(|text| text.replace(old, url));
                 }
+                self.added.note_address(name, old, url);
             }
         }
         Ok(())
@@ -110,14 +113,14 @@ impl CodexSettings {
                 .get(name)
                 .is_some_and(|entry| kind(name, server_url(entry)) != PlainServer::Persons)
         };
-        for (name, block) in std::mem::take(&mut self.added.servers) {
+        for (name, server) in std::mem::take(&mut self.added.servers) {
             if is_router(&name) {
-                self.text = toml_text::remove(&self.text, &name, &block)?;
+                self.text = toml_text::remove(&self.text, &name, &server.text.unwrap_or_default())?;
             }
         }
-        for (name, old) in std::mem::take(&mut self.added.corrected) {
+        for (name, address) in std::mem::take(&mut self.added.corrected) {
             if is_router(&name) {
-                self.text = toml_text::replace_url(&self.text, &name, &old)?;
+                self.text = toml_text::replace_url(&self.text, &name, &address.from)?;
             }
         }
         Ok(())

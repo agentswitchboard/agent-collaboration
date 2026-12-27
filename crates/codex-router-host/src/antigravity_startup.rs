@@ -28,6 +28,8 @@ struct NativeAccountStarter {
     hub: Arc<ProviderSessionEventHub>,
     endpoint: message_board::SessionEndpointRef,
     clock: Arc<dyn RuntimeClock>,
+    /// The person's own settings. Their rules hold for these programs too.
+    personal: Option<Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ProfileLaunch {
     pub(crate) fn endpoint_retirement(&self) -> super::CancellationToken {
@@ -79,7 +81,9 @@ impl NativeAccountStarter {
             self.servers.clone(),
             self.hub.clone(),
             self.endpoint.clone(),
-            Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default()),
+            Arc::new(crate::antigravity_managed_workers::on_personal_settings(
+                self.personal.as_ref(),
+            )),
             self.clock.clone(),
         )
         .await
@@ -149,6 +153,7 @@ async fn open_accounts(
         hub,
         endpoint: hub_endpoint,
         clock,
+        personal: binding.personal_settings.clone(),
         #[cfg(any(test, feature = "test-support"))]
         fixture_arguments: (binding.fixture_principal.is_some()
             && binding.launch.arguments != ["acp"])
