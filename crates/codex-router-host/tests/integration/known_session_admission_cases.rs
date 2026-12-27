@@ -4,7 +4,8 @@
 //! `WakeSessionProof`, HTTP `/mcp/coordination`, and Tokio Central):
 //! - A managed Claude session (with a real UUID id so `CodexSessionInventory` queries
 //!   the Codex gate) calls `approval_list`, `approval_read`, and `approval_decide`
-//!   (a) with no Codex app-server and (b) with an unreadable live record in the Claude folder.
+//!   (a) with no Codex app-server and (b) with a live, readable Codex list and an
+//!   unreadable live record in the Claude folder (so only the Claude record is at fault).
 //! - A direct message to that Claude session arrives in both (a) and (b).
 //! - A closed session is refused (`sessionClosed`) in both (a) and (b).
 //! - An unknown UUID session id still returns `couldNotTell` in both (a) and (b).
@@ -12,7 +13,12 @@
 mod admission_support;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use admission_support::{
     DelegateHolder, FixtureKey, MessageDeliveryTarget, UUID_CLAUDE_PEER_SCRIPT, call_coordination,
@@ -21,13 +27,16 @@ use admission_support::{
 };
 use approval_request_protocol::{HolderEnding, OfferedOptionId, PrivateEnding};
 use central_link_client::WelcomeClockAnchor;
+use codex_native_integration::NativeSchemaExport;
 use codex_router_host::{
-    CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
-    ExternalProviderStartup, HostMessageSystemFixture, MessageSystemTestStart,
+    BackendSchemaEvidence, CollaborationRuntime, CollaborationRuntimeInputs,
+    ExternalProviderLaunchBinding, ExternalProviderStartup, HostMessageSystemFixture,
+    MessageSystemTestStart,
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_tokio::test_support::start_session_link_fixture;
-use collaboration_protocol::{EndpointId, EndpointRef, ProviderKind};
+use collaboration_protocol::{EndpointId, EndpointRef, ObservationTimestamp, ProviderKind};
+use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::Client;
 use router_clock::{ManualClock, RuntimeClock as _};
 use serde_json::{Value, json};
@@ -37,6 +46,9 @@ use switchboard_message_system::{
     test_support::EnrolledFixtureMac, wake_tool_port::LocalSessionProofProvider as _,
 };
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
+use tokio::net::UnixListener;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
 use workspace_ids::{CentralSessionId, MachineId};
 
 const OPEN_CLAUDE_UUID: &str = "019f0000-0000-7000-8000-00000000c001";
@@ -218,6 +230,85 @@ async fn verify_all_tools_in_scenario(
     Ok(())
 }
 
+/// Starts a local mock Codex app-server answering `initialize` and `thread/loaded/list`
+/// cleanly with an empty list, returning its schema export, background task handle, and
+/// a counter of `thread/loaded/list` requests answered.
+async fn start_readable_codex_list_fixture(
+    root: &Path,
+) -> Result<(Arc<NativeSchemaExport>, JoinHandle<()>, Arc<AtomicUsize>), String> {
+    let mut definitions = serde_json::Map::new();
+    for name in [
+        "ThreadRead",
+        "ThreadList",
+        "ThreadResume",
+        "ThreadStart",
+        "ThreadLoadedList",
+        "TurnStart",
+        "TurnSteer",
+        "TurnInterrupt",
+    ] {
+        definitions.insert(format!("{name}Params"), json!({"type": "object"}));
+        definitions.insert(format!("{name}Response"), json!({"type": "object"}));
+    }
+    let schema = json!({"definitions": {"v2": definitions}});
+    let generator = root.join("schema-generator");
+    std::fs::write(
+        &generator,
+        format!(
+            "#!/bin/sh\ncat > \"$5/codex_app_server_protocol.schemas.json\" <<'SCHEMA'\n{schema}\nSCHEMA\n"
+        ),
+    )
+    .map_err(|err| format!("write schema generator: {err}"))?;
+    std::fs::set_permissions(&generator, std::fs::Permissions::from_mode(0o700))
+        .map_err(|err| format!("chmod schema generator: {err}"))?;
+    let identity = codex_native_integration::executable_identity(&generator)
+        .await
+        .map_err(|err| format!("generator identity: {err}"))?;
+    let export = NativeSchemaExport::generate(&identity, &root.join("native-schema"))
+        .await
+        .map_err(|err| format!("generate native schema: {err}"))?;
+    let listener = UnixListener::bind(root.join("backend.sock"))
+        .map_err(|err| format!("bind mock codex socket: {err}"))?;
+    let list_requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&list_requests);
+    let backend = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let counter = Arc::clone(&counter);
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                        break;
+                    };
+                    let Some(id) = request.get("id") else {
+                        continue;
+                    };
+                    let result = match request.get("method").and_then(Value::as_str) {
+                        Some("initialize") => json!({}),
+                        Some("thread/loaded/list") => {
+                            counter.fetch_add(1, Ordering::AcqRel);
+                            json!({"data": [], "nextCursor": null})
+                        }
+                        _ => json!({}),
+                    };
+                    if ws
+                        .send(Message::Text(
+                            json!({"id": id, "result": result}).to_string().into(),
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok((Arc::new(export), backend, list_requests))
+}
+
 #[tokio::test]
 async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable_claude_peer() {
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
@@ -283,14 +374,16 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
         ],
     )
     .unwrap();
-    let runtime = CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
+    let (native_export, native_backend, codex_list_requests) =
+        start_readable_codex_list_fixture(&root).await.unwrap();
+    let mut runtime = CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
         CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
             directory: root.clone(),
             codex_home: root.join("codex-home"),
-            backend_socket: root.join("unused-codex.sock"),
+            backend_socket: root.join("backend.sock"),
             mcp_bind,
-            native_schema: None,
+            native_schema: Some(Arc::clone(&native_export)),
             peer_registry_directory: Some(peers_dir.clone()),
             remote_control_server_name: None,
             owner_human_id: None,
@@ -395,8 +488,24 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     )
     .await
     .unwrap();
+    assert_eq!(
+        codex_list_requests.load(Ordering::Acquire),
+        0,
+        "case (a) must run with an unactivated Codex gate"
+    );
 
-    // (b) Unreadable record of a live program in the Claude folder (plus no Codex app-server).
+    // (b) Live, readable Codex list + unreadable record of a live program in the Claude folder,
+    // so only the Claude record is at fault.
+    runtime
+        .backend_ready(
+            ObservationTimestamp::try_from("2030-03-17T17:48:55Z".to_owned()).unwrap(),
+            Some(BackendSchemaEvidence {
+                running_executable: native_export.executable(),
+                export: &native_export,
+            }),
+        )
+        .await
+        .unwrap();
     let pid = std::process::id();
     std::fs::write(peers_dir.join(format!("{pid}.json")), "{unreadable").unwrap();
     verify_all_tools_in_scenario(
@@ -407,8 +516,13 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     )
     .await
     .unwrap();
+    assert!(
+        codex_list_requests.load(Ordering::Acquire) > 0,
+        "case (b) must query the live, readable Codex list so only the Claude record is at fault"
+    );
 
     drop(holder);
+    native_backend.abort();
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
 }

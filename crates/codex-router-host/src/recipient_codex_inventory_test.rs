@@ -151,3 +151,160 @@ async fn dead_app_server_alternating_known_and_unknown_sessions_logs_only_once()
         events[0].1
     );
 }
+
+#[tokio::test]
+async fn hung_codex_app_server_dropped_at_deadline_logs_no_answer_in_time_once_and_recovers() {
+    use codex_native_integration::{NativePayloadSchemas, NativeSchemaBundle};
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use router_clock::{ManualClock, RuntimeClock as _};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::tungstenite::Message;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let socket_path = root.path().join("native.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let mut definitions = serde_json::Map::new();
+    for name in [
+        "ThreadRead",
+        "ThreadFork",
+        "ThreadResume",
+        "ThreadStart",
+        "ThreadLoadedList",
+        "TurnInterrupt",
+        "TurnStart",
+        "TurnSteer",
+    ] {
+        definitions.insert(format!("{name}Params"), json!({"type": "object"}));
+        definitions.insert(format!("{name}Response"), json!({"type": "object"}));
+    }
+    let bundle = NativeSchemaBundle::from_documents(std::collections::BTreeMap::from([(
+        "codex_app_server_protocol.schemas.json".to_owned(),
+        json!({"definitions": {"v2": definitions}})
+            .to_string()
+            .into_bytes(),
+    )]))
+    .unwrap();
+    let schemas = Arc::new(NativePayloadSchemas::from_bundle(&bundle).unwrap());
+    let gate = NativeGenerationGate::default();
+    gate.activate(
+        serde_json::from_value(json!({
+            "serviceEpoch": "019f0000-0000-7000-8000-000000000099",
+            "generation": 1
+        }))
+        .unwrap(),
+        socket_path,
+        Some(schemas),
+    )
+    .unwrap();
+
+    let captured = CapturedEvents::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
+
+    let inventory = CodexSessionInventory::new(
+        root.path().to_owned(),
+        Arc::new(UnmaterializedThreadHolder::new()),
+        gate,
+    );
+    let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
+    let target: SessionId = "019f0000-0000-7000-8000-00000000c0de".parse().unwrap();
+
+    // One mock server accepts two hung lookups (dropped at deadline) followed by one clean answer.
+    let (list_seen_tx, mut list_seen_rx) = tokio::sync::watch::channel(0usize);
+    let server = tokio::spawn(async move {
+        for attempt in 1..=3usize {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                let Some(id) = req.get("id").cloned() else {
+                    continue;
+                };
+                if req["method"] == "initialize" {
+                    ws.send(Message::Text(
+                        json!({"id": id, "result": {}}).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+                } else if req["method"] == "thread/loaded/list" {
+                    let _ = list_seen_tx.send(attempt);
+                    if attempt <= 2 {
+                        // Hang until the caller drops the lookup at its deadline.
+                        let _ = ws.next().await;
+                    } else {
+                        ws.send(Message::Text(
+                            json!({"id": id, "result": {"data": [], "nextCursor": null}})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                    break;
+                }
+            }
+        }
+    });
+
+    // Two hung lookups dropped at the caller's deadline emit one WARN ("no_answer_in_time").
+    for attempt in 1..=2usize {
+        let deadline = clock.monotonic_now().after(Duration::from_secs(5));
+        let mut lookup = inventory.lookup_session(&target);
+        let clock_ref = clock.clone();
+        let timed_out = tokio::select! {
+            biased;
+            _ = &mut lookup => false,
+            () = async {
+                list_seen_rx.wait_for(|&seen| seen >= attempt).await.unwrap();
+                clock_ref.advance(Duration::from_secs(5)).unwrap();
+                clock_ref.sleep_until(deadline).await;
+            } => true,
+        };
+        drop(lookup);
+        assert!(
+            timed_out,
+            "attempt {attempt} must drop unfinished at deadline"
+        );
+    }
+
+    // Still exactly 1 WARN after two consecutive hangs.
+    let after_hangs = captured.0.lock().unwrap().clone();
+    assert_eq!(after_hangs.len(), 1, "{after_hangs:?}");
+    assert_eq!(after_hangs[0].0, tracing::Level::WARN);
+    assert!(
+        after_hangs[0].1.contains("program=\"codex_app_server\""),
+        "{}",
+        after_hangs[0].1
+    );
+    assert!(
+        after_hangs[0].1.contains("failure=\"no_answer_in_time\""),
+        "{}",
+        after_hangs[0].1
+    );
+
+    // Third lookup answers cleanly -> Complete(0) and 1 INFO recovery.
+    assert_eq!(
+        inventory.lookup_session(&target).await,
+        SessionInventoryAnswer::Complete(0)
+    );
+    server.await.unwrap();
+
+    let events = captured.0.lock().unwrap().clone();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[1].0, tracing::Level::INFO);
+    assert!(
+        events[1].1.contains("program=\"codex_app_server\""),
+        "{}",
+        events[1].1
+    );
+    assert!(
+        events[1]
+            .1
+            .contains("previous_failure=\"no_answer_in_time\""),
+        "{}",
+        events[1].1
+    );
+}

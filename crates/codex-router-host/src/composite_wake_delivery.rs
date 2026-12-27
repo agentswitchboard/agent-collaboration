@@ -15,7 +15,10 @@ use switchboard_message_custody::wake_handover::{
 };
 use switchboard_message_system::wake_tool_port::LocalSessionProofProvider;
 
-use crate::saved_session_program::{AwakeTierPlan, SavedProgramLookup};
+use crate::{
+    recipient_inventory_readability::InventoryReadabilityLog,
+    saved_session_program::{AwakeTierPlan, SavedProgramLookup},
+};
 
 /// What one harness did with a wake it was offered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +51,7 @@ pub(crate) struct WakeDeliveryTiers {
 pub(crate) struct CompositeWakeDeliveryPort {
     fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     saved_program: Option<SavedProgramLookup>,
+    saved_program_readability: InventoryReadabilityLog,
     machine: MachineId,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
     directory: Arc<dyn RecipientSessionDirectory>,
@@ -77,6 +81,7 @@ impl CompositeWakeDeliveryPort {
         Self {
             fallback: None,
             saved_program: None,
+            saved_program_readability: InventoryReadabilityLog::new("saved_session_program"),
             machine,
             proof_provider,
             directory,
@@ -115,8 +120,15 @@ impl WakeDeliveryPort for CompositeWakeDeliveryPort {
             }
             let program = match &self.saved_program {
                 Some(lookup) => match lookup(request.target.clone()).await {
-                    Ok(program) => program,
-                    Err(()) => return Ok(WakeHandoverOutcome::Deferred),
+                    Ok(program) => {
+                        self.saved_program_readability.record_readable();
+                        program
+                    }
+                    Err(()) => {
+                        self.saved_program_readability
+                            .record_unreadable("saved_program_unreadable");
+                        None
+                    }
                 },
                 None => None,
             };

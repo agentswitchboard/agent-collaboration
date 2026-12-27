@@ -47,6 +47,37 @@ impl InventoryReadabilityLog {
             );
         }
     }
+
+    /// Arms a drop guard that records `"no_answer_in_time"` if the lookup future is
+    /// dropped before `finish()` is called.
+    pub(crate) fn track_pending(&self) -> PendingReadGuard<'_> {
+        PendingReadGuard {
+            log: self,
+            finished: false,
+        }
+    }
+}
+
+/// Records `"no_answer_in_time"` on drop unless `finish()` is called before the read
+/// returns, so a lookup cancelled at a caller deadline logs once on failure and once
+/// when the inventory answers cleanly again.
+pub(crate) struct PendingReadGuard<'a> {
+    log: &'a InventoryReadabilityLog,
+    finished: bool,
+}
+
+impl PendingReadGuard<'_> {
+    pub(crate) fn finish(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for PendingReadGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.log.record_unreadable("no_answer_in_time");
+        }
+    }
 }
 
 #[cfg(test)]

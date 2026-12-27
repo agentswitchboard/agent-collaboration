@@ -38,7 +38,10 @@ impl AntigravityCliSessionInventory {
             return SessionInventoryAnswer::Complete(0);
         }
         let path = self.conversations_directory.join(format!("{canonical}.db"));
-        match tokio::fs::symlink_metadata(&path).await {
+        let pending = self.readability.track_pending();
+        let metadata = tokio::fs::symlink_metadata(&path).await;
+        pending.finish();
+        match metadata {
             Ok(metadata) => {
                 self.readability.record_readable();
                 SessionInventoryAnswer::Complete(usize::from(metadata.is_file()))

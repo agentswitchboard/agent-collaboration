@@ -79,41 +79,33 @@ impl CodexSessionInventory {
                 .record_unreadable("app_server_unavailable");
             return ThreadObservation::Incomplete("app_server_unavailable");
         };
+        let pending = self.app_server_readability.track_pending();
         let retired = admission.retirement();
-        let observation = tokio::select! {
+        let loaded = tokio::select! {
             biased;
             () = retired.cancelled() => {
+                pending.finish();
                 self.app_server_readability
                     .record_unreadable("app_server_retired");
                 return ThreadObservation::Incomplete("app_server_retired");
             }
-            observation = self.lookup_under_admission(session_id, &admission) => observation,
+            loaded = lookup_loaded(session_id, &admission) => {
+                pending.finish();
+                loaded
+            }
         };
         if retired.is_cancelled() {
             self.app_server_readability
                 .record_unreadable("app_server_retired");
-            ThreadObservation::Incomplete("app_server_retired")
-        } else {
-            observation
+            return ThreadObservation::Incomplete("app_server_retired");
         }
-    }
-
-    async fn lookup_under_admission(
-        &self,
-        session_id: &SessionId,
-        admission: &NativeAdmission,
-    ) -> ThreadObservation {
-        match lookup_loaded(session_id, admission).await {
+        match loaded {
             ThreadObservation::Found => {
-                if !admission.retirement().is_cancelled() {
-                    self.app_server_readability.record_readable();
-                }
+                self.app_server_readability.record_readable();
                 ThreadObservation::Found
             }
             ThreadObservation::Absent => {
-                if !admission.retirement().is_cancelled() {
-                    self.app_server_readability.record_readable();
-                }
+                self.app_server_readability.record_readable();
                 // The thread may have materialized and unloaded after the
                 // first catalogue read. Recheck both views after the list.
                 let stored_after_list = self.lookup_stored(session_id).await;
@@ -131,6 +123,13 @@ impl CodexSessionInventory {
     }
 
     async fn lookup_stored(&self, session_id: &SessionId) -> ThreadObservation {
+        let pending = self.stored_catalog_readability.track_pending();
+        let observation = self.lookup_stored_inner(session_id).await;
+        pending.finish();
+        observation
+    }
+
+    async fn lookup_stored_inner(&self, session_id: &SessionId) -> ThreadObservation {
         match tokio::fs::try_exists(self.codex_home.join("state_5.sqlite")).await {
             Ok(false) => {
                 self.stored_catalog_readability.record_readable();

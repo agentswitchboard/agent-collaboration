@@ -355,7 +355,7 @@ async fn saved_program_routes_only_to_its_own_awake_harness_and_skips_unreadable
         (
             Err(()),
             Ok(None),
-            vec!["acp"],
+            vec!["acp", "codex"],
             Err(NoticeDeferred::UnprovedRecipient),
         ),
     ] {
@@ -380,4 +380,108 @@ async fn saved_program_routes_only_to_its_own_awake_harness_and_skips_unreadable
         assert_eq!(tiers.asked(), expected_asked, "program={program:?}");
     }
     assert!(writer.writes().is_empty());
+}
+
+#[derive(Default, Clone)]
+struct CapturedLog(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+struct LogFields(String);
+
+impl tracing::field::Visit for LogFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write;
+        let _ = write!(&mut self.0, "{}={value:?} ", field.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedLog {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = LogFields(String::new());
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap()
+            .push((*event.metadata().level(), fields.0));
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_program_falls_back_to_codex_then_claude_and_logs_transitions_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let captured = CapturedLog::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
+
+    let broken = Arc::new(AtomicBool::new(true));
+    let lookup_broken = |flag: Arc<AtomicBool>| -> SavedProgramLookup {
+        Arc::new(move |_: MailSessionRef| {
+            let answer = if flag.load(Ordering::Acquire) {
+                Err(())
+            } else {
+                Ok(None)
+            };
+            Box::pin(std::future::ready(answer))
+        })
+    };
+
+    // 1. Store unreadable -> running Codex thread still gets its notice.
+    let codex_tiers = Tiers::new();
+    let codex_port = CompositeManagedNoticePort::new(
+        Some(codex_tiers.tier("acp", Err(NoticeDeferred::NotOpen))),
+        codex_tiers.tier("codex", Ok(())),
+        codex_tiers.tier("claude", Ok(())),
+    )
+    .with_saved_program(lookup_broken(broken.clone()));
+    assert!(hand_over(&codex_port).await.is_ok());
+    assert_eq!(codex_tiers.asked(), vec!["acp", "codex"]);
+    assert_eq!(codex_tiers.offered(), vec!["codex"]);
+
+    // 2. Store unreadable -> live Claude Code terminal still gets its notice (and repeated
+    //    failures log once, then recovery logs once).
+    let registry = PeerRegistry::writable();
+    let writer = RecordingPeerWriter::written();
+    let claude_tiers = Tiers::new();
+    let claude_port = CompositeManagedNoticePort::new(
+        Some(claude_tiers.tier("acp", Err(NoticeDeferred::NotOpen))),
+        claude_tiers.tier("codex", Err(NoticeDeferred::NotOpen)),
+        Arc::new(ClaudePeerNoticeAdapter::new(
+            registry.terminals(writer.clone(), manual_clock()),
+        )),
+    )
+    .with_saved_program(lookup_broken(broken.clone()));
+
+    let before_claude = captured.0.lock().unwrap().len();
+    for _ in 0..2 {
+        assert_eq!(
+            hand_over(&claude_port).await,
+            Ok(NoticeWriteOutcome::Written {
+                taken_at: manual_clock().utc_now()
+            })
+        );
+    }
+    assert_eq!(writer.writes().len(), 2);
+    let after_fail = captured.0.lock().unwrap().clone();
+    assert_eq!(after_fail.len(), before_claude + 1, "{after_fail:?}");
+    assert_eq!(after_fail[before_claude].0, tracing::Level::WARN);
+    assert!(
+        after_fail[before_claude]
+            .1
+            .contains("program=\"saved_session_program\""),
+        "{}",
+        after_fail[before_claude].1
+    );
+
+    broken.store(false, Ordering::Release);
+    for _ in 0..2 {
+        assert!(hand_over(&claude_port).await.is_ok());
+    }
+    let after_recover = captured.0.lock().unwrap().clone();
+    assert_eq!(after_recover.len(), before_claude + 2, "{after_recover:?}");
+    assert_eq!(after_recover[before_claude + 1].0, tracing::Level::INFO);
 }

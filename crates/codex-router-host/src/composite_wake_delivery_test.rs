@@ -432,7 +432,7 @@ async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unrea
             false,
         ),
         (Ok(None), vec!["acp", "codex"], false),
-        (Err(()), vec!["acp"], false),
+        (Err(()), vec!["acp", "codex"], false),
     ] {
         let log = Log::default();
         let (send, mut recv) = tokio::sync::mpsc::channel(1);
@@ -470,4 +470,124 @@ async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unrea
         );
     }
     assert!(writer.writes().is_empty());
+}
+
+#[derive(Default, Clone)]
+struct CapturedWakeLog(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+struct WakeLogFields(String);
+
+impl tracing::field::Visit for WakeLogFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write;
+        let _ = write!(&mut self.0, "{}={value:?} ", field.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedWakeLog {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = WakeLogFields(String::new());
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap()
+            .push((*event.metadata().level(), fields.0));
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_logs_transitions_once()
+ {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let captured = CapturedWakeLog::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
+
+    let broken = Arc::new(AtomicBool::new(true));
+    let lookup_broken = |flag: Arc<AtomicBool>| -> SavedProgramLookup {
+        Arc::new(move |_: workspace_ids::SessionRef| {
+            let answer = if flag.load(Ordering::Acquire) {
+                Err(())
+            } else {
+                Ok(None)
+            };
+            Box::pin(std::future::ready(answer))
+        })
+    };
+
+    // 1. Store unreadable -> running Codex thread still gets its wake.
+    let codex_log = Log::default();
+    let codex_port = composite(
+        ScriptedProof::Issued(GENERATION),
+        WakeDeliveryTiers {
+            managed_acp: Some(tier(&codex_log, "acp", WakeTierOutcome::NotMine)),
+            codex_app_server: tier(&codex_log, "codex", ACCEPTED),
+            claude_peer: tier(&codex_log, "claude", ACCEPTED),
+        },
+    )
+    .with_saved_program(lookup_broken(broken.clone()));
+    assert!(matches!(
+        codex_port
+            .deliver_wake(wake_request(MessageDelivery::Auto, true))
+            .await,
+        Ok(WakeHandoverOutcome::Accepted { .. })
+    ));
+    assert_eq!(asked(&codex_log), vec!["acp", "codex"]);
+
+    // 2. Store unreadable -> live Claude Code terminal still gets its wake (and repeated
+    //    failures log once, then recovery logs once).
+    let registry = PeerRegistry::writable();
+    let writer = RecordingPeerWriter::written();
+    let claude_log = Log::default();
+    let claude_port = composite(
+        ScriptedProof::Issued(GENERATION),
+        WakeDeliveryTiers {
+            managed_acp: Some(tier(&claude_log, "acp", WakeTierOutcome::NotMine)),
+            codex_app_server: tier(&claude_log, "codex", WakeTierOutcome::NotMine),
+            claude_peer: claude_tier(&registry, writer.clone()),
+        },
+    )
+    .with_saved_program(lookup_broken(broken.clone()));
+
+    let before_claude = captured.0.lock().unwrap().len();
+    for _ in 0..2 {
+        assert_eq!(
+            claude_port
+                .deliver_wake(wake_request(MessageDelivery::Auto, true))
+                .await,
+            Ok(WakeHandoverOutcome::Accepted {
+                accepted_at: manual_clock().utc_now()
+            })
+        );
+    }
+    assert_eq!(writer.writes().len(), 2);
+    let after_fail = captured.0.lock().unwrap().clone();
+    assert_eq!(after_fail.len(), before_claude + 1, "{after_fail:?}");
+    assert_eq!(after_fail[before_claude].0, tracing::Level::WARN);
+    assert!(
+        after_fail[before_claude]
+            .1
+            .contains("program=\"saved_session_program\""),
+        "{}",
+        after_fail[before_claude].1
+    );
+
+    broken.store(false, Ordering::Release);
+    for _ in 0..2 {
+        assert!(matches!(
+            claude_port
+                .deliver_wake(wake_request(MessageDelivery::Auto, true))
+                .await,
+            Ok(WakeHandoverOutcome::Accepted { .. })
+        ));
+    }
+    let after_recover = captured.0.lock().unwrap().clone();
+    assert_eq!(after_recover.len(), before_claude + 2, "{after_recover:?}");
+    assert_eq!(after_recover[before_claude + 1].0, tracing::Level::INFO);
 }

@@ -10,7 +10,10 @@ use switchboard_message_custody::handover_notice::{
     SessionRef as MailSessionRef,
 };
 
-use crate::saved_session_program::{AwakeTierPlan, SavedProgramLookup};
+use crate::{
+    recipient_inventory_readability::InventoryReadabilityLog,
+    saved_session_program::{AwakeTierPlan, SavedProgramLookup},
+};
 
 /// The harnesses that can take a notice, in the order they are asked. A harness that
 /// answers anything but `NotOpen` owns the answer, so a later harness is never asked
@@ -18,11 +21,13 @@ use crate::saved_session_program::{AwakeTierPlan, SavedProgramLookup};
 ///
 /// When a session's saved program is known from `credentials.sqlite`, only its own awake
 /// harness is asked (`Codex` asks Codex only, `Claude` asks Claude only, `Cursor` and
-/// `Antigravity` ask neither). A session without a saved program keeps Codex then Claude.
+/// `Antigravity` ask neither). A session without a saved program, or when the saved
+/// program store cannot be read, keeps Codex then Claude.
 pub(crate) struct CompositeManagedNoticePort {
     endpoints: Option<Arc<dyn AdmittedEndpoint>>,
     fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     saved_program: Option<SavedProgramLookup>,
+    saved_program_readability: InventoryReadabilityLog,
     /// Present only when the Host supervises managed providers.
     managed_acp: Option<Arc<dyn ManagedNoticePort>>,
     codex_app_server: Arc<dyn ManagedNoticePort>,
@@ -57,6 +62,7 @@ impl CompositeManagedNoticePort {
             endpoints: None,
             fallback: None,
             saved_program: None,
+            saved_program_readability: InventoryReadabilityLog::new("saved_session_program"),
             managed_acp,
             codex_app_server,
             claude_peer,
@@ -99,8 +105,15 @@ impl ManagedNoticePort for CompositeManagedNoticePort {
             }
             let program = match &self.saved_program {
                 Some(lookup) => match lookup(target.clone()).await {
-                    Ok(program) => program,
-                    Err(()) => return Err(NoticeDeferred::UnprovedRecipient),
+                    Ok(program) => {
+                        self.saved_program_readability.record_readable();
+                        program
+                    }
+                    Err(()) => {
+                        self.saved_program_readability
+                            .record_unreadable("saved_program_unreadable");
+                        None
+                    }
                 },
                 None => None,
             };

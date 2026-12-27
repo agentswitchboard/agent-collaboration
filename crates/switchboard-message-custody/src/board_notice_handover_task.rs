@@ -161,7 +161,9 @@ impl HandoverRunner {
     ) -> Result<RecipientTurn, HandoverError> {
         let latest = self.clock.wall_deadline(pass.end);
         let visit_deadline = self.probe_deadline(pass.end, latest, pass.waiting);
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), visit_deadline);
+        let lookup_deadline = self.lookup_deadline(visit_deadline);
+        let lookup =
+            directory.query_until(&target.session_id, self.clock.as_ref(), lookup_deadline);
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),

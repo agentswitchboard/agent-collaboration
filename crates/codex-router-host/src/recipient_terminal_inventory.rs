@@ -77,6 +77,20 @@ impl ClaudeTerminalSessionInventory {
     where
         TObserve: Future<Output = PeerCensusOutcome> + Send + 'static,
     {
+        let pending = self.readability.track_pending();
+        let answer = self.lookup_with_inner(cutoff, observe).await;
+        pending.finish();
+        answer
+    }
+
+    async fn lookup_with_inner<TObserve>(
+        &self,
+        cutoff: Option<ClockInstant>,
+        observe: impl FnOnce(OwnedSemaphorePermit, TerminalObservation) -> TObserve,
+    ) -> SessionInventoryAnswer
+    where
+        TObserve: Future<Output = PeerCensusOutcome> + Send + 'static,
+    {
         let deadline =
             cutoff.unwrap_or_else(|| self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET));
         let budget = self.clock.sleep_until(deadline);
@@ -84,7 +98,7 @@ impl ClaudeTerminalSessionInventory {
         let permit = tokio::select! {
             biased;
             () = &mut budget => {
-                self.readability.record_unreadable("lookup_timeout");
+                self.readability.record_unreadable("no_answer_in_time");
                 return UNAVAILABLE;
             }
             permit = Arc::clone(&self.permit).acquire_owned() => permit,
@@ -94,7 +108,7 @@ impl ClaudeTerminalSessionInventory {
             return UNAVAILABLE;
         };
         if self.clock.monotonic_now() >= deadline {
-            self.readability.record_unreadable("lookup_timeout");
+            self.readability.record_unreadable("no_answer_in_time");
             return UNAVAILABLE;
         }
 
@@ -144,7 +158,7 @@ impl ClaudeTerminalSessionInventory {
                 }
             },
             () = &mut budget => {
-                self.readability.record_unreadable("lookup_timeout");
+                self.readability.record_unreadable("no_answer_in_time");
                 SessionInventoryAnswer::AtLeast(progress.load(Ordering::Acquire))
             }
         }

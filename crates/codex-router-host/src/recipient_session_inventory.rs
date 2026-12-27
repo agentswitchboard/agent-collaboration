@@ -133,7 +133,10 @@ impl ManagedProviderSessionInventory {
                     readability.store.record_unreadable("store_unconfigured");
                     return observed;
                 };
-                match store.lock().await.session_record(&target).await {
+                let pending = readability.store.track_pending();
+                let record = store.lock().await.session_record(&target).await;
+                pending.finish();
+                match record {
                     Ok(record) => {
                         readability.store.record_readable();
                         complete(usize::from(owner_knows || record.is_some()))
@@ -314,7 +317,10 @@ impl SessionInventory for AdmittedInteractiveSessionInventory {
             };
             // Only a credential under the active enrollment names a session on this Mac; a
             // managed, stale or earlier-enrollment row is not a sighting.
-            match credentials.holds_active_credential(session_id).await {
+            let pending = self.readability.track_pending();
+            let active = credentials.holds_active_credential(session_id).await;
+            pending.finish();
+            match active {
                 Ok(true) => {
                     self.readability.record_readable();
                     complete(1)
