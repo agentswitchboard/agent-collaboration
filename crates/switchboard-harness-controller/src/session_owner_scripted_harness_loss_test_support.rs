@@ -56,7 +56,7 @@ pub async fn refuse_session_request(request: ApprovalContext<ExternalProviderApp
     let policy = HostRequestPolicy(Arc::new(UnexpectedTurnCancel));
     assert_eq!(
         policy.managed_refusal(),
-        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+        Some(ManagedInteractionRefusal::SessionWithoutApprovals)
     );
     policy.cancel_after_managed_refusal(request).await;
 }

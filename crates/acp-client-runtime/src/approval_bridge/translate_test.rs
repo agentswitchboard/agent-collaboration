@@ -17,9 +17,9 @@ use switchboard_approval_ports::{
 };
 
 use super::{
-    CursorAskQuestionWire, ReplyTranslationFault, encode_cursor_question_reply, encode_form_reply,
-    encode_permission_reply, translate_cursor_question_request, translate_form_request,
-    translate_permission_request,
+    CursorAskQuestionWire, FormReplyOutcome, ReplyTranslationFault, encode_cursor_question_reply,
+    encode_form_reply, encode_permission_reply, translate_cursor_question_request,
+    translate_form_request, translate_permission_request,
 };
 
 fn test_decider() -> DecidedBy {
@@ -277,7 +277,7 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
 }
 
 #[test]
-fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty_optional() {
+fn form_translation_rejects_non_session_and_carries_number_constrained_and_empty_optional() {
     // 1. Non-session form -> NonSessionForm.
     let non_session: CreateElicitationRequest = serde_json::from_value(json!({
         "mode": "form",
@@ -294,60 +294,43 @@ fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty
         UncarriableAsk::InvalidOffer(UncarriableShape::NonSessionForm)
     );
 
-    // 2. Number field -> NumberField.
-    let number_form: CreateElicitationRequest = serde_json::from_value(json!({
-        "mode": "form",
-        "sessionId": "sess-form",
-        "message": "Pick retries",
-        "requestedSchema": {
-            "type": "object",
-            "properties": {"retries": {"type": "number"}}
-        }
+    // 2. Number + constrained string fields now translate with rules and defaults in words.
+    let ruled_form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form", "sessionId": "sess-form", "message": "Pick retries and email",
+        "requestedSchema": {"type": "object", "properties": {
+            "email": {"type": "string", "format": "email"},
+            "retries": {"type": "number", "minimum": 1, "maximum": 10, "default": 5}
+        }}
     }))
-    .expect("valid number form request");
+    .expect("valid ruled form request");
+    let (_, ProviderAskOffer::ProviderQuestion { offer }, _) =
+        translate_form_request(&ruled_form).expect("ruled form carries")
+    else {
+        panic!("expected ProviderQuestion");
+    };
+    let fields = offer.fields().as_slice();
+    assert!(matches!(fields[0], QuestionField::Text { .. }));
     assert_eq!(
-        translate_form_request(&number_form).expect_err("number field"),
-        UncarriableAsk::InvalidOffer(UncarriableShape::NumberField)
+        fields[0].description().map(|d| d.as_str()),
+        Some("An email address.")
     );
-
-    // 3. Constrained string (pattern/length/format) -> ConstrainedField.
-    let constrained_form: CreateElicitationRequest = serde_json::from_value(json!({
-        "mode": "form",
-        "sessionId": "sess-form",
-        "message": "Enter email",
-        "requestedSchema": {
-            "type": "object",
-            "properties": {"email": {"type": "string", "format": "email"}}
-        }
-    }))
-    .expect("valid constrained form request");
+    assert!(matches!(fields[1], QuestionField::Number { .. }));
     assert_eq!(
-        translate_form_request(&constrained_form).expect_err("constrained field"),
-        UncarriableAsk::InvalidOffer(UncarriableShape::ConstrainedField)
+        fields[1].description().map(|d| d.as_str()),
+        Some("Between 1 and 10.\nIf you leave it empty: 5.")
     );
 
     // 4. All-optional supported form: answered with empty content -> {"action":"accept","content":{}}!
     let optional_form: CreateElicitationRequest = serde_json::from_value(json!({
-        "mode": "form",
-        "sessionId": "sess-form",
-        "message": "Optional settings",
-        "requestedSchema": {
-            "type": "object",
-            "properties": {
-                "flag": {"type": "boolean"},
-                "tags": {
-                    "type": "array",
-                    "items": {
-                        "anyOf": [
-                            {"const": "fast", "title": "Fast"},
-                            {"const": "safe", "title": "Safe"}
-                        ]
-                    },
-                    "minItems": 0,
-                    "maxItems": 2
-                }
+        "mode": "form", "sessionId": "sess-form", "message": "Optional settings",
+        "requestedSchema": {"type": "object", "properties": {
+            "flag": {"type": "boolean"},
+            "tags": {
+                "type": "array",
+                "items": {"anyOf": [{"const": "fast", "title": "Fast"}, {"const": "safe", "title": "Safe"}]},
+                "minItems": 0, "maxItems": 2
             }
-        }
+        }}
     }))
     .expect("valid optional form request");
 
@@ -365,7 +348,10 @@ fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty
         }),
     )
     .expect("empty accept");
-    assert_eq!(empty_accept, json!({"action": "accept", "content": {}}));
+    assert_eq!(
+        empty_accept,
+        FormReplyOutcome::Wire(json!({"action": "accept", "content": {}}))
+    );
 
     let explicit_decline = encode_form_reply(
         &table,
@@ -377,14 +363,17 @@ fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty
         }),
     )
     .expect("decline");
-    assert_eq!(explicit_decline, json!({"action": "decline"}));
+    assert_eq!(
+        explicit_decline,
+        FormReplyOutcome::Wire(json!({"action": "decline"}))
+    );
 
     let cancel = encode_form_reply(
         &table,
         ReplyKind::LocalRefusal(LocalApprovalRefusal::UnknownCentralSession),
     )
     .expect("cancel");
-    assert_eq!(cancel, json!({"action": "cancel"}));
+    assert_eq!(cancel, FormReplyOutcome::Wire(json!({"action": "cancel"})));
 }
 
 #[test]
@@ -594,6 +583,8 @@ fn form_choice_options_include_distinct_description_and_answer_by_id() {
     .expect("encode reply");
     assert_eq!(
         reply,
-        json!({"action": "accept", "content": {"env": "stg", "regions": ["us"]}})
+        FormReplyOutcome::Wire(
+            json!({"action": "accept", "content": {"env": "stg", "regions": ["us"]}})
+        )
     );
 }

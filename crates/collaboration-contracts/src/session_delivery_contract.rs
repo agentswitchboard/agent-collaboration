@@ -51,6 +51,11 @@ pub mod layer_zero {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RoutePresence {
     NotMine,
+    /// The route serves this endpoint, was reached, and reported that it holds no such session
+    /// (for example, Codex `thread/read` answered `thread not loaded` / `Missing`).
+    NotFound {
+        reason: String,
+    },
     Running,
     Wakeable,
     /// The route knows this session and cannot start it, such as a Claude Code terminal

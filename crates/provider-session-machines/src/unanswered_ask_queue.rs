@@ -24,13 +24,41 @@ use std::collections::BTreeMap;
 
 use crate::session_turn_machine::TurnId;
 
-/// The most notes one message lists; it only counts the ones past them.
+/// The most ordinary notes one message lists; it only counts the ones past them.
+/// Notes that carry a person's answer are never collapsed into `more`.
 pub const MAX_LISTED_NOTES: usize = 8;
 
-/// The notes of one message, in the order their asks ended.
+/// Target payload byte budget for one correction prompt. A batch that grows
+/// beyond this budget is split across follow-up prompts; at least one note is
+/// always sent per prompt so nothing is dropped or stalled.
+pub const MAX_CORRECTION_MESSAGE_BYTES: usize = 256 * 1024;
+
+/// Fixed envelope allowance reserved for the correction header and advice text.
+const CORRECTION_ENVELOPE_BYTES: usize = 512;
+
+/// Classifies a queued note for ordering and prompt-size splitting.
+pub trait UnansweredAskNote {
+    /// True when the note carries a person's answer: never collapsed into `more`,
+    /// always ordered ahead of ordinary notes.
+    fn carries_answer(&self) -> bool {
+        false
+    }
+
+    /// Approximate encoded byte size of this note in a correction message.
+    fn encoded_bytes(&self) -> usize {
+        0
+    }
+}
+
+#[cfg(test)]
+impl UnansweredAskNote for u32 {}
+
+/// The notes of one message: answer-carrying notes first (in arrival order),
+/// followed by ordinary notes (in arrival order, up to `MAX_LISTED_NOTES`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnansweredAskBatch<Note> {
     listed: Vec<Note>,
+    answer_count: usize,
     more: usize,
 }
 
@@ -38,29 +66,13 @@ impl<Note> Default for UnansweredAskBatch<Note> {
     fn default() -> Self {
         Self {
             listed: Vec::new(),
+            answer_count: 0,
             more: 0,
         }
     }
 }
 
 impl<Note> UnansweredAskBatch<Note> {
-    fn add(&mut self, note: Note) {
-        if self.listed.len() < MAX_LISTED_NOTES {
-            self.listed.push(note);
-        } else {
-            self.more += 1;
-        }
-    }
-
-    /// `self` first, then `later`.
-    fn merge(mut self, later: Self) -> Self {
-        for note in later.listed {
-            self.add(note);
-        }
-        self.more += later.more;
-        self
-    }
-
     #[must_use]
     pub fn listed(&self) -> &[Note] {
         &self.listed
@@ -74,6 +86,70 @@ impl<Note> UnansweredAskBatch<Note> {
 
     fn is_empty(&self) -> bool {
         self.listed.is_empty()
+    }
+}
+
+impl<Note: UnansweredAskNote> UnansweredAskBatch<Note> {
+    fn add(&mut self, note: Note) {
+        if note.carries_answer() {
+            self.listed.insert(self.answer_count, note);
+            self.answer_count += 1;
+            return;
+        }
+        let other_count = self.listed.len().saturating_sub(self.answer_count);
+        if other_count < MAX_LISTED_NOTES {
+            self.listed.push(note);
+        } else {
+            self.more += 1;
+        }
+    }
+
+    /// `self` first, then `later`, keeping all answer-carrying notes ahead of
+    /// ordinary notes and preserving arrival order within each group.
+    fn merge(self, later: Self) -> Self {
+        let mut combined = Self::default();
+        for note in self.listed {
+            combined.add(note);
+        }
+        combined.more += self.more;
+        for note in later.listed {
+            combined.add(note);
+        }
+        combined.more += later.more;
+        combined
+    }
+
+    /// Takes a leading prefix that fits within `max_bytes` (always at least one
+    /// note when non-empty). Remaining notes stay in `self` for a follow-up prompt.
+    fn take_within(&mut self, max_bytes: usize) -> Self {
+        if self.listed.is_empty() {
+            return Self::default();
+        }
+        let budget = max_bytes.saturating_sub(CORRECTION_ENVELOPE_BYTES);
+        let mut take_count = 0_usize;
+        let mut used_bytes = 0_usize;
+        for note in &self.listed {
+            let entry_bytes = note.encoded_bytes();
+            if take_count > 0 && used_bytes.saturating_add(entry_bytes) > budget {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            take_count += 1;
+        }
+        let remaining = self.listed.split_off(take_count);
+        let taken = std::mem::replace(&mut self.listed, remaining);
+        let taken_answers = take_count.min(self.answer_count);
+        self.answer_count = self.answer_count.saturating_sub(taken_answers);
+        let taken_more = if self.listed.is_empty() {
+            std::mem::take(&mut self.more)
+        } else {
+            0
+        };
+        Self {
+            listed: taken,
+            answer_count: taken_answers,
+            more: taken_more,
+        }
     }
 }
 
@@ -207,17 +283,30 @@ impl<Run, Note> RunNotes<Run, Note> {
 /// Every run's notes on this Mac, keyed by session.
 pub struct UnansweredAskNotes<Key, Run, Note> {
     sessions: BTreeMap<Key, RunNotes<Run, Note>>,
+    max_batch_bytes: usize,
 }
 
 impl<Key, Run, Note> Default for UnansweredAskNotes<Key, Run, Note> {
     fn default() -> Self {
+        Self::with_max_batch_bytes(MAX_CORRECTION_MESSAGE_BYTES)
+    }
+}
+
+impl<Key, Run, Note> UnansweredAskNotes<Key, Run, Note> {
+    /// Creates a queue that splits any batch exceeding `max_batch_bytes` across
+    /// consecutive correction prompts without dropping notes.
+    #[must_use]
+    pub const fn with_max_batch_bytes(max_batch_bytes: usize) -> Self {
         Self {
             sessions: BTreeMap::new(),
+            max_batch_bytes,
         }
     }
 }
 
-impl<Key: Ord + Clone, Run: Ord + Copy, Note> UnansweredAskNotes<Key, Run, Note> {
+impl<Key: Ord + Clone, Run: Ord + Copy, Note: UnansweredAskNote>
+    UnansweredAskNotes<Key, Run, Note>
+{
     /// Records that `run` has `open` asks waiting, as the harness counted it at
     /// `order`. A later run replaces the session's earlier one and its notes.
     pub fn open_asks(&mut self, key: &Key, run: Run, open: usize, order: u64) {
@@ -281,8 +370,9 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Note> UnansweredAskNotes<Key, Run, Note>
             hold_released: false,
             run_changed: false,
         });
+        let batch = notes.waiting.take_within(self.max_batch_bytes);
         WatcherStep::Send {
-            batch: std::mem::take(&mut notes.waiting),
+            batch,
             placement: view
                 .turn
                 .map_or(MessagePlacement::NewTurn, MessagePlacement::IntoTurn),
@@ -374,3 +464,7 @@ fn turn_ended_since(before: RunView, now: RunView) -> bool {
 #[cfg(test)]
 #[path = "unanswered_ask_queue_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "unanswered_ask_queue_answers_test.rs"]
+mod answer_splitting_tests;

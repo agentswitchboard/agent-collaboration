@@ -193,15 +193,29 @@ pub(crate) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalPro
 }
 
 pub(crate) fn claude_binding(service_uuid: &str, epoch_uuid: &str) -> ProviderBindingIdentity {
+    provider_binding(service_uuid, epoch_uuid, ProviderKind::ClaudeCode)
+}
+
+pub(crate) fn provider_binding(
+    service_uuid: &str,
+    epoch_uuid: &str,
+    provider: ProviderKind,
+) -> ProviderBindingIdentity {
+    let endpoint_id = provider.canonical_endpoint_id();
+    let runtime_name = match provider {
+        ProviderKind::ClaudeCode => "claude-code",
+        ProviderKind::Cursor => "cursor",
+        ProviderKind::Antigravity => "antigravity",
+    };
     ProviderBindingIdentity {
         endpoint: EndpointRef {
             service_id: UuidIdentity::try_from(service_uuid.to_owned()).unwrap(),
-            endpoint_id: EndpointId::try_from("claude-local".to_owned()).unwrap(),
+            endpoint_id: EndpointId::try_from(endpoint_id.to_owned()).unwrap(),
         },
-        binding_id: ProviderBindingId::try_from("claude-binding".to_owned()).unwrap(),
+        binding_id: ProviderBindingId::try_from(format!("{runtime_name}-binding")).unwrap(),
         runtime: ProviderRuntimeIdentity {
-            provider: ProviderKind::ClaudeCode,
-            runtime_name: NonEmptyText::try_from("claude-code".to_owned()).unwrap(),
+            provider,
+            runtime_name: NonEmptyText::try_from(runtime_name.to_owned()).unwrap(),
             runtime_version: None,
         },
         transport: ProviderTransport::StdioAcp,
@@ -238,5 +252,36 @@ pub(super) fn endpoint_description(binding: &ProviderBindingIdentity) -> Endpoin
             capabilities: binding.capabilities.clone(),
             auto_realization: None,
         }],
+    }
+}
+
+/// Writes a live writable Claude terminal record (`<pid>.json`) into `dir`.
+pub(in super::super) fn seed_writable_claude_peer(dir: &Path, session_id: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid = std::process::id();
+    let record = serde_json::json!({
+        "pid": pid,
+        "sessionId": session_id,
+        "startedAt": 4_102_444_800_000_i64,
+        "peerProtocol": 1,
+        "messagingSocketPath": dir.join("peer.sock"),
+    });
+    std::fs::write(dir.join(format!("{pid}.json")), record.to_string()).unwrap();
+}
+
+/// Writes an unreadable live Claude terminal record (`<pid>.json`) into `dir` so
+/// `ClaudeCodeSessionRegistry::lookup` returns `Err(PeerRegistryError::LiveUnreadable)`.
+pub(in super::super) fn seed_unreadable_claude_peer(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid = std::process::id();
+    std::fs::write(dir.join(format!("{pid}.json")), "{unreadable").unwrap();
+}
+
+/// Removes all peer records from `dir` so `ClaudeCodeSessionRegistry::lookup` sees `Absent`.
+pub(in super::super) fn clear_claude_peers(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }

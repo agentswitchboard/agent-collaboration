@@ -1,6 +1,7 @@
 //! ACP provider process admission and connection lifetime.
 
 mod external_approval_dispatch;
+mod managed_refusal_reason;
 mod permission_answer_without_person;
 #[cfg(feature = "test-support")]
 pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;

@@ -39,6 +39,10 @@ pub(crate) struct HostPushDelivery {
     pub(crate) fallback:
         Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     pub(crate) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
+    pub(crate) provider_store: Option<
+        std::sync::Weak<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+    >,
+    pub(crate) ownership: Option<Arc<dyn crate::LiveSessionOwnershipCheck>>,
     pub(crate) routes: HostTextRoutes,
     pub(crate) claude_sessions: Arc<ClaudeCodeSessionRegistry>,
     pub(crate) machine_label: MachineLabel,

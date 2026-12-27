@@ -77,7 +77,7 @@ async fn queued_api_prompt_permission_refusal_settles_as_refused() {
     assert_eq!(queued_failure.message, unqueued_failure.message);
     assert_eq!(
         String::from(queued_failure.message),
-        "approvals are not available on this build"
+        "approvals are not active for this session"
     );
     assert!(unqueued_answer.is_err(), "{unqueued_answer:?}");
     stopped.expect("Host shutdown");
@@ -124,6 +124,6 @@ async fn a_refused_search_does_not_report_a_router_path_verdict() {
     );
     let wire = serde_json::to_value(&failure).expect("failure serializes");
     assert!(wire.get("permissionDenial").is_none());
-    assert_eq!(wire["message"], "approvals are not available on this build");
+    assert_eq!(wire["message"], "approvals are not active for this session");
     stopped.expect("Host shutdown");
 }

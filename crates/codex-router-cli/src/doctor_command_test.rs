@@ -164,6 +164,10 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
         text.contains("antigravity: not configured, executable=agy, missing\n"),
         "{text}"
     );
+    assert!(
+        text.contains("agent skills: cannot look: HOME is not set\n"),
+        "{text}"
+    );
     assert!(!text.contains("doctor-secret-canary"));
 
     let mut json_stdout = Vec::new();
@@ -193,6 +197,36 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
     assert_eq!(payload["providers"][1]["found"], false);
     assert_eq!(payload["providers"][2]["provider"], "antigravity");
     assert_eq!(payload["providers"][2]["configured"], false);
+    assert_eq!(
+        payload["agent_skills"],
+        serde_json::json!({"problem": "cannot look: HOME is not set"})
+    );
+}
+
+#[tokio::test]
+async fn doctor_tells_for_each_program_how_its_skill_stands() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let home = temp.path().join("home");
+    fs::create_dir_all(home.join(".codex")).expect("a program was used");
+    let context = CliContext::new(vec![("HOME".to_owned(), home.display().to_string())]);
+
+    let report = collect_doctor_report(&temp.path().join("absent"), &context).await;
+
+    let report = serde_json::to_value(report).expect("doctor JSON");
+    let skill = |program: &str, skills: &str, state: &str| {
+        let path = home.join(skills).join("agent-collaboration");
+        serde_json::json!({"program": program, "skill": "agent-collaboration", "path": path,
+            "state": state})
+    };
+    assert_eq!(
+        report["agent_skills"],
+        serde_json::json!({"enabled": true, "skills": [
+            skill("claude", ".claude/skills", "notUsed"),
+            skill("codex", ".codex/skills", "missing"),
+            skill("antigravity", ".gemini/config/skills", "notUsed"),
+            skill("cursor", ".cursor/skills", "notUsed"),
+        ]})
+    );
 }
 
 /// A pnpm-style global install of `claude-agent-acp` at `version`: the package

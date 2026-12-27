@@ -51,6 +51,40 @@ fn documented_top_level_subcommands_match_the_router_parser() {
     assert_eq!(commands, table["codex-router"]);
 }
 
+/// An agent runs these as they stand there, with an ID of its own for each `<…>`.
+#[test]
+fn every_command_of_this_program_in_the_skill_is_one_that_it_takes() {
+    let mut seen = Vec::new();
+    for file in switchboard_agent_skill::SKILLS
+        .iter()
+        .flat_map(|skill| skill.files)
+    {
+        let text = file.text.replace("\\\n", " ");
+        // Inline code stands between two such signs, a block's command on a line of its own.
+        for command in text.split(['`', '\n']).map(str::trim) {
+            if !command.starts_with("codex-router ") {
+                continue;
+            }
+            let words = command.split_whitespace().map(|word| {
+                if word.starts_with('<') {
+                    "019f0000-0000-7000-8000-000000002530".into()
+                } else {
+                    OsString::from(word)
+                }
+            });
+            if let Err(error) = CliCommand::parse(words) {
+                panic!("{}: `{command}`: {error}", file.path);
+            }
+            seen.push(command.to_owned());
+        }
+    }
+    assert!(
+        seen.iter()
+            .any(|command| command.starts_with("codex-router session admit --approval-id")),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn serve_session_pin_idle_ttl_defaults_to_75_minutes_and_accepts_override() {
     let mut default_parser = ArgumentParser::new(Vec::new());

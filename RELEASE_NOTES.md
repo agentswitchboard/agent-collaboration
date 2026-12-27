@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.1.261
+## 0.1.272
 
 **Approvals**
 
@@ -8,6 +8,51 @@
 - When a session or a Router ends, all of its open requests end with it, however many there are. (#745)
 
 Install Central first, then the Macs. Either works with an older version of the other; whichever side is older still refuses the 257th request. Nothing stored changes. The order of installation of 0.1.259 still holds.
+
+## 0.1.269
+
+**The skill comes with the Router**
+
+- At each start the Router puts its skill `agent-collaboration` into Claude, Codex, Antigravity and Cursor, where you use them. Its text always fits the installed version. No plugin is needed for it.
+- A skill of this name that you wrote or changed stays as it is. `agent-collaboration skill status` and `codex-router doctor` show what stands where. `agent-collaboration skill remove` takes ours out, also for later updates; `skill setup` puts it in again.
+- The skill says now that a helper can start helpers of its own, one level further down.
+- If you have the plugin `sunstack-workflow-v2`, its own copy of this skill still shows up beside this one in Claude, until that plugin drops it.
+- Chats that are open keep the text that they have read.
+
+**No change** at Central or in stored data. To go back, run `agent-collaboration skill remove` first, then install the version before.
+
+## 0.1.268
+
+**Approvals**
+
+- An approval wakes a Lead that is asleep. When an agent asks for permission and its Lead is not loaded, for example after a restart of the Router, the Router loads the Lead and gives it one prompt with everything that waits. Before, the agent waited an hour and was refused. (#743)
+- A Lead that you closed or archived stays closed and is not asked. A Lead whose terminal window is closed, and a Codex thread that Codex has not loaded, cannot be started by the Router; open it again to answer. (#743)
+- When the Lead cannot be loaded at once, the Router tries again for up to an hour. (#743)
+- A Lead in a Claude terminal gets approval requests. Before, the Router asked Codex first, took its "I do not know this session" for a failure, and never asked the terminal. (#743)
+
+**Only for the Macs.** Nothing changes at Central, nothing stored changes. The order of installation of 0.1.259 still holds: Central and the website first.
+
+## 0.1.267
+
+**Questions from agents**
+
+- An agent can ask for a number, or for a text with a rule such as "at most 20 characters". You see the rule in words and answer. Before, the whole question was refused, nobody was asked, and the agent's turn was cancelled. (#746)
+- When your answer does not fit the rule, the agent gets the rule and your answer and can ask again. (#746)
+- When a question cannot be shown, the agent is told why and goes on working. (#746)
+
+**Only for the Macs.** Nothing changes at Central or on the website, nothing stored changes. The order of installation of 0.1.259 still holds.
+
+## 0.1.262
+
+**The Router's tools in sessions that the Router starts**
+
+- A Claude or Codex session that the Router starts sees the Router's tools once. Before, a session on a Mac whose own settings list the same servers saw them twice. The second set does not carry the session's proof, so its calls were refused with `authenticationRequired`. Your settings are only read; a server of your own under one of these names stays.
+- What you set for these servers in Codex, such as switched-off tools, also holds in such a session.
+- When a session still calls the wrong set, for example in Cursor or Antigravity, the refusal names the server to use.
+- The skill text says which names to use: `router-session`, `router-coordination` and `router-workspace` in a session that the Router started, the `agent-router-` names in a chat that you opened.
+- **Known limit:** a Codex session that has to be loaded again, for example after its Codex server restarted, gets only the set of your settings, as before.
+
+**No change** at Central or in stored data; to go back, install the version before.
 
 ## 0.1.259
 

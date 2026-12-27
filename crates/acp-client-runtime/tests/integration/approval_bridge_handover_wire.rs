@@ -80,7 +80,7 @@ impl RequestPolicy<WirePayloads> for ManagedFormPolicy {
 
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
         self.consulted.fetch_add(1, Ordering::SeqCst);
-        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+        Some(ManagedInteractionRefusal::SessionWithoutApprovals)
     }
 
     #[expect(
@@ -326,19 +326,13 @@ async fn central_cancel_and_timeout_do_not_stop_turn_while_non_custody_refusal_k
         "Central cancel/timeout must NOT stop the turn"
     );
 
-    // 3. Uncarriable number form keeps today's refusal & triggers managed refusal policy!
+    // 3. An unknown field kind ("photo") cannot be shown, stays out of custody, and never cancels
+    //    the turn (number + pattern forms now enter custody and are proven in the dedicated suite).
     peer.send(json!({
-        "jsonrpc": "2.0",
-        "id": 203,
-        "method": "elicitation/create",
+        "jsonrpc": "2.0", "id": 203, "method": "elicitation/create",
         "params": {
-            "mode": "form",
-            "sessionId": SESSION,
-            "message": "Number form",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {"count": {"type": "number"}}
-            }
+            "mode": "form", "sessionId": SESSION, "message": "Unknown field",
+            "requestedSchema": {"type": "object", "properties": {"pic": {"type": "photo"}}}
         }
     }))
     .await;
@@ -346,7 +340,13 @@ async fn central_cancel_and_timeout_do_not_stop_turn_while_non_custody_refusal_k
         peer.read().await,
         json!({"jsonrpc":"2.0","id":203,"result":{"action":"cancel"}})
     );
+    peer.sync().await;
     assert_eq!(custody.admitted.lock().expect("lock").len(), 2);
+    assert_eq!(
+        managed_cancel_calls.load(Ordering::SeqCst),
+        0,
+        "an unshowable form must NOT cancel the turn"
+    );
 
     client.shutdown().await;
 }

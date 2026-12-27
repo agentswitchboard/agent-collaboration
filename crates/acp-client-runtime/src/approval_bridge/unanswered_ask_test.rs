@@ -9,7 +9,7 @@ use switchboard_approval_ports::{
     LocalApprovalRefusal, ProviderAskEnding, ReplyKind, ReplyableStopCause, TerminalRaiseRefusal,
 };
 
-use super::unanswered_ask::{
+use super::{
     NoAnswerReason::{self, NotAsked, TimedOut},
     UnansweredAsk, correction_message, no_answer_reason,
 };
@@ -347,4 +347,140 @@ fn question_and_boundary_too_large_words_name_the_limit_that_counts() {
         "{}",
         smallest_over_permission.tool_result_words()
     );
+}
+
+#[test]
+fn cannot_show_and_answer_breaks_rule_words_match_single_and_batched_contracts() {
+    let photo = NoAnswerReason::CannotShow {
+        kind: UnansweredAskKind::Question,
+        detail: "has a kind of field that cannot be shown (\"photo\")".to_owned(),
+    };
+    assert_eq!(
+        photo.tool_result_words(),
+        "This question has a kind of field that cannot be shown (\"photo\"). Nobody was asked. \
+         Ask in another way."
+    );
+    let photo_corr = correction_message(
+        &[UnansweredAsk {
+            kind: UnansweredAskKind::Question,
+            title: "Upload photo".to_owned(),
+            reason: photo,
+        }],
+        0,
+    );
+    assert_eq!(
+        photo_corr,
+        "[Switchboard] Correction to the last tool result: nobody refused it. The question \
+         \"Upload photo\" has a kind of field that cannot be shown (\"photo\"), so nobody was \
+         asked. Ask in another way."
+    );
+
+    let broken = NoAnswerReason::AnswerBreaksRule {
+        detail: "The answer to \"Port\" was 99999. The form allows 1 to 65535.".to_owned(),
+    };
+    assert_eq!(
+        broken.tool_result_words(),
+        "The answer to \"Port\" was 99999. The form allows 1 to 65535. Ask again with the rule \
+         in the question."
+    );
+    let broken_corr = correction_message(
+        &[UnansweredAsk {
+            kind: UnansweredAskKind::Question,
+            title: "Configure port".to_owned(),
+            reason: broken,
+        }],
+        0,
+    );
+    assert_eq!(
+        broken_corr,
+        "[Switchboard] Correction to the last tool result: nobody refused it. The answer to \
+         \"Port\" was 99999. The form allows 1 to 65535. Ask again with the rule in the question."
+    );
+
+    // Mixed lists with a broken rule always give the broken-rule advice and accurate per-kind
+    // advice for the other entries.
+    let broken_ask = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Configure port".to_owned(),
+        reason: NoAnswerReason::AnswerBreaksRule {
+            detail: "The answer to \"Port\" was 99999. The form allows 1 to 65535.".to_owned(),
+        },
+    };
+    let timed_out_ask = UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Run tests".to_owned(),
+        reason: TimedOut,
+    };
+    let too_large_ask = UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Big write".to_owned(),
+        reason: NoAnswerReason::TooLarge {
+            bytes: 1_400_000,
+            maximum: approval_request_protocol::APPROVAL_OFFER_MAX_BYTES,
+        },
+    };
+    let mixed_broken_timed_out =
+        correction_message(&[broken_ask.clone(), timed_out_ask.clone()], 0);
+    assert!(
+        mixed_broken_timed_out.contains("Ask again with the rule in the question."),
+        "{mixed_broken_timed_out}"
+    );
+    assert!(
+        mixed_broken_timed_out.contains("timed out, you may ask again"),
+        "{mixed_broken_timed_out}"
+    );
+    assert!(
+        !mixed_broken_timed_out
+            .contains("Asking again right away will most likely end the same way"),
+        "{mixed_broken_timed_out}"
+    );
+
+    let mixed_all_three =
+        correction_message(&[broken_ask.clone(), too_large_ask, timed_out_ask], 0);
+    assert!(
+        mixed_all_three.contains("Ask again with the rule in the question."),
+        "{mixed_all_three}"
+    );
+    assert!(mixed_all_three.contains("split it"), "{mixed_all_three}");
+    assert!(
+        mixed_all_three.contains("timed out, you may ask again"),
+        "{mixed_all_three}"
+    );
+
+    let mixed_with_more = correction_message(&[broken_ask], 2);
+    assert!(
+        mixed_with_more.contains("Ask again with the rule in the question."),
+        "{mixed_with_more}"
+    );
+    assert!(mixed_with_more.contains("and 2 more"), "{mixed_with_more}");
+}
+
+#[test]
+fn correction_message_strips_nul_characters_from_single_and_batched_notes() {
+    let nul_broken = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Bad\0title".to_owned(),
+        reason: NoAnswerReason::AnswerBreaksRule {
+            detail: "The answer to \"Po\0rt\" was 99999.".to_owned(),
+        },
+    };
+    let nul_unshowable = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Other\0ask".to_owned(),
+        reason: NoAnswerReason::CannotShow {
+            kind: UnansweredAskKind::Question,
+            detail: "could not be read: bad\0field".to_owned(),
+        },
+    };
+    for msg in [
+        correction_message(std::slice::from_ref(&nul_broken), 0),
+        correction_message(std::slice::from_ref(&nul_unshowable), 0),
+        correction_message(&[nul_broken, nul_unshowable], 0),
+    ] {
+        assert!(!msg.contains('\0'), "NUL leaked into correction: {msg:?}");
+        assert!(
+            session_event_model::PromptContent::text(msg.clone()).is_ok(),
+            "PromptContent::text rejected correction: {msg:?}"
+        );
+    }
 }
