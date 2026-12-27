@@ -164,7 +164,7 @@ fn an_older_runs_batch_out_is_dropped_and_never_reaches_the_replacement_queue() 
 
     // Act: the old drain settles as a busy race, then the old run is discarded.
     let after = notices.settle(&PARENT, FIRST_RUN, stale, DrainSettlement::BusyRace);
-    notices.discard(&PARENT, FIRST_RUN);
+    assert!(notices.discard(&PARENT, FIRST_RUN).is_none());
 
     // Assert: the old batch is dropped, and the replacement drains exactly its own id.
     assert_eq!(after, AfterDrain::Done);
@@ -197,14 +197,17 @@ fn a_gone_runs_discard_leaves_a_later_runs_queue_whole() {
     let _ = notices.retain(&PARENT, REPLACEMENT_RUN, 90);
 
     // Act: the first run's watcher finds it gone.
-    notices.discard(&PARENT, FIRST_RUN);
+    assert!(notices.discard(&PARENT, FIRST_RUN).is_none());
 
     // Assert
     assert_eq!(
         notices.pending(&PARENT, REPLACEMENT_RUN).unwrap().ids(),
         [90]
     );
-    notices.discard(&PARENT, REPLACEMENT_RUN);
+    assert_eq!(
+        notices.discard(&PARENT, REPLACEMENT_RUN).unwrap().ids(),
+        [90]
+    );
     assert!(notices.take(&PARENT, REPLACEMENT_RUN).is_none());
 }
 
