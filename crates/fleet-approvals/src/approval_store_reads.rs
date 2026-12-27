@@ -20,9 +20,11 @@ use crate::{
     approval_workspace_scope::ApprovalWorkspaceScope,
 };
 
-/// Maximum rows loaded into memory per page when retiring a run, ending a session, or
-/// recovering owed endings (requests may be up to 1 MB each).
-pub(crate) const SETTLEMENT_PAGE_SIZE: usize = 32;
+/// Rows read per page when retiring a run, ending a session, or recovering owed endings.
+/// One approval row can hold up to ~1 MiB of offer JSON (decoded in memory and copied
+/// across JS/Wasm on Cloudflare Durable Objects), so 8 rows bounds each page to ~8 MiB
+/// of raw payload and matches `OPEN_OFFERS` (8) on the delivery round.
+pub(crate) const SETTLEMENT_PAGE_SIZE: usize = 8;
 
 checked_subject_projection!(StoredApprovalRow {
     approval_row_id: String,

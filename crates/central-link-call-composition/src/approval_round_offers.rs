@@ -2,7 +2,7 @@
 use crate::{
     OrganizationApprovalTransactions,
     approval_delivery::ApprovalDelivery,
-    approval_round::{ApprovalTry, Offer, Round, SocketApprovalRounds},
+    approval_round::{ApprovalTry, Offer, Round, RoundSubmission, SocketApprovalRounds},
 };
 use fleet_approvals::CommittedApprovalEffects;
 use fleet_lent_transaction::CentralTransaction;
@@ -66,21 +66,21 @@ where
                 continue;
             };
             if attempt == ApprovalTry::New {
-                batches.push((socket, Round(vec![(item, attempt)])));
+                batches.push((socket, Round::from_single(item, attempt)));
             } else if let Some((_, batch)) = batches
                 .iter_mut()
                 .find(|(other, _)| Arc::ptr_eq(other, &socket))
             {
-                batch.0.push((item, attempt));
+                batch.push(item, attempt);
             } else {
-                batches.push((socket, Round(vec![(item, attempt)])));
+                batches.push((socket, Round::from_single(item, attempt)));
             }
         }
 
         stream::iter(batches)
             .for_each_concurrent(None, |(socket, batch)| async move {
                 if attempt == ApprovalTry::New {
-                    let Some((offer, _)) = batch.0.first() else {
+                    let Some((offer, _)) = batch.first() else {
                         return;
                     };
                     let key = offer.key();
@@ -92,17 +92,24 @@ where
                     }
                     return;
                 }
-                let Some((mut owner, mut batch)) = socket.submit(batch) else {
-                    return;
-                };
-                loop {
-                    let (retry, delay) = self.offer_batch(&socket, batch).await;
-                    if let Some(delay) = delay {
-                        delay.await;
-                        self.offer_batch(&socket, retry).await;
+                match socket.submit(batch) {
+                    RoundSubmission::Owned(mut owner, mut batch) => loop {
+                        let (retry, delay) = self.offer_batch(&socket, batch).await;
+                        let socket_still_live = retry.first().is_some_and(|(offer, _)| {
+                            self.transport
+                                .rounds_for(&offer.address(), None)
+                                .is_some_and(|active| Arc::ptr_eq(&active, &socket))
+                        });
+                        if let Some(delay) = delay.filter(|_| socket_still_live) {
+                            delay.await;
+                            self.offer_batch(&socket, retry).await;
+                        }
+                        let Some(next) = owner.next() else { return };
+                        batch = next;
+                    },
+                    RoundSubmission::Queued(wait) => {
+                        wait.await;
                     }
-                    let Some(next) = owner.next() else { return };
-                    batch = next;
                 }
             })
             .await;
@@ -111,15 +118,12 @@ where
     async fn offer_batch(
         &self,
         socket: &Arc<SocketApprovalRounds>,
-        mut batch: Round,
+        batch: Round,
     ) -> (
         Round,
         Option<collaboration_central_core::LinkCallCompletion>,
     ) {
-        batch
-            .0
-            .sort_by_key(|(offer, _)| matches!(offer, Offer::Notice(_)));
-        let mut attempts = stream::iter(batch.0)
+        let mut attempts = stream::iter(batch.into_sorted_items())
             .map(|(offer, attempt)| async move {
                 #[cfg(feature = "test-support")]
                 if attempt == ApprovalTry::Second {
@@ -210,7 +214,7 @@ where
         while let Some(result) = attempts.next().await {
             if let Some((item, delay)) = result {
                 latest = Some(delay);
-                retry.0.push((item, ApprovalTry::Second));
+                retry.push(item, ApprovalTry::Second);
             }
         }
         (retry, latest)

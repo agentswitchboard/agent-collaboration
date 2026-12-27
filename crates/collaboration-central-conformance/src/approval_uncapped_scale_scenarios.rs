@@ -28,7 +28,10 @@ use crate::{
         ApprovalLinkFixture, provider_ask, receive_frame, register_run, require_receipt, send_frame,
     },
     approval_seed::create_bound,
-    approval_uncapped_scenarios::{pipeline_central_calls, publish_person_floors, request_id_for},
+    approval_uncapped_scenarios::{
+        pipeline_central_calls, publish_person_floors, request_id_for,
+        session_end_live_link_delivers_all_once,
+    },
     session_link_scenarios::{
         SESSION_WORKSPACE, answer as session_answer, call as session_call, end,
     },
@@ -123,7 +126,7 @@ pub async fn verify_paged_settlement_query_plans(
                 text("e"),
                 text("r"),
                 text("2026-11-20T00:00:00.000Z"),
-                int(32)?,
+                int(8)?,
             ],
             "USING INDEX approval_requests_outstanding",
         ),
@@ -141,7 +144,7 @@ pub async fn verify_paged_settlement_query_plans(
                AND holder_session_id = ?4 AND record_state = 'waiting' \
              ORDER BY requests.approval_row_id \
              LIMIT ?5",
-            vec![text("o"), text("m"), text("e"), text("s"), int(32)?],
+            vec![text("o"), text("m"), text("e"), text("s"), int(8)?],
             "USING INDEX approval_requests_waiting_session",
         ),
         (
@@ -171,7 +174,7 @@ pub async fn verify_paged_settlement_query_plans(
                 int(1_795_000_000_000)?,
                 text("2026-11-20T00:00:00.000Z"),
                 text(""),
-                int(32)?,
+                int(8)?,
             ],
             "USING INDEX approval_requests_outstanding",
         ),
@@ -319,6 +322,20 @@ pub async fn measure_session_end_scale(
         i64::try_from(count)?
     );
     socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+/// Proof 3 (Change 1): measure ending a session with `count` open requests while the Mac link
+/// has capabilities announced and receives every ending live.
+pub async fn measure_session_end_scale_with_capabilities(
+    fixture: &impl ApprovalLinkFixture,
+    host_label: &str,
+    count: usize,
+) -> Result<()> {
+    let (rpc_ms, drain_ms) = session_end_live_link_delivers_all_once(fixture, count).await?;
+    println!(
+        "[{host_label}] PROOF3 session_end_with_capabilities count={count} kind=small rpc_ms={rpc_ms:.2} drain_ms={drain_ms:.2}"
+    );
     Ok(())
 }
 

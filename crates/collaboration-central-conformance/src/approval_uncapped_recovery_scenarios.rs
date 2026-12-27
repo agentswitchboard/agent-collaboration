@@ -1,20 +1,22 @@
 //! Shared Proof 4 (killed between commit and answer -> replay gives same end) and
 //! Proof 5 (1,000 owed endings including large ~100 KiB answers across link loss after page 3).
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 use approval_request_protocol::{
-    Answer, ApprovalSessionCall, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest,
-    DeliverEndingReply, DeliverEndingRequest, Description, HolderEnding, Label, OfferedOptionId,
-    PrivateEnding, ProviderHolder, QuestionAnswer, QuestionAnswerValue, QuestionField,
-    QuestionFieldAnswer, QuestionFieldId, QuestionFields, QuestionOffer, Raise, RegisterRunReply,
-    RouterRunId,
+    Answer, ApprovalSessionCall, CancelReason, DecideApprovalAsSessionReply,
+    DecideApprovalAsSessionRequest, DeliverEndingReply, DeliverEndingRequest, Description, Ending,
+    HolderEnding, Label, OfferedOptionId, PrivateEnding, ProviderHolder, QuestionAnswer,
+    QuestionAnswerValue, QuestionField, QuestionFieldAnswer, QuestionFieldId, QuestionFields,
+    QuestionOffer, Raise, RegisterRunReply, RouterRunId,
 };
 use central_link_protocol::{
+    CentralLinkRpc, CorrelationId, DataFrame, LinkFrame, MacCall, TypedCallResult,
     approval_rpc::{DecideApprovalAsSessionRpc, RaiseApprovalRpc},
     session_lifecycle_rpc::EndFleetSessionRpc,
 };
 use fleet_identity_protocol::EndFleetSessionReply;
+use fleet_rpc::Envelope;
 use reqwest_websocket::CloseCode;
 
 use super::{
@@ -24,8 +26,8 @@ use super::{
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, answer_ending, next_ending, provider_ask, register_run,
-        require_receipt,
+        ApprovalLinkFixture, answer_ending, next_ending, provider_ask, receive_frame, register_run,
+        require_receipt, send_frame,
     },
     approval_seed::create_bound,
     session_link_scenarios::{answer as session_answer, call as session_call, end},
@@ -46,7 +48,7 @@ pub async fn killed_between_commit_and_answer_replays_same_end(
     let (session_a, _) = create_bound(&mut socket, organization, 20, None).await?;
     let (session_b, _) = create_bound(&mut socket, organization, 21, None).await?;
 
-    // 100 open requests on session_a (4 pages of 32), then end session_a, evict/reconnect,
+    // 100 open requests on session_a (13 pages of 8), then end session_a, evict/reconnect,
     // and replay EndFleetSession -> same Settled reply.
     let mut a_raises = Vec::with_capacity(100);
     for ordinal in 0..100_u16 {
@@ -87,7 +89,7 @@ pub async fn killed_between_commit_and_answer_replays_same_end(
         0
     );
 
-    // 100 open requests on session_b (4 pages of 32), replace run_1 -> run_2, evict/reconnect,
+    // 100 open requests on session_b (13 pages of 8), replace run_1 -> run_2, evict/reconnect,
     // and replay RegisterRun(run_2) -> same Registered reply.
     let mut b_raises = Vec::with_capacity(100);
     for ordinal in 100..200_u16 {
@@ -159,7 +161,7 @@ pub async fn killed_between_commit_and_answer_replays_same_end(
 }
 
 /// Proof 5 (both live hosts): 1,000 owed endings including large ~100 KiB question answers;
-/// link drops after 3 pages (96 confirmed endings), then reconnect delivers every remaining
+/// link drops after 3 pages (24 confirmed endings), then reconnect delivers every remaining
 /// owed ending cleanly without re-offering confirmed ones.
 pub async fn reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss(
     fixture: &impl ApprovalLinkFixture,
@@ -167,7 +169,7 @@ pub async fn reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss(
     const TOTAL: usize = 1_000;
     const LARGE_COUNT: usize = 16;
     const LARGE_BYTES: usize = 100 * 1024;
-    const FIRST_LEG_PAGES: usize = 3 * 32; // 96
+    const FIRST_LEG_PAGES: usize = 3 * 8; // 24
 
     let target = fixture.target()?;
     let organization = &target.organization_id;
@@ -272,7 +274,7 @@ pub async fn reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss(
         i64::try_from(TOTAL)?
     );
 
-    // Reconnect #1: receive & confirm the first 96 (3 pages of 32), then await the 97th
+    // Reconnect #1: receive & confirm the first 24 (3 pages of 8), then await the 25th
     // offer as a causal barrier proving pages 1..3 committed received_by_holder before
     // dropping the link without answering page 4.
     let mut leg1_socket = connect_deliver_ending_only(fixture).await?;
@@ -401,4 +403,150 @@ fn verify_large_answer(offered: &DeliverEndingRequest, expected_bytes: usize) ->
         }
         other => Err(format!("expected large question ending, got {other:?}").into()),
     }
+}
+
+/// Finding 4 (both live hosts): `count` open requests on a live link with capabilities;
+/// ending the session delivers every ending exactly once with none left owed.
+/// Returns `(rpc_ms, drain_ms)` so Proof 3 can also report session-end timings with capabilities.
+pub async fn session_end_live_link_delivers_all_once(
+    fixture: &impl ApprovalLinkFixture,
+    count: usize,
+) -> Result<(f64, f64)> {
+    let target = fixture.target()?;
+    let organization = &target.organization_id;
+    let mut socket = fixture.connect().await?;
+    assert_eq!(
+        register_run(&mut socket, organization, &target.router_run).await?,
+        RegisterRunReply::Registered {}
+    );
+    let (session, _) = create_bound(&mut socket, organization, 61, None).await?;
+
+    let mut raises = Vec::with_capacity(count);
+    let mut expected_ids = BTreeSet::new();
+    for ordinal in 0..u16::try_from(count)? {
+        let raise = provider_ask(&target.router_run, &session, ordinal)?;
+        expected_ids.insert(raise.request_id().clone());
+        raises.push(raise);
+    }
+    for reply in
+        pipeline_central_calls::<RaiseApprovalRpc>(&mut socket, organization, 0x5600, raises)
+            .await?
+    {
+        require_receipt(reply)?;
+    }
+
+    let end_cid: CorrelationId = "019f0000-0000-7000-8000-0000000056ff".parse()?;
+    let started = Instant::now();
+    send_frame(
+        &mut socket,
+        LinkFrame::Data(DataFrame::CallCentral {
+            correlation_id: end_cid.clone(),
+            request: Box::new(EndFleetSessionRpc::request(Envelope {
+                target: organization.clone(),
+                body: end(session),
+            })),
+        }),
+    )
+    .await?;
+
+    let mut end_replied = false;
+    let mut rpc_ms = 0.0_f64;
+    let mut seen = BTreeSet::new();
+    while !end_replied || seen.len() < count {
+        let frame = receive_frame(&mut socket).await?;
+        match frame {
+            LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id,
+                result,
+            }) if correlation_id == end_cid => {
+                let ended = session_answer::<EndFleetSessionRpc>(*result, organization)?;
+                assert!(matches!(ended, EndFleetSessionReply::Settled { .. }));
+                rpc_ms = started.elapsed().as_secs_f64() * 1_000.0;
+                end_replied = true;
+            }
+            LinkFrame::Data(DataFrame::MacCall {
+                correlation_id,
+                call,
+            }) => {
+                let MacCall::DeliverEnding(envelope) = *call else {
+                    return Err(
+                        format!("expected DeliverEnding during session end, got {call:?}").into(),
+                    );
+                };
+                if envelope.target != target {
+                    return Err("DeliverEnding target mismatch during live session end".into());
+                }
+                let id = envelope.body.request_id().clone();
+                assert_eq!(
+                    envelope.body.into_ending(),
+                    Ending::Cancelled {
+                        reason: CancelReason::SessionEnded {},
+                    }
+                );
+                assert!(
+                    seen.insert(id.clone()),
+                    "ending {id} was delivered more than once during live session end"
+                );
+                answer_ending(
+                    &mut socket,
+                    target.clone(),
+                    correlation_id,
+                    DeliverEndingReply::Received {},
+                )
+                .await?;
+            }
+            other => {
+                return Err(format!("unexpected frame during live session end: {other:?}").into());
+            }
+        }
+    }
+    let drain_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(seen, expected_ids);
+
+    for _ in 0..2048 {
+        if count_sql(
+            fixture,
+            "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='owed'",
+        )
+        .await?
+            == 0
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        count_sql(
+            fixture,
+            "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state='waiting'"
+        )
+        .await?,
+        0
+    );
+    assert_eq!(
+        count_sql(
+            fixture,
+            "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='owed'"
+        )
+        .await?,
+        0
+    );
+    assert_eq!(
+        count_sql(
+            fixture,
+            "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='received_by_holder'"
+        )
+        .await?,
+        i64::try_from(count)?
+    );
+    socket.close(CloseCode::Normal, None).await?;
+    Ok((rpc_ms, drain_ms))
+}
+
+/// Finding 4 (both live hosts): 1,000 open requests, Mac takes endings on the live link.
+pub async fn session_end_1000_live_link_delivers_all_once(
+    fixture: &impl ApprovalLinkFixture,
+) -> Result<()> {
+    let _ = session_end_live_link_delivers_all_once(fixture, 1_000).await?;
+    Ok(())
 }

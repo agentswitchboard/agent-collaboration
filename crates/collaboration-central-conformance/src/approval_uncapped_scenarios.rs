@@ -44,6 +44,7 @@ mod recovery;
 pub use recovery::{
     killed_between_commit_and_answer_replays_same_end,
     reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss,
+    session_end_1000_live_link_delivers_all_once, session_end_live_link_delivers_all_once,
 };
 
 const PIPELINE_BATCH: usize = 32;

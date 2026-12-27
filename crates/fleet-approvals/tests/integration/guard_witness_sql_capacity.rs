@@ -36,7 +36,7 @@ async fn recoverable_rows(
                 Integer(DEADLINE_MS),
                 Text(CUTOFF),
                 Text(after),
-                Integer(32),
+                Integer(8),
             ],
         )
         .await
@@ -177,7 +177,7 @@ async fn paged_settlement_and_recovery_queries_use_partial_indexes_without_temp_
                 Text(ENROLLMENT),
                 Text(RUN),
                 Text(CUTOFF),
-                Integer(32),
+                Integer(8),
             ],
         )
         .await
@@ -196,7 +196,7 @@ async fn paged_settlement_and_recovery_queries_use_partial_indexes_without_temp_
                 Text(MACHINE),
                 Text(ENROLLMENT),
                 Text(SESSION),
-                Integer(32),
+                Integer(8),
             ],
         )
         .await
@@ -218,7 +218,7 @@ async fn paged_settlement_and_recovery_queries_use_partial_indexes_without_temp_
                 Integer(DEADLINE_MS),
                 Text(CUTOFF),
                 Text(""),
-                Integer(32),
+                Integer(8),
             ],
         )
         .await

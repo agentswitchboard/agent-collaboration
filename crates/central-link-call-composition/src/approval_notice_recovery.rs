@@ -164,7 +164,13 @@ where
         &self,
         machine: &ValidatedMachineConnection,
         run: approval_request_protocol::RouterRunId,
+        notices: bool,
     ) {
+        let mut pending_notices = fleet_approvals::CommittedApprovalEffects::default();
+        if notices {
+            self.collect_notice_pages(machine, &mut pending_notices)
+                .await;
+        }
         let address = MacCallAddress::DeliverEnding(ApprovalHolderTarget {
             organization_id: machine.organization_id().clone(),
             machine_id: machine.machine_id().clone(),
@@ -185,9 +191,16 @@ where
             {
                 Ok(HolderApplied::Answer {
                     reply: HolderReply::Recover(Ok(next)),
-                    offers,
+                    mut offers,
                     ..
                 }) => {
+                    if !pending_notices.is_empty() {
+                        let mut first_notices = std::mem::take(&mut pending_notices);
+                        offers
+                            .settled_mac_calls
+                            .append(&mut first_notices.settled_mac_calls);
+                        offers.notices.append(&mut first_notices.notices);
+                    }
                     if !offers.is_empty() {
                         self.offer_rounds(offers, crate::ApprovalTry::Recovery)
                             .await;
@@ -217,7 +230,7 @@ where
                         ?refusal,
                         "registered holder no longer has approval authority"
                     );
-                    return;
+                    break;
                 }
                 Ok(HolderApplied::Answer {
                     reply:
@@ -228,17 +241,21 @@ where
                     ..
                 }) => {
                     tracing::error!("approval recovery returned the wrong reply");
-                    return;
+                    break;
                 }
                 Ok(HolderApplied::AuthorityLapsed(cause)) => {
                     tracing::debug!(?cause, "registered approval link authority lapsed");
-                    return;
+                    break;
                 }
                 Err(failure) => {
                     tracing::warn!(?failure, "approval ending recovery failed");
-                    return;
+                    break;
                 }
             }
+        }
+        if !pending_notices.is_empty() {
+            self.offer_rounds(pending_notices, crate::ApprovalTry::Recovery)
+                .await;
         }
     }
 
@@ -343,3 +360,7 @@ where
 #[cfg(test)]
 #[path = "approval_paged_recovery_test.rs"]
 mod paged_recovery_tests;
+
+#[cfg(test)]
+#[path = "approval_round_backpressure_test.rs"]
+mod round_backpressure_tests;

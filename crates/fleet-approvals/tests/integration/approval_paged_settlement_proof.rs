@@ -3,7 +3,7 @@
 //!   (leaving the run live), and retrying the same call settles every row.
 //! - A stalled settlement page returns `Corrupt` rather than looping.
 //! - Cursor-paged `recover_owed_approval_endings` walks 1,000 owed endings (including large
-//!   ~100 KiB `ProviderQuestion` answers) in pages of 32, visiting each row once.
+//!   ~100 KiB `ProviderQuestion` answers) in pages of 8, visiting each row once.
 
 use std::collections::BTreeSet;
 
@@ -53,7 +53,7 @@ fn large_question_raise(
 
 #[tokio::test]
 async fn retire_run_error_on_third_page_rolls_back_keeps_run_live_and_retry_ends_all() {
-    const COUNT: usize = 100; // 4 pages of 32: 32 + 32 + 32 + 4
+    const COUNT: usize = 100; // 13 pages of 8: 12 * 8 + 4
     let (fixture, holder, requester) = fixture_with_owner().await;
     for ordinal in 1..=u16::try_from(COUNT).unwrap() {
         let raise = provider(&key(&holder.run, ordinal), &requester, "Paged retire");
@@ -64,8 +64,8 @@ async fn retire_run_error_on_third_page_rolls_back_keeps_run_live_and_retry_ends
     }
 
     let before = snapshot(&fixture).await;
-    // 1 run-retire write + 64 rows (pages 1 & 2) * 3 writes + 10 rows into page 3 * 3 writes.
-    let fail_on_third_page = 1 + (64 + 10) * 3;
+    // 1 run-retire write + 16 rows (pages 1 & 2 of 8) * 3 writes + 4 rows into page 3 * 3 writes.
+    let fail_on_third_page = 1 + (16 + 4) * 3;
     let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
     let (failed, evidence) = fixture
         .apply(Some(fail_on_third_page), async |store| {
@@ -137,7 +137,7 @@ async fn end_session_error_on_third_page_rolls_back_and_retry_ends_all() {
         .await;
 
     let before = snapshot(&fixture).await;
-    let fail_on_third_page = (64 + 10) * 3;
+    let fail_on_third_page = (16 + 4) * 3;
     let (failed, _) = fixture
         .apply(Some(fail_on_third_page), async |store| {
             store
@@ -193,7 +193,7 @@ async fn end_enrollment_error_on_third_page_rolls_back_and_retry_ends_all() {
     };
 
     let before = snapshot(&fixture).await;
-    let fail_on_third_page = 1 + (64 + 10) * 3;
+    let fail_on_third_page = 1 + (16 + 4) * 3;
     let (failed, _) = fixture
         .apply(Some(fail_on_third_page), async |store| {
             store.end_approval_enrollment(&enrollment).await
@@ -338,6 +338,7 @@ async fn recover_owed_endings_pages_1000_including_large_answers_by_cursor_once_
     let mut seen = BTreeSet::new();
     let mut large_seen = 0usize;
     let mut pages = 0usize;
+    let mut non_empty_pages = 0usize;
     loop {
         let (applied, _) = fixture
             .apply(None, async |store| {
@@ -348,11 +349,14 @@ async fn recover_owed_endings_pages_1000_including_large_answers_by_cursor_once_
             .await;
         let committed = applied.unwrap();
         assert!(
-            committed.ending_offers.len() <= 32,
-            "one recovery page must hold at most 32 offers, got {}",
+            committed.ending_offers.len() <= 8,
+            "one recovery page must hold at most 8 offers, got {}",
             committed.ending_offers.len()
         );
         pages += 1;
+        if !committed.ending_offers.is_empty() {
+            non_empty_pages += 1;
+        }
         for offer in committed.ending_offers {
             let id = offer.request.request_id().clone();
             assert!(
@@ -388,5 +392,6 @@ async fn recover_owed_endings_pages_1000_including_large_answers_by_cursor_once_
     }
     assert_eq!(seen.len(), TOTAL);
     assert_eq!(large_seen, LARGE_COUNT);
-    assert_eq!(pages, TOTAL.div_ceil(32));
+    assert_eq!(non_empty_pages, TOTAL.div_ceil(8));
+    assert_eq!(pages, TOTAL / 8 + 1);
 }

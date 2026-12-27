@@ -272,9 +272,8 @@ where
                     .transport
                     .fixture_mac_delivery_event(FixtureMacDeliveryEvent::MacEndingRecoveryStarted)
                     .await;
-                delivery.recover_ending_pages(&machine, run).await;
-            }
-            if notices {
+                delivery.recover_ending_pages(&machine, run, notices).await;
+            } else if notices {
                 let mut recovered = CommittedApprovalEffects::default();
                 delivery
                     .collect_notice_pages(&machine, &mut recovered)

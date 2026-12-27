@@ -1,10 +1,18 @@
 //! One physical socket drains its first offers before spending any second tries.
+use approval_request_protocol::RouterRunId;
 use central_link_protocol::{
     MacCallAddress, MacCallDeliveryKey, MacCallSkip, SocketMacCallState,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeTarget},
 };
 use fleet_approvals::{CommittedApprovalNotice, CommittedApprovalOffer};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context, Poll, Waker},
+};
+use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 #[path = "approval_notice_slots.rs"]
 mod approval_notice_slots;
@@ -170,24 +178,147 @@ impl Offer {
             }
         }
     }
-}
 
-#[derive(Default)]
-pub(crate) struct Round(pub(crate) Vec<(Offer, ApprovalTry)>);
-
-impl Round {
-    fn merge(&mut self, other: Self) {
-        for (offer, attempt) in other.0 {
-            let key = offer.key();
-            if let Some((_, pending)) = self.0.iter_mut().find(|(item, _)| item.key() == key) {
-                if attempt == ApprovalTry::Recovery {
-                    *pending = attempt;
-                }
-            } else {
-                self.0.push((offer, attempt));
+    fn round_key(&self) -> RoundKey {
+        match self {
+            Self::Ending(ending) => RoundKey::Ending(
+                ending.request_id().clone(),
+                ending.holder_address().run.router_run.clone(),
+            ),
+            Self::Notice(notice) => {
+                let (_, destination, request) = notice.clone().into_destination();
+                RoundKey::Notice(request, destination.session_id)
             }
         }
     }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum RoundKey {
+    Ending(ApprovalRequestId, RouterRunId),
+    Notice(ApprovalRequestId, CentralSessionId),
+}
+
+impl RoundKey {
+    fn from_delivery_key(key: &MacCallDeliveryKey) -> Option<Self> {
+        match key {
+            MacCallDeliveryKey::Ending(request, run) => {
+                Some(Self::Ending(request.clone(), run.clone()))
+            }
+            MacCallDeliveryKey::Notice(request, session) => {
+                Some(Self::Notice(request.clone(), session.clone()))
+            }
+            MacCallDeliveryKey::ScheduleRunStart(..) => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Round {
+    items: Vec<(Offer, ApprovalTry)>,
+    positions: HashMap<RoundKey, usize>,
+}
+
+impl Round {
+    pub(crate) fn from_single(offer: Offer, attempt: ApprovalTry) -> Self {
+        let mut round = Self::default();
+        round.push(offer, attempt);
+        round
+    }
+
+    pub(crate) fn push(&mut self, offer: Offer, attempt: ApprovalTry) {
+        let key = offer.round_key();
+        if let Some(&slot) = self.positions.get(&key) {
+            if attempt == ApprovalTry::Recovery
+                && let Some((_, pending)) = self.items.get_mut(slot)
+            {
+                *pending = attempt;
+            }
+        } else {
+            let slot = self.items.len();
+            self.items.push((offer, attempt));
+            self.positions.insert(key, slot);
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub(crate) fn first(&self) -> Option<&(Offer, ApprovalTry)> {
+        self.items.first()
+    }
+
+    pub(crate) fn into_sorted_items(mut self) -> Vec<(Offer, ApprovalTry)> {
+        self.items
+            .sort_by_key(|(offer, _)| matches!(offer, Offer::Notice(_)));
+        self.items
+    }
+
+    #[cfg(test)]
+    fn ending_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|(offer, _)| matches!(offer, Offer::Ending(_)))
+            .count()
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (offer, attempt) in other.items {
+            self.push(offer, attempt);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RoundSignalState {
+    done: bool,
+    wakers: Vec<Waker>,
+}
+
+#[derive(Clone, Default)]
+struct RoundSignal(Arc<Mutex<RoundSignalState>>);
+
+impl RoundSignal {
+    fn finish(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.done {
+            return;
+        }
+        state.done = true;
+        let wakers = std::mem::take(&mut state.wakers);
+        drop(state);
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    fn waiter(&self) -> RoundWait {
+        RoundWait(self.0.clone())
+    }
+}
+
+/// Resolves when the round holding a queued submission completes or its owner drops.
+pub(crate) struct RoundWait(Arc<Mutex<RoundSignalState>>);
+
+impl Future for RoundWait {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.done {
+            return Poll::Ready(());
+        }
+        if !state.wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
+            state.wakers.push(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
+pub(crate) enum RoundSubmission {
+    Owned(RoundOwner, Round),
+    Queued(RoundWait),
 }
 
 /// None is idle. While owned, concurrent submissions share the one following round.
@@ -202,6 +333,8 @@ struct SocketActivity {
     live: Vec<MacCallDeliveryKey>,
     recovery: Option<ActiveRound>,
     renewal: Option<PendingRenewal>,
+    #[cfg(test)]
+    peak_held_endings: usize,
 }
 
 struct PendingRenewal {
@@ -216,6 +349,14 @@ impl SocketActivity {
         } else {
             None
         }
+    }
+
+    #[cfg(test)]
+    fn record_peak(&mut self) {
+        let held = self.recovery.as_ref().map_or(0, |active| {
+            active.active_endings + active.following.ending_count()
+        });
+        self.peak_held_endings = self.peak_held_endings.max(held);
     }
 }
 
@@ -237,15 +378,27 @@ impl Drop for LiveOffer {
 }
 
 struct ActiveRound {
-    keys: Vec<MacCallDeliveryKey>,
+    keys: HashSet<RoundKey>,
+    #[cfg(test)]
+    active_endings: usize,
+    current_done: RoundSignal,
     following: Round,
+    following_done: RoundSignal,
 }
 
 impl ActiveRound {
     fn started(round: &Round) -> Self {
+        Self::with_signal(round, RoundSignal::default())
+    }
+
+    fn with_signal(round: &Round, current_done: RoundSignal) -> Self {
         Self {
-            keys: round.0.iter().map(|(item, _)| item.key()).collect(),
+            keys: round.positions.keys().cloned().collect(),
+            #[cfg(test)]
+            active_endings: round.ending_count(),
+            current_done,
             following: Round::default(),
+            following_done: RoundSignal::default(),
         }
     }
 }
@@ -273,10 +426,24 @@ impl SocketApprovalRounds {
     pub fn is_active(&self, key: &MacCallDeliveryKey) -> bool {
         let state = self.pending();
         state.live.contains(key)
-            || state
-                .recovery
-                .as_ref()
-                .is_some_and(|active| active.keys.contains(key))
+            || RoundKey::from_delivery_key(key).is_some_and(|round_key| {
+                state
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|active| active.keys.contains(&round_key))
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peak_held_endings(&self) -> usize {
+        self.pending().peak_held_endings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_held_endings(&self) -> usize {
+        self.pending().recovery.as_ref().map_or(0, |active| {
+            active.active_endings + active.following.ending_count()
+        })
     }
 
     /// Marks one new offer as open for as long as the returned value lives.
@@ -289,14 +456,19 @@ impl SocketApprovalRounds {
         self.notices.acquire().await
     }
 
-    pub(crate) fn submit(self: &Arc<Self>, round: Round) -> Option<(RoundOwner, Round)> {
+    pub(crate) fn submit(self: &Arc<Self>, round: Round) -> RoundSubmission {
         let mut pending = self.pending();
-        if let Some(next) = pending.recovery.as_mut() {
-            next.following.merge(round);
-            return None;
+        if let Some(active) = pending.recovery.as_mut() {
+            active.following.merge(round);
+            let wait = active.following_done.waiter();
+            #[cfg(test)]
+            pending.record_peak();
+            return RoundSubmission::Queued(wait);
         }
         pending.recovery = Some(ActiveRound::started(&round));
-        Some((RoundOwner(Some(self.clone())), round))
+        #[cfg(test)]
+        pending.record_peak();
+        RoundSubmission::Owned(RoundOwner(Some(self.clone())), round)
     }
 }
 
@@ -307,17 +479,24 @@ impl RoundOwner {
         let owner = self.0.take()?;
         let mut pending = owner.pending();
         let active = pending.recovery.take()?;
+        let finished = active.current_done;
         let next = active.following;
-        if next.0.is_empty() {
+        if next.is_empty() {
+            let following_done = active.following_done;
             let wake = pending.wake_if_idle();
             drop(pending);
+            finished.finish();
+            following_done.finish();
             if let Some(wake) = wake {
                 wake();
             }
             return None;
         }
-        pending.recovery = Some(ActiveRound::started(&next));
+        pending.recovery = Some(ActiveRound::with_signal(&next, active.following_done));
+        #[cfg(test)]
+        pending.record_peak();
         drop(pending);
+        finished.finish();
         self.0 = Some(owner);
         Some(next)
     }
@@ -327,9 +506,13 @@ impl Drop for RoundOwner {
     fn drop(&mut self) {
         if let Some(owner) = self.0.take() {
             let mut state = owner.pending();
-            state.recovery = None;
+            let active = state.recovery.take();
             let wake = state.wake_if_idle();
             drop(state);
+            if let Some(active) = active {
+                active.current_done.finish();
+                active.following_done.finish();
+            }
             if let Some(wake) = wake {
                 wake();
             }

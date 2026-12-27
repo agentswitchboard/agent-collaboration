@@ -179,6 +179,7 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         self.next_call_attempt = self.next_call_attempt.saturating_add(1);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn outstanding_count(&self) -> usize {
         self.waits
             .values()

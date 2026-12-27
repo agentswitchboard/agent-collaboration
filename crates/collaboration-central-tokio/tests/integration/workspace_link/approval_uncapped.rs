@@ -6,11 +6,13 @@ use collaboration_central_conformance::{
     ConformanceResult as Result,
     approval_uncapped_scale_scenarios::{
         measure_enrollment_end_scale, measure_run_end_scale, measure_run_end_with_concurrent_calls,
-        measure_session_end_scale, verify_paged_settlement_query_plans,
+        measure_session_end_scale, measure_session_end_scale_with_capabilities,
+        verify_paged_settlement_query_plans,
     },
     approval_uncapped_scenarios::{
         killed_between_commit_and_answer_replays_same_end,
         reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss,
+        session_end_1000_live_link_delivers_all_once,
         uncapped_1000_open_requests_lifecycle_and_paging,
     },
 };
@@ -64,6 +66,14 @@ async fn tokio_reconnect_1000_owed_endings_with_large_answers_and_mid_link_loss(
 }
 
 #[tokio::test]
+async fn tokio_session_end_1000_live_link_delivers_all_once() -> Result<()> {
+    let link = fresh_link().await?;
+    let observed = session_end_1000_live_link_delivers_all_once(&link).await;
+    link.link.close().await?;
+    observed
+}
+
+#[tokio::test]
 async fn tokio_paged_settlement_query_plans() -> Result<()> {
     let link = fresh_link().await?;
     let observed = verify_paged_settlement_query_plans(&link, "tokio").await;
@@ -99,6 +109,14 @@ async fn tokio_measure_run_end_100_one_mb() -> Result<()> {
 async fn tokio_measure_session_end_1000_small() -> Result<()> {
     let link = fresh_link().await?;
     let observed = measure_session_end_scale(&link, "tokio", 1_000).await;
+    link.link.close().await?;
+    observed
+}
+
+#[tokio::test]
+async fn tokio_measure_session_end_1000_small_with_capabilities() -> Result<()> {
+    let link = fresh_link().await?;
+    let observed = measure_session_end_scale_with_capabilities(&link, "tokio", 1_000).await;
     link.link.close().await?;
     observed
 }

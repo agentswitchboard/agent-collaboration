@@ -1,7 +1,7 @@
 //! Proof 5: `ApprovalDelivery::recover_round` pages 1,000 owed endings (including large
-//! ~100 KiB `ProviderQuestion` answers) in separate 32-row transactions, holds at most one
-//! page at once, stops immediately when the link drops after page 3 (96 offers), and delivers
-//! the remaining 904 exactly once on reconnect.
+//! ~100 KiB `ProviderQuestion` answers) in separate 8-row transactions, holds at most one
+//! page at once, stops immediately when the link drops after page 3 (24 offers), and delivers
+//! the remaining 976 exactly once on reconnect.
 
 use std::{
     collections::BTreeSet,
@@ -48,8 +48,8 @@ use crate::{
     composition_test_store::{CompositionStore, CountingIds, FixedClock, TestLoan},
 };
 
-struct StoreTx {
-    store: Arc<CompositionStore>,
+pub(super) struct StoreTx {
+    pub(super) store: Arc<CompositionStore>,
 }
 
 impl OrganizationApprovalTransactions for StoreTx {
@@ -242,7 +242,7 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
     const TOTAL: usize = 1_000;
     const LARGE_COUNT: usize = 16;
     const LARGE_BYTES: usize = 100 * 1024;
-    const DROP_AFTER_THREE_PAGES: usize = 3 * 32; // 96
+    const DROP_AFTER_THREE_PAGES: usize = 3 * 8; // 24
 
     let store = Arc::new(CompositionStore::open().await);
     let machine = store.machine().await;
@@ -295,6 +295,7 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
             total: TOTAL,
             large_count: LARGE_COUNT,
             large_bytes: LARGE_BYTES,
+            waiting_notices: 0,
         },
     )
     .await;
@@ -305,11 +306,17 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
         i64::try_from(TOTAL).unwrap()
     );
 
-    // First reconnect: link drops right after the 3rd page (96 offers).
+    // First reconnect: link drops right after the 3rd page (24 offers).
     let transport = Arc::new(PageTrackingTransport::new(
         machine.clone(),
         DROP_AFTER_THREE_PAGES,
     ));
+    let first_socket = transport
+        .socket
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap();
     let delivery = ApprovalDelivery {
         application: app.clone(),
         transport: transport.clone(),
@@ -332,16 +339,30 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
         i64::try_from(TOTAL - DROP_AFTER_THREE_PAGES).unwrap()
     );
     assert!(
-        transport.max_offers_in_flight.load(Ordering::SeqCst) <= 32,
+        transport.max_offers_in_flight.load(Ordering::SeqCst) <= 8,
         "in-flight offers exceeded one page"
     );
+    assert!(
+        first_socket.peak_held_endings() <= 8,
+        "round owner held more than one page of endings"
+    );
 
-    // Second reconnect: fresh socket finishes the remaining 904 owed endings.
+    // Second reconnect: fresh socket finishes the remaining 976 owed endings.
     transport.reconnect();
+    let second_socket = transport
+        .socket
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap();
     delivery
         .clone()
         .recover_round(machine.clone(), Some(run.clone()), false)
         .await;
+    assert!(
+        second_socket.peak_held_endings() <= 8,
+        "round owner held more than one page of endings on reconnect"
+    );
 
     let all_delivered = transport.delivered_ids();
     assert_eq!(all_delivered.len(), TOTAL);
@@ -371,18 +392,19 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
     );
 }
 
-struct SeedOwedSpec {
-    machine: ValidatedMachineConnection,
-    run: RouterRunId,
-    parent: CentralSessionId,
-    secret: SessionSecret,
-    child: CentralSessionId,
-    total: usize,
-    large_count: usize,
-    large_bytes: usize,
+pub(super) struct SeedOwedSpec {
+    pub(super) machine: ValidatedMachineConnection,
+    pub(super) run: RouterRunId,
+    pub(super) parent: CentralSessionId,
+    pub(super) secret: SessionSecret,
+    pub(super) child: CentralSessionId,
+    pub(super) total: usize,
+    pub(super) large_count: usize,
+    pub(super) large_bytes: usize,
+    pub(super) waiting_notices: usize,
 }
 
-async fn seed_owed_endings_in_one_loan(
+pub(super) async fn seed_owed_endings_in_one_loan(
     store: &CompositionStore,
     spec: SeedOwedSpec,
 ) -> BTreeSet<ApprovalRequestId> {
@@ -398,6 +420,7 @@ async fn seed_owed_endings_in_one_loan(
         total: spec.total,
         large_count: spec.large_count,
         large_bytes: spec.large_bytes,
+        waiting_notices: spec.waiting_notices,
     })
     .await
     .unwrap();
@@ -416,6 +439,7 @@ struct SeedOwedLoan<'a> {
     total: usize,
     large_count: usize,
     large_bytes: usize,
+    waiting_notices: usize,
 }
 
 impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOwedLoan<'a> {
@@ -536,6 +560,33 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
                     matches!(applied, SessionDecisionApply::Reply(_)),
                     "parent decision must be accepted"
                 );
+            }
+            for notice_ordinal in 1..=u16::try_from(self.waiting_notices).unwrap() {
+                let req_id: ApprovalRequestId =
+                    format!("019ac19f-aa00-7000-8000-00000002{notice_ordinal:04x}")
+                        .parse()
+                        .unwrap();
+                let raise = Raise::ProviderApproval {
+                    request_id: req_id,
+                    holder: ProviderHolder {
+                        session_id: self.child.clone(),
+                        router_run: self.run.clone(),
+                    },
+                    offer: ApprovalOffer::new(
+                        Title::new("Owed parent notice").unwrap(),
+                        None,
+                        None,
+                        OfferedOptions::new(vec![OfferedOption {
+                            id: OfferedOptionId::new(1).unwrap(),
+                            label: Label::new("Allow").unwrap(),
+                            effect: OptionEffect::Allow,
+                            lasts: OptionLifetime::ThisRequest {},
+                        }])
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                };
+                let _ = store.raise_from_holder(&holder, Box::new(raise)).await?;
             }
             let _ = store.finish_effects();
             Ok(large_ids)
