@@ -25,6 +25,16 @@ fn read_args(approval_id: &str, from_byte: u64) -> Value {
     })
 }
 
+fn list_approvals(filter: &str, cursor: Option<&str>, limit: u16) -> Value {
+    json!({
+        "operation": "listMcpToolApprovals",
+        "workspaceId": null,
+        "filter": filter,
+        "cursor": cursor,
+        "limit": limit,
+    })
+}
+
 fn refused(kind: &str) -> Value {
     json!({"result": "refused", "reason": {"kind": kind}})
 }
@@ -123,6 +133,20 @@ pub async fn check_tool_arguments(
         })
     );
 
+    // `listMcpToolApprovals` with `waiting` shows the pending approval.
+    let waiting_before = owner_call(list_approvals("waiting", None, 50)).await;
+    assert_eq!(
+        waiting_before.get("result"),
+        Some(&json!("approvals")),
+        "{waiting_before}"
+    );
+    assert_eq!(
+        waiting_before.pointer("/approvals/0/approvalId"),
+        Some(&json!(approval_id)),
+        "{waiting_before}"
+    );
+    assert_eq!(waiting_before.get("next"), Some(&Value::Null));
+
     // Wrong positions (exact end, past end, inside 4-byte emoji) are refused
     // without revealing anything about the stored text.
     for bad_offset in [total, total + 1, emoji_offset + 1, emoji_offset + 2] {
@@ -160,6 +184,29 @@ pub async fn check_tool_arguments(
         Some(&json!("approved")),
         "{decided}"
     );
+    // After decision: gone from `waiting`, still present in `all`.
+    let waiting_after = owner_call(list_approvals("waiting", None, 50)).await;
+    assert_eq!(
+        waiting_after,
+        json!({"result": "approvals", "approvals": [], "next": null})
+    );
+    let all_after = owner_call(list_approvals("all", None, 50)).await;
+    assert_eq!(
+        all_after.get("result"),
+        Some(&json!("approvals")),
+        "{all_after}"
+    );
+    assert_eq!(
+        all_after.pointer("/approvals/0/approvalId"),
+        Some(&json!(approval_id)),
+        "{all_after}"
+    );
+    assert_eq!(
+        all_after.pointer("/approvals/0/state"),
+        Some(&json!("approved")),
+        "{all_after}"
+    );
+    assert_eq!(all_after.get("next"), Some(&Value::Null));
     assert_eq!(
         owner_call(read_args(&approval_id, 0)).await,
         json!({
@@ -256,6 +303,38 @@ pub async fn check_tool_arguments(
         "expected multi-part read, got {part_count}"
     );
     assert_eq!(joined, large_stored);
+
+    // Newest-first paging with `all` (limit 1) and `waiting` showing only the
+    // second pending approval.
+    let all_page_1 = owner_call(list_approvals("all", None, 1)).await;
+    assert_eq!(
+        all_page_1.pointer("/approvals/0/approvalId"),
+        Some(&json!(large_approval)),
+        "{all_page_1}"
+    );
+    assert_eq!(all_page_1.get("next"), Some(&json!(large_approval)));
+    let all_page_2 = owner_call(list_approvals("all", Some(&large_approval), 1)).await;
+    assert_eq!(
+        all_page_2.pointer("/approvals/0/approvalId"),
+        Some(&json!(approval_id)),
+        "{all_page_2}"
+    );
+    assert_eq!(all_page_2.get("next"), Some(&Value::Null));
+    let waiting_only_second = owner_call(list_approvals("waiting", None, 50)).await;
+    assert_eq!(
+        waiting_only_second.pointer("/approvals/0/approvalId"),
+        Some(&json!(large_approval)),
+        "{waiting_only_second}"
+    );
+    assert_eq!(
+        waiting_only_second
+            .get("approvals")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1),
+        "{waiting_only_second}"
+    );
+    assert_eq!(waiting_only_second.get("next"), Some(&Value::Null));
 
     // 3. Person loses permission between part 1 and part 2 -> refused at part 2.
     let part1 = owner_call(read_args(&large_approval, 0)).await;

@@ -1,6 +1,7 @@
 use super::{
-    MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonOp, McpPersonRefusal, McpPersonReply, McpPortalOp,
-    McpPortalRefusal, McpPortalReply, McpToolApprovalDecision, McpToolArguments,
+    ApprovalListFilter, MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonOp, McpPersonRefusal,
+    McpPersonReply, McpPortalOp, McpPortalRefusal, McpPortalReply, McpToolApprovalDecision,
+    McpToolArguments,
 };
 use serde_json::json;
 
@@ -189,5 +190,62 @@ fn read_mcp_tool_arguments_is_a_closed_read_with_part_expired_and_invalid_positi
     assert_eq!(
         serde_json::from_value::<McpPersonReply>(invalid_json).unwrap(),
         invalid
+    );
+}
+
+#[test]
+fn list_mcp_tool_approvals_requires_filter_and_uses_cursor_not_after() {
+    for (filter_str, expected_filter) in [
+        ("waiting", ApprovalListFilter::Waiting),
+        ("all", ApprovalListFilter::All),
+    ] {
+        let list_json = json!({
+            "operation": "listMcpToolApprovals",
+            "workspaceId": WORKSPACE,
+            "filter": filter_str,
+            "cursor": KEY,
+            "limit": 25,
+        });
+        let op: McpPersonOp = serde_json::from_value(list_json.clone()).unwrap();
+        assert!(!op.mutates());
+        assert!(op.operation_id().is_none());
+        assert!(matches!(
+            op,
+            McpPersonOp::ListMcpToolApprovals { filter, limit: 25, .. } if filter == expected_filter
+        ));
+        assert_eq!(serde_json::to_value(&op).unwrap(), list_json);
+    }
+
+    // Missing required `filter` is refused.
+    assert!(
+        serde_json::from_value::<McpPersonOp>(json!({
+            "operation": "listMcpToolApprovals",
+            "workspaceId": null,
+            "cursor": null,
+            "limit": 50,
+        }))
+        .is_err()
+    );
+    // Retired `after` field is refused.
+    assert!(
+        serde_json::from_value::<McpPersonOp>(json!({
+            "operation": "listMcpToolApprovals",
+            "workspaceId": null,
+            "filter": "waiting",
+            "after": KEY,
+            "limit": 50,
+        }))
+        .is_err()
+    );
+    // Unknown filter value is refused.
+    assert!(
+        serde_json::from_value::<McpPersonOp>(json!({
+            "operation": "listMcpToolApprovals",
+            "workspaceId": null,
+            "filter": "pending",
+            "cursor": null,
+            "limit": 50,
+        }))
+        .is_err()
     );
 }

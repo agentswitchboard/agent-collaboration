@@ -11,8 +11,8 @@ use super::tool_approval_writes::plan_tool_approval_change;
 use super::workspace_policy_rows::read_attachment;
 use crate::workspace_governance_store::workspace_access::holds_workspace_permission;
 use central_link_protocol::mcp_control_plane_rpc::{
-    MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonRefusal, McpPersonReply, McpToolApprovalCard,
-    McpToolApprovalDecision, McpToolArguments,
+    ApprovalListFilter, MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonRefusal, McpPersonReply,
+    McpToolApprovalCard, McpToolApprovalDecision, McpToolArguments,
 };
 use central_storage::StoreFailure;
 use fleet_engine::DueKind;
@@ -119,37 +119,52 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         .await
     }
 
-    /// The approvals `person` may decide, in id order; others' are omitted.
+    /// The approvals `person` may decide, newest first; others' are omitted.
     pub async fn list_tool_approvals(
         &self,
         person: &PersonId,
         workspace: Option<&WorkspaceId>,
-        after: Option<&McpToolApprovalId>,
+        filter: ApprovalListFilter,
+        cursor: Option<&McpToolApprovalId>,
         limit: u16,
+        now: Timestamp,
     ) -> Result<McpPersonReply, StoreFailure> {
         let limit = limit.clamp(1, MCP_APPROVAL_PAGE_LIMIT);
-        let mut cursor = after.cloned();
-        let mut approvals = Vec::new();
-        // Walk pages until `limit` visible rows or the end: hidden rows never
-        // count, so another person's approval cannot shorten or reveal a page.
+        let page_size = usize::from(limit);
+        let batch_limit = page_size + 1;
+        let mut scan_cursor = cursor.cloned();
+        let mut approvals: Vec<McpToolApprovalCard> = Vec::with_capacity(page_size);
+        // Walk batches until `page_size` visible cards are collected PLUS proof
+        // of whether at least one more visible card exists (or the scan ends).
+        // `scan_cursor` advances past hidden rows internally so long hidden
+        // runs keep scanning without ever exposing a hidden id in `next`.
         loop {
-            let page =
-                read_tool_approval_page(self.host, workspace, cursor.as_ref(), limit).await?;
-            let ended = page.len() <= usize::from(limit);
-            for row in page.into_iter().take(usize::from(limit)) {
-                cursor = Some(row.id.clone());
-                if self
+            let batch = read_tool_approval_page(
+                self.host,
+                workspace,
+                filter,
+                scan_cursor.as_ref(),
+                limit,
+                now,
+            )
+            .await?;
+            let ended = batch.len() < batch_limit;
+            for row in batch {
+                scan_cursor = Some(row.id.clone());
+                if filter == ApprovalListFilter::Waiting && row.is_due(now) {
+                    continue;
+                }
+                if !self
                     .may_decide(person, &row.workspace, row.required_approver.as_ref())
                     .await?
                 {
-                    approvals.push(row.card());
-                    if approvals.len() == usize::from(limit) {
-                        return Ok(McpPersonReply::Approvals {
-                            approvals,
-                            next: cursor,
-                        });
-                    }
+                    continue;
                 }
+                if approvals.len() == page_size {
+                    let next = approvals.last().map(|card| card.approval_id.clone());
+                    return Ok(McpPersonReply::Approvals { approvals, next });
+                }
+                approvals.push(row.card());
             }
             if ended {
                 return Ok(McpPersonReply::Approvals {

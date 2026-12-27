@@ -7,6 +7,7 @@ mod mcp_person_rpc;
 mod mcp_portal_rpc;
 mod mcp_views;
 
+pub use approval_request_protocol::ApprovalListFilter;
 pub use mcp_person_rpc::{
     AttachmentBindingRequest, MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonOp, McpPersonRefusal,
     McpPersonReply, McpPersonRpc, McpToolApprovalDecision, McpToolArguments, RequestedToolRule,

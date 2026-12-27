@@ -8,6 +8,7 @@ use super::mcp_views::{
     ConnectorView, McpToolApprovalCard, PolicyProposalView, PreparedCeremony, SubjectGrantView,
     ToolRuleSetting, ToolRuleView,
 };
+use approval_request_protocol::ApprovalListFilter;
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::{IndependentReplyRpc, Rpc};
 use serde::{Deserialize, Serialize};
@@ -223,10 +224,14 @@ pub enum McpPersonOp {
     ReadWorkspaceMcp {
         workspace_id: WorkspaceId,
     },
-    /// Pending and recent tool approvals the caller may decide, in id order.
+    /// Pending and recent tool approvals the caller may decide, newest first by
+    /// `approvalId`. `filter` is required (`waiting` = pending rows whose
+    /// expiry has not passed; `all` = every state). `cursor` is the last shown
+    /// `approvalId` (exclusive).
     ListMcpToolApprovals {
         workspace_id: Option<WorkspaceId>,
-        after: Option<McpToolApprovalId>,
+        filter: ApprovalListFilter,
+        cursor: Option<McpToolApprovalId>,
         limit: u16,
     },
     ReadMcpToolApproval {

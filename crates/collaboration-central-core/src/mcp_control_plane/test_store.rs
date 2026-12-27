@@ -145,6 +145,23 @@ impl SqliteCentral {
             .unwrap()
     }
 
+    /// `EXPLAIN QUERY PLAN` detail lines for one production `Statement`.
+    pub(super) async fn query_plan(&self, statement: Statement) -> Vec<String> {
+        let mut connection = self.connection.lock().await;
+        let sql = format!("EXPLAIN QUERY PLAN {}", statement.sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for value in statement.args {
+            query = bind(query, value);
+        }
+        query
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect()
+    }
+
     /// SQLite VM instructions spent by every read and batch `call` issues,
     /// for query-cost proofs. Seeding done before the call is not counted.
     pub(super) async fn vm_steps<T>(&self, call: impl Future<Output = T>) -> (usize, T) {

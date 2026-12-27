@@ -562,8 +562,13 @@ export type McpPersonOp_Deserialize = { operation: "registerConnector"; operatio
 { operation: "startAccountConnect"; operationId: RequestId; connectGrantToken: string; connectorId: McpConnectorId; ownership: AccountOwnership; reconnectAccountId?: McpAccountId | null } | { operation: "disconnectAccount"; operationId: RequestId; accountId: McpAccountId } | { operation: "listAccounts" } | { operation: "attachConnector"; operationId: RequestId; workspaceId: WorkspaceId; connectorId: McpConnectorId; binding: AttachmentBindingRequest; alias: AttachmentAlias; workspaceManagerCeiling: ToolRuleMode; subjectPolicy: AttachmentSubjectPolicy; loadingMode: AttachmentLoadingMode } | { operation: "bindPersonalAccount"; operationId: RequestId; attachmentId: McpAttachmentId; accountId: McpAccountId } | { operation: "setAttachmentCeiling"; operationId: RequestId; attachmentId: McpAttachmentId; workspaceManagerCeiling: ToolRuleMode } | { operation: "setOwnerPersonalDefault"; operationId: RequestId; attachmentId: McpAttachmentId; ownerPersonalDefault: ToolRuleMode } | { operation: "setAttachmentState"; operationId: RequestId; attachmentId: McpAttachmentId; state: AttachmentState } | { operation: "setSubjectGrant"; operationId: RequestId; attachmentId: McpAttachmentId; subjectKind: GrantSubjectKind; subjectId: string; ceiling: GrantCeilingMode; state: GrantState } |
 /**  Preview a standing policy change; Central pins the revision vector. */
 { operation: "previewPolicyChange"; operationId: RequestId; attachmentId: McpAttachmentId; rules: RequestedToolRule[] } | { operation: "confirmPolicyProposal"; operationId: RequestId; proposalId: McpPolicyProposalId } | { operation: "readWorkspaceMcp"; workspaceId: WorkspaceId } |
-/**  Pending and recent tool approvals the caller may decide, in id order. */
-{ operation: "listMcpToolApprovals"; workspaceId?: WorkspaceId | null; after?: McpToolApprovalId | null; limit: number } | { operation: "readMcpToolApproval"; approvalId: McpToolApprovalId } |
+/**
+ *  Pending and recent tool approvals the caller may decide, newest first by
+ *  `approvalId`. `filter` is required (`waiting` = pending rows whose
+ *  expiry has not passed; `all` = every state). `cursor` is the last shown
+ *  `approvalId` (exclusive).
+ */
+{ operation: "listMcpToolApprovals"; workspaceId?: WorkspaceId | null; filter: ApprovalListFilter; cursor?: McpToolApprovalId | null; limit: number } | { operation: "readMcpToolApproval"; approvalId: McpToolApprovalId } |
 /**
  *  Read one UTF-8 byte part of a tool approval's stored arguments JSON.
  *  Start at `fromByte = 0`, pass each `nextByte` back verbatim, and stop at `null`.
@@ -585,8 +590,13 @@ export type McpPersonOp_Serialize = { operation: "registerConnector"; operationI
 { operation: "startAccountConnect"; operationId: RequestId; connectGrantToken: string; connectorId: McpConnectorId; ownership: AccountOwnership; reconnectAccountId: McpAccountId | null } | { operation: "disconnectAccount"; operationId: RequestId; accountId: McpAccountId } | { operation: "listAccounts" } | { operation: "attachConnector"; operationId: RequestId; workspaceId: WorkspaceId; connectorId: McpConnectorId; binding: AttachmentBindingRequest; alias: AttachmentAlias; workspaceManagerCeiling: ToolRuleMode; subjectPolicy: AttachmentSubjectPolicy; loadingMode: AttachmentLoadingMode } | { operation: "bindPersonalAccount"; operationId: RequestId; attachmentId: McpAttachmentId; accountId: McpAccountId } | { operation: "setAttachmentCeiling"; operationId: RequestId; attachmentId: McpAttachmentId; workspaceManagerCeiling: ToolRuleMode } | { operation: "setOwnerPersonalDefault"; operationId: RequestId; attachmentId: McpAttachmentId; ownerPersonalDefault: ToolRuleMode } | { operation: "setAttachmentState"; operationId: RequestId; attachmentId: McpAttachmentId; state: AttachmentState } | { operation: "setSubjectGrant"; operationId: RequestId; attachmentId: McpAttachmentId; subjectKind: GrantSubjectKind; subjectId: string; ceiling: GrantCeilingMode; state: GrantState } |
 /**  Preview a standing policy change; Central pins the revision vector. */
 { operation: "previewPolicyChange"; operationId: RequestId; attachmentId: McpAttachmentId; rules: RequestedToolRule[] } | { operation: "confirmPolicyProposal"; operationId: RequestId; proposalId: McpPolicyProposalId } | { operation: "readWorkspaceMcp"; workspaceId: WorkspaceId } |
-/**  Pending and recent tool approvals the caller may decide, in id order. */
-{ operation: "listMcpToolApprovals"; workspaceId: WorkspaceId | null; after: McpToolApprovalId | null; limit: number } | { operation: "readMcpToolApproval"; approvalId: McpToolApprovalId } |
+/**
+ *  Pending and recent tool approvals the caller may decide, newest first by
+ *  `approvalId`. `filter` is required (`waiting` = pending rows whose
+ *  expiry has not passed; `all` = every state). `cursor` is the last shown
+ *  `approvalId` (exclusive).
+ */
+{ operation: "listMcpToolApprovals"; workspaceId: WorkspaceId | null; filter: ApprovalListFilter; cursor: McpToolApprovalId | null; limit: number } | { operation: "readMcpToolApproval"; approvalId: McpToolApprovalId } |
 /**
  *  Read one UTF-8 byte part of a tool approval's stored arguments JSON.
  *  Start at `fromByte = 0`, pass each `nextByte` back verbatim, and stop at `null`.

@@ -136,11 +136,16 @@ fn push_exchange(assignments: &mut String, request: Value, reply: Value) {
 }
 
 pub(super) fn append_mcp_person_variants(assignments: &mut String) {
-    // List, read, decide approval cards.
+    // List (waiting + all with cursor), read, decide approval cards.
     push_exchange(
         assignments,
-        json!({"operation":"listMcpToolApprovals","workspaceId":WORKSPACE,"after":null,"limit":50}),
+        json!({"operation":"listMcpToolApprovals","workspaceId":WORKSPACE,"filter":"waiting","cursor":null,"limit":50}),
         json!({"result":"approvals","approvals":[approval_card(false)],"next":null}),
+    );
+    push_exchange(
+        assignments,
+        json!({"operation":"listMcpToolApprovals","workspaceId":null,"filter":"all","cursor":APPROVAL,"limit":20}),
+        json!({"result":"approvals","approvals":[approval_card(true)],"next":APPROVAL}),
     );
     push_exchange(
         assignments,

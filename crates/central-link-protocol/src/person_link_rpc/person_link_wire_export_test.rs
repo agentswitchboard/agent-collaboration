@@ -544,6 +544,14 @@ fn invalid_person_link_fixtures_fail_at_marked_specimens() {
             "McpPersonOp",
             json!({"operation":"readMcpToolArguments","approvalId":APPROVAL,"fromByte":"0"}),
         ),
+        (
+            "McpPersonOp",
+            json!({"operation":"listMcpToolApprovals","workspaceId":null,"cursor":null,"limit":50}),
+        ),
+        (
+            "McpPersonOp",
+            json!({"operation":"listMcpToolApprovals","workspaceId":null,"filter":"waiting","after":APPROVAL,"limit":50}),
+        ),
     ] {
         assert!(declarations.contains(&format!("export type {root} =")));
         expected_lines.push(assignments.lines().count() + 1);
