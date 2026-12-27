@@ -228,6 +228,16 @@ test("website feature matrix, coupled links and conservative fallback", () => {
   ])
     assert.equal(switchboardRoute(file).kind, "nonProduct");
 });
+test("Switchboard filenames that carry Router links trigger the Router baseline", () => {
+  for (const path of [
+    "packages/sign-in-core/src/better-auth/machine-login-plugin.ts",
+    "packages/sign-in-core/src/better-auth/person-link-mint-edge.ts",
+    "packages/sign-in-core/src/better-auth/central-link-client.ts",
+  ])
+    assert.equal(touchesRouter(path), true, path);
+  assert.equal(touchesRouter("packages/sign-in-core/src/better-auth/session.ts"), false);
+  assert.equal(touchesRouter("docs/machine-login-plugin.md"), false);
+});
 test("PR fields ignore templates, blank lines and comments", () => {
   assert.deepEqual(
     parsePrBody(

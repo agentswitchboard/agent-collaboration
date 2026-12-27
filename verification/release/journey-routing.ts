@@ -262,7 +262,7 @@ const switchboardRules: readonly [RegExp, SwitchboardFeatureName[]][] = [
   [/^packages\/composer-proxy\/|\/pages\/islands\/agent-surface\//u, ["assistant"]],
 ];
 export function touchesRouter(path: string): boolean {
-  return /(?:^|\/)(?:person-link|machine-login|central-link)(?:\/|$)/u.test(path);
+  return /^packages\/.*(?:person-link|machine-login|central-link)/iu.test(path);
 }
 export function switchboardRoute(path: string): Route<SwitchboardFeatureName> {
   const every = switchboardFeatureNameSchema.options;

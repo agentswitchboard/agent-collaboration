@@ -34,14 +34,20 @@ export function runningHost(target: Target, run: RunCommand): string {
   const endpoint = new URL(readJson(join(service, "service.json"), manifest).mcp.session.url);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname) || !endpoint.port)
     throw new Error("Expected local MCP port");
-  const lsof = (...args: string[]): string => checked("lsof", run(service, "lsof", args));
-  const listeners = lsof("-nP", "-iTCP:" + endpoint.port, "-sTCP:LISTEN", "-Fp")
-    .trim()
-    .split("\n");
-  const pid = listeners[0]?.match(/^p(\d+)$/u)?.[1];
-  if (!pid || listeners.length !== 1) throw new Error("Cannot identify one listening Host");
+  const lookup = run(service, "lsof", ["-nP", "-iTCP:" + endpoint.port, "-sTCP:LISTEN", "-Fp"]);
+  // No matching sockets gives exit 1 with no output. Preserve other lsof errors.
+  const noMatch = lookup.status === 1 && !lookup.stdout && !lookup.stderr;
+  const listeners = noMatch ? "" : checked("lsof", lookup);
+  // macOS also emits descriptor records. Several sockets can belong to one Host.
+  const pids = new Set<string>();
+  for (const line of listeners.split("\n")) {
+    const match = /^p(\d+)$/u.exec(line);
+    if (match?.[1]) pids.add(match[1]);
+  }
+  const [pid] = pids;
+  if (!pid || pids.size !== 1) throw new Error("Cannot identify one listening Host");
   // A rebuild can replace the pathname while the old inode is still serving.
-  const text = lsof("-p", pid, "-a", "-d", "txt", "-Ffin");
+  const text = checked("lsof", run(service, "lsof", ["-p", pid, "-a", "-d", "txt", "-Ffin"]));
   const first = text.split(/^ftxt$/mu)[1];
   const path = first?.match(/^n(\/.+)$/mu)?.[1];
   const inode = first?.match(/^i(\d+)$/mu)?.[1];

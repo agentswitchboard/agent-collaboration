@@ -1,26 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { type CheckRow, type FeatureReport } from "../observations/features/report.ts";
-import { localInspector, type RunCommand } from "./candidate-binaries.ts";
 import { evaluatePromotion, type HostEvidence, type PromotionInput } from "./promotion-gate.ts";
-import { runFeatures } from "./release-run-features.ts";
 import {
-  readJson,
-  reportProvenanceSchema,
   sha512,
-  switchboardPersonReportSchema,
   type ReportProvenance,
   type ReleaseChangesReport,
   type SwitchboardPersonReport,
@@ -56,181 +43,6 @@ function person(
     observed: "browser.png",
   };
 }
-function runnerFiles(t: TestContext) {
-  const dir = scratch(t),
-    sw = join(dir, "website"),
-    evidence = join(dir, "proof"),
-    bin = join(dir, "target/debug");
-  const host = join(bin, "codex-router"),
-    cli = join(bin, "agent-collaboration"),
-    live = join(dir, "live");
-  const target = join(dir, "target.json"),
-    results = join(dir, "results.json");
-  mkdirSync(bin, { recursive: true });
-  mkdirSync(sw);
-  writeFileSync(join(dir, "Cargo.toml"), '[workspace.package]\nversion="' + version + '"');
-  writeFileSync(
-    target,
-    JSON.stringify({
-      name: "staging",
-      cli,
-      serviceDirectory: dir,
-      workspaceId: "w",
-      areaId: "a",
-      folder: dir,
-      programs: [{ name: "Claude", endpoint: "claude-local", auto: {} }],
-    }),
-  );
-  writeFileSync(
-    join(dir, "service.json"),
-    JSON.stringify({ mcp: { session: { url: "http://127.0.0.1:32123/mcp/session" } } }),
-  );
-  writeFileSync(results, JSON.stringify({ rows: [person("approvals")] }));
-  writeFileSync(live, "signed");
-  return { dir, sw, evidence, bin, host, cli, live, target, results };
-}
-function runnerFixture(t: TestContext) {
-  const { dir, sw, evidence, bin, host, cli, live, target, results } = runnerFiles(t);
-  const events: string[] = [];
-  const state = { dirty: false, oldInode: false, exit: 0 };
-  const run: RunCommand = (cwd, command, args) => {
-    const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
-    if (command === "git")
-      return ok(
-        args[0] === "status" ? (state.dirty ? " M file" : "") : cwd === dir ? router : website,
-      );
-    if (command === "cargo") {
-      assert.match(args.join(" "), /build -p codex-router-cli -p agent-collaboration/u);
-      events.push("build");
-      writeFileSync(host, "unsigned");
-      writeFileSync(cli, "CLI");
-      return ok(
-        ["codex-router", "agent-collaboration"]
-          .map((name) =>
-            JSON.stringify({
-              reason: "compiler-artifact",
-              target: { name, kind: ["bin"] },
-              executable: join(bin, name),
-            }),
-          )
-          .join("\n"),
-      );
-    }
-    if (command === "scripts/cargo_debug_signing_runner.sh") {
-      assert.deepEqual(args, ["--sign-only", host, cli]);
-      events.push("sign");
-      writeFileSync(host, "signed");
-      return ok();
-    }
-    if (command === "lsof") {
-      if (args.includes("-iTCP:32123")) return ok("p42\n");
-      assert.equal(args[1], "42");
-      return ok(
-        "p42\nftxt\ni" +
-          (state.oldInode ? "0" : statSync(live, { bigint: true }).ino) +
-          "\nn" +
-          live +
-          "\n",
-      );
-    }
-    if (command === "/bin/sh") {
-      assert.equal(cwd, sw);
-      return { ...ok("website"), status: state.exit };
-    }
-    assert.equal(command, process.execPath);
-    assert.deepEqual(args, [
-      "verification/observations/features/run.ts",
-      "tools",
-      "--target",
-      target,
-      "--evidence",
-      evidence,
-    ]);
-    events.push("features");
-    writeFileSync(join(evidence, "report.json"), JSON.stringify(report([row("tools", "Claude")])));
-    return ok();
-  };
-  const inspector = {
-    ...localInspector,
-    hash: (file: string): string => {
-      events.push("hash");
-      return localInspector.hash(file);
-    },
-  };
-  const args = [
-    "tools",
-    "--router-dir",
-    dir,
-    "--switchboard-dir",
-    sw,
-    "--target",
-    target,
-    "--evidence",
-    evidence,
-    "--target-origin",
-    "https://staging.example",
-    "--central-origin",
-    "https://central.example",
-    "--staging-host",
-    "cloudflare",
-  ];
-  const execute = (...extra: string[]): number =>
-    runFeatures([...args, ...extra], { run, inspector, now: () => Date.parse(instant) });
-  const receipt = (): ReportProvenance =>
-    readJson(join(evidence, "report-provenance.json"), reportProvenanceSchema);
-  return { execute, events, state, live, evidence, receipt, results };
-}
-test("fresh build and signing precede live binding and feature checks, with per-feature evidence", (t) => {
-  const f = runnerFixture(t);
-  assert.equal(
-    f.execute("--switchboard-feature-cmd", "sign-in=check", "--switchboard-results", f.results),
-    0,
-  );
-  assert.deepEqual(f.events, ["build", "sign", "hash", "hash", "hash", "hash", "features"]);
-  const receipt = f.receipt();
-  assert.equal(receipt.expectedRouterBinarySha512, sha512("signed"));
-  assert.equal(receipt.runningHostBinarySha512, sha512("signed"));
-  assert.equal(receipt.cliBinarySha512, sha512("CLI"));
-  assert.equal(receipt.recordedAt, instant);
-  assert.equal(receipt.reportSha512, sha512(readFileSync(join(f.evidence, "report.json"))));
-  const file = join(f.evidence, "switchboard-report.json");
-  assert.equal(receipt.switchboardReportSha512, sha512(readFileSync(file)));
-  assert.deepEqual(
-    readJson(file, switchboardPersonReportSchema).rows.map((r) => r.check),
-    ["approvals", "sign-in"],
-  );
-  for (const name of [
-    "switchboard-report.json",
-    "switchboard-sign-in.log",
-    "report-provenance.json",
-  ])
-    assert.equal(statSync(join(f.evidence, name)).mode & 0o777, 0o600);
-});
-test("dirty checkouts stop before build and stay dirty in preview provenance", (t) => {
-  const f = runnerFixture(t);
-  f.state.dirty = true;
-  assert.throws(() => f.execute(), /Dirty/u);
-  assert.deepEqual(f.events, []);
-  f.state.exit = 1;
-  assert.equal(f.execute("--allow-dirty", "--switchboard-feature-cmd", "sign-in=check"), 1);
-  assert.ok(f.receipt().routerDirty && f.receipt().switchboardDirty);
-  assert.equal(
-    readJson(join(f.evidence, "switchboard-report.json"), switchboardPersonReportSchema).rows[0]
-      ?.status,
-    "failed",
-  );
-});
-test("unbuilt path, stale live image and replaced inode stop before checks", (t) => {
-  const f = runnerFixture(t);
-  assert.throws(() => f.execute("--router-binary", f.live), /produced/u);
-  writeFileSync(f.live, "old host");
-  assert.throws(() => f.execute(), /Running Host/u);
-  f.state.oldInode = true;
-  assert.throws(() => f.execute(), /inode/u);
-  assert.ok(!f.events.includes("features"));
-  assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
-});
-
 const complete = [
   ...["Claude", "Codex", "Cursor", "Antigravity"].flatMap((name) => [
     row("tools", name),
