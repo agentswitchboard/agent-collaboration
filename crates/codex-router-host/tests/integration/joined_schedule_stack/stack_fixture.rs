@@ -584,6 +584,10 @@ impl JoinedScheduleStack {
     pub(super) async fn stop_mac(self) -> (CentralAlone, u64) {
         self.api.stop().await.unwrap();
         let central = CentralAlone(self.central);
+        let stop_checkpoint = self.clock.wait_checkpoint();
+        // Matches `STOP_BUDGET` in `schedule_run_driver.rs` (4 s), inside `STOP_BUDGETS.driver` (5 s).
+        let schedule_stop_budget = Duration::from_secs(4);
+        let schedule_stop_deadline = self.clock.monotonic_now().after(schedule_stop_budget);
         let closing = tokio::spawn(self.mac.system.close());
         let mut running = central.runs_running().await;
         for _ in 0..200_000 {
@@ -593,11 +597,18 @@ impl JoinedScheduleStack {
             tokio::task::yield_now().await;
             running = central.runs_running().await;
         }
-        while !closing.is_finished() {
-            self.clock.advance(Duration::from_millis(100)).unwrap();
-            for _ in 0..64 {
-                tokio::task::yield_now().await;
-            }
+        // Only the schedule driver's stop waits on the clock (for its 4 s `STOP_BUDGET`). While
+        // that wait is still active, `UnitPiece::Driver` cannot have joined yet, so no later stop
+        // stage (custody, settings, lease adapter, enrollment store) has started its budget. Jump
+        // once by exactly `STOP_BUDGET` if that wait is active, then leave the clock still while
+        // `closing` finishes every remaining stage.
+        let schedule_driver_waiting = self
+            .clock
+            .wait_registrations_since(stop_checkpoint)
+            .into_iter()
+            .any(|wait| !wait.dropped && wait.deadline == schedule_stop_deadline);
+        if schedule_driver_waiting {
+            self.clock.advance(schedule_stop_budget).unwrap();
         }
         assert_eq!(closing.await.unwrap(), CloseReport::Closed);
         (central, running)
