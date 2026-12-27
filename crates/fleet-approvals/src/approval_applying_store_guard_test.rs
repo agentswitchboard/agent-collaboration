@@ -64,16 +64,17 @@ fn provider_raise(key: &ApprovalRequestKey) -> Raise {
             session_id: id(0x7203).parse().unwrap(),
             router_run: key.run.router_run.clone(),
         },
-        offer: ApprovalOffer {
-            title: Title::new("Owed ending").unwrap(),
-            description: None,
-            subject: None,
-            options: OfferedOptions::new(vec![
+        offer: ApprovalOffer::new(
+            Title::new("Owed ending").unwrap(),
+            None,
+            None,
+            OfferedOptions::new(vec![
                 option(1, OptionEffect::Allow),
                 option(2, OptionEffect::Decline),
             ])
             .unwrap(),
-        },
+        )
+        .unwrap(),
     }
 }
 

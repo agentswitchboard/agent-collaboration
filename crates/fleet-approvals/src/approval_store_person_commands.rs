@@ -102,7 +102,10 @@ where
                 ApprovalListFilter::All => true,
                 ApprovalListFilter::Waiting => view.is_waiting(),
             };
-            entries.push((view.request_id().clone(), include.then_some(view)));
+            let request_id = view.request_id().clone();
+            let listed_view = include
+                .then(|| fit_legacy_list_view(&request_id, view, APPROVAL_PAGE_BODY_BUDGET_BYTES));
+            entries.push((request_id, listed_view));
         }
         let reply =
             ApprovalListReply::fill_within(entries, more_fetched, APPROVAL_PAGE_BODY_BUDGET_BYTES)
@@ -115,6 +118,37 @@ where
             },
         ))
     }
+}
+
+/// Ensures a legacy `0.1.257` question whose combined offer + giver answer
+/// exceeds the list page budget never stalls listing: falls back to its
+/// `Standing { Decided { by } }` projection (omitting only the oversized giver
+/// answer from the list row) while preserving fail-closed behavior if an offer
+/// alone exceeds the budget.
+fn fit_legacy_list_view(
+    request_id: &ApprovalRequestId,
+    view: approval_request_protocol::RequestView,
+    budget_bytes: usize,
+) -> approval_request_protocol::RequestView {
+    if matches!(
+        ApprovalListReply::fits_on_empty_page(request_id, &view, budget_bytes),
+        Ok(true)
+    ) {
+        return view;
+    }
+    if let Some(standing) = view.standing_without_giver_answer()
+        && matches!(
+            ApprovalListReply::fits_on_empty_page(request_id, &standing, budget_bytes),
+            Ok(true)
+        )
+    {
+        tracing::warn!(
+            request_id = %request_id,
+            "legacy approval row exceeded page budget with giver answer; listing standing ending"
+        );
+        return standing;
+    }
+    view
 }
 
 pub(super) fn reply_address(admission: &ApprovalPersonAdmission) -> ApprovalReplyAddress {

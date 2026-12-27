@@ -42,8 +42,9 @@ use crate::{
     decode_text, encode_central_egress, encode_text,
 };
 
-const TOTAL_VARIANTS: usize = 56;
+const TOTAL_VARIANTS: usize = 59;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
+const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 
 /// Call replies introduced in a newer vocabulary are never replaced with a
 /// refusal: an answer goes only to the Mac that made the call (for instance
@@ -180,6 +181,44 @@ fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
             LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
                 if matches!(result.as_ref(), TypedCallResult::Answered { reply: CentralCallReply::ListClosedMachineSessions(_) })
         )),
+        "downgrade:v2_tool_request_waiting" | "downgrade:v2_tool_request_ended_giver" => {
+            assert!(matches!(
+                decoded,
+                LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
+                    if matches!(
+                        result.as_ref(),
+                        TypedCallResult::Answered {
+                            reply: CentralCallReply::ReadApprovalForSession(envelope)
+                        } if matches!(
+                            &envelope.body,
+                            approval_request_protocol::ReadApprovalForSessionReply::Request { view }
+                                if view.provider_approval_offer().is_some_and(|offer| {
+                                    offer.description().map(|d| d.as_str())
+                                        == Some(approval_request_protocol::OLDER_MAC_NOTICE)
+                                })
+                        )
+                    )
+            ));
+        }
+        "downgrade:v2_question_oversized" => {
+            assert!(matches!(
+                decoded,
+                LinkFrame::Data(DataFrame::CentralCallReply { result, .. })
+                    if matches!(
+                        result.as_ref(),
+                        TypedCallResult::Answered {
+                            reply: CentralCallReply::ReadApprovalForSession(envelope)
+                        } if matches!(
+                            &envelope.body,
+                            approval_request_protocol::ReadApprovalForSessionReply::Request { view }
+                                if view.provider_question_offer().is_some_and(|offer| {
+                                    offer.prompt().as_str()
+                                        == approval_request_protocol::OLDER_MAC_NOTICE
+                                })
+                        )
+                    )
+            ));
+        }
         _ => {}
     }
 }
@@ -250,7 +289,7 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
             }
         }
     })
-    .settings(Settings::new().test_cases(600).seed(Some(225)))
+    .settings(Settings::new().test_cases(800).seed(Some(225)))
     .run();
 
     let counts = counts.into_inner();
@@ -267,7 +306,7 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
 #[test]
 fn downgrade_step_below_one_keeps_every_v1_word_and_answer_for_explicit_number_one() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+    for variant in FIRST_DOWNGRADE_VARIANT..FIRST_V2_DOWNGRADE_VARIANT {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(
             adapt_link_frame_for_number(&frame, 1),
@@ -283,6 +322,24 @@ fn downgrade_step_below_one_keeps_every_v1_word_and_answer_for_explicit_number_o
         } else {
             let downgraded = adapt_link_frame_for_number(&frame, 0)
                 .unwrap_or_else(|| panic!("explicit vocabulary 0 must downgrade `{label}`"));
+            assert_expected_v0_translation(label, &downgraded);
+        }
+    }
+}
+
+#[test]
+fn downgrade_step_below_two_keeps_every_v2_offer_for_two_and_adapts_zero_and_one() {
+    let ids = SampleIds::fixed();
+    for variant in FIRST_V2_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+        assert_eq!(
+            adapt_link_frame_for_number(&frame, 2),
+            None,
+            "explicit vocabulary 2 must keep `{label}` untouched"
+        );
+        for older in [0u16, 1u16] {
+            let downgraded = adapt_link_frame_for_number(&frame, older)
+                .unwrap_or_else(|| panic!("vocabulary {older} must downgrade `{label}`"));
             assert_expected_v0_translation(label, &downgraded);
         }
     }

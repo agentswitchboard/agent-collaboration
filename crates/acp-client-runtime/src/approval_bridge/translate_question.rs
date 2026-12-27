@@ -137,10 +137,13 @@ pub fn translate_cursor_question_request(
     }
 
     let fields = QuestionFields::new(fields).map_err(|_| invalid())?;
+    let offer =
+        QuestionOffer::new(prompt, fields).map_err(|too_large| UncarriableAsk::TooLarge {
+            bytes: too_large.bytes,
+            maximum: too_large.maximum,
+        })?;
     Ok((
-        ProviderAskOffer::ProviderQuestion {
-            offer: QuestionOffer { prompt, fields },
-        },
+        ProviderAskOffer::ProviderQuestion { offer },
         CursorQuestionReplyTable {
             questions: mappings,
         },

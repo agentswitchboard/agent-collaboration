@@ -8,6 +8,7 @@ use agent_client_protocol::schema::v1::{
 use approval_request_protocol::{
     DecidedBy, HolderEnding, OfferedOptionId, OptionEffect, OptionLifetime, ProviderCancellation,
     QuestionAnswer, QuestionAnswerValue, QuestionField, QuestionFieldAnswer, QuestionFieldId,
+    ToolInput, ToolKind as OfferToolKind,
 };
 use serde_json::json;
 use switchboard_approval_ports::{
@@ -70,19 +71,20 @@ fn permission_translation_preserves_order_and_marks_always_options_unverified() 
     );
 
     let (offer, table) = translate_permission_request(&request).expect("translatable");
-    let ProviderAskOffer::ProviderApproval { offer } = offer else {
-        panic!("expected ProviderApproval");
+    let ProviderAskOffer::ToolRequest { offer } = offer else {
+        panic!("expected ToolRequest");
     };
-    assert_eq!(offer.title.as_str(), "Run ls");
-    assert!(
-        offer
-            .description
-            .as_ref()
-            .expect("description")
-            .as_str()
-            .contains("ls -la /tmp")
+    assert_eq!(offer.title(), "Run ls");
+    assert_eq!(offer.tool(), Some("Bash"));
+    assert_eq!(offer.kind(), OfferToolKind::Execute);
+    assert_eq!(
+        offer.input(),
+        &ToolInput::Reported {
+            json: serde_json::to_string(&json!({"command": "ls -la /tmp"})).unwrap(),
+        }
     );
-    let opts = offer.options.as_slice();
+    assert_eq!(offer.texts(), &["List directory".to_owned()]);
+    let opts = offer.options().as_slice();
     assert_eq!(opts.len(), 4);
     assert_eq!(opts[0].id.get(), 1);
     assert_eq!(opts[0].effect, OptionEffect::Allow);
@@ -179,14 +181,14 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
     let ProviderAskOffer::ProviderQuestion { offer } = offer else {
         panic!("expected ProviderQuestion");
     };
-    assert_eq!(offer.prompt.as_str(), "Pick deployment");
-    assert_eq!(offer.fields.as_slice().len(), 2);
+    assert_eq!(offer.prompt().as_str(), "Pick deployment");
+    assert_eq!(offer.fields().as_slice().len(), 2);
     assert!(matches!(
-        offer.fields.as_slice()[0],
+        offer.fields().as_slice()[0],
         QuestionField::SingleChoice { required: true, .. }
     ));
     assert!(matches!(
-        offer.fields.as_slice()[1],
+        offer.fields().as_slice()[1],
         QuestionField::MultiChoice { required: true, .. }
     ));
 
@@ -195,27 +197,24 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
         &table,
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
             ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered {
-                    fields: vec![
-                        QuestionFieldAnswer {
-                            field_id: QuestionFieldId::new(2).expect("f2"),
-                            value: QuestionAnswerValue::SelectedOptions {
-                                selected_option_ids: vec![
-                                    OfferedOptionId::new(2).expect("eu"),
-                                    OfferedOptionId::new(1).expect("us"),
-                                ],
-                            },
+                answer: QuestionAnswer::answered(vec![
+                    QuestionFieldAnswer {
+                        field_id: QuestionFieldId::new(2).expect("f2"),
+                        value: QuestionAnswerValue::SelectedOptions {
+                            selected_option_ids: vec![
+                                OfferedOptionId::new(2).expect("eu"),
+                                OfferedOptionId::new(1).expect("us"),
+                            ],
                         },
-                        QuestionFieldAnswer {
-                            field_id: QuestionFieldId::new(1).expect("f1"),
-                            value: QuestionAnswerValue::SelectedOptions {
-                                selected_option_ids: vec![
-                                    OfferedOptionId::new(2).expect("staging"),
-                                ],
-                            },
+                    },
+                    QuestionFieldAnswer {
+                        field_id: QuestionFieldId::new(1).expect("f1"),
+                        value: QuestionAnswerValue::SelectedOptions {
+                            selected_option_ids: vec![OfferedOptionId::new(2).expect("staging")],
                         },
-                    ],
-                },
+                    },
+                ])
+                .expect("answer"),
                 by: test_decider(),
             },
         }),
@@ -262,14 +261,13 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
         &table,
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
             ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered {
-                    fields: vec![QuestionFieldAnswer {
-                        field_id: QuestionFieldId::new(1).expect("f1"),
-                        value: QuestionAnswerValue::SelectedOptions {
-                            selected_option_ids: vec![OfferedOptionId::new(1).expect("dev")],
-                        },
-                    }],
-                },
+                answer: QuestionAnswer::answered(vec![QuestionFieldAnswer {
+                    field_id: QuestionFieldId::new(1).expect("f1"),
+                    value: QuestionAnswerValue::SelectedOptions {
+                        selected_option_ids: vec![OfferedOptionId::new(1).expect("dev")],
+                    },
+                }])
+                .expect("answer"),
                 by: test_decider(),
             },
         }),
@@ -361,7 +359,7 @@ fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty
         &table,
         ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
             ending: HolderEnding::Decided {
-                answer: QuestionAnswer::Answered { fields: Vec::new() },
+                answer: QuestionAnswer::answered(Vec::new()).expect("empty answer"),
                 by: test_decider(),
             },
         }),
@@ -390,28 +388,28 @@ fn form_translation_rejects_non_session_number_and_constrained_and_accepts_empty
 }
 
 #[test]
-fn overlong_permission_option_label_is_refused_without_silent_truncation() {
-    let overlong = "a".repeat(201);
+fn long_permission_option_label_is_carried_whole_without_truncation() {
+    let long_label = "a".repeat(250);
     let request: RequestPermissionRequest = serde_json::from_value(json!({
         "sessionId": "sess-1",
         "toolCall": {
-            "toolCallId": "call-overlong",
+            "toolCallId": "call-long-label",
             "title": "Run tool",
             "kind": "execute"
         },
         "options": [
-            {"optionId": "opt-1", "name": overlong, "kind": "allow_once"},
+            {"optionId": "opt-1", "name": long_label, "kind": "allow_once"},
             {"optionId": "opt-2", "name": "Deny", "kind": "reject_once"}
         ]
     }))
     .expect("valid permission request");
 
-    assert_eq!(
-        translate_permission_request(&request),
-        Err(UncarriableAsk::InvalidOffer(
-            UncarriableShape::UnsupportedShape
-        ))
-    );
+    let (ProviderAskOffer::ToolRequest { offer }, _) =
+        translate_permission_request(&request).expect("long label is carried whole")
+    else {
+        panic!("expected ToolRequest");
+    };
+    assert_eq!(offer.options().as_slice()[0].label.as_str(), long_label);
 }
 
 #[test]
@@ -474,125 +472,128 @@ fn endpoint_scoped_attachments_isolate_duplicate_provider_session_ids() {
     );
 }
 
-fn allow_once_option() -> Vec<PermissionOption> {
-    vec![PermissionOption::new(
-        PermissionOptionId::new("allow"),
-        "Allow once",
-        PermissionOptionKind::AllowOnce,
-    )]
-}
-
-/// A permission request shaped as claude-agent-acp sends a Bash call: the
-/// whole command is the title and the `command` argument.
-fn claude_bash_permission_request(command: &str) -> RequestPermissionRequest {
-    RequestPermissionRequest::new(
-        SessionId::new("s-bash"),
-        ToolCallUpdate::new(
-            ToolCallId::new("tc-bash"),
-            ToolCallUpdateFields::new()
-                .title(command.to_owned())
-                .kind(ToolKind::Execute)
-                .raw_input(json!({"command": command})),
-        ),
-        allow_once_option(),
-    )
-}
-
-fn translated_approval_offer(
-    request: &RequestPermissionRequest,
-) -> approval_request_protocol::ApprovalOffer {
-    let (offer, _table) =
-        translate_permission_request(request).expect("a long command must stay carriable");
-    let ProviderAskOffer::ProviderApproval { offer } = offer else {
-        panic!("expected ProviderApproval");
+#[test]
+fn form_elicitation_keeps_schema_title_and_description_without_duplicating_message() {
+    let form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Confirm deployment",
+        "requestedSchema": {
+            "type": "object",
+            "title": "Deploy target",
+            "description": "Applies to staging only",
+            "properties": {"cluster": {"type": "string"}}
+        }
+    }))
+    .expect("valid form");
+    let (_, offer, _) = translate_form_request(&form).expect("translate");
+    let ProviderAskOffer::ProviderQuestion { offer } = offer else {
+        panic!("expected ProviderQuestion");
     };
-    offer
-}
-
-#[test]
-fn a_long_claude_bash_command_is_carried_with_clipped_display_text() {
-    use approval_request_protocol::{
-        DESCRIPTION_MAX_CHARACTERS, SUBJECT_MAX_CHARACTERS, TITLE_MAX_CHARACTERS,
-    };
-
-    // 250 characters: over the title maximum, within the description's.
-    let command = format!("cargo metadata --offline {}", "x".repeat(225));
-    assert_eq!(command.chars().count(), 250);
-    let offer = translated_approval_offer(&claude_bash_permission_request(&command));
-    let title = offer.title.as_str();
-    assert_eq!(title.chars().count(), TITLE_MAX_CHARACTERS);
-    assert!(title.ends_with('…'), "clipped title is marked: {title}");
-    assert!(command.starts_with(title.trim_end_matches('…')));
-    let description = offer.description.as_ref().expect("description").as_str();
-    assert_eq!(description, format!("command: {command}"));
-    let subject = offer.subject.as_ref().expect("subject").as_str();
-    assert!(subject.chars().count() <= SUBJECT_MAX_CHARACTERS);
-    assert_eq!(subject, format!("Execute: {command}"));
-
-    // 5000 characters: over every display maximum.
-    let command = format!("echo {}", "y".repeat(4995));
-    let offer = translated_approval_offer(&claude_bash_permission_request(&command));
-    assert_eq!(offer.title.as_str().chars().count(), TITLE_MAX_CHARACTERS);
-    let description = offer.description.as_ref().expect("description").as_str();
-    assert_eq!(description.chars().count(), DESCRIPTION_MAX_CHARACTERS);
-    assert!(description.ends_with('…'));
-    assert!(format!("command: {command}").starts_with(description.trim_end_matches('…')));
-    let subject = offer.subject.as_ref().expect("subject").as_str();
-    assert_eq!(subject.chars().count(), SUBJECT_MAX_CHARACTERS);
-    assert!(subject.ends_with('…'));
-}
-
-#[test]
-fn display_text_is_clipped_on_a_character_boundary() {
-    use approval_request_protocol::TITLE_MAX_CHARACTERS;
-
-    // Multibyte characters straddle every byte offset near the maximum.
-    let command = "é🙂".repeat(TITLE_MAX_CHARACTERS);
-    let offer = translated_approval_offer(&claude_bash_permission_request(&command));
-    let title = offer.title.as_str();
-    assert_eq!(title.chars().count(), TITLE_MAX_CHARACTERS);
-    let kept: String = command.chars().take(TITLE_MAX_CHARACTERS - 1).collect();
-    assert_eq!(title, format!("{kept}…"));
-
-    // Text that fits exactly is never marked.
-    let exact = "T".repeat(TITLE_MAX_CHARACTERS);
-    let offer = translated_approval_offer(&claude_bash_permission_request(&exact));
-    assert_eq!(offer.title.as_str(), exact);
-}
-
-#[test]
-fn permission_translation_never_carries_provider_tool_call_id() {
-    use approval_request_protocol::{SUBJECT_MAX_CHARACTERS, TITLE_MAX_CHARACTERS};
-
-    let base_options = allow_once_option;
-    // R13: the subject is built from kind and title only; an oversized provider
-    // tool_call_id never reaches the subject or any other offer field.
-    let over_id = format!("provider-call-{}", "s".repeat(SUBJECT_MAX_CHARACTERS));
-    let max_title = "T".repeat(TITLE_MAX_CHARACTERS);
-    let id_req = RequestPermissionRequest::new(
-        SessionId::new("s-subj"),
-        ToolCallUpdate::new(
-            ToolCallId::new(over_id),
-            ToolCallUpdateFields::new()
-                .title(max_title.clone())
-                .kind(ToolKind::Execute)
-                .raw_input(json!({"command": "ls"}))
-                .content(vec![ToolCallContent::Content(Content::new(
-                    ContentBlock::Text(TextContent::new("List directory")),
-                ))]),
-        ),
-        base_options(),
+    assert_eq!(
+        offer.prompt().as_str(),
+        "Confirm deployment\nDeploy target\nApplies to staging only"
     );
-    let (offer, _table) = translate_permission_request(&id_req).expect("id is not carried");
-    let ProviderAskOffer::ProviderApproval { offer } = offer else {
-        panic!("expected ProviderApproval");
+
+    let dedup_form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-form",
+        "message": "Deploy target: confirm",
+        "requestedSchema": {
+            "type": "object",
+            "title": "Deploy target",
+            "description": "Applies to staging only",
+            "properties": {"cluster": {"type": "string"}}
+        }
+    }))
+    .expect("valid dedup form");
+    let (_, dedup_offer, _) = translate_form_request(&dedup_form).expect("translate");
+    let ProviderAskOffer::ProviderQuestion { offer: dedup_offer } = dedup_offer else {
+        panic!("expected ProviderQuestion");
     };
-    let subject = offer.subject.as_ref().expect("subject").as_str();
-    assert_eq!(subject, format!("Execute: {max_title}"));
-    let description = offer.description.as_ref().expect("description").as_str();
-    let mut carried = vec![offer.title.as_str(), description, subject];
-    carried.extend(offer.options.as_slice().iter().map(|o| o.label.as_str()));
-    for text in carried {
-        assert!(!text.contains("provider-call-"), "tool_call_id in {text}");
-    }
+    assert_eq!(
+        dedup_offer.prompt().as_str(),
+        "Deploy target: confirm\nApplies to staging only"
+    );
+}
+
+#[test]
+fn form_choice_options_include_distinct_description_and_answer_by_id() {
+    let form: CreateElicitationRequest = serde_json::from_value(json!({
+        "mode": "form",
+        "sessionId": "sess-choices",
+        "message": "Pick targets",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "env": {
+                    "type": "string",
+                    "oneOf": [
+                        {"const": "stg", "title": "Staging", "description": "Safe test cluster"},
+                        {"const": "prod", "title": "Prod", "description": "Prod"},
+                        {"const": "dev", "title": "Dev"}
+                    ]
+                },
+                "regions": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"const": "us", "title": "US East", "description": "Primary region"},
+                            {"const": "eu", "title": "EU", "description": "EU"}
+                        ]
+                    }
+                }
+            },
+            "required": ["env", "regions"]
+        }
+    }))
+    .expect("valid form");
+
+    let (_, offer, table) = translate_form_request(&form).expect("translate");
+    let ProviderAskOffer::ProviderQuestion { offer } = offer else {
+        panic!("expected ProviderQuestion");
+    };
+    let fields = offer.fields().as_slice();
+    let QuestionField::SingleChoice { options, .. } = &fields[0] else {
+        panic!("expected SingleChoice");
+    };
+    let labels: Vec<&str> = options
+        .as_slice()
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Staging \u{2013} Safe test cluster", "Prod", "Dev"]
+    );
+    let QuestionField::MultiChoice { selection, .. } = &fields[1] else {
+        panic!("expected MultiChoice");
+    };
+    let multi: Vec<&str> = selection
+        .options()
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(multi, vec!["US East \u{2013} Primary region", "EU"]);
+
+    let pick = |field: u8, opt: u8| QuestionFieldAnswer {
+        field_id: QuestionFieldId::new(field).expect("field"),
+        value: QuestionAnswerValue::SelectedOptions {
+            selected_option_ids: vec![OfferedOptionId::new(opt).expect("opt")],
+        },
+    };
+    let answer = QuestionAnswer::answered(vec![pick(1, 1), pick(2, 1)]).expect("answer");
+    let ending = HolderEnding::Decided {
+        answer,
+        by: test_decider(),
+    };
+    let reply = encode_form_reply(
+        &table,
+        ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion { ending }),
+    )
+    .expect("encode reply");
+    assert_eq!(
+        reply,
+        json!({"action": "accept", "content": {"env": "stg", "regions": ["us"]}})
+    );
 }

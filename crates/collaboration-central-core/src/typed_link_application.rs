@@ -56,11 +56,23 @@ pub struct FixtureApprovalDecision {
 /// Only run registration holds the organization turn while using it (see
 /// [`approval_holder_call_binds_socket`]).
 pub enum TypedCallCarrier {
-    Session,
+    Session {
+        vocabulary: central_link_protocol::MacVocabulary,
+    },
     Approval {
+        vocabulary: central_link_protocol::MacVocabulary,
         registered_run: Option<workspace_ids::RouterRunId>,
         recover_after_registration: bool,
     },
+}
+
+impl TypedCallCarrier {
+    #[must_use]
+    pub const fn vocabulary(&self) -> central_link_protocol::MacVocabulary {
+        match self {
+            Self::Session { vocabulary } | Self::Approval { vocabulary, .. } => *vocabulary,
+        }
+    }
 }
 
 /// Whether a holder call changes the physical socket's run binding. Only run

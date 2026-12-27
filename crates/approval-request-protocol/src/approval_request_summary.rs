@@ -50,7 +50,8 @@ pub enum ApprovalSummaryEnding {
 impl From<&RequestView> for RequestSummary {
     fn from(view: &RequestView) -> Self {
         let (kind, state) = match view.fields() {
-            RequestViewFields::ProviderApproval { state, .. } => (
+            RequestViewFields::ProviderApproval { state, .. }
+            | RequestViewFields::ToolRequest { state, .. } => (
                 RequestKind::ProviderApproval,
                 summarize_provider_state(state),
             ),

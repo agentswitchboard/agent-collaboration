@@ -22,8 +22,16 @@ export type ApprovalNotice = {
 
 export type ApprovalNoticeReply = { kind: "received" } | { kind: "notHere" };
 
+/**
+ *  Legacy `0.1.257` approval offer, kept for reading stored rows, older Macs,
+ *  and the `vocabulary < 2` fallback. Never sent by a current Mac.
+ */
 export type ApprovalOffer = ApprovalOffer_Serialize | ApprovalOffer_Deserialize;
 
+/**
+ *  Legacy `0.1.257` approval offer, kept for reading stored rows, older Macs,
+ *  and the `vocabulary < 2` fallback. Never sent by a current Mac.
+ */
 export type ApprovalOffer_Deserialize = {
 	title: Title,
 	description?: Description | null,
@@ -31,6 +39,10 @@ export type ApprovalOffer_Deserialize = {
 	options: OfferedOptions,
 };
 
+/**
+ *  Legacy `0.1.257` approval offer, kept for reading stored rows, older Macs,
+ *  and the `vocabulary < 2` fallback. Never sent by a current Mac.
+ */
 export type ApprovalOffer_Serialize = {
 	title: Title,
 	description: Description | null,
@@ -58,6 +70,22 @@ export type ApprovalWindow = ApprovalWindowFields;
 export type ApprovalWindowFields = {
 	raisedAt: string,
 	deadline: string,
+};
+
+export type Attachment = Attachment_Serialize | Attachment_Deserialize;
+
+export type AttachmentKind = "image" | "audio" | "resource" | "terminal";
+
+export type Attachment_Deserialize = {
+	kind: AttachmentKind,
+	name?: string | null,
+	size?: number | null,
+};
+
+export type Attachment_Serialize = {
+	kind: AttachmentKind,
+	name: string | null,
+	size: number | null,
 };
 
 export type CancelReason = { kind: "stopped"; cause: HolderStopCause } | { kind: "requesterGone" } | { kind: "sessionEnded" } | { kind: "enrollmentEnded" };
@@ -144,6 +172,18 @@ export type ListApprovalsForSessionRequest = {
 	cursor: ApprovalRequestId | null,
 };
 
+export type Location = Location_Serialize | Location_Deserialize;
+
+export type Location_Deserialize = {
+	path: string,
+	line?: number | null,
+};
+
+export type Location_Serialize = {
+	path: string,
+	line: number | null,
+};
+
 export type MultiChoiceSelection = MultiChoiceSelection_Serialize | MultiChoiceSelection_Deserialize;
 
 export type MultiChoiceSelectionFields = MultiChoiceSelectionFields_Serialize | MultiChoiceSelectionFields_Deserialize;
@@ -166,9 +206,9 @@ export type MultiChoiceSelection_Serialize = MultiChoiceSelectionFields_Serializ
 
 export type OfferView = OfferView_Serialize | OfferView_Deserialize;
 
-export type OfferView_Deserialize = { kind: "providerApproval"; offer: ApprovalOffer_Deserialize } | { kind: "providerQuestion"; offer: QuestionOffer_Deserialize };
+export type OfferView_Deserialize = { kind: "providerApproval"; offer: ApprovalOffer_Deserialize } | { kind: "providerToolRequest"; offer: ToolRequestOffer_Deserialize } | { kind: "providerQuestion"; offer: QuestionOffer_Deserialize };
 
-export type OfferView_Serialize = { kind: "providerApproval"; offer: ApprovalOffer_Serialize } | { kind: "providerQuestion"; offer: QuestionOffer_Serialize };
+export type OfferView_Serialize = { kind: "providerApproval"; offer: ApprovalOffer_Serialize } | { kind: "providerToolRequest"; offer: ToolRequestOffer_Serialize } | { kind: "providerQuestion"; offer: QuestionOffer_Serialize };
 
 export type OfferedOption = {
 	id: OfferedOptionId,
@@ -213,6 +253,20 @@ export type PassOnRequest = {
 
 export type PrivateEnding = { kind: "providerApproval"; ending: HolderEnding<OfferedOptionId, ProviderCancellation> } | { kind: "providerQuestion"; ending: HolderEnding<QuestionAnswer, ProviderCancellation> };
 
+export type ProposedChange = ProposedChange_Serialize | ProposedChange_Deserialize;
+
+export type ProposedChange_Deserialize = {
+	path: string,
+	oldText?: string | null,
+	newText: string,
+};
+
+export type ProposedChange_Serialize = {
+	path: string,
+	oldText: string | null,
+	newText: string,
+};
+
 /**  The two answer kinds a parent session can send or receive. */
 export type ProviderAnswer = { kind: "approval"; optionId: OfferedOptionId } | { kind: "question"; answer: QuestionAnswer };
 
@@ -234,7 +288,7 @@ export type ProviderStopCause = "turnStopped" | "askReplaced" |
  */
 "holderRefusedLocally";
 
-export type QuestionAnswer = { kind: "answered"; fields: QuestionFieldAnswer[] } | { kind: "declined" };
+export type QuestionAnswer = { kind: "answered"; fields: QuestionFieldAnswers } | { kind: "declined" };
 
 export type QuestionAnswerValue = { kind: "selectedOptions"; selectedOptionIds: OfferedOptionId[] } | { kind: "text"; value: string } | { kind: "number"; value: QuestionNumber } | { kind: "boolean"; value: boolean };
 
@@ -244,6 +298,16 @@ export type QuestionFieldAnswer = {
 	fieldId: QuestionFieldId,
 	value: QuestionAnswerValue,
 };
+
+/**
+ *  All field answers of one question.
+ *
+ *  New answers built through [`Self::new`] (and accepted by Central on new
+ *  decide calls via [`QuestionAnswer::check_new_size`]) are bounded by
+ *  [`QUESTION_ANSWER_MAX_BYTES`]. Deserialization accepts arbitrarily large
+ *  stored `0.1.257` answers so existing rows always remain readable.
+ */
+export type QuestionFieldAnswers = QuestionFieldAnswer[];
 
 export type QuestionFieldId = number;
 
@@ -260,13 +324,28 @@ export type QuestionFields_Serialize = QuestionField_Serialize[];
 /**  An exact ASCII decimal spelling. The wire transports the string unchanged. */
 export type QuestionNumber = string;
 
+/**
+ *  Question offer bounded by [`QUESTION_OFFER_MAX_BYTES`] encoded JSON bytes so
+ *  the question and its [`crate::QuestionAnswer`] fit together in one link
+ *  message and list page.
+ */
 export type QuestionOffer = QuestionOffer_Serialize | QuestionOffer_Deserialize;
 
+/**
+ *  Question offer bounded by [`QUESTION_OFFER_MAX_BYTES`] encoded JSON bytes so
+ *  the question and its [`crate::QuestionAnswer`] fit together in one link
+ *  message and list page.
+ */
 export type QuestionOffer_Deserialize = {
 	prompt: Description,
 	fields: QuestionFields_Deserialize,
 };
 
+/**
+ *  Question offer bounded by [`QUESTION_OFFER_MAX_BYTES`] encoded JSON bytes so
+ *  the question and its [`crate::QuestionAnswer`] fit together in one link
+ *  message and list page.
+ */
 export type QuestionOffer_Serialize = {
 	prompt: Description,
 	fields: QuestionFields_Serialize,
@@ -282,9 +361,9 @@ export type RaiseReceipt = {
 /**  Outcome of a Raise on the holder link, including the current authority check. */
 export type RaiseReply = { kind: "receipt"; receipt: RaiseReceipt } | { kind: "alreadyStopped" } | { kind: "alreadyEnded"; marker: ErasedApprovalMarker } | { kind: "sessionEnded" } | { kind: "contentsDiffer" } | { kind: "tooManyOutstanding" } | { kind: "authorityRefused"; refusal: RunRefusal };
 
-export type Raise_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: ApprovalOffer_Deserialize } | { kind: "providerQuestion"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: QuestionOffer_Deserialize };
+export type Raise_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: ApprovalOffer_Deserialize } | { kind: "providerToolRequest"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: ToolRequestOffer_Deserialize } | { kind: "providerQuestion"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: QuestionOffer_Deserialize };
 
-export type Raise_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: ApprovalOffer_Serialize } | { kind: "providerQuestion"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: QuestionOffer_Serialize };
+export type Raise_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: ApprovalOffer_Serialize } | { kind: "providerToolRequest"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: ToolRequestOffer_Serialize } | { kind: "providerQuestion"; requestId: ApprovalRequestId; holder: ProviderHolder; offer: QuestionOffer_Serialize };
 
 export type ReadApprovalForSessionReply = ReadApprovalForSessionReply_Serialize | ReadApprovalForSessionReply_Deserialize;
 
@@ -331,9 +410,9 @@ export type RequestView = RequestView_Serialize | RequestView_Deserialize;
 
 export type RequestViewFields = RequestViewFields_Serialize | RequestViewFields_Deserialize;
 
-export type RequestViewFields_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Deserialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
+export type RequestViewFields_Deserialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerToolRequest"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ToolRequestOffer_Deserialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Deserialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
 
-export type RequestViewFields_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Serialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
+export type RequestViewFields_Serialize = { kind: "providerApproval"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ApprovalOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerToolRequest"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: ToolRequestOffer_Serialize; state: RequestStateView<OfferedOptionId, ProviderCancellation>; window: ApprovalWindow } | { kind: "providerQuestion"; requestId: ApprovalRequestId; sessionId: CentralSessionId; offer: QuestionOffer_Serialize; state: RequestStateView<QuestionAnswer, ProviderCancellation>; window: ApprovalWindow };
 
 /**
  *  Named request-kind arms carry only the matching offer and ending.
@@ -370,6 +449,53 @@ export type StopRequest = { kind: "provider"; requestId: ApprovalRequestId; rout
 export type Subject = string;
 
 export type Title = string;
+
+/**
+ *  Raw tool input carried as exact JSON text so floats, big numbers and arrays
+ *  stay lossless across digesting, storage and TypeScript.
+ */
+export type ToolInput = { kind: "reported"; json: string } | { kind: "notReported" };
+
+/**  Tool category reported by the agent; used for icon and heading only. */
+export type ToolKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switchMode" | "other";
+
+/**
+ *  Complete tool permission request as sent by the agent, guaranteed to fit
+ *  within [`APPROVAL_OFFER_MAX_BYTES`] encoded JSON bytes.
+ */
+export type ToolRequestOffer = ToolRequestOffer_Serialize | ToolRequestOffer_Deserialize;
+
+/**
+ *  Complete tool permission request as sent by the agent, guaranteed to fit
+ *  within [`APPROVAL_OFFER_MAX_BYTES`] encoded JSON bytes.
+ */
+export type ToolRequestOffer_Deserialize = {
+	title: string,
+	tool?: string | null,
+	kind: ToolKind,
+	input: ToolInput,
+	changes: ProposedChange_Deserialize[],
+	texts: string[],
+	locations: Location_Deserialize[],
+	attachments: Attachment_Deserialize[],
+	options: OfferedOptions,
+};
+
+/**
+ *  Complete tool permission request as sent by the agent, guaranteed to fit
+ *  within [`APPROVAL_OFFER_MAX_BYTES`] encoded JSON bytes.
+ */
+export type ToolRequestOffer_Serialize = {
+	title: string,
+	tool: string | null,
+	kind: ToolKind,
+	input: ToolInput,
+	changes: ProposedChange_Serialize[],
+	texts: string[],
+	locations: Location_Serialize[],
+	attachments: Attachment_Serialize[],
+	options: OfferedOptions,
+};
 
 export type TransientOptionStorage = "nowhere" | "agentMemory";
 

@@ -11,6 +11,7 @@ mod session_binding;
 fn read_offer(offer: ProviderAskOffer) {
     match offer {
         ProviderAskOffer::ProviderApproval { offer: _ }
+        | ProviderAskOffer::ToolRequest { offer: _ }
         | ProviderAskOffer::ProviderQuestion { offer: _ } => {}
     }
 }
@@ -73,7 +74,11 @@ fn read_unadmitted(reason: UncarriableAsk) {
     match reason {
         UncarriableAsk::UnprovedSession
         | UncarriableAsk::UnprovedTool
-        | UncarriableAsk::UnprovedTurn => {}
+        | UncarriableAsk::UnprovedTurn
+        | UncarriableAsk::TooLarge {
+            bytes: _,
+            maximum: _,
+        } => {}
         UncarriableAsk::InvalidOffer(shape) | UncarriableAsk::InvalidAnswer(shape) => match shape {
             UncarriableShape::NumberField
             | UncarriableShape::ConstrainedField

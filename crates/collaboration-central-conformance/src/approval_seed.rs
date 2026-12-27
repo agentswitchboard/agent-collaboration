@@ -89,17 +89,17 @@ pub fn provider_ask(run: &RouterRunId, session: &CentralSessionId, ordinal: u16)
             session_id: session.clone(),
             router_run: run.clone(),
         },
-        offer: ApprovalOffer {
-            title: Title::new("Approve the seeded provider request")?,
-            description: None,
-            subject: None,
-            options: OfferedOptions::new(vec![OfferedOption {
+        offer: ApprovalOffer::new(
+            Title::new("Approve the seeded provider request")?,
+            None,
+            None,
+            OfferedOptions::new(vec![OfferedOption {
                 id: seeded_option()?,
                 label: Label::new("Allow")?,
                 effect: OptionEffect::Allow,
                 lasts: OptionLifetime::ThisRequest {},
             }])?,
-        },
+        )?,
     })
 }
 

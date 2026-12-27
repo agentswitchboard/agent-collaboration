@@ -25,7 +25,7 @@ use workspace_ids::RequestId;
 pub enum PersonApprovalAnswer {
     Refused(AdmissionRefusal),
     List(ApprovalListReply),
-    Read(ApprovalReadReply),
+    Read(Box<ApprovalReadReply>),
     Decide(ApprovalDecideReply),
 }
 
@@ -202,9 +202,9 @@ impl AppliedPersonApproval {
             PersonApprovalStoreReply::List(pending) => pending
                 .take_for_recipient(commit, &address)
                 .map(PersonApprovalAnswer::List),
-            PersonApprovalStoreReply::Read(pending) => pending
+            PersonApprovalStoreReply::Read(pending) => (*pending)
                 .take_for_recipient(commit, &address)
-                .map(PersonApprovalAnswer::Read),
+                .map(|reply| PersonApprovalAnswer::Read(Box::new(reply))),
             PersonApprovalStoreReply::Decide(pending) => pending
                 .take_for_recipient(commit, &address)
                 .map(PersonApprovalAnswer::Decide),

@@ -100,18 +100,19 @@ async fn committed_close_emits_session_closed_before_retirement_and_pending_reco
         .binding_for(&session_id)
         .expect("active run binding registered");
     let offer = ProviderAskOffer::ProviderApproval {
-        offer: ApprovalOffer {
-            title: Title::new("Pending close approval").expect("title"),
-            description: None,
-            subject: None,
-            options: OfferedOptions::new(vec![OfferedOption {
+        offer: ApprovalOffer::new(
+            Title::new("Pending close approval").expect("title"),
+            None,
+            None,
+            OfferedOptions::new(vec![OfferedOption {
                 id: OfferedOptionId::new(1).expect("id"),
                 label: Label::new("Allow").expect("label"),
                 effect: OptionEffect::Allow,
                 lasts: OptionLifetime::ThisRequest {},
             }])
             .expect("options"),
-        },
+        )
+        .expect("offer"),
     };
     let scope = ApprovalScope::from_admitted_turn(
         binding,
