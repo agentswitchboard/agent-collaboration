@@ -79,13 +79,17 @@ pub enum HelperParentLookup {
     Unreadable(String),
 }
 
-/// Resolved helper address and parent for one session.
+/// Resolved helper address, `events_observe` target, and delegate parent for one session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HelperParentResolution {
     Resolved {
         helper: SessionRef,
+        observe_target: collaboration_protocol::SessionRef,
         parent: HelperParentLookup,
     },
+    /// The helper's parent is on another Mac (only its Central id is stored locally; cross-Mac
+    /// delivery requires Central lookup).
+    RemoteParentOnAnotherMac,
     NotApplicable,
     Unreadable(String),
 }

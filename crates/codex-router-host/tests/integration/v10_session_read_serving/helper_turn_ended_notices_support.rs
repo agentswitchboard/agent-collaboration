@@ -12,7 +12,7 @@ use collaboration_protocol::{
 };
 use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
 use runtime_primitives::{Clock as _, SyncTime};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{Connection as _, Row as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, MessageInboxRead, MessageUnitPort, SessionId,
@@ -291,11 +291,118 @@ pub(super) fn prompts_sent_to_session(receipt_path: &Path, session_id: &str) -> 
         .collect()
 }
 
-pub(super) fn cut_off_notice(helper_id: &str) -> String {
+pub(super) fn cut_off_notice(helper: &HubSessionRef) -> String {
+    let target = serde_json::to_string(helper).expect("helper SessionRef serializes");
     format!(
-        "Router notice: your helper (session {helper_id}) was cut off because the Router stopped. \
-         Read what it said with session_read_page, or send it the next prompt."
+        "Router notice: your helper was cut off because the Router stopped. \
+         Read what it said with events_observe, target {target}, or send it the next prompt."
     )
+}
+
+pub(super) fn finished_notice(helper: &HubSessionRef) -> String {
+    let target = serde_json::to_string(helper).expect("helper SessionRef serializes");
+    format!(
+        "Router notice: your helper finished its turn. \
+         Read what it said with events_observe, target {target}, or send it the next prompt."
+    )
+}
+
+/// Extracts the real `Authorization: Bearer ...` header issued to the first created session
+/// (the parent) on its `router-session` MCP server from `behavior-agent`'s `session/new` receipt.
+pub(super) fn parent_session_authorization(receipt_path: &Path) -> String {
+    let content = std::fs::read_to_string(receipt_path).expect("read live agent receipt");
+    content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| frame.get("method").and_then(Value::as_str) == Some("session/new"))
+        .and_then(|frame| {
+            frame
+                .pointer("/params/mcpServers")
+                .and_then(Value::as_array)
+                .and_then(|servers| {
+                    servers.iter().find(|server| {
+                        server.get("name").and_then(Value::as_str) == Some("router-session")
+                    })
+                })
+                .and_then(|server| server.get("headers").and_then(Value::as_array))
+                .and_then(|headers| {
+                    headers.iter().find(|header| {
+                        header.get("name").and_then(Value::as_str) == Some("Authorization")
+                    })
+                })
+                .and_then(|header| header.get("value").and_then(Value::as_str))
+                .map(str::to_owned)
+        })
+        .expect("parent session/new receipt carries router-session Authorization header")
+}
+
+/// Parses the tool name and exact JSON `target` argument straight out of a helper turn notice.
+pub(super) fn parse_notice_observe_call(notice: &str) -> (&str, Value) {
+    let after_with = notice
+        .split_once("Read what it said with ")
+        .expect("notice must instruct caller which tool to call")
+        .1;
+    let (tool, rest) = after_with
+        .split_once(", target ")
+        .expect("notice must include `, target <json>` arguments for the observe tool");
+    let target_json = rest
+        .split_once(", or send it the next prompt.")
+        .expect("notice must end with `, or send it the next prompt.`")
+        .0;
+    let target: Value = serde_json::from_str(target_json).unwrap_or_else(|error| {
+        panic!("notice target must be valid JSON ({error}): {target_json}")
+    });
+    (tool, target)
+}
+
+/// Calls the served MCP tool extracted from the notice as the parent's session and returns the
+/// final JSON-RPC response payload, advancing the injected `ManualClock` so `events_observe`
+/// settles cleanly with zero wall-clock sleeps.
+pub(super) async fn call_served_observe_as_parent(
+    stack: &V10Stack,
+    tool: &str,
+    target: Value,
+    parent_authorization: &str,
+) -> Value {
+    let arguments = json!({
+        "target": target,
+        "timeoutSeconds": 1,
+        "maxEvents": 100,
+        "maxBytes": 65_536,
+    });
+    let call = stack
+        .reader
+        .call(tool, &arguments, Some(parent_authorization));
+    tokio::pin!(call);
+    let answer = loop {
+        tokio::select! {
+            response = &mut call => break response.expect("served observe call answered"),
+            () = yield_rounds() => {
+                stack
+                    .clock
+                    .advance(std::time::Duration::from_secs(1))
+                    .expect("manual clock advances for observation deadline");
+            }
+        }
+    };
+    assert_eq!(
+        answer.status, 200,
+        "served {tool} call as parent session must succeed: {}",
+        answer.body
+    );
+    if answer.content_type.starts_with("text/event-stream") {
+        answer
+            .body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
+            .find(|message| message.get("result").is_some() || message.get("error").is_some())
+            .unwrap_or_else(|| panic!("SSE stream contained no JSON-RPC response: {}", answer.body))
+    } else {
+        serde_json::from_str(&answer.body)
+            .unwrap_or_else(|error| panic!("invalid JSON-RPC body ({error}): {}", answer.body))
+    }
 }
 
 pub(super) async fn start_stack_with_parent_and_helper(

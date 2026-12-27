@@ -5,8 +5,8 @@
 //! `collaboration_runtime::helper_turn_notifier` (T-0286).
 
 use crate::delegate_parent_resolution::{
-    ResolvedDelegateParent, provider_session_target, resolve_delegate_parent,
-    resolve_remote_parent_from_credentials,
+    LocalDelegateParentWithTarget, provider_session_target,
+    resolve_local_delegate_parent_with_target,
 };
 use codex_acp_adapter::{CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome};
 use collaboration_protocol::UuidIdentity;
@@ -279,29 +279,29 @@ impl HelperTurnNoticePorts for HostHelperTurnNoticePorts {
                 machine_id: machine_id.clone(),
                 session_id: parsed_session,
             };
-            let resolved = resolve_delegate_parent(
+            let resolved = resolve_local_delegate_parent_with_target(
                 &store,
                 &self.service_id,
                 &machine_id,
                 &helper,
-                |central| async move {
-                    resolve_remote_parent_from_credentials(&self.credentials, &central).await
-                },
+                &self.credentials,
             )
             .await;
             match resolved {
-                Ok(ResolvedDelegateParent::Session(parent)) => HelperParentResolution::Resolved {
+                Ok(LocalDelegateParentWithTarget::LocalSession {
+                    observe_target,
+                    parent,
+                }) => HelperParentResolution::Resolved {
                     helper,
+                    observe_target,
                     parent: HelperParentLookup::Session(parent),
                 },
-                Ok(
-                    ResolvedDelegateParent::Human
-                    | ResolvedDelegateParent::None
-                    | ResolvedDelegateParent::SelfParent,
-                ) => HelperParentResolution::Resolved {
-                    helper,
-                    parent: HelperParentLookup::NoneOrPerson,
-                },
+                Ok(LocalDelegateParentWithTarget::RemoteParentOnAnotherMac) => {
+                    HelperParentResolution::RemoteParentOnAnotherMac
+                }
+                Ok(LocalDelegateParentWithTarget::HumanOrNoneOrSelf) => {
+                    HelperParentResolution::NotApplicable
+                }
                 Err(error) => HelperParentResolution::Unreadable(error.to_string()),
             }
         })

@@ -4,8 +4,9 @@
 
 **Helpers**
 
-- A session that starts a helper gets one message when the helper's turn ends: which helper, and whether it finished, was stopped, refused, reached a limit, failed or was cut off. It no longer has to wait in the call or ask again and again. (#747)
-- When the Router stops or crashes while a helper works, the session that started it is told: when the Router stops, right away if it is on another Mac, else after the next start; after a crash, when the Router runs again. (#747)
+- A session that starts a helper gets one message when the helper's turn ends: which helper, and whether it finished, was stopped, refused, reached a limit, failed or was cut off. It no longer has to wait in the call or ask again and again. The message can take up to about two minutes, like every message. (#747)
+- When the Router stops or crashes while a helper works, the session that started it is told when the Router runs again. (#747)
+- **Known limit:** when the helper runs on another Mac than the session that started it, that session is not told yet. (#747)
 - A Codex helper is reported for prompts and schedules of the Router, not for turns that a message started, and not after a crash of the Router. (#747)
 
 **Only for the Macs.** Nothing changes at Central. At its first start the Mac's store of outgoing messages gets one new column; what is in it stays. After that an older Router no longer starts on this store, so copy its databases first if you want a way back. The order of installation of 0.1.259 still holds.

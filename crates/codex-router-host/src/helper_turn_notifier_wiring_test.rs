@@ -25,9 +25,20 @@ impl HelperTurnNoticePorts for RecordingPorts {
             machine_id: "019f0000-0000-7000-8000-000000000001".parse().unwrap(),
             session_id: "lead-1".parse().unwrap(),
         };
+        let observe_target = collaboration_protocol::SessionRef {
+            endpoint: collaboration_protocol::EndpointRef {
+                service_id: "019f0000-0000-7000-8000-000000000099"
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+                endpoint_id: "claude-local".to_owned().try_into().unwrap(),
+            },
+            session_id: session_id.to_owned().try_into().unwrap(),
+        };
         Box::pin(async move {
             HelperParentResolution::Resolved {
                 helper,
+                observe_target,
                 parent: HelperParentLookup::Session(parent),
             }
         })

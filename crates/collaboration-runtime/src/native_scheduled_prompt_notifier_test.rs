@@ -124,9 +124,20 @@ impl HelperTurnNoticePorts for RecordingPorts {
             machine_id: "019f0000-0000-7000-8000-000000000001".parse().unwrap(),
             session_id: "lead-session".parse().unwrap(),
         };
+        let observe_target = collaboration_protocol::SessionRef {
+            endpoint: collaboration_protocol::EndpointRef {
+                service_id: "019f0000-0000-7000-8000-000000000099"
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+                endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+            },
+            session_id: session_id.to_owned().try_into().unwrap(),
+        };
         Box::pin(async move {
             HelperParentResolution::Resolved {
                 helper,
+                observe_target,
                 parent: HelperParentLookup::Session(parent),
             }
         })
@@ -200,12 +211,12 @@ async fn scheduled_codex_run_reports_start_and_end_to_helper_turn_notifier() {
 #[tokio::test]
 async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_router_stop() {
     // 1. Interrupted scheduled turn -> "was stopped".
-    // 2. Approval needed -> "ended its turn: it needed an approval that nobody could give".
+    // 2. Approval/question needed -> "ended its turn: it needed an answer or an approval that nobody could give".
     for (case, expected_phrase) in [
         ("stopped", "was stopped"),
         (
             "approval",
-            "ended its turn: it needed an approval that nobody could give",
+            "ended its turn: it needed an answer or an approval that nobody could give",
         ),
     ] {
         let ports = Arc::new(RecordingPorts {

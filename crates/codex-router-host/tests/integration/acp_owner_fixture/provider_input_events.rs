@@ -585,9 +585,20 @@ async fn steer_started_turn_ending_on_provider_idle_notifies_parent_with_finishe
                     .expect("machine"),
                 session_id: "lead-session".parse().expect("parent session"),
             };
+            let observe_target = collaboration_protocol::SessionRef {
+                endpoint: collaboration_protocol::EndpointRef {
+                    service_id: "019f0000-0000-7000-8000-000000000099"
+                        .to_owned()
+                        .try_into()
+                        .expect("service"),
+                    endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
+                },
+                session_id: session_id.to_owned().try_into().expect("target session"),
+            };
             Box::pin(async move {
                 HelperParentResolution::Resolved {
                     helper,
+                    observe_target,
                     parent: HelperParentLookup::Session(parent),
                 }
             })
@@ -712,11 +723,22 @@ async fn steer_started_turn_ending_on_provider_idle_notifies_parent_with_finishe
         1,
         "expected exactly one notice for steered turn"
     );
+    let expected_target = serde_json::to_string(&collaboration_protocol::SessionRef {
+        endpoint: collaboration_protocol::EndpointRef {
+            service_id: "019f0000-0000-7000-8000-000000000099"
+                .to_owned()
+                .try_into()
+                .expect("service"),
+            endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
+        },
+        session_id: session_id.clone().try_into().expect("target session"),
+    })
+    .expect("target json");
     assert_eq!(
         sent[0].body.as_str(),
         format!(
-            "Router notice: your helper (session {session_id}) finished its turn. \
-             Read what it said with session_read_page, or send it the next prompt."
+            "Router notice: your helper finished its turn. \
+             Read what it said with events_observe, target {expected_target}, or send it the next prompt."
         )
     );
 }

@@ -18,6 +18,19 @@ fn session(machine_tail: u16, id: &str) -> SessionRef {
     }
 }
 
+fn observe_target(id: &str) -> collaboration_protocol::SessionRef {
+    collaboration_protocol::SessionRef {
+        endpoint: collaboration_protocol::EndpointRef {
+            service_id: "019f0000-0000-7000-8000-000000000099"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            endpoint_id: "claude-local".to_owned().try_into().unwrap(),
+        },
+        session_id: id.to_owned().try_into().unwrap(),
+    }
+}
+
 fn input(id: &str) -> InputId {
     InputId::new(id.to_owned()).unwrap()
 }
@@ -88,7 +101,7 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
         ),
         (
             HelperTurnOutcome::ApprovalUnavailable,
-            "ended its turn: it needed an approval that nobody could give",
+            "ended its turn: it needed an answer or an approval that nobody could give",
         ),
         (
             HelperTurnOutcome::RouterStopped,
@@ -96,25 +109,49 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
         ),
     ];
 
+    let target = observe_target("helper-1");
+    let target_json = serde_json::to_string(&target).unwrap();
     for (outcome, expected_phrase) in cases {
         assert_eq!(outcome_phrase(&outcome), expected_phrase);
-        let with_title = format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &outcome);
+        let with_title =
+            format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &target, &outcome)
+                .unwrap();
         assert_eq!(
             with_title,
             format!(
-                "Router notice: your helper \"Code Reviewer\" (session helper-1) {expected_phrase}. Read what it said with session_read_page, or send it the next prompt."
+                "Router notice: your helper \"Code Reviewer\" {expected_phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
             )
         );
         assert!(!with_title.contains('\n'));
     }
 
-    let without_title = format_helper_turn_notice(None, "helper-1", &normal_end());
+    let without_title =
+        format_helper_turn_notice(None, "helper-1", &target, &normal_end()).unwrap();
     assert_eq!(
         without_title,
-        "Router notice: your helper (session helper-1) finished its turn. Read what it said with session_read_page, or send it the next prompt."
+        format!(
+            "Router notice: your helper finished its turn. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+        )
     );
-    let blank_title = format_helper_turn_notice(Some("  \n\t "), "helper-1", &normal_end());
+    let blank_title =
+        format_helper_turn_notice(Some("  \n\t "), "helper-1", &target, &normal_end()).unwrap();
     assert_eq!(blank_title, without_title);
+
+    // When the message session id differs from the observe target's session id, it appears once
+    // more in the prose as `(session <id>)`.
+    let differing = format_helper_turn_notice(
+        Some("Code Reviewer"),
+        "central-id-1",
+        &target,
+        &normal_end(),
+    )
+    .unwrap();
+    assert_eq!(
+        differing,
+        format!(
+            "Router notice: your helper \"Code Reviewer\" (session central-id-1) finished its turn. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+        )
+    );
 }
 
 #[test]
@@ -284,14 +321,22 @@ fn person_none_or_self_parent_sends_nothing_and_same_turn_gives_same_id() {
         started_at_ms: START_MS,
     };
 
+    let target = observe_target("helper-1");
     assert_eq!(
-        decide_notice(&candidate, &helper, HelperParentLookup::NoneOrPerson, None),
+        decide_notice(
+            &candidate,
+            &helper,
+            &target,
+            HelperParentLookup::NoneOrPerson,
+            None
+        ),
         HelperNoticeDecision::Skip
     );
     assert_eq!(
         decide_notice(
             &candidate,
             &helper,
+            &target,
             HelperParentLookup::Session(helper.clone()),
             None
         ),
@@ -301,6 +346,7 @@ fn person_none_or_self_parent_sends_nothing_and_same_turn_gives_same_id() {
         decide_notice(
             &candidate,
             &helper,
+            &target,
             HelperParentLookup::Unreadable("store offline".to_owned()),
             None
         ),
@@ -312,12 +358,14 @@ fn person_none_or_self_parent_sends_nothing_and_same_turn_gives_same_id() {
     let first = decide_notice(
         &candidate,
         &helper,
+        &target,
         HelperParentLookup::Session(parent.clone()),
         Some("Worker"),
     );
     let second = decide_notice(
         &candidate,
         &helper,
+        &target,
         HelperParentLookup::Session(parent.clone()),
         Some("Worker"),
     );
@@ -407,12 +455,14 @@ fn clean_stop_repair_and_normal_end_share_exact_start_time_request_id_and_skip_q
         })
         .expect("normal end emits candidate");
 
+    let target = observe_target("h1");
     let ids: Vec<_> = [&stopped.candidates[0], &repaired, &ended]
         .into_iter()
         .map(|candidate| {
             let HelperNoticeDecision::Send(write) = decide_notice(
                 candidate,
                 &helper,
+                &target,
                 HelperParentLookup::Session(parent.clone()),
                 None,
             ) else {
@@ -446,6 +496,7 @@ fn two_level_helpers_notify_each_parent_of_its_own_helper_only() {
     let decision_b = decide_notice(
         &candidate_b,
         &helper_b,
+        &observe_target("helper-b"),
         HelperParentLookup::Session(helper_a.clone()),
         Some("Sub-helper B"),
     );
@@ -465,6 +516,7 @@ fn two_level_helpers_notify_each_parent_of_its_own_helper_only() {
     let decision_a = decide_notice(
         &candidate_a,
         &helper_a,
+        &observe_target("helper-a"),
         HelperParentLookup::Session(lead_l.clone()),
         Some("Helper A"),
     );
@@ -484,6 +536,7 @@ fn two_level_helpers_notify_each_parent_of_its_own_helper_only() {
         decide_notice(
             &candidate_l,
             &lead_l,
+            &observe_target("lead-l"),
             HelperParentLookup::NoneOrPerson,
             None
         ),
@@ -539,6 +592,7 @@ fn unknown_stop_reasons_cover_provider_idle_next_turn_and_unrecognized_code() {
         decide_notice(
             &next_turn_candidate,
             &helper,
+            &observe_target("helper-1"),
             HelperParentLookup::Session(parent),
             None,
         ),

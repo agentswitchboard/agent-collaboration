@@ -24,6 +24,19 @@ fn session(id: &str) -> SessionRef {
     }
 }
 
+fn observe_target(id: &str) -> collaboration_protocol::SessionRef {
+    collaboration_protocol::SessionRef {
+        endpoint: collaboration_protocol::EndpointRef {
+            service_id: "019f0000-0000-7000-8000-000000000099"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            endpoint_id: "claude-local".to_owned().try_into().unwrap(),
+        },
+        session_id: id.to_owned().try_into().unwrap(),
+    }
+}
+
 struct MockPorts {
     parent: HelperParentResolution,
     title: Option<String>,
@@ -124,6 +137,7 @@ impl HelperTurnNoticePorts for GatedPorts {
             }
             HelperParentResolution::Resolved {
                 helper: session(&session_id),
+                observe_target: observe_target(&session_id),
                 parent: HelperParentLookup::Session(session("lead-shared")),
             }
         })
@@ -196,6 +210,7 @@ async fn worker_sends_one_notice_for_real_and_restarted_turns_and_skips_quiet_tu
     let ports = Arc::new(MockPorts {
         parent: HelperParentResolution::Resolved {
             helper: session("helper-a"),
+            observe_target: observe_target("helper-a"),
             parent: HelperParentLookup::Session(session("lead-a")),
         },
         title: Some("Investigator".to_owned()),
@@ -248,6 +263,7 @@ async fn router_stop_works_off_queued_turns_notifies_open_non_quiet_turns_and_ig
     let ports = Arc::new(MockPorts {
         parent: HelperParentResolution::Resolved {
             helper: session("helper-a"),
+            observe_target: observe_target("helper-a"),
             parent: HelperParentLookup::Session(session("lead-a")),
         },
         title: None,
@@ -659,5 +675,127 @@ async fn check_held_session_history(
                 "out-of-order or wrong notice for {name}: expected {phrase:?} in {body:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn panicking_notice_task_does_not_silence_helper_or_clean_stop() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct PanicOncePorts {
+        panicked: AtomicBool,
+        sent: Mutex<Vec<(HelperTurnNoticeWrite, bool)>>,
+        sent_count: watch::Sender<usize>,
+    }
+
+    impl HelperTurnNoticePorts for PanicOncePorts {
+        fn resolve_parent<'call>(
+            &'call self,
+            session_id: &'call str,
+            _stopping: bool,
+        ) -> NotifierFuture<'call, HelperParentResolution> {
+            let session_id = session_id.to_owned();
+            Box::pin(async move {
+                assert!(
+                    self.panicked.swap(true, Ordering::AcqRel),
+                    "injected first-notice panic for {session_id}"
+                );
+                HelperParentResolution::Resolved {
+                    helper: session(&session_id),
+                    observe_target: observe_target(&session_id),
+                    parent: HelperParentLookup::Session(session("lead-shared")),
+                }
+            })
+        }
+
+        fn helper_title<'call>(
+            &'call self,
+            _session_id: &'call str,
+        ) -> NotifierFuture<'call, Option<String>> {
+            Box::pin(async { None })
+        }
+
+        fn send_notice<'call>(
+            &'call self,
+            write: HelperTurnNoticeWrite,
+            stopping: bool,
+        ) -> NotifierFuture<'call, Result<(), String>> {
+            self.sent.lock().unwrap().push((write, stopping));
+            self.sent_count.send_modify(|count| *count += 1);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    // 1. Live path: first notice panics; second notice for the SAME helper still goes out.
+    {
+        let (sent_count, _) = watch::channel(0);
+        let ports = Arc::new(PanicOncePorts {
+            panicked: AtomicBool::new(false),
+            sent: Mutex::new(Vec::new()),
+            sent_count,
+        });
+        let (notifier, task) = HelperTurnNotifier::pair(ports.clone());
+        let worker = tokio::spawn(task.run());
+
+        observe_finished_turn(
+            &notifier,
+            "helper-a",
+            "t-panic",
+            end_turn_normal(),
+            START_MS,
+        );
+        observe_finished_turn(
+            &notifier,
+            "helper-a",
+            "t-after-panic",
+            end_turn_cancelled(),
+            START_MS + 20,
+        );
+        let _ = ports
+            .sent_count
+            .subscribe()
+            .wait_for(|count| *count >= 1)
+            .await;
+
+        notifier.stop_for_router_shutdown();
+        worker.await.unwrap();
+
+        let sent = ports.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].0.body.as_str().contains("was stopped"));
+    }
+
+    // 2. Clean-stop drain path: first notice panics while a clean-stop open turn is queued behind it.
+    {
+        let (sent_count, _) = watch::channel(0);
+        let ports = Arc::new(PanicOncePorts {
+            panicked: AtomicBool::new(false),
+            sent: Mutex::new(Vec::new()),
+            sent_count,
+        });
+        let (notifier, task) = HelperTurnNotifier::pair(ports.clone());
+        let worker = tokio::spawn(task.run());
+
+        observe_finished_turn(
+            &notifier,
+            "helper-a",
+            "t-panic",
+            end_turn_normal(),
+            START_MS,
+        );
+        observe_open_turn(&notifier, "helper-a", "t-open-on-stop", START_MS + 20);
+        notifier.stop_for_router_shutdown();
+        worker.await.unwrap();
+
+        let sent = ports.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1, "clean-stop notice must observe stopping=true");
+        assert!(
+            sent[0]
+                .0
+                .body
+                .as_str()
+                .contains("was cut off because the Router stopped")
+        );
     }
 }

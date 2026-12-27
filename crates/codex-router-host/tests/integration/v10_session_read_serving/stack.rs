@@ -474,32 +474,43 @@ impl V10Stack {
         providers: Vec<codex_router_host::ExternalProviderStartup>,
         clock: Arc<dyn RuntimeClock>,
     ) {
-        let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
-            CollaborationRuntimeInputs {
-                mcp_stdio_bridge: None,
-                directory: self.collaboration.clone(),
-                codex_home: self.router_root.join("codex"),
-                backend_socket: self.router_root.join("b.sock"),
-                mcp_bind: self.mcp_bind,
-                native_schema: None,
-                peer_registry_directory: Some(self.router_root.join("peers")),
-                remote_control_server_name: None,
-                owner_human_id: Some(self.owner_human.clone()),
-            },
-            // A Host always serves its configured providers; one that cannot start still
-            // publishes its endpoint, as remote access requires.
-            providers,
-            MessageSystemTestStart {
-                router_root: self.router_root.clone(),
-                message_system: fixture,
-                local_owner_proofs: self.proofs.verifier(),
-                tailscale: self.tailscale.clone(),
-                session_key_custody: Some(self.session_key_custody.clone()),
-            },
-            clock,
-        )
-        .await
-        .expect("runtime");
+        let inputs = CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
+            directory: self.collaboration.clone(),
+            codex_home: self.router_root.join("codex"),
+            backend_socket: self.router_root.join("b.sock"),
+            mcp_bind: self.mcp_bind,
+            native_schema: None,
+            peer_registry_directory: Some(self.router_root.join("peers")),
+            remote_control_server_name: None,
+            owner_human_id: Some(self.owner_human.clone()),
+        };
+        let message_start = MessageSystemTestStart {
+            router_root: self.router_root.clone(),
+            message_system: fixture,
+            local_owner_proofs: self.proofs.verifier(),
+            tailscale: self.tailscale.clone(),
+            session_key_custody: Some(self.session_key_custody.clone()),
+        };
+        let runtime = if self.real_recipients {
+            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
+                inputs,
+                providers,
+                message_start,
+                clock,
+            )
+            .await
+            .expect("authenticated runtime")
+        } else {
+            CollaborationRuntime::runtime_test_start_with_message_system(
+                inputs,
+                providers,
+                message_start,
+                clock,
+            )
+            .await
+            .expect("runtime")
+        };
         self.runtime = Some(runtime);
     }
 
@@ -530,6 +541,12 @@ impl V10Stack {
                 &mut binding.launch.environment,
             )
             .expect("test-owned global Claude executable");
+            if self.real_recipients {
+                binding
+                    .launch
+                    .environment
+                    .push(("BEHAVIOR_MCP_HTTP".to_owned(), "1".to_owned()));
+            }
             providers.push(codex_router_host::ExternalProviderStartup::Launch(binding));
         }
         providers

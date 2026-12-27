@@ -20,10 +20,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::live_session::{prompt, submit_prompt};
 use support::{
-    DELIVERY_POLL_ATTEMPTS, cut_off_notice, message_address, move_clock, prompts_sent_to_session,
-    read_direct_inbox_bodies, restart_and_inspect, start_runtime_and_inspect,
-    start_stack_with_parent_and_helper, step_mark_expecting_flush, step_minute_marks,
-    wait_for_direct_inbox_nonempty, wait_for_open_helper_turn,
+    DELIVERY_POLL_ATTEMPTS, call_served_observe_as_parent, cut_off_notice, finished_notice,
+    message_address, move_clock, parent_session_authorization, parse_notice_observe_call,
+    prompts_sent_to_session, read_direct_inbox_bodies, restart_and_inspect,
+    start_runtime_and_inspect, start_stack_with_parent_and_helper, step_mark_expecting_flush,
+    step_minute_marks, wait_for_direct_inbox_nonempty, wait_for_open_helper_turn,
 };
 
 /// Joined Host, injected clock (`DESIGN-2.md` §10):
@@ -55,14 +56,29 @@ async fn helper_turn_end_notifies_parent_once_without_waking_helper_while_ordina
     let _ = step_minute_marks(&mut stack, 9).await;
 
     let parent_inbox = wait_for_direct_inbox_nonempty(&stack, &parent).await;
-    let expected_notice = format!(
-        "Router notice: your helper (session {helper_id}) finished its turn. \
-         Read what it said with session_read_page, or send it the next prompt."
-    );
+    let expected_notice = finished_notice(&helper);
     assert_eq!(
         parent_inbox,
         vec![expected_notice],
         "parent must receive exactly one helper turn-ended notice across 10 minute marks"
+    );
+
+    // Call the served MCP tool named in the notice with the exact `target` JSON parsed from the
+    // notice, authenticated as the parent session, and verify it reads the helper's words.
+    let (tool_name, observe_target) = parse_notice_observe_call(&parent_inbox[0]);
+    assert_eq!(tool_name, "events_observe");
+    let parent_auth = parent_session_authorization(stack.live_agent_receipt());
+    let observed =
+        call_served_observe_as_parent(&stack, tool_name, observe_target, &parent_auth).await;
+    let structured = &observed["result"]["structuredContent"];
+    assert_eq!(
+        structured["attached"], true,
+        "parent session must attach to helper via notice target: {observed}"
+    );
+    let events_serialized = structured["events"].to_string();
+    assert!(
+        events_serialized.contains("before") && events_serialized.contains("after"),
+        "events_observe with the notice's exact target must return the helper's words: {observed}"
     );
 
     let helper_prompts_after_silent =
@@ -181,7 +197,7 @@ async fn restart_closes_open_helper_turn_once_and_second_restart_sends_no_duplic
     step_mark_expecting_flush(&mut stack).await;
     let _ = step_minute_marks(&mut stack, 2).await;
 
-    let expected_notice = cut_off_notice(&helper_id);
+    let expected_notice = cut_off_notice(&helper);
     let inbox_after_first_restart = wait_for_direct_inbox_nonempty(&stack, &parent).await;
     assert_eq!(
         inbox_after_first_restart,
@@ -211,7 +227,7 @@ async fn restart_closes_open_helper_turn_once_and_second_restart_sends_no_duplic
 #[tokio::test]
 async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_and_second_start_adds_none()
  {
-    let (mut stack, parent, helper, helper_id) = start_stack_with_parent_and_helper(
+    let (mut stack, parent, helper, _helper_id) = start_stack_with_parent_and_helper(
         "019f0000-0000-7000-8000-00000000e301",
         "019f0000-0000-7000-8000-00000000e302",
     )
@@ -235,7 +251,7 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
     step_mark_expecting_flush(&mut stack).await;
     let _ = step_minute_marks(&mut stack, 2).await;
 
-    let expected_notice = cut_off_notice(&helper_id);
+    let expected_notice = cut_off_notice(&helper);
     let inbox_after_first = wait_for_direct_inbox_nonempty(&stack, &parent).await;
     assert_eq!(
         inbox_after_first,
@@ -264,7 +280,7 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
 /// still exactly one notice.
 #[tokio::test]
 async fn clean_stop_with_unsaved_end_and_startup_repair_still_sends_exactly_one_notice() {
-    let (mut stack, parent, helper, helper_id) = start_stack_with_parent_and_helper(
+    let (mut stack, parent, helper, _helper_id) = start_stack_with_parent_and_helper(
         "019f0000-0000-7000-8000-00000000e401",
         "019f0000-0000-7000-8000-00000000e402",
     )
@@ -312,7 +328,7 @@ async fn clean_stop_with_unsaved_end_and_startup_repair_still_sends_exactly_one_
     step_mark_expecting_flush(&mut stack).await;
     let _ = step_minute_marks(&mut stack, 2).await;
 
-    let expected_notice = cut_off_notice(&helper_id);
+    let expected_notice = cut_off_notice(&helper);
     let inbox = wait_for_direct_inbox_nonempty(&stack, &parent).await;
     assert_eq!(
         inbox,

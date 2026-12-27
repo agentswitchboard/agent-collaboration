@@ -112,6 +112,87 @@ where
     Ok(ResolvedDelegateParent::Session(parent))
 }
 
+/// Local-Mac delegate parent lookup paired with the helper's `provider_session_target`.
+///
+/// `ProviderOperationStore::delegate_parent` returns `RemoteCentralSession(central_id)` whenever
+/// `parent_central_session_id` is recorded, which includes enrolled local Leads on this Mac as
+/// well as remote Leads on another Mac (`provider_session_registration_store.rs`). Looking up
+/// `central_id` in this Mac's `credentials.sqlite` resolves a local Lead on this Mac (`Some(row)`
+/// on `machine`) and distinguishes a Lead on another Mac (`None` or another machine) without
+/// reporting a generic lookup failure.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LocalDelegateParentWithTarget {
+    LocalSession {
+        observe_target: ProviderRef,
+        parent: SessionRef,
+    },
+    RemoteParentOnAnotherMac,
+    HumanOrNoneOrSelf,
+}
+
+pub(crate) async fn resolve_local_delegate_parent_with_target(
+    store: &Mutex<ProviderOperationStore>,
+    service_id: &UuidIdentity,
+    machine: &MachineId,
+    session: &SessionRef,
+    credentials: &crate::external_provider_supervisor::NoticeCredentials,
+) -> Result<LocalDelegateParentWithTarget, DelegateParentReadError> {
+    let Some(target) = provider_session_target(store, service_id, machine, session).await? else {
+        return Ok(LocalDelegateParentWithTarget::HumanOrNoneOrSelf);
+    };
+    let Some(creator) = store
+        .lock()
+        .await
+        .delegate_parent(&target)
+        .await
+        .map_err(|_| DelegateParentReadError::Store)?
+    else {
+        return Ok(LocalDelegateParentWithTarget::HumanOrNoneOrSelf);
+    };
+    let parent = match creator {
+        StoredDelegateParent::Human { .. } => {
+            return Ok(LocalDelegateParentWithTarget::HumanOrNoneOrSelf);
+        }
+        StoredDelegateParent::RemoteCentralSession(central) => {
+            let Some(credentials_store) = credentials.get() else {
+                return Err(DelegateParentReadError::RemoteLookup);
+            };
+            let row = credentials_store
+                .lock()
+                .await
+                .lookup_session_credential_by_central_id(&central)
+                .await
+                .map_err(|_| DelegateParentReadError::Store)?;
+            let Some(row) = row else {
+                return Ok(LocalDelegateParentWithTarget::RemoteParentOnAnotherMac);
+            };
+            if &row.machine_id != machine {
+                return Ok(LocalDelegateParentWithTarget::RemoteParentOnAnotherMac);
+            }
+            SessionRef {
+                machine_id: row.machine_id,
+                session_id: row.agent_session_id,
+            }
+        }
+        StoredDelegateParent::LocalSession(parent) => SessionRef {
+            machine_id: machine.clone(),
+            session_id: String::from(parent.session_id)
+                .parse()
+                .map_err(|_| DelegateParentReadError::InvalidIdentifier)?,
+        },
+    };
+    if parent == *session
+        || (parent.machine_id == *machine
+            && parent.session_id.as_str() == String::from(target.session_id.clone()))
+    {
+        return Ok(LocalDelegateParentWithTarget::HumanOrNoneOrSelf);
+    }
+    Ok(LocalDelegateParentWithTarget::LocalSession {
+        observe_target: target,
+        parent,
+    })
+}
+
 /// Resolves a remote parent's `(machine_id, agent_session_id)` from the credentials store.
 pub(crate) async fn resolve_remote_parent_from_credentials(
     credentials: &crate::external_provider_supervisor::NoticeCredentials,

@@ -10,13 +10,16 @@ use super::{
 };
 use session_event_model::InputId;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::{sync::mpsc, task::JoinSet};
+use tokio::{
+    sync::mpsc,
+    task::{Id as TaskId, JoinError, JoinSet},
+};
 use tokio_util::sync::CancellationToken;
 
 enum NotifierCommand {
@@ -156,19 +159,19 @@ impl HelperTurnNotifierTask {
         let mut active_sessions: BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>> =
             BTreeMap::new();
         let mut in_flight: JoinSet<String> = JoinSet::new();
+        let mut in_flight_meta: HashMap<TaskId, (String, String)> = HashMap::new();
 
         loop {
             tokio::select! {
-                Some(completed) = in_flight.join_next(), if !in_flight.is_empty() => {
-                    if let Ok(session_id) = completed {
-                        start_next_for_session(
-                            &mut active_sessions,
-                            &mut in_flight,
-                            &self.ports,
-                            &self.closed,
-                            &session_id,
-                        );
-                    }
+                Some(completed) = in_flight.join_next_with_id(), if !in_flight.is_empty() => {
+                    handle_completed_task(
+                        completed,
+                        &mut active_sessions,
+                        &mut in_flight,
+                        &mut in_flight_meta,
+                        &self.ports,
+                        &self.closed,
+                    );
                 }
                 command = self.commands.recv() => {
                     match command {
@@ -186,6 +189,7 @@ impl HelperTurnNotifierTask {
                             enqueue_or_spawn(
                                 &mut active_sessions,
                                 &mut in_flight,
+                                &mut in_flight_meta,
                                 &self.ports,
                                 &self.closed,
                                 candidate,
@@ -205,6 +209,7 @@ impl HelperTurnNotifierTask {
                                 enqueue_or_spawn(
                                     &mut active_sessions,
                                     &mut in_flight,
+                                    &mut in_flight_meta,
                                     &self.ports,
                                     &self.closed,
                                     candidate,
@@ -219,13 +224,54 @@ impl HelperTurnNotifierTask {
             }
         }
 
-        while let Some(completed) = in_flight.join_next().await {
-            if let Ok(session_id) = completed {
+        while let Some(completed) = in_flight.join_next_with_id().await {
+            handle_completed_task(
+                completed,
+                &mut active_sessions,
+                &mut in_flight,
+                &mut in_flight_meta,
+                &self.ports,
+                &self.closed,
+            );
+        }
+    }
+}
+
+fn handle_completed_task(
+    completed: Result<(TaskId, String), JoinError>,
+    active_sessions: &mut BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>>,
+    in_flight: &mut JoinSet<String>,
+    in_flight_meta: &mut HashMap<TaskId, (String, String)>,
+    ports: &Arc<dyn HelperTurnNoticePorts>,
+    closed: &Arc<AtomicBool>,
+) {
+    match completed {
+        Ok((id, session_id)) => {
+            in_flight_meta.remove(&id);
+            start_next_for_session(
+                active_sessions,
+                in_flight,
+                in_flight_meta,
+                ports,
+                closed,
+                &session_id,
+            );
+        }
+        Err(error) => {
+            let id = error.id();
+            if let Some((session_id, turn_id)) = in_flight_meta.remove(&id) {
+                tracing::warn!(
+                    helper_session = %session_id,
+                    %turn_id,
+                    %error,
+                    "helper turn-ended notice task failed; continuing with queued notices for this helper"
+                );
                 start_next_for_session(
-                    &mut active_sessions,
-                    &mut in_flight,
-                    &self.ports,
-                    &self.closed,
+                    active_sessions,
+                    in_flight,
+                    in_flight_meta,
+                    ports,
+                    closed,
                     &session_id,
                 );
             }
@@ -236,6 +282,7 @@ impl HelperTurnNotifierTask {
 fn enqueue_or_spawn(
     active_sessions: &mut BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>>,
     in_flight: &mut JoinSet<String>,
+    in_flight_meta: &mut HashMap<TaskId, (String, String)>,
     ports: &Arc<dyn HelperTurnNoticePorts>,
     closed: &Arc<AtomicBool>,
     candidate: HelperTurnEndedCandidate,
@@ -246,17 +293,20 @@ fn enqueue_or_spawn(
         return;
     }
     active_sessions.insert(candidate.session_id.clone(), VecDeque::new());
-    in_flight.spawn(dispatch_candidate(
+    let meta = (candidate.session_id.clone(), candidate.turn_id.clone());
+    let handle = in_flight.spawn(dispatch_candidate(
         Arc::clone(ports),
         Arc::clone(closed),
         candidate,
         stopping,
     ));
+    in_flight_meta.insert(handle.id(), meta);
 }
 
 fn start_next_for_session(
     active_sessions: &mut BTreeMap<String, VecDeque<(HelperTurnEndedCandidate, bool)>>,
     in_flight: &mut JoinSet<String>,
+    in_flight_meta: &mut HashMap<TaskId, (String, String)>,
     ports: &Arc<dyn HelperTurnNoticePorts>,
     closed: &Arc<AtomicBool>,
     session_id: &str,
@@ -266,12 +316,14 @@ fn start_next_for_session(
         .and_then(VecDeque::pop_front);
     match next {
         Some((candidate, stopping)) => {
-            in_flight.spawn(dispatch_candidate(
+            let meta = (candidate.session_id.clone(), candidate.turn_id.clone());
+            let handle = in_flight.spawn(dispatch_candidate(
                 Arc::clone(ports),
                 Arc::clone(closed),
                 candidate,
                 stopping,
             ));
+            in_flight_meta.insert(handle.id(), meta);
         }
         None => {
             active_sessions.remove(session_id);
@@ -287,11 +339,23 @@ async fn dispatch_candidate(
 ) -> String {
     let session_id = candidate.session_id.clone();
     let resolve_stopping = stopping || closed.load(Ordering::Acquire);
-    let (helper, parent) = match ports
+    let (helper, observe_target, parent) = match ports
         .resolve_parent(&candidate.session_id, resolve_stopping)
         .await
     {
-        HelperParentResolution::Resolved { helper, parent } => (helper, parent),
+        HelperParentResolution::Resolved {
+            helper,
+            observe_target,
+            parent,
+        } => (helper, observe_target, parent),
+        HelperParentResolution::RemoteParentOnAnotherMac => {
+            tracing::warn!(
+                helper_session = %candidate.session_id,
+                turn_id = %candidate.turn_id,
+                "helper turn-ended notice skipped: the Lead is on another Mac"
+            );
+            return session_id;
+        }
         HelperParentResolution::NotApplicable => return session_id,
         HelperParentResolution::Unreadable(reason) => {
             tracing::warn!(
@@ -311,7 +375,13 @@ async fn dispatch_candidate(
     } else {
         None
     };
-    match decide_notice(&candidate, &helper, parent, title.as_deref()) {
+    match decide_notice(
+        &candidate,
+        &helper,
+        &observe_target,
+        parent,
+        title.as_deref(),
+    ) {
         HelperNoticeDecision::Skip => {}
         HelperNoticeDecision::LogUnreadableParent { reason } => {
             tracing::warn!(

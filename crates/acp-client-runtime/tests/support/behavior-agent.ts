@@ -32,6 +32,7 @@ await agent.initialize("behavior-fixture", {
   agentCapabilities: {
     loadSession: true,
     ...(lifecycleProfile ? { sessionCapabilities: { resume: {}, close: {} } } : {}),
+    ...(process.env.BEHAVIOR_MCP_HTTP === "1" ? { mcpCapabilities: { http: true } } : {}),
     promptCapabilities: {
       image: true,
       ...(workFramesProfile ? { audio: true, embeddedContext: true } : {}),

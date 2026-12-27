@@ -236,6 +236,7 @@ impl HelperTurnTracker {
 pub fn decide_notice(
     candidate: &HelperTurnEndedCandidate,
     helper: &SessionRef,
+    observe_target: &collaboration_protocol::SessionRef,
     parent: HelperParentLookup,
     title: Option<&str>,
 ) -> HelperNoticeDecision {
@@ -259,13 +260,25 @@ pub fn decide_notice(
             reason: "turn start timestamp out of UUIDv7 range".to_owned(),
         };
     };
-    let text = format_helper_turn_notice(title, helper.session_id.as_str(), &candidate.outcome);
+    let Some(text) = format_helper_turn_notice(
+        title,
+        helper.session_id.as_str(),
+        observe_target,
+        &candidate.outcome,
+    ) else {
+        return HelperNoticeDecision::LogUnreadableParent {
+            reason: "could not serialize helper observe target".to_owned(),
+        };
+    };
     let body = PostText::try_from(text).or_else(|_| {
-        PostText::try_from(format_helper_turn_notice(
+        let fallback = format_helper_turn_notice(
             None,
             helper.session_id.as_str(),
+            observe_target,
             &candidate.outcome,
-        ))
+        )
+        .unwrap_or_default();
+        PostText::try_from(fallback)
     });
     let Ok(body) = body else {
         return HelperNoticeDecision::LogUnreadableParent {
@@ -311,23 +324,32 @@ pub fn helper_turn_request_id(
         .ok()
 }
 
-/// Exact single-paragraph wording for a helper turn-ended notice.
+/// Exact single-paragraph wording for a helper turn-ended notice (`CHANGE-5.md` §1).
+///
+/// The `events_observe` target JSON is serialized with Serde from `observe_target`; the helper
+/// session id appears once more in the prose (`(session <id>)`) only if `helper_session_id`
+/// differs from `observe_target.session_id`.
 #[must_use]
 pub fn format_helper_turn_notice(
     title: Option<&str>,
     helper_session_id: &str,
+    observe_target: &collaboration_protocol::SessionRef,
     outcome: &HelperTurnOutcome,
-) -> String {
+) -> Option<String> {
+    let target_json = serde_json::to_string(observe_target).ok()?;
+    let target_session_id = String::from(observe_target.session_id.clone());
+    let extra_session = (helper_session_id != target_session_id).then_some(helper_session_id);
     let phrase = outcome_phrase(outcome);
     let cleaned_title = title.and_then(clean_inline_title);
-    match cleaned_title {
-        Some(title) => format!(
-            "Router notice: your helper \"{title}\" (session {helper_session_id}) {phrase}. Read what it said with session_read_page, or send it the next prompt."
-        ),
-        None => format!(
-            "Router notice: your helper (session {helper_session_id}) {phrase}. Read what it said with session_read_page, or send it the next prompt."
-        ),
-    }
+    let subject = match (cleaned_title, extra_session) {
+        (Some(title), Some(id)) => format!("your helper \"{title}\" (session {id})"),
+        (Some(title), None) => format!("your helper \"{title}\""),
+        (None, Some(id)) => format!("your helper (session {id})"),
+        (None, None) => "your helper".to_owned(),
+    };
+    Some(format!(
+        "Router notice: {subject} {phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+    ))
 }
 
 /// Human phrase for each turn end outcome (`DESIGN-2.md` §9, `CHANGE-1.md` §2).
@@ -373,9 +395,9 @@ pub fn outcome_phrase(outcome: &HelperTurnOutcome) -> Cow<'static, str> {
                 Cow::Borrowed("lost its turn: the Router could not see how it ended")
             }
         },
-        HelperTurnOutcome::ApprovalUnavailable => {
-            Cow::Borrowed("ended its turn: it needed an approval that nobody could give")
-        }
+        HelperTurnOutcome::ApprovalUnavailable => Cow::Borrowed(
+            "ended its turn: it needed an answer or an approval that nobody could give",
+        ),
         HelperTurnOutcome::RouterStopped => Cow::Borrowed("was cut off because the Router stopped"),
     }
 }
