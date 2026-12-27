@@ -130,6 +130,13 @@ impl ApprovalDeliveryTransport for BackpressureTransport {
         self.current_socket()
     }
 
+    fn rounds_for_machine(
+        &self,
+        _machine: &ValidatedMachineConnection,
+    ) -> Option<Arc<SocketApprovalRounds>> {
+        self.current_socket()
+    }
+
     fn wait_for_retry(&self) -> LinkCallCompletion {
         Box::pin(async {})
     }
@@ -326,37 +333,29 @@ async fn held_notice_round_caps_queued_endings_to_one_page_and_delivers_all_200_
     let ending_task =
         tokio::spawn(delivery.recover_round(machine.clone(), Some(run.clone()), false));
 
-    for _ in 0..512 {
-        if socket.current_held_endings() == 8 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    // The second recovery caller sets `recovery_due` and returns immediately without waiting
+    // or reading page 1 while the notice round owns the socket.
+    ending_task.await.unwrap();
+    assert!(
+        socket.has_recovery_due(),
+        "recovery_due must be marked while the notice round owns the socket"
+    );
     assert_eq!(
         socket.current_held_endings(),
-        8,
-        "page 1 must be queued in the active round owner while the notice round is held open"
+        0,
+        "no endings may be read into memory while the notice round is still active"
     );
-    // Give the recovery task extra scheduling turns to prove it stays blocked and never reads page 2.
-    for _ in 0..64 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(
-        socket.current_held_endings(),
-        8,
-        "recovery must not read page 2 while page 1 is still queued behind the notice round"
-    );
-    assert_eq!(socket.peak_held_endings(), 8);
+    assert_eq!(socket.peak_recovery_runs(), 1);
 
     transport.release_notices.notify_one();
     notice_task.await.unwrap();
-    ending_task.await.unwrap();
 
     assert!(
         socket.peak_held_endings() <= 8,
         "round owner held {} endings, exceeding one page of 8",
         socket.peak_held_endings()
     );
+    assert_eq!(socket.peak_recovery_runs(), 1);
     let delivered = transport.delivered_endings();
     assert_eq!(delivered.len(), TOTAL);
     let unique: BTreeSet<_> = delivered.iter().cloned().collect();
@@ -400,25 +399,18 @@ async fn socket_lost_while_waiting_behind_notice_round_stops_without_reading_nex
         Some(run.clone()),
         false,
     ));
+    ending_task.await.unwrap();
+    assert!(first_socket.has_recovery_due());
+    assert_eq!(first_socket.current_held_endings(), 0);
+    assert_eq!(first_socket.peak_recovery_runs(), 1);
 
-    for _ in 0..512 {
-        if first_socket.current_held_endings() == 8 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(first_socket.current_held_endings(), 8);
-
-    // Drop the socket while recovery is waiting on its queued first page.
+    // Drop the socket while the notice round is active; the recovery_due mark dies with it.
     transport.drop_socket_and_fail_notice();
     notice_task.await.unwrap();
-    ending_task.await.unwrap();
 
-    assert!(
-        first_socket.peak_held_endings() <= 8,
-        "round owner held {} endings on dropped socket",
-        first_socket.peak_held_endings()
-    );
+    assert!(!first_socket.has_recovery_due());
+    assert_eq!(first_socket.peak_held_endings(), 0);
+    assert_eq!(first_socket.peak_recovery_runs(), 1);
     assert!(
         transport.delivered_endings().is_empty(),
         "no endings should be delivered after socket loss"
@@ -436,6 +428,7 @@ async fn socket_lost_while_waiting_behind_notice_round_stops_without_reading_nex
         .recover_round(machine.clone(), Some(run.clone()), false)
         .await;
     assert!(second_socket.peak_held_endings() <= 8);
+    assert_eq!(second_socket.peak_recovery_runs(), 1);
     let delivered = transport.delivered_endings();
     assert_eq!(delivered.len(), TOTAL);
     let unique: BTreeSet<_> = delivered.iter().cloned().collect();
@@ -470,6 +463,7 @@ async fn combined_recovery_delivers_notices_in_first_round_before_later_ending_p
         .await;
 
     assert!(socket.peak_held_endings() <= 8);
+    assert_eq!(socket.peak_recovery_runs(), 1);
     let events = transport.events();
     let first_round_notices = events
         .iter()

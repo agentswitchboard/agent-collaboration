@@ -7,10 +7,7 @@ use central_link_protocol::{
 use fleet_approvals::{CommittedApprovalNotice, CommittedApprovalOffer};
 use std::{
     collections::{HashMap, HashSet},
-    future::Future,
-    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    task::{Context, Poll, Waker},
 };
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
@@ -241,10 +238,6 @@ impl Round {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
     pub(crate) fn first(&self) -> Option<&(Offer, ApprovalTry)> {
         self.items.first()
     }
@@ -262,66 +255,33 @@ impl Round {
             .filter(|(offer, _)| matches!(offer, Offer::Ending(_)))
             .count()
     }
+}
+
+/// Recovery work requested for a physical socket (merged into the single `recovery_due` mark).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RecoveryDemand {
+    pub(crate) run: Option<RouterRunId>,
+    pub(crate) notices: bool,
+}
+
+impl RecoveryDemand {
+    pub(crate) fn new(run: Option<RouterRunId>, notices: bool) -> Self {
+        Self { run, notices }
+    }
 
     fn merge(&mut self, other: Self) {
-        for (offer, attempt) in other.items {
-            self.push(offer, attempt);
+        if let Some(run) = other.run {
+            self.run = Some(run);
         }
+        self.notices |= other.notices;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.run.is_none() && !self.notices
     }
 }
 
-#[derive(Default)]
-struct RoundSignalState {
-    done: bool,
-    wakers: Vec<Waker>,
-}
-
-#[derive(Clone, Default)]
-struct RoundSignal(Arc<Mutex<RoundSignalState>>);
-
-impl RoundSignal {
-    fn finish(&self) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.done {
-            return;
-        }
-        state.done = true;
-        let wakers = std::mem::take(&mut state.wakers);
-        drop(state);
-        for waker in wakers {
-            waker.wake();
-        }
-    }
-
-    fn waiter(&self) -> RoundWait {
-        RoundWait(self.0.clone())
-    }
-}
-
-/// Resolves when the round holding a queued submission completes or its owner drops.
-pub(crate) struct RoundWait(Arc<Mutex<RoundSignalState>>);
-
-impl Future for RoundWait {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.done {
-            return Poll::Ready(());
-        }
-        if !state.wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
-            state.wakers.push(cx.waker().clone());
-        }
-        Poll::Pending
-    }
-}
-
-pub(crate) enum RoundSubmission {
-    Owned(RoundOwner, Round),
-    Queued(RoundWait),
-}
-
-/// None is idle. While owned, concurrent submissions share the one following round.
+/// One physical socket owns at most one active recovery run and one `recovery_due` mark.
 #[derive(Default)]
 pub struct SocketApprovalRounds {
     state: Mutex<SocketActivity>,
@@ -331,10 +291,16 @@ pub struct SocketApprovalRounds {
 #[derive(Default)]
 struct SocketActivity {
     live: Vec<MacCallDeliveryKey>,
+    recovery_run: bool,
+    recovery_due: Option<RecoveryDemand>,
     recovery: Option<ActiveRound>,
     renewal: Option<PendingRenewal>,
     #[cfg(test)]
     peak_held_endings: usize,
+    #[cfg(test)]
+    active_recovery_runs: usize,
+    #[cfg(test)]
+    peak_recovery_runs: usize,
 }
 
 struct PendingRenewal {
@@ -344,18 +310,31 @@ struct PendingRenewal {
 
 impl SocketActivity {
     fn wake_if_idle(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
-        if self.recovery.is_none() && self.renewal.as_ref()?.prior.is_empty() {
+        if !self.recovery_run && self.recovery.is_none() && self.renewal.as_ref()?.prior.is_empty()
+        {
             self.renewal.take().map(|renewal| renewal.wake)
         } else {
             None
         }
     }
 
+    fn record_due(&mut self, demand: RecoveryDemand) {
+        if demand.is_empty() {
+            return;
+        }
+        if let Some(existing) = &mut self.recovery_due {
+            existing.merge(demand);
+        } else {
+            self.recovery_due = Some(demand);
+        }
+    }
+
     #[cfg(test)]
     fn record_peak(&mut self) {
-        let held = self.recovery.as_ref().map_or(0, |active| {
-            active.active_endings + active.following.ending_count()
-        });
+        let held = self
+            .recovery
+            .as_ref()
+            .map_or(0, |active| active.active_endings);
         self.peak_held_endings = self.peak_held_endings.max(held);
     }
 }
@@ -381,24 +360,14 @@ struct ActiveRound {
     keys: HashSet<RoundKey>,
     #[cfg(test)]
     active_endings: usize,
-    current_done: RoundSignal,
-    following: Round,
-    following_done: RoundSignal,
 }
 
 impl ActiveRound {
     fn started(round: &Round) -> Self {
-        Self::with_signal(round, RoundSignal::default())
-    }
-
-    fn with_signal(round: &Round, current_done: RoundSignal) -> Self {
         Self {
             keys: round.positions.keys().cloned().collect(),
             #[cfg(test)]
             active_endings: round.ending_count(),
-            current_done,
-            following: Round::default(),
-            following_done: RoundSignal::default(),
         }
     }
 }
@@ -412,7 +381,7 @@ impl SocketApprovalRounds {
     /// takes a fresh ledger snapshot only after the offers have finished.
     pub fn defer_renewal(&self, wake: impl FnOnce() + Send + 'static) -> bool {
         let mut pending = self.pending();
-        if pending.recovery.is_none() && pending.live.is_empty() {
+        if !pending.recovery_run && pending.recovery.is_none() && pending.live.is_empty() {
             return false;
         }
         // New traffic after this event must not keep postponing the read.
@@ -421,6 +390,17 @@ impl SocketApprovalRounds {
             wake: Box::new(wake),
         });
         true
+    }
+
+    /// When a recovery run or active round is already running on this socket, record that
+    /// another recovery pass is due and return `true` immediately without waiting.
+    pub fn mark_recovery_due_if_active(&self, run: Option<RouterRunId>, notices: bool) -> bool {
+        let mut pending = self.pending();
+        if pending.recovery_run || pending.recovery.is_some() {
+            pending.record_due(RecoveryDemand::new(run, notices));
+            return true;
+        }
+        false
     }
 
     pub fn is_active(&self, key: &MacCallDeliveryKey) -> bool {
@@ -441,9 +421,20 @@ impl SocketApprovalRounds {
 
     #[cfg(test)]
     pub(crate) fn current_held_endings(&self) -> usize {
-        self.pending().recovery.as_ref().map_or(0, |active| {
-            active.active_endings + active.following.ending_count()
-        })
+        self.pending()
+            .recovery
+            .as_ref()
+            .map_or(0, |active| active.active_endings)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peak_recovery_runs(&self) -> usize {
+        self.pending().peak_recovery_runs
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_recovery_due(&self) -> bool {
+        self.pending().recovery_due.is_some()
     }
 
     /// Marks one new offer as open for as long as the returned value lives.
@@ -456,63 +447,96 @@ impl SocketApprovalRounds {
         self.notices.acquire().await
     }
 
-    pub(crate) fn submit(self: &Arc<Self>, round: Round) -> RoundSubmission {
-        let mut pending = self.pending();
-        if let Some(active) = pending.recovery.as_mut() {
-            active.following.merge(round);
-            let wait = active.following_done.waiter();
-            #[cfg(test)]
-            pending.record_peak();
-            return RoundSubmission::Queued(wait);
+    /// Claims sole ownership of the socket's recovery run, or merges `demand` into the
+    /// `recovery_due` mark and returns `None` immediately if a run or round is already active.
+    pub(crate) fn try_begin_recovery(
+        self: &Arc<Self>,
+        demand: RecoveryDemand,
+    ) -> Option<(RecoveryRunOwner, RecoveryDemand)> {
+        if demand.is_empty() {
+            return None;
         }
-        pending.recovery = Some(ActiveRound::started(&round));
+        let mut pending = self.pending();
+        if pending.recovery_run || pending.recovery.is_some() {
+            pending.record_due(demand);
+            return None;
+        }
+        pending.recovery_run = true;
+        #[cfg(test)]
+        {
+            pending.active_recovery_runs += 1;
+            pending.peak_recovery_runs =
+                pending.peak_recovery_runs.max(pending.active_recovery_runs);
+        }
+        Some((RecoveryRunOwner(Some(self.clone())), demand))
+    }
+
+    /// Marks one recovery page as active on this socket until the returned guard drops.
+    pub(crate) fn begin_round(self: &Arc<Self>, round: &Round) -> Option<RoundOwner> {
+        let mut pending = self.pending();
+        if pending.recovery.is_some() {
+            return None;
+        }
+        pending.recovery = Some(ActiveRound::started(round));
         #[cfg(test)]
         pending.record_peak();
-        RoundSubmission::Owned(RoundOwner(Some(self.clone())), round)
+        Some(RoundOwner(Some(self.clone())))
+    }
+}
+
+pub(crate) struct RecoveryRunOwner(Option<Arc<SocketApprovalRounds>>);
+
+impl RecoveryRunOwner {
+    pub(crate) fn take_due_or_finish(&mut self) -> Option<RecoveryDemand> {
+        let owner = self.0.take()?;
+        let mut pending = owner.pending();
+        if let Some(next) = pending.recovery_due.take() {
+            drop(pending);
+            self.0 = Some(owner);
+            return Some(next);
+        }
+        pending.recovery_run = false;
+        #[cfg(test)]
+        {
+            pending.active_recovery_runs = pending.active_recovery_runs.saturating_sub(1);
+        }
+        let wake = pending.wake_if_idle();
+        drop(pending);
+        if let Some(wake) = wake {
+            wake();
+        }
+        None
+    }
+}
+
+impl Drop for RecoveryRunOwner {
+    fn drop(&mut self) {
+        if let Some(owner) = self.0.take() {
+            let mut state = owner.pending();
+            state.recovery_run = false;
+            state.recovery_due = None;
+            #[cfg(test)]
+            {
+                state.active_recovery_runs = state.active_recovery_runs.saturating_sub(1);
+            }
+            let wake = state.wake_if_idle();
+            drop(state);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
     }
 }
 
 pub(crate) struct RoundOwner(Option<Arc<SocketApprovalRounds>>);
 
-impl RoundOwner {
-    pub(crate) fn next(&mut self) -> Option<Round> {
-        let owner = self.0.take()?;
-        let mut pending = owner.pending();
-        let active = pending.recovery.take()?;
-        let finished = active.current_done;
-        let next = active.following;
-        if next.is_empty() {
-            let following_done = active.following_done;
-            let wake = pending.wake_if_idle();
-            drop(pending);
-            finished.finish();
-            following_done.finish();
-            if let Some(wake) = wake {
-                wake();
-            }
-            return None;
-        }
-        pending.recovery = Some(ActiveRound::with_signal(&next, active.following_done));
-        #[cfg(test)]
-        pending.record_peak();
-        drop(pending);
-        finished.finish();
-        self.0 = Some(owner);
-        Some(next)
-    }
-}
-
 impl Drop for RoundOwner {
     fn drop(&mut self) {
         if let Some(owner) = self.0.take() {
             let mut state = owner.pending();
-            let active = state.recovery.take();
+            state.recovery = None;
             let wake = state.wake_if_idle();
             drop(state);
-            if let Some(active) = active {
-                active.current_done.finish();
-                active.following_done.finish();
-            }
             if let Some(wake) = wake {
                 wake();
             }

@@ -128,6 +128,21 @@ impl MachinePushRegistry {
         )
     }
 
+    pub(crate) fn approval_rounds_for_machine(
+        &self,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Option<std::sync::Arc<central_link_call_composition::SocketApprovalRounds>> {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sockets
+            .get(&(
+                machine.organization_id().clone(),
+                machine.machine_id().clone(),
+            ))
+            .and_then(|sockets| sockets.last())
+            .filter(|socket| &socket.enrollment == machine.enrollment_id())
+            .and_then(|socket| socket.calls.approval_rounds(None))
+    }
+
     pub(crate) fn select_delivery_socket(
         &self,
         organization: &OrganizationId,

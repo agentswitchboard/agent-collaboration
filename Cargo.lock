@@ -960,6 +960,7 @@ dependencies = [
  "fleet-signin",
  "fleet-storage-schema",
  "futures-util",
+ "hegeltest",
  "serde_json",
  "sqlx",
  "sqlx-core",

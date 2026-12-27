@@ -37,9 +37,9 @@ use workspace_ids::{ApprovalRequestId, CentralSessionId, RequestId};
 
 use crate::{
     ApprovalAlarmPublication, ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall,
-    ApprovalTransactionFailure, ApprovalTransactionFuture, ApprovalTry, CommittedApprovalApply,
-    EndingSendOutcome, NoticeAnswer, OrganizationApprovalTransactions, SelectedApprovalSocket,
-    SocketApprovalRounds,
+    ApprovalMacCallSkip, ApprovalTransactionFailure, ApprovalTransactionFuture, ApprovalTry,
+    CommittedApprovalApply, EndingSendOutcome, NoticeAnswer, OrganizationApprovalTransactions,
+    SelectedApprovalSocket, SocketApprovalRounds,
     approval_delivery::ApprovalDelivery,
     approval_dispatch::{
         ApprovalApplyingClock, ApprovalApplyingIds, ApprovalLinkApplication, HolderApplied,
@@ -141,6 +141,16 @@ impl ApprovalDeliveryTransport for PageTrackingTransport {
             .clone()
     }
 
+    fn rounds_for_machine(
+        &self,
+        _machine: &ValidatedMachineConnection,
+    ) -> Option<Arc<SocketApprovalRounds>> {
+        self.socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn wait_for_retry(&self) -> LinkCallCompletion {
         Box::pin(async {})
     }
@@ -151,7 +161,7 @@ impl ApprovalDeliveryTransport for PageTrackingTransport {
         _attempt: ApprovalTry,
     ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<NoticeAnswer>, CallFailure>> + Send>>
     {
-        Box::pin(async { Ok(ApprovalMacCall::Skipped) })
+        Box::pin(async { Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded)) })
     }
 
     fn select(
@@ -166,7 +176,9 @@ impl ApprovalDeliveryTransport for PageTrackingTransport {
         >,
     > {
         if self.dropped.load(Ordering::SeqCst) {
-            return Box::pin(async { Ok(ApprovalMacCall::Skipped) });
+            return Box::pin(async {
+                Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded))
+            });
         }
         let active = self.active_offers.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_offers_in_flight
@@ -346,6 +358,7 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
         first_socket.peak_held_endings() <= 8,
         "round owner held more than one page of endings"
     );
+    assert_eq!(first_socket.peak_recovery_runs(), 1);
 
     // Second reconnect: fresh socket finishes the remaining 976 owed endings.
     transport.reconnect();
@@ -363,6 +376,7 @@ async fn recover_round_pages_1000_owed_endings_survives_link_loss_after_third_pa
         second_socket.peak_held_endings() <= 8,
         "round owner held more than one page of endings on reconnect"
     );
+    assert_eq!(second_socket.peak_recovery_runs(), 1);
 
     let all_delivered = transport.delivered_ids();
     assert_eq!(all_delivered.len(), TOTAL);
@@ -408,38 +422,20 @@ pub(super) async fn seed_owed_endings_in_one_loan(
     store: &CompositionStore,
     spec: SeedOwedSpec,
 ) -> BTreeSet<ApprovalRequestId> {
-    let mut large_ids = BTreeSet::new();
     let mut loan = store.loan().await;
     let (_, ids) = complete_approval_commit(SeedOwedLoan {
         loan: &mut loan,
-        machine: spec.machine,
-        run: spec.run,
-        parent: spec.parent,
-        secret: spec.secret,
-        child: spec.child,
-        total: spec.total,
-        large_count: spec.large_count,
-        large_bytes: spec.large_bytes,
-        waiting_notices: spec.waiting_notices,
+        spec,
     })
     .await
     .unwrap();
     loan.commit().await;
-    large_ids.extend(ids);
-    large_ids
+    ids.into_iter().collect()
 }
 
 struct SeedOwedLoan<'a> {
     loan: &'a mut crate::composition_test_store::TestLoan,
-    machine: ValidatedMachineConnection,
-    run: RouterRunId,
-    parent: CentralSessionId,
-    secret: SessionSecret,
-    child: CentralSessionId,
-    total: usize,
-    large_count: usize,
-    large_bytes: usize,
-    waiting_notices: usize,
+    spec: SeedOwedSpec,
 }
 
 impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOwedLoan<'a> {
@@ -448,6 +444,7 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
 
     fn apply_and_commit(self, scope: fleet_approvals::ApprovalCommitScope) -> Self::Commit {
         Box::pin(async move {
+            let spec = self.spec;
             let ids = CountingIds::default();
             let mut session_ids = ApprovalApplyingIds(&ids);
             let mut session_ctx = Context {
@@ -456,10 +453,10 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
             };
             let admitted = SessionService::in_transaction(self.loan)
                 .authenticate_live_session(
-                    &self.machine,
-                    &self.parent,
+                    &spec.machine,
+                    &spec.parent,
                     &PresentedSessionSecret::Secret {
-                        secret: self.secret,
+                        secret: spec.secret,
                     },
                     &mut session_ctx,
                 )
@@ -475,22 +472,22 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
                 &clock,
                 &mut row_ids,
             );
-            let holder = ApprovalHolderAdmission::for_connection(&self.machine, self.run.clone());
-            let large_text = "Q".repeat(self.large_bytes);
-            let mut large_ids = Vec::with_capacity(self.large_count);
-            for ordinal in 1..=u16::try_from(self.total).unwrap() {
+            let holder = ApprovalHolderAdmission::for_connection(&spec.machine, spec.run.clone());
+            let large_text = "Q".repeat(spec.large_bytes);
+            let mut large_ids = Vec::with_capacity(spec.large_count);
+            for ordinal in 1..=u16::try_from(spec.total).unwrap() {
                 let req_id: ApprovalRequestId =
                     format!("019ac19f-aa00-7000-8000-00000000{ordinal:04x}")
                         .parse()
                         .unwrap();
-                let is_large = usize::from(ordinal) <= self.large_count;
+                let is_large = usize::from(ordinal) <= spec.large_count;
                 let raise = if is_large {
                     large_ids.push(req_id.clone());
                     Raise::ProviderQuestion {
                         request_id: req_id.clone(),
                         holder: ProviderHolder {
-                            session_id: self.child.clone(),
-                            router_run: self.run.clone(),
+                            session_id: spec.child.clone(),
+                            router_run: spec.run.clone(),
                         },
                         offer: QuestionOffer::new(
                             Description::new("Large question").unwrap(),
@@ -508,8 +505,8 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
                     Raise::ProviderApproval {
                         request_id: req_id.clone(),
                         holder: ProviderHolder {
-                            session_id: self.child.clone(),
-                            router_run: self.run.clone(),
+                            session_id: spec.child.clone(),
+                            router_run: spec.run.clone(),
                         },
                         offer: ApprovalOffer::new(
                             Title::new("Small approval").unwrap(),
@@ -561,7 +558,7 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
                     "parent decision must be accepted"
                 );
             }
-            for notice_ordinal in 1..=u16::try_from(self.waiting_notices).unwrap() {
+            for notice_ordinal in 1..=u16::try_from(spec.waiting_notices).unwrap() {
                 let req_id: ApprovalRequestId =
                     format!("019ac19f-aa00-7000-8000-00000002{notice_ordinal:04x}")
                         .parse()
@@ -569,8 +566,8 @@ impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedOw
                 let raise = Raise::ProviderApproval {
                     request_id: req_id,
                     holder: ProviderHolder {
-                        session_id: self.child.clone(),
-                        router_run: self.run.clone(),
+                        session_id: spec.child.clone(),
+                        router_run: spec.run.clone(),
                     },
                     offer: ApprovalOffer::new(
                         Title::new("Owed parent notice").unwrap(),

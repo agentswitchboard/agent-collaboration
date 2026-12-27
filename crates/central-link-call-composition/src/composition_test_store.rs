@@ -434,9 +434,14 @@ impl ApprovalStoreTransaction for TestLoan {
     async fn approval_decision_caller(
         &mut self,
         _organization: &OrganizationId,
-        _actor: &ApprovalActor,
+        actor: &ApprovalActor,
     ) -> Result<ActorIdentityId, StoreFailure> {
-        panic!("these composition steps resolve no deciding actor")
+        let id = match actor {
+            ApprovalActor::Person(person) => person.as_str(),
+            ApprovalActor::Session(session) => session.session_id.as_str(),
+        };
+        id.parse()
+            .map_err(|_| fleet_runtime_ports::workspace_decode_error::corrupt("test_actor"))
     }
 }
 

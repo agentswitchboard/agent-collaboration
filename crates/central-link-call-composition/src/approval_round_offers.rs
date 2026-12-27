@@ -1,8 +1,8 @@
 //! How a delivery offers one round on a socket: first tries, then the second ones.
 use crate::{
     OrganizationApprovalTransactions,
-    approval_delivery::ApprovalDelivery,
-    approval_round::{ApprovalTry, Offer, Round, RoundSubmission, SocketApprovalRounds},
+    approval_delivery::{ApprovalDelivery, ApprovalMacCallSkip},
+    approval_round::{ApprovalTry, Offer, Round, SocketApprovalRounds},
 };
 use fleet_approvals::CommittedApprovalEffects;
 use fleet_lent_transaction::CentralTransaction;
@@ -15,6 +15,30 @@ use sqlx_core::{
 use std::sync::Arc;
 
 const OPEN_OFFERS: usize = 8;
+
+/// Outcome of offering one item in a round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfferOutcome {
+    Done,
+    Retry,
+    LedgerFull,
+}
+
+/// Whether a recovery page completed normally or met a full Mac-call ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchProgress {
+    Completed,
+    LedgerFull,
+}
+
+impl BatchProgress {
+    fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::LedgerFull, _) | (_, Self::LedgerFull) => Self::LedgerFull,
+            (Self::Completed, Self::Completed) => Self::Completed,
+        }
+    }
+}
 
 impl<Transactions, Db> ApprovalDelivery<Transactions>
 where
@@ -33,14 +57,16 @@ where
         offers: CommittedApprovalEffects,
     ) -> collaboration_central_core::LinkCallCompletion {
         let delivery = self.clone();
-        Box::pin(async move { delivery.offer_rounds(offers, ApprovalTry::New).await })
+        Box::pin(async move {
+            let _ = delivery.offer_rounds(offers, ApprovalTry::New).await;
+        })
     }
 
     pub(crate) async fn offer_rounds(
         &self,
         offers: CommittedApprovalEffects,
         attempt: ApprovalTry,
-    ) {
+    ) -> BatchProgress {
         self.reclaim_settled(offers.settled_mac_calls).await;
         let mut batches: Vec<(Arc<SocketApprovalRounds>, Round)> = Vec::new();
         let items = offers
@@ -77,42 +103,43 @@ where
             }
         }
 
-        stream::iter(batches)
-            .for_each_concurrent(None, |(socket, batch)| async move {
-                if attempt == ApprovalTry::New {
+        if attempt == ApprovalTry::New {
+            stream::iter(batches)
+                .for_each_concurrent(None, |(socket, batch)| async move {
                     let Some((offer, _)) = batch.first() else {
                         return;
                     };
                     let key = offer.key();
                     let _claim = socket.begin_live(key);
-                    let (retry, delay) = self.offer_batch(&socket, batch).await;
+                    let (retry, delay, _) = self.offer_batch(&socket, batch).await;
                     if let Some(delay) = delay {
                         delay.await;
-                        self.offer_batch(&socket, retry).await;
+                        let _ = self.offer_batch(&socket, retry).await;
                     }
-                    return;
-                }
-                match socket.submit(batch) {
-                    RoundSubmission::Owned(mut owner, mut batch) => loop {
-                        let (retry, delay) = self.offer_batch(&socket, batch).await;
-                        let socket_still_live = retry.first().is_some_and(|(offer, _)| {
-                            self.transport
-                                .rounds_for(&offer.address(), None)
-                                .is_some_and(|active| Arc::ptr_eq(&active, &socket))
-                        });
-                        if let Some(delay) = delay.filter(|_| socket_still_live) {
-                            delay.await;
-                            self.offer_batch(&socket, retry).await;
-                        }
-                        let Some(next) = owner.next() else { return };
-                        batch = next;
-                    },
-                    RoundSubmission::Queued(wait) => {
-                        wait.await;
-                    }
-                }
-            })
-            .await;
+                })
+                .await;
+            return BatchProgress::Completed;
+        }
+
+        let mut progress = BatchProgress::Completed;
+        for (socket, batch) in batches {
+            let Some(_owner) = socket.begin_round(&batch) else {
+                continue;
+            };
+            let (retry, delay, batch_progress) = self.offer_batch(&socket, batch).await;
+            progress = progress.combine(batch_progress);
+            let socket_still_live = retry.first().is_some_and(|(offer, _)| {
+                self.transport
+                    .rounds_for(&offer.address(), None)
+                    .is_some_and(|active| Arc::ptr_eq(&active, &socket))
+            });
+            if let Some(delay) = delay.filter(|_| socket_still_live) {
+                delay.await;
+                let (_, _, retry_progress) = self.offer_batch(&socket, retry).await;
+                progress = progress.combine(retry_progress);
+            }
+        }
+        progress
     }
 
     async fn offer_batch(
@@ -122,6 +149,7 @@ where
     ) -> (
         Round,
         Option<collaboration_central_core::LinkCallCompletion>,
+        BatchProgress,
     ) {
         let mut attempts = stream::iter(batch.into_sorted_items())
             .map(|(offer, attempt)| async move {
@@ -133,9 +161,11 @@ where
                 }
                 let _permit = if matches!(&offer, Offer::Notice(_)) {
                     Some(socket.notice_place().await)
-                } else { None };
+                } else {
+                    None
+                };
                 let current = self.transport.rounds_for(&offer.address(), None);
-                let retry = if current
+                let outcome = if current
                     .as_ref()
                     .is_some_and(|active| Arc::ptr_eq(active, socket))
                 {
@@ -163,12 +193,19 @@ where
                                         cause,
                                         retry,
                                     ));
-                                    retry
+                                    if retry {
+                                        OfferOutcome::Retry
+                                    } else {
+                                        OfferOutcome::Done
+                                    }
                                 }
+                                Ok(crate::ApprovalMacCall::Skipped(
+                                    ApprovalMacCallSkip::LedgerFull,
+                                )) => OfferOutcome::LedgerFull,
                                 Ok(
-                                    crate::ApprovalMacCall::Skipped
+                                    crate::ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded)
                                     | crate::ApprovalMacCall::Settled,
-                                ) => false,
+                                ) => OfferOutcome::Done,
                                 Ok(crate::ApprovalMacCall::Attempted(Ok(
                                     central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {},
                                 ))) => {
@@ -179,11 +216,11 @@ where
                                         fleet_contracts::ApprovalOfferMissCause::NotHere,
                                         false,
                                     ));
-                                    false
+                                    OfferOutcome::Done
                                 }
                                 Ok(crate::ApprovalMacCall::Attempted(Ok(
                                     central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {},
-                                ))) => false,
+                                ))) => OfferOutcome::Done,
                                 Ok(crate::ApprovalMacCall::Attempted(Err(reason))) => {
                                     self.transport.observe(attempt.missed_observation(
                                         id,
@@ -192,31 +229,35 @@ where
                                         crate::approval_round::refusal_miss_cause(reason),
                                         false,
                                     ));
-                                    false
+                                    OfferOutcome::Done
                                 }
                             }
                         }
                     }
                 } else {
-                    false
+                    OfferOutcome::Done
                 };
-                let delay = (retry && attempt != ApprovalTry::Second)
+                let delay = (outcome == OfferOutcome::Retry && attempt != ApprovalTry::Second)
                     .then(|| self.transport.wait_for_retry());
                 #[cfg(feature = "test-support")]
                 self.transport
                     .fixture_mac_delivery_event(offer.after())
                     .await;
-                delay.map(|delay| (offer, delay))
+                (outcome, delay.map(|delay| (offer, delay)))
             })
             .buffer_unordered(OPEN_OFFERS);
         let mut retry = Round::default();
         let mut latest = None;
-        while let Some(result) = attempts.next().await {
-            if let Some((item, delay)) = result {
+        let mut progress = BatchProgress::Completed;
+        while let Some((outcome, maybe_retry)) = attempts.next().await {
+            if outcome == OfferOutcome::LedgerFull {
+                progress = BatchProgress::LedgerFull;
+            }
+            if let Some((item, delay)) = maybe_retry {
                 latest = Some(delay);
                 retry.push(item, ApprovalTry::Second);
             }
         }
-        (retry, latest)
+        (retry, latest, progress)
     }
 }

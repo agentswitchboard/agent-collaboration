@@ -5,8 +5,8 @@ use super::{
 };
 use crate::worker_clock::WorkspaceClock;
 use central_link_call_composition::{
-    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry, EndingSendOutcome,
-    SelectedApprovalSocket, SocketApprovalRounds,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalMacCallSkip,
+    ApprovalTry, EndingSendOutcome, SelectedApprovalSocket, SocketApprovalRounds,
 };
 use central_link_protocol::{
     MacCall, MacCallDeliveryKey, MacCallKind, MacCallSkip, TypedCallResult,
@@ -83,6 +83,26 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
         Some(self.pending.rounds_for(tag))
     }
 
+    fn rounds_for_machine(
+        &self,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Option<Arc<SocketApprovalRounds>> {
+        let socket = self
+            .state
+            .get_websockets_with_tag(machine.machine_id().as_str())
+            .into_iter()
+            .find(socket_open)?;
+        let attachment = SocketAttachment::read(&socket).ok()??;
+        if attachment.authority.organization_id() != machine.organization_id()
+            || attachment.authority.machine_id() != machine.machine_id()
+            || attachment.authority.enrollment_id() != machine.enrollment_id()
+        {
+            return None;
+        }
+        let tag = socket_tag(&self.state, &socket)?;
+        Some(self.pending.rounds_for(tag))
+    }
+
     fn wait_for_retry(&self) -> LinkCallCompletion {
         let clock = self.clock.clone();
         let due = clock.now().after(std::time::Duration::from_secs(1));
@@ -122,8 +142,9 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .into_iter()
                 .find(socket_open)
                 .ok_or(CallFailure::NeverReached)?;
-            let Some(approval_attempt) = claim_worker_attempt(&socket, item, attempt)? else {
-                return Ok(ApprovalMacCall::Skipped);
+            let approval_attempt = match claim_worker_attempt(&socket, item, attempt)? {
+                Ok(attempt) => attempt,
+                Err(skip) => return Ok(ApprovalMacCall::Skipped(skip)),
             };
             let tag = socket_tag(&state, &socket).ok_or(CallFailure::NeverReached)?;
             let stopped = pending_calls.socket_ended(tag.clone());
@@ -325,13 +346,14 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 .map_err(|_| CallFailure::NeverReached)?
                 .ok_or(CallFailure::NeverReached)?;
             if !attachment_permits(&authority, &address, &target.organization_id) {
-                return Ok(ApprovalMacCall::Skipped);
+                return Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded));
             }
             let machine =
                 restore_before_write(&runtime, &pending_calls, &state, &socket, &authority).await?;
             let item = MacCallDeliveryKey::Ending(request_id, target.router_run.clone());
-            let Some(approval_attempt) = claim_worker_attempt(&socket, item, attempt)? else {
-                return Ok(ApprovalMacCall::Skipped);
+            let approval_attempt = match claim_worker_attempt(&socket, item, attempt)? {
+                Ok(attempt) => attempt,
+                Err(skip) => return Ok(ApprovalMacCall::Skipped(skip)),
             };
             let tag = socket_tag(&state, &socket).ok_or(CallFailure::NeverReached)?;
             let stopped = pending_calls.socket_ended(tag.clone()).map(|_| ()).shared();
@@ -489,7 +511,7 @@ fn claim_worker_attempt(
     socket: &WebSocket,
     item: MacCallDeliveryKey,
     attempt: ApprovalTry,
-) -> Result<Option<WorkerApprovalAttempt>, CallFailure> {
+) -> Result<Result<WorkerApprovalAttempt, ApprovalMacCallSkip>, CallFailure> {
     let mut attachment = SocketAttachment::read(socket)
         .map_err(|_| CallFailure::NeverReached)?
         .ok_or(CallFailure::NeverReached)?;
@@ -499,7 +521,7 @@ fn claim_worker_attempt(
             attachment
                 .save(socket)
                 .map_err(|_| CallFailure::NeverReached)?;
-            Ok(Some(WorkerApprovalAttempt {
+            Ok(Ok(WorkerApprovalAttempt {
                 socket: SendWrapper::new(socket.clone()),
                 item: Some(item),
             }))
@@ -513,9 +535,11 @@ fn claim_worker_attempt(
                     fleet_contracts::CentralObservation::MacCallLedgerSaturated { capacity },
                 );
             }
-            Ok(None)
+            Ok(Err(ApprovalMacCallSkip::LedgerFull))
         }
-        Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => Ok(None),
+        Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => {
+            Ok(Err(ApprovalMacCallSkip::NotNeeded))
+        }
     }
 }
 
@@ -558,6 +582,24 @@ async fn resume_worker_recovery(
     if !is_current_socket(state, socket, current.authority.machine_id()) {
         return;
     }
+    let Some(tag) = socket_tag(state, socket) else {
+        return;
+    };
+    let run = current
+        .mac_calls
+        .handles(MacCallKind::DeliverEnding)
+        .then_some(current.registered_run)
+        .flatten();
+    let notices = current.mac_calls.handles(MacCallKind::ApprovalNotice);
+    if run.is_none() && !notices {
+        return;
+    }
+    if pending_calls
+        .rounds_for(tag.clone())
+        .mark_recovery_due_if_active(run.clone(), notices)
+    {
+        return;
+    }
     let Ok(MachineLinkRequestAuthority::Admitted(machine)) = runtime
         .restore_machine_link_request(&current.authority)
         .await
@@ -567,23 +609,9 @@ async fn resume_worker_recovery(
     if !is_current_socket(state, socket, machine.machine_id()) {
         return;
     }
-    let Some(tag) = socket_tag(state, socket) else {
-        return;
-    };
-    let recovery = async {
-        if current.mac_calls.handles(MacCallKind::DeliverEnding)
-            && let Some(run) = current.registered_run
-            && let Some(recovery) = runtime.recover_approval_endings(machine.clone(), run)
-        {
-            recovery.await;
-        }
-        if current.mac_calls.handles(MacCallKind::ApprovalNotice)
-            && let Some(recovery) = runtime.recover_approval_notices(machine)
-        {
-            recovery.await;
-        }
-    };
-    let _ = select(pending_calls.socket_ended(tag), pin!(recovery)).await;
+    if let Some(recovery) = runtime.recover_approval_round(machine, run, notices) {
+        let _ = select(pending_calls.socket_ended(tag), pin!(recovery)).await;
+    }
 }
 
 async fn restore_before_write(

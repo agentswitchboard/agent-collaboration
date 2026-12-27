@@ -5,8 +5,8 @@ use crate::{
     object_storage::ObjectStorage,
 };
 use central_link_call_composition::{
-    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry, EndingSendOutcome,
-    SelectedApprovalSocket, SocketApprovalRounds,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalMacCallSkip,
+    ApprovalTry, EndingSendOutcome, SelectedApprovalSocket, SocketApprovalRounds,
 };
 use central_link_protocol::{
     FreshCorrelationId, MacCallAddress, MacCallDeliveryKey, MacCallSkip, MacLinkRpc,
@@ -122,6 +122,13 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         socket.approval_rounds(first_key)
     }
 
+    fn rounds_for_machine(
+        &self,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Option<Arc<SocketApprovalRounds>> {
+        self.registry.approval_rounds_for_machine(machine)
+    }
+
     fn wait_for_retry(&self) -> LinkCallCompletion {
         let clock = self.clock.clone();
         let due = clock
@@ -160,8 +167,8 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             let (attachment, socket, ended) =
                 registry.select_delivery_socket(&target.organization_id, &address)?;
             let approval_attempt = match claim_attempt(&socket, item.clone(), attempt) {
-                Some(attempt) => attempt,
-                None => return Ok(ApprovalMacCall::Skipped),
+                Ok(attempt) => attempt,
+                Err(skip) => return Ok(ApprovalMacCall::Skipped(skip)),
             };
             #[cfg(feature = "test-support")]
             if let Some(runtime) = &runtime {
@@ -328,8 +335,9 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         let clock = self.clock.clone();
         Box::pin(async move {
             let (attachment, sender, ended) = registry.select_approval_socket(&target)?;
-            let Some(approval_attempt) = claim_attempt(&sender, item.clone(), attempt) else {
-                return Ok(ApprovalMacCall::Skipped);
+            let approval_attempt = match claim_attempt(&sender, item.clone(), attempt) {
+                Ok(attempt) => attempt,
+                Err(skip) => return Ok(ApprovalMacCall::Skipped(skip)),
             };
             let runtime = runtime.ok_or(CallFailure::NeverReached)?;
             let Ok(MachineLinkRequestAuthority::Admitted(machine)) =
@@ -444,9 +452,9 @@ fn claim_attempt(
     socket: &MacCallSender,
     item: MacCallDeliveryKey,
     attempt: ApprovalTry,
-) -> Option<NativeApprovalAttempt> {
+) -> Result<NativeApprovalAttempt, ApprovalMacCallSkip> {
     match socket.claim_approval_item(item.clone(), attempt) {
-        Ok(()) => Some(NativeApprovalAttempt {
+        Ok(()) => Ok(NativeApprovalAttempt {
             socket: socket.clone(),
             item: Some(item),
         }),
@@ -454,11 +462,12 @@ fn claim_attempt(
             crate::native_logging::observe(
                 fleet_contracts::CentralObservation::MacCallLedgerSaturated { capacity },
             );
-            None
+            Err(ApprovalMacCallSkip::LedgerFull)
         }
-        Err(
-            MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered | MacCallSkip::Saturated,
-        ) => None,
+        Err(MacCallSkip::Saturated) => Err(ApprovalMacCallSkip::LedgerFull),
+        Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => {
+            Err(ApprovalMacCallSkip::NotNeeded)
+        }
     }
 }
 
@@ -488,6 +497,16 @@ async fn resume_socket_recovery(
     attachment: fleet_contracts::MachineConnectionAttachment,
     ended: tokio_util::sync::CancellationToken,
 ) {
+    let (holder_run, notices) = socket.recovery_kinds();
+    if holder_run.is_none() && !notices {
+        return;
+    }
+    if socket
+        .approval_rounds(None)
+        .is_some_and(|rounds| rounds.mark_recovery_due_if_active(holder_run.clone(), notices))
+    {
+        return;
+    }
     let recovery = async {
         let Some(organization) = address.organization_id() else {
             return;
@@ -505,12 +524,9 @@ async fn resume_socket_recovery(
             return;
         };
         let (holder_run, notices) = socket.recovery_kinds();
-        if let Some(run) = holder_run
-            && let Some(recovery) = runtime.recover_approval_endings(machine.clone(), run)
+        if (holder_run.is_some() || notices)
+            && let Some(recovery) = runtime.recover_approval_round(machine, holder_run, notices)
         {
-            recovery.await;
-        }
-        if notices && let Some(recovery) = runtime.recover_approval_notices(machine) {
             recovery.await;
         }
     };

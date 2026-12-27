@@ -153,6 +153,71 @@ where
         Ok(deadline)
     }
 
+    pub(crate) fn recover_round(
+        self,
+        machine: ValidatedMachineConnection,
+        run: Option<approval_request_protocol::RouterRunId>,
+        notices: bool,
+    ) -> LinkCallCompletion {
+        Box::pin(async move {
+            let delivery = self;
+            let Some(socket) = delivery.transport.rounds_for_machine(&machine) else {
+                return;
+            };
+            let Some((mut run_owner, mut current)) =
+                socket.try_begin_recovery(crate::approval_round::RecoveryDemand::new(run, notices))
+            else {
+                return;
+            };
+            loop {
+                #[cfg(feature = "test-support")]
+                let has_run = current.run.is_some();
+                if let Some(run) = current.run {
+                    #[cfg(feature = "test-support")]
+                    delivery
+                        .transport
+                        .fixture_mac_delivery_event(
+                            crate::approval_round::FixtureMacDeliveryEvent::MacEndingRecoveryStarted,
+                        )
+                        .await;
+                    delivery
+                        .recover_ending_pages(&machine, &socket, run, current.notices)
+                        .await;
+                } else if current.notices {
+                    let mut recovered = fleet_approvals::CommittedApprovalEffects::default();
+                    delivery
+                        .collect_notice_pages(&machine, &mut recovered)
+                        .await;
+                    if !recovered.is_empty() {
+                        let _ = delivery
+                            .offer_rounds(recovered, crate::ApprovalTry::Recovery)
+                            .await;
+                    }
+                }
+                #[cfg(feature = "test-support")]
+                if has_run {
+                    delivery
+                        .transport
+                        .fixture_mac_delivery_event(
+                            crate::approval_round::FixtureMacDeliveryEvent::MacEndingRecoveryFinished,
+                        )
+                        .await;
+                }
+                let still_live = delivery
+                    .transport
+                    .rounds_for_machine(&machine)
+                    .is_some_and(|active| Arc::ptr_eq(&active, &socket));
+                if !still_live {
+                    return;
+                }
+                let Some(next) = run_owner.take_due_or_finish() else {
+                    return;
+                };
+                current = next;
+            }
+        })
+    }
+
     pub(crate) fn recover_notices_after_announcement(
         self,
         machine: ValidatedMachineConnection,
@@ -163,6 +228,7 @@ where
     pub(crate) async fn recover_ending_pages(
         &self,
         machine: &ValidatedMachineConnection,
+        initial_socket: &Arc<crate::SocketApprovalRounds>,
         run: approval_request_protocol::RouterRunId,
         notices: bool,
     ) {
@@ -177,7 +243,6 @@ where
             enrollment_id: machine.enrollment_id().clone(),
             router_run: run.clone(),
         });
-        let mut initial_socket = self.transport.rounds_for(&address, None);
         let mut cursor = None;
         loop {
             match self
@@ -201,23 +266,25 @@ where
                             .append(&mut first_notices.settled_mac_calls);
                         offers.notices.append(&mut first_notices.notices);
                     }
-                    if !offers.is_empty() {
+                    let progress = if !offers.is_empty() {
                         self.offer_rounds(offers, crate::ApprovalTry::Recovery)
-                            .await;
+                            .await
+                    } else {
+                        crate::approval_round_offers::BatchProgress::Completed
+                    };
+                    if progress == crate::approval_round_offers::BatchProgress::LedgerFull {
+                        // Do not advance past a page that met a full ledger; the next freed
+                        // place starts a fresh pass from the beginning.
+                        return;
                     }
                     cursor = next;
                     if cursor.is_none() {
                         return;
                     }
-                    let still_live =
-                        match (&initial_socket, self.transport.rounds_for(&address, None)) {
-                            (Some(initial), Some(current)) => Arc::ptr_eq(initial, &current),
-                            (None, Some(current)) => {
-                                initial_socket = Some(current);
-                                true
-                            }
-                            (_, None) => false,
-                        };
+                    let still_live = self
+                        .transport
+                        .rounds_for(&address, None)
+                        .is_some_and(|current| Arc::ptr_eq(initial_socket, &current));
                     if !still_live {
                         return;
                     }
@@ -254,7 +321,8 @@ where
             }
         }
         if !pending_notices.is_empty() {
-            self.offer_rounds(pending_notices, crate::ApprovalTry::Recovery)
+            let _ = self
+                .offer_rounds(pending_notices, crate::ApprovalTry::Recovery)
                 .await;
         }
     }
@@ -364,3 +432,7 @@ mod paged_recovery_tests;
 #[cfg(test)]
 #[path = "approval_round_backpressure_test.rs"]
 mod round_backpressure_tests;
+
+#[cfg(test)]
+#[path = "approval_saturation_hegel_test.rs"]
+mod saturation_hegel_tests;
