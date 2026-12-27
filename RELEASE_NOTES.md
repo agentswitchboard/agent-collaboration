@@ -1,11 +1,34 @@
 # Release Notes
 
-## 0.1.266
+## 0.1.270
 
 - A session that could not be started no longer blocks later starts of the same program. Before, one refused start of Cursor held back every other one until Cursor's program was started again. This also holds for refused starts that an older version has stored.
 - When Cursor does not trust a folder yet, the answer says so and what to do: open the folder once in Cursor's own terminal program and trust it, then start the session again.
 - When a message has to wait because the end of earlier work on the session is unknown, the answer advises a reconcile only where that helps, and otherwise says what does.
 - When a session cannot be started on another Mac, the answer names the program and where to look there.
+
+## 0.1.269
+
+**The skill comes with the Router**
+
+- At each start the Router puts its skill `agent-collaboration` into Claude, Codex, Antigravity and Cursor, where you use them. Its text always fits the installed version. No plugin is needed for it.
+- A skill of this name that you wrote or changed stays as it is. `agent-collaboration skill status` and `codex-router doctor` show what stands where. `agent-collaboration skill remove` takes ours out, also for later updates; `skill setup` puts it in again.
+- The skill says now that a helper can start helpers of its own, one level further down.
+- If you have the plugin `sunstack-workflow-v2`, its own copy of this skill still shows up beside this one in Claude, until that plugin drops it.
+- Chats that are open keep the text that they have read.
+
+**No change** at Central or in stored data. To go back, run `agent-collaboration skill remove` first, then install the version before.
+
+## 0.1.268
+
+**Approvals**
+
+- An approval wakes a Lead that is asleep. When an agent asks for permission and its Lead is not loaded, for example after a restart of the Router, the Router loads the Lead and gives it one prompt with everything that waits. Before, the agent waited an hour and was refused. (#743)
+- A Lead that you closed or archived stays closed and is not asked. A Lead whose terminal window is closed, and a Codex thread that Codex has not loaded, cannot be started by the Router; open it again to answer. (#743)
+- When the Lead cannot be loaded at once, the Router tries again for up to an hour. (#743)
+- A Lead in a Claude terminal gets approval requests. Before, the Router asked Codex first, took its "I do not know this session" for a failure, and never asked the terminal. (#743)
+
+**Only for the Macs.** Nothing changes at Central, nothing stored changes. The order of installation of 0.1.259 still holds: Central and the website first.
 
 ## 0.1.267
 
