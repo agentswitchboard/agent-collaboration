@@ -190,26 +190,8 @@ fn draw_step(case: &hegel::TestCase) -> DrawnStep {
     DrawnStep::Single(step)
 }
 
-fn race_campaign(case: hegel::TestCase, reach: &ReachTracker) {
-    let count = case.draw(gs::integers::<usize>().min_value(6).max_value(28));
-    let opening = case.draw(gs::sampled_from(vec![
-        Step::ExplicitStart,
-        Step::Auto,
-        Step::TurnBeginsElsewhere,
-        Step::Queue {
-            by_withdrawn: false,
-        },
-    ]));
-    let fault_at = case.draw(gs::integers::<usize>().min_value(1).max_value(4));
-    let steps = std::iter::once(DrawnStep::Single(opening))
-        .chain((1..count).flat_map(|index| {
-            let fault = (index == fault_at).then(|| DrawnStep::Fault(QueueFault::draw(&case)));
-            let step = draw_step(&case);
-            let send = matches!(step,DrawnStep::Hold(hold) if hold.kind==Hold::Uncertain)
-                .then_some(DrawnStep::Edit(Edit::Send));
-            fault.into_iter().chain([step]).chain(send)
-        }))
-        .collect();
+fn race_campaign(case: hegel::TestCase, reach: &ReachTracker, target: queue_then_change::Target) {
+    let steps = queue_then_change::schedule(&case, target);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -486,7 +468,7 @@ impl Schedule {
                     self.rig.service.turn_ended(&self.session.key, &ended).await;
                     self.ended_turns.push(ended);
                     self.model.pause_all();
-                    assert_waiting_matches(self).await;
+                    assert_waiting_matches(self, &self.rig.waiting(&self.session).await);
                     if !self.model.queue.is_empty() {
                         reach.hit(Race::ParkedAfterInterrupt);
                     }
@@ -811,25 +793,22 @@ impl Schedule {
     }
 }
 
-async fn assert_waiting_matches(schedule: &Schedule) {
-    let waiting: Vec<(RequestId, bool)> = schedule
-        .rig
-        .waiting(&schedule.session)
-        .await
-        .into_iter()
+fn assert_waiting_matches(schedule: &Schedule, current: &[switchboard_session_log::WaitingEntry]) {
+    let waiting: Vec<_> = current
+        .iter()
         .filter(|entry| {
             !schedule
                 .holds
                 .iter()
                 .any(|hold| hold.id == entry.request_id)
         })
-        .map(|entry| (entry.request_id, entry.state == WaitingState::Paused))
+        .map(|entry| (&entry.request_id, entry.state == WaitingState::Paused))
         .collect();
-    let expected: Vec<(RequestId, bool)> = schedule
+    let expected: Vec<_> = schedule
         .model
         .queue
         .iter()
-        .map(|entry| (entry.request.clone(), entry.paused))
+        .map(|entry| (&entry.request, entry.paused))
         .collect();
     assert_eq!(
         waiting, expected,
@@ -892,10 +871,8 @@ async fn check_invariants(schedule: &Schedule) {
             "a withdrawn sender's waiting prompt never reaches the agent (R70)"
         );
     }
-    assert_waiting_matches(schedule).await;
-    let waiting: Vec<_> = rig
-        .waiting(&schedule.session)
-        .await
+    assert_waiting_matches(schedule, &current);
+    let waiting: Vec<_> = current
         .into_iter()
         .map(|entry| {
             (
@@ -945,15 +922,22 @@ fn generated_races_never_misdirect_text_or_stops_and_reach_every_race() {
     let reach = ReachTracker::default();
     let seed = RandomState::new().hash_one("v30 races");
     eprintln!("v30 races seed={seed:#x}");
-    hegel::Hegel::new(|case| race_campaign(case, &reach))
-        .settings(hegel::Settings::new().test_cases(120).seed(Some(seed)))
-        .run();
+    // Each shrink stays in the same group. Sixteen groups of five and
+    // forty unrestricted histories keep the original 120-case budget.
+    for (index, (target, cases)) in queue_then_change::groups().enumerate() {
+        let group_seed = seed ^ u64::try_from(index).expect("group");
+        eprintln!("V30 {target:?} seed={group_seed:#x} cases={cases}");
+        hegel::Hegel::new(|case| race_campaign(case, &reach, target))
+            .settings(
+                hegel::Settings::new()
+                    .test_cases(cases)
+                    .seed(Some(group_seed)),
+            )
+            .run();
+    }
     let counts = reach.counts();
     eprintln!("V30 campaign reachability: {counts:?}");
     for (race, reached) in &counts {
-        assert!(
-            *reached > 0,
-            "the campaign never reached {race:?}: {counts:?}"
-        );
+        assert!(*reached >= 5, "too few occurrences of {race:?}: {counts:?}");
     }
 }

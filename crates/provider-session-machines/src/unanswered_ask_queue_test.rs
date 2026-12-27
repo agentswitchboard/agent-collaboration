@@ -306,24 +306,35 @@ struct Attempted {
 #[test]
 fn generated_histories_tell_each_ask_once_and_lose_none() {
     let mut reached = Reached::default();
-    hegel::Hegel::new(|case: hegel::TestCase| history(&case, &mut reached))
-        .settings(hegel::Settings::new().test_cases(600))
-        .run();
+    use std::hash::{BuildHasher, RandomState};
+    let seed = RandomState::new().hash_one("unanswered asks");
+    eprintln!("unanswered asks seed={seed:#x}");
+    // Keep each Hegel invocation on the same path throughout shrinking.
+    for (part, cases, close) in [(0, 580, None), (1, 10, Some(false)), (2, 10, Some(true))] {
+        hegel::Hegel::new(|case| history(&case, &mut reached, close))
+            .settings(
+                hegel::Settings::new()
+                    .test_cases(cases)
+                    .seed(Some(seed ^ part)),
+            )
+            .run();
+    }
+    eprintln!("unanswered asks reach {reached:?}");
 
-    assert!(reached.refused_by_an_unreported_ask > 0, "{reached:?}");
-    assert!(reached.late_count > 0, "{reached:?}");
-    assert!(reached.replaced_with_notes > 0, "{reached:?}");
-    assert!(reached.ended_with_notes > 0, "{reached:?}");
-    assert!(reached.held_back > 0, "{reached:?}");
-    assert!(reached.held_when_tried > 0, "{reached:?}");
-    assert!(reached.released_during_the_try > 0, "{reached:?}");
-    assert!(reached.busy_when_idle > 0, "{reached:?}");
-    assert!(reached.into_turn > 0, "{reached:?}");
-    assert!(reached.new_turn > 0, "{reached:?}");
-    assert!(reached.counted_past_the_list > 0, "{reached:?}");
+    assert!(reached.refused_by_an_unreported_ask >= 5, "{reached:?}");
+    assert!(reached.late_count >= 5, "{reached:?}");
+    assert!(reached.replaced_with_notes >= 5, "{reached:?}");
+    assert!(reached.ended_with_notes >= 5, "{reached:?}");
+    assert!(reached.held_back >= 5, "{reached:?}");
+    assert!(reached.held_when_tried >= 5, "{reached:?}");
+    assert!(reached.released_during_the_try >= 5, "{reached:?}");
+    assert!(reached.busy_when_idle >= 5, "{reached:?}");
+    assert!(reached.into_turn >= 5, "{reached:?}");
+    assert!(reached.new_turn >= 5, "{reached:?}");
+    assert!(reached.counted_past_the_list >= 5, "{reached:?}");
 }
 
-fn history(case: &hegel::TestCase, reached: &mut Reached) {
+fn history(case: &hegel::TestCase, reached: &mut Reached, retire: Option<bool>) {
     // Arrange
     let mut notes = Notes::default();
     let mut agent = Agent {
@@ -347,11 +358,63 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
     let mut out: Option<Attempted> = None;
     // Why the last attempt was refused, until something ends that cause.
     let mut refused_for: Option<AttemptEnding> = None;
-    let steps = case.draw(gs::integers::<usize>().min_value(1).max_value(120));
+    let steps = case.draw(
+        gs::integers::<usize>()
+            .min_value(if retire.is_some() { 12 } else { 1 })
+            .max_value(120),
+    );
 
-    // Act
+    // Build an overflowing batch with overtaking reports. The first send
+    // meets an unreported ask, the next a hold released during delivery.
+    // End the turn before trying the retained batch against a busy idle run.
+    if retire.is_some() {
+        let burst = case.draw(gs::integers::<u32>().min_value(9).max_value(24));
+        for id in 0..burst {
+            agent.open.insert(id);
+            agent.count();
+            agent.open.remove(&id);
+            agent.count();
+            ended.insert(id);
+            assert_ne!(notes.ask_ended(&SESSION, agent.run, id), NoteKept::Stale);
+        }
+        agent.takes_message = false;
+        agent.open.insert(burst);
+        agent.next_ask = burst + 1;
+        agent.count();
+        let clear = agent.counts.len() - 2;
+        deliver_count(&mut notes, &mut agent, clear, &mut refused_for, reached);
+        let stale = case.draw(gs::integers::<usize>().max_value(clear - 1));
+        deliver_count(&mut notes, &mut agent, stale, &mut refused_for, reached);
+    }
+
+    // The generated tail uses the same attempt and settlement oracle.
+    let mut retiring = retire;
     for _ in 0..steps {
-        match case.draw(gs::integers::<u8>().max_value(13)) {
+        let action = if retiring.is_some() {
+            if !agent.takes_message {
+                12
+            } else if out.is_some() && agent.held {
+                9 // release before settling
+            } else if out.is_some() {
+                12 // settle
+            } else if refused_for == Some(AttemptEnding::NotTaken) {
+                agent.open.clear();
+                agent.count();
+                let newest = agent.counts.len() - 1;
+                deliver_count(&mut notes, &mut agent, newest, &mut refused_for, reached);
+                agent.held = true;
+                12
+            } else if refused_for == Some(AttemptEnding::RunBusy) {
+                7
+            } else if agent.open.is_empty() && agent.turn.is_some() {
+                6
+            } else {
+                12
+            }
+        } else {
+            case.draw(gs::integers::<u8>().max_value(13))
+        };
+        match action {
             0 | 1 => {
                 let burst = if case.draw(gs::booleans()) { 1 } else { 5 };
                 for _ in 0..burst {
@@ -392,9 +455,9 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
                 }
             }
             7 => {
-                if case.draw(gs::integers::<u8>().max_value(9)) == 0 {
+                if retiring.is_some() || case.draw(gs::integers::<u8>().max_value(9)) == 0 {
                     // The run is closed, as its watcher sees it, or replaced under it.
-                    let closed = case.draw(gs::booleans());
+                    let closed = retiring.take().unwrap_or_else(|| case.draw(gs::booleans()));
                     if ended.len() > told_count {
                         if closed {
                             reached.ended_with_notes += 1;
@@ -444,7 +507,13 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
                     notes.settle(&SESSION, attempt.run, attempt.batch, attempt.ending);
                 } else {
                     out = attempt(
-                        case,
+                        || {
+                            if retiring.is_some() {
+                                1
+                            } else {
+                                case.draw(gs::integers::<u8>().max_value(7))
+                            }
+                        },
                         &mut notes,
                         &agent,
                         &ended,
@@ -452,6 +521,9 @@ fn history(case: &hegel::TestCase, reached: &mut Reached) {
                         &mut refused_for,
                         reached,
                     );
+                    if retiring.is_some() {
+                        agent.takes_message = true;
+                    }
                 }
             }
         }
@@ -530,7 +602,7 @@ fn deliver_count(
 }
 
 fn attempt(
-    case: &hegel::TestCase,
+    draw_response: impl FnOnce() -> u8,
     notes: &mut Notes,
     agent: &Agent,
     ended: &BTreeSet<u32>,
@@ -568,7 +640,7 @@ fn attempt(
         reached.refused_by_an_unreported_ask += 1;
         AttemptEnding::NotTaken
     } else {
-        match case.draw(gs::integers::<u8>().max_value(7)) {
+        match draw_response() {
             0 => AttemptEnding::NotTaken,
             1 => AttemptEnding::RunBusy,
             _ => AttemptEnding::PerhapsTaken,

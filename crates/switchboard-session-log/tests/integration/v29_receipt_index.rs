@@ -462,18 +462,58 @@ impl KindReach {
 #[test]
 fn the_waiting_index_always_equals_the_list_the_events_alone_rebuild() {
     let reach = KindReach::default();
-    index_campaign(&reach);
+    use std::hash::{BuildHasher, RandomState};
+    let seed = RandomState::new().hash_one("V29 index");
+    eprintln!("V29 index seed={seed:#x}");
+    for (part, cases, required) in [(0, 52, false), (1, 8, true)] {
+        let key = if required {
+            format!("{}::index_campaign::removals", module_path!())
+        } else {
+            format!("{}::index_campaign", module_path!())
+        };
+        hegel::Hegel::new(|case| index_campaign(case, &reach, required))
+            .settings(
+                hegel::Settings::new()
+                    .test_cases(cases)
+                    .seed(Some(seed ^ part))
+                    .database_key(key),
+            )
+            .run();
+    }
     let counts = reach.counts();
     eprintln!("V29 index campaign reachability: {counts:?}");
     for (kind, saved) in &counts {
-        assert!(*saved > 0, "the campaign never saved {kind:?}: {counts:?}");
+        assert!(*saved >= 5, "too few saves of {kind:?}: {counts:?}");
     }
 }
 
-#[hegel::standalone_function(test_cases = 60)]
-fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
-    let steps: Vec<Step> = (0..case.draw(gs::integers::<usize>().max_value(24)))
-        .map(|_| match case.draw(gs::integers::<u8>().max_value(6)) {
+fn index_campaign(case: hegel::TestCase, reach: &KindReach, required: bool) {
+    // Each removal needs its own queued target. Release and pause can
+    // appear anywhere before all three targets leave the list.
+    let mut steps = Vec::new();
+    if required {
+        let mut waiting = vec![
+            Step::Queue(true),
+            Step::Queue(false),
+            Step::Queue(case.draw(gs::booleans())),
+        ];
+        let pick = || case.draw(gs::integers::<usize>().max_value(8));
+        let mut edits = vec![Step::Release(pick()), Step::Pause, Step::Resume];
+        let mut removals = vec![
+            Step::Claim(pick()),
+            Step::Cancel(pick()),
+            Step::Refuse(pick()),
+        ];
+        for group in [&mut waiting, &mut edits, &mut removals] {
+            while !group.is_empty() {
+                let index = case.draw(gs::integers::<usize>().max_value(group.len() - 1));
+                steps.push(group.remove(index));
+            }
+        }
+    }
+    let length = case.draw(gs::integers::<usize>().min_value(steps.len()).max_value(24));
+    steps.extend((steps.len()..length).map(
+        |_| match case.draw(gs::integers::<u8>().max_value(6)) {
             0 => Step::Queue(case.draw(gs::booleans())),
             1 => Step::Claim(case.draw(gs::integers::<usize>().max_value(8))),
             2 => Step::Cancel(case.draw(gs::integers::<usize>().max_value(8))),
@@ -481,8 +521,8 @@ fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
             4 => Step::Pause,
             5 => Step::Resume,
             _ => Step::Refuse(case.draw(gs::integers::<usize>().max_value(8))),
-        })
-        .collect();
+        },
+    ));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -491,13 +531,14 @@ fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
         let folder = tempfile::tempdir().expect("temp folder");
         let mut store = open_store(folder.path()).await;
         let key = add_session(&mut store, "generated").await;
+        // Reuse the checked index from the previous step to select a target.
+        let mut current = waiting(&mut store, &key).await;
         for (next, step) in (1_u32..).zip(steps) {
-            let queued: Vec<String> = waiting(&mut store, &key)
-                .await
-                .into_iter()
-                .map(|(id, _, _)| id)
-                .collect();
-            let pick = |index: usize| queued.get(index % queued.len().max(1)).cloned();
+            let pick = |index: usize| {
+                current
+                    .get(index % current.len().max(1))
+                    .map(|(id, _, _)| id.clone())
+            };
             let actor = request(10_000 + next);
             let kind = match step {
                 Step::Queue(true) => Some(SavedKind::QueuedPaused),
@@ -624,11 +665,8 @@ fn index_campaign(case: hegel::TestCase, reach: &KindReach) {
                 },
             };
             assert!(result.is_ok(), "{step:?}: {result:?}");
-            assert_eq!(
-                waiting(&mut store, &key).await,
-                rebuilt(&mut store, &key).await,
-                "after {step:?}"
-            );
+            current = waiting(&mut store, &key).await;
+            assert_eq!(current, rebuilt(&mut store, &key).await, "after {step:?}");
             if let Some(kind) = kind {
                 reach.saved(kind);
             }
