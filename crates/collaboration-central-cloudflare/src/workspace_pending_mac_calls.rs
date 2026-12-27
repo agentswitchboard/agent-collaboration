@@ -3,8 +3,8 @@ use super::workspace_link_text::write_central_text;
 use super::workspace_socket_attachment::{SocketAttachment, socket_open, socket_tag};
 use crate::worker_clock::WorkspaceClock;
 use central_link_protocol::{
-    CorrelationId, DataFrame, FreshCorrelationId, LinkFrame, MacCall, MacCallAddress, MacCallReply,
-    TypedCallCorrelations, TypedCallResult, encode_central_egress,
+    CorrelationId, DataFrame, EgressReader, FreshCorrelationId, LinkFrame, MacCall, MacCallAddress,
+    MacCallReply, TypedCallCorrelations, TypedCallResult, encode_central_egress,
 };
 use fleet_rpc::CallFailure;
 use fleet_runtime_ports::{Clock, SyncTime};
@@ -96,9 +96,10 @@ impl PendingMacCalls {
         if !socket_open(socket) || clock.now() >= deadline {
             return Err(CallFailure::NeverReached);
         }
-        SocketAttachment::read(socket)
+        let attachment = SocketAttachment::read(socket)
             .map_err(|_| CallFailure::NeverReached)?
-            .ok_or(CallFailure::NeverReached)?
+            .ok_or(CallFailure::NeverReached)?;
+        attachment
             .mac_calls
             .check_request(&request)
             .map_err(|_| CallFailure::NeverReached)?;
@@ -107,7 +108,8 @@ impl PendingMacCalls {
             correlation_id: correlation.wire_id().clone(),
             request,
         });
-        let encoded = encode_central_egress(&frame).map_err(|_| CallFailure::NeverReached)?;
+        let encoded = encode_central_egress(&frame, EgressReader::Mac(attachment.mac_vocabulary))
+            .map_err(|_| CallFailure::NeverReached)?;
         let written = self.register(socket_tag, correlation, address, deadline)?;
         if clock.now() >= deadline {
             return Err(CallFailure::NeverReached);

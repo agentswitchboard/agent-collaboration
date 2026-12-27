@@ -7,8 +7,8 @@ use axum::extract::{
     ws::{CloseFrame, Message, Utf8Bytes, close_code},
 };
 use central_link_protocol::{
-    CentralEgress, LINK_MAX_TEXT_BYTES, LinkFrame, LinkSizeRefusal, LiveOfferOutcome,
-    MachineLinkCloseCode, SocketDirectMailOffers, encode_central_egress,
+    CentralEgress, EgressReader, LINK_MAX_TEXT_BYTES, LinkFrame, LinkSizeRefusal, LiveOfferOutcome,
+    MacVocabulary, MachineLinkCloseCode, SocketDirectMailOffers, encode_central_egress,
 };
 use collaboration_central_core::{
     MachineLinkRequestAuthority, PreparedMailOffer, ValidatedMachineConnection,
@@ -182,7 +182,12 @@ pub(super) async fn offer_windowed_delivery(
             .until_stopped(async {
                 let turn = runtime.runtime().take_central_turn_for_admission().await;
                 let prepared = runtime
-                    .prepare_mail_offer_in_held_turn(&attachment, message_id, offers)
+                    .prepare_mail_offer_in_held_turn(
+                        &attachment,
+                        message_id,
+                        offers,
+                        writes.mac_vocabulary(),
+                    )
                     .await;
                 (prepared, turn)
             })
@@ -260,11 +265,18 @@ pub(super) struct LinkWrites<'a> {
     pub(super) authority_close: &'a OnceLock<MachineLinkCloseCode>,
     pub(super) clock: &'a dyn RuntimeClock,
     pub(super) tasks: &'a TaskTracker,
+    pub(super) reader: EgressReader,
     #[cfg(feature = "test-support")]
     pub(super) pauses: &'a fleet_runtime::PausePoints,
 }
 
 impl LinkWrites<'_> {
+    pub(super) const fn mac_vocabulary(&self) -> MacVocabulary {
+        match self.reader {
+            EgressReader::Mac(vocabulary) => vocabulary,
+            EgressReader::Person => MacVocabulary::V0,
+        }
+    }
     pub(super) fn schedule_completion(
         &self,
         completion: collaboration_central_core::LinkCallCompletion,
@@ -282,7 +294,7 @@ impl LinkWrites<'_> {
     }
 
     pub(super) async fn send(&self, socket: &mut impl LinkSink, frame: &LinkFrame) -> bool {
-        let Ok(encoded) = encode_central_egress(frame) else {
+        let Ok(encoded) = encode_central_egress(frame, self.reader) else {
             return false;
         };
         self.send_prepared_text(socket, encoded).await
@@ -334,7 +346,7 @@ impl LinkWrites<'_> {
     ) {
         let deadline = self.clock.monotonic_now().after(AUTHORITY_CLOSE_BUDGET);
         if let Some(refusal) = refusal
-            && let Ok(encoded) = encode_central_egress(refusal)
+            && let Ok(encoded) = encode_central_egress(refusal, self.reader)
         {
             tokio::select! {
                 biased;

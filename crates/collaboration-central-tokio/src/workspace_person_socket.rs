@@ -151,6 +151,7 @@ async fn serve(
         authority_close: &closed_machine,
         clock: state.host.link_clock(),
         tasks: &state.tasks,
+        reader: central_link_protocol::EgressReader::Person,
         #[cfg(feature = "test-support")]
         pauses: runtime.runtime().pause_points(),
     };

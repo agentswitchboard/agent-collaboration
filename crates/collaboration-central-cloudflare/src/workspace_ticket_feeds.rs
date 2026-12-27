@@ -24,7 +24,7 @@ use central_link_protocol::ticket_authority_feed::{
     SubscribeTicketAuthority, TicketAuthorityFeedFrame, TicketAuthorityRefusal,
     TicketAuthorityRefused,
 };
-use central_link_protocol::{DataFrame, LinkFrame, encode_central_egress};
+use central_link_protocol::{DataFrame, EgressReader, LinkFrame, encode_central_egress};
 use collaboration_central_core::ticket_authority_feed::{
     PersistedTicketFeedCursor, SessionOpenFailure, TicketAuthorityScope, TicketAuthoritySyncSession,
 };
@@ -103,6 +103,17 @@ impl WorkerTicketFeeds {
         }
     }
 
+    fn egress_reader(&self, socket: &WebSocket) -> worker::Result<EgressReader> {
+        if is_person_socket(&self.state, socket)? {
+            Ok(EgressReader::Person)
+        } else {
+            let vocabulary = SocketAttachment::read(socket)?
+                .ok_or_else(|| worker::Error::RustError("connection identity missing".to_owned()))?
+                .mac_vocabulary;
+            Ok(EgressReader::Mac(vocabulary))
+        }
+    }
+
     pub(super) async fn rehydrate_after_cold_start(&self, runtime: &OrgRuntime) {
         let mut sessions = self.sessions.lock().await;
         let mut needs_drain = false;
@@ -176,9 +187,12 @@ impl WorkerTicketFeeds {
                 if readable && frames.is_empty() && before == after {
                     continue;
                 }
+                let reader = self.egress_reader(&socket);
                 if !readable
                     || self.persist(&socket, after).is_err()
-                    || write_frames(&socket, frames).is_err()
+                    || reader
+                        .and_then(|reader| write_frames(&socket, frames, reader))
+                        .is_err()
                 {
                     sessions.remove(&tag);
                     self.close_feed(&socket, "ticket authority unavailable");
@@ -195,11 +209,13 @@ impl WorkerTicketFeeds {
         sync_id: TicketAuthoritySyncId,
         scope: TicketAuthorityScope,
     ) -> worker::Result<()> {
+        let reader = self.egress_reader(socket)?;
         let mut sessions = self.sessions.lock().await;
         let Some(tag) = socket_tag(&self.state, socket) else {
             return write_frames_raw(
                 socket,
                 refused(sync_id, TicketAuthorityRefusal::Unavailable {}),
+                reader,
             );
         };
         let open = sessions.get(&tag).map_or(&[][..], Vec::as_slice);
@@ -209,6 +225,7 @@ impl WorkerTicketFeeds {
             return write_frames_raw(
                 socket,
                 refused(sync_id, TicketAuthorityRefusal::NotPermitted {}),
+                reader,
             );
         }
         match runtime
@@ -225,21 +242,23 @@ impl WorkerTicketFeeds {
                     return write_frames_raw(
                         socket,
                         refused(sync_id, TicketAuthorityRefusal::Unavailable {}),
+                        reader,
                     );
                 }
                 sessions.entry(tag.clone()).or_default().push(session);
-                if write_frames(socket, frames).is_err() {
+                if write_frames(socket, frames, reader).is_err() {
                     sessions.remove(&tag);
                     self.close_feed(socket, "ticket authority unavailable");
                 }
                 Ok(())
             }
             Err(SessionOpenFailure::Refused(reason)) => {
-                write_frames_raw(socket, refused(sync_id, reason))
+                write_frames_raw(socket, refused(sync_id, reason), reader)
             }
             Err(SessionOpenFailure::Store(_)) => write_frames_raw(
                 socket,
                 refused(sync_id, TicketAuthorityRefusal::Unavailable {}),
+                reader,
             ),
         }
     }
@@ -252,8 +271,8 @@ impl CentralObject {
         socket: &WebSocket,
         subscribe: SubscribeTicketAuthority,
     ) -> worker::Result<()> {
-        let authority = match SocketAttachment::read(socket) {
-            Ok(Some(attachment)) => attachment.authority,
+        let (authority, vocabulary) = match SocketAttachment::read(socket) {
+            Ok(Some(record)) => (record.authority, record.mac_vocabulary),
             _ => return self.close_machine_link(socket, 1008, Some("connection identity missing")),
         };
         let organization = authority.organization_id().clone();
@@ -268,6 +287,7 @@ impl CentralObject {
             return write_frames_raw(
                 socket,
                 refused(subscribe.sync_id, TicketAuthorityRefusal::NotPermitted {}),
+                EgressReader::Mac(vocabulary),
             );
         }
         self.ticket_feeds
@@ -289,19 +309,28 @@ fn refused(sync_id: TicketAuthoritySyncId, reason: TicketAuthorityRefusal) -> Ve
     ))]
 }
 
-fn write_frames(socket: &WebSocket, frames: Vec<TicketAuthorityFeedFrame>) -> worker::Result<()> {
+fn write_frames(
+    socket: &WebSocket,
+    frames: Vec<TicketAuthorityFeedFrame>,
+    reader: EgressReader,
+) -> worker::Result<()> {
     write_frames_raw(
         socket,
         frames
             .into_iter()
             .map(|frame| LinkFrame::Data(frame.into()))
             .collect(),
+        reader,
     )
 }
 
-fn write_frames_raw(socket: &WebSocket, frames: Vec<LinkFrame>) -> worker::Result<()> {
+fn write_frames_raw(
+    socket: &WebSocket,
+    frames: Vec<LinkFrame>,
+    reader: EgressReader,
+) -> worker::Result<()> {
     for frame in frames {
-        let text = encode_central_egress(&frame)
+        let text = encode_central_egress(&frame, reader)
             .map_err(|error| worker::Error::RustError(error.to_string()))?;
         write_central_text(socket, text)?;
     }

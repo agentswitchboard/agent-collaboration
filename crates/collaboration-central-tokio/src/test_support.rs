@@ -277,6 +277,10 @@ impl MachineLinkFixture {
             .client()?
             .get(self.url(signed::ORGANIZATION))
             .bearer_auth(&self.token)
+            .header(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                central_link_protocol::MacVocabulary::CURRENT.header_value(),
+            )
             .upgrade()
             .send()
             .await?
