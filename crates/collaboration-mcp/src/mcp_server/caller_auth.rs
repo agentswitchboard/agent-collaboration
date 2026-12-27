@@ -12,6 +12,7 @@ use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, Session
 use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value};
+use switchboard_harness_baseline::RouterTools;
 
 use super::structured_tool_error;
 use crate::session_read_admission::VerifiedHttpCaller;
@@ -116,7 +117,7 @@ pub(super) fn enforce_bound_caller_session_id(
             return authenticator
                 .begin_bearerless_call(&session_id)
                 .map(Some)
-                .map_err(|_| Box::new(bearer_required_for_bound_session_error()));
+                .map_err(|_| Box::new(token_required_error(endpoint, authenticator, &session_id)));
         }
         return Ok(None);
     };
@@ -141,10 +142,25 @@ pub(super) fn enforce_bound_caller_session_id(
 /// proof lookup and before any Central call.
 pub(super) fn require_verified_session_caller(
     caller: &McpAuthenticatedCaller,
+    authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
+    arguments: Option<&Map<String, Value>>,
 ) -> Result<(), Box<CallToolResult>> {
     match caller {
         McpAuthenticatedCaller::Session(_) => Ok(()),
         McpAuthenticatedCaller::Unproven => {
+            let named = arguments
+                .and_then(|arguments| arguments.get("callerSessionId")?.as_str())
+                .and_then(|named| SessionId::try_from(named.to_owned()).ok());
+            if let (Some(authenticator), Some(named)) = (authenticator, named)
+                && authenticator.is_router_launched(&named)
+            {
+                let endpoint = McpEndpoint::Coordination;
+                return Err(Box::new(token_required_error(
+                    endpoint,
+                    authenticator,
+                    &named,
+                )));
+            }
             Err(Box::new(structured_tool_error(serde_json::json!({
                 "kind": "authenticationRequired",
                 "stage": "authentication",
@@ -153,6 +169,33 @@ pub(super) fn require_verified_session_caller(
             }))))
         }
     }
+}
+
+/// A session that the Router started has our tools from a server that sends its token. Another
+/// server of ours, from the person's own settings, sends none: the refusal then names the one
+/// to use.
+fn token_required_error(
+    endpoint: McpEndpoint,
+    authenticator: &dyn SessionMcpTokenAuthenticator,
+    session_id: &SessionId,
+) -> CallToolResult {
+    let tools = match endpoint {
+        McpEndpoint::Session => RouterTools::Session,
+        McpEndpoint::Coordination => RouterTools::Coordination,
+        McpEndpoint::Workspace => RouterTools::Workspace,
+    };
+    if !authenticator.is_router_launched(session_id) {
+        return bearer_required_for_bound_session_error();
+    }
+    structured_tool_error(serde_json::json!({
+        "kind": "authenticationRequired",
+        "stage": "authentication",
+        "effect": "none",
+        "message": format!(
+            "The Router started this session, and this MCP server does not send the session's token. Use the same tool of `{}`.",
+            tools.session_server()
+        ),
+    }))
 }
 
 fn bearer_required_for_bound_session_error() -> CallToolResult {
@@ -200,8 +243,14 @@ pub(super) fn enforce_settings_caller(
             }
         }
         McpAuthenticatedCaller::Unproven => {
-            if !owner_socket && authenticator.is_some() && claimed_session.is_some() {
-                return Err(Box::new(bearer_required_for_bound_session_error()));
+            if !owner_socket
+                && let (Some(authenticator), Some(claimed)) = (authenticator, claimed_session)
+            {
+                return Err(Box::new(token_required_error(
+                    McpEndpoint::Session,
+                    authenticator,
+                    &claimed.session_id,
+                )));
             }
             Ok(())
         }

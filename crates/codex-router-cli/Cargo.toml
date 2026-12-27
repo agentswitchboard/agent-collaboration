@@ -27,6 +27,7 @@ keychain-test-support = [
 workspace = true
 
 [dependencies]
+switchboard-harness-setup.workspace = true
 codex-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-controller.workspace = true

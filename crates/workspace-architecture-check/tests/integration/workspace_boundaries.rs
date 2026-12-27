@@ -216,6 +216,13 @@ pub(super) const CURSOR_ACCOUNT_ADAPTER: (&str, &[&str]) =
 #[path = "grok_cursor_account_boundaries.rs"]
 mod grok_cursor_account_boundaries;
 
+/// The names of our servers in the programs' settings: data and pure functions.
+pub(super) const HARNESS_BASELINE: (&str, &[&str]) = ("switchboard-harness-baseline", &[]);
+
+/// Reads the person's own settings. It knows no account and no Router part.
+pub(super) const HARNESS_SETUP: (&str, &[&str]) =
+    ("switchboard-harness-setup", &[HARNESS_BASELINE.0]);
+
 pub(super) const CODEX_ACCOUNT_ADAPTER: (&str, &[&str]) = (
     "codex-account-adapter",
     &[
@@ -357,7 +364,9 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 10] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 12] = [
+    HARNESS_BASELINE,
+    HARNESS_SETUP,
     GROK_ACCOUNT_ADAPTER,
     CURSOR_ACCOUNT_ADAPTER,
     CREDENTIAL_CUSTODY,

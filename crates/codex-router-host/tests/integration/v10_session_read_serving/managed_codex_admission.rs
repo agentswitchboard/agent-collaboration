@@ -1,6 +1,7 @@
 //! D136 and Hop 1 through the Host's real Codex creation and restart boundaries.
 
 mod native_fixture;
+mod personal_plain_set;
 mod saved_session_fork;
 
 use std::{

@@ -288,3 +288,38 @@ async fn claude_auto_keeps_native_settings_with_empty_configured_roots() {
     assert!(settings.get("hooks").is_none());
     assert!(settings["permissions"]["additionalDirectories"].is_array());
 }
+
+/// The person's own Claude settings have the Router's tools too, without a token. A session
+/// that the Router starts is told to leave those servers out, and no server of the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_is_started_without_the_plain_servers_of_the_persons_settings() {
+    // Arrange
+    let staging = tempfile::tempdir().expect("receipt folder");
+    let receipt = staging.path().join("wire.json");
+    let settings = serde_json::json!({"mcpServers": {
+        "agent-router-session": {"type": "http", "url": "http://127.0.0.1:19742/mcp/session"},
+        "agent-router-workspace": {"command": "the-persons-own"},
+        "notes": {"command": "notes"}
+    }});
+    std::fs::write(staging.path().join(".claude.json"), settings.to_string()).expect("settings");
+    let mut binding = claude_send_race(&receipt);
+    binding.personal_settings = Some(switchboard_harness_setup::PersonalSettings::in_home(
+        staging.path().to_owned(),
+    ));
+    let host = ComposedHost::start(binding, "claude-local").await;
+
+    // Act
+    let _target = host.create(&ComposedHost::human("work-roots-owner")).await;
+    host.runtime.shutdown().await.expect("Host shutdown");
+
+    // Assert
+    let session_new = frames(&receipt)
+        .into_iter()
+        .find(|frame| frame["method"] == "session/new")
+        .expect("session/new reached the agent");
+    let params = &session_new["params"];
+    assert_eq!(
+        params["_meta"]["codexRouter"]["deniedServers"],
+        serde_json::json!(["agent-router-session"])
+    );
+}

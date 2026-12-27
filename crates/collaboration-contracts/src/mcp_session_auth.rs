@@ -143,4 +143,7 @@ pub trait SessionMcpTokenAuthenticator: Send + Sync {
     /// listener for this Mac believes such a chat when it names itself, because its MCP client
     /// has no token to send. A session the Router launched is never answered.
     fn admitted_interactive_session(&self, session_id: &SessionId) -> Option<SessionRef>;
+
+    /// Whether the Router launched the session `session_id` and gave it a token.
+    fn is_router_launched(&self, session_id: &SessionId) -> bool;
 }
