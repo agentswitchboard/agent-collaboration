@@ -61,6 +61,19 @@ pub(crate) struct ClaudePeerTerminals {
     pub(crate) clock: Arc<dyn RuntimeClock>,
 }
 
+/// What the Claude Code terminal tier decided for one approval notice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TerminalApprovalOutcome {
+    /// No Claude Code terminal holds this session (`Absent` or foreign machine).
+    NotHere,
+    /// Open in a Claude Code terminal the Router cannot write to, while Rex fallback is
+    /// enabled: do not wake a managed run; send the Rex fallback nudge at once and answer
+    /// `NotHere`.
+    FallbackNudge,
+    /// Terminal answered definitively (`Received`, `NotKnown`, or `Failed`).
+    Answered(switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery),
+}
+
 impl ClaudePeerTerminals {
     pub(crate) async fn write_exhaustion_notice(
         &self,
@@ -69,6 +82,7 @@ impl ClaudePeerTerminals {
     ) -> switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery {
         self.approval(target, text, false).await
     }
+
     pub(crate) async fn approval(
         &self,
         target: &MailSessionRef,
@@ -76,19 +90,37 @@ impl ClaudePeerTerminals {
         rex_enabled: bool,
     ) -> switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery {
         use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+        match self.approval_outcome(target, prompt, rex_enabled).await {
+            TerminalApprovalOutcome::NotHere | TerminalApprovalOutcome::FallbackNudge => {
+                Answer::NotHere
+            }
+            TerminalApprovalOutcome::Answered(answer) => answer,
+        }
+    }
+
+    pub(crate) async fn approval_outcome(
+        &self,
+        target: &MailSessionRef,
+        prompt: &str,
+        rex_enabled: bool,
+    ) -> TerminalApprovalOutcome {
+        use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
         match self.lookup(target).await {
-            None | Some(Ok(PeerSessionLookup::Absent)) => Answer::NotHere,
-            Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if rex_enabled => Answer::NotHere,
+            None | Some(Ok(PeerSessionLookup::Absent)) => TerminalApprovalOutcome::NotHere,
+            Some(Ok(PeerSessionLookup::LiveUnsupported { .. })) if rex_enabled => {
+                TerminalApprovalOutcome::FallbackNudge
+            }
             Some(
                 Ok(PeerSessionLookup::Ambiguous { .. } | PeerSessionLookup::LiveUnsupported { .. })
                 | Err(_),
-            ) => Answer::Failed,
+            ) => TerminalApprovalOutcome::Answered(Answer::Failed),
             Some(Ok(PeerSessionLookup::Writable(peer))) => {
-                match self.writer.write_user_message(&peer, prompt).await {
+                let answer = match self.writer.write_user_message(&peer, prompt).await {
                     PeerSocketWriteOutcome::Written => Answer::Received,
                     PeerSocketWriteOutcome::NotSubmitted { .. } => Answer::Failed,
                     PeerSocketWriteOutcome::Unknown { .. } => Answer::NotKnown,
-                }
+                };
+                TerminalApprovalOutcome::Answered(answer)
             }
         }
     }

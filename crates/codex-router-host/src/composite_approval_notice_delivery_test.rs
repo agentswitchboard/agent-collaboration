@@ -1,7 +1,8 @@
 use super::{
     Answer, ApprovalNoticeDeliveryPort, ApprovalRequestId, BoxFuture, CentralSessionId,
-    CompositeApprovalNoticeDeliveryPort, FallbackNudgePort, ManagedApprovalNoticePort, SessionRef,
-    Tier, WaitingFallbackBatch, WaitingFallbackPayload,
+    CompositeApprovalNoticeDeliveryPort, FallbackNudgePort, ManagedApprovalNoticePort,
+    ResolvedNoticeTarget, SessionRef, StoredCredentialHarness, TerminalApprovalOutcome,
+    TerminalTier, Tier, WaitingFallbackBatch, WaitingFallbackPayload, wrap_answer_tier_as_terminal,
 };
 use crate::push_delivery_test_support::{MACHINE, OTHER_MACHINE, mail_target, manual_clock};
 use router_clock::RuntimeClock;
@@ -13,6 +14,7 @@ use std::{
     time::Duration,
 };
 use switchboard_message_system::approval_notice_driver::deliver_then_shut_for_test;
+
 struct Managed {
     live: Answer,
     wake: Answer,
@@ -46,6 +48,7 @@ impl ManagedApprovalNoticePort for Managed {
         Box::pin(std::future::ready(self.wake))
     }
 }
+
 #[derive(Default)]
 struct Hints(Mutex<Vec<WaitingFallbackBatch>>);
 impl FallbackNudgePort for Hints {
@@ -55,6 +58,14 @@ impl FallbackNudgePort for Hints {
     fn notify_inbox_read(&self, _: &SessionRef, _: &[workspace_ids::MessageId]) {}
     fn notify_approvals_observed(&self, _: &SessionRef, _: &[ApprovalRequestId]) {}
 }
+
+fn resolved(machine: &str, program: Option<StoredCredentialHarness>) -> ResolvedNoticeTarget {
+    ResolvedNoticeTarget {
+        target: mail_target(machine),
+        program,
+    }
+}
+
 fn tier(answer: Answer, log: Arc<Mutex<Vec<u8>>>, index: u8) -> Tier {
     Arc::new(move |machine, target, text| {
         assert_eq!(machine.as_str(), MACHINE);
@@ -64,6 +75,21 @@ fn tier(answer: Answer, log: Arc<Mutex<Vec<u8>>>, index: u8) -> Tier {
         Box::pin(std::future::ready(answer))
     })
 }
+
+fn terminal_tier(
+    outcome: TerminalApprovalOutcome,
+    log: Arc<Mutex<Vec<u8>>>,
+    index: u8,
+) -> TerminalTier {
+    Arc::new(move |machine, target, text| {
+        assert_eq!(machine.as_str(), MACHINE);
+        assert_eq!(target, mail_target(MACHINE));
+        assert!(text.contains("01934a50-1000-7000-8000-000000000030"));
+        log.lock().unwrap().push(index);
+        Box::pin(std::future::ready(outcome))
+    })
+}
+
 #[tokio::test]
 async fn foreign_approval_target_never_reaches_a_local_adapter() {
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -79,10 +105,10 @@ async fn foreign_approval_target_never_reaches_a_local_adapter() {
             machine,
             managed: None,
             lookup: Arc::new(|_| {
-                Box::pin(std::future::ready(Ok(Some(mail_target(OTHER_MACHINE)))))
+                Box::pin(std::future::ready(Ok(Some(resolved(OTHER_MACHINE, None)))))
             }),
+            claude: wrap_answer_tier_as_terminal(unexpected.clone()),
             codex: unexpected.clone(),
-            claude: unexpected.clone(),
             fallback: Some(hints.clone()),
             clock: manual_clock(),
         };
@@ -104,7 +130,8 @@ async fn foreign_approval_target_never_reaches_a_local_adapter() {
 #[tokio::test]
 async fn rex_approval_precedence_and_shutdown_deadlines() {
     use Answer::{Failed, NotHere, Received};
-    for (managed, codex, claude, expected, asked) in [
+    // Order: managed live run -> Claude terminal -> Codex.
+    for (managed, claude, codex, expected, asked) in [
         (Some(Received), Failed, Failed, Received, 0),
         (Some(Failed), Received, Received, Failed, 0),
         (Some(NotHere), Received, Failed, Received, 1),
@@ -121,9 +148,9 @@ async fn rex_approval_precedence_and_shutdown_deadlines() {
             machine: Some(MACHINE.parse().unwrap()),
             managed: managed
                 .map(|a| Arc::new(Managed::live_only(a)) as Arc<dyn ManagedApprovalNoticePort>),
-            lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
-            codex: tier(codex, log.clone(), 2),
-            claude: tier(claude, log.clone(), 3),
+            lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(resolved(MACHINE, None)))))),
+            claude: wrap_answer_tier_as_terminal(tier(claude, log.clone(), 2)),
+            codex: tier(codex, log.clone(), 3),
             fallback: Some(hints.clone()),
             clock: clock.clone(),
         };
@@ -171,7 +198,7 @@ async fn rex_approval_precedence_and_shutdown_deadlines() {
             if slow_codex {
                 slow.codex = stalled;
             } else {
-                slow.claude = stalled;
+                slow.claude = wrap_answer_tier_as_terminal(stalled);
             }
             let mut call = std::pin::pin!(deliver_then_shut_for_test(
                 &slow,
@@ -245,9 +272,9 @@ async fn rex_ten_second_write_holds_neither_the_notice_gate_nor_wake_delivery() 
         book: Default::default(),
         machine: Some(MACHINE.parse().unwrap()),
         managed: None,
-        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
-        codex: tier(Answer::NotHere, log.clone(), 2),
-        claude: tier(Answer::NotHere, log, 3),
+        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(resolved(MACHINE, None)))))),
+        claude: wrap_answer_tier_as_terminal(tier(Answer::NotHere, log.clone(), 2)),
+        codex: tier(Answer::NotHere, log, 3),
         fallback: Some(handle.clone()),
         clock: clock.clone(),
     };
@@ -301,9 +328,9 @@ async fn two_unknown_writes_use_up_the_one_repeat_across_routes() {
         book: Default::default(),
         machine: Some(MACHINE.parse().unwrap()),
         managed: None,
-        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
-        codex: tier(Answer::NotKnown, calls.clone(), 1),
-        claude: tier(Answer::NotKnown, calls.clone(), 2),
+        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(resolved(MACHINE, None)))))),
+        claude: wrap_answer_tier_as_terminal(tier(Answer::NotKnown, calls.clone(), 1)),
+        codex: tier(Answer::NotKnown, calls.clone(), 2),
         fallback: None,
         clock: manual_clock(),
     };
@@ -311,7 +338,7 @@ async fn two_unknown_writes_use_up_the_one_repeat_across_routes() {
         port.deliver_notice(session.clone(), request.clone()).await,
         Answer::NotKnown
     );
-    port.codex = tier(Answer::NotHere, calls.clone(), 3);
+    port.claude = wrap_answer_tier_as_terminal(tier(Answer::NotHere, calls.clone(), 3));
     assert_eq!(
         port.deliver_notice(session.clone(), request.clone()).await,
         Answer::NotKnown
@@ -324,15 +351,52 @@ async fn two_unknown_writes_use_up_the_one_repeat_across_routes() {
 }
 
 #[tokio::test]
-async fn awake_terminal_tier_wins_before_waking_and_wake_skips_fallback_nudge() {
+async fn non_codex_program_skips_codex_and_unwritable_terminal_with_rex_nudges_at_once() {
     let session: CentralSessionId = "01934a50-1000-7000-8000-000000000020".parse().unwrap();
     let request: ApprovalRequestId = "01934a50-1000-7000-8000-000000000030".parse().unwrap();
 
-    // Case 1: Claude terminal is awake -> answers Received, wake_if_managed is never called.
+    // Non-Codex programs skip Codex even when Codex would answer Failed, and wake managed.
+    for program in [
+        StoredCredentialHarness::Claude,
+        StoredCredentialHarness::Cursor,
+        StoredCredentialHarness::Antigravity,
+    ] {
+        let wake_calls = Arc::new(AtomicUsize::new(0));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let hints = Arc::new(Hints::default());
+        let port = CompositeApprovalNoticeDeliveryPort {
+            book: Default::default(),
+            machine: Some(MACHINE.parse().unwrap()),
+            managed: Some(Arc::new(Managed {
+                live: Answer::NotHere,
+                wake: Answer::Kept,
+                wake_calls: wake_calls.clone(),
+            })),
+            lookup: Arc::new(move |_| {
+                Box::pin(std::future::ready(Ok(Some(resolved(
+                    MACHINE,
+                    Some(program),
+                )))))
+            }),
+            claude: wrap_answer_tier_as_terminal(tier(Answer::NotHere, log.clone(), 1)),
+            codex: tier(Answer::Failed, log.clone(), 2),
+            fallback: Some(hints.clone()),
+            clock: manual_clock(),
+        };
+        assert_eq!(
+            port.deliver_notice(session.clone(), request.clone()).await,
+            Answer::Kept
+        );
+        assert_eq!(&*log.lock().unwrap(), &[1], "Codex must not be called");
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert!(hints.0.lock().unwrap().is_empty());
+    }
+
+    // Open unwritable terminal with Rex enabled: sends Rex nudge at once and never wakes.
     let wake_calls = Arc::new(AtomicUsize::new(0));
     let log = Arc::new(Mutex::new(Vec::new()));
     let hints = Arc::new(Hints::default());
-    let terminal_port = CompositeApprovalNoticeDeliveryPort {
+    let unwritable = CompositeApprovalNoticeDeliveryPort {
         book: Default::default(),
         machine: Some(MACHINE.parse().unwrap()),
         managed: Some(Arc::new(Managed {
@@ -340,41 +404,24 @@ async fn awake_terminal_tier_wins_before_waking_and_wake_skips_fallback_nudge() 
             wake: Answer::Kept,
             wake_calls: wake_calls.clone(),
         })),
-        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
-        codex: tier(Answer::NotHere, log.clone(), 1),
-        claude: tier(Answer::Received, log.clone(), 2),
+        lookup: Arc::new(|_| {
+            Box::pin(std::future::ready(Ok(Some(resolved(
+                MACHINE,
+                Some(StoredCredentialHarness::Claude),
+            )))))
+        }),
+        claude: terminal_tier(TerminalApprovalOutcome::FallbackNudge, log.clone(), 1),
+        codex: tier(Answer::Failed, log.clone(), 2),
         fallback: Some(hints.clone()),
         clock: manual_clock(),
     };
     assert_eq!(
-        terminal_port
+        unwritable
             .deliver_notice(session.clone(), request.clone())
             .await,
-        Answer::Received
+        Answer::NotHere
     );
+    assert_eq!(&*log.lock().unwrap(), &[1]);
     assert_eq!(wake_calls.load(Ordering::SeqCst), 0);
-    assert!(hints.0.lock().unwrap().is_empty());
-
-    // Case 2: All awake tiers answer NotHere -> wake_if_managed answers Kept, no fallback nudge.
-    let wake_calls = Arc::new(AtomicUsize::new(0));
-    let wake_port = CompositeApprovalNoticeDeliveryPort {
-        book: Default::default(),
-        machine: Some(MACHINE.parse().unwrap()),
-        managed: Some(Arc::new(Managed {
-            live: Answer::NotHere,
-            wake: Answer::Kept,
-            wake_calls: wake_calls.clone(),
-        })),
-        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
-        codex: tier(Answer::NotHere, log.clone(), 1),
-        claude: tier(Answer::NotHere, log, 2),
-        fallback: Some(hints.clone()),
-        clock: manual_clock(),
-    };
-    assert_eq!(
-        wake_port.deliver_notice(session, request).await,
-        Answer::Kept
-    );
-    assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
-    assert!(hints.0.lock().unwrap().is_empty());
+    assert_eq!(hints.0.lock().unwrap().len(), 1);
 }

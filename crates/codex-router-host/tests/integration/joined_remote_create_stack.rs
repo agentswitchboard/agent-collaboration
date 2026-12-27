@@ -44,6 +44,8 @@ mod parent_approval_support;
 mod parent_approval_v13_proof_cases;
 #[path = "joined_remote_create_stack/parent_notice_cases.rs"]
 mod parent_notice_cases;
+#[path = "joined_remote_create_stack/parent_notice_codex_tier_cases.rs"]
+mod parent_notice_codex_tier_cases;
 #[path = "joined_remote_create_stack/parent_notice_drain_cases.rs"]
 mod parent_notice_drain_cases;
 #[path = "joined_remote_create_stack/parent_notice_drain_retry_cases.rs"]

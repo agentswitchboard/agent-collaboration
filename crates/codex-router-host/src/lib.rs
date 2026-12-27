@@ -27,7 +27,7 @@ mod codex_conversation_recording_composition;
 mod composite_approval_notice_delivery;
 #[cfg(any(test, feature = "test-support"))]
 pub use composite_approval_notice_delivery::{
-    ApprovalNoticeTier, CompositeApprovalNoticeTestConfig,
+    ApprovalNoticeTier, CompositeApprovalNoticeTestConfig, codex_approval_notice_tier_for_test,
     composite_approval_notice_delivery_port_for_test,
 };
 mod composite_notice_delivery;

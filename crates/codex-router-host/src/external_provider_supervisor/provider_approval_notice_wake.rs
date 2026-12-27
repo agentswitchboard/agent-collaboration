@@ -14,13 +14,22 @@ use futures_util::future::BoxFuture;
 use provider_session_machines::{
     MonotonicInstant,
     approval_notice_queue::{NoticeBatch, Retained},
-    approval_notice_wake::{WakeAction, WakeKeep, WakeLoadEnd},
+    approval_notice_wake::{
+        WakeAction, WakeClockReading, WakeKeep, WakeLoadEnd, WakeStep, WakeUtcMillis,
+    },
 };
 use router_clock::ClockInstant;
 use switchboard_message_system::approval_notice_driver::{
-    ApprovalNoticeDelivery, ApprovalNoticeDeliveryPort, ApprovalRequestId, CentralSessionId,
+    ApprovalNoticeDelivery, ApprovalRequestId, CentralSessionId,
 };
 use tokio::sync::Notify;
+
+#[path = "provider_approval_notice_wake_ports.rs"]
+mod ports;
+pub(crate) use ports::{
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, WakeSavedStateCheck,
+    WakeSessionLoad,
+};
 
 use super::{ApprovalNoticeAdapter, ParentRun, RUN_RESOLUTION_ATTEMPTS};
 #[cfg(any(test, feature = "test-support"))]
@@ -48,60 +57,6 @@ impl crate::external_provider_supervisor::HostSupervisor {
     }
 }
 
-/// Result of checking a session's local provider record and saved desired state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WakeSavedStateCheck {
-    /// Local record exists and `authorize(SavedSessionCommand::Wake)` allows waking.
-    Open,
-    /// Saved state is closed or archived (`authorize(SavedSessionCommand::Wake)` refused).
-    ClosedOrArchived,
-    /// No local provider session record exists for this target.
-    MissingRecord,
-    /// Local store or registrar could not be read right now.
-    Unreadable,
-}
-
-/// Outcome of one shared `ensure_provider_session_loaded(..., LoadPolicy::MayLoad)` attempt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WakeSessionLoad {
-    Loaded,
-    LiveElsewhere,
-    GoneForGood(&'static str),
-    FailedForNow,
-}
-
-/// Composition-root port supplying saved-state inspection, shared session loading, awake-tier
-/// redelivery on `LiveElsewhere`, and fallback nudges on give-up, keeping the supervisor
-/// acyclic with `provider_acp_session_loading` and `composite_approval_notice_delivery`.
-pub(crate) trait ApprovalNoticeWakePort: Send + Sync {
-    fn check_saved_state(&self, target: &SessionRef) -> BoxFuture<'static, WakeSavedStateCheck>;
-
-    fn load_session(&self, target: &SessionRef) -> BoxFuture<'static, WakeSessionLoad>;
-
-    fn offer_awake_tiers(
-        &self,
-        session: CentralSessionId,
-        request_id: ApprovalRequestId,
-    ) -> BoxFuture<'static, ApprovalNoticeDelivery>;
-
-    fn enqueue_fallback(
-        &self,
-        session: CentralSessionId,
-        request_ids: Vec<ApprovalRequestId>,
-    ) -> BoxFuture<'static, ()>;
-}
-
-/// Managed notice adapter called by `CompositeApprovalNoticeDeliveryPort` in two steps:
-/// first `deliver_notice` (live run only), then `wake_if_managed` once every awake tier
-/// answered `NotHere`.
-pub(crate) trait ManagedApprovalNoticePort: ApprovalNoticeDeliveryPort {
-    fn wake_if_managed(
-        &self,
-        session: CentralSessionId,
-        request_id: ApprovalRequestId,
-    ) -> BoxFuture<'static, ApprovalNoticeDelivery>;
-}
-
 enum WakeKeepPlan {
     None,
     StartTask {
@@ -118,7 +73,7 @@ enum WakeKeepPlan {
 
 enum HandoffOutcome {
     HandedOver,
-    Action(WakeAction<ApprovalRequestId>),
+    Step(WakeStep<ApprovalRequestId>),
 }
 
 impl ManagedApprovalNoticePort for ApprovalNoticeAdapter {
@@ -159,8 +114,8 @@ impl ApprovalNoticeAdapter {
         if self.is_stopping() {
             return ApprovalNoticeDelivery::Failed;
         }
-        let now = self.now_monotonic();
-        let plan = {
+        let now = self.now_clock_reading();
+        let (plan, expired) = {
             let mut state = self.state();
             if !state.waking.is_active(&session)
                 && let Some((run, snapshots)) = self.live_owner_run(&target)
@@ -170,26 +125,25 @@ impl ApprovalNoticeAdapter {
                     return ApprovalNoticeDelivery::Kept;
                 }
                 match state.busy.retain(&session, run, request_id.clone()) {
-                    Retained::StartedQueue => WakeKeepPlan::StartDrain { run, snapshots },
+                    Retained::StartedQueue => (WakeKeepPlan::StartDrain { run, snapshots }, None),
                     Retained::Joined => return ApprovalNoticeDelivery::Kept,
                     Retained::Stale => {
-                        let keep = state.waking.keep(&session, request_id, now);
-                        plan_wake_keep(&mut state, &session, keep)
+                        let out = state.waking.keep(&session, request_id, now);
+                        (plan_wake_keep(&mut state, &session, out.keep), out.expired)
                     }
                 }
             } else {
-                let keep = state.waking.keep(&session, request_id, now);
-                plan_wake_keep(&mut state, &session, keep)
+                let out = state.waking.keep(&session, request_id, now);
+                (plan_wake_keep(&mut state, &session, out.keep), out.expired)
             }
         };
+        self.log_expired_if_any(&session, expired.as_ref());
         match plan {
             WakeKeepPlan::None => {}
             WakeKeepPlan::StartDrain { run, snapshots } => {
                 self.spawn_drain_when_idle(session, target, run, snapshots);
             }
-            WakeKeepPlan::NotifyExisting(notify) => {
-                notify.notify_one();
-            }
+            WakeKeepPlan::NotifyExisting(notify) => notify.notify_one(),
             WakeKeepPlan::StartTask { attempt, notify } => {
                 if self.is_stopping() {
                     self.stop_wake(&session);
@@ -222,28 +176,27 @@ impl ApprovalNoticeAdapter {
         };
         loop {
             if stop.is_cancelled() {
-                self.stop_wake(&session);
-                return;
+                return self.stop_wake(&session);
             }
             #[cfg(any(test, feature = "test-support"))]
-            if let Some(pauses) = &self.0.pauses {
-                tokio::select! {
-                    biased;
-                    () = stop.cancelled() => {
-                        self.stop_wake(&session);
-                        return;
-                    }
-                    () = pauses.before_wake_load(&session, attempt) => {}
-                }
+            if let Some(pauses) = &self.0.pauses
+                && self
+                    .stop_or(&stop, pauses.before_wake_load(&session, attempt))
+                    .await
+                    .is_none()
+            {
+                return self.stop_wake(&session);
+            }
+            // Prune any request whose own UTC hour elapsed before starting the program.
+            if !self.prune_before_load_or_finish(&session, attempt) {
+                return;
             }
             // Step 1: check saved state right before the load (shared with scheduled runs).
-            let saved = tokio::select! {
-                biased;
-                () = stop.cancelled() => {
-                    self.stop_wake(&session);
-                    return;
-                }
-                saved = wake_port.check_saved_state(&target) => saved,
+            let Some(saved) = self
+                .stop_or(&stop, wake_port.check_saved_state(&target))
+                .await
+            else {
+                return self.stop_wake(&session);
             };
             let load_outcome = match saved {
                 WakeSavedStateCheck::ClosedOrArchived => {
@@ -253,93 +206,77 @@ impl ApprovalNoticeAdapter {
                     WakeSessionLoad::GoneForGood("missing_record")
                 }
                 WakeSavedStateCheck::Unreadable => WakeSessionLoad::FailedForNow,
-                WakeSavedStateCheck::Open => tokio::select! {
-                    biased;
-                    () = stop.cancelled() => {
-                        self.stop_wake(&session);
-                        return;
-                    }
-                    outcome = wake_port.load_session(&target) => outcome,
-                },
+                WakeSavedStateCheck::Open => {
+                    let Some(outcome) = self.stop_or(&stop, wake_port.load_session(&target)).await
+                    else {
+                        return self.stop_wake(&session);
+                    };
+                    outcome
+                }
             };
             if stop.is_cancelled() {
-                self.stop_wake(&session);
-                return;
+                return self.stop_wake(&session);
             }
-            let next_action = match load_outcome {
+            let mut current = match load_outcome {
                 WakeSessionLoad::Loaded => {
                     #[cfg(any(test, feature = "test-support"))]
-                    if let Some(pauses) = &self.0.pauses {
-                        tokio::select! {
-                            biased;
-                            () = stop.cancelled() => {
-                                self.stop_wake(&session);
-                                return;
-                            }
-                            () = pauses.before_wake_handoff(&session, attempt) => {}
-                        }
+                    if let Some(pauses) = &self.0.pauses
+                        && self
+                            .stop_or(&stop, pauses.before_wake_handoff(&session, attempt))
+                            .await
+                            .is_none()
+                    {
+                        return self.stop_wake(&session);
                     }
                     if stop.is_cancelled() {
-                        self.stop_wake(&session);
-                        return;
+                        return self.stop_wake(&session);
                     }
-                    let now = self.now_monotonic();
+                    let now = self.now_clock_reading();
                     match self.hand_over_woken_batch(&session, &target, attempt, now) {
                         HandoffOutcome::HandedOver => return,
-                        HandoffOutcome::Action(action) => action,
+                        HandoffOutcome::Step(step) => step,
                     }
                 }
                 WakeSessionLoad::GoneForGood(reason) => {
-                    let now = self.now_monotonic();
-                    let action =
-                        self.finish_wake_load(&session, attempt, WakeLoadEnd::GoneForGood, now);
-                    if let WakeAction::GiveUp(batch) = action {
-                        self.log_and_fallback_given_up(&wake_port, &session, &batch, reason)
-                            .await;
+                    let step = self.finish_wake_load(
+                        &session,
+                        attempt,
+                        WakeLoadEnd::GoneForGood,
+                        self.now_clock_reading(),
+                    );
+                    self.log_expired_if_any(&session, step.expired.as_ref());
+                    match step.action {
+                        WakeAction::GiveUp(batch) => {
+                            self.log_and_fallback_given_up(&wake_port, &session, &batch, reason)
+                                .await;
+                        }
+                        WakeAction::Expired(batch) => self.log_expired_wake(&session, &batch),
+                        WakeAction::Load { .. }
+                        | WakeAction::Wait { .. }
+                        | WakeAction::HandOver(_)
+                        | WakeAction::Done => {}
                     }
                     return;
                 }
                 WakeSessionLoad::LiveElsewhere => {
-                    let ids = self.state().waking.batch_ids(&session);
-                    let mut settled = Vec::new();
-                    for id in ids {
-                        let answer = tokio::select! {
-                            biased;
-                            () = stop.cancelled() => {
-                                self.stop_wake(&session);
-                                return;
-                            }
-                            answer = wake_port.offer_awake_tiers(session.clone(), id.clone()) => {
-                                answer
-                            }
-                        };
-                        if matches!(
-                            answer,
-                            ApprovalNoticeDelivery::Received | ApprovalNoticeDelivery::NotKnown
-                        ) {
-                            settled.push(id);
-                        }
-                    }
-                    if stop.is_cancelled() {
-                        self.stop_wake(&session);
-                        return;
-                    }
-                    let now = self.now_monotonic();
-                    self.finish_wake_load(
-                        &session,
-                        attempt,
-                        WakeLoadEnd::LiveElsewhere { settled },
-                        now,
-                    )
+                    let Some(step) = self
+                        .handle_live_elsewhere(&stop, &wake_port, &session, attempt)
+                        .await
+                    else {
+                        return self.stop_wake(&session);
+                    };
+                    step
                 }
-                WakeSessionLoad::FailedForNow => {
-                    let now = self.now_monotonic();
-                    self.finish_wake_load(&session, attempt, WakeLoadEnd::FailedForNow, now)
-                }
+                WakeSessionLoad::FailedForNow => self.finish_wake_load(
+                    &session,
+                    attempt,
+                    WakeLoadEnd::FailedForNow,
+                    self.now_clock_reading(),
+                ),
             };
-            let mut current = next_action;
             loop {
-                match current {
+                self.log_expired_if_any(&session, current.expired.as_ref());
+                match current.action {
                     WakeAction::Load { attempt: next } => {
                         attempt = next;
                         break;
@@ -349,18 +286,14 @@ impl ApprovalNoticeAdapter {
                         let deadline = ClockInstant::ZERO.after(until.elapsed());
                         tokio::select! {
                             biased;
-                            () = stop.cancelled() => {
-                                self.stop_wake(&session);
-                                return;
-                            }
+                            () = stop.cancelled() => return self.stop_wake(&session),
                             () = notify.notified() => {}
                             () = clock.sleep_until(deadline) => {}
                         }
                         if stop.is_cancelled() {
-                            self.stop_wake(&session);
-                            return;
+                            return self.stop_wake(&session);
                         }
-                        let now = self.now_monotonic();
+                        let now = self.now_clock_reading();
                         let mut state = self.state();
                         current = state.waking.on_time_reached(&session, now);
                         if !state.waking.is_active(&session) {
@@ -372,8 +305,13 @@ impl ApprovalNoticeAdapter {
                         return;
                     }
                     WakeAction::GiveUp(batch) => {
-                        self.log_and_fallback_given_up(&wake_port, &session, &batch, "given_up")
-                            .await;
+                        self.log_and_fallback_given_up(
+                            &wake_port,
+                            &session,
+                            &batch,
+                            "unwritable_terminal_fallback",
+                        )
+                        .await;
                         return;
                     }
                     WakeAction::HandOver(_) | WakeAction::Done => return,
@@ -382,53 +320,138 @@ impl ApprovalNoticeAdapter {
         }
     }
 
+    async fn stop_or<T>(
+        &self,
+        stop: &tokio_util::sync::CancellationToken,
+        fut: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            value = fut => Some(value),
+        }
+    }
+
+    fn prune_before_load_or_finish(&self, session: &CentralSessionId, attempt: u32) -> bool {
+        let now_utc = self.now_clock_reading().utc;
+        let step = {
+            let mut state = self.state();
+            let step = state.waking.prune_before_load(session, attempt, now_utc);
+            if !state.waking.is_active(session) {
+                state.wake_notifiers.remove(session);
+            }
+            step
+        };
+        self.log_expired_if_any(session, step.expired.as_ref());
+        match step.action {
+            WakeAction::Load { .. } => true,
+            WakeAction::Expired(batch) => {
+                self.log_expired_wake(session, &batch);
+                false
+            }
+            WakeAction::Wait { .. }
+            | WakeAction::HandOver(_)
+            | WakeAction::GiveUp(_)
+            | WakeAction::Done => false,
+        }
+    }
+
+    async fn handle_live_elsewhere(
+        &self,
+        stop: &tokio_util::sync::CancellationToken,
+        wake_port: &Arc<dyn ApprovalNoticeWakePort>,
+        session: &CentralSessionId,
+        attempt: u32,
+    ) -> Option<WakeStep<ApprovalRequestId>> {
+        let ids = self.state().waking.batch_ids(session);
+        let mut settled = Vec::new();
+        let mut give_up_remaining = false;
+        for id in ids {
+            let answer = self
+                .stop_or(
+                    stop,
+                    wake_port.offer_awake_tiers(session.clone(), id.clone()),
+                )
+                .await?;
+            match answer {
+                AwakeTierOfferOutcome::Settled => settled.push(id),
+                AwakeTierOfferOutcome::FallbackNudge => {
+                    give_up_remaining = true;
+                    break;
+                }
+                AwakeTierOfferOutcome::NotSettled => {}
+            }
+        }
+        if stop.is_cancelled() {
+            return None;
+        }
+        Some(self.finish_wake_load(
+            session,
+            attempt,
+            WakeLoadEnd::LiveElsewhere {
+                settled,
+                give_up_remaining,
+            },
+            self.now_clock_reading(),
+        ))
+    }
+
     fn hand_over_woken_batch(
         &self,
         session: &CentralSessionId,
         target: &SessionRef,
         attempt: u32,
-        now: MonotonicInstant,
+        now: WakeClockReading,
     ) -> HandoffOutcome {
         let mut start_drain = None;
         for _ in 0..RUN_RESOLUTION_ATTEMPTS {
             let live = self.live_owner_run(target);
             let mut state = self.state();
             let Some((run, snapshots)) = live else {
-                let action =
+                let step =
                     state
                         .waking
                         .on_load_ended(session, attempt, WakeLoadEnd::FailedForNow, now);
                 if !state.waking.is_active(session) {
                     state.wake_notifiers.remove(session);
                 }
-                return HandoffOutcome::Action(action);
+                return HandoffOutcome::Step(step);
             };
             if state.busy.has_later_run(session, run) {
                 continue;
             }
-            let WakeAction::HandOver(batch) =
-                state
-                    .waking
-                    .on_load_ended(session, attempt, WakeLoadEnd::Loaded, now)
-            else {
-                if !state.waking.is_active(session) {
-                    state.wake_notifiers.remove(session);
-                }
-                return HandoffOutcome::HandedOver;
+            let step = state
+                .waking
+                .on_load_ended(session, attempt, WakeLoadEnd::Loaded, now);
+            if !state.waking.is_active(session) {
+                state.wake_notifiers.remove(session);
+            }
+            let expired = step.expired;
+            let WakeAction::HandOver(batch) = step.action else {
+                drop(state);
+                self.log_expired_if_any(session, expired.as_ref());
+                return HandoffOutcome::Step(WakeStep {
+                    action: step.action,
+                    expired: None,
+                });
             };
-            state.wake_notifiers.remove(session);
             let retained = state.busy.retain_batch(session, run, batch);
             if retained == Retained::StartedQueue {
                 start_drain = Some((run, snapshots));
             }
             drop(state);
+            self.log_expired_if_any(session, expired.as_ref());
             if let Some((run, snapshots)) = start_drain {
                 self.spawn_drain_when_idle(session.clone(), target.clone(), run, snapshots);
             }
             return HandoffOutcome::HandedOver;
         }
-        let action = self.finish_wake_load(session, attempt, WakeLoadEnd::FailedForNow, now);
-        HandoffOutcome::Action(action)
+        HandoffOutcome::Step(self.finish_wake_load(
+            session,
+            attempt,
+            WakeLoadEnd::FailedForNow,
+            now,
+        ))
     }
 
     fn finish_wake_load(
@@ -436,14 +459,14 @@ impl ApprovalNoticeAdapter {
         session: &CentralSessionId,
         attempt: u32,
         outcome: WakeLoadEnd<ApprovalRequestId>,
-        now: MonotonicInstant,
-    ) -> WakeAction<ApprovalRequestId> {
+        now: WakeClockReading,
+    ) -> WakeStep<ApprovalRequestId> {
         let mut state = self.state();
-        let action = state.waking.on_load_ended(session, attempt, outcome, now);
+        let step = state.waking.on_load_ended(session, attempt, outcome, now);
         if !state.waking.is_active(session) {
             state.wake_notifiers.remove(session);
         }
-        action
+        step
     }
 
     fn stop_wake(&self, session: &CentralSessionId) {
@@ -460,14 +483,16 @@ impl ApprovalNoticeAdapter {
             .is_cancelled()
     }
 
-    fn now_monotonic(&self) -> MonotonicInstant {
-        MonotonicInstant::from_elapsed(
-            self.0
-                .supervisor
-                .clock()
-                .monotonic_now()
-                .saturating_duration_since(ClockInstant::ZERO),
-        )
+    fn now_clock_reading(&self) -> WakeClockReading {
+        let clock = self.0.supervisor.clock();
+        WakeClockReading {
+            monotonic: MonotonicInstant::from_elapsed(
+                clock
+                    .monotonic_now()
+                    .saturating_duration_since(ClockInstant::ZERO),
+            ),
+            utc: WakeUtcMillis::from_millis(clock.utc_now().timestamp_millis()),
+        }
     }
 
     async fn log_and_fallback_given_up(
@@ -488,6 +513,16 @@ impl ApprovalNoticeAdapter {
         wake_port
             .enqueue_fallback(session.clone(), batch.ids().to_vec())
             .await;
+    }
+
+    fn log_expired_if_any(
+        &self,
+        session: &CentralSessionId,
+        batch: Option<&NoticeBatch<ApprovalRequestId>>,
+    ) {
+        if let Some(batch) = batch {
+            self.log_expired_wake(session, batch);
+        }
     }
 
     fn log_expired_wake(&self, session: &CentralSessionId, batch: &NoticeBatch<ApprovalRequestId>) {

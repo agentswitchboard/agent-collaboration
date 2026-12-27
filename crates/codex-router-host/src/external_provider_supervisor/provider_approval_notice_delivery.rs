@@ -49,7 +49,8 @@ mod wake;
 use settlement::drain_settlement;
 use settlement::{SubmissionEnding, submission_ending};
 pub(crate) use wake::{
-    ApprovalNoticeWakePort, ManagedApprovalNoticePort, WakeSavedStateCheck, WakeSessionLoad,
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, WakeSavedStateCheck,
+    WakeSessionLoad,
 };
 
 /// `credentials.sqlite`, installed once the Host opens it.

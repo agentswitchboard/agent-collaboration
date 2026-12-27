@@ -44,6 +44,12 @@ impl<Id> Default for NoticeBatch<Id> {
 }
 
 impl<Id: Eq> NoticeBatch<Id> {
+    /// Builds a batch from already-deduplicated arrival-ordered ids and an `overflowed` flag.
+    #[must_use]
+    pub fn from_parts(ids: Vec<Id>, overflowed: bool) -> Self {
+        Self { ids, overflowed }
+    }
+
     /// Keeps `id` once; past the cap, only records that more arrived.
     pub fn add(&mut self, id: Id) {
         if self.ids.contains(&id) {

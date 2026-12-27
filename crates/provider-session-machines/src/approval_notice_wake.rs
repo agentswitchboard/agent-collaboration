@@ -4,17 +4,24 @@
 //! I/O, locks, or clock reads.
 //!
 //! When every awake tier answers `NotHere` for an open, Router-managed session, notices wait
-//! here in one [`NoticeBatch`] (the same 64-id cap and `overflowed` flag as [`BusyNotices`]).
+//! here in one bounded batch (the same 64-id cap and `overflowed` flag as [`BusyNotices`]).
 //! Each sleeping session has at most one wake at a time, however many notices arrive. A load
-//! that succeeds hands the whole batch over to the live run's busy queue under the same lock.
-//! A load that fails for now retries on the injected clock (`15 s, 30 s, 1 m, 2 m, 4 m`, then
-//! every `5 m`), or immediately when a new notice for that session arrives, until an hour has
-//! passed since the last notice was kept (Central's own approval window). A duplicate already
-//! held in the batch changes nothing and starts nothing.
+//! that succeeds hands the still-valid batch over to the live run's busy queue under the same
+//! lock.
+//!
+//! Retry pauses (`15 s, 30 s, 1 m, 2 m, 4 m`, then every `5 m`) run on the injected clock's
+//! monotonic timeline (or wake immediately when a new notice for that session arrives).
+//! Expiry runs on the injected clock's **UTC** timeline, per request: each request expires one
+//! hour after it was kept (`WAKE_EXPIRY_WINDOW`, matching Central's `APPROVAL_WINDOW_HOURS`),
+//! so a Mac's overnight sleep counts and a later request never extends an older request's
+//! hour. Expired requests are pruned and returned for logging and are never given to the Lead.
 
 use std::{collections::BTreeMap, time::Duration};
 
-use crate::{approval_notice_queue::NoticeBatch, monotonic_instant::MonotonicInstant};
+use crate::{
+    approval_notice_queue::{MAX_BUSY_NOTICES, NoticeBatch},
+    monotonic_instant::MonotonicInstant,
+};
 
 /// Backoff delays between failed wake attempts: 15 s, 30 s, 1 m, 2 m, 4 m, then 5 m.
 pub const WAKE_BACKOFF_SCHEDULE: &[Duration] = &[
@@ -26,9 +33,48 @@ pub const WAKE_BACKOFF_SCHEDULE: &[Duration] = &[
     Duration::from_secs(300),
 ];
 
-/// An hour after the last notice was kept, every request in the batch has reached Central's
-/// approval window (`APPROVAL_WINDOW_HOURS`), so waiting stops.
+/// Each request expires one hour after it was kept on the injected clock's UTC timeline,
+/// matching Central's approval window (`APPROVAL_WINDOW_HOURS`).
 pub const WAKE_EXPIRY_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// UTC Unix timestamp in milliseconds, supplied by the injected clock's `utc_now()`.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct WakeUtcMillis(i64);
+
+impl WakeUtcMillis {
+    #[must_use]
+    pub const fn from_millis(millis: i64) -> Self {
+        Self(millis)
+    }
+
+    #[must_use]
+    pub const fn millis(self) -> i64 {
+        self.0
+    }
+
+    #[must_use]
+    pub fn after(self, duration: Duration) -> Self {
+        let delta = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+        Self(self.0.saturating_add(delta))
+    }
+
+    #[must_use]
+    pub fn remaining_until(self, deadline: Self) -> Duration {
+        let diff = deadline.0.saturating_sub(self.0);
+        if diff <= 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(u64::try_from(diff).unwrap_or(u64::MAX))
+        }
+    }
+}
+
+/// Simultaneous monotonic and UTC reading from the single injected clock.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WakeClockReading {
+    pub monotonic: MonotonicInstant,
+    pub utc: WakeUtcMillis,
+}
 
 /// State of one sleeping session's wake.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,8 +98,16 @@ pub enum WakeKeep {
     /// A wake task was waiting between retries: it moved to `Loading { attempt }` and the
     /// caller wakes that waiting task at once.
     WakeNow { attempt: u32 },
-    /// The id was already in the kept batch: nothing changed, nothing starts.
+    /// The id was already in the kept batch (and still within its hour): nothing changed.
     Duplicate,
+}
+
+/// Result of keeping one notice, including any older entries that had already crossed their
+/// one-hour UTC window and should be logged immediately.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WakeKeepOutcome<Id> {
+    pub keep: WakeKeep,
+    pub expired: Option<NoticeBatch<Id>>,
 }
 
 /// How one wake load attempt ended.
@@ -65,8 +119,13 @@ pub enum WakeLoadEnd<Id> {
     /// archived).
     GoneForGood,
     /// The session is live elsewhere; the caller asked the awake tiers and names every id that
-    /// answered `Received` or `NotKnown` so it leaves the batch.
-    LiveElsewhere { settled: Vec<Id> },
+    /// answered `Received` or `NotKnown` so it leaves the batch. When `give_up_remaining` is
+    /// true (for example, an unwritable terminal with Rex fallback enabled), the wake ends
+    /// immediately with `WakeAction::GiveUp` for the remaining fresh requests.
+    LiveElsewhere {
+        settled: Vec<Id>,
+        give_up_remaining: bool,
+    },
     /// Temporary failure (runtime away, refused, store unreadable, or live run gone right after
     /// load): wait and try again.
     FailedForNow,
@@ -77,25 +136,115 @@ pub enum WakeLoadEnd<Id> {
 pub enum WakeAction<Id> {
     /// Run load attempt `attempt`.
     Load { attempt: u32 },
-    /// Wait until `until` on the injected clock (or until a new notice wakes the task).
+    /// Wait until `until` on the injected monotonic clock (or until a new notice wakes the task).
     Wait {
         until: MonotonicInstant,
         attempt: u32,
     },
-    /// Move this batch into the live run's `BusyNotices` queue; the wake ends.
+    /// Move this fresh batch into the live run's `BusyNotices` queue; the wake ends.
     HandOver(NoticeBatch<Id>),
     /// Give up permanently (log request ids and enqueue fallback nudge); the wake ends.
     GiveUp(NoticeBatch<Id>),
-    /// One hour passed since the last kept notice (log request ids); the wake ends.
+    /// Every request in the wake crossed its one-hour UTC window (log request ids); wake ends.
     Expired(NoticeBatch<Id>),
     /// Nothing more to do (every id settled elsewhere, already ended, or stale attempt).
     Done,
 }
 
+/// One policy transition: the primary action plus any individual requests that crossed their
+/// own one-hour UTC window while fresher requests remained.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WakeStep<Id> {
+    pub action: WakeAction<Id>,
+    pub expired: Option<NoticeBatch<Id>>,
+}
+
+impl<Id> WakeStep<Id> {
+    fn only(action: WakeAction<Id>) -> Self {
+        Self {
+            action,
+            expired: None,
+        }
+    }
+}
+
+struct KeptNotice<Id> {
+    id: Id,
+    kept_at_utc: WakeUtcMillis,
+}
+
 struct SessionWake<Id> {
-    batch: NoticeBatch<Id>,
+    entries: Vec<KeptNotice<Id>>,
+    overflow_last_kept_utc: Option<WakeUtcMillis>,
     phase: WakePhase,
-    last_kept_at: MonotonicInstant,
+}
+
+impl<Id: Eq> SessionWake<Id> {
+    fn contains(&self, id: &Id) -> bool {
+        self.entries.iter().any(|entry| &entry.id == id)
+    }
+
+    fn add(&mut self, id: Id, now_utc: WakeUtcMillis) {
+        if self.contains(&id) {
+            return;
+        }
+        if self.entries.len() < MAX_BUSY_NOTICES {
+            self.entries.push(KeptNotice {
+                id,
+                kept_at_utc: now_utc,
+            });
+        } else {
+            self.overflow_last_kept_utc = Some(now_utc);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.overflow_last_kept_utc.is_none()
+    }
+
+    fn into_batch(self) -> NoticeBatch<Id> {
+        let ids = self.entries.into_iter().map(|entry| entry.id).collect();
+        NoticeBatch::from_parts(ids, self.overflow_last_kept_utc.is_some())
+    }
+
+    /// Removes every entry whose own UTC hour has elapsed by `now_utc`.
+    fn prune_expired(&mut self, now_utc: WakeUtcMillis) -> Option<NoticeBatch<Id>> {
+        let mut expired_ids = Vec::new();
+        let mut fresh = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if now_utc >= entry.kept_at_utc.after(WAKE_EXPIRY_WINDOW) {
+                expired_ids.push(entry.id);
+            } else {
+                fresh.push(entry);
+            }
+        }
+        self.entries = fresh;
+        let overflow_expired = self
+            .overflow_last_kept_utc
+            .is_some_and(|ts| now_utc >= ts.after(WAKE_EXPIRY_WINDOW));
+        if overflow_expired {
+            self.overflow_last_kept_utc = None;
+        }
+        let batch = NoticeBatch::from_parts(expired_ids, overflow_expired);
+        (!batch.is_empty()).then_some(batch)
+    }
+
+    /// Latest UTC deadline among all surviving entries and overflow marker.
+    fn latest_deadline_utc(&self) -> Option<WakeUtcMillis> {
+        let entry_max = self
+            .entries
+            .iter()
+            .map(|entry| entry.kept_at_utc.after(WAKE_EXPIRY_WINDOW))
+            .max();
+        let overflow_deadline = self
+            .overflow_last_kept_utc
+            .map(|ts| ts.after(WAKE_EXPIRY_WINDOW));
+        match (entry_max, overflow_deadline) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(d), None) | (None, Some(d)) => Some(d),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Every sleeping session's pending approval wake on this Mac, keyed by Central session id.
@@ -126,17 +275,21 @@ pub fn wake_backoff_for_attempt(attempt: u32) -> Duration {
 impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
     /// Keeps `id` for a sleeping `key` at `now`.
     ///
-    /// A duplicate already held in the batch changes nothing and returns `WakeKeep::Duplicate`.
-    /// A new notice while `Waiting` advances to `Loading` and asks the caller to wake the
-    /// waiting task immediately; a new notice while `Loading` joins the batch.
-    pub fn keep(&mut self, key: &Key, id: Id, now: MonotonicInstant) -> WakeKeep {
+    /// First prunes any earlier entries whose own one-hour UTC window already elapsed (returned
+    /// in `expired` so the caller logs them). A duplicate still within its hour changes nothing
+    /// and never extends its expiry. A new notice while `Waiting` advances to `Loading` and
+    /// asks the caller to wake the waiting task immediately.
+    pub fn keep(&mut self, key: &Key, id: Id, now: WakeClockReading) -> WakeKeepOutcome<Id> {
         if let Some(entry) = self.sessions.get_mut(key) {
-            if entry.batch.contains(&id) {
-                return WakeKeep::Duplicate;
+            let expired = entry.prune_expired(now.utc);
+            if entry.contains(&id) {
+                return WakeKeepOutcome {
+                    keep: WakeKeep::Duplicate,
+                    expired,
+                };
             }
-            entry.batch.add(id);
-            entry.last_kept_at = now;
-            return match entry.phase {
+            entry.add(id, now.utc);
+            let keep = match entry.phase {
                 WakePhase::Loading { .. } => WakeKeep::JoinedLoading,
                 WakePhase::Waiting { attempt, .. } => {
                     let next = attempt.saturating_add(1);
@@ -144,25 +297,26 @@ impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
                     WakeKeep::WakeNow { attempt: next }
                 }
             };
+            return WakeKeepOutcome { keep, expired };
         }
-        let mut batch = NoticeBatch::default();
-        batch.add(id);
-        self.sessions.insert(
-            key.clone(),
-            SessionWake {
-                batch,
-                phase: WakePhase::Loading { attempt: 1 },
-                last_kept_at: now,
-            },
-        );
-        WakeKeep::StartWake { attempt: 1 }
+        let mut wake = SessionWake {
+            entries: Vec::new(),
+            overflow_last_kept_utc: None,
+            phase: WakePhase::Loading { attempt: 1 },
+        };
+        wake.add(id, now.utc);
+        self.sessions.insert(key.clone(), wake);
+        WakeKeepOutcome {
+            keep: WakeKeep::StartWake { attempt: 1 },
+            expired: None,
+        }
     }
 
     /// True when `id` is currently held in `key`'s waking batch.
     pub fn holds(&self, key: &Key, id: &Id) -> bool {
         self.sessions
             .get(key)
-            .is_some_and(|entry| entry.batch.contains(id))
+            .is_some_and(|entry| entry.contains(id))
     }
 
     /// True when `key` currently has an active wake.
@@ -182,8 +336,36 @@ impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
     {
         self.sessions
             .get(key)
-            .map(|entry| entry.batch.ids().to_vec())
+            .map(|entry| entry.entries.iter().map(|item| item.id.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Prunes entries whose one-hour UTC window elapsed right before starting load `attempt`.
+    /// Returns `WakeAction::Expired` without starting a load when nothing fresh remains.
+    pub fn prune_before_load(
+        &mut self,
+        key: &Key,
+        attempt: u32,
+        now_utc: WakeUtcMillis,
+    ) -> WakeStep<Id> {
+        let Some(entry) = self.sessions.get_mut(key) else {
+            return WakeStep::only(WakeAction::Done);
+        };
+        if entry.phase != (WakePhase::Loading { attempt }) {
+            return WakeStep::only(WakeAction::Done);
+        }
+        let expired = entry.prune_expired(now_utc);
+        if entry.is_empty() {
+            self.sessions.remove(key);
+            return match expired {
+                Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                None => WakeStep::only(WakeAction::Done),
+            };
+        }
+        WakeStep {
+            action: WakeAction::Load { attempt },
+            expired,
+        }
     }
 
     /// Records how load attempt `attempt` for `key` ended at `now`.
@@ -192,60 +374,116 @@ impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
         key: &Key,
         attempt: u32,
         outcome: WakeLoadEnd<Id>,
-        now: MonotonicInstant,
-    ) -> WakeAction<Id> {
-        let Some(current) = self.sessions.get(key) else {
-            return WakeAction::Done;
+        now: WakeClockReading,
+    ) -> WakeStep<Id> {
+        let Some(current) = self.sessions.get_mut(key) else {
+            return WakeStep::only(WakeAction::Done);
         };
         if current.phase != (WakePhase::Loading { attempt }) {
-            return WakeAction::Done;
+            return WakeStep::only(WakeAction::Done);
         }
         match outcome {
-            WakeLoadEnd::Loaded => self
-                .sessions
-                .remove(key)
-                .map_or(WakeAction::Done, |entry| WakeAction::HandOver(entry.batch)),
-            WakeLoadEnd::GoneForGood => self
-                .sessions
-                .remove(key)
-                .map_or(WakeAction::Done, |entry| WakeAction::GiveUp(entry.batch)),
-            WakeLoadEnd::LiveElsewhere { settled } => {
-                if let Some(entry) = self.sessions.get_mut(key) {
-                    entry.batch.retain_ids(|id| !settled.contains(id));
-                    if entry.batch.is_empty() {
-                        self.sessions.remove(key);
-                        return WakeAction::Done;
-                    }
+            WakeLoadEnd::Loaded => {
+                let expired = current.prune_expired(now.utc);
+                let Some(removed) = self.sessions.remove(key) else {
+                    return WakeStep::only(WakeAction::Done);
+                };
+                if removed.is_empty() {
+                    return match expired {
+                        Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                        None => WakeStep::only(WakeAction::Done),
+                    };
                 }
-                self.schedule_retry(key, attempt, now)
+                WakeStep {
+                    action: WakeAction::HandOver(removed.into_batch()),
+                    expired,
+                }
             }
-            WakeLoadEnd::FailedForNow => self.schedule_retry(key, attempt, now),
+            WakeLoadEnd::GoneForGood => {
+                let expired = current.prune_expired(now.utc);
+                let Some(removed) = self.sessions.remove(key) else {
+                    return WakeStep::only(WakeAction::Done);
+                };
+                if removed.is_empty() {
+                    return match expired {
+                        Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                        None => WakeStep::only(WakeAction::Done),
+                    };
+                }
+                WakeStep {
+                    action: WakeAction::GiveUp(removed.into_batch()),
+                    expired,
+                }
+            }
+            WakeLoadEnd::LiveElsewhere {
+                settled,
+                give_up_remaining,
+            } => {
+                current.entries.retain(|item| !settled.contains(&item.id));
+                let expired = current.prune_expired(now.utc);
+                if current.is_empty() {
+                    self.sessions.remove(key);
+                    return match expired {
+                        Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                        None => WakeStep::only(WakeAction::Done),
+                    };
+                }
+                if give_up_remaining {
+                    let Some(removed) = self.sessions.remove(key) else {
+                        return WakeStep::only(WakeAction::Done);
+                    };
+                    return WakeStep {
+                        action: WakeAction::GiveUp(removed.into_batch()),
+                        expired,
+                    };
+                }
+                self.schedule_retry(key, attempt, now, expired)
+            }
+            WakeLoadEnd::FailedForNow => {
+                let expired = current.prune_expired(now.utc);
+                if current.is_empty() {
+                    self.sessions.remove(key);
+                    return match expired {
+                        Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                        None => WakeStep::only(WakeAction::Done),
+                    };
+                }
+                self.schedule_retry(key, attempt, now, expired)
+            }
         }
     }
 
     /// Evaluates `key` when its retry clock reaches `now` (or after a wakeup signal).
-    pub fn on_time_reached(&mut self, key: &Key, now: MonotonicInstant) -> WakeAction<Id> {
+    pub fn on_time_reached(&mut self, key: &Key, now: WakeClockReading) -> WakeStep<Id> {
         let Some(entry) = self.sessions.get_mut(key) else {
-            return WakeAction::Done;
+            return WakeStep::only(WakeAction::Done);
         };
+        let expired = entry.prune_expired(now.utc);
+        if entry.is_empty() {
+            self.sessions.remove(key);
+            return match expired {
+                Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                None => WakeStep::only(WakeAction::Done),
+            };
+        }
         match entry.phase {
-            WakePhase::Loading { attempt } => WakeAction::Load { attempt },
+            WakePhase::Loading { attempt } => WakeStep {
+                action: WakeAction::Load { attempt },
+                expired,
+            },
             WakePhase::Waiting { until, attempt } => {
-                let deadline = entry.last_kept_at.after(WAKE_EXPIRY_WINDOW);
-                if now >= deadline {
-                    return self
-                        .sessions
-                        .remove(key)
-                        .map_or(WakeAction::Done, |removed| {
-                            WakeAction::Expired(removed.batch)
-                        });
-                }
-                if now >= until {
+                if now.monotonic >= until {
                     let next = attempt.saturating_add(1);
                     entry.phase = WakePhase::Loading { attempt: next };
-                    WakeAction::Load { attempt: next }
+                    WakeStep {
+                        action: WakeAction::Load { attempt: next },
+                        expired,
+                    }
                 } else {
-                    WakeAction::Wait { until, attempt }
+                    WakeStep {
+                        action: WakeAction::Wait { until, attempt },
+                        expired,
+                    }
                 }
             }
         }
@@ -253,33 +491,54 @@ impl<Key: Ord + Clone, Id: Eq> WakingNotices<Key, Id> {
 
     /// Ends `key`'s wake because the session closed or archived.
     pub fn on_closed(&mut self, key: &Key) -> WakeAction<Id> {
-        self.sessions
-            .remove(key)
-            .map_or(WakeAction::Done, |entry| WakeAction::GiveUp(entry.batch))
+        self.sessions.remove(key).map_or(WakeAction::Done, |entry| {
+            WakeAction::GiveUp(entry.into_batch())
+        })
     }
 
     /// Ends `key`'s wake because the Host is stopping. Unread notices remain in Central.
     pub fn on_stopped(&mut self, key: &Key) -> Option<NoticeBatch<Id>> {
-        self.sessions.remove(key).map(|entry| entry.batch)
+        self.sessions.remove(key).map(SessionWake::into_batch)
     }
 
-    fn schedule_retry(&mut self, key: &Key, attempt: u32, now: MonotonicInstant) -> WakeAction<Id> {
+    fn schedule_retry(
+        &mut self,
+        key: &Key,
+        attempt: u32,
+        now: WakeClockReading,
+        expired: Option<NoticeBatch<Id>>,
+    ) -> WakeStep<Id> {
         let Some(entry) = self.sessions.get_mut(key) else {
-            return WakeAction::Done;
+            return WakeStep {
+                action: WakeAction::Done,
+                expired,
+            };
         };
-        let deadline = entry.last_kept_at.after(WAKE_EXPIRY_WINDOW);
-        if now >= deadline {
-            return self
-                .sessions
-                .remove(key)
-                .map_or(WakeAction::Done, |removed| {
-                    WakeAction::Expired(removed.batch)
-                });
+        let Some(latest_deadline) = entry.latest_deadline_utc() else {
+            self.sessions.remove(key);
+            return match expired {
+                Some(batch) => WakeStep::only(WakeAction::Expired(batch)),
+                None => WakeStep::only(WakeAction::Done),
+            };
+        };
+        let remaining_utc = now.utc.remaining_until(latest_deadline);
+        if remaining_utc.is_zero() {
+            let final_expired = entry.prune_expired(now.utc);
+            self.sessions.remove(key);
+            let combined = match (expired, final_expired) {
+                (Some(first), Some(second)) => first.merge(second),
+                (Some(batch), None) | (None, Some(batch)) => batch,
+                (None, None) => return WakeStep::only(WakeAction::Done),
+            };
+            return WakeStep::only(WakeAction::Expired(combined));
         }
-        let candidate = now.after(wake_backoff_for_attempt(attempt));
-        let until = candidate.min(deadline);
+        let delay = wake_backoff_for_attempt(attempt).min(remaining_utc);
+        let until = now.monotonic.after(delay);
         entry.phase = WakePhase::Waiting { until, attempt };
-        WakeAction::Wait { until, attempt }
+        WakeStep {
+            action: WakeAction::Wait { until, attempt },
+            expired,
+        }
     }
 }
 

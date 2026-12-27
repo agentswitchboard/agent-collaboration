@@ -26,7 +26,8 @@ use tokio::sync::{Mutex, Notify, watch};
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
 use super::{
-    ApprovalNoticeWakePort, ManagedApprovalNoticePort, WakeSavedStateCheck, WakeSessionLoad,
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, WakeSavedStateCheck,
+    WakeSessionLoad,
 };
 use crate::{ExternalProviderSupervisor, approval_notice_book::NoticeBook};
 
@@ -56,7 +57,7 @@ struct ScriptedWakePort {
     hold_load: StdMutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     /// Keeps an upgraded `Arc` alive only inside `load_session`, mirroring `CompositeWakeBridge`.
     store: Weak<Mutex<ProviderOperationStore>>,
-    tier_answers: StdMutex<VecDeque<ApprovalNoticeDelivery>>,
+    tier_answers: StdMutex<VecDeque<AwakeTierOfferOutcome>>,
     tier_calls: StdMutex<Vec<ApprovalRequestId>>,
     fallbacks: StdMutex<Vec<Vec<ApprovalRequestId>>>,
 }
@@ -98,7 +99,7 @@ impl ScriptedWakePort {
         *self.default_load.lock().unwrap() = outcome;
     }
 
-    fn push_tier_answers(&self, answers: impl IntoIterator<Item = ApprovalNoticeDelivery>) {
+    fn push_tier_answers(&self, answers: impl IntoIterator<Item = AwakeTierOfferOutcome>) {
         self.tier_answers.lock().unwrap().extend(answers);
     }
 
@@ -145,14 +146,14 @@ impl ApprovalNoticeWakePort for ScriptedWakePort {
         &self,
         _session: CentralSessionId,
         request_id: ApprovalRequestId,
-    ) -> BoxFuture<'static, ApprovalNoticeDelivery> {
+    ) -> BoxFuture<'static, AwakeTierOfferOutcome> {
         self.tier_calls.lock().unwrap().push(request_id);
         let answer = self
             .tier_answers
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or(ApprovalNoticeDelivery::NotHere);
+            .unwrap_or(AwakeTierOfferOutcome::NotSettled);
         Box::pin(std::future::ready(answer))
     }
 
@@ -400,11 +401,11 @@ async fn live_elsewhere_settles_delivered_ids_and_reloads_remaining_after_termin
         WakeSessionLoad::LiveElsewhere,
         WakeSessionLoad::GoneForGood("loaded_or_done"),
     ]);
-    // For the two notices in the batch: req(1) settles on an awake tier (Received), while
-    // req(2) returns NotHere and waits for the next try.
+    // For the two notices in the batch: req(1) settles on an awake tier (Settled), while
+    // req(2) returns NotSettled and waits for the next try.
     rig.wake.push_tier_answers([
-        ApprovalNoticeDelivery::Received,
-        ApprovalNoticeDelivery::NotHere,
+        AwakeTierOfferOutcome::Settled,
+        AwakeTierOfferOutcome::NotSettled,
     ]);
 
     assert_eq!(
@@ -564,3 +565,6 @@ async fn host_shutdown_during_load_and_during_wait_drains_and_releases_provider_
         owned.into_inner().close().await.unwrap();
     }
 }
+
+#[path = "provider_approval_notice_wake_expiry_test.rs"]
+mod provider_approval_notice_wake_expiry_test;
