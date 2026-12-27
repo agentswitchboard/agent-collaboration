@@ -7,13 +7,6 @@
 //! - When a person's answer breaks a form rule, Central saves the decision and the Mac
 //!   delivers the reason with the person's exact words without cancelling the turn.
 
-#![expect(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::unwrap_used,
-    reason = "integration test fixtures fail directly on unexpected wire or Central state"
-)]
-
 use std::sync::Arc;
 
 use acp_client_runtime::{
@@ -363,7 +356,7 @@ async fn form_with_numbers_and_rules_reaches_parent_and_person_over_real_central
     )
     .await;
     let err_session = "t0279-err-carrier-session";
-    let err_target = stack.session_ref_for_endpoint("claude-err", err_session);
+    let err_target = stack.session_ref_for_endpoint("cursor-local", err_session);
     let _err_central = stack
         .register_target_with_authority(
             err_target.clone(),

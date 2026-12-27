@@ -411,9 +411,30 @@ async fn cursor_real_carriers_send_correction_for_unshowable_permission_and_ques
     let expected_q_msg = "[Switchboard] Correction to the last tool result: nobody refused it. \
          The question \"Empty cursor ask\" has no options, so nobody was asked. Ask in another \
          way.";
+    let marker_path = Arc::new(std::sync::OnceLock::new());
+    let marker_for_script = Arc::clone(&marker_path);
     let mut agent = AskingAgent::start(
         |root| {
-            working_agent()
+            let marker = root.join("told_both");
+            let _ = marker_for_script.set(marker.clone());
+            AcpFixtureScript::new()
+                .expect_request("init", "initialize", json!({"protocolVersion": 1}))
+                .respond(
+                    "init",
+                    json!({
+                        "protocolVersion": 1,
+                        "agentCapabilities": {"loadSession": true, "mcpCapabilities": {"http": true}},
+                        "agentInfo": {"name": "cursor-asking-agent", "version": "1"},
+                        "authMethods": [{"id": "cursor_login", "name": "Cursor Login"}]
+                    }),
+                )
+                .expect_request("auth", "authenticate", json!({"methodId": "cursor_login"}))
+                .respond("auth", json!({}))
+                .expect_request("models", "cursor/list_available_models", json!({}))
+                .respond("models", json!({"models": []}))
+                .expect_request("load", "session/load", json!({"sessionId": SESSION}))
+                .respond("load", json!({}))
+                .expect_request("work", "session/prompt", prompt("do the work"))
                 .send(json!({
                     "jsonrpc": "2.0",
                     "id": 901,
@@ -425,8 +446,8 @@ async fn cursor_real_carriers_send_correction_for_unshowable_permission_and_ques
                     }
                 }))
                 .expect_message(cancelled(901))
+                .respond("work", json!({"stopReason": "end_turn"}))
                 .expect_request("perm_corr", "session/prompt", prompt(expected_perm_msg))
-                .respond("perm_corr", json!({"stopReason": "end_turn"}))
                 .send(json!({
                     "jsonrpc": "2.0",
                     "id": 902,
@@ -447,16 +468,18 @@ async fn cursor_real_carriers_send_correction_for_unshowable_permission_and_ques
                     "id": 902,
                     "result": {"outcome": {"outcome": "cancelled"}}
                 }))
+                .respond("perm_corr", json!({"stopReason": "end_turn"}))
                 .expect_request("q_corr", "session/prompt", prompt(expected_q_msg))
-                .write_marker(&root.join("told_both"))
-                .respond("work", json!({"stopReason": "end_turn"}))
+                .write_marker(&marker)
                 .respond("q_corr", json!({"stopReason": "end_turn"}))
         },
         Arc::new(acp_provider_adapters::CursorAcpBehavior),
     )
     .await;
 
-    agent.until(is_idle).await;
+    agent
+        .until(|snapshot| is_idle(snapshot) && marker_path.get().is_some_and(|path| path.is_file()))
+        .await;
     let root = agent.finish().await;
     assert!(root.path().join("told_both").is_file());
 }

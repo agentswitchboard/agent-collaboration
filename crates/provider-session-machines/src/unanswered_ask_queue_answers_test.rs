@@ -41,7 +41,8 @@ fn answer_notes_are_never_only_counted_and_always_precede_ordinary_notes() {
     let mut notes: UnansweredAskNotes<&'static str, u8, SizedNote> = UnansweredAskNotes::default();
 
     // First queue more than MAX_LISTED_NOTES ordinary notes so `more` overflows.
-    for id in 1..=(MAX_LISTED_NOTES as u32 + 3) {
+    let ordinary_count = u32::try_from(MAX_LISTED_NOTES + 3).expect("small note count");
+    for id in 1..=ordinary_count {
         let _ = notes.ask_ended(
             &SESSION,
             RUN,
