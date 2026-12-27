@@ -13,6 +13,49 @@ fn exclusive_provider_and_run_directory() {
     }
 }
 #[test]
+fn admit_directory_must_stay_inside_run_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let valid = Arguments::try_parse_from([
+        "host",
+        "--run-directory",
+        "/tmp/route-a",
+        "--admit-directory",
+        "/tmp/route-a/admit",
+        "--cursor-acp-executable",
+        "/bin/sh",
+    ])
+    .unwrap()
+    .validate(home.path(), None)
+    .unwrap();
+    let expected = Path::new("/tmp")
+        .canonicalize()
+        .unwrap()
+        .join("route-a/admit");
+    assert_eq!(valid.admit_directory, Some(expected));
+
+    for bad in [
+        "/tmp/other/admit",
+        "/tmp/route-a",
+        "/tmp/route-a/../other",
+        "admit",
+    ] {
+        let parsed = Arguments::try_parse_from([
+            "host",
+            "--run-directory",
+            "/tmp/route-a",
+            "--admit-directory",
+            bad,
+            "--cursor-acp-executable",
+            "/bin/sh",
+        ])
+        .unwrap();
+        assert!(
+            parsed.validate(home.path(), None).is_err(),
+            "expected admit directory {bad:?} to be rejected"
+        );
+    }
+}
+#[test]
 fn protected_ports_and_production_root_are_refused() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join(".codex-router");

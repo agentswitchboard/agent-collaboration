@@ -1,11 +1,14 @@
 //! Hop 1 MCP caller extraction and `callerSessionId` anti-spoof enforcement.
+//!
+//! These checks run on the caller [`super::named_caller`] decided: an admitted chat that names
+//! itself on this Mac is already its session here, not `Unproven`.
 
 use collaboration_client::ConversationActor;
 use collaboration_contracts::{
     AuthenticatedSessionCreator, BearerlessSessionCall, McpAuthenticatedCaller,
     SessionMcpTokenAuthenticator,
 };
-use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId};
+use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId, SessionRef};
 use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value};
@@ -68,7 +71,7 @@ pub(crate) fn pending_token_rejected_result() -> CallToolResult {
 /// on the `0600` owner Unix socket, the local owner CLI invokes them without an
 /// agent's Hop 1 bearer token. `keep_warm_toggle` is not one of them: a live
 /// session turns its own keep-warm on or off under ordinary caller binding.
-fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
+pub(super) fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
     switchboard_coordination_ports::keep_warm_tools::KEEP_WARM_OWNER_SOCKET_TOOLS
         .contains(&tool_name)
 }
@@ -146,7 +149,7 @@ pub(super) fn require_verified_session_caller(
                 "kind": "authenticationRequired",
                 "stage": "authentication",
                 "effect": "none",
-                "message": "approval tools require the calling session's own Hop 1 bearer token",
+                "message": "approval tools require the calling session's own Hop 1 bearer token, or an admitted interactive chat that names itself in callerSessionId on its own Mac. To admit a chat its owner opened, run `codex-router session admit` in it.",
             }))))
         }
     }
@@ -157,7 +160,7 @@ fn bearer_required_for_bound_session_error() -> CallToolResult {
         "kind": "authenticationRequired",
         "stage": "authentication",
         "effect": "none",
-        "message": "session requires a Hop 1 bearer token; bearerless calls cannot impersonate a token-bound session. For an admitted interactive chat, use the equivalent agent-collaboration CLI command in this same chat. It automatically reads your private 0600 token on the default Router. Never paste the token.",
+        "message": "session requires a Hop 1 bearer token; bearerless calls cannot impersonate a token-bound session. A session the Router started sends the token its MCP configuration already holds. A chat its owner opened needs no token on its own Mac: run `codex-router session admit` in it, then name it by its exact session identity.",
     }))
 }
 
@@ -222,13 +225,7 @@ pub(super) fn resolve_authenticated_create_caller(
     let Some(creator) = AuthenticatedSessionCreator::from_authenticated_caller(caller) else {
         return Ok(None);
     };
-    let claimed_session = match created_by {
-        ConversationActor::Session(session) => Some(session.clone()),
-        ConversationActor::Typed(identity) => ProviderIdentity::from_board_identity(identity)
-            .ok()
-            .and_then(|provider| provider.session().cloned()),
-    };
-    if claimed_session.as_ref() == Some(creator.session()) {
+    if conversation_actor_session(created_by).as_ref() == Some(creator.session()) {
         return Ok(Some(creator));
     }
     Err(Box::new(structured_tool_error(serde_json::json!({
@@ -238,6 +235,16 @@ pub(super) fn resolve_authenticated_create_caller(
         "message": "createdBy does not match the authenticated Hop 1 MCP session",
         "operationId": operation_id,
     }))))
+}
+
+/// The session `actor` names; `None` for a person and for an identity that names no session.
+pub(super) fn conversation_actor_session(actor: &ConversationActor) -> Option<SessionRef> {
+    match actor {
+        ConversationActor::Session(session) => Some(session.clone()),
+        ConversationActor::Typed(identity) => ProviderIdentity::from_board_identity(identity)
+            .ok()
+            .and_then(|provider| provider.session().cloned()),
+    }
 }
 
 /// A bearer always acts as its bound session, including when sent over the owner socket.
