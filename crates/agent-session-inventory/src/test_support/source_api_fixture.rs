@@ -119,6 +119,7 @@ impl SourceApiFixture {
             .with_endpoints(vec![description])
             .unwrap()
             .with_native_backend(NativeControlBackend {
+                account: None,
                 endpoint: endpoint.clone(),
                 gate: NativeGenerationGate::default(),
                 codex_home: source_data,

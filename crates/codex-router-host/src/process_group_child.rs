@@ -29,6 +29,8 @@ pub struct ChildCommandSpec {
     executable: PathBuf,
     arguments: Vec<OsString>,
     environment: Vec<(OsString, OsString)>,
+    /// Whether the child gets `environment` alone, and nothing from this process.
+    environment_is_complete: bool,
     output: ChildOutput,
 }
 
@@ -40,6 +42,7 @@ impl ChildCommandSpec {
             executable,
             arguments: Vec::new(),
             environment: Vec::new(),
+            environment_is_complete: false,
             output: ChildOutput::Inherit,
         }
     }
@@ -74,6 +77,14 @@ impl ChildCommandSpec {
         self
     }
 
+    /// The child sees `environment` and nothing that this process has in its own.
+    #[must_use]
+    pub fn with_complete_environment(mut self, environment: Vec<(OsString, OsString)>) -> Self {
+        self.environment = environment;
+        self.environment_is_complete = true;
+        self
+    }
+
     /// Selects inherited or discarded child output.
     #[must_use]
     pub const fn with_output(mut self, output: ChildOutput) -> Self {
@@ -88,6 +99,9 @@ impl ChildCommandSpec {
     /// Retains argv/environment/output while pinning an owner-captured executable.
     pub(crate) fn command_for_executable(&self, executable: &std::path::Path) -> Command {
         let mut command = Command::new(executable);
+        if self.environment_is_complete {
+            command.env_clear();
+        }
         command.args(&self.arguments).envs(self.environment.clone());
         match self.output {
             ChildOutput::Inherit => {}
@@ -103,6 +117,9 @@ impl ChildCommandSpec {
 
     pub(crate) fn std_command(&self) -> std::process::Command {
         let mut command = std::process::Command::new(&self.executable);
+        if self.environment_is_complete {
+            command.env_clear();
+        }
         command.args(&self.arguments).envs(self.environment.clone());
         if self.output != ChildOutput::Inherit {
             command.stdout(Stdio::null()).stderr(Stdio::null());

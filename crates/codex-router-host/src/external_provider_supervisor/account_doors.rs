@@ -81,7 +81,7 @@ impl ManagedDoors {
                 let failed = failed.clone();
                 let saves = retiring.clone();
                 async move {
-                    saves.retire(door, &failed).await;
+                    saves.retire(door, &failed, || {}).await;
                 }
             },
         ));

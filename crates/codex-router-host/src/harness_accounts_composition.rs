@@ -1,9 +1,9 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+use crate::codex_account_doors::{CodexDoors, CodexServersSlot, WorkerBackedCodexConnector};
 use crate::harness_accounts_antigravity_compose::{AntigravityCoordinator, compose_antigravity};
 use crate::{AccountExhaustionNoticeBridge, ProviderSessionAccountPinStore};
 use crate::{
     HarnessAccountsError, HarnessDefaultHomes,
-    harness_accounts_error::selection_refusal,
     harness_accounts_startup::{
         CLAUDE_EXECUTABLE, HARNESS_TOKEN_CUSTODY, compose_claude, harness_launch_ambient,
         open_harness_token_custody,
@@ -11,8 +11,7 @@ use crate::{
 };
 use claude_account_adapter::{ClaudeSessionCoordinator, NativeClaudeCli};
 use codex_account_adapter::{
-    AppServerLifecycleOwner, CodexAccountAdapter, CodexAdapterError, CodexHomeManager,
-    CodexLaunchSpec, UnixSocketCodexConnector,
+    CodexAccountAdapter, CodexAdapterError, CodexHomeManager, UnixSocketCodexConnector,
 };
 use cursor_account_adapter::{
     CursorAccountAdapter, CursorProfileHomeManager, CursorSessionCoordinator, SystemCursorCliPort,
@@ -29,7 +28,7 @@ use std::{
 use switchboard_account_contracts::{
     AccountHarnessKind, AccountPoolStatusSnapshot, AccountProfile, AccountProfileId,
     AccountProfileStorePort, AccountRouterHookPort, AdapterPortError, AuthProbeResult,
-    CreditUsagePolicy, DoorEpoch, ExhaustionScope, HarnessAccountAdapter, LaunchMode, PersonId,
+    CreditUsagePolicy, DoorEpoch, ExhaustionScope, HarnessAccountAdapter, PersonId,
     ProfileQuotaHealth,
 };
 use switchboard_account_controller::{
@@ -37,11 +36,10 @@ use switchboard_account_controller::{
     PrincipalHealth, ReservationGuard, RuntimeStatus,
 };
 use switchboard_account_store::{AccountStore, HARNESS_ACCOUNTS_DATABASE};
-use tokio::sync::Mutex;
 use workspace_ids::SessionRef;
 
 pub(crate) type ClaudeCoordinator = ClaudeSessionCoordinator<NativeClaudeCli>;
-type Adapter = CodexAccountAdapter<UnixSocketCodexConnector>;
+pub(crate) type Adapter = CodexAccountAdapter<WorkerBackedCodexConnector>;
 pub(crate) type Hooks = Arc<StartupNoticeBridge>;
 
 /// The account runtime is composed before the providers start, but its notices go
@@ -79,13 +77,12 @@ impl AccountRouterHookPort for StartupNoticeBridge {
             .await
     }
 }
-type Launch = (AccountProfileId, CodexLaunchSpec, ReservationGuard);
 
 /// The harness adapters the registry dispatches to.
 #[derive(Clone)]
 pub struct HostAccountAdapters {
     pub codex: Arc<Adapter>,
-    pub codex_lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
+    pub(crate) codex_doors: Arc<CodexDoors>,
     pub claude: Arc<ClaudeCoordinator>,
     pub antigravity: Arc<AntigravityCoordinator>,
     pub grok: Arc<GrokSessionCoordinator>,
@@ -148,16 +145,10 @@ impl AccountAdapterRegistry for HostAccountAdapterRegistry {
         // Liveness and cooldown come from the profile's own door lifecycle.
         let (probe, (runtime_alive, cooldown_until_ms)) = match p.harness {
             AccountHarnessKind::Codex => {
-                let door = self
-                    .0
-                    .codex_lifecycle
-                    .lock()
-                    .await
-                    .door_availability(p.profile_id);
-                (
-                    self.0.codex.probe_auth(p).await?,
-                    (door.serves_new_sessions, door.cooldown_until_ms),
-                )
+                // The check itself starts the account's server when it does not run.
+                let probe = self.0.codex.probe_auth(p).await?;
+                let door = self.0.codex_doors.door_availability(p.profile_id)?;
+                (probe, (door.serves_new_sessions, door.cooldown_until_ms))
             }
             AccountHarnessKind::Claude => {
                 let door = self.0.claude.door_availability(p.profile_id)?;
@@ -215,12 +206,15 @@ pub struct HarnessAccountsRuntime<R = HostAccountAdapterRegistry, H = Hooks> {
     pub(crate) link_custody: crate::harness_accounts_startup::HarnessTokenCustody,
     pub(crate) account_link:
         std::sync::OnceLock<std::sync::Weak<switchboard_harness_account_link::AccountLink>>,
-    adapter: Arc<Adapter>,
-    pub(crate) lifecycle: Arc<Mutex<AppServerLifecycleOwner>>,
+    pub(crate) codex: Arc<Adapter>,
+    pub(crate) codex_doors: Arc<CodexDoors>,
+    /// Where the accounts reach their own Codex servers, once those exist.
+    pub(crate) codex_servers: CodexServersSlot,
     pub(crate) claude: Arc<ClaudeCoordinator>,
     /// Each harness's endpoint, which stops an account's worker before its login changes.
     pub(crate) claude_login_changes: crate::managed_login_change::LoginChangeSlot,
     pub(crate) antigravity_login_changes: crate::managed_login_change::LoginChangeSlot,
+    pub(crate) codex_login_changes: crate::managed_login_change::LoginChangeSlot,
     /// The Router's own folder, where a program without an account gets an empty home.
     pub(crate) root: PathBuf,
     pub(crate) antigravity: Arc<AntigravityCoordinator>,
@@ -302,9 +296,13 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         ));
         let homes = CodexHomeManager::for_router_root(root, default_home.to_owned())
             .map_err(std::io::Error::other)?;
+        let codex_servers = CodexServersSlot::default();
         let adapter = Arc::new(Adapter::new(
             homes.clone(),
-            UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(10)),
+            WorkerBackedCodexConnector::new(
+                UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(10)),
+                codex_servers.clone(),
+            ),
             clock.clone(),
             codex_native_integration::CodexPaths::from_codex_home(default_home.to_owned())
                 .managed_executable(),
@@ -338,10 +336,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             custody.backend.clone(),
             custody.store,
         )?);
-        let lifecycle = Arc::new(Mutex::new(AppServerLifecycleOwner::new(
-            clock.clone(),
-            Duration::from_secs(1),
-        )));
+        let codex_doors = Arc::new(CodexDoors::new(clock.clone(), Duration::from_secs(1)));
         let controller = AccountController::new(
             clock,
             entropy,
@@ -350,7 +345,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             hooks,
             registry(HostAccountAdapters {
                 codex: adapter.clone(),
-                codex_lifecycle: lifecycle.clone(),
+                codex_doors: codex_doors.clone(),
                 claude: claude.clone(),
                 antigravity: antigravity.clone(),
                 grok: grok.clone(),
@@ -369,6 +364,7 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             creation_settled: std::sync::OnceLock::new(),
             claude_login_changes: Default::default(),
             antigravity_login_changes: Default::default(),
+            codex_login_changes: Default::default(),
             root: root.to_owned(),
             link_custody: custody,
             account_link: std::sync::OnceLock::new(),
@@ -376,8 +372,9 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             cursor,
             pins,
             homes,
-            adapter,
-            lifecycle,
+            codex: adapter,
+            codex_doors,
+            codex_servers,
             claude,
             antigravity,
         })
@@ -432,83 +429,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .pool_status_snapshot(scope, requester, limit_id)
             .await
     }
-    pub async fn select_and_pin_codex_session(
-        &self,
-        request: &PoolRequest<'_>,
-        session: &SessionRef,
-        previous: Option<AccountProfileId>,
-    ) -> Result<Launch, HarnessAccountsError> {
-        if request.scope.harness != AccountHarnessKind::Codex {
-            return Err(ControllerError::OutsideScope.into());
-        }
-        let (id, guard) = self
-            .controller
-            .select_and_pin_new_session(request, session, previous, true)
-            .await
-            .map_err(|err| selection_refusal(request, err))?;
-        let spec = self
-            .launch(id, request.requester, session, LaunchMode::Create)
-            .await?;
-        Ok((id, spec, guard))
-    }
-
-    pub async fn restore_pinned_codex_session(
-        &self,
-        request: &PoolRequest<'_>,
-        session: &SessionRef,
-    ) -> Result<Launch, HarnessAccountsError> {
-        if request.scope.harness != AccountHarnessKind::Codex {
-            return Err(ControllerError::OutsideScope.into());
-        }
-        let (id, guard) = self
-            .controller
-            .acquire_pinned_session(request, session, true)
-            .await?;
-        let spec = self
-            .launch(
-                id,
-                request.requester,
-                session,
-                LaunchMode::RestorePinned {
-                    session: session.clone(),
-                },
-            )
-            .await?;
-        Ok((id, spec, guard))
-    }
-
-    async fn launch(
-        &self,
-        id: AccountProfileId,
-        requester: &PersonId,
-        session: &SessionRef,
-        mode: LaunchMode,
-    ) -> Result<CodexLaunchSpec, HarnessAccountsError> {
-        let profile = self
-            .controller
-            .store()
-            .load_profile(id)
-            .await?
-            .filter(|p| {
-                p.profile_id == id
-                    && p.harness == AccountHarnessKind::Codex
-                    && &p.owner_person_id == requester
-            })
-            .ok_or(ControllerError::OutsideScope)?;
-        let home = self.adapter.prepare_for_launch(&profile).await?;
-        let epoch = self.lifecycle.lock().await.bind_probed_door(&home)?;
-        let spec = self
-            .adapter
-            .launch_spec(&profile, requester, epoch, mode)
-            .await?;
-        self.controller.door_ready(id, epoch);
-        Ok(self
-            .lifecycle
-            .lock()
-            .await
-            .bind_session_launch(session, id, spec)?)
-    }
-
     pub async fn acquire_cache_warm_pin(
         &self,
         request: &PoolRequest<'_>,
@@ -537,9 +457,8 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
             .harness
         {
             AccountHarnessKind::Codex => self
-                .lifecycle
-                .lock()
-                .await
+                .codex_doors
+                .owner()?
                 .validate_warm_dispatch(session, id)?,
             AccountHarnessKind::Claude => self.claude.validate_warm_dispatch(session, id)?,
             AccountHarnessKind::GrokBuild => self.grok.validate_warm_dispatch(session, id)?,
@@ -550,13 +469,6 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         }
         Ok(())
     }
-    pub async fn on_codex_door_crashed(
-        &self,
-        id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), CodexAdapterError> {
-        self.lifecycle.lock().await.on_door_crashed(id, epoch)
-    }
     pub async fn observe_codex_turn_error(
         &self,
         session: &SessionRef,
@@ -566,22 +478,21 @@ impl<R: AccountAdapterRegistry, H: AccountRouterHookPort> HarnessAccountsRuntime
         error: &mut codex_account_adapter::wire::TurnError,
     ) -> Result<(), HarnessAccountsError> {
         if codex_account_adapter::wire::login_refused(error) {
-            self.validate_prompt_dispatch(session, id, epoch).await?;
+            self.validate_prompt_dispatch(session, id, epoch)?;
             if let Some(message) = self.controller.login_refused(id, epoch, sign_ins).await? {
                 error.message = message;
             }
         }
         Ok(())
     }
-    pub async fn validate_prompt_dispatch(
+    pub fn validate_prompt_dispatch(
         &self,
         session: &SessionRef,
         id: AccountProfileId,
         epoch: DoorEpoch,
     ) -> Result<(), CodexAdapterError> {
-        self.lifecycle
-            .lock()
-            .await
+        self.codex_doors
+            .owner()?
             .validate_prompt_dispatch(session, id, epoch)
     }
     pub async fn prune_run_rate_observations(

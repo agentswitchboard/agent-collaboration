@@ -1,4 +1,8 @@
 //! Connect the registration owner to native ACP launch and the Host's token registry.
+use crate::{
+    codex_managed_workers::{CodexCreateTicket, ManagedCodexServers},
+    codex_thread_loading::RouterToolsOfThread,
+};
 use acp_client_runtime::{McpHttpServer, McpStdioBridge};
 use codex_acp_adapter::{
     CodexSessionAccess, ManagedCodexLaunch, PendingCodexBinding, UnmaterializedBindingStore,
@@ -11,8 +15,12 @@ use collaboration_protocol::{
     AdapterOperationFailure, ConversationCreateOutcome, ConversationOperationFailure, EndpointRef,
     OperationId, SessionRef,
 };
-use collaboration_runtime::{NativeGenerationGate, UnmaterializedThreadHolder};
+use collaboration_runtime::{
+    CodexBackendDirectory, CodexBackendUse, NativeGenerationGate, UnmaterializedThreadHolder,
+};
 use collaboration_service::{PendingCreateTokenCustody, SessionMcpTokenRegistry};
+use futures_util::future::BoxFuture;
+use interactive_session_token_file::ManagedSessionTokenFiles;
 use std::{
     io,
     path::PathBuf,
@@ -25,6 +33,7 @@ use switchboard_session_registration::{
         ManagedCodexSessionLifecycle, PanicCleanupHandle,
     },
 };
+use switchboard_session_store_contracts::RecordedAccountProfileId;
 
 pub(super) type RegistrationSlot = Arc<OnceLock<ProviderSessionRegistration>>;
 
@@ -134,18 +143,85 @@ pub(super) fn codex_release(
 pub(super) fn codex_retirement(
     holder: &Arc<UnmaterializedThreadHolder>,
     tokens: &Arc<SessionMcpTokenRegistry>,
+    accounts: &CodexCreateAccounts,
 ) -> impl Fn(&SessionRef) + Send + Sync + 'static {
     let release = codex_release(holder);
     let tokens = Arc::downgrade(tokens);
+    let servers = accounts
+        .servers()
+        .map_or_else(std::sync::Weak::new, Arc::downgrade);
     move |target| {
         if let Some(tokens) = tokens.upgrade() {
             tokens.revoke_session(target);
+        }
+        if let Some(servers) = servers.upgrade() {
+            servers.close_session(target);
         }
         release(target);
     }
 }
 
+/// Which Codex a new session runs on.
+#[derive(Clone)]
+pub(super) enum CodexCreateAccounts {
+    /// The owner's own, on the shared server. Accounts are off.
+    Off,
+    /// Accounts are on and this Mac has no owner whose accounts it could use.
+    WithoutOwner,
+    On(Arc<ManagedCodexServers>),
+}
+
+impl CodexCreateAccounts {
+    pub(super) fn servers(&self) -> Option<&Arc<ManagedCodexServers>> {
+        match self {
+            Self::On(servers) => Some(servers),
+            Self::Off | Self::WithoutOwner => None,
+        }
+    }
+}
+
+/// The tools of a session that this Router created, with the session's own credential file.
+pub(super) struct RouterToolsOfCodex {
+    pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
+    pub credentials: ManagedSessionTokenFiles,
+    pub servers: Vec<McpHttpServer>,
+    pub bridge: Option<McpStdioBridge>,
+}
+
+impl RouterToolsOfThread for RouterToolsOfCodex {
+    fn servers<'a>(
+        &'a self,
+        session: &'a SessionRef,
+    ) -> BoxFuture<'a, io::Result<serde_json::Map<String, serde_json::Value>>> {
+        Box::pin(async move {
+            self.lifecycle
+                .ensure_bearer_if_registered(session)
+                .await
+                .map_err(|failure| io::Error::other(failure.message()))?;
+            let id = String::from(session.session_id.clone());
+            let credential = self.credentials.path_for(&id);
+            let has_credential = tokio::fs::try_exists(&credential).await?;
+            let Some(bridge) = self.bridge.as_ref().filter(|_| has_credential) else {
+                return Ok(serde_json::Map::new());
+            };
+            let mut servers = serde_json::Map::new();
+            for server in &self.servers {
+                // Codex's configuration has the servers by name.
+                if let serde_json::Value::Object(mut entry) =
+                    server.codex_stdio(bridge, &credential)
+                    && let Some(serde_json::Value::String(name)) = entry.remove("name")
+                {
+                    entry.insert("env".to_owned(), serde_json::json!({}));
+                    servers.insert(name, serde_json::Value::Object(entry));
+                }
+            }
+            Ok(servers)
+        })
+    }
+}
+
 pub(super) struct CodexCreateAdapter {
+    pub accounts: CodexCreateAccounts,
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
     pub holder: Arc<UnmaterializedThreadHolder>,
     pub codex_servers: Arc<dyn collaboration_runtime::CodexBackendDirectory>,
@@ -166,8 +242,10 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
                 params: create.session_new,
                 servers: self.servers.clone(),
                 bridge: self.bridge.clone(),
-                // A managed account's own server comes with the account a create is given.
-                gate: self.codex_servers.shared().gate.clone(),
+                accounts: self.accounts.clone(),
+                codex_servers: self.codex_servers.clone(),
+                managed: None,
+                launched: None,
                 recorder: self.recorder.clone(),
                 scopes: self.scopes.clone(),
                 operation: create.request.operation_id.clone(),
@@ -202,7 +280,11 @@ struct NativeLaunch {
     params: serde_json::Value,
     servers: Vec<McpHttpServer>,
     bridge: Option<McpStdioBridge>,
-    gate: NativeGenerationGate,
+    accounts: CodexCreateAccounts,
+    codex_servers: Arc<dyn CodexBackendDirectory>,
+    /// The account the launch was given, once it was.
+    managed: Option<ManagedCreate>,
+    launched: Option<SessionRef>,
     operation: OperationId,
     endpoint: EndpointRef,
     holder: Arc<UnmaterializedThreadHolder>,
@@ -211,16 +293,75 @@ struct NativeLaunch {
     native: Option<ManagedCodexLaunch>,
 }
 
+struct ManagedCreate {
+    account: RecordedAccountProfileId,
+    /// A new session was given its account by the pool. A fork stays on its source's, and
+    /// takes its place there when it is first used.
+    ticket: Option<(Arc<ManagedCodexServers>, CodexCreateTicket)>,
+}
+
 fn unavailable() -> Box<AdapterOperationFailure> {
+    not_started("Codex backend or Router stdio bridge unavailable")
+}
+
+fn not_started(reason: impl std::fmt::Display) -> Box<AdapterOperationFailure> {
+    failed_at("initialize", reason)
+}
+
+fn failed_at(stage: &str, reason: impl std::fmt::Display) -> Box<AdapterOperationFailure> {
     Box::new(AdapterOperationFailure {
         kind: collaboration_protocol::OperationFailureKind::Unavailable,
         service_kind: None,
-        stage: "initialize".to_owned(),
+        stage: stage.to_owned(),
         effect: collaboration_protocol::OperationEffect::None,
-        message: "Codex backend or Router stdio bridge unavailable".to_owned(),
+        message: reason.to_string(),
         code: None,
         data: None,
     })
+}
+
+impl NativeLaunch {
+    /// The server this session is created on, once it runs.
+    async fn server(&mut self) -> Result<NativeGenerationGate, Box<AdapterOperationFailure>> {
+        let source = self.params.pointer("/_meta/codexRouter/forkThreadId");
+        if let Some(source) = source.and_then(serde_json::Value::as_str) {
+            // Only the server that has a thread can fork it.
+            let source = SessionRef {
+                endpoint: self.endpoint.clone(),
+                session_id: source.to_owned().try_into().map_err(not_started)?,
+            };
+            let server = self
+                .codex_servers
+                .for_session(&source, CodexBackendUse::Dispatch)
+                .await
+                .map_err(not_started)?;
+            if let Some(account) = server.account {
+                let account = account.try_into().map_err(not_started)?;
+                self.managed = Some(ManagedCreate {
+                    account,
+                    ticket: None,
+                });
+            }
+            return Ok(server.gate);
+        }
+        let servers = match &self.accounts {
+            CodexCreateAccounts::Off => return Ok(self.codex_servers.shared().gate.clone()),
+            CodexCreateAccounts::WithoutOwner => {
+                return Err(not_started(
+                    "this Mac has no owner in Switchboard, so no Codex account can be used. Enroll it first",
+                ));
+            }
+            CodexCreateAccounts::On(servers) => servers,
+        };
+        let create = servers.begin_create(None).await.map_err(not_started)?;
+        let account = create.profile().as_uuid().try_into().map_err(not_started)?;
+        let (worker, ticket) = create.on_worker().await.map_err(not_started)?;
+        self.managed = Some(ManagedCreate {
+            account,
+            ticket: Some((servers.clone(), ticket)),
+        });
+        Ok(worker.backend.gate)
+    }
 }
 
 impl ManagedCodexLaunchPort for NativeLaunch {
@@ -241,7 +382,9 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         token_file: PathBuf,
     ) -> Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>> {
         let bridge = self.bridge.as_ref().ok_or_else(unavailable)?;
-        let admission = self.gate.acquire().map_err(|_| unavailable())?;
+        let bridge = bridge.clone();
+        let gate = self.server().await?;
+        let admission = gate.acquire().map_err(|_| unavailable())?;
         let schemas = admission
             .schemas()
             .filter(|schemas| schemas.supports_server_messages())
@@ -252,7 +395,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         *self.params.get_mut("mcpServers").ok_or_else(unavailable)? = serde_json::Value::Array(
             self.servers
                 .iter()
-                .map(|server| server.codex_stdio(bridge, &token_file))
+                .map(|server| server.codex_stdio(&bridge, &token_file))
                 .collect(),
         );
         let native = self.native.insert(ManagedCodexLaunch {
@@ -266,9 +409,16 @@ impl ManagedCodexLaunchPort for NativeLaunch {
             operation: self.operation.clone(),
             endpoint: self.endpoint.clone(),
         });
-        native.launch(self.params.take()).await
+        let (target, binding) = native.launch(self.params.take()).await?;
+        self.launched = Some(target.clone());
+        Ok((target, binding))
     }
 
+    fn account(&self) -> Option<RecordedAccountProfileId> {
+        self.managed.as_ref().map(|managed| managed.account)
+    }
+
+    // The reservation of the account goes with `self`.
     async fn discard(self) {
         if let Some(native) = self.native {
             native.discard().await;
@@ -279,6 +429,14 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         self,
         binding: Self::Binding,
     ) -> Result<ConversationCreateOutcome, Box<AdapterOperationFailure>> {
-        self.native.ok_or_else(unavailable)?.activate(binding).await
+        let native = self.native.ok_or_else(unavailable)?;
+        if let Some((servers, ticket)) = self.managed.and_then(|managed| managed.ticket) {
+            let target = self.launched.ok_or_else(unavailable)?;
+            if let Err(error) = servers.settle_create(ticket, &target).await {
+                native.discard().await;
+                return Err(failed_at("settlement", error));
+            }
+        }
+        native.activate(binding).await
     }
 }

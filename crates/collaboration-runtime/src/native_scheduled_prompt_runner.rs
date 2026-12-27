@@ -565,6 +565,7 @@ mod test_support {
         let endpoint = json!({"serviceId":service,"endpointId":"codex-local"});
         let generation = json!({"serviceEpoch":service,"generation":1});
         let backend = NativeControlBackend {
+            account: None,
             endpoint: serde_json::from_value(endpoint).unwrap(),
             gate: Default::default(),
             codex_home,

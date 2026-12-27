@@ -66,6 +66,7 @@ mod tests {
             .with_endpoints(vec![description])
             .unwrap()
             .with_native_backend(NativeControlBackend {
+                account: None,
                 endpoint: endpoint.clone(),
                 gate: NativeGenerationGate::default(),
                 codex_home: home,
@@ -140,6 +141,7 @@ mod tests {
             .with_endpoints(vec![description])
             .unwrap()
             .with_native_backend(NativeControlBackend {
+                account: None,
                 endpoint: endpoint.clone(),
                 gate: NativeGenerationGate::default(),
                 codex_home: home.clone(),
@@ -260,6 +262,7 @@ mod tests {
             .with_endpoints(vec![description])
             .unwrap()
             .with_native_backend(NativeControlBackend {
+                account: None,
                 endpoint: endpoint.clone(),
                 gate: NativeGenerationGate::default(),
                 codex_home: home,

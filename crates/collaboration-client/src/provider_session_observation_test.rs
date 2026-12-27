@@ -39,6 +39,12 @@ impl LocalCollaboration for ScriptedWatch {
         })).map_err(|_| ClientError::Protocol("invalid scripted endpoint inventory"))
     }
 
+    fn codex_session_server(
+        &self,
+        _: collaboration_protocol::CodexSessionServerRequest,
+    ) -> LocalFuture<'_, collaboration_protocol::CodexSessionServer> {
+        unexpected()
+    }
     fn create_provider_conversation(
         &self,
         _: ConversationCreateRequest,

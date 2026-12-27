@@ -277,3 +277,61 @@ fn first_account(rig: &Rig) -> &Account {
     let [first, _] = &rig.accounts.0;
     first
 }
+
+/// A client on this Mac that watches a session asks the Router where it is. The client, its
+/// call and the servers' sockets are real.
+#[tokio::test]
+async fn a_client_watches_a_session_on_the_server_that_has_it() {
+    use collaboration_client::{CollaborationAccess, NativeObservation};
+    use collaboration_protocol::{
+        CodexSessionServer, CodexSessionServerPurpose, CodexSessionServerRequest,
+    };
+    let rig = Rig::new().await;
+    let [first, second] = &rig.accounts.0;
+    let owned = rig.save(&thread(), None).await;
+    let managed = rig.save(&thread(), Some(second)).await;
+    let application = ApplicationFixture::new(SERVICE, SERVICE)
+        .unwrap()
+        .with_endpoints(vec![rig.description.clone()])
+        .unwrap()
+        .with_codex_servers(rig.servers.clone());
+    let served = crate::served_api::ServedApi::start(application).unwrap();
+    let client = served.client("watcher").await.unwrap();
+    let server_of = async |target: &SessionRef, purpose| {
+        let request = CodexSessionServerRequest {
+            session_id: target.session_id.clone(),
+            purpose,
+        };
+        client.codex_session_server(request).await.unwrap()
+    };
+    let access = CollaborationAccess::api(served.directory());
+
+    let observe = CodexSessionServerPurpose::Observe;
+    let shared = server_of(&owned, observe).await;
+    assert_eq!(shared, CodexSessionServer::Shared);
+    let stopped = server_of(&managed, observe).await;
+    assert_eq!(stopped, CodexSessionServer::NotRunning);
+    let refused = NativeObservation::attach(&access, managed.clone()).await;
+    let refused = format!("{:?}", refused.err().unwrap());
+    assert!(refused.contains("not running"), "{refused}");
+    assert_eq!((first.starts(), second.starts()), (0, 0));
+
+    let opened = server_of(&managed, CodexSessionServerPurpose::Open).await;
+    let running = CodexSessionServer::Account {
+        codex_home: second.codex.home().to_owned(),
+        socket: second.codex.home().join("n.sock"),
+        generation: second.codex.generation(),
+    };
+    assert_eq!(opened, running);
+    assert_eq!((first.starts(), second.starts()), (0, 1));
+    let watched = NativeObservation::attach(&access, managed.clone()).await;
+    assert_eq!(watched.unwrap().generation(), &second.codex.generation());
+    let resumed = ("thread/resume".to_owned(), managed_thread(&managed));
+    assert!(second.codex.take_calls().contains(&resumed));
+    assert!(rig.shared.take_calls().is_empty());
+    assert!(first.codex.take_calls().is_empty());
+}
+
+fn managed_thread(target: &SessionRef) -> String {
+    target.session_id.clone().into()
+}

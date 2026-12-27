@@ -76,6 +76,7 @@ async fn missing_thread_without_holder_is_known_not_submitted()
         service_id,
         directory,
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate,
             codex_home: "/tmp".into(),

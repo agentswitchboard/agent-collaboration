@@ -162,6 +162,20 @@ impl<C: CodexTransportConnector> CodexAccountAdapter<C> {
     }
 }
 
+impl<C> CodexAccountAdapter<C> {
+    /// The launch of an account whose folder was just prepared.
+    pub fn launch_prepared(
+        &self,
+        home: &ProfileHomeSpec,
+        epoch: DoorEpoch,
+        mode: LaunchMode,
+    ) -> Result<CodexLaunchSpec, Error> {
+        let mut spec = build_launch_spec(&self.executable, home, epoch, mode, self.remote_control);
+        spec.bind_skill_roots(home, self.homes.default_codex_home())?;
+        Ok(spec)
+    }
+}
+
 impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C> {
     type LaunchSpec = CodexLaunchSpec;
     fn harness_kind(&self) -> AccountHarnessKind {
@@ -187,6 +201,10 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
         profile: &AccountProfile,
     ) -> Result<AuthProbeResult, AdapterPortError> {
         let home = self.prepare(profile).await?;
+        // Without a login there is nothing to ask a server, so none is started for it.
+        if !home.has_login() {
+            return Ok(AuthProbeResult::SignedOut);
+        }
         let mut transport = self.connector.connect(&home).await?;
         let response =
             request_typed(&mut transport, wire::encode_account_read_params(false)).await?;
@@ -251,8 +269,6 @@ impl<C: CodexTransportConnector> HarnessAccountAdapter for CodexAccountAdapter<C
             return Err(Error::OwnerMismatch.into());
         }
         let home = self.prepare_for_launch(profile).await?;
-        let mut spec = build_launch_spec(&self.executable, &home, epoch, mode, self.remote_control);
-        spec.bind_skill_roots(&home, self.homes.default_codex_home())?;
-        Ok(spec)
+        Ok(self.launch_prepared(&home, epoch, mode)?)
     }
 }

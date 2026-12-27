@@ -147,6 +147,34 @@ async fn a_free_sibling_serves_and_a_sole_locked_account_waits_without_exhaustio
     assert!(ports.0.events.lock().unwrap().is_empty());
 }
 
+/// Such as two accounts whose programs do not start. Each is waited for once.
+#[tokio::test]
+async fn accounts_that_cannot_serve_after_a_wait_are_not_waited_for_again() {
+    let ports = Ports::default();
+    let (person, own) = scope(1);
+    let req = personal_pool(&person, &own);
+    let release = Arc::new(tokio::sync::Notify::new());
+    for seed in [1, 2] {
+        let id = add(&ports, &own, seed).await;
+        ports.0.held.lock().unwrap().insert(id, release.clone());
+        ports
+            .0
+            .runtime_override
+            .lock()
+            .unwrap()
+            .insert(id, (PrincipalHealth::Unavailable, false, None));
+    }
+    let ctrl = controller(&ports, 0);
+    let target = session(&own, "refused");
+    let mut create = std::pin::pin!(ctrl.select_and_pin_new_session(&req, &target, None, true));
+    for _ in [1, 2] {
+        tokio::select! { biased; _ = &mut create => panic!("it did not wait"), () = std::future::ready(()) => {} }
+        // One of them ends its wait, and only one.
+        release.notify_one();
+    }
+    assert!(matches!(create.await, Err(ControllerError::Selection(_))));
+}
+
 #[tokio::test]
 async fn a_refresh_checks_free_profiles_before_a_waiting_sibling_returns() {
     let ports = Ports::default();

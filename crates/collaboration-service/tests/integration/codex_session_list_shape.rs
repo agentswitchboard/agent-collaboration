@@ -77,6 +77,7 @@ async fn stored_sessions_omit_absent_model_and_effort() -> Result<(), Box<dyn st
     let identity = ApplicationFixture::new(SERVICE_ID, "00000000-0000-4000-8000-000000000032")?
         .with_endpoints(vec![description])?
         .with_native_backend(NativeControlBackend {
+            account: None,
             endpoint: serde_json::from_value(endpoint.clone())?,
             gate: NativeGenerationGate::default(),
             codex_home: home,

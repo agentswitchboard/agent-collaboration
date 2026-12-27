@@ -3,10 +3,10 @@ use super::{NativeSessionFailure, NativeSessionFailureKind, NativeSessionStage, 
 use crate::inventory_failures::NATIVE_FAILURE_MESSAGE;
 use codex_native_integration::{NativeConnectionError, NativeOperation, NativeProtocolConnection};
 use collaboration_protocol::{
-    ChannelDescription, CodexGeneration, EndpointDescription, NativeInspectParams,
-    NativeInspectResult, NativeInterruptKind, NativeInterruptParams, NativeInterruptResult,
-    NativeRenameParams, NativeRenameResult, SessionRef, SettingsObservation,
-    SettingsUnavailableReason,
+    ChannelDescription, CodexGeneration, CodexSessionServer, CodexSessionServerPurpose,
+    CodexSessionServerRequest, EndpointDescription, NativeInspectParams, NativeInspectResult,
+    NativeInterruptKind, NativeInterruptParams, NativeInterruptResult, NativeRenameParams,
+    NativeRenameResult, SessionRef, SettingsObservation, SettingsUnavailableReason,
 };
 use collaboration_runtime::{
     BackendPublicity, CodexBackendDirectory, CodexBackendRefusal, CodexBackendUse, NativeAdmission,
@@ -37,6 +37,47 @@ impl NativeSessionControl {
             directory,
             servers,
             permission_modes,
+        }
+    }
+
+    /// The server that has this session, for a client on this Mac that talks to it itself.
+    pub(crate) async fn codex_session_server(
+        &self,
+        request: CodexSessionServerRequest,
+    ) -> CodexSessionServer {
+        let Some(servers) = &self.servers else {
+            return CodexSessionServer::Shared;
+        };
+        let shared = servers.shared();
+        let session = SessionRef {
+            endpoint: shared.endpoint.clone(),
+            session_id: request.session_id,
+        };
+        let purpose = match request.purpose {
+            CodexSessionServerPurpose::Observe => CodexBackendUse::Attach,
+            CodexSessionServerPurpose::Open => CodexBackendUse::Dispatch,
+        };
+        let server = match servers.for_session(&session, purpose).await {
+            Ok(server) if server.account.is_none() => {
+                return CodexSessionServer::Shared;
+            }
+            Ok(server) => server,
+            Err(CodexBackendRefusal::NotRunning) => return CodexSessionServer::NotRunning,
+            Err(CodexBackendRefusal::Starting) => return CodexSessionServer::Starting,
+            Err(refusal) => {
+                return CodexSessionServer::Refused {
+                    reason: refusal.to_string(),
+                };
+            }
+        };
+        match server.gate.acquire() {
+            Ok(admission) => CodexSessionServer::Account {
+                socket: admission.backend_path().to_owned(),
+                generation: admission.generation().clone(),
+                codex_home: server.codex_home,
+            },
+            // It ended right after it was found.
+            Err(_) => CodexSessionServer::NotRunning,
         }
     }
 

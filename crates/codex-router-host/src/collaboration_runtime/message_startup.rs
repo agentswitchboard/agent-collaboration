@@ -42,6 +42,7 @@ pub(super) struct HostMessageInventory {
     pub(super) account_runtime:
         Option<(Arc<crate::HarnessAccountsRuntime>, workspace_ids::PersonId)>,
     pub(super) codex_servers: Arc<dyn collaboration_runtime::CodexBackendDirectory>,
+    pub(super) managed_codex: super::managed_codex_composition::CodexCreateAccounts,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
     pub(super) service_id: collaboration_protocol::UuidIdentity,
@@ -371,6 +372,7 @@ pub(super) async fn start_message_services(
     let close_codex = super::managed_codex_composition::codex_retirement(
         &inventories.unmaterialized_threads,
         &inventories.mcp_tokens,
+        &inventories.managed_codex,
     );
     if let Some(supervisor) = &inventories.provider_supervisor {
         supervisor.require_central_start_authority(

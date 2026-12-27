@@ -18,6 +18,7 @@ use std::{
 };
 use switchboard_session_store_contracts::{
     ProviderRegistrationState, ProviderSessionRecord, ProviderSessionResumeInputs,
+    RecordedAccountProfileId,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -47,6 +48,10 @@ pub trait ManagedCodexLaunchPort: Send {
         &mut self,
         token_file: PathBuf,
     ) -> impl Future<Output = Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>>> + Send;
+    /// The account the launched session belongs to. None for the owner's own Codex.
+    fn account(&self) -> Option<RecordedAccountProfileId> {
+        None
+    }
     fn discard(self) -> impl Future<Output = ()> + Send;
     fn activate(
         self,
@@ -257,6 +262,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
                     target: None,
                 })?;
         if let Err(error) = registration
+            .pinned_to(launch.account())
             .register_opening(target.clone(), &self.stop)
             .await
         {

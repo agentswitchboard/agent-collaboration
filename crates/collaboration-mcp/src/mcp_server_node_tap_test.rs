@@ -485,6 +485,7 @@ async fn node_tap_native_control_tool_routes_to_codex_client() {
     }))
     .expect("endpoint description");
     let backend = NativeControlBackend {
+        account: None,
         endpoint: serde_json::from_value(endpoint_value.clone()).expect("endpoint ref"),
         gate,
         codex_home: directory.path().to_owned(),

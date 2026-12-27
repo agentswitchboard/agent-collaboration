@@ -145,6 +145,7 @@ async fn external_profile_locks_allow_create_load_check_and_sync_at_59_seconds()
     let mut agy_profile = profile(1);
     agy_profile.harness = Harness::Antigravity;
     let socket = codex_account_adapter::socket_path_for(&root, codex_profile.profile_id).unwrap();
+    super::super::native_door::signed_in(&homes.profile_folder(codex_profile.profile_id));
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
     let mut refusal = std::pin::pin!(async {
         let epoch = DoorEpoch::initial().next().unwrap();

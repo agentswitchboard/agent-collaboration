@@ -7,10 +7,10 @@
 //! tools, reach it directly.
 use crate::{ClientError, CollaborationClient};
 use collaboration_protocol::{
-    BoundedObservationRequest, BoundedObservationResult, ConversationCancelRequest,
-    ConversationCreateRequest, ConversationLoadRequest, ConversationOperationSubmission,
-    ConversationOperationWaitRequest, ConversationOperationWaitResult, ConversationPromptRequest,
-    EndpointInventory, UuidIdentity,
+    BoundedObservationRequest, BoundedObservationResult, CodexSessionServer,
+    CodexSessionServerRequest, ConversationCancelRequest, ConversationCreateRequest,
+    ConversationLoadRequest, ConversationOperationSubmission, ConversationOperationWaitRequest,
+    ConversationOperationWaitResult, ConversationPromptRequest, EndpointInventory, UuidIdentity,
 };
 use std::{
     future::Future,
@@ -42,6 +42,11 @@ pub type LocalCodexCreateFuture<'a> = Pin<
 pub trait LocalCollaboration: Send + Sync {
     fn service_id(&self) -> UuidIdentity;
     fn endpoints(&self) -> Result<EndpointInventory, ClientError>;
+    /// Which Codex server on this Mac has the session.
+    fn codex_session_server(
+        &self,
+        request: CodexSessionServerRequest,
+    ) -> LocalFuture<'_, CodexSessionServer>;
     /// An in-process Codex create, when hosted by the managed-create lifecycle.
     fn create_codex_conversation<'a>(
         &'a self,
@@ -165,6 +170,16 @@ impl EndpointDirectoryReader {
         match self {
             Self::Api(client) => client.identity().service_id.clone(),
             Self::Local(router) => router.service_id(),
+        }
+    }
+
+    pub(crate) async fn codex_session_server(
+        &self,
+        request: CodexSessionServerRequest,
+    ) -> Result<CodexSessionServer, ClientError> {
+        match self {
+            Self::Api(client) => client.codex_session_server(request).await,
+            Self::Local(router) => router.codex_session_server(request).await,
         }
     }
 

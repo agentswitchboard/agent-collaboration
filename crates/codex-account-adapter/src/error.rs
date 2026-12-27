@@ -1,4 +1,6 @@
-use switchboard_account_contracts::{AccountProfileId, AdapterPortError, DoorEpoch};
+use switchboard_account_contracts::{
+    AccountProfileId, AdapterPortError, DoorEpoch, SessionFenceError,
+};
 use workspace_ids::SessionRef;
 
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +23,11 @@ pub enum CodexAdapterError {
     InvalidConfig,
     #[error("workspace skill sync failed")]
     WorkspaceSyncFailed,
+    /// The Codex server of this account runs, and would keep its old login.
+    #[error(
+        "this account is in use on this Mac. Sign in through Switchboard, which waits for its running work"
+    )]
+    ServerRuns,
     #[error("profile directory is locked")]
     DirectoryLockBusy,
     #[error("authentication token injection refused")]
@@ -61,12 +68,39 @@ impl From<CodexAdapterError> for AdapterPortError {
             | E::InvalidProfileDirectory { .. }
             | E::InvalidConfig
             | E::WorkspaceSyncFailed
+            | E::ServerRuns
             | E::ProtocolViolation { .. }
             | E::TransportUnavailable
             | E::RequestTimedOut
             | E::AdoptionFailed { .. }
             | E::StaleDoorEpoch { .. }
             | E::PinnedSessionFenced { .. }
+            | E::Io(_) => Self::Unavailable,
+        }
+    }
+}
+
+impl From<CodexAdapterError> for SessionFenceError {
+    fn from(error: CodexAdapterError) -> Self {
+        use CodexAdapterError as E;
+        match error {
+            E::StaleDoorEpoch { .. } => Self::StaleEpoch,
+            E::PinnedSessionFenced { .. } => Self::Fenced,
+            E::Busy(_)
+            | E::OwnerMismatch
+            | E::UnsupportedAuthMethod
+            | E::LoginOutcomeUnknown { .. }
+            | E::SocketPathTooLong { .. }
+            | E::InvalidProfileDirectory { .. }
+            | E::InvalidConfig
+            | E::WorkspaceSyncFailed
+            | E::ServerRuns
+            | E::DirectoryLockBusy
+            | E::ForbiddenAuthTokenInjection
+            | E::ProtocolViolation { .. }
+            | E::TransportUnavailable
+            | E::RequestTimedOut
+            | E::AdoptionFailed { .. }
             | E::Io(_) => Self::Unavailable,
         }
     }

@@ -11,6 +11,9 @@ use uuid::Uuid;
 pub enum CodexBackendUse {
     /// Look at the session. This never starts a server.
     Observe,
+    /// Watch the session through a connection of one's own, which loads it on its server.
+    /// This never starts a server either.
+    Attach,
     /// Work on the session. A stopped server is started first, however long that takes.
     Dispatch,
 }
@@ -20,6 +23,9 @@ pub enum CodexBackendRefusal {
     /// Only for `Observe`. The session can be woken.
     #[error("the Codex server of this session's account is not running")]
     NotRunning,
+    /// The same, and somebody's work on the account is starting it now.
+    #[error("the Codex server of this session's account is starting")]
+    Starting,
     /// The account may not serve, or its server did not start. The text says why.
     #[error("{0}")]
     Account(String),

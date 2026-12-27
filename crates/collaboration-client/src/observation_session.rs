@@ -4,10 +4,14 @@ use crate::{ClientError, CollaborationAccess};
 use codex_native_integration::{NativeConnectionError, NativeProtocolConnection};
 use collaboration_protocol::{
     BoundedObservationRequest, BoundedObservationResult, ChannelDescription, CodexGeneration,
-    EndpointAvailability, EndpointId, EndpointRef, ObservationEndReason, SessionId, SessionRef,
+    CodexSessionServer, CodexSessionServerPurpose, CodexSessionServerRequest, EndpointAvailability,
+    EndpointId, EndpointRef, ObservationEndReason, SessionId, SessionRef,
 };
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 const MAX_BOUNDED_EVENTS: usize = 4096;
@@ -26,6 +30,75 @@ pub struct NativeObservation {
 enum ObservationReadError {
     Disconnected,
     Protocol(ClientError),
+}
+
+/// The socket and generation of the managed account's server that has the session. None is
+/// the shared server.
+async fn account_server(
+    endpoints: &EndpointDirectoryReader,
+    target: &SessionRef,
+) -> Result<Option<(PathBuf, CodexGeneration)>, ClientError> {
+    let request = CodexSessionServerRequest {
+        session_id: target.session_id.clone(),
+        purpose: CodexSessionServerPurpose::Observe,
+    };
+    let refused = |message: String| ClientError::Rejected {
+        code: -32050,
+        data: Some(serde_json::json!({
+            "kind": "unavailable", "stage": "observation-attach", "message": message,
+        })),
+    };
+    match endpoints.codex_session_server(request).await? {
+        CodexSessionServer::Shared => Ok(None),
+        CodexSessionServer::Account {
+            socket, generation, ..
+        } => Ok(Some((socket, generation))),
+        CodexSessionServer::NotRunning => Err(refused(
+            "the Codex server of this session's account is not running, so nothing happens in it now"
+                .to_owned(),
+        )),
+        CodexSessionServer::Starting => Err(refused(
+            "the Codex server of this session's account is starting. Try again in a moment"
+                .to_owned(),
+        )),
+        CodexSessionServer::Refused { reason } => Err(refused(reason)),
+    }
+}
+
+async fn attach(
+    socket: &Path,
+    target: &SessionRef,
+) -> Result<NativeProtocolConnection, crate::OperationError> {
+    let mut connection = NativeProtocolConnection::connect(socket)
+        .await
+        .map_err(|_| {
+            crate::OperationError::before_dispatch(
+                "observation-attach",
+                Some(target.clone()),
+                ClientError::Protocol("native observation connection failed"),
+            )
+        })?;
+    connection
+        .resume_thread(&String::from(target.session_id.clone()))
+        .await
+        .map_err(|_| {
+            crate::OperationError::after_dispatch(
+                "observation-attach",
+                Some(target.clone()),
+                None,
+                ClientError::Protocol("native attachment failed or uncertain"),
+            )
+        })?;
+    Ok(connection)
+}
+
+fn backend_changed(target: &SessionRef) -> crate::OperationError {
+    crate::OperationError::after_dispatch(
+        "observation-attach",
+        Some(target.clone()),
+        None,
+        ClientError::Protocol("backend changed during attachment"),
+    )
 }
 
 impl NativeObservation {
@@ -161,6 +234,20 @@ impl NativeObservation {
                 source,
             )
         };
+        // A managed account's session is on a server of its own, which no endpoint describes.
+        let account = account_server(&endpoints, &target).await.map_err(before)?;
+        if let Some((socket, generation)) = account {
+            let connection = attach(&socket, &target).await?;
+            let now = account_server(&endpoints, &target).await;
+            if !matches!(now, Ok(Some((_, now))) if now == generation) {
+                return Err(backend_changed(&target));
+            }
+            return Ok(Self {
+                connection,
+                target,
+                generation,
+            });
+        }
         let inventory = endpoints.endpoints().await.map_err(before)?;
         let endpoint = inventory
             .endpoints
@@ -210,22 +297,7 @@ impl NativeObservation {
                 "observation path escaped service",
             )));
         }
-        let mut connection = NativeProtocolConnection::connect(&socket)
-            .await
-            .map_err(|_| ClientError::Protocol("native observation connection failed"))
-            .map_err(before)?;
-        connection
-            .resume_thread(&String::from(target.session_id.clone()))
-            .await
-            .map_err(|_| ClientError::Protocol("native attachment failed or uncertain"))
-            .map_err(|source| {
-                crate::OperationError::after_dispatch(
-                    "observation-attach",
-                    Some(target.clone()),
-                    None,
-                    source,
-                )
-            })?;
+        let connection = attach(&socket, &target).await?;
         let current = endpoints.endpoints().await.map_err(|source| {
             crate::OperationError::after_dispatch(
                 "observation-attach",
@@ -236,12 +308,7 @@ impl NativeObservation {
         })?;
         let unchanged = current.endpoints.iter().find(|e| e.endpoint == target.endpoint).is_some_and(|e| e.channels.iter().any(|c| matches!(c, ChannelDescription::NativeCodex { generation:Some(g),.. } if g == &generation)));
         if !unchanged {
-            return Err(crate::OperationError::after_dispatch(
-                "observation-attach",
-                Some(target.clone()),
-                None,
-                ClientError::Protocol("backend changed during attachment"),
-            ));
+            return Err(backend_changed(&target));
         }
         Ok(Self {
             connection,

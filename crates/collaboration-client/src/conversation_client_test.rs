@@ -277,6 +277,12 @@ impl ScriptedProviderRouter {
 }
 
 impl crate::LocalCollaboration for ScriptedProviderRouter {
+    fn codex_session_server(
+        &self,
+        _: collaboration_protocol::CodexSessionServerRequest,
+    ) -> crate::LocalFuture<'_, collaboration_protocol::CodexSessionServer> {
+        Box::pin(async { Err(crate::ClientError::Protocol("unexpected call")) })
+    }
     fn service_id(&self) -> collaboration_protocol::UuidIdentity {
         "019f0000-0000-7000-8000-000000000001"
             .to_owned()

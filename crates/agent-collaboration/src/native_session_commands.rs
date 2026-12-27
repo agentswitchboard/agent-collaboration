@@ -171,13 +171,17 @@ pub fn run_native_session_command(arguments: Vec<OsString>) -> i32 {
             }
             RequestedOperation::Rename(name) => {
                 mutation_started = true;
+                let rename =
+                    client.rename_session(collaboration_client::protocol::NativeRenameParams {
+                        target,
+                        name,
+                    });
                 json!(
-                    client
-                        .rename_session(collaboration_client::protocol::NativeRenameParams {
-                            target,
-                            name
-                        })
-                        .await?
+                    collaboration_client::with_server_wait_reporter(
+                        crate::endpoint_commands::say_why_it_waits,
+                        rename,
+                    )
+                    .await?
                 )
             }
             RequestedOperation::Interrupt(turn) => {

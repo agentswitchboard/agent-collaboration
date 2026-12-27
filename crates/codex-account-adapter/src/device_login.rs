@@ -47,6 +47,7 @@ impl CodexDeviceLogin {
             )
             .await?
             .home;
+        home.refuse_running_server().await?;
         let connector = UnixSocketCodexConnector::for_login(clock.clone());
         let adapter = CodexAccountAdapter::new(
             homes.clone(),

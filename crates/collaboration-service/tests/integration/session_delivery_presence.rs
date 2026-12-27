@@ -101,6 +101,7 @@ fn codex_route_fixture(
         service_id,
         directory,
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate,
             codex_home: root.path().to_owned(),

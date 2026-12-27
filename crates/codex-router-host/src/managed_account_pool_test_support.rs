@@ -4,6 +4,7 @@
 use crate::{HarnessAccountsRuntime, harness_accounts_managed::ManagedHarnessAccounts};
 use antigravity_account_adapter::AntigravityLaunchSpec;
 use claude_account_adapter::ClaudeLaunchSpec;
+use codex_account_adapter::CodexLaunchSpec;
 use router_clock::RuntimeClock;
 use std::sync::{
     Arc,
@@ -21,6 +22,7 @@ use switchboard_account_controller::{
 use workspace_ids::SessionRef;
 
 pub enum LaunchForTest {
+    Codex(CodexLaunchSpec),
     Claude(ClaudeLaunchSpec),
     Antigravity(AntigravityLaunchSpec),
 }
@@ -29,17 +31,24 @@ impl LaunchForTest {
     pub fn claude(&self) -> Option<&ClaudeLaunchSpec> {
         match self {
             Self::Claude(spec) => Some(spec),
-            Self::Antigravity(_) => None,
+            Self::Antigravity(_) | Self::Codex(_) => None,
         }
     }
     pub fn antigravity(&self) -> Option<&AntigravityLaunchSpec> {
         match self {
             Self::Antigravity(spec) => Some(spec),
-            Self::Claude(_) => None,
+            Self::Claude(_) | Self::Codex(_) => None,
+        }
+    }
+    pub fn codex(&self) -> Option<&CodexLaunchSpec> {
+        match self {
+            Self::Codex(spec) => Some(spec),
+            Self::Claude(_) | Self::Antigravity(_) => None,
         }
     }
     pub fn epoch(&self) -> DoorEpoch {
         match self {
+            Self::Codex(spec) => spec.door_epoch,
             Self::Claude(spec) => spec.epoch,
             Self::Antigravity(spec) => spec.epoch,
         }
@@ -74,7 +83,19 @@ struct Programs<R, K> {
 impl<R: AccountAdapterRegistry + 'static, K: AccountRouterHookPort + 'static> Programs<R, K> {
     async fn launch(&self, profile: AccountProfileId) -> Result<LaunchForTest, String> {
         let accounts = &self.accounts;
-        if self.harness == AccountHarnessKind::Claude {
+        if self.harness == AccountHarnessKind::Codex {
+            let home = accounts
+                .prepare_codex_home(&self.owner, profile)
+                .await
+                .map_err(|error| error.to_string())?;
+            let spec = accounts
+                .begin_codex_start(&home)
+                .map_err(|error| error.to_string())?;
+            accounts
+                .confirm_codex_server_ready(profile, &spec)
+                .map_err(|error| error.to_string())?;
+            Ok(LaunchForTest::Codex(spec))
+        } else if self.harness == AccountHarnessKind::Claude {
             let spec = accounts
                 .prepare_claude_worker_launch(&self.owner, profile)
                 .await
@@ -125,12 +146,13 @@ type Pool = ManagedWorkerPool<ProgramForTest, PendingSessionReservation, Reserva
 
 /// One owner's accounts of one harness, as their endpoint holds them.
 pub struct AccountPoolForTest {
+    harness: AccountHarnessKind,
     pool: Arc<Pool>,
     programs: Arc<dyn WorkerSpawner<ProgramForTest>>,
 }
 
 impl AccountPoolForTest {
-    /// Claude's pool, or Antigravity's for any other harness.
+    /// Claude's or Codex's pool, or Antigravity's for any other harness.
     pub fn new<R: AccountAdapterRegistry + 'static, K: AccountRouterHookPort + 'static>(
         accounts: &Arc<HarnessAccountsRuntime<R, K>>,
         harness: AccountHarnessKind,
@@ -141,7 +163,12 @@ impl AccountPoolForTest {
         let person = owner.clone();
         type Calls =
             Arc<dyn ManagedAccounts<Pending = PendingSessionReservation, Guard = ReservationGuard>>;
-        let (harness, calls, fences): (_, Calls, _) = if harness == AccountHarnessKind::Claude {
+        let (harness, calls, fences): (_, Calls, _) = if harness == AccountHarnessKind::Codex {
+            let doors = accounts.codex_doors.clone();
+            let fences = doors.fences();
+            let calls = ManagedHarnessAccounts::new(runtime, doors, person, clock.clone());
+            (harness, Arc::new(calls), fences)
+        } else if harness == AccountHarnessKind::Claude {
             let doors = accounts.claude.clone();
             let fences = doors.fences();
             let calls = ManagedHarnessAccounts::new(runtime, doors, person, clock.clone());
@@ -153,6 +180,7 @@ impl AccountPoolForTest {
             (AccountHarnessKind::Antigravity, Arc::new(calls), fences)
         };
         Self {
+            harness,
             pool: Arc::new(ManagedWorkerPool::new(harness, clock, calls, fences)),
             programs: Arc::new(Programs {
                 accounts: accounts.clone(),
@@ -166,7 +194,11 @@ impl AccountPoolForTest {
     pub async fn create(&self, session: &SessionRef) -> Result<ProgramForTest, WorkerPoolError> {
         let chosen = self.pool.begin_create(None, self.programs.clone()).await?;
         let (program, ticket) = chosen.on_worker().await?;
-        ticket.settle(session).await?;
+        if self.harness == AccountHarnessKind::Codex {
+            ticket.settle_live(session).await?;
+        } else {
+            ticket.settle(session).await?;
+        }
         Ok(program)
     }
 

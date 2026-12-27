@@ -150,4 +150,16 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> CreateTicket<D, P, G> 
         let load = accounts.pin_created(session, self.pending).await?;
         self.placement.end(LoadSettled::Loaded(Some(load)))
     }
+
+    /// The same for a harness whose program holds a new session from the start. A message
+    /// can have placed the session already; it keeps that place.
+    pub async fn settle_live(self, session: &SessionRef) -> Result<(), WorkerPoolError> {
+        let pool = &self.placement.pool;
+        let pinned = pool.accounts.pin_created(session, self.pending).await;
+        let placed = pinned.and_then(|load| {
+            pool.place_live(session, self.placement.profile, self.placement.epoch, load)
+        });
+        pool.accounts.create_settled(session);
+        placed.map(drop)
+    }
 }

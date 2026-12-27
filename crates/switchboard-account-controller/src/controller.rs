@@ -642,6 +642,25 @@ impl<
         self.acquire(request, session, pin, is_load_bearing).await
     }
 
+    /// The load of a session on the account the caller already found for it.
+    pub async fn acquire_session_on(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        profile: AccountProfileId,
+        is_load_bearing: bool,
+    ) -> Result<ReservationGuard, ControllerError> {
+        if session.machine_id != request.scope.machine_id || !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
+        self.require_profile_harness(profile, request.scope.harness)
+            .await?;
+        let (_, load) = self
+            .acquire(request, session, profile, is_load_bearing)
+            .await?;
+        Ok(load)
+    }
+
     /// Synthetic warm turns cannot consume a draining or quota-blocked door.
     pub async fn acquire_cache_warm_pin(
         &self,

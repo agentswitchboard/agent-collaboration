@@ -637,9 +637,12 @@ pub(super) fn run_existing_prompt(args: PromptArguments) -> i32 {
             let _signal = tokio::signal::ctrl_c().await;
             signal.cancel();
         });
-        let result = client
-            .prompt(input, Duration::from_secs(args.timeout_seconds), cancel)
-            .await;
+        let prompt = client.prompt(input, Duration::from_secs(args.timeout_seconds), cancel);
+        let result = collaboration_client::with_server_wait_reporter(
+            crate::endpoint_commands::say_why_it_waits,
+            prompt,
+        )
+        .await;
         signal_task.abort();
         let _joined = signal_task.await;
         match result {
@@ -742,9 +745,12 @@ pub(super) fn run_load(args: LoadArguments) -> i32 {
             },
             generation,
         };
-        match client
-            .load(input, Duration::from_secs(args.timeout_seconds))
-            .await
+        let load = client.load(input, Duration::from_secs(args.timeout_seconds));
+        match collaboration_client::with_server_wait_reporter(
+            crate::endpoint_commands::say_why_it_waits,
+            load,
+        )
+        .await
         {
             Ok(outcome) => emit_operation_outcome(&outcome, args.json).map_or(3, |()| 0),
             Err(error) => report_create_client_error(error, &operation_id, args.json),

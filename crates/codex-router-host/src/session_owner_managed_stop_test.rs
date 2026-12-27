@@ -31,8 +31,9 @@ async fn managed_stop_takes_over_waiting_retirements_without_restarting_their_wa
             let workers = register_workers(&fixture, &saves);
             let failed = AtomicBool::new(false);
             fixture.turns[0].release_connection.cancel();
-            let mut retiring =
-                futures_util::future::join_all(workers.map(|door| saves.retire(door, &failed)));
+            let mut retiring = futures_util::future::join_all(
+                workers.map(|door| saves.retire(door, &failed, || {})),
+            );
             while !fixture
                 .turns
                 .iter()
@@ -84,8 +85,9 @@ async fn managed_stop_keeps_a_timed_out_worker_in_the_second_request_report() {
             let workers = register_workers(&fixture, &saves);
             let failed = AtomicBool::new(false);
             saves.begin_endpoint_stop();
-            let mut retiring =
-                futures_util::future::join_all(workers.map(|door| saves.retire(door, &failed)));
+            let mut retiring = futures_util::future::join_all(
+                workers.map(|door| saves.retire(door, &failed, || {})),
+            );
             // The pools track retirements in their own tasks. Only the supervisor's
             // wait for those tasks expires. The first connection is still blocked.
             let mut deadline = Box::pin(router_clock::timeout(
@@ -224,7 +226,7 @@ async fn review_674_program_exit_releases_both_sessions_while_the_first_history_
         let saves = ManagedDoorSaves::default();
         saves.register(&worker);
         let failed = AtomicBool::new(false);
-        let mut retiring = Box::pin(saves.retire(worker, &failed));
+        let mut retiring = Box::pin(saves.retire(worker, &failed, || {}));
         while !stopped.is_cancelled() {
             assert!(futures_util::poll!(&mut retiring).is_pending());
             tokio::task::yield_now().await;

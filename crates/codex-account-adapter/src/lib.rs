@@ -26,4 +26,5 @@ pub use transport::{
 mod adapter;
 mod lifecycle;
 pub use adapter::CodexAccountAdapter;
-pub use lifecycle::{AppServerLifecycleOwner, CodexEpochLivenessHandle};
+pub use lifecycle::{AppServerLifecycleOwner, CodexEpochLivenessHandle, CodexLifecycleFences};
+pub use switchboard_account_machines::{DoorAvailability, RuntimeState};

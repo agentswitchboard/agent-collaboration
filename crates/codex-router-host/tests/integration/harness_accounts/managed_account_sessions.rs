@@ -14,6 +14,7 @@ fn folder(program: &ProgramForTest) -> PathBuf {
     match program.launch.as_ref() {
         LaunchForTest::Claude(spec) => spec.config_dir.clone(),
         LaunchForTest::Antigravity(spec) => spec.profile_home.clone(),
+        LaunchForTest::Codex(spec) => spec.codex_home.clone(),
     }
 }
 

@@ -430,20 +430,31 @@ impl CollaborationRuntime {
             endpoint_id: EndpointId::try_from("codex-local".to_owned())
                 .map_err(io::Error::other)?,
         };
+        let generations =
+            collaboration_runtime::CodexGenerationSequence::new(service_epoch.clone());
         let publication = BackendPublication::new(
             endpoint_directory.clone(),
             endpoint.clone(),
-            collaboration_runtime::CodexGenerationSequence::new(service_epoch.clone()),
+            generations.clone(),
             inputs.backend_socket,
         )?;
         let native_backend = collaboration_runtime::NativeControlBackend {
+            account: None,
             codex_home: inputs.codex_home.clone(),
             endpoint,
             gate: publication.admission_gate(),
         };
-        // Every session is on the shared server until managed Codex accounts have their own.
-        let codex_servers: std::sync::Arc<dyn collaboration_runtime::CodexBackendDirectory> =
-            native_backend.into();
+        let (codex_servers, managed_codex) = super::managed_codex_startup::compose(
+            super::managed_codex_startup::CodexServersInputs {
+                shared: native_backend,
+                accounts: startup_accounts.as_ref(),
+                store: provider_store.as_ref(),
+                generations,
+                schema: inputs.native_schema.clone(),
+                directory: &inputs.directory,
+                clock: worker_clock.clone(),
+            },
+        )?;
         use super::managed_codex_composition::{
             CodexAccess, CodexBearers, CodexCreateAdapter, RegistrationSlot,
         };
@@ -456,6 +467,18 @@ impl CollaborationRuntime {
                 registration.clone(), CodexBearers(mcp_tokens.clone()), shutdown.clone(),
             ),
         ));
+        if let (Some(servers), Some(lifecycle)) = (managed_codex.servers(), &codex_lifecycle) {
+            servers.offer_tools(Arc::new(
+                super::managed_codex_composition::RouterToolsOfCodex {
+                    lifecycle: lifecycle.clone(),
+                    credentials: interactive_session_token_file::ManagedSessionTokenFiles::new(
+                        &inputs.directory,
+                    ),
+                    servers: harness_mcp_servers.clone(),
+                    bridge: inputs.mcp_stdio_bridge.clone(),
+                },
+            ))?;
+        }
         let unmaterialized_threads = Arc::new(match &codex_lifecycle {
             Some(lifecycle) => {
                 collaboration_runtime::UnmaterializedThreadHolder::with_managed_access(Arc::new(
@@ -553,6 +576,7 @@ impl CollaborationRuntime {
         let application = match codex_lifecycle {
             Some(lifecycle) => {
                 application.with_codex_conversation_create(Arc::new(CodexCreateAdapter {
+                    accounts: managed_codex.clone(),
                     lifecycle,
                     holder: unmaterialized_threads.clone(),
                     codex_servers: codex_servers.clone(),
@@ -644,6 +668,7 @@ impl CollaborationRuntime {
                     .and_then(|accounts| Some((accounts.runtime.clone(), accounts.owner.clone()?))),
                 registration: registration.clone(),
                 codex_servers,
+                managed_codex: managed_codex.clone(),
                 unmaterialized_threads: unmaterialized_threads.clone(),
                 service_id: service_id.clone(),
                 machine_label: machine_identity.machine_label().clone(),
@@ -775,6 +800,7 @@ impl CollaborationRuntime {
             );
         }
         let mut runtime = Self {
+            managed_codex,
             harness_accounts,
             clock: worker_clock,
             message_system,

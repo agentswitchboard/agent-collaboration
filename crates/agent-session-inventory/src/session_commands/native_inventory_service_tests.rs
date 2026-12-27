@@ -60,6 +60,7 @@ impl StoredServiceFixture {
             .with_endpoints(vec![description])
             .unwrap()
             .with_native_backend(NativeControlBackend {
+                account: None,
                 endpoint,
                 gate: NativeGenerationGate::default(),
                 codex_home: home,

@@ -100,6 +100,42 @@ impl ApiConnection {
         }
     }
 
+    /// A call on a session whose server may be starting for it.
+    pub(crate) async fn call_on_session(
+        &self,
+        tool: &str,
+        arguments: Value,
+        session: collaboration_protocol::SessionId,
+    ) -> Result<Value, ClientError> {
+        let router = self.clone();
+        let is_starting = move || -> futures_util::future::BoxFuture<'static, bool> {
+            let ask = crate::server_start_wait::asks_for(session.clone());
+            let router = router.clone();
+            Box::pin(async move {
+                let answer = router
+                    .call(
+                        McpEndpoint::Session,
+                        "codex_session_server",
+                        serde_json::json!(ask),
+                    )
+                    .await
+                    .and_then(|answer| {
+                        serde_json::from_value(answer)
+                            .map_err(|_| ClientError::Protocol("invalid Codex session server"))
+                    });
+                crate::server_start_wait::says_starting(&answer)
+            })
+        };
+        let answer = self.exchange(McpEndpoint::Session, tool, arguments, None);
+        match crate::server_start_wait::answer_or_starting(self.clock(), answer, is_starting)
+            .await
+            .map_err(|_| ClientError::Timeout)??
+        {
+            ToolAnswer::Success(value) => Ok(value),
+            ToolAnswer::Failure(failure) => Err(rejection_from_tool_failure(failure)),
+        }
+    }
+
     pub(crate) async fn answer_with_timeout(
         &self,
         endpoint: McpEndpoint,

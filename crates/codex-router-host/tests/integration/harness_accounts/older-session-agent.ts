@@ -49,6 +49,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (event.filename === "release" || existsSync(join(root, "release"))) break;
       }
     }
+    if (existsSync(join(root, "never-ready"))) {
+      writeFileSync(join(root, "waits-forever"), "");
+      continue;
+    }
     if (!managed && existsSync(join(root, "refuse-start"))) {
       error(-32603, "Claude fixture configuration is invalid");
       continue;

@@ -763,6 +763,7 @@ async fn assert_retired_delivery_does_not_shadow_successor(
         service_id.clone(),
         crate::EndpointDirectory::new(service_id),
         crate::NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate: fixture.gate.clone(),
             codex_home: fixture.root.path().to_owned(),

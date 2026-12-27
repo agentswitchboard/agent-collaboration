@@ -87,6 +87,22 @@ pub trait ManagedAccounts: Send + Sync {
         &'a self,
         session: &'a SessionRef,
     ) -> WorkerPoolFuture<'a, (AccountProfileId, Self::Guard)>;
+    /// The load of a session on the account that is already known to hold it. A session
+    /// without a stored row has no pin to look up; every other check is the same.
+    fn acquire_on<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        profile: AccountProfileId,
+    ) -> WorkerPoolFuture<'a, Self::Guard>;
+    /// Admit work for a session live on `profile`'s worker at `epoch`, without a look for its
+    /// pin, for the same reason.
+    fn admit_on<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        profile: AccountProfileId,
+        epoch: DoorEpoch,
+        model: PinnedModelLimit<'static>,
+    ) -> WorkerPoolFuture<'a, ()>;
     /// Admit work for a session live on `profile`'s worker at `epoch`.
     fn admit_dispatch<'a>(
         &'a self,
@@ -97,6 +113,9 @@ pub trait ManagedAccounts: Send + Sync {
     ) -> WorkerPoolFuture<'a, ()>;
 }
 
+/// `Ok` when a worker is idle.
+pub type WorkAnswer<'a> = Pin<Box<dyn Future<Output = Result<(), Option<String>>> + Send + 'a>>;
+
 /// A running worker as the pool sees it.
 pub trait WorkerDoor: Clone + Send + Sync + 'static {
     /// What the endpoint attaches to every worker it has or will have.
@@ -104,6 +123,11 @@ pub trait WorkerDoor: Clone + Send + Sync + 'static {
     fn is_live(&self) -> bool;
     /// A session on this worker with a running turn or a queued message, if any.
     fn busy_session(&self) -> Option<String>;
+    /// Work that only the program itself can tell of, such as a turn that a person began in
+    /// a terminal. The error names its session, when the program answered.
+    fn ask_for_work(&self) -> WorkAnswer<'_> {
+        Box::pin(std::future::ready(Ok(())))
+    }
     /// Bring the worker up to `attachments`. Repeating it adds only what is new.
     fn apply_attachments(&self, attachments: &Self::Attachments);
 }
@@ -155,6 +179,13 @@ struct PlacedSession<G> {
     _load: Option<G>,
 }
 
+impl<G> PlacedSession<G> {
+    /// Whether the session is on this worker and takes work.
+    fn is_open_on(&self, profile: AccountProfileId, epoch: DoorEpoch) -> bool {
+        self.loading.is_none() && (self.profile, self.epoch) == (profile, epoch)
+    }
+}
+
 /// How a load ended. A create also hands over the load it held as its reservation.
 enum LoadSettled<G> {
     Loaded(Option<G>),
@@ -175,6 +206,9 @@ struct PoolState<D: WorkerDoor, G> {
     leases: BTreeMap<AccountProfileId, Arc<()>>,
     /// Accounts whose login is being changed: they take no new work.
     signing_in: BTreeSet<AccountProfileId>,
+    /// How many programs of an account ended by themselves and are not gone yet. No other
+    /// program starts in that folder meanwhile, and its login does not change.
+    ending: BTreeMap<AccountProfileId, usize>,
     /// Numbers each load, so a ticket outliving its session's place settles nothing.
     last_load_attempt: u64,
     closed: bool,
@@ -220,8 +254,10 @@ pub struct ManagedWorkerPool<D: WorkerDoor, P: Send + 'static, G: Send + 'static
     state: Mutex<PoolState<D, G>>,
     /// Turns true once, when the pool closes, and ends every pause between starts.
     closing: watch::Sender<bool>,
-    /// Changes when a sign-in begins, and ends the pauses between that account's starts.
-    sign_in_began: watch::Sender<()>,
+    /// Changes when a start may no longer be wanted: a sign-in began, or the pool closed.
+    starts_unwanted: watch::Sender<()>,
+    /// Changes when a program that was ending is gone.
+    program_gone: watch::Sender<()>,
     /// One change of login at a time for each account.
     sign_ins: Mutex<BTreeMap<AccountProfileId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -247,11 +283,13 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
                 restart_at: BTreeMap::new(),
                 leases: BTreeMap::new(),
                 signing_in: BTreeSet::new(),
+                ending: BTreeMap::new(),
                 last_load_attempt: 0,
                 closed: false,
             }),
             closing: watch::channel(false).0,
-            sign_in_began: watch::channel(()).0,
+            starts_unwanted: watch::channel(()).0,
+            program_gone: watch::channel(()).0,
             sign_ins: Mutex::default(),
         }
     }
@@ -282,6 +320,17 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
             .live_worker(placed.profile)
             .filter(|worker| worker.epoch == placed.epoch)
             .map(|worker| worker.door.clone())
+    }
+
+    /// Whether somebody's work on the account is starting its worker now.
+    pub fn is_starting(&self, profile: AccountProfileId) -> bool {
+        self.state().starts.contains_key(&profile)
+    }
+
+    /// The live worker of an account, if one runs. This starts nothing.
+    pub fn live_door_of(&self, profile: AccountProfileId) -> Option<D> {
+        let state = self.state();
+        state.live_worker(profile).map(|worker| worker.door.clone())
     }
 
     pub fn live_doors(&self) -> Vec<D> {
@@ -473,8 +522,13 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
 
     /// A worker's process ended: its epoch dies, and its sessions lose their place
     /// and their load until each is loaded again. Answers the door, once, for the
-    /// caller to stop.
-    pub fn on_worker_exited(&self, profile: AccountProfileId, epoch: DoorEpoch) -> Option<D> {
+    /// caller to stop. The account starts no other program until the caller reports that
+    /// this one is really gone.
+    pub fn on_worker_exited(
+        self: &Arc<Self>,
+        profile: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Option<(D, WorkerGone)> {
         let mut state = self.state();
         if state.workers.get(&profile)?.epoch != epoch {
             return None;
@@ -484,7 +538,13 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
             .sessions
             .retain(|_, placed| (placed.profile, placed.epoch) != (profile, epoch));
         self.pause_program(&mut state, profile);
-        state.workers.remove(&profile).map(|worker| worker.door)
+        let Worker { door, .. } = state.workers.remove(&profile)?;
+        *state.ending.entry(profile).or_default() += 1;
+        let ending = EndingProgram {
+            pool: self.clone(),
+            profile,
+        };
+        Some((door, WorkerGone::new(move || drop(ending))))
     }
 
     fn pause_program(&self, state: &mut PoolState<D, G>, profile: AccountProfileId) {
@@ -497,6 +557,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
     pub fn close(&self) -> Vec<D> {
         self.state().closed = true;
         self.closing.send_replace(true);
+        self.starts_unwanted.send_replace(());
         self.live_doors()
     }
 
@@ -607,9 +668,33 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for LoadTicket<D,
     }
 }
 
+/// A program that ended by itself, until it is gone. Dropped unreported, for a panic or a
+/// runtime that stops, it holds nothing up either.
+struct EndingProgram<D: WorkerDoor, P: Send + 'static, G: Send + 'static> {
+    pool: Arc<ManagedWorkerPool<D, P, G>>,
+    profile: AccountProfileId,
+}
+
+impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> Drop for EndingProgram<D, P, G> {
+    fn drop(&mut self) {
+        let mut state = self.pool.state();
+        if let Some(ending) = state.ending.get_mut(&self.profile) {
+            *ending -= 1;
+            if *ending == 0 {
+                state.ending.remove(&self.profile);
+            }
+        }
+        drop(state);
+        self.pool.program_gone.send_replace(());
+    }
+}
+
 #[path = "worker_pool_create.rs"]
 mod create;
 pub use create::{CreateOnAccount, CreatePlacement, CreateTicket};
+#[path = "worker_pool_placement.rs"]
+mod placement;
+pub use placement::PlacedWork;
 #[path = "worker_pool_sign_in.rs"]
 mod sign_in;
 pub use sign_in::{WorkerGone, WorkerStopper};

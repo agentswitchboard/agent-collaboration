@@ -7,7 +7,8 @@ async fn warm_gate_preserves_the_exact_owner_profile_for_both_native_auth_method
     for auth_method in [HarnessAuthMethod::OAuth, HarnessAuthMethod::ApiKey] {
         let f = Fixture::new().await;
         let events = Arc::new(Events::default());
-        let runtime = f.runtime(events.clone()).await;
+        let runtime = Arc::new(f.runtime(events.clone()).await);
+        let pool = f.pool(&runtime);
         let session = f.record("existing", None).await;
         let target = f
             .store
@@ -24,10 +25,8 @@ async fn warm_gate_preserves_the_exact_owner_profile_for_both_native_auth_method
         };
         ctrl.store().save_profile(&profile).await.unwrap();
         assert!(runtime.acquire_warm_pin(&target).await.unwrap().is_none());
-        let (id, spec, _active) = runtime
-            .select_and_pin_codex_session(&f.request(&[]), &session, None)
-            .await
-            .unwrap();
+        let program = pool.create(&session).await.unwrap();
+        let (id, spec) = (program.profile, program.launch.codex().unwrap());
         assert_eq!(id, profile.profile_id);
         assert_eq!(
             spec.codex_home,

@@ -200,6 +200,7 @@ async fn exercise_held_empty_thread() -> Result<(), Box<dyn std::error::Error + 
     )?;
     let holder = Arc::new(collaboration_runtime::UnmaterializedThreadHolder::new());
     let backend_config = NativeControlBackend {
+        account: None,
         endpoint: target.endpoint.clone(),
         gate,
         codex_home: root.clone(),

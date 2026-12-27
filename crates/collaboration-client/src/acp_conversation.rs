@@ -8,7 +8,7 @@ use crate::conversation_contract::{
 use crate::{AcpTransportConnection, ClientError, ProviderPromptOutput};
 use collaboration_protocol::{
     AcpSchemaCatalog, ConversationOutputUnavailableReason, EndpointId, EndpointRef,
-    ProviderPromptStopReason, SessionRef,
+    ProviderPromptStopReason, SessionId, SessionRef,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ pub struct AcpConversation {
     schemas: AcpSchemaCatalog,
     endpoint: EndpointRef,
     service_directory: std::path::PathBuf,
+    access: crate::CollaborationAccess,
+    clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     target: Option<SessionRef>,
     session_ready: bool,
     next_id: u64,
@@ -217,9 +219,23 @@ impl AcpConversation {
             root_message_id: None,
             mode: None,
         };
-        let target = self
-            .open_session_with_context(&create, &mut emit, SetupUpdateDelivery::Discard)
-            .await?;
+        let target = tokio::select! {
+            biased;
+            opened = self.open_session_with_context(
+                &create,
+                &mut emit,
+                SetupUpdateDelivery::Discard,
+            ) => opened?,
+            () = cancel.cancelled() => {
+                return Err(crate::OperationError::before_dispatch(
+                    "load",
+                    Some(requested_target),
+                    ClientError::InvalidRequest(
+                        "cancelled while the session was loading; the prompt was not sent",
+                    ),
+                ));
+            }
+        };
         let end = self
             .prompt_and_wait(request.prompt, cancel, &mut emit)
             .await
@@ -277,6 +293,8 @@ impl AcpConversation {
             schemas,
             endpoint: transport.endpoint,
             service_directory: access.directory().to_owned(),
+            access: access.clone(),
+            clock: std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
             target: None,
             session_ready: false,
             next_id: 0,
@@ -296,6 +314,7 @@ impl AcpConversation {
             .request(
                 "initialize",
                 initialize,
+                None,
                 SetupUpdateDelivery::StreamToCaller,
                 "InitializeRequest",
                 "InitializeResponse",
@@ -401,12 +420,29 @@ impl AcpConversation {
         &mut self,
         method: &str,
         params: Value,
+        loads: Option<&SessionId>,
         setup_updates: SetupUpdateDelivery,
         input: &str,
         output: &str,
     ) -> Result<Value, ClientError> {
         let id = self.submit(method, params, input).await?;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let (access, clock) = (self.access.clone(), self.clock.clone());
+        // Only a load can need a server that is not running yet.
+        let loads = loads.cloned();
+        let is_starting = move || -> futures_util::future::BoxFuture<'static, bool> {
+            let (access, loads) = (access.clone(), loads.clone());
+            Box::pin(async move {
+                let Some(session) = loads else {
+                    return false;
+                };
+                let Ok(router) = access.endpoint_directory("agent-collaboration").await else {
+                    return false;
+                };
+                let ask = crate::server_start_wait::asks_for(session);
+                crate::server_start_wait::says_starting(&router.codex_session_server(ask).await)
+            })
+        };
+        let answer = async {
             loop {
                 let frame = self.read().await?;
                 if frame.get("method").is_some() {
@@ -425,9 +461,10 @@ impl AcpConversation {
                     return self.response(frame, &id, output);
                 }
             }
-        })
-        .await
-        .map_err(|_| ClientError::Timeout)?
+        };
+        crate::server_start_wait::answer_or_starting(clock.as_ref(), answer, is_starting)
+            .await
+            .map_err(|_| ClientError::Timeout)?
     }
     async fn submit(
         &mut self,

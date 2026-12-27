@@ -404,3 +404,30 @@ async fn keep_warm_tools_require_owner_only_unix_socket_and_reject_tcp() {
     tcp.stop().await;
     unix.stop().await;
 }
+
+/// It names the sockets of the owner's Codex accounts. An agent reaches the Router over TCP.
+#[tokio::test]
+async fn where_a_codex_session_runs_is_not_said_to_agents_nor_listed() {
+    let directory = private_directory();
+    let config = api_config(test_identity().build(), directory.path());
+    let request = json!({"sessionId":"some-session","purpose":"observe"});
+
+    let agents = ServedApi::tcp(&config).await;
+    let refused = agents.call_tool("codex_session_server", request).await;
+    assert_eq!(refused.is_error, Some(true));
+    assert!(structured(&refused).to_string().contains("owner socket"));
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    let (_, listed) = agents.post_to(McpEndpoint::Session, &list).await;
+    assert!(!listed.to_string().contains("codex_session_server"));
+    // How a Router says that it does not know a call. Clients take it for an older Router.
+    let unknown = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"no_such_tool","arguments":{}}});
+    let (_, unknown) = agents.post_to(McpEndpoint::Session, &unknown).await;
+    let error = &unknown["error"];
+    assert_eq!(
+        (&error["code"], error.get("data")),
+        (&json!(-32602), None),
+        "{unknown}"
+    );
+    agents.stop().await;
+}

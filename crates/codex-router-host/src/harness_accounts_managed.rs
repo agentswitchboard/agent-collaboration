@@ -194,14 +194,32 @@ where
         &self,
         session: &SessionRef,
     ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
+        self.acquire(session, None).await
+    }
+
+    /// The load of a session on its account: the one its row names, or the one the caller
+    /// already found.
+    async fn acquire(
+        &self,
+        session: &SessionRef,
+        known: Option<AccountProfileId>,
+    ) -> Result<(AccountProfileId, ReservationGuard), HarnessAccountsError> {
         loop {
             let owner = self.request(None)?;
-            let refusal = match self
-                .accounts
-                .controller()
-                .acquire_pinned_session(&owner.of_pool(), session, true)
-                .await
-            {
+            let request = owner.of_pool();
+            let controller = self.accounts.controller();
+            let acquired = match known {
+                None => {
+                    controller
+                        .acquire_pinned_session(&request, session, true)
+                        .await
+                }
+                Some(profile) => controller
+                    .acquire_session_on(&request, session, profile, true)
+                    .await
+                    .map(|load| (profile, load)),
+            };
+            let refusal = match acquired {
                 Ok(acquired) => return Ok(acquired),
                 Err(refusal) => refusal,
             };
@@ -235,6 +253,18 @@ where
         epoch: DoorEpoch,
         model: PinnedModelLimit<'static>,
     ) -> Result<(), HarnessAccountsError> {
+        self.admit(session, (id, epoch), model, false).await
+    }
+
+    /// `known` says that the caller found the session's account itself, so its row, which may
+    /// not exist, is not asked.
+    async fn admit(
+        &self,
+        session: &SessionRef,
+        (id, epoch): (AccountProfileId, DoorEpoch),
+        model: PinnedModelLimit<'static>,
+        known: bool,
+    ) -> Result<(), HarnessAccountsError> {
         let limit_id = match model {
             PinnedModelLimit::Bucket(limit) => Some(limit),
             PinnedModelLimit::AnyBucket | PinnedModelLimit::WindowsOnly => None,
@@ -242,10 +272,17 @@ where
         let owner = self.request(limit_id)?;
         let request = owner.of_pool();
         let controller = self.accounts.controller();
-        let pinned = controller
-            .check_live_session_turn_policy(&request, session, model)
-            .await
-            .map_err(|error| selection_refusal(&request, error))?;
+        let checked = if known {
+            controller
+                .check_live_turn_policy_on(&request, session, id, model)
+                .await
+                .map(|()| id)
+        } else {
+            controller
+                .check_live_session_turn_policy(&request, session, model)
+                .await
+        };
+        let pinned = checked.map_err(|error| selection_refusal(&request, error))?;
         if pinned != id {
             return Err(HarnessAccountsError::PinnedElsewhere { harness: H::KIND });
         }
@@ -311,6 +348,29 @@ where
         session: &'a SessionRef,
     ) -> WorkerPoolFuture<'a, (AccountProfileId, ReservationGuard)> {
         Box::pin(async move { self.acquire_pinned(session).await.map_err(refused) })
+    }
+    fn acquire_on<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        profile: AccountProfileId,
+    ) -> WorkerPoolFuture<'a, ReservationGuard> {
+        Box::pin(async move {
+            let acquired = self.acquire(session, Some(profile)).await;
+            acquired.map(|(_, load)| load).map_err(refused)
+        })
+    }
+    fn admit_on<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        profile: AccountProfileId,
+        epoch: DoorEpoch,
+        model: PinnedModelLimit<'static>,
+    ) -> WorkerPoolFuture<'a, ()> {
+        Box::pin(async move {
+            self.admit(session, (profile, epoch), model, true)
+                .await
+                .map_err(refused)
+        })
     }
     fn admit_dispatch<'a>(
         &'a self,

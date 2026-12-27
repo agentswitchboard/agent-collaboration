@@ -99,7 +99,7 @@ impl Matrix {
             let mut expected_epoch = first_epoch();
             for mode in self.modes() {
                 let refreshed = expect_instruction_refresh(&default, &home.root_dir, "AGENTS.md");
-                let epoch = owner.bind_probed_door(&home).unwrap();
+                let epoch = owner.start_door(&home).unwrap();
                 assert_eq!(epoch, expected_epoch);
                 let spec = self.owner_launch(&adapter, &profile, epoch, &mode).await;
                 refreshed();
@@ -129,8 +129,10 @@ impl Matrix {
                         .iter()
                         .any(|arg| arg == r#"cli_auth_credentials_store="file""#)
                 );
-                let bound = owner.bind_session_launch(&self.session, id, spec).unwrap();
-                assert_eq!(bound.mode, mode);
+                assert_eq!(spec.mode, mode);
+                owner.mark_ready(id, epoch).unwrap();
+                owner.begin_load(&self.session, id, epoch).unwrap();
+                owner.confirm_load(&self.session, id, epoch).unwrap();
                 owner
                     .validate_prompt_dispatch(&self.session, id, epoch)
                     .unwrap();

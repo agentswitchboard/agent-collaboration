@@ -2,14 +2,13 @@
 use crate::{HarnessAccountsRuntime, harness_accounts_antigravity_compose::RuntimeClockPort};
 use antigravity_account_adapter::AntigravityAdapterError;
 use claude_account_adapter::ClaudeAdapterError;
-use codex_account_adapter::{CodexAdapterError, CodexDeviceLogin, CodexHomeManager};
+use codex_account_adapter::{CodexAdapterError, CodexHomeManager};
 use futures_util::future::BoxFuture;
 use router_clock::RuntimeClock;
 use std::{
     io,
     path::Path,
     sync::{Arc, Weak},
-    time::Duration,
 };
 use switchboard_account_contracts::{
     AccountHarnessKind as Kind, AccountPoolStatusSnapshot, AccountProfile, AuthProbeResult,
@@ -105,7 +104,10 @@ pub(super) async fn compose(
 
 #[path = "account_commands.rs"]
 mod account_commands;
+#[path = "codex_device_sign_in.rs"]
+mod codex_device_sign_in;
 use account_commands::install_commands;
+use codex_device_sign_in::CodexDeviceSignIn;
 
 #[derive(Clone)]
 struct Ports {
@@ -113,7 +115,7 @@ struct Ports {
     clock: Arc<dyn RuntimeClock>,
 }
 enum Login {
-    Device(Box<CodexDeviceLogin>),
+    Device(CodexDeviceSignIn),
     Claude(Box<claude_account_adapter::ClaudeBrowserLogin>),
     Antigravity(Box<antigravity_account_adapter::AntigravityBrowserLogin>),
     Credential,
@@ -124,7 +126,10 @@ struct Session {
     login: Login,
 }
 fn codex(error: CodexAdapterError) -> Failure {
-    if matches!(error, CodexAdapterError::Busy(_)) {
+    if matches!(
+        error,
+        CodexAdapterError::Busy(_) | CodexAdapterError::ServerRuns
+    ) {
         Failure::Busy
     } else {
         Failure::Start
@@ -208,16 +213,9 @@ impl ProfileSignIn for Ports {
             let runtime = &ports.runtime;
             let (prompt, login) = match (profile.harness, method) {
                 (Kind::Codex, Method::DeviceCode) => {
-                    let (session, challenge) = CodexDeviceLogin::start(
-                        runtime.homes.clone(),
-                        profile.clone(),
-                        runtime.codex_login_executable.clone(),
-                        ports.clock.clone(),
-                        id,
-                        Duration::from_secs(900),
-                    )
-                    .await
-                    .map_err(codex)?;
+                    let (session, challenge) =
+                        CodexDeviceSignIn::start(runtime, profile.clone(), ports.clock.clone(), id)
+                            .await?;
                     let OnboardingChallenge::DeviceCode {
                         verification_uri,
                         user_code,
@@ -231,7 +229,7 @@ impl ProfileSignIn for Ports {
                             uri: verification_uri,
                             code: user_code,
                         },
-                        Login::Device(Box::new(session)),
+                        Login::Device(session),
                     )
                 }
                 (Kind::Claude, Method::BrowserCodePaste) => {
@@ -364,8 +362,9 @@ async fn while_no_worker_runs<T: Send>(
     let slot = match profile.harness {
         Kind::Claude => &runtime.claude_login_changes,
         Kind::Antigravity => &runtime.antigravity_login_changes,
-        // A Codex account has no worker of its own yet.
-        Kind::Codex | Kind::Cursor | Kind::GrokBuild => return change.await,
+        Kind::Codex => &runtime.codex_login_changes,
+        // Their sign-ins have no worker to wait for.
+        Kind::Cursor | Kind::GrokBuild => return change.await,
     };
     let changing = CancellationToken::new();
     let changed = slot.change(profile.profile_id, async {
@@ -392,9 +391,7 @@ impl SignInSession for Session {
     fn cancel(self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             match self.login {
-                Login::Device(child) => {
-                    let _ = child.cancel().await;
-                }
+                Login::Device(child) => child.cancel().await,
                 Login::Claude(child) => {
                     let _ = child.cancel().await;
                 }
@@ -424,15 +421,14 @@ impl SignInSession for Session {
                     .map(|s| s.expose_secret())
                     .ok_or(Failure::Rejected)
             };
+            // It has stopped the account's server since its start.
+            let already_alone = matches!(login, Login::Device(_));
             let work = async {
                 let mut restore = None;
                 match login {
                     Login::Device(child) => {
-                        return child
-                            .finish_until(stop.cancelled())
-                            .await
-                            .map(|probe| (probe, None, None))
-                            .map_err(|_| Failure::Rejected);
+                        let probe = child.finish_until(stop.cancelled()).await?;
+                        return Ok((probe, None, None));
                     }
                     Login::Claude(child) => child
                         .finish_until(code()?, stop.cancelled())
@@ -503,8 +499,11 @@ impl SignInSession for Session {
                 };
                 tokio::select! {biased; ()=stop.cancelled()=>Err(Failure::Rejected),result=confirm=>result.map(|probe|(probe,None,restore))}
             };
-            let (probe, guard, restore) =
-                Box::pin(while_no_worker_runs(runtime, profile, &stop, work)).await?;
+            let (probe, guard, restore) = if already_alone {
+                Box::pin(work).await?
+            } else {
+                Box::pin(while_no_worker_runs(runtime, profile, &stop, work)).await?
+            };
             match probe {
                 AuthProbeResult::Authenticated { local_digest, .. } => Ok(SignInResult {
                     principal: local_digest,

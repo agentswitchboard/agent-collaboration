@@ -74,6 +74,12 @@ impl SessionOperations {
     ) -> Result<ProviderSessionListResult, ProviderInventoryFailure> {
         self.provider_inventory.list(request, budget).await
     }
+    pub async fn codex_session_server(
+        &self,
+        request: collaboration_protocol::CodexSessionServerRequest,
+    ) -> collaboration_protocol::CodexSessionServer {
+        self.native.codex_session_server(request).await
+    }
     pub async fn codex_session_inspect(
         &self,
         request: NativeInspectParams,

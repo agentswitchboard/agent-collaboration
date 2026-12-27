@@ -60,6 +60,12 @@ impl ProfileLocks {
         CONTENTION.scope((waiting, end), work).await
     }
 
+    /// Say that this probe waits for something other than the lock, such as a program that
+    /// is starting. Another account can then be used meanwhile.
+    pub fn report_waiting() {
+        let _nobody_observes = CONTENTION.try_with(|(signal, _)| signal.notify_one());
+    }
+
     pub async fn with_wait_reporter<F: Future>(
         report: impl Fn(&str) + Send + Sync + 'static,
         work: F,
@@ -96,7 +102,7 @@ impl ProfileLocks {
         let first_wait = Notify::new();
         let waiting = || {
             first_wait.notify_one();
-            let _ = CONTENTION.try_with(|(signal, _)| signal.notify_one());
+            Self::report_waiting();
         };
         let work = async {
             let guard = match queue.clone().try_lock_owned() {

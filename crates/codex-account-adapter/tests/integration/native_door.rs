@@ -8,12 +8,24 @@ use router_clock::RuntimeClock;
 use serde_json::{Value, json};
 use std::{ffi::OsString, fs, path::Path, time::Duration};
 use switchboard_account_contracts::{
-    AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch, EpochBoundAppServerLiveness,
-    HarnessAccountAdapter, HarnessAuthMethod, LaunchMode, OnboardingChallenge, OnboardingMethod,
+    AccountProfile, AdapterPortError, AuthProbeResult, CeremonyId, DoorEpoch,
+    EpochBoundAppServerLiveness, HarnessAccountAdapter, HarnessAuthMethod, LaunchMode,
+    OnboardingChallenge, OnboardingMethod,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 use workspace_ids::SessionRef;
+
+/// A login of the account. Without one nobody asks its server anything.
+pub(super) fn signed_in(account_folder: &Path) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(account_folder.join("auth.json"))
+        .unwrap();
+}
 
 pub(super) async fn read(socket: &mut WebSocketStream<UnixStream>) -> Value {
     let message = socket.next().await.unwrap().unwrap();
@@ -63,7 +75,8 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
         let handle = owner.mark_ready(id, old).unwrap();
         assert!(handle.is_alive());
         for pin in [&session, &other] {
-            owner.attach_pinned_session(pin.clone(), id, old).unwrap();
+            owner.begin_load(pin, id, old).unwrap();
+            owner.confirm_load(pin, id, old).unwrap();
             owner.validate_prompt_dispatch(pin, id, old).unwrap();
         }
         assert!(rpc.request("turn/start", json!({})).await.is_err());
@@ -85,11 +98,6 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
     assert_eq!(old_handle.expected_epoch(), old);
     assert!(owner.on_door_crashed(id, old).is_err());
     assert!(new_handle.is_alive());
-    assert!(
-        owner
-            .attach_pinned_session(session.clone(), id, next)
-            .is_err()
-    );
     for (target, epoch) in [(id, old), (id, next), (sibling.profile_id, sibling_epoch)] {
         assert!(
             owner
@@ -97,53 +105,14 @@ async fn crash_mid_request_and_rebind_fences_every_pin_until_exact_restore() {
                 .is_err()
         );
     }
+    // The session belongs to its account: a sibling's server never takes it.
     assert!(
         owner
-            .restore_pinned_session(&session, sibling.profile_id, sibling_epoch, |_| panic!(
-                "sibling selected"
-            ))
+            .begin_load(&session, sibling.profile_id, sibling_epoch)
             .is_err()
     );
-    assert!(
-        owner
-            .restore_pinned_session(&session, id, next, |mode| Ok(build_launch_spec(
-                Path::new("codex"),
-                &sibling,
-                next,
-                mode,
-                false
-            )))
-            .is_err()
-    );
-    assert!(owner.validate_prompt_dispatch(&session, id, next).is_err());
-    assert!(
-        owner
-            .restore_pinned_session(&session, id, next, |mode| {
-                let mut launch = build_launch_spec(Path::new("codex"), &sibling, next, mode, false);
-                launch.socket_path = home.socket_path.clone();
-                Ok(launch)
-            })
-            .is_err()
-    );
-    let spec = owner
-        .restore_pinned_session(&session, id, next, |mode| {
-            Ok(build_launch_spec(
-                Path::new("codex"),
-                &home,
-                next,
-                mode,
-                false,
-            ))
-        })
-        .unwrap();
-    assert_eq!(
-        spec.mode,
-        LaunchMode::RestorePinned {
-            session: session.clone()
-        }
-    );
-    assert_eq!(spec.door_epoch, next);
-    assert_eq!(spec.codex_home, home.root_dir);
+    owner.begin_load(&session, id, next).unwrap();
+    owner.confirm_load(&session, id, next).unwrap();
     owner.validate_prompt_dispatch(&session, id, next).unwrap();
     assert!(owner.validate_prompt_dispatch(&other, id, next).is_err());
     assert!(owner.validate_prompt_dispatch(&session, id, old).is_err());
@@ -255,6 +224,7 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
     let remote = build_launch_spec(Path::new("codex"), &home, epoch, LaunchMode::Create, true);
     for (name, value) in std::env::vars_os() {
         if [
+            "CODEX_APP_SERVER_USE_LOCAL_DAEMON",
             "OPENAI_BASE_URL",
             "OPENAI_API_KEY",
             "CODEX_API_KEY",
@@ -273,6 +243,12 @@ async fn native_account_ports_negotiate_and_preserve_direct_launch() {
     }
     expected.insert(expected.len() - 2, "--remote-control".into());
     assert_eq!(remote.arguments, expected);
+    assert_eq!(
+        adapter.probe_auth(&account).await.unwrap(),
+        AuthProbeResult::SignedOut,
+        "without a login nobody has to answer"
+    );
+    signed_in(&home.root_dir);
     let listener = UnixListener::bind(&home.socket_path).unwrap();
     let server = async {
         for (method, params, result) in [
@@ -422,35 +398,22 @@ async fn native_framing_refuses_corrupt_json_and_unrelated_responses() {
 }
 
 #[test]
-fn restore_rejects_managed_sibling_even_with_the_pinned_socket() {
-    restore_with_wrong_home(false);
+fn a_start_rejects_a_managed_sibling_even_with_the_own_socket() {
+    start_with_wrong_home(false);
 }
 
 #[test]
-fn restore_rejects_the_same_profile_in_a_foreign_root() {
-    restore_with_wrong_home(true);
+fn a_start_rejects_the_same_profile_in_a_foreign_root() {
+    start_with_wrong_home(true);
 }
 
-fn restore_with_wrong_home(foreign: bool) {
+fn start_with_wrong_home(foreign: bool) {
     let (_guard, root) = fixture_root();
     let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let home = homes.prepare_profile_home(&profile(1)).unwrap();
     let id = home.profile_id;
-    let session = SessionRef {
-        machine_id: String::from(id).parse().unwrap(),
-        session_id: "pinned".parse().unwrap(),
-    };
-    let clock = manual_clock();
-    let mut owner = AppServerLifecycleOwner::new(clock.clone(), Duration::from_secs(1));
-    let old = owner.start_door(&home).unwrap();
-    owner.mark_ready(id, old).unwrap();
-    owner
-        .attach_pinned_session(session.clone(), id, old)
-        .unwrap();
-    owner.on_door_crashed(id, old).unwrap();
-    clock.advance(Duration::from_secs(2)).unwrap();
-    let next = owner.start_door(&home).unwrap();
-    owner.mark_ready(id, next).unwrap();
+    let mut owner = AppServerLifecycleOwner::new(manual_clock(), Duration::from_secs(1));
+    let epoch = owner.start_door(&home).unwrap();
     let candidate = if foreign {
         CodexHomeManager::new(root.join("foreign"), root.join("default"))
             .prepare_profile_home(&profile(1))
@@ -461,32 +424,16 @@ fn restore_with_wrong_home(foreign: bool) {
         spec.socket_path = home.socket_path.clone();
         spec
     };
-    let result = owner.restore_pinned_session(&session, id, next, |mode| {
-        Ok(build_launch_spec(
-            Path::new("codex"),
-            &candidate,
-            next,
-            mode,
-            false,
-        ))
-    });
+    let launch =
+        |home| build_launch_spec(Path::new("codex"), home, epoch, LaunchMode::Create, false);
     assert!(
-        matches!(result, Err(Error::PinnedSessionFenced { .. })),
+        matches!(
+            owner.confirm_startup(id, &launch(&candidate)),
+            Err(Error::InvalidProfileDirectory { .. })
+        ),
         "foreign launch accepted"
     );
-    assert!(owner.validate_prompt_dispatch(&session, id, next).is_err());
-    owner
-        .restore_pinned_session(&session, id, next, |mode| {
-            Ok(build_launch_spec(
-                Path::new("codex"),
-                &home,
-                next,
-                mode,
-                false,
-            ))
-        })
-        .unwrap();
-    owner.validate_prompt_dispatch(&session, id, next).unwrap();
+    owner.confirm_startup(id, &launch(&home)).unwrap();
 }
 
 #[tokio::test]
@@ -591,6 +538,7 @@ async fn check_create_load_and_sync_resume_before_one_minute() {
     let account = profile(1);
     let homes = CodexHomeManager::new(root.clone(), root.join("default"));
     let home = homes.prepare_profile_home(&account).unwrap();
+    signed_in(&home.root_dir);
     let adapter = CodexAccountAdapter::new(
         homes.clone(),
         UnixSocketCodexConnector::new(clock.clone(), Duration::from_secs(3)),
@@ -716,4 +664,50 @@ async fn check_create_load_and_sync_resume_before_one_minute() {
     launched.unwrap();
 
     loaded.unwrap();
+}
+
+/// The CLI runs beside the Host. A server that already runs would keep its old login.
+#[tokio::test]
+async fn both_logins_refuse_while_the_accounts_server_runs() {
+    use codex_account_adapter::CodexDeviceLogin;
+    let (_guard, root) = fixture_root();
+    let homes = CodexHomeManager::new(root.clone(), root.join("default"));
+    let clock = manual_clock();
+    let oauth = profile(1);
+    let api_key = AccountProfile {
+        auth_method: HarnessAuthMethod::ApiKey,
+        ..profile(2)
+    };
+    let device = || {
+        CodexDeviceLogin::start(
+            homes.clone(),
+            oauth.clone(),
+            "/usr/bin/false".into(),
+            clock.clone(),
+            CeremonyId::new_v7(1, [2; 10]),
+            Duration::from_secs(600),
+        )
+    };
+    let key = || {
+        homes.login_with_api_key(
+            &api_key,
+            Path::new("/usr/bin/false"),
+            "fixture-key",
+            clock.as_ref(),
+        )
+    };
+    let server = |account| {
+        let home = homes.prepare_profile_home(account).unwrap();
+        UnixListener::bind(home.socket_path).unwrap()
+    };
+    let servers = (server(&oauth), server(&api_key));
+    assert!(matches!(device().await.err(), Some(Error::ServerRuns)));
+    assert!(matches!(key().await, Err(Error::ServerRuns)));
+    // Their sockets stay behind, and nobody answers there any more.
+    drop(servers);
+    assert!(matches!(
+        device().await.err(),
+        Some(Error::TransportUnavailable)
+    ));
+    assert!(!matches!(key().await, Ok(()) | Err(Error::ServerRuns)));
 }

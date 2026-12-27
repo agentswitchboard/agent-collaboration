@@ -22,8 +22,16 @@ mod child_diagnostics;
 mod claude_code_peer_delivery_route;
 mod claude_peer_notice_delivery;
 mod claude_provider_launch_environment;
+mod codex_account_doors;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
+mod codex_leftover_server;
+mod codex_managed_workers;
+mod codex_server_process;
+mod codex_server_schemas;
+#[cfg(test)]
+mod codex_stand_in_test_support;
+mod codex_thread_loading;
 mod composite_approval_notice_delivery;
 mod composite_notice_delivery;
 mod composite_wake_delivery;
@@ -289,6 +297,7 @@ pub use collaboration_runtime::{
 };
 
 mod native_schema_cache;
+mod native_schema_exports;
 
 mod debug_readiness_timing;
 pub use debug_readiness_timing::record as record_debug_readiness_timing;
@@ -310,6 +319,7 @@ mod claude_workspace_plugins;
 mod harness_accounts_antigravity;
 mod harness_accounts_antigravity_compose;
 mod harness_accounts_claude;
+mod harness_accounts_codex;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;
 mod harness_accounts_error;

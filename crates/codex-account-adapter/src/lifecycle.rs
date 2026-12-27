@@ -7,14 +7,14 @@ use state_machine_core::{StateMachine, TransitionError};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 use switchboard_account_contracts::{
     AccountProfileId, DoorEpoch, EpochBoundAppServerLiveness, LaunchMode, ProfileQuotaHealth,
-    QuotaUpdateKind,
+    QuotaUpdateKind, SessionFenceError, SessionLoadFences,
 };
 use switchboard_account_machines::{
     AccountHealth, AccountHealthAndSelectionMachine, AccountHealthEffect, DoorAvailability,
@@ -80,6 +80,11 @@ impl Drop for Door {
 }
 #[derive(PartialEq, Eq)]
 enum SessionPin {
+    /// Placed on its account's server, and closed to prompts until that is settled.
+    Loading {
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    },
     Live {
         profile_id: AccountProfileId,
         epoch: DoorEpoch,
@@ -89,12 +94,81 @@ enum SessionPin {
     },
 }
 
+impl SessionPin {
+    fn profile_id(&self) -> AccountProfileId {
+        match self {
+            Self::Loading { profile_id, .. }
+            | Self::Live { profile_id, .. }
+            | Self::NeedsRestorePinned { profile_id } => *profile_id,
+        }
+    }
+}
+
+/// The lifecycle as the managed pool reaches it, behind the lock it shares with launches.
+pub struct CodexLifecycleFences(pub Arc<Mutex<AppServerLifecycleOwner>>);
+
+impl SessionLoadFences for CodexLifecycleFences {
+    fn begin_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), SessionFenceError> {
+        self.0
+            .lock()
+            .map_err(|_| SessionFenceError::Unavailable)?
+            .begin_load(session, profile_id, epoch)
+            .map_err(Into::into)
+    }
+    fn confirm_load(
+        &self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), SessionFenceError> {
+        self.0
+            .lock()
+            .map_err(|_| SessionFenceError::Unavailable)?
+            .confirm_load(session, profile_id, epoch)
+            .map_err(Into::into)
+    }
+    fn fail_load(&self, session: &SessionRef, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // A server that exited meanwhile already fenced the session.
+            let _ = owner.fail_load(session, profile_id, epoch);
+        }
+    }
+    fn close_session(&self, session: &SessionRef) {
+        if let Ok(mut owner) = self.0.lock() {
+            owner.close_session(session);
+        }
+    }
+    fn worker_exited(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // Refused only when this epoch already ended.
+            let _ = owner.on_door_crashed(profile_id, epoch);
+        }
+    }
+    fn worker_stopped(&self, profile_id: AccountProfileId, epoch: DoorEpoch) {
+        if let Ok(mut owner) = self.0.lock() {
+            // Refused only when this epoch already ended.
+            let _ = owner.stop_door(profile_id, epoch);
+        }
+    }
+    fn set_signing_in(&self, profile_id: AccountProfileId, signing_in: bool) {
+        if let Ok(mut owner) = self.0.lock() {
+            owner.set_signing_in(profile_id, signing_in);
+        }
+    }
+}
+
 pub struct AppServerLifecycleOwner {
     clock: Arc<dyn RuntimeClock>,
     crash_backoff_ms: i64,
     signed_out: BTreeSet<AccountProfileId>,
     doors: BTreeMap<AccountProfileId, Door>,
     sessions: BTreeMap<SessionRef, SessionPin>,
+    signing_in: BTreeSet<AccountProfileId>,
     health: BTreeMap<AccountProfileId, AccountHealth>,
 }
 
@@ -117,6 +191,7 @@ impl AppServerLifecycleOwner {
             signed_out: BTreeSet::new(),
             doors: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            signing_in: BTreeSet::new(),
             health: BTreeMap::new(),
         }
     }
@@ -124,10 +199,29 @@ impl AppServerLifecycleOwner {
     /// What selection may assume about this profile's door now. A profile with no
     /// door yet starts one on demand.
     pub fn door_availability(&self, profile_id: AccountProfileId) -> DoorAvailability {
+        if self.signing_in.contains(&profile_id) {
+            return DoorAvailability {
+                serves_new_sessions: false,
+                cooldown_until_ms: None,
+            };
+        }
         self.doors
             .get(&profile_id)
             .map_or_else(RuntimeState::initial, |door| door.state)
             .new_session_availability(self.clock.utc_now().timestamp_millis())
+    }
+
+    /// An account that signs in serves no new session. Its running server is not judged.
+    pub fn set_signing_in(&mut self, profile_id: AccountProfileId, signing_in: bool) {
+        if signing_in {
+            self.signing_in.insert(profile_id);
+        } else {
+            self.signing_in.remove(&profile_id);
+        }
+    }
+
+    pub fn door_state(&self, profile_id: AccountProfileId) -> Option<RuntimeState> {
+        self.doors.get(&profile_id).map(|door| door.state)
     }
 
     /// Register the prepared home once. A restart cannot change its location or auth method.
@@ -185,6 +279,92 @@ impl AppServerLifecycleOwner {
         Ok(())
     }
 
+    /// The server did not start. Its door pauses, and is started anew.
+    pub fn fail_door_start(
+        &mut self,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        if self.door_state(profile_id) != Some(RuntimeState::Starting { epoch }) {
+            return Err(Error::TransportUnavailable);
+        }
+        self.on_door_crashed(profile_id, epoch)
+    }
+
+    /// Place a session on its account's ready server. It cannot dispatch until
+    /// `confirm_load`.
+    pub fn begin_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.ready_home(profile_id, epoch)?;
+        match self.sessions.get(session) {
+            None => {}
+            Some(pin @ SessionPin::NeedsRestorePinned { .. }) if pin.profile_id() == profile_id => {
+            }
+            Some(_) => return Err(fenced(session, profile_id)),
+        }
+        self.sessions
+            .insert(session.clone(), SessionPin::Loading { profile_id, epoch });
+        Ok(())
+    }
+
+    pub fn confirm_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        self.ready_home(profile_id, epoch)?;
+        self.leave_loading(
+            session,
+            (profile_id, epoch),
+            SessionPin::Live { profile_id, epoch },
+        )
+    }
+
+    /// The session did not get its place. It can be placed again, on its own account.
+    pub fn fail_load(
+        &mut self,
+        session: &SessionRef,
+        profile_id: AccountProfileId,
+        epoch: DoorEpoch,
+    ) -> Result<(), Error> {
+        let next = SessionPin::NeedsRestorePinned { profile_id };
+        self.leave_loading(session, (profile_id, epoch), next)
+    }
+
+    fn leave_loading(
+        &mut self,
+        session: &SessionRef,
+        (profile_id, epoch): (AccountProfileId, DoorEpoch),
+        next: SessionPin,
+    ) -> Result<(), Error> {
+        match self.sessions.get_mut(session) {
+            Some(pin) if *pin == (SessionPin::Loading { profile_id, epoch }) => {
+                *pin = next;
+                Ok(())
+            }
+            Some(_) | None => Err(fenced(session, profile_id)),
+        }
+    }
+
+    /// The session ended: nothing about it is remembered here.
+    pub fn close_session(&mut self, session: &SessionRef) {
+        self.sessions.remove(session);
+    }
+
+    /// Every session any server holds, in a stable order.
+    pub fn active_sessions(&self) -> Vec<SessionRef> {
+        self.sessions
+            .iter()
+            .filter(|(_, pin)| !matches!(pin, SessionPin::NeedsRestorePinned { .. }))
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
     /// Record a clean shutdown once the supervisor has stopped the child.
     pub fn stop_door(
         &mut self,
@@ -200,7 +380,9 @@ impl AppServerLifecycleOwner {
 
     fn fence_sessions(&mut self, profile_id: AccountProfileId, epoch: DoorEpoch) {
         for pin in self.sessions.values_mut() {
-            if *pin == (SessionPin::Live { profile_id, epoch }) {
+            if *pin == (SessionPin::Live { profile_id, epoch })
+                || *pin == (SessionPin::Loading { profile_id, epoch })
+            {
                 *pin = SessionPin::NeedsRestorePinned { profile_id };
             }
         }
@@ -224,61 +406,22 @@ impl AppServerLifecycleOwner {
         Ok(&door.home)
     }
 
-    /// Bind a door whose live transport was just confirmed by the account registry.
-    pub fn bind_probed_door(&mut self, home: &ProfileHomeSpec) -> Result<DoorEpoch, Error> {
-        if let Some(door) = self.doors.get(&home.profile_id) {
-            let epoch = door.state.current_epoch();
-            if door.state.is_epoch_alive(epoch) && &door.home == home {
-                return Ok(epoch);
-            }
-        }
-        let epoch = self.start_door(home)?;
-        self.mark_ready(home.profile_id, epoch)?;
-        Ok(epoch)
-    }
-
-    /// Register a durable pin after a cold Host start. Never replace a live or conflicting pin.
-    fn require_pinned_restore(
+    /// The server answered under this launch: its door serves from now on. A launch made for
+    /// another folder, socket or environment never opens it.
+    pub fn confirm_startup(
         &mut self,
-        session: &SessionRef,
         profile_id: AccountProfileId,
-    ) -> Result<(), Error> {
-        let expected = SessionPin::NeedsRestorePinned { profile_id };
-        let pin = self
-            .sessions
-            .entry(session.clone())
-            .or_insert(SessionPin::NeedsRestorePinned { profile_id });
-        if *pin != expected {
-            return Err(fenced(session, profile_id));
+        spec: &CodexLaunchSpec,
+    ) -> Result<CodexEpochLivenessHandle, Error> {
+        let home = &self.door_mut(profile_id)?.home;
+        if spec.mode != LaunchMode::Create
+            || !spec.matches_home_spec(home, &spec.expected_skill_roots(home)?)
+        {
+            return Err(Error::InvalidProfileDirectory {
+                reason: "the launch belongs to another folder",
+            });
         }
-        Ok(())
-    }
-
-    /// Apply the specification only to its probed door and exact session.
-    pub fn bind_session_launch(
-        &mut self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        spec: CodexLaunchSpec,
-    ) -> Result<CodexLaunchSpec, Error> {
-        let epoch = spec.door_epoch;
-        match &spec.mode {
-            LaunchMode::Create => {
-                let home = self.ready_home(profile_id, epoch)?;
-                if !spec.matches_home_spec(home, &spec.expected_skill_roots(home)?) {
-                    return Err(fenced(session, profile_id));
-                }
-                self.attach_pinned_session(session.clone(), profile_id, epoch)?;
-                Ok(spec)
-            }
-            LaunchMode::RestorePinned { session: expected } => {
-                if session != expected {
-                    return Err(fenced(session, profile_id));
-                }
-                self.require_pinned_restore(session, profile_id)?;
-                self.restore_pinned_session(session, profile_id, epoch, |_| Ok(spec))
-            }
-        }
+        self.mark_ready(profile_id, spec.door_epoch)
     }
 
     pub fn validate_warm_dispatch(
@@ -295,21 +438,6 @@ impl AppServerLifecycleOwner {
         self.validate_prompt_dispatch(session, profile_id, epoch)
     }
 
-    pub fn attach_pinned_session(
-        &mut self,
-        session: SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-    ) -> Result<(), Error> {
-        self.ready_home(profile_id, epoch)?;
-        if self.sessions.contains_key(&session) {
-            return Err(fenced(&session, profile_id));
-        }
-        self.sessions
-            .insert(session, SessionPin::Live { profile_id, epoch });
-        Ok(())
-    }
-
     pub fn validate_prompt_dispatch(
         &self,
         session: &SessionRef,
@@ -320,32 +448,6 @@ impl AppServerLifecycleOwner {
             return Err(fenced(session, profile_id));
         }
         self.ready_home(profile_id, epoch).map(|_| ())
-    }
-
-    pub fn restore_pinned_session(
-        &mut self,
-        session: &SessionRef,
-        profile_id: AccountProfileId,
-        epoch: DoorEpoch,
-        build: impl FnOnce(LaunchMode) -> Result<CodexLaunchSpec, Error>,
-    ) -> Result<CodexLaunchSpec, Error> {
-        let home = self.ready_home(profile_id, epoch)?;
-        if self.sessions.get(session) != Some(&SessionPin::NeedsRestorePinned { profile_id }) {
-            return Err(fenced(session, profile_id));
-        }
-        let mode = LaunchMode::RestorePinned {
-            session: session.clone(),
-        };
-        let spec = build(mode.clone())?;
-        if spec.door_epoch != epoch
-            || spec.mode != mode
-            || !spec.matches_home_spec(home, &spec.expected_skill_roots(home)?)
-        {
-            return Err(fenced(session, profile_id));
-        }
-        self.sessions
-            .insert(session.clone(), SessionPin::Live { profile_id, epoch });
-        Ok(spec)
     }
 
     pub fn is_signed_out(&self, profile_id: AccountProfileId) -> bool {

@@ -28,6 +28,8 @@ struct Door {
     attached: Arc<Mutex<Vec<u32>>>,
     /// The session with work on this worker.
     busy: Arc<Mutex<Option<String>>>,
+    /// The session whose work only the program knows of.
+    known_to_program: Arc<Mutex<Option<String>>>,
     while_attaching: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 impl Door {
@@ -51,6 +53,13 @@ impl WorkerDoor for Door {
     }
     fn busy_session(&self) -> Option<String> {
         self.busy.lock().unwrap().clone()
+    }
+    fn ask_for_work(&self) -> WorkAnswer<'_> {
+        let work = self.known_to_program.lock().unwrap().clone();
+        Box::pin(std::future::ready(match work {
+            Some(session) => Err(Some(session)),
+            None => Ok(()),
+        }))
     }
     fn apply_attachments(&self, attachments: &Vec<u32>) {
         if let Some(hook) = &self.while_attaching {
@@ -119,6 +128,28 @@ impl ManagedAccounts for Accounts {
             None => Err(WorkerPoolError::Accounts("no pin".into())),
         };
         Box::pin(std::future::ready(answer))
+    }
+    /// The same account rules, without a look at `pins`.
+    fn acquire_on<'a>(
+        &'a self,
+        _: &'a SessionRef,
+        id: AccountProfileId,
+    ) -> WorkerPoolFuture<'a, Load> {
+        let answer = if self.closed.lock().unwrap().contains(&id) {
+            Err(WorkerPoolError::Accounts("closed".into()))
+        } else {
+            Ok(Load::new(&self.load))
+        };
+        Box::pin(std::future::ready(answer))
+    }
+    fn admit_on<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        id: AccountProfileId,
+        epoch: DoorEpoch,
+        model: PinnedModelLimit<'static>,
+    ) -> WorkerPoolFuture<'a, ()> {
+        self.admit_dispatch(session, id, epoch, model)
     }
     fn admit_dispatch<'a>(
         &'a self,
@@ -191,6 +222,7 @@ impl WorkerSpawner<Door> for Spawner {
             let door = Door {
                 attached: Arc::default(),
                 busy: Arc::default(),
+                known_to_program: Arc::default(),
                 live: Arc::new(AtomicBool::new(true)),
                 ..self.template.lock().unwrap().clone()
             };
@@ -417,10 +449,11 @@ async fn a_crash_releases_its_sessions_and_only_a_confirmed_load_brings_one_back
     let elsewhere = rig.create(2, "elsewhere").await;
     rig.boot.kill();
     assert!(rig.pool.door_for(&crashed).is_none());
-    let stopped = rig
+    let (stopped, gone) = rig
         .pool
         .on_worker_exited(profile(1), rig.boot_epoch)
         .unwrap();
+    gone.report();
     assert!(Arc::ptr_eq(&stopped.live, &rig.boot.live));
     assert!(
         rig.pool
@@ -831,6 +864,8 @@ async fn a_session_whose_load_cannot_be_confirmed_can_be_loaded_again() {
     assert_eq!(rig.load(), 1);
 }
 
+#[path = "worker_pool_placement_test.rs"]
+mod placement;
 #[path = "worker_pool_sign_in_test.rs"]
 mod sign_in;
 #[path = "worker_pool_start_test.rs"]

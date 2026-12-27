@@ -1,5 +1,6 @@
 //! D136 and Hop 1 through the Host's real Codex creation and restart boundaries.
 
+mod managed_codex_accounts;
 mod native_fixture;
 mod saved_session_fork;
 
@@ -75,10 +76,14 @@ struct ManagedCodexStack {
 
 impl ManagedCodexStack {
     async fn start() -> Self {
+        Self::start_for(None).await
+    }
+
+    async fn start_for(owner: Option<workspace_ids::PersonId>) -> Self {
         let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("fixture epoch")));
         let central = central_with_ticket_key(clock.clone()).await;
         let root = socket_root().expect("private root for Host sockets");
-        let (enrolled, _) = enroll_mac(&central, root.path(), clock.clone(), None).await;
+        let (enrolled, _) = enroll_mac(&central, root.path(), clock.clone(), owner).await;
         // Keep the native socket under Darwin's SUN_LEN even with a deep TMPDIR.
         let service = private_directory(&root.path().join("c"));
         let workspace = private_directory(&root.path().join("work"));
@@ -106,6 +111,10 @@ impl ManagedCodexStack {
     }
 
     async fn start_host(&self) -> CollaborationRuntime {
+        self.start_host_with(false).await
+    }
+
+    async fn start_host_with(&self, accounts: bool) -> CollaborationRuntime {
         let router_root = self.enrolled.root();
         let export = &self.native.export;
         let fixture = message_system_fixture(
@@ -120,37 +129,49 @@ impl ManagedCodexStack {
         );
         let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw())
             .expect("owner proof authority");
-        let mut runtime =
-            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
-                CollaborationRuntimeInputs {
-                    directory: self.service.clone(),
-                    codex_home: router_root.join("codex"),
-                    backend_socket: self.root.path().join("b.sock"),
-                    mcp_bind: ([127, 0, 0, 1], 0).into(),
-                    native_schema: Some(export.clone()),
-                    peer_registry_directory: Some(router_root.join("peers")),
-                    remote_control_server_name: None,
-                    owner_human_id: None,
-                    mcp_stdio_bridge: Some(McpStdioBridge {
-                        executable: PathBuf::from("/bin/sh"),
-                        arguments: vec!["mcp-stdio-bridge".to_owned()],
-                    }),
-                },
+        let inputs = CollaborationRuntimeInputs {
+            directory: self.service.clone(),
+            codex_home: router_root.join("codex"),
+            backend_socket: self.root.path().join("b.sock"),
+            mcp_bind: ([127, 0, 0, 1], 0).into(),
+            native_schema: Some(export.clone()),
+            peer_registry_directory: Some(router_root.join("peers")),
+            remote_control_server_name: None,
+            owner_human_id: None,
+            mcp_stdio_bridge: Some(McpStdioBridge {
+                executable: PathBuf::from("/bin/sh"),
+                arguments: vec!["mcp-stdio-bridge".to_owned()],
+            }),
+        };
+        let start = MessageSystemTestStart {
+            router_root: router_root.to_owned(),
+            message_system: fixture,
+            local_owner_proofs: proofs.verifier(),
+            tailscale: None,
+            session_key_custody: Some(KeychainDataKeyCustody::with_keychain(
+                router_root.join("secrets"),
+                Arc::new(FixtureSessionKey),
+            )),
+        };
+        let clock = self.clock.clone();
+        let started = if accounts {
+            CollaborationRuntime::start_authenticated_account_providers_fixture(
+                inputs,
                 Vec::new(),
-                MessageSystemTestStart {
-                    router_root: router_root.to_owned(),
-                    message_system: fixture,
-                    local_owner_proofs: proofs.verifier(),
-                    tailscale: None,
-                    session_key_custody: Some(KeychainDataKeyCustody::with_keychain(
-                        router_root.join("secrets"),
-                        Arc::new(FixtureSessionKey),
-                    )),
-                },
-                self.clock.clone(),
+                start,
+                clock,
             )
             .await
-            .expect("enrolled Host");
+        } else {
+            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
+                inputs,
+                Vec::new(),
+                start,
+                clock,
+            )
+            .await
+        };
+        let mut runtime = started.expect("enrolled Host");
         runtime
             .backend_ready(
                 EPOCH.to_owned().try_into().expect("backend timestamp"),

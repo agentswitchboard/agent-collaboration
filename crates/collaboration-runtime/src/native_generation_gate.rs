@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 pub struct NativeGenerationGate {
     state: Arc<Mutex<GenerationState>>,
     published_by_gate: bool,
+    /// Keeps the server from being stopped while this copy of the gate is held.
+    _in_use: Option<Arc<dyn Send + Sync>>,
 }
 #[derive(Default)]
 struct GenerationState {
@@ -52,6 +54,16 @@ impl NativeGenerationGate {
         Self {
             state: Arc::default(),
             published_by_gate: true,
+            _in_use: None,
+        }
+    }
+    /// The same gate for work that is about to be sent. The server is not stopped for a new
+    /// login before the work is done with it and drops `lease`.
+    #[must_use]
+    pub fn for_work(&self, lease: impl Send + Sync + 'static) -> Self {
+        Self {
+            _in_use: Some(Arc::new(lease)),
+            ..self.clone()
         }
     }
     pub fn activate(

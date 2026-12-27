@@ -47,7 +47,9 @@ impl ManagedDoorSaves {
             });
     }
 
-    pub async fn retire(&self, door: Door, join_failed: &AtomicBool) {
+    /// Stop a worker and wait until its last records are written. `gone` hears before that
+    /// that its program is gone, because another one may then start in its folder.
+    pub async fn retire(&self, door: Door, join_failed: &AtomicBool, gone: impl FnOnce() + Send) {
         door.retirement.cancel();
         door.owners.finish_agent_work().await;
         if matches!(
@@ -59,6 +61,7 @@ impl ManagedDoorSaves {
         ) {
             join_failed.store(true, Ordering::Release);
         }
+        gone();
 
         let (wait, drain_started) = {
             let workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);

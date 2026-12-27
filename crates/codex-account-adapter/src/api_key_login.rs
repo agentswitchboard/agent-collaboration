@@ -81,6 +81,7 @@ impl CodexHomeManager {
             () = &mut stop => return Err(Error::TransportUnavailable),
             guard = self.lock_for_login(profile, clock) => guard?,
         };
+        home.refuse_running_server().await?;
         let (home, before) = tokio::task::spawn_blocking(move || {
             let before = match fs::symlink_metadata(home.root_dir.join("auth.json")) {
                 Ok(metadata) => Some(metadata),

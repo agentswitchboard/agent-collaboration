@@ -344,7 +344,8 @@ impl AccountRouterHookPort for Events {
 async fn durable_codex_restore_and_load_neutral_warm_turns() {
     let f = Fixture::new().await;
     let hooks = Arc::new(Events::default());
-    let runtime = f.runtime(hooks.clone()).await;
+    let runtime = Arc::new(f.runtime(hooks.clone()).await);
+    let pool = f.pool(&runtime);
     let ctrl = runtime.controller();
     use codex_router_host::WarmAccountPinGate;
     let session = f.record("one", None).await;
@@ -363,10 +364,8 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     let default_codex = f.default_homes().codex;
     std::fs::create_dir_all(&default_codex).unwrap();
     std::fs::write(default_codex.join("hooks.json"), b"{}").unwrap();
-    let (a, spec, guard) = runtime
-        .select_and_pin_codex_session(&req, &session, None)
-        .await
-        .unwrap();
+    let program = pool.create(&session).await.unwrap();
+    let (a, spec) = (program.profile, program.launch.codex().unwrap());
     assert_eq!(a, key(3));
     assert_eq!(spec.mode, LaunchMode::Create);
     assert_eq!(
@@ -468,31 +467,18 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
         ProfileLoadSnapshot::default()
     );
     assert!(hooks.0.lock().unwrap().is_empty());
-    runtime
-        .on_codex_door_crashed(a, spec.door_epoch)
-        .await
-        .unwrap();
-    drop(guard);
+    pool.program_exits(&program);
     assert!(
         runtime
             .validate_prompt_dispatch(&session, a, spec.door_epoch)
-            .await
             .is_err()
     );
     f.clock.advance(Duration::from_secs(2)).unwrap();
     let updated_hooks = br#"{"hooks":{}}"#;
     std::fs::write(default_codex.join("hooks.json"), updated_hooks).unwrap();
-    let (restored, next, _guard) = runtime
-        .restore_pinned_codex_session(&req, &session)
-        .await
-        .unwrap();
-    assert_eq!(restored, a);
-    assert_eq!(
-        next.mode,
-        LaunchMode::RestorePinned {
-            session: session.clone()
-        }
-    );
+    let program = pool.load(&session).await.unwrap();
+    let next = program.launch.codex().unwrap();
+    assert_eq!(program.profile, a);
     assert_eq!(next.codex_home, spec.codex_home);
     assert_eq!(
         std::fs::read(next.codex_home.join("hooks.json")).unwrap(),
@@ -501,12 +487,10 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
     assert_ne!(next.door_epoch, spec.door_epoch);
     runtime
         .validate_prompt_dispatch(&session, a, next.door_epoch)
-        .await
         .unwrap();
     assert!(
         runtime
             .validate_prompt_dispatch(&session, b, next.door_epoch)
-            .await
             .is_err()
     );
     assert_eq!(ctrl.prune_run_rate_observations(2000, 1).await.unwrap(), 0);
@@ -518,9 +502,9 @@ async fn durable_codex_restore_and_load_neutral_warm_turns() {
 async fn one_codex_account_reports_a_refused_login_in_the_turn_error() {
     let f = Fixture::new().await;
     let hooks = Arc::new(Events::default());
-    let runtime = f.runtime(hooks.clone()).await;
+    let runtime = Arc::new(f.runtime(hooks.clone()).await);
+    let pool = f.pool(&runtime);
     let session = f.record("one", None).await;
-    let req = f.request(std::slice::from_ref(&session));
     let profile = f.profile(3);
     runtime
         .controller()
@@ -528,10 +512,8 @@ async fn one_codex_account_reports_a_refused_login_in_the_turn_error() {
         .save_profile(&profile)
         .await
         .unwrap();
-    let (id, spec, _guard) = runtime
-        .select_and_pin_codex_session(&req, &session, None)
-        .await
-        .unwrap();
+    let program = pool.create(&session).await.unwrap();
+    let (id, spec) = (program.profile, program.launch.codex().unwrap());
     for code in ["serverOverloaded", "unauthorized"] {
         let sign_ins = runtime.controller().sign_in_count(id);
         let mut error: codex_account_adapter::wire::TurnError =

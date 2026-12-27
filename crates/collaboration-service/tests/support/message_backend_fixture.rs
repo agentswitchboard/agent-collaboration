@@ -96,6 +96,7 @@ async fn exercise_entry(
     let gate = NativeGenerationGate::default();
     gate.activate(generation.clone(), socket_path.clone(), Some(schemas))?;
     let native_backend = NativeControlBackend {
+        account: None,
         codex_home: root.clone(),
         endpoint: target.endpoint.clone(),
         gate,

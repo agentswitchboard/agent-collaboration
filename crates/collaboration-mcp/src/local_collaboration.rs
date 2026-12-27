@@ -10,11 +10,12 @@ use collaboration_contracts::{
     AuthenticatedSessionCreator, CodexConversationCreate, CodexConversationCreateError,
 };
 use collaboration_protocol::{
-    BoundedObservationRequest, BoundedObservationResult, ConversationCancelRequest,
-    ConversationCreateRequest, ConversationLoadRequest, ConversationOperationSubmission,
-    ConversationOperationWaitRequest, ConversationOperationWaitResult, ConversationPromptRequest,
-    EndpointInventory, ProviderRequestedPolicy, ProviderRequestedSettings,
-    ProviderWorkingDirectory, RouterAccess, UuidIdentity, WorkspaceId,
+    BoundedObservationRequest, BoundedObservationResult, CodexSessionServer,
+    CodexSessionServerRequest, ConversationCancelRequest, ConversationCreateRequest,
+    ConversationLoadRequest, ConversationOperationSubmission, ConversationOperationWaitRequest,
+    ConversationOperationWaitResult, ConversationPromptRequest, EndpointInventory,
+    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
+    UuidIdentity, WorkspaceId,
 };
 use collaboration_service::CollaborationApplication;
 use collaboration_service::collaboration_rejection::CollaborationRejection;
@@ -64,6 +65,19 @@ impl LocalCollaboration for ApplicationCollaboration {
             .sessions()
             .endpoints_list()
             .map_err(|failure| rejected(&failure))
+    }
+
+    fn codex_session_server(
+        &self,
+        request: CodexSessionServerRequest,
+    ) -> LocalFuture<'_, CodexSessionServer> {
+        Box::pin(async move {
+            Ok(self
+                .application
+                .sessions()
+                .codex_session_server(request)
+                .await)
+        })
     }
 
     fn create_codex_conversation<'a>(

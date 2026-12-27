@@ -8,6 +8,10 @@ mod operation_failure_contract;
 pub use operation_failure_contract::{
     AdapterOperationFailure, OperationEffect, OperationFailureKind,
 };
+mod codex_session_server;
+pub use codex_session_server::{
+    CodexSessionServer, CodexSessionServerPurpose, CodexSessionServerRequest,
+};
 mod conversation_create_outcome;
 mod provider_conversation_contract;
 mod provider_identity;

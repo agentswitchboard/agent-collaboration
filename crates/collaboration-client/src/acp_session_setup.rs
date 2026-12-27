@@ -97,6 +97,7 @@ impl AcpConversation {
                 .request(
                     "session/load",
                     params,
+                    Some(id),
                     setup_updates,
                     "LoadSessionRequest",
                     "LoadSessionResponse",
@@ -128,6 +129,7 @@ impl AcpConversation {
                 .request(
                     "session/new",
                     params,
+                    None,
                     setup_updates,
                     "NewSessionRequest",
                     "NewSessionResponse",

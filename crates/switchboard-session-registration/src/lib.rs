@@ -17,7 +17,7 @@ use switchboard_message_system::{
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderSessionBinding,
-    ProviderSessionRecord,
+    ProviderSessionRecord, RecordedAccountProfileId,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -434,6 +434,20 @@ impl PreparedRegistration {
 }
 
 impl ProviderLaunchRegistration {
+    /// Store the session with the account it was created on, in the same insert. Nobody ever
+    /// sees it without that account.
+    #[must_use]
+    pub fn pinned_to(self, account: Option<RecordedAccountProfileId>) -> Self {
+        let record = self.record;
+        Self {
+            record: Box::new(move |target, updated_at_ms| ProviderSessionRecord {
+                account_profile_id: account,
+                ..record(target, updated_at_ms)
+            }),
+            ..self
+        }
+    }
+
     pub fn validate_launch_link(&self) -> Result<(), RegistrationFailure> {
         if self.registrar.registered_link().as_ref().ok() == Some(&self.link) {
             Ok(())

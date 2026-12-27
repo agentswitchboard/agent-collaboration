@@ -46,22 +46,19 @@ impl PinModel {
     }
 }
 
-fn check_wrong_builder(
+/// A launch made for anything but this door's own folder never opens it, whatever a caller
+/// mixed up.
+fn check_wrong_launch(
     case: &hegel::TestCase,
     owner: &mut AppServerLifecycleOwner,
-    session: &SessionRef,
     home: &ProfileHomeSpec,
     epoch: DoorEpoch,
-    previous: DoorEpoch,
     reach: &mut ReachTracker,
 ) {
     let mut candidate = home.clone();
-    let mut built_epoch = epoch;
-    let mut mode = LaunchMode::RestorePinned {
-        session: session.clone(),
-    };
+    let mut mode = LaunchMode::Create;
     let sibling = AccountProfileId::new_v7(2, [7; 10]);
-    let fault = case.draw(gs::integers::<u8>().max_value(6));
+    let fault = case.draw(gs::integers::<u8>().max_value(5));
     let label = match fault {
         0 => {
             candidate.profile_id = sibling;
@@ -78,38 +75,34 @@ fn check_wrong_builder(
             "foreign root"
         }
         3 => {
-            built_epoch = previous;
-            "stale builder"
-        }
-        4 => {
-            mode = LaunchMode::Create;
+            mode = LaunchMode::RestorePinned {
+                session: SessionRef {
+                    machine_id: String::from(sibling).parse().unwrap(),
+                    session_id: "other".parse().unwrap(),
+                },
+            };
             "wrong mode"
         }
-        5 => {
+        4 => {
             candidate.socket_path = managed_home("state", sibling).socket_path;
             "wrong socket"
         }
         _ => "wrong environment",
     };
-    let mut launch = build_launch_spec(
-        Path::new("codex"),
-        &candidate,
-        built_epoch,
-        mode,
-        case.draw(gs::booleans()),
-    );
-    if fault == 6 {
+    let remote = case.draw(gs::booleans());
+    let mut launch = build_launch_spec(Path::new("codex"), &candidate, epoch, mode, remote);
+    if fault == 5 {
         launch.environment.clear();
     }
-    let result = owner.restore_pinned_session(session, home.profile_id, epoch, |_| Ok(launch));
+    let result = owner.confirm_startup(home.profile_id, &launch);
     assert!(
-        matches!(result, Err(Error::PinnedSessionFenced { .. })),
+        matches!(result, Err(Error::InvalidProfileDirectory { .. })),
         "{label}"
     );
-    assert!(
-        owner
-            .validate_prompt_dispatch(session, home.profile_id, epoch)
-            .is_err()
+    assert_eq!(
+        owner.door_state(home.profile_id),
+        Some(RuntimeState::Starting { epoch }),
+        "{label}"
     );
     reach.mark(label);
 }
@@ -154,77 +147,79 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         model.generation += 1;
         assert_eq!(epoch.value(), model.generation);
         assert!(owner.start_door(&home).is_err());
-        assert!(
-            owner
-                .attach_pinned_session(session.clone(), id, epoch)
-                .is_err()
-        );
+        assert!(owner.begin_load(&session, id, epoch).is_err());
+        let launch_on = |epoch, remote| {
+            let codex = Path::new("codex");
+            build_launch_spec(codex, &home, epoch, LaunchMode::Create, remote)
+        };
         assert!(matches!(
-            owner.mark_ready(id, previous),
+            owner.confirm_startup(id, &launch_on(previous, false)),
             Err(Error::StaleDoorEpoch { .. })
         ));
+        for _ in 0..case.draw(gs::integers::<u8>().max_value(3)) {
+            check_wrong_launch(case, &mut owner, &home, epoch, reach);
+        }
         model.check(&owner, &session, id, false);
         reach.mark("start");
         let ready = model.generation == 1 || case.draw(gs::booleans());
         if ready {
-            let handle = owner.mark_ready(id, epoch).unwrap();
+            let remote = case.draw(gs::booleans());
+            let handle = owner
+                .confirm_startup(id, &launch_on(epoch, remote))
+                .unwrap();
+            reach.mark(if remote {
+                "remote launch"
+            } else {
+                "local launch"
+            });
             assert_eq!(handle.expected_epoch(), epoch);
             model.handles.push(handle);
-            assert!(owner.mark_ready(id, epoch).is_err());
+            assert!(
+                owner
+                    .confirm_startup(id, &launch_on(epoch, remote))
+                    .is_err()
+            );
             assert!(owner.on_door_crashed(id, previous).is_err());
             assert!(owner.stop_door(id, previous).is_err());
             model.check(&owner, &session, id, true);
             reach.mark("ready");
-            if model.pinned_generation.is_none() {
-                owner
-                    .attach_pinned_session(session.clone(), id, epoch)
-                    .unwrap();
-                model.pinned_generation = Some(model.generation);
-                model.check(&owner, &session, id, true);
-                reach.mark("attach");
-            } else {
-                assert!(
-                    owner
-                        .attach_pinned_session(session.clone(), id, epoch)
-                        .is_err()
-                );
-                assert!(owner.validate_prompt_dispatch(&session, id, epoch).is_err());
+            let first = model.pinned_generation.is_none();
+            assert!(owner.validate_prompt_dispatch(&session, id, epoch).is_err());
+            if !first {
                 reach.mark("fenced");
-                for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(5)) {
-                    check_wrong_builder(case, &mut owner, &session, &home, epoch, previous, reach);
-                }
-                if case.draw(gs::booleans()) {
-                    let remote = case.draw(gs::booleans());
-                    let spec = owner
-                        .restore_pinned_session(&session, id, epoch, |mode| {
-                            Ok(build_launch_spec(
-                                Path::new("codex"),
-                                &home,
-                                epoch,
-                                mode,
-                                remote,
-                            ))
-                        })
-                        .unwrap();
-                    assert_eq!(
-                        spec.mode,
-                        LaunchMode::RestorePinned {
-                            session: session.clone()
-                        }
-                    );
-                    assert_eq!(spec.codex_home, home.root_dir);
-                    assert_eq!(spec.socket_path, home.socket_path);
-                    assert_eq!(spec.door_epoch, epoch);
-                    model.pinned_generation = Some(model.generation);
-                    model.check(&owner, &session, id, true);
-                    reach.mark(if remote {
-                        "remote restore"
-                    } else {
-                        "local restore"
-                    });
-                } else {
+            }
+            let sibling = AccountProfileId::new_v7(3, [8; 10]);
+            assert!(owner.begin_load(&session, sibling, epoch).is_err());
+            assert!(owner.begin_load(&session, id, previous).is_err());
+            match case.draw(gs::integers::<u8>().max_value(3)) {
+                0 => {
                     model.check(&owner, &session, id, true);
                     reach.mark("defer");
+                }
+                1 => {
+                    owner.begin_load(&session, id, epoch).unwrap();
+                    assert!(owner.begin_load(&session, id, epoch).is_err());
+                    assert_eq!(owner.active_sessions(), std::slice::from_ref(&session));
+                    owner.fail_load(&session, id, epoch).unwrap();
+                    assert!(owner.confirm_load(&session, id, epoch).is_err());
+                    assert!(owner.active_sessions().is_empty());
+                    model.check(&owner, &session, id, true);
+                    reach.mark("failed load");
+                }
+                ends => {
+                    owner.begin_load(&session, id, epoch).unwrap();
+                    assert!(owner.validate_prompt_dispatch(&session, id, epoch).is_err());
+                    owner.confirm_load(&session, id, epoch).unwrap();
+                    assert!(owner.begin_load(&session, id, epoch).is_err());
+                    model.pinned_generation = Some(model.generation);
+                    model.check(&owner, &session, id, true);
+                    reach.mark(if first { "first load" } else { "loaded again" });
+                    if ends == 3 {
+                        owner.close_session(&session);
+                        model.pinned_generation = None;
+                        model.check(&owner, &session, id, true);
+                        reach.mark("closed");
+                    }
                 }
             }
         }
@@ -256,7 +251,7 @@ fn history(case: &hegel::TestCase, reach: &mut ReachTracker) {
 }
 
 #[test]
-fn lifecycle_histories_restore_only_the_pinned_home_on_the_current_generation() {
+fn lifecycle_histories_open_only_the_own_folder_and_load_on_the_current_generation() {
     let mut reach = ReachTracker::new(&[
         "history",
         "start",
@@ -264,17 +259,19 @@ fn lifecycle_histories_restore_only_the_pinned_home_on_the_current_generation() 
         "changed directory",
         "changed socket",
         "ready",
-        "attach",
+        "first load",
         "fenced",
         "unmanaged sibling",
         "managed sibling",
         "foreign root",
         "wrong socket",
-        "stale builder",
         "wrong mode",
         "wrong environment",
-        "remote restore",
-        "local restore",
+        "remote launch",
+        "local launch",
+        "loaded again",
+        "failed load",
+        "closed",
         "defer",
         "early restart",
         "crash ready",

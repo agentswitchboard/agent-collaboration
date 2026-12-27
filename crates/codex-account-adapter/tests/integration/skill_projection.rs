@@ -523,7 +523,7 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     timeout,
                 );
                 let mut lifecycle = AppServerLifecycleOwner::new(clock.clone(), timeout);
-                let ready = lifecycle.bind_probed_door(&home).unwrap();
+                let ready = lifecycle.start_door(&home).unwrap();
                 let mut changed = bundle(3);
                 changed.skills[0]
                     .relative_files
@@ -536,19 +536,15 @@ async fn real_adapter_launch_and_digest_ports_share_the_prepared_profile() {
                     .join("demo/revision.txt");
                 sync_workspace_bundle(&root, &active, &changed).unwrap();
                 assert!(!projected.exists());
-                let spec = launch_as_owner(&adapter, &account, ready, launch).await;
+                // A server starts for its account, whichever session it is first asked for.
+                let spec = launch_as_owner(&adapter, &account, ready, LaunchMode::Create).await;
                 assert_eq!(fs::read(&projected).unwrap(), b"third");
                 let mut altered = spec.clone();
                 altered.read_only_skill_roots.pop();
-                assert!(
-                    lifecycle
-                        .bind_session_launch(&session, account.profile_id, altered)
-                        .is_err()
-                );
-                lifecycle
-                    .bind_session_launch(&session, account.profile_id, spec)
-                    .unwrap()
-                    .read_only_skill_roots
+                let id = account.profile_id;
+                assert!(lifecycle.confirm_startup(id, &altered).is_err());
+                lifecycle.confirm_startup(id, &spec).unwrap();
+                spec.read_only_skill_roots
             }
             Harness::Claude => {
                 let adapter = ClaudeAccountAdapter::new(

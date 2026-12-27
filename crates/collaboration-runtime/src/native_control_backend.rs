@@ -8,6 +8,8 @@ pub struct NativeControlBackend {
     pub endpoint: EndpointRef,
     pub gate: crate::NativeGenerationGate,
     pub codex_home: std::path::PathBuf,
+    /// The managed account whose server this is. None is the shared server.
+    pub account: Option<uuid::Uuid>,
 }
 
 /// Whether callers may use the server that a gate admitted them to.
@@ -82,6 +84,7 @@ impl NativeControlBackend {
     ) -> Self {
         let service = "01960000-0000-7000-8000-000000000003".to_owned();
         Self {
+            account: None,
             endpoint: EndpointRef {
                 service_id: service.try_into().expect("service ID"),
                 endpoint_id: "codex-local".to_owned().try_into().expect("endpoint ID"),

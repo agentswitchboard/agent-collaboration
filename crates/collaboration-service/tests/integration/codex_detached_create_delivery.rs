@@ -111,6 +111,7 @@ async fn detached_create_records_target_and_starts_first_message_without_resume(
         NonEmptyText::try_from(root.join("codex-acp.sock").display().to_string())?,
     ));
     let backend_config = NativeControlBackend {
+        account: None,
         endpoint: target.endpoint.clone(),
         gate,
         codex_home: root.clone(),

@@ -153,10 +153,9 @@ async fn the_host_registry_dispatches_codex_claude_and_antigravity() {
     ));
     let mut codex = f.profile(4);
     codex.harness = AccountHarnessKind::Codex;
-    assert!(matches!(
-        registry.runtime_status(&codex).await,
-        Err(AdapterPortError::Unavailable)
-    ));
+    // It has no login, which needs no server to be seen.
+    let status = registry.runtime_status(&codex).await.unwrap();
+    assert!(matches!(status.principal, PrincipalHealth::SignedOut));
     let antigravity = AccountProfile {
         auth_method: HarnessAuthMethod::ApiKey,
         harness: AccountHarnessKind::Antigravity,

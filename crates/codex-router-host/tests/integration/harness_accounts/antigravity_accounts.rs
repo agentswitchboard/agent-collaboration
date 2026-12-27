@@ -194,10 +194,9 @@ async fn the_host_registry_probes_five_adapters_without_falling_back_to_ambient_
     }
     let mut codex = f.profile(4);
     codex.harness = AccountHarnessKind::Codex;
-    assert!(matches!(
-        registry.runtime_status(&codex).await,
-        Err(AdapterPortError::Unavailable)
-    ));
+    // It has no login, which needs no server to be seen.
+    let status = registry.runtime_status(&codex).await.unwrap();
+    assert!(matches!(status.principal, PrincipalHealth::SignedOut));
     let mut grok = managed_profiles::enrolled(&f, 5);
     grok.harness = AccountHarnessKind::GrokBuild;
     let mut cursor = managed_profiles::enrolled(&f, 6);

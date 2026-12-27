@@ -98,6 +98,7 @@ impl FakeCodex {
         });
         Self {
             backend: NativeControlBackend {
+                account: None,
                 codex_home: folder.path().to_owned(),
                 endpoint: session("any").endpoint,
                 gate,
@@ -242,9 +243,19 @@ impl Accounts {
     }
 }
 impl CodexAccountServers for Accounts {
-    fn running(&self, account: Uuid) -> Option<NativeControlBackend> {
-        let account = self.find(account)?;
-        account.is_running().then(|| account.codex.backend.clone())
+    fn running(&self, account: Uuid) -> Result<NativeControlBackend, CodexBackendRefusal> {
+        let account = self
+            .find(account)
+            .filter(|account| account.is_running())
+            .ok_or(CodexBackendRefusal::NotRunning)?;
+        Ok(account.codex.backend.clone())
+    }
+    fn running_with<'a>(
+        &'a self,
+        account: Uuid,
+        _: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<NativeControlBackend, CodexBackendRefusal>> {
+        Box::pin(std::future::ready(self.running(account)))
     }
     fn start_for<'a>(
         &'a self,
@@ -292,12 +303,17 @@ impl Rig {
         let service: UuidIdentity = SERVICE.to_owned().try_into().unwrap();
         let sequence = CodexGenerationSequence::new(service.clone());
         let shared = FakeCodex::start(NativeGenerationGate::default(), &sequence);
-        let accounts = Arc::new(Accounts([(); 2].map(|()| Account {
-            id: Uuid::now_v7(),
-            codex: FakeCodex::start(NativeGenerationGate::for_account_server(), &sequence),
-            running: Mutex::new(false),
-            starts: watch::Sender::new(0),
-            may_start: watch::Sender::new(true),
+        let accounts = Arc::new(Accounts([(); 2].map(|()| {
+            let id = Uuid::now_v7();
+            let mut codex = FakeCodex::start(NativeGenerationGate::for_account_server(), &sequence);
+            codex.backend.account = Some(id);
+            Account {
+                id,
+                codex,
+                running: Mutex::new(false),
+                starts: watch::Sender::new(0),
+                may_start: watch::Sender::new(true),
+            }
         })));
         let store = ProviderOperationStore::open(&database(root.path()))
             .await

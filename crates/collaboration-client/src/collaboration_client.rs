@@ -383,7 +383,11 @@ impl CollaborationClient {
         params: collaboration_protocol::NativeRenameParams,
     ) -> Result<collaboration_protocol::NativeRenameResult, ClientError> {
         let target = params.target.clone();
-        let result = self.session_call("session_rename", json!(params)).await?;
+        let session = target.session_id.clone();
+        let result = self
+            .connection
+            .call_on_session("session_rename", json!(params), session)
+            .await?;
         let result: collaboration_protocol::NativeRenameResult = serde_json::from_value(result)
             .map_err(|_| ClientError::Protocol("invalid rename result"))?;
         if result.target != target {
@@ -414,6 +418,29 @@ impl CollaborationClient {
             return Err(ClientError::Protocol("inconsistent interruption result"));
         }
         Ok(result)
+    }
+
+    /// Which Codex server on this Mac has the session. The programs are updated before the
+    /// Router is restarted, so an older Router may not know this call. It has no account
+    /// servers: every session is on the shared one.
+    pub async fn codex_session_server(
+        &self,
+        request: collaboration_protocol::CodexSessionServerRequest,
+    ) -> Result<collaboration_protocol::CodexSessionServer, ClientError> {
+        let value = match self
+            .session_call("codex_session_server", json!(request))
+            .await
+        {
+            // rmcp reports an absent tool as invalid_params with no data. A refusal of our
+            // own always has data.
+            Err(ClientError::Rejected {
+                code: -32602,
+                data: None,
+            }) => return Ok(collaboration_protocol::CodexSessionServer::Shared),
+            answered => answered?,
+        };
+        serde_json::from_value(value)
+            .map_err(|_| ClientError::Protocol("invalid Codex session server"))
     }
 
     pub async fn list_endpoints(&self) -> Result<EndpointInventory, ClientError> {

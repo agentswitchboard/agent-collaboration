@@ -672,6 +672,7 @@ async fn managed_refusals_are_final_even_for_native_shaped_ids() {
 async fn absent_managed_owner_or_supervisor_reaches_native_admission() {
     let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
     let backend = NativeControlBackend {
+        account: None,
         endpoint: serde_json::from_value(
             json!({"serviceId":"01960000-0000-7000-8000-000000000003","endpointId":"codex-local"}),
         )

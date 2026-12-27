@@ -5,7 +5,9 @@ use std::{
 };
 use switchboard_account_contracts::{DoorEpoch, LaunchMode};
 
-const CONFLICTING_ENVIRONMENT: [&str; 8] = [
+const CONFLICTING_ENVIRONMENT: [&str; 9] = [
+    // It would hand the sessions of this folder to another server.
+    "CODEX_APP_SERVER_USE_LOCAL_DAEMON",
     "OPENAI_BASE_URL",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",

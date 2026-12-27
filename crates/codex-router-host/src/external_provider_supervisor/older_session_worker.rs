@@ -224,12 +224,12 @@ impl OlderSessionWorker {
                     if let Some(worker) = weak.upgrade() {
                         worker.state().exited(&door, worker.clock.as_ref());
                     }
-                    saves.retire(door, &failed).await;
+                    saves.retire(door, &failed, || {}).await;
                 });
                 return Ok(());
             }
         }
-        self.saves.retire(door, &self.join_failed).await;
+        self.saves.retire(door, &self.join_failed, || {}).await;
         Err(OpenError::Closed)
     }
 

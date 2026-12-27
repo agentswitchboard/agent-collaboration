@@ -28,6 +28,40 @@ enum Started {
     Dead,
 }
 
+impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P, G> {
+    /// Why no worker of this account is wanted now, if so.
+    fn start_is_unwanted(
+        &self,
+        state: &PoolState<D, G>,
+        profile: AccountProfileId,
+    ) -> Option<WorkerPoolError> {
+        if state.closed {
+            Some(WorkerPoolError::ShuttingDown(self.harness))
+        } else if state.signing_in.contains(&profile) {
+            Some(WorkerPoolError::SigningIn(self.harness))
+        } else {
+            None
+        }
+    }
+
+    /// Ends when the account signs in or the pool closes. A program that is not ready yet
+    /// has no work, so a spawner ends it then, waits until it is gone, and answers. A
+    /// program that never becomes ready would hold up the sign-in forever.
+    pub async fn until_start_is_unwanted(&self, profile: AccountProfileId) -> WorkerPoolError {
+        // Subscribed before the look, so a sign-in that begins in between is seen.
+        let mut starts_unwanted = self.starts_unwanted.subscribe();
+        loop {
+            let reason = self.start_is_unwanted(&self.state(), profile);
+            if let Some(reason) = reason {
+                return reason;
+            }
+            if starts_unwanted.changed().await.is_err() {
+                return WorkerPoolError::ShuttingDown(self.harness);
+            }
+        }
+    }
+}
+
 impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> WorkerStart<D, P, G> {
     pub(super) fn new(
         pool: Arc<ManagedWorkerPool<D, P, G>>,
@@ -73,38 +107,42 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> WorkerStart<D, P, G> {
         self.outcome.send_replace(Some(outcome));
     }
 
-    /// Why no worker of this account is wanted now, if so.
     fn not_wanted(&self, state: &PoolState<D, G>) -> Option<WorkerPoolError> {
-        let harness = self.pool.harness;
-        if state.closed {
-            Some(WorkerPoolError::ShuttingDown(harness))
-        } else if state.signing_in.contains(&self.profile) {
-            Some(WorkerPoolError::SigningIn(harness))
-        } else {
-            None
-        }
+        self.pool.start_is_unwanted(state, self.profile)
     }
 
-    /// Wait until `at`. A sign-in of this account and the end of the pool end the wait: the
-    /// sign-in waits for this start, so this start does not wait on.
+    /// Wait until `at`.
     async fn pause_until(&self, at: ClockInstant) -> Result<(), WorkerPoolError> {
-        // Subscribed before the look, so a sign-in that begins in between is seen.
-        let mut sign_in_began = self.pool.sign_in_began.subscribe();
-        let not_wanted = async {
+        let pause = self.pool.pause_until(at);
+        self.unless_not_wanted(pause).await?
+    }
+
+    /// Wait until no program of this account is still ending.
+    async fn until_programs_are_gone(&self) -> Result<(), WorkerPoolError> {
+        let mut gone = self.pool.program_gone.subscribe();
+        let gone = async {
             loop {
-                let reason = self.not_wanted(&self.pool.state());
-                if let Some(reason) = reason {
-                    return reason;
+                if !self.pool.state().ending.contains_key(&self.profile) {
+                    return Ok(());
                 }
-                if sign_in_began.changed().await.is_err() {
-                    return WorkerPoolError::ShuttingDown(self.pool.harness);
-                }
+                gone.changed()
+                    .await
+                    .map_err(|_| WorkerPoolError::ShuttingDown(self.pool.harness))?;
             }
         };
+        self.unless_not_wanted(gone).await?
+    }
+
+    /// Wait for `wait`. A sign-in of this account and the end of the pool end it: the
+    /// sign-in waits for this start, so this start does not wait on.
+    async fn unless_not_wanted<T>(
+        &self,
+        wait: impl Future<Output = T>,
+    ) -> Result<T, WorkerPoolError> {
         tokio::select! {
             biased;
-            reason = not_wanted => Err(reason),
-            ended = self.pool.pause_until(at) => ended,
+            reason = self.pool.until_start_is_unwanted(self.profile) => Err(reason),
+            ended = wait => Ok(ended),
         }
     }
 
@@ -122,15 +160,15 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> WorkerStart<D, P, G> {
         };
         // A dead worker whose exit was not reported yet still owns the old epoch.
         if let Some(epoch) = dead
-            && let Some(door) = pool.on_worker_exited(self.profile, epoch)
+            && let Some((door, gone)) = pool.on_worker_exited(self.profile, epoch)
         {
-            // The next worker may start while the last records of this one are written.
-            self.spawner.discard(door, WorkerGone::new(|| {}));
+            self.spawner.discard(door, gone);
         }
         let restart_at = pool.state().restart_at.get(&self.profile).copied();
         if let Some(at) = restart_at {
             self.pause_until(at).await.map_err(refused)?;
         }
+        self.until_programs_are_gone().await.map_err(refused)?;
         let StartedWorker { door, epoch } = match self.spawner.spawn_worker(self.profile).await {
             Ok(started) => started,
             Err(StartAttemptError::Failed(reason)) => {

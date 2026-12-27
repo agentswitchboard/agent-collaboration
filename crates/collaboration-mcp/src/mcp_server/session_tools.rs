@@ -6,8 +6,9 @@ use super::{
     NativeRenameResult, NativeSessionListParams, NativeSessionListResult, OperationEffect,
     Parameters, ProviderInspectFailure, ProviderSessionInspectRequest,
     ProviderSessionInspectResult, ProviderSessionListParams, ProviderSessionListResult,
-    application_result, failure, tool, tool_router, typed_failure_result,
+    application_result, failure, success_result, tool, tool_router, typed_failure_result,
 };
+use collaboration_protocol::{CodexSessionServer, CodexSessionServerRequest};
 
 #[tool_router(router = session_tool_router, vis = "pub(super)")]
 impl CollaborationMcpServer {
@@ -19,6 +20,26 @@ impl CollaborationMcpServer {
         application_result(
             self.application.sessions().installation_show(),
             OperationEffect::None,
+        )
+    }
+
+    /// The clients of this Mac ask this before they talk to Codex themselves. It names
+    /// sockets of the owner's accounts, so it is answered on the owner's own socket alone,
+    /// and no agent sees it among its tools.
+    #[tool(name = "codex_session_server", description = "Names the Codex server on this Mac that has a session. For the clients of this Mac, on the owner socket.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<CodexSessionServer>>())]
+    pub(super) async fn codex_session_server(
+        &self,
+        Parameters(request): Parameters<CodexSessionServerRequest>,
+    ) -> CallToolResult {
+        if !self.owner_socket {
+            return super::validation_failure("this call is answered on the owner socket only");
+        }
+        success_result(
+            &self
+                .application
+                .sessions()
+                .codex_session_server(request)
+                .await,
         )
     }
 

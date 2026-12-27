@@ -55,7 +55,15 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         let signing_in = self.begin_sign_in(profile, turn.lock_owned().await)?;
         let mut told = None;
         let stopped = loop {
-            match self.take_idle_worker(profile) {
+            let running = self
+                .state()
+                .live_worker(profile)
+                .map(|worker| worker.door.clone());
+            let idle = match running {
+                Some(door) => door.ask_for_work().await,
+                None => Ok(()),
+            };
+            match idle.and_then(|()| self.take_idle_worker(profile)) {
                 Ok(worker) => break worker,
                 Err(session) => {
                     if session.is_some() && session != told {
@@ -96,7 +104,7 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         }
         state.signing_in.insert(profile);
         self.fences.set_signing_in(profile, true);
-        self.sign_in_began.send_replace(());
+        self.starts_unwanted.send_replace(());
         Ok(SigningIn {
             pool: self.clone(),
             profile,
@@ -115,7 +123,11 @@ impl<D: WorkerDoor, P: Send + 'static, G: Send + 'static> ManagedWorkerPool<D, P
         let busy = state
             .live_worker(profile)
             .and_then(|worker| worker.door.busy_session());
-        if leased || busy.is_some() || state.starts.contains_key(&profile) {
+        if leased
+            || busy.is_some()
+            || state.starts.contains_key(&profile)
+            || state.ending.contains_key(&profile)
+        {
             return Err(busy);
         }
         let Some(Worker { door, epoch }) = state.workers.remove(&profile) else {

@@ -288,3 +288,42 @@ async fn a_sign_in_waits_for_a_check_on_the_worker() {
     sign_in.await.unwrap();
     assert!(!door.is_live());
 }
+
+/// The account's program ended by itself. A sign-in waits until it is gone, like a start.
+#[tokio::test]
+async fn a_sign_in_waits_until_an_ended_program_is_gone() {
+    let rig = Rig::new();
+    rig.boot.kill();
+    let ended = rig.pool.on_worker_exited(profile(1), rig.boot_epoch);
+    let (_, gone) = ended.unwrap();
+    let stopper = Stopper::default();
+    let mut sign_in =
+        Box::pin(
+            rig.pool
+                .change_login(profile(1), &stopper, |_| {}, std::future::ready(())),
+        );
+    sign_in_waits(&rig, sign_in.as_mut()).await;
+    gone.report();
+    rig.clock.advance(Duration::from_millis(500)).unwrap();
+    sign_in.await.unwrap();
+    assert!(stopper.signals.lock().unwrap().is_empty());
+}
+
+/// A person works in a terminal on the account's program. Only the program knows of that turn.
+#[tokio::test]
+async fn a_sign_in_waits_for_work_that_only_the_program_knows() {
+    let rig = Rig::new();
+    *rig.boot.known_to_program.lock().unwrap() = Some("terminal".to_owned());
+    let stopper = Stopper::default();
+    let told = Mutex::new(Vec::new());
+    let waiting = |session: &str| told.lock().unwrap().push(session.to_owned());
+    let change = std::future::ready(());
+    let mut sign_in = Box::pin(rig.pool.change_login(profile(1), &stopper, waiting, change));
+    sign_in_waits(&rig, sign_in.as_mut()).await;
+    assert!(rig.boot.is_live());
+    *rig.boot.known_to_program.lock().unwrap() = None;
+    rig.clock.advance(Duration::from_millis(500)).unwrap();
+    sign_in.await.unwrap();
+    assert!(!rig.boot.is_live());
+    assert_eq!(*told.lock().unwrap(), ["terminal"]);
+}

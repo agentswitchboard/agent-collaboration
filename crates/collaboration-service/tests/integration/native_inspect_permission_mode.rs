@@ -116,6 +116,7 @@ async fn codex_show_returns_the_create_time_permission_report() {
         .with_endpoints(vec![endpoint])
         .expect("endpoints")
         .with_native_backend(NativeControlBackend {
+            account: None,
             codex_home: root.clone(),
             endpoint: created.endpoint.clone(),
             gate,

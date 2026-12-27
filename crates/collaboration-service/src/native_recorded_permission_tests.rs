@@ -61,6 +61,7 @@ fn backend_with_queue_support(
         .unwrap();
     (
         NativeControlBackend {
+            account: None,
             endpoint,
             gate,
             codex_home: root.to_owned(),

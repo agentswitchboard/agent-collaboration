@@ -150,14 +150,15 @@ impl ManagedEndpointTopology {
         self.exits.spawn(async move {
             exited.cancelled().await;
             if let Some(topology) = topology.upgrade()
-                && let Some(door) = topology.pool.on_worker_exited(id, epoch)
+                && let Some((ManagedDoor(door, _), gone)) =
+                    topology.pool.on_worker_exited(id, epoch)
             {
-                topology.stop_door(door).await;
+                topology
+                    .saves
+                    .retire(door, &topology.join_failed, || gone.report())
+                    .await;
             }
         });
-    }
-    async fn stop_door(&self, ManagedDoor(door, _): ManagedDoor) {
-        self.saves.retire(door, &self.join_failed).await;
     }
     pub(super) async fn finish_agent_work(&self) -> ConnectionShutdown {
         // Also when the caller stops waiting: whoever awaits the retirement goes on.
@@ -197,8 +198,7 @@ impl WorkerStopper<ManagedDoor> for ManagedEndpointTopology {
     fn stop(&self, ManagedDoor(door, _): ManagedDoor, gone: WorkerGone) {
         let (saves, join_failed) = (self.saves.clone(), self.join_failed.clone());
         self.exits.spawn(async move {
-            saves.retire(door, &join_failed).await;
-            gone.report();
+            saves.retire(door, &join_failed, || gone.report()).await;
         });
     }
 }
@@ -214,12 +214,20 @@ impl WorkerSpawner<ManagedDoor> for ManagedSpawner {
         Box::pin(async move {
             let topology = &self.topology;
             let identity = self.builder.identity.clone();
-            let stopping = topology.stopping.clone();
-            let started = topology
+            let stopping = topology.stopping.child_token();
+            let start = topology
                 .boot
                 .starter
-                .start_worker(profile, identity, stopping)
-                .await;
+                .start_worker(profile, identity, stopping.clone());
+            tokio::pin!(start);
+            let started = tokio::select! {
+                biased;
+                started = &mut start => started,
+                _signs_in_or_stops = topology.pool.until_start_is_unwanted(profile) => {
+                    stopping.cancel();
+                    start.await
+                }
+            };
             if topology.stopping.is_cancelled() && started.is_err() {
                 let stopped = WorkerPoolError::ShuttingDown(topology.boot.harness);
                 return Err(StartAttemptError::Refused(stopped));

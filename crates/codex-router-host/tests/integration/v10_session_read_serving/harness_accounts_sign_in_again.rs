@@ -244,6 +244,35 @@ async fn a_create_ends_first_and_a_failed_sign_in_keeps_the_login(harness: Accou
     journey.stop().await;
 }
 
+/// The program of the account never answers its start. Signing in again does not wait for it.
+async fn a_new_sign_in_ends_a_start_that_never_becomes_ready(harness: AccountHarnessKind) {
+    let journey = SigningIn::new(harness).await;
+    let SigningIn { host, root } = &journey;
+    journey.hold("never-ready");
+    let mut creating = Box::pin(host.create(CREATE));
+    tokio::select! {
+        early = &mut creating => panic!("the create ended without a program: {early:?}"),
+        () = until(|| root.join("waits-forever").exists()) => {}
+    }
+    drop(creating);
+    let silent = journey.worker();
+    let sign_in = journey.begin("first", 0xd1).await;
+    until(|| !journey.worker_runs()).await;
+    journey.next_look().await;
+    assert_eq!(journey.ended(&sign_in).await, State::Completed);
+    assert_eq!(journey.worker_at_sign_in(), ["gone"]);
+    assert_eq!(journey.worker(), silent, "no other program was started");
+    journey.stop().await;
+}
+#[tokio::test]
+async fn a_new_claude_sign_in_ends_a_start_that_never_becomes_ready() {
+    a_new_sign_in_ends_a_start_that_never_becomes_ready(AccountHarnessKind::Claude).await;
+}
+#[tokio::test]
+async fn a_new_antigravity_sign_in_ends_a_start_that_never_becomes_ready() {
+    a_new_sign_in_ends_a_start_that_never_becomes_ready(AccountHarnessKind::Antigravity).await;
+}
+
 #[tokio::test]
 async fn a_claude_create_ends_first_and_a_failed_sign_in_keeps_the_login() {
     a_create_ends_first_and_a_failed_sign_in_keeps_the_login(AccountHarnessKind::Claude).await;

@@ -192,17 +192,14 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
     .await
     .unwrap();
     let human = f.record("no-capacity", None).await;
-    let Err(refusal) = runtime
-        .select_and_pin_codex_session(&req, &human, None)
+    let Err(ControllerError::Selection(refusal)) = ctrl
+        .select_and_pin_new_session(&req, &human, None, true)
         .await
     else {
         panic!("selected a profile outside the exhausted scope")
     };
-    assert!(
-        refusal
-            .to_string()
-            .contains("time_until_earliest_reset_ms=200000")
-    );
+    let refusal = format_selection_refusal(&f.scope, &refusal, None);
+    assert!(refusal.contains("time_until_earliest_reset_ms=200000"));
     {
         let local = observed.local.lock().unwrap();
         assert_eq!(local.len(), 1);
@@ -212,7 +209,7 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
         assert!(
             body.contains("profile-3") && body.contains("profile-4") && !body.contains("profile-5")
         );
-        assert!(body.starts_with(&refusal.to_string()));
+        assert!(body.starts_with(&refusal));
         assert_eq!(
             observed.human.lock().unwrap().as_slice(),
             std::slice::from_ref(body)
@@ -249,7 +246,8 @@ async fn scoped_exhaustion_notifies_each_parent_once_and_rearms_on_restart_and_r
 #[tokio::test]
 async fn persisted_weekly_floor_changes_new_session_selection() {
     let f = Fixture::new().await;
-    let runtime = f.runtime(Events::default()).await;
+    let runtime = Arc::new(f.runtime(Events::default()).await);
+    let pool = f.pool(&runtime);
     let ctrl = runtime.controller();
     let request = f.request(&[]);
     let first = f.profile(3);
@@ -270,29 +268,17 @@ async fn persisted_weekly_floor_changes_new_session_selection() {
         .await
         .unwrap();
     let s = f.record("with-floor", None).await;
-    let (selected, _spec, _guard) = runtime
-        .select_and_pin_codex_session(&request, &s, None)
-        .await
-        .unwrap();
+    let selected = pool.create(&s).await.unwrap().profile;
     assert_eq!(selected, second.profile_id);
     ctrl.set_admin_status(second.profile_id, ProfileAdminStatus::Disabled)
         .await
         .unwrap();
     let other = f.record("after-clear", None).await;
-    let Err(error) = runtime
-        .select_and_pin_codex_session(&request, &other, None)
-        .await
-    else {
-        panic!("floor was ignored")
-    };
-    let refusal = error.to_string();
+    let refusal = pool.create(&other).await.err().unwrap().to_string();
     assert!(refusal.contains("weekly quota floor"), "{refusal}");
     assert!(refusal.contains("has no allowance left"), "{refusal}");
     ctrl.set_weekly_floor(first.profile_id, None).await.unwrap();
-    let (selected, _spec, _guard) = runtime
-        .select_and_pin_codex_session(&request, &other, None)
-        .await
-        .unwrap();
+    let selected = pool.create(&other).await.unwrap().profile;
     assert_eq!(selected, first.profile_id);
 }
 

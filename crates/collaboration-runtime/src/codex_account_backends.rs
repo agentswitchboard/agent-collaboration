@@ -15,7 +15,13 @@ use uuid::Uuid;
 /// The servers of the managed Codex accounts, one for each account.
 pub trait CodexAccountServers: Send + Sync {
     /// The account's server, if it runs. This starts nothing.
-    fn running(&self, account: Uuid) -> Option<NativeControlBackend>;
+    fn running(&self, account: Uuid) -> Result<NativeControlBackend, CodexBackendRefusal>;
+    /// The same server with the session loaded on it, for a client that watches it there.
+    fn running_with<'a>(
+        &'a self,
+        account: Uuid,
+        session: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<NativeControlBackend, CodexBackendRefusal>>;
     /// The account's server for work on this session, started when it is stopped.
     fn start_for<'a>(
         &'a self,
@@ -120,10 +126,8 @@ impl CodexBackendDirectory for CodexAccountBackends {
                 return Ok(self.shared.clone());
             };
             match purpose {
-                CodexBackendUse::Observe => self
-                    .accounts
-                    .running(account)
-                    .ok_or(CodexBackendRefusal::NotRunning),
+                CodexBackendUse::Observe => self.accounts.running(account),
+                CodexBackendUse::Attach => self.accounts.running_with(account, session).await,
                 CodexBackendUse::Dispatch => self.accounts.start_for(account, session).await,
             }
         })

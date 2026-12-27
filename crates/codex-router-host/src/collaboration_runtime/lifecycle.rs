@@ -50,6 +50,9 @@ impl CollaborationRuntime {
             admission.retire().await;
         }
         self.mcp_tokens.revoke_all();
+        if let Some(servers) = self.managed_codex.servers() {
+            servers.close();
+        }
         for cache_warm in std::mem::take(&mut self.provider_cache_warms) {
             cache_warm.shutdown().await;
         }
@@ -79,6 +82,10 @@ impl CollaborationRuntime {
         if let Err(error) = self.publication.admission_gate().retire() {
             failure.get_or_insert(error);
         }
+        if let Some(servers) = self.managed_codex.servers() {
+            servers.shutdown().await;
+        }
+        self.managed_codex = super::managed_codex_composition::CodexCreateAccounts::Off;
         self.session_delivery_router.take();
         if let Some(route) = self.provider_delivery_route.take() {
             route.shutdown_queue().await;

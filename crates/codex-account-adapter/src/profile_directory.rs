@@ -32,6 +32,19 @@ impl ProfileHomeSpec {
         self.root_dir.join("skills")
     }
 
+    /// Codex keeps either kind of login of an account in this one file.
+    pub fn has_login(&self) -> bool {
+        self.root_dir.join(LOGIN_FILE).exists()
+    }
+
+    /// A login changes only while no server runs that would keep the old one.
+    pub(crate) async fn refuse_running_server(&self) -> Result<(), Error> {
+        match tokio::net::UnixStream::connect(&self.socket_path).await {
+            Ok(_) => Err(Error::ServerRuns),
+            Err(_) => Ok(()),
+        }
+    }
+
     pub(crate) fn launch_roots(&self, default_codex_home: &Path) -> Result<Vec<PathBuf>, Error> {
         let root = std::path::absolute(self.skills_root())?;
         let ambient = default_codex_home
@@ -170,6 +183,14 @@ impl CodexHomeManager {
         ensure_private_directory(&self.state_root).map_err(not_private)
     }
 
+    /// The Codex home of an account. It exists once its account was prepared.
+    #[must_use]
+    pub fn profile_folder(&self, profile_id: AccountProfileId) -> PathBuf {
+        self.state_root
+            .join("harness-profiles")
+            .join(String::from(profile_id))
+    }
+
     fn paths(&self, profile: &AccountProfile) -> Result<ProfileHomeSpec, Error> {
         if profile.harness != AccountHarnessKind::Codex {
             return Err(invalid("wrong harness"));
@@ -180,10 +201,7 @@ impl CodexHomeManager {
         reject_parent_traversal(&self.default_codex_home)?;
         let profile_id = profile.profile_id;
         let socket_path = socket_path_for(&self.state_root, profile_id)?;
-        let root_dir = self
-            .state_root
-            .join("harness-profiles")
-            .join(String::from(profile_id));
+        let root_dir = self.profile_folder(profile_id);
         Ok(ProfileHomeSpec {
             profile_id,
             auth_method: profile.auth_method,

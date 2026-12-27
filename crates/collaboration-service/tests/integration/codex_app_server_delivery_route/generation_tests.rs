@@ -24,6 +24,7 @@ async fn stale_strict_generation_stops_before_evidence_or_native_io()
         service_id.clone(),
         EndpointDirectory::new(service_id),
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate,
             codex_home: std::path::PathBuf::from("/tmp"),
@@ -112,6 +113,7 @@ async fn exercise_prepared_push_route(
         service_id.clone(),
         EndpointDirectory::new(service_id.clone()),
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate: NativeGenerationGate::default(),
             codex_home: root.path().to_path_buf(),
@@ -184,6 +186,7 @@ async fn exercise_prepared_push_route(
         service_id.clone(),
         directory,
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate,
             codex_home: root.path().to_path_buf(),
@@ -544,6 +547,7 @@ async fn retiring_during_thread_read_returns_retryable_unavailable()
         service_id,
         directory,
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate: gate.clone(),
             codex_home: root.path().to_owned(),
@@ -649,6 +653,7 @@ async fn malformed_prepared_push_suffixes_stop_before_evidence_or_native_io()
         service_id.clone(),
         EndpointDirectory::new(service_id),
         NativeControlBackend {
+            account: None,
             endpoint: target.endpoint.clone(),
             gate,
             codex_home: root.path().to_owned(),

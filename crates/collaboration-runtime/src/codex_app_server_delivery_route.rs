@@ -297,7 +297,9 @@ impl CodexAppServerDeliveryRoute {
         let backend = match server.await {
             Ok(backend) => backend,
             // A message starts the server.
-            Err(CodexBackendRefusal::NotRunning) => return RoutePresence::Wakeable,
+            Err(CodexBackendRefusal::NotRunning | CodexBackendRefusal::Starting) => {
+                return RoutePresence::Wakeable;
+            }
             Err(refusal) => {
                 return RoutePresence::Unreachable {
                     reason: refusal.to_string(),
@@ -418,7 +420,9 @@ impl SessionDeliveryRoute for CodexAppServerDeliveryRoute {
                 Ok(backend) if backend.gate.acquire().is_ok() => NativeRouteClaim::holds(),
                 Ok(_) => unavailable(BACKEND_UNAVAILABLE.to_owned()),
                 // The delivery starts it.
-                Err(CodexBackendRefusal::NotRunning) => NativeRouteClaim::holds(),
+                Err(CodexBackendRefusal::NotRunning | CodexBackendRefusal::Starting) => {
+                    NativeRouteClaim::holds()
+                }
                 Err(refusal) => unavailable(refusal.to_string()),
             })
         })

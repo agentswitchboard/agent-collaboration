@@ -28,6 +28,23 @@ impl<
             .harness_pin(session)
             .await?
             .ok_or(ControllerError::OutsideScope)?;
+        self.check_live_turn_policy_on(request, session, pin, model_limit)
+            .await?;
+        Ok(pin)
+    }
+
+    /// The same check for a session whose account the caller already knows. A thread that a
+    /// person forked has no row, so no pin could be looked up for it.
+    pub async fn check_live_turn_policy_on(
+        &self,
+        request: &PoolRequest<'_>,
+        session: &SessionRef,
+        pin: AccountProfileId,
+        model_limit: switchboard_account_contracts::PinnedModelLimit<'_>,
+    ) -> Result<(), ControllerError> {
+        if session.machine_id != request.scope.machine_id || !request.authorized() {
+            return Err(ControllerError::OutsideScope);
+        }
         let profile = self
             .store
             .load_profile(pin)
@@ -75,7 +92,7 @@ impl<
         })?;
         if !switchboard_account_machines::pinned_model_credits_blocked(&candidate, now, model_limit)
         {
-            return Ok(pin);
+            return Ok(());
         }
         // Reuse fresh observations for headroom without probing the pin twice.
         let mut pool = vec![candidate.clone()];

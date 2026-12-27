@@ -4,6 +4,11 @@
 use super::*;
 use codex_router_host::{HarnessAccountsError, HostAccountAdapterRegistry};
 
+fn refused_by_the_pool<T>(result: Result<T, WorkerPoolError>) -> bool {
+    let wrong_provider = AdapterPortError::NotSupported.to_string();
+    result.is_err_and(|error| error.to_string().contains(&wrong_provider))
+}
+
 fn refused_as_wrong_provider<T>(result: Result<T, HarnessAccountsError>) -> bool {
     matches!(
         result,
@@ -16,31 +21,20 @@ fn refused_as_wrong_provider<T>(result: Result<T, HarnessAccountsError>) -> bool
 #[tokio::test]
 async fn a_codex_profile_never_pins_onto_a_claude_session_and_a_stray_pin_is_not_honoured() {
     let f = Fixture::new().await;
-    let runtime = f.runtime(Arc::new(Events::default())).await;
+    let runtime = f.accounts().await;
+    let codex = f.pool(&runtime);
     let store = runtime.controller().store();
     store.save_profile(&f.profile(3)).await.unwrap();
     let claude_session = f.record_on("claude-local", "claude-one", None).await;
     let sessions = [claude_session.clone()];
     let req = f.request(&sessions);
-    assert!(refused_as_wrong_provider(
-        runtime
-            .select_and_pin_codex_session(&req, &claude_session, None)
-            .await
-    ));
-    assert!(refused_as_wrong_provider(
-        runtime
-            .restore_pinned_codex_session(&req, &claude_session)
-            .await
-    ));
+    assert!(refused_by_the_pool(codex.create(&claude_session).await));
+    assert!(refused_by_the_pool(codex.load(&claude_session).await));
     assert_eq!(f.pins.pinned_profile(&claude_session).await.unwrap(), None);
     // The pin store only stores: a Codex profile written onto a Claude session by
     // any path is kept, and the account controller never honours it.
     f.pins.pin_if_absent(&claude_session, key(3)).await.unwrap();
-    assert!(refused_as_wrong_provider(
-        runtime
-            .restore_pinned_codex_session(&req, &claude_session)
-            .await
-    ));
+    assert!(refused_by_the_pool(codex.load(&claude_session).await));
     assert!(refused_as_wrong_provider(
         runtime.acquire_cache_warm_pin(&req, &claude_session).await
     ));

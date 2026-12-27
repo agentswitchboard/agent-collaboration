@@ -199,6 +199,11 @@ pub(crate) fn resolve_directory(explicit: Option<PathBuf>) -> Result<PathBuf, St
     })
     .map_err(|error| error.to_string())
 }
+/// A person sees why nothing happens yet. Standard output keeps the answer alone.
+pub(crate) fn say_why_it_waits(reason: &str) {
+    eprintln!("{reason}");
+}
+
 pub(crate) fn report_failure(kind: &str, message: &str, code: i32, machine_output: bool) -> i32 {
     if machine_output {
         let error = if code == 2 && matches!(kind, "invalidField" | "invalidUsage") {

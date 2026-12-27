@@ -41,6 +41,7 @@ pub(crate) struct HostCollaborationInputs {
 
 mod connector_relay_startup;
 mod managed_codex_composition;
+mod managed_codex_startup;
 mod message_startup;
 pub(crate) use message_startup::HostMessageStartup;
 #[cfg(test)]
@@ -178,6 +179,8 @@ pub enum CollaborationFailure {
     TailnetExposure(#[source] io::Error),
 }
 pub struct CollaborationRuntime {
+    /// The Codex servers of the managed accounts. This runtime stops them.
+    managed_codex: managed_codex_composition::CodexCreateAccounts,
     harness_accounts: Option<std::sync::Arc<crate::HarnessAccountsRuntime>>,
     pub(crate) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     clock: std::sync::Arc<dyn router_clock::RuntimeClock>,

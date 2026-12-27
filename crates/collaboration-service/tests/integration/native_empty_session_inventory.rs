@@ -75,6 +75,7 @@ async fn runtime_inventory_filters_unmaterialized_threads_and_keeps_rows_on_turn
     gate.activate(generation.clone(), backend_path.clone(), Some(schemas))
         .expect("activate app-server generation");
     let native_backend = NativeControlBackend {
+        account: None,
         endpoint: target.endpoint.clone(),
         gate,
         codex_home: temporary.path().to_owned(),

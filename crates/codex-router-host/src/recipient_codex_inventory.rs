@@ -81,7 +81,7 @@ impl CodexSessionInventory {
         let admission = match server.await {
             Ok(server) => server.gate.acquire(),
             // A stopped server has nothing loaded, so the catalogues are the whole answer.
-            Err(CodexBackendRefusal::NotRunning) => return stored,
+            Err(CodexBackendRefusal::NotRunning | CodexBackendRefusal::Starting) => return stored,
             Err(CodexBackendRefusal::Account(_) | CodexBackendRefusal::Unavailable) => {
                 return ThreadObservation::Incomplete;
             }
