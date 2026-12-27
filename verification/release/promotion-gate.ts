@@ -95,6 +95,7 @@ function checkRouterCoverage(assessment: Assessment, report: FeatureReport): voi
   } = assessment;
   const required = new Set<FeatureName>(changes.requiredRouterJourneys);
   if (
+    changes.router.commits.length > 0 ||
     changes.router.hasProductChanges ||
     changes.requiredSwitchboardFeatures.includes("approvals") ||
     changes.switchboardTouchesRouterCoupledPaths ||
@@ -212,9 +213,9 @@ function checkHost(
 function checkDistinctHosts(assessment: Assessment, secondary: ReportProvenance): void {
   const { input, reasons } = assessment;
   const primary = input.cloudflare.provenance;
-  if (secondary.targetOrigin === primary.targetOrigin)
+  if (new URL(secondary.targetOrigin).origin === new URL(primary.targetOrigin).origin)
     reasons.push("duplicateDualHostTargetOrigin");
-  if (secondary.centralOrigin === primary.centralOrigin)
+  if (new URL(secondary.centralOrigin).origin === new URL(primary.centralOrigin).origin)
     reasons.push("duplicateDualHostCentralOrigin");
   if (secondary.reportSha512 === primary.reportSha512)
     reasons.push("duplicateDualHostReportSha512");

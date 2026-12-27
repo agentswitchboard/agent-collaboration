@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { type CheckRow, type FeatureReport } from "../observations/features/report.ts";
 import { evaluatePromotion, type HostEvidence, type PromotionInput } from "./promotion-gate.ts";
+import { classifyChanges } from "./release-changes.ts";
 import {
   sha512,
   type ReportProvenance,
@@ -321,6 +322,62 @@ test("each reused origin or report independently refuses even optional parity ev
     "duplicateDualHostSwitchboardReportSha512",
   );
 });
+test("equivalent dual-host origins refuse despite trailing slashes or hostname case", (t) => {
+  const input = candidate();
+  input.changes.requiresDualHostStagingParity = true;
+  const selfHosted = proof(complete, allPeople, "self-hosted-tokio-node");
+  for (const [targetOrigin, centralOrigin] of [
+    ["https://staging.example/", "https://central.example/"],
+    ["https://STAGING.example", "https://CENTRAL.example"],
+  ] as const) {
+    selfHosted.provenance.targetOrigin = targetOrigin;
+    selfHosted.provenance.centralOrigin = centralOrigin;
+    verify(
+      t,
+      { ...input, selfHosted },
+      "duplicateDualHostTargetOrigin",
+      "duplicateDualHostCentralOrigin",
+    );
+  }
+});
+
+test("a release workflow commit alone requires all four Router baseline journeys", (t) => {
+  const input = candidate(proof([row("time", "Claude")]));
+  const changedPaths = [".github/workflows/release.yml"];
+  const changes = classifyChanges(
+    {
+      sinceSha: prod,
+      untilSha: router,
+      commits: [
+        {
+          commitSha: router,
+          subject: "Update the release workflow",
+          number: null,
+          metadata: null,
+          ticket: null,
+          journeysTouched: null,
+          changedPaths,
+          versionBumpOnly: [],
+        },
+      ],
+      changedPaths,
+      warnings: input.changes.warnings,
+    },
+    { sinceSha: prodWeb, untilSha: website, commits: [], changedPaths: [], warnings: [] },
+  );
+  assert.equal(changes.router.hasProductChanges, false);
+  assert.equal(changes.router.commits.length, 1);
+  assert.deepEqual(changes.requiredRouterJourneys, []);
+  verify(
+    t,
+    { ...input, changes },
+    "missingRouterJourney: tools",
+    "missingRouterJourney: sessions",
+    "missingRouterJourney: approvals",
+    "missingRouterJourney: upgrade",
+  );
+});
+
 test("website-only coupling still requires all baseline Router journeys", (t) => {
   for (const link of ["approvals", "person-link", "machine-login", "central-link"]) {
     const input = candidate(proof([row("time", "Claude")]));

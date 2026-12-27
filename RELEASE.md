@@ -312,7 +312,7 @@ First list what this release changes: every merged pull request since the versio
 
 | Run | When |
 | --- | --- |
-| tools, sessions, approvals, upgrade | every release with Router product changes, or Switchboard changes touching approvals, person-link, machine-login, or central-link |
+| tools, sessions, approvals, upgrade | every release |
 | time, board | when [VERIFICATION.md](VERIFICATION.md#which-features-to-check) names them for a change in this release |
 
 From the Router candidate root, use full production and candidate commit IDs.

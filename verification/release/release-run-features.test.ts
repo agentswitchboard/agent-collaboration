@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import type { FeatureReport } from "../observations/features/report.ts";
@@ -441,18 +441,11 @@ fn main() -> io::Result<()> {
 }
 `;
 
-// Model the signing runner's file replacement without using a developer credential.
-const signCopies = `#!/bin/sh
-set -eu
-test "$1" = --sign-only
-shift
-for file do
-  cp "$file" "$file.signed"
-  if [ "$(uname -s)" = Darwin ]; then
-    codesign --force --sign - --timestamp=none "$file.signed"
-  fi
-  mv -f "$file.signed" "$file"
-done
+const repoRoot = resolve(import.meta.dirname, "../..");
+const signingRunner = join(repoRoot, "scripts/cargo_debug_signing_runner.sh");
+const delegateSigning = `#!/usr/bin/env bash
+set -euo pipefail
+exec '${signingRunner.replaceAll("'", "'\\''")}' "$@"
 `;
 
 function fixtureCommit(cwd: string): string {
@@ -502,7 +495,9 @@ function cargoWorkspace(t: TestContext) {
     );
   }
   mkdirSync(join(dir, "scripts"));
-  writeFileSync(join(dir, "scripts/cargo_debug_signing_runner.sh"), signCopies, { mode: 0o700 });
+  writeFileSync(join(dir, "scripts/cargo_debug_signing_runner.sh"), delegateSigning, {
+    mode: 0o700,
+  });
   writeFileSync(join(dir, ".gitignore"), "/website/\n/target/\n/proof*/\n/*.json\n/live\n");
   checked("cargo generate-lockfile", runCommand(dir, "cargo", ["generate-lockfile", "--offline"]));
   writeFileSync(join(sw, "README.md"), "fixture");
