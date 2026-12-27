@@ -307,7 +307,7 @@ impl CollaborationRuntime {
             .map(|prepared| prepared.authority().clone());
         let collaboration_api =
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
-        let exposure_backend = collaboration_api.local_address();
+        let exposure = prepared_exposure.zip(collaboration_api.proxied_address());
         let mcp_selectors = collaboration_api.mcp_selectors();
         let mcp_tokens = std::sync::Arc::new(
             collaboration_service::SessionMcpTokenRegistry::with_stdio_token_dir(
@@ -778,13 +778,9 @@ impl CollaborationRuntime {
             collaboration_api,
             tailscale_exposure: None,
         };
-        if let Some(prepared) = prepared_exposure {
+        if let Some((prepared, backend)) = exposure {
             match prepared
-                .start(
-                    exposure_backend,
-                    &runtime.service_id,
-                    &runtime.service_epoch,
-                )
+                .start(backend, &runtime.service_id, &runtime.service_epoch)
                 .await
             {
                 Ok(exposure) => {

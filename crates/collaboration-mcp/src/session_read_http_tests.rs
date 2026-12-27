@@ -431,7 +431,6 @@ async fn daemon_session_accepts_only_ticket_posts_and_reader_close_and_cuts_off_
         &rig.config,
         CollaborationApiListener::LoopbackTcp {
             address,
-            proxy_authority: None,
             allow_switchboard_ticket: false,
         },
     );

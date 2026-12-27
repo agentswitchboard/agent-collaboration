@@ -5,8 +5,11 @@
 //! (the writes are planned in `tool_approval_writes`).
 use super::policy_evaluator::AdmissionRevisions;
 use super::sql_columns::{StoredRow, decode_all, decode_one, text_value};
-use central_link_protocol::mcp_control_plane_rpc::{McpCallerProvenance, McpToolApprovalCard};
-use central_storage::{SafeInteger, SqlValue, Statement, StoreFailure};
+use super::tool_approval_list_queries::list_tool_approvals_statement;
+use central_link_protocol::mcp_control_plane_rpc::{
+    ApprovalListFilter, McpCallerProvenance, McpToolApprovalCard,
+};
+use central_storage::{Statement, StoreFailure};
 use fleet_runtime_ports::CentralStore;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use serde::{Deserialize, Serialize};
@@ -455,31 +458,18 @@ pub(crate) async fn read_tool_approval(
     decode_one(&rows, "durable_action_approvals", decode_approval)
 }
 
-/// One page of a workspace's tool approvals after `after`, reading one ahead.
-/// Callers filter by who may see each (F-35) before answering.
+/// One scan batch of tool approvals, newest first, strictly before `cursor`
+/// when given, reading up to `batch_size` rows. Callers filter by who may see
+/// each (F-35) before answering.
 pub(crate) async fn read_tool_approval_page(
     host: &impl CentralStore,
     workspace: Option<&WorkspaceId>,
-    after: Option<&McpToolApprovalId>,
-    limit: u16,
+    filter: ApprovalListFilter,
+    cursor: Option<&McpToolApprovalId>,
+    batch_size: u16,
+    now: Timestamp,
 ) -> Result<Vec<ToolApprovalRow>, StoreFailure> {
-    let workspace = text_value(workspace.map_or("", WorkspaceId::as_str));
-    let read_limit = SqlValue::Integer(
-        SafeInteger::new(i64::from(limit) + 1)
-            .map_err(|_| corrupt("durable_action_approvals.page_limit"))?,
-    );
-    let rows = host
-        .read(Statement {
-            sql: select_tool_approvals!(
-                " AND (?='' OR a.workspace_id=?) AND a.approval_id>? ORDER BY a.approval_id LIMIT ?"
-            ),
-            args: vec![
-                workspace.clone(),
-                workspace,
-                text_value(after.map_or("", McpToolApprovalId::as_str)),
-                read_limit,
-            ],
-        })
-        .await?;
+    let statement = list_tool_approvals_statement(workspace, filter, cursor, batch_size, now)?;
+    let rows = host.read(statement).await?;
     decode_all(&rows, "durable_action_approvals", decode_approval)
 }

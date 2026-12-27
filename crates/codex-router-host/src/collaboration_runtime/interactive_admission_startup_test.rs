@@ -6,9 +6,9 @@
 //! Cursor chat no source knows is refused `unknownSession`. After `AdmitSession` over
 //! `host.sock`, both reach Central with their own bearer tokens: the Cursor chat's direct
 //! message is answered by Central, and its board read on `/mcp/workspace` lists the
-//! workspace it was admitted to. A bearerless call naming an admitted chat is refused
-//! `authenticationRequired`, a restarted runtime re-binds the tokens from disk, and
-//! re-admission still answers while the Central link is down.
+//! workspace it was admitted to. The same chat is answered without any header, as its own MCP
+//! client sends it, a restarted runtime re-binds the tokens from disk, and re-admission still
+//! answers while the Central link is down.
 
 use std::{path::Path, sync::Arc};
 
@@ -39,13 +39,13 @@ use crate::{
 };
 
 /// A Claude Code terminal chat: this Mac knows it from its live peer record.
-const CLAUDE_CHAT: &str = "claude-terminal-chat";
+pub(super) const CLAUDE_CHAT: &str = "claude-terminal-chat";
 /// A directly opened Cursor chat: no source on this Mac knows it.
 pub(super) const CURSOR_CHAT: &str = "direct-cursor-chat";
 /// After every flush mark the direct message below may need.
 const DUE: &str = "2030-03-17T19:00:00Z";
 
-fn admission_socket_root() -> tempfile::TempDir {
+pub(super) fn admission_socket_root() -> tempfile::TempDir {
     // Leave room for the enrolled Mac's /m/codex-native.sock in a long checkout.
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -125,7 +125,7 @@ pub(super) async fn start_runtime(
 
 /// Sends `AdmitSession` over the real `host.sock` while the lifecycle owner's own accept,
 /// connection and dispatch path answers it.
-async fn admit_over_operator_socket(
+pub(super) async fn admit_over_operator_socket(
     root: &Path,
     runtime: &CollaborationRuntime,
     session_id: &str,
@@ -212,7 +212,7 @@ pub(super) async fn wait_for_admission_token(root: &Path, session_id: &str) {
 /// D119 P1: a first admit over `host.sock` only raises the Mac owner's approval and
 /// writes no token; once the owner approves at Central, admitting with that approval
 /// id registers the chat.
-async fn admit_with_owner_approval(
+pub(super) async fn admit_with_owner_approval(
     central: &MachineLinkFixture,
     root: &Path,
     runtime: &CollaborationRuntime,
@@ -237,7 +237,7 @@ async fn admit_with_owner_approval(
     admitted(&admit_over_operator_socket(root, runtime, session_id, harness, id).await)
 }
 
-fn wake_to_self(caller: &str, machine: &workspace_ids::MachineId) -> WakeSendArguments {
+pub(super) fn wake_to_self(caller: &str, machine: &workspace_ids::MachineId) -> WakeSendArguments {
     serde_json::from_value(json!({
         "callerSessionId": caller,
         "target": {"machineId": machine, "sessionId": caller},
@@ -250,7 +250,11 @@ fn wake_to_self(caller: &str, machine: &workspace_ids::MachineId) -> WakeSendArg
     .unwrap()
 }
 
-fn message(caller: &str, to: &str, machine: &workspace_ids::MachineId) -> MessageSendArguments {
+pub(super) fn message(
+    caller: &str,
+    to: &str,
+    machine: &workspace_ids::MachineId,
+) -> MessageSendArguments {
     serde_json::from_value(json!({
         "callerSessionId": caller,
         "to": {"machineId": machine, "sessionId": to},
@@ -259,7 +263,7 @@ fn message(caller: &str, to: &str, machine: &workspace_ids::MachineId) -> Messag
     .unwrap()
 }
 
-fn cadence(
+pub(super) fn cadence(
     caller: &str,
 ) -> switchboard_coordination_ports::notice_tools::NoticeCadenceSetArguments {
     switchboard_coordination_ports::notice_tools::NoticeCadenceSetArguments {
@@ -273,17 +277,19 @@ fn schedules(caller: &str) -> ScheduleListArguments {
     serde_json::from_value(json!({"callerSessionId": caller})).unwrap()
 }
 
-/// A bearerless coordination call naming `caller`, over the model-facing listener.
-async fn bearerless_wake_list(runtime: &CollaborationRuntime, caller: &str) -> Value {
+/// One tool call to `path` on the model-facing listener without any `Authorization` header,
+/// as every chat its owner opened sends it.
+pub(super) async fn header_free_call(
+    runtime: &CollaborationRuntime,
+    path: &str,
+    tool: &str,
+    arguments: Value,
+) -> Value {
     let response = reqwest::Client::builder()
         .no_proxy()
         .build()
         .unwrap()
-        .post(format!(
-            "http://{}{}",
-            runtime.mcp_listen_address(),
-            collaboration_protocol::COORDINATION_MCP_PATH
-        ))
+        .post(format!("http://{}{path}", runtime.mcp_listen_address(),))
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", "2025-11-25")
@@ -292,7 +298,7 @@ async fn bearerless_wake_list(runtime: &CollaborationRuntime, caller: &str) -> V
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {"name": "wake_list", "arguments": {"callerSessionId": caller}},
+                "params": {"name": tool, "arguments": arguments},
             })
             .to_string(),
         )
@@ -303,6 +309,16 @@ async fn bearerless_wake_list(runtime: &CollaborationRuntime, caller: &str) -> V
         .await
         .unwrap();
     serde_json::from_slice(&response).unwrap()
+}
+
+async fn header_free_wake_list(runtime: &CollaborationRuntime, caller: &str) -> Value {
+    header_free_call(
+        runtime,
+        collaboration_protocol::COORDINATION_MCP_PATH,
+        "wake_list",
+        json!({"callerSessionId": caller}),
+    )
+    .await
 }
 
 /// Moves the one clock to each later flush mark until Central answers the direct message
@@ -523,10 +539,11 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
             "{chat} schedules: {listed:?}"
         );
     }
-    let impersonated = bearerless_wake_list(&runtime, CURSOR_CHAT).await;
-    assert!(
-        impersonated.to_string().contains("authenticationRequired"),
-        "{impersonated}"
+    let listed = header_free_wake_list(&runtime, CURSOR_CHAT).await;
+    assert_eq!(
+        listed.pointer("/result/structuredContent/kind"),
+        Some(&json!("returned")),
+        "{listed}"
     );
 
     // A restarted runtime re-binds the admitted chats' tokens from the Router root.
@@ -542,10 +559,11 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
         matches!(listed, ScheduleToolResult::Returned(_)),
         "after restart: {listed:?}"
     );
-    let impersonated = bearerless_wake_list(&runtime, CURSOR_CHAT).await;
-    assert!(
-        impersonated.to_string().contains("authenticationRequired"),
-        "after restart: {impersonated}"
+    let listed = header_free_wake_list(&runtime, CURSOR_CHAT).await;
+    assert_eq!(
+        listed.pointer("/result/structuredContent/kind"),
+        Some(&json!("returned")),
+        "after restart: {listed}"
     );
 
     // Re-admission confirms the stored credential without Central.
@@ -609,7 +627,7 @@ async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_conn
 
     // Restart with Central unreachable and the real `MessageSystem::start` (no fixture):
     // `current_local_enrollment()` stays `None` because no link ever connects, yet startup
-    // reads the durable Active enrollment, binds the stored token and enforces bearer auth.
+    // reads the durable Active enrollment, binds the stored token and believes the chat.
     let offline_startup = HostMessageStartup::new(root.clone(), root.clone())
         .with_session_key_custody_fixture(super::persisted_wake_startup::test_session_key_custody(
             root.join("secrets"),
@@ -623,10 +641,11 @@ async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_conn
     let offline_runtime =
         start_host_with_providers(&root, Some(offline_startup), clock.clone(), vec![cursor]).await;
 
-    let impersonated = bearerless_wake_list(&offline_runtime, CURSOR_CHAT).await;
-    assert!(
-        impersonated.to_string().contains("authenticationRequired"),
-        "cold offline startup must reload bearer requirement: {impersonated}"
+    let offline = header_free_wake_list(&offline_runtime, CURSOR_CHAT).await;
+    assert_eq!(
+        offline.pointer("/result/structuredContent/value/kind"),
+        Some(&json!("noCentralLink")),
+        "a cold offline startup knows the chat and says that only Central is missing: {offline}"
     );
     let confirmed = admitted(
         &admit_over_operator_socket(&root, &offline_runtime, CURSOR_CHAT, "cursor", None).await,

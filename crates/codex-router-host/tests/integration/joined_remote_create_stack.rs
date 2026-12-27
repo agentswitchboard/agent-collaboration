@@ -2,6 +2,10 @@
 //! for Goal #2 (Cross-Mac `CreateSession` over Central `CallMac`, #487), and for a live
 //! parent's approval tools and notices (`approvals/DEL-15`, V13 and V15).
 
+#[path = "joined_remote_create_stack/admitted_chat_refusal_cases.rs"]
+mod admitted_chat_refusal_cases;
+#[path = "joined_remote_create_stack/admitted_chat_session_tools_cases.rs"]
+mod admitted_chat_session_tools_cases;
 #[path = "joined_remote_create_stack/fixture.rs"]
 pub(super) mod fixture;
 #[path = "joined_remote_create_stack/fixture_admissions.rs"]

@@ -47,6 +47,7 @@ pub(super) const SEEDED_SESSION: &str = "v10-session";
 
 /// The tailnet node the Tailscale stand-in names.
 const TAILNET_NODE: &str = "node.example.ts.net";
+const SERVE_STATE_FILE: &str = "serve-state.json";
 
 /// The Tailscale CLI stand-in whose foreground Serve succeeds.
 const TAILSCALE_SERVE_AGENT: &str = concat!(
@@ -123,7 +124,7 @@ pub(super) struct V10Stack {
     tailscale: Option<TestTailscaleExposure>,
     /// The live agent's receipt file, when the stack runs one at `claude-local`.
     live_agent: Option<PathBuf>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 /// A private directory, owner-only, as the Host requires its roots.
@@ -411,7 +412,7 @@ impl V10Stack {
             Exposure::Tailscale => Some(TestTailscaleExposure::StandIn(
                 ChildCommandSpec::new(PathBuf::from("node"))
                     .with_arguments([TAILSCALE_SERVE_AGENT])
-                    .with_environment("TAILNET_TEST_STATE", root.path().join("serve-state.json")),
+                    .with_environment("TAILNET_TEST_STATE", root.path().join(SERVE_STATE_FILE)),
             )),
             Exposure::RealTailscale { https_port } => {
                 Some(TestTailscaleExposure::Real { https_port })
@@ -439,7 +440,7 @@ impl V10Stack {
                 StackSessions::SavedAndLiveAgent => Some(root.path().join("agent-receipt")),
                 _ => None,
             },
-            _root: root,
+            root,
         }
     }
 
@@ -620,13 +621,29 @@ impl V10Stack {
         }
     }
 
-    /// The same session endpoint reached as through Tailscale Serve, which forwards the
-    /// tailnet authority it serves.
+    /// The session endpoint reached as through Tailscale Serve: at the address the Host gave
+    /// the Serve stand-in, which is not the local listener's, under the tailnet authority
+    /// Serve forwards.
     pub(super) fn tailnet_reader(&self) -> DirectReader {
-        DirectReader::through_proxy(
-            format!("http://{}/mcp/session", self.mcp_bind),
-            &format!("{TAILNET_NODE}:{TEST_TAILSCALE_HTTPS_PORT}"),
-        )
+        let authority = format!("{TAILNET_NODE}:{TEST_TAILSCALE_HTTPS_PORT}");
+        let served: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(self.serve_state()).expect("Serve state"))
+                .expect("Serve state JSON");
+        let backend =
+            served["Foreground"]["fixture-serve"]["Web"][&authority]["Handlers"]["/"]["Proxy"]
+                .as_str()
+                .expect("the backend Serve forwards to");
+        assert_ne!(
+            backend,
+            format!("http://{}", self.mcp_bind),
+            "Serve must not forward to the listener local chats are believed on"
+        );
+        DirectReader::through_proxy(format!("{backend}/mcp/session"), &authority)
+    }
+
+    /// Where the Serve stand-in records what it serves.
+    fn serve_state(&self) -> PathBuf {
+        self.root.path().join(SERVE_STATE_FILE)
     }
 
     /// `extra` more workspaces this Mac serves with the owner a member of each, so the owner's
