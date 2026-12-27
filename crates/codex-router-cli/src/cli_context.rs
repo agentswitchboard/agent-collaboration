@@ -191,6 +191,7 @@ commands:
   enroll --organization <uuid> --sign-in <https-origin>  Enroll this Mac
   enrollment status             Show this Mac's stored enrollment
   doctor                        Diagnose local router setup
+  setup show|apply|undo         Router tools in Claude, Codex and Antigravity
   profile print                 Print the Codex profile snippet
 
 Collaboration: run agent-collaboration --help.

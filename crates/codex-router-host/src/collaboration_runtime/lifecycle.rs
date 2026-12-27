@@ -132,6 +132,7 @@ impl CollaborationRuntime {
         {
             failure.get_or_insert(io::Error::other("provider retention maintenance failed"));
         }
+        self.harness_setup.take();
         if let Some(task) = self.scratch_sweep.take()
             && task.await.is_err()
         {

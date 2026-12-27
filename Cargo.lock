@@ -1448,6 +1448,8 @@ dependencies = [
  "switchboard-account-controller",
  "switchboard-account-store",
  "switchboard-credentials-store",
+ "switchboard-harness-baseline",
+ "switchboard-harness-setup",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "switchboard-outbound-tls",
@@ -1628,6 +1630,7 @@ dependencies = [
  "switchboard-harness-baseline",
  "switchboard-harness-contracts",
  "switchboard-harness-controller",
+ "switchboard-harness-setup",
  "switchboard-harness-shared-mechanics",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
@@ -2209,6 +2212,7 @@ dependencies = [
  "switchboard-central-link",
  "switchboard-connector-relay",
  "switchboard-coordination-ports",
+ "switchboard-harness-baseline",
  "switchboard-message-system",
  "switchboard-outbound-tls",
  "switchboard-session-calls",
@@ -6847,6 +6851,28 @@ dependencies = [
  "tracing",
  "uuid",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-harness-setup"
+version = "0.1.258"
+dependencies = [
+ "axum",
+ "futures-util",
+ "hegeltest",
+ "jsonc-parser",
+ "reach-test-support",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "switchboard-harness-baseline",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

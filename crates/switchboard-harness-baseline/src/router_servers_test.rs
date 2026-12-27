@@ -88,3 +88,39 @@ fn only_a_session_servers_cache_folder_is_taken_for_ours() {
         assert!(!is_antigravity_mcp_cache(other), "{other}");
     }
 }
+
+/// Only an address that a Router on this Mac can have had is ever corrected.
+#[test]
+fn an_entry_under_a_plain_name_is_current_earlier_or_the_persons_own() {
+    let kind = |entry: Value| router().plain_server(RouterTools::Session, json_server_url(&entry));
+    assert_eq!(
+        kind(json!({"type": "http", "url": "http://127.0.0.1:28000/mcp/session"})),
+        PlainServer::Current
+    );
+    for earlier in [
+        "http://127.0.0.1:19742/mcp/session",
+        "http://localhost:28001/mcp/session",
+        "http://127.0.0.1:28000/mcp",
+        "http://[::1]:5/mcp/x",
+    ] {
+        assert_eq!(
+            kind(json!({"serverUrl": earlier})),
+            PlainServer::Earlier,
+            "{earlier}"
+        );
+    }
+    for persons in [
+        json!({"url": "https://127.0.0.1:28000/mcp/session"}),
+        json!({"url": "http://127.0.0.1:28000/mcpx"}),
+        json!({"url": "http://127.0.0.1:28000/v1"}),
+        json!({"url": "http://192.168.1.4:28000/mcp/session"}),
+        json!({"url": "http://127.0.0.1:x/mcp/session"}),
+        json!({"command": "x", "url": "http://127.0.0.1:28000/mcp/session"}),
+        json!({"url": "http://127.0.0.1:28000/mcp/session", "serverUrl": "http://127.0.0.1:28000/mcp/session"}),
+        json!({"url": 3}),
+        json!({}),
+        json!(null),
+    ] {
+        assert_eq!(kind(persons.clone()), PlainServer::Persons, "{persons}");
+    }
+}

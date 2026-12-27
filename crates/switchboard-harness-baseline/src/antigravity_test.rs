@@ -81,3 +81,32 @@ fn the_connectors_server_has_one_name() {
         "call_tool"
     ));
 }
+
+#[test]
+fn a_rule_of_ours_is_known_to_be_held_back_by_a_wider_or_a_narrower_one() {
+    let held = |rule: &str, ours: &str| {
+        antigravity_rule_is_restricted(&json!({"permissions": {"ask": [rule]}}), ours)
+    };
+    for (rule, ours) in [
+        ("command(codex-router)", "command(codex-router doctor)"),
+        ("command(*)", "command(codex-router doctor)"),
+        (
+            "command(agent-collaboration message)",
+            "command(agent-collaboration)",
+        ),
+        ("mcp(*)", "mcp(agent-router-session/*)"),
+        ("mcp(agent-router-session/x)", "mcp(agent-router-session/*)"),
+    ] {
+        assert!(held(rule, ours), "{rule} {ours}");
+    }
+    for (rule, ours) in [
+        ("command(codex)", "command(codex-router doctor)"),
+        ("mcp(other/*)", "mcp(agent-router-session/*)"),
+        (
+            "mcp(agent-router-session/*)",
+            "command(agent-collaboration)",
+        ),
+    ] {
+        assert!(!held(rule, ours), "{rule} {ours}");
+    }
+}

@@ -188,7 +188,15 @@ pub(super) async fn run_foreground_host(
     .with_harness_accounts_v2(harness_accounts_v2)
     .with_port_selection(ports.selection())
     .with_debug_port_isolation(isolated_debug)
-    .with_collaboration_directory(collaboration_directory, codex_home);
+    .with_collaboration_directory(collaboration_directory, codex_home.clone());
+    if let Some(home) = context
+        .env_var("HOME")
+        .filter(|_| launch_mode.keeps_personal_settings())
+    {
+        let settings = switchboard_harness_setup::PersonalSettings::in_home(PathBuf::from(home))
+            .with_codex_home(codex_home);
+        config = config.with_personal_settings(settings);
+    }
     if let Some(retention_days) = provider_operation_retention_days {
         config = config.with_provider_operation_retention_days(retention_days);
     }
@@ -246,6 +254,12 @@ impl HostLaunchMode {
         } else {
             Self::OwnerProduction
         }
+    }
+
+    /// Only the installed Router of this Mac's user changes that user's programs. A debug build
+    /// never does, not even in the installed Router's place.
+    const fn keeps_personal_settings(self) -> bool {
+        matches!(self, Self::OwnerProduction) && !cfg!(debug_assertions)
     }
 
     pub(super) const fn is_isolated(self) -> bool {

@@ -2,7 +2,7 @@
 
 use crate::{
     ALLOWED_COMMANDS, RouterTools,
-    settings_rules::{UnexpectedShape, add_allow_rules},
+    settings_rules::{UnexpectedShape, add_allow_rules, settings_rules},
 };
 use serde_json::{Map, Value};
 
@@ -12,16 +12,59 @@ fn command_rules() -> impl Iterator<Item = String> {
         .map(|words| format!("command({})", words.join(" ")))
 }
 
-/// For a chat that a person opens: the Router's servers under their plain names, and our
-/// commands.
+/// The rules for a chat that a person opens: the Router's servers under their plain names, and
+/// our commands.
+pub fn antigravity_chat_rules() -> impl Iterator<Item = String> {
+    RouterTools::ALL
+        .into_iter()
+        .map(|tools| format!("mcp({}/*)", tools.plain_server()))
+        .chain(command_rules())
+}
+
+/// Adds [`antigravity_chat_rules`] to `settings`.
 ///
 /// # Errors
 /// The settings keep their rules in a form that is not known here. They stay as they are.
 pub fn allow_in_antigravity_chat(settings: &mut Map<String, Value>) -> Result<(), UnexpectedShape> {
-    let servers = RouterTools::ALL
+    add_allow_rules(settings, antigravity_chat_rules())
+}
+
+/// The plain server at `url`, as Antigravity's settings have it.
+#[must_use]
+pub fn antigravity_server(url: &str) -> Value {
+    serde_json::json!({"serverUrl": url})
+}
+
+/// Whether a deny or ask rule in `settings` holds for all or a part of what `allowed`, one of
+/// [`antigravity_chat_rules`], allows.
+#[must_use]
+pub fn antigravity_rule_is_restricted(settings: &Value, allowed: &str) -> bool {
+    fn inner<'a>(rule: &'a str, kind: &str) -> Option<&'a str> {
+        rule.trim()
+            .strip_prefix(kind)?
+            .strip_prefix('(')?
+            .strip_suffix(')')
+    }
+    let restricts = |rule: &str| {
+        if let (Some(rule), Some(allowed)) = (inner(rule, "mcp"), inner(allowed, "mcp")) {
+            let server = allowed.trim_end_matches("/*");
+            return rule
+                .split('/')
+                .next()
+                .is_some_and(|name| name == "*" || name == server);
+        }
+        if let (Some(rule), Some(allowed)) = (inner(rule, "command"), inner(allowed, "command")) {
+            let starts = |start: &str, of: &str| {
+                of.strip_prefix(start)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+            };
+            return rule == "*" || starts(rule, allowed) || starts(allowed, rule);
+        }
+        false
+    };
+    ["deny", "ask"]
         .into_iter()
-        .map(|tools| format!("mcp({}/*)", tools.plain_server()));
-    add_allow_rules(settings, servers.chain(command_rules()))
+        .any(|list| settings_rules(settings, list).any(restricts))
 }
 
 /// For the sessions of a managed account: our commands alone. From the second session in one
@@ -48,9 +91,7 @@ pub fn antigravity_settings_restrict(settings: &Value, server: &str, tool: &str)
     let is_server = |name: &str| name == "*" || name == server || Some(name) == plain;
     ["deny", "ask"]
         .into_iter()
-        .filter_map(|list| settings.pointer("/permissions")?.get(list)?.as_array())
-        .flatten()
-        .filter_map(Value::as_str)
+        .flat_map(|list| settings_rules(settings, list))
         .filter_map(|rule| rule.trim().strip_prefix("mcp(")?.strip_suffix(')'))
         .any(|target| match target.split_once('/') {
             Some((name, tools)) => is_server(name) && (tools == "*" || tools == tool),

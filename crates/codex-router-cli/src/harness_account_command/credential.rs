@@ -44,7 +44,8 @@ impl Accounts {
             return Err(Error::OAuthCannotSeal);
         }
         let credential = read_credential().await?;
-        HarnessDefaultHomes::beside_codex_home(&self.default_home)?
+        self.default_homes()
+            .await?
             .seal_profile_credential(
                 std::path::absolute(&self.root)?,
                 &profile,

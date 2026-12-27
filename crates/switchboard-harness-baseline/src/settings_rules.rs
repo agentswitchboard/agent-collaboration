@@ -36,3 +36,14 @@ pub(crate) fn add_allow_rules(
     }
     Ok(())
 }
+
+/// The text rules of `list` (`allow`, `deny` or `ask`).
+pub fn settings_rules<'a>(settings: &'a Value, list: &str) -> impl Iterator<Item = &'a str> {
+    settings
+        .get("permissions")
+        .and_then(|permissions| permissions.get(list))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}

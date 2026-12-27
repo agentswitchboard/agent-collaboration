@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 86] = [
+const LAYER_POLICY: [(&str, &[&str]); 87] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -10,6 +10,7 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
     workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
     workspace_boundaries::CREDENTIAL_CUSTODY,
     workspace_boundaries::HARNESS_BASELINE,
+    workspace_boundaries::HARNESS_SETUP,
     workspace_boundaries::WORKSPACE_EXTENSIONS,
     workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
     workspace_boundaries::CLAUDE_ACCOUNT_ADAPTER,
@@ -604,6 +605,7 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
             "grok-account-adapter",
             "cursor-account-adapter",
             workspace_boundaries::HARNESS_BASELINE.0,
+            workspace_boundaries::HARNESS_SETUP.0,
             "switchboard-credential-custody",
             workspace_boundaries::WORKSPACE_EXTENSIONS.0,
             "switchboard-rex-delivery",
@@ -635,6 +637,9 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
     (
         "codex-router-cli",
         &[
+            // `setup` and `doctor` show and change our entries in the person's programs.
+            workspace_boundaries::HARNESS_BASELINE.0,
+            workspace_boundaries::HARNESS_SETUP.0,
             "switchboard-account-contracts",
             "switchboard-account-store",
             "switchboard-account-controller",

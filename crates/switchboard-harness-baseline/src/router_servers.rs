@@ -125,6 +125,64 @@ impl RouterEndpoints {
     }
 }
 
+/// What stands under one of the plain names in a person's settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlainServer {
+    /// It leads to the running Router.
+    Current,
+    /// It leads to this Mac's Router at an earlier port or path.
+    Earlier,
+    /// The person's own: another machine, or a command. It is never changed.
+    Persons,
+}
+
+impl RouterEndpoints {
+    /// What an entry with only the address `url` is. `None` is an entry without one.
+    #[must_use]
+    pub fn plain_server(&self, tools: RouterTools, url: Option<&str>) -> PlainServer {
+        match url {
+            Some(url) if self.serves(url) && path_of(url) == path_of(self.url(tools)) => {
+                PlainServer::Current
+            }
+            Some(url) if is_router_address_of_this_mac(url) => PlainServer::Earlier,
+            Some(_) | None => PlainServer::Persons,
+        }
+    }
+}
+
+fn path_of(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    rest.find('/').and_then(|at| rest.get(at..))
+}
+
+/// A Router on this Mac serves its tools below `/mcp` on a loopback address.
+pub(crate) fn is_router_address_of_this_mac(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    port.parse::<u16>().is_ok()
+        && (host == "localhost" || host == "127.0.0.1" || host == "[::1]")
+        && (path == "/mcp" || path.starts_with("/mcp/"))
+}
+
+/// The address of an entry in Claude's or Antigravity's JSON settings that has nothing but an
+/// address as its target.
+#[must_use]
+pub fn json_server_url(entry: &Value) -> Option<&str> {
+    if entry.get("command").is_some() {
+        return None;
+    }
+    let mut urls = ["url", "serverUrl", "httpUrl"]
+        .into_iter()
+        .filter_map(|key| entry.get(key));
+    let url = urls.next()?.as_str();
+    urls.next().is_none().then_some(url).flatten()
+}
+
 /// Every address or argument by which a server's JSON settings can name its target.
 fn targets(entry: &Value) -> impl Iterator<Item = &str> {
     ["url", "serverUrl", "httpUrl"]

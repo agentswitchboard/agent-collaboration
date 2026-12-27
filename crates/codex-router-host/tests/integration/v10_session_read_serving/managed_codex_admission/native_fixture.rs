@@ -239,7 +239,9 @@ fn assert_stdio_token(params: &Value, service: &Path) {
         .pointer("/config/mcp_servers")
         .and_then(Value::as_object)
         .expect("Router stdio MCP servers");
-    assert_eq!(servers.len(), 3);
+    // The person's own settings can have the plain set, which this thread has switched off.
+    let has_plain_set = servers.contains_key("agent-router-session");
+    assert_eq!(servers.len(), if has_plain_set { 6 } else { 3 });
     let tokens = service
         .join("mcp-tokens")
         .canonicalize()
@@ -252,8 +254,10 @@ fn assert_stdio_token(params: &Value, service: &Path) {
     ] {
         let server = servers.get(name).expect("Router MCP server");
         assert_eq!(server["command"], "/bin/sh");
-        // The shared server is the person's own: its thread gets these three words and no more.
-        assert_eq!(server.as_object().map(serde_json::Map::len), Some(3));
+        // Without the plain set a thread gets these three words and no more.
+        if !has_plain_set {
+            assert_eq!(server.as_object().map(serde_json::Map::len), Some(3));
+        }
         assert_eq!(server["env"], json!({}));
         let args = server["args"].as_array().expect("bridge arguments");
         let [command, url_flag, url, token_flag, path] = args.as_slice() else {

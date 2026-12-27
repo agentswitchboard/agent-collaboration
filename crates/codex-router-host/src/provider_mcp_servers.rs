@@ -66,7 +66,8 @@ const fn endpoint_of(tools: RouterTools) -> McpEndpoint {
 }
 
 /// Where the Router that listens at `address` serves its own tools.
-pub(crate) fn router_endpoints(address: SocketAddr) -> RouterEndpoints {
+#[must_use]
+pub fn router_endpoints(address: SocketAddr) -> RouterEndpoints {
     RouterEndpoints::at(address, |tools| endpoint_of(tools).path())
 }
 

@@ -43,7 +43,8 @@ pub(crate) const DOCTOR_HELP: &str = "\
 Usage: codex-router doctor [--router-root <path>] [--json]
 
 Diagnose local Router setup: version, router root permissions, Host status,
-enrollment metadata, settings.jsonc, and configured provider binaries.
+enrollment metadata, settings.jsonc, configured provider binaries, and the
+Router's tools in Claude, Codex and Antigravity. It changes nothing.
 ";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -92,6 +93,8 @@ pub(crate) struct LocalDoctorReport {
     pub enrollment: EnrollmentDoctorReport,
     pub settings: SettingsDoctorReport,
     pub providers: Vec<ProviderBinaryReport>,
+    /// Our tools and rules in the person's own programs.
+    pub programs: Vec<switchboard_harness_setup::ProgramReport>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -204,6 +207,9 @@ pub(crate) async fn collect_doctor_report(
     let enrollment = inspect_enrollment(router_root).await;
     let (settings, entries) = inspect_settings(router_root);
     let providers = inspect_providers(&entries, context.env_var("PATH"));
+    let router = endpoints_of(&host);
+    let clock = std::sync::Arc::new(router_clock::SystemRuntimeClock::default());
+    let programs = crate::setup_command::program_reports(context, router.as_ref(), clock).await;
     LocalDoctorReport {
         version: env!("CARGO_PKG_VERSION"),
         router_root: root_report,
@@ -211,6 +217,7 @@ pub(crate) async fn collect_doctor_report(
         enrollment,
         settings,
         providers,
+        programs,
     }
 }
 
@@ -240,6 +247,31 @@ fn inspect_router_root(router_root: &Path) -> RouterRootReport {
         permissions_octal,
         private_permissions,
     }
+}
+
+/// Where the running Router serves its tools.
+fn endpoints_of(host: &HostDoctorReport) -> Option<switchboard_harness_baseline::RouterEndpoints> {
+    let HostDoctorReport::Running {
+        mcp_port: Some(port),
+        ..
+    } = host
+    else {
+        return None;
+    };
+    // The system chose a port that this report does not know.
+    if *port == 0 {
+        return None;
+    }
+    Some(codex_router_host::router_endpoints(
+        ([127, 0, 0, 1], *port).into(),
+    ))
+}
+
+/// Asks the Router of `router_root` where it serves its tools. `None` when none runs.
+pub(crate) async fn running_router_endpoints(
+    router_root: &Path,
+) -> Option<switchboard_harness_baseline::RouterEndpoints> {
+    endpoints_of(&inspect_host_status(router_root).await)
 }
 
 async fn inspect_host_status(router_root: &Path) -> HostDoctorReport {

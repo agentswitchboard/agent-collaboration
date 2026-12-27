@@ -22,6 +22,7 @@ pub(crate) struct ClaudeProgram {
 pub(crate) async fn qualified(
     launch: ExternalProviderLaunch,
     clock: &dyn router_clock::RuntimeClock,
+    personal: Option<&switchboard_harness_setup::PersonalSettings>,
 ) -> (ExternalProviderLaunch, Arc<dyn ProviderBehavior>) {
     let prepared =
         acp_provider_adapters::prepare_claude_launch(launch, |budget| clock.sleep_for(budget))
@@ -34,7 +35,11 @@ pub(crate) async fn qualified(
         ),
         Err(reason) => tracing::debug!(?reason, "Claude skill metadata launch is unqualified"),
     }
-    let behavior = acp_provider_adapters::ClaudeAcpBehavior::new(prepared.skill_source);
+    let mut behavior = acp_provider_adapters::ClaudeAcpBehavior::new(prepared.skill_source);
+    if let Some(personal) = personal.cloned() {
+        behavior =
+            behavior.beside(move || switchboard_harness_setup::plain_claude_servers(&personal));
+    }
     (prepared.launch, Arc::new(behavior))
 }
 
@@ -78,7 +83,8 @@ impl AccountProgram for ClaudeProgram {
             let mut launch = template.launch.clone();
             crate::apply_claude_launch_spec(&mut launch, spec)
                 .map_err(|error| error.to_string())?;
-            Ok(qualified(launch, template.clock.as_ref()).await)
+            // An account's own settings have no server of the Router's.
+            Ok(qualified(launch, template.clock.as_ref(), None).await)
         })
     }
     fn epoch(spec: &ClaudeLaunchSpec) -> DoorEpoch {
@@ -101,17 +107,23 @@ impl AccountProgram for ClaudeProgram {
 pub(crate) fn older_claude_sessions(
     template: &WorkerTemplate,
     launch: Result<ExternalProviderLaunch, String>,
+    personal: Option<&switchboard_harness_setup::PersonalSettings>,
 ) -> OlderSessionsBoot {
     OlderSessionsBoot::Claude(launch.map(|launch| {
         let template = WorkerTemplate {
             launch,
             ..template.clone()
         };
+        let personal = personal.cloned();
         let start: OlderStart = Arc::new(move |identity| {
-            let template = template.clone();
+            let (template, personal) = (template.clone(), personal.clone());
             Box::pin(async move {
-                let (launch, behavior) =
-                    qualified(template.launch.clone(), template.clock.as_ref()).await;
+                let (launch, behavior) = qualified(
+                    template.launch.clone(),
+                    template.clock.as_ref(),
+                    personal.as_ref(),
+                )
+                .await;
                 let wait = StartWait::AtMost(INITIALIZE_TIMEOUT);
                 Ok(template
                     .run(launch, behavior, wait)

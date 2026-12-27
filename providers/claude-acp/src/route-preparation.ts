@@ -109,6 +109,29 @@ function withWorkRootLayer(
   };
 }
 
+// The servers of the person's settings that this session has under another name. Claude
+// does not connect to a denied server.
+function deniedServers(metadata: Record<string, unknown>): string[] | "malformed" {
+  const router =
+    metadata.codexRouter === undefined ? undefined : publicRecord(metadata.codexRouter);
+  if (router?.deniedServers === undefined) return [];
+  const parsed = z.array(z.string()).safeParse(router.deniedServers);
+  return parsed.success ? parsed.data : "malformed";
+}
+
+function withoutServers(
+  settings: Record<string, unknown>,
+  names: readonly string[],
+): Record<string, unknown> | undefined {
+  if (names.length === 0) return settings;
+  const denied = settings.deniedMcpServers ?? [];
+  if (!Array.isArray(denied)) return undefined;
+  return {
+    ...settings,
+    deniedMcpServers: [...denied, ...names.map((serverName) => ({ serverName }))],
+  };
+}
+
 function publicEnvironment(value: unknown): Record<string, string | undefined> | undefined {
   if (value === undefined) return {};
   const parsed = environmentSchema.safeParse(value);
@@ -157,10 +180,13 @@ export function prepareClaudeRoute({
       : {}),
   };
   const layer = workRootLayer(metadata);
-  if (layer === "malformed") return { kind: "unsupported", reason: "MalformedMetadata" };
+  const denied = deniedServers(metadata);
+  if (layer === "malformed" || denied === "malformed")
+    return { kind: "unsupported", reason: "MalformedMetadata" };
   const callerSettings = options.settings == null ? fallback : publicRecord(options.settings);
-  const settings =
+  const layered =
     callerSettings === undefined ? undefined : withWorkRootLayer(callerSettings, layer);
+  const settings = layered === undefined ? undefined : withoutServers(layered, denied);
   const environment = publicEnvironment(options.env);
   const settingsEnvironment = settings === undefined ? undefined : publicEnvironment(settings.env);
   if (settings === undefined || environment === undefined || settingsEnvironment === undefined)

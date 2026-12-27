@@ -284,6 +284,12 @@ pub(super) const CREDENTIAL_CUSTODY: (&str, &[&str]) = (
 /// Our servers, commands and rules in the programs' settings: data and pure functions.
 pub(super) const HARNESS_BASELINE: (&str, &[&str]) = ("switchboard-harness-baseline", &[]);
 
+/// Writes that baseline into the person's own programs. It knows no account and no Router part.
+pub(super) const HARNESS_SETUP: (&str, &[&str]) = (
+    "switchboard-harness-setup",
+    &[HARNESS_BASELINE.0, "router-clock"],
+);
+
 /// The synced skills and the workspace plugins of this Mac. It holds no secret.
 pub(super) const WORKSPACE_EXTENSIONS: (&str, &[&str]) = (
     "switchboard-workspace-extensions",
@@ -380,8 +386,9 @@ pub(super) use checks::{
     check_harness_layers, is_effectful,
 };
 
-const ACCOUNT_LAYERS: [(&str, &[&str]); 13] = [
+const ACCOUNT_LAYERS: [(&str, &[&str]); 14] = [
     HARNESS_BASELINE,
+    HARNESS_SETUP,
     GROK_ACCOUNT_ADAPTER,
     CURSOR_ACCOUNT_ADAPTER,
     CREDENTIAL_CUSTODY,

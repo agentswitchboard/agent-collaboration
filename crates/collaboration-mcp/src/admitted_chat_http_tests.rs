@@ -129,3 +129,60 @@ async fn a_chat_that_is_only_marked_for_admission_is_told_how_to_join() {
     }
     api.stop().await;
 }
+
+/// Where a program shows both sets of our tools, a session that the Router started can call
+/// the one without its token. It is told which server to use.
+#[tokio::test]
+async fn a_session_of_the_routers_is_told_which_server_sends_its_token() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let session = chat();
+    let _token = registry.mint_bound(session.clone(), None).expect("token");
+    let mut config = api_config(test_identity().build(), directory.path());
+    config.mcp_token_authenticator = Some(registry);
+    let api = ServedApi::tcp(&config).await;
+    let named = json!({"callerSessionId": session.session_id});
+    for (endpoint, tool, arguments, server) in [
+        (
+            McpEndpoint::Coordination,
+            "message_inbox",
+            named.clone(),
+            "router-coordination",
+        ),
+        (
+            McpEndpoint::Coordination,
+            "approval_list",
+            named.clone(),
+            "router-coordination",
+        ),
+        (
+            McpEndpoint::Workspace,
+            "workspace_list",
+            named,
+            "router-workspace",
+        ),
+        (
+            McpEndpoint::Session,
+            "conversation_settings_accept",
+            json!({"target": session, "actor": session}),
+            "router-session",
+        ),
+    ] {
+        let (_, body) = api
+            .post_to(
+                endpoint,
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": tool, "arguments": arguments}}),
+            )
+            .await;
+        let refusal = &body["result"]["structuredContent"];
+        assert_eq!(refusal["kind"], "authenticationRequired", "{tool}: {body}");
+        assert_eq!(refusal["effect"], "none");
+        let message = refusal["message"].as_str().expect("message");
+        assert!(
+            message.ends_with(&format!("Use the same tool of `{server}`.")),
+            "{tool}: {message}"
+        );
+    }
+    api.stop().await;
+}

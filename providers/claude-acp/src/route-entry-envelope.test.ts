@@ -463,6 +463,33 @@ await test("shipped Router work-root layer keeps the model-config fallback when 
     });
 });
 
+await test("shipped Router names the servers that a session stands in for, beside the person's own denials", async (): Promise<void> => {
+  const deniedServers = ["agent-router-session", "agent-router-workspace"];
+  const ours = deniedServers.map((serverName) => ({ serverName }));
+  const theirs = { serverUrl: "https://example.com/*" };
+  const params = {
+    sessionId: "fixture",
+    _meta: {
+      claudeCode: { options: { settings: { deniedMcpServers: [theirs] } } },
+      codexRouter: { ...routerLayer, deniedServers },
+    },
+  };
+  const row = await runEntry(params, lifecycleMethods);
+  assert.equal(row.calls.length, 3);
+  for (const call of row.calls) {
+    assert.deepEqual(optionsFor(call.params).settings, {
+      ...routerLayer.workRootSettings,
+      deniedMcpServers: [theirs, ...ours],
+      ...defaultSettings,
+    });
+    assert.equal(recordSchema.parse(call.params._meta).codexRouter, undefined);
+  }
+  for (const malformed of ["agent-router-session", [1]]) {
+    const refused = { sessionId: "fixture", _meta: { codexRouter: { deniedServers: malformed } } };
+    assert.deepEqual((await runEntry(refused, lifecycleMethods)).calls, []);
+  }
+});
+
 await test("shipped malformed Router work-root layer refuses without delegation", async (): Promise<void> => {
   for (const codexRouter of [
     [],

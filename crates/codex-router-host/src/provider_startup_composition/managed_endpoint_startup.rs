@@ -128,7 +128,7 @@ pub(super) async fn open_managed_endpoint(
         );
         let boot = ManagedEndpointBoot {
             harness: AccountHarnessKind::Claude,
-            older: older_claude_sessions(&template, older),
+            older: older_claude_sessions(&template, older, binding.personal_settings.as_ref()),
             clock: clock.clone(),
             accounts: Arc::new(ManagedHarnessAccounts::new(
                 accounts.clone(),
@@ -241,7 +241,7 @@ async fn signed_out(
             &ambient,
         )
         .map_err(|error| error.to_string())?;
-        return Ok(qualified(launch, template.clock.as_ref()).await);
+        return Ok(qualified(launch, template.clock.as_ref(), None).await);
     }
     let signed_out =
         antigravity_account_adapter::signed_out_launch(home.path(), &launch.environment, &ambient)

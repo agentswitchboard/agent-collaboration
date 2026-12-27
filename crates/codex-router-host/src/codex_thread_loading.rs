@@ -5,7 +5,8 @@ use collaboration_protocol::SessionRef;
 use collaboration_runtime::NativeControlBackend;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
-use std::io;
+use std::{io, path::Path};
+use switchboard_harness_baseline::RouterTools;
 
 /// The Router's own tool servers, as Codex's configuration names them. A session that this
 /// Router did not create has no credential for them, and gets none.
@@ -14,6 +15,30 @@ pub(crate) trait RouterToolsOfThread: Send + Sync {
         &'a self,
         session: &'a SessionRef,
     ) -> BoxFuture<'a, io::Result<Map<String, Value>>>;
+}
+
+/// What a thread with the session set needs besides it, on a server with its configuration in
+/// `codex_home`: the plain set of that configuration is off, and the Router's own tools run
+/// without a question unless the person holds them back. `has` tells which servers the thread
+/// is given. Nothing for a configuration without the plain set, and for one that cannot be
+/// read: Codex says that itself.
+pub(crate) async fn thread_server_settings(
+    codex_home: &Path,
+    has: impl Fn(&str) -> bool,
+) -> Map<String, Value> {
+    let configuration = tokio::fs::read_to_string(codex_home.join("config.toml")).await;
+    let configuration: toml::Table = configuration
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_default();
+    let mut settings = switchboard_harness_baseline::codex_thread_servers(&configuration);
+    for tools in RouterTools::ALL {
+        if !has(tools.session_server()) {
+            settings.remove(tools.session_server());
+            settings.remove(tools.plain_server());
+        }
+    }
+    settings
 }
 
 /// Load the thread unless its server has it. A loaded one keeps the tools it was given.
@@ -52,6 +77,19 @@ pub(crate) async fn load_thread(
             format!("the Router's tools for this session are not ready: {error}")
         })?,
     };
+    let mut tools = tools;
+    if !tools.is_empty() {
+        let settings =
+            thread_server_settings(&backend.codex_home, |name| tools.contains_key(name)).await;
+        for (name, added) in settings {
+            let server = tools
+                .entry(name)
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let (Value::Object(server), Value::Object(added)) = (server, added) {
+                server.extend(added);
+            }
+        }
+    }
     let mut load = json!({"threadId":thread});
     if !tools.is_empty()
         && let Some(load) = load.as_object_mut()

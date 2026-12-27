@@ -204,8 +204,12 @@ pub enum CliError {
     #[error(transparent)]
     Doctor(#[from] crate::doctor_command::DoctorCommandError),
 
-    /// Doctor command uses the process's existing Tokio runtime.
-    #[error("doctor command requires native async dispatch")]
+    /// `codex-router setup` failed.
+    #[error(transparent)]
+    Setup(#[from] crate::setup_command::SetupCommandError),
+
+    /// Doctor and setup use the process's existing Tokio runtime.
+    #[error("this command requires native async dispatch")]
     DoctorRequiresAsyncDispatch,
 
     /// Loopback bind failed.

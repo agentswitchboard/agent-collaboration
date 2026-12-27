@@ -14,6 +14,8 @@ pub(super) struct CollaborationLifecycle {
     codex_home: PathBuf,
     peer_registry_directory: Option<PathBuf>,
     antigravity_conversations_directory: Option<PathBuf>,
+    /// The person's own programs, with the Router's folder that remembers what was added there.
+    personal_settings: Option<(PathBuf, switchboard_harness_setup::PersonalSettings)>,
     backend_socket: PathBuf,
     mcp_bind: std::net::SocketAddr,
     mcp_stdio_bridge: Option<crate::McpStdioBridge>,
@@ -53,7 +55,12 @@ impl CollaborationLifecycle {
         let router_secret_root = config.coordination_paths().router_secret_root();
         let external_provider_startups =
             crate::claude_provider_launch_environment::provider_launches_for_accounts_mode(
-                config.external_provider_startups().to_vec(),
+                config
+                    .external_provider_startups()
+                    .iter()
+                    .cloned()
+                    .map(|startup| startup.with_personal_settings(config.personal_settings()))
+                    .collect(),
                 config.harness_accounts_v2(),
                 config.router_endpoint(),
                 router_secret_root.as_deref(),
@@ -91,6 +98,11 @@ impl CollaborationLifecycle {
             antigravity_conversations_directory: config
                 .collaboration_antigravity_conversations_directory()
                 .map(PathBuf::from),
+            personal_settings: config
+                .coordination_paths()
+                .router_root()
+                .map(PathBuf::from)
+                .zip(config.personal_settings().cloned()),
             backend_socket: config.app_server_socket().to_owned(),
             mcp_bind: config.mcp_bind(),
             mcp_stdio_bridge: config.mcp_stdio_bridge.clone(),
@@ -211,6 +223,11 @@ impl CollaborationLifecycle {
                 std::sync::Arc::new(crate::LoggedScratchSweepEvents),
             ) {
                 tracing::warn!(%error, "scratch sweep not started; folders are kept");
+            }
+            if let Some((root, settings)) = self.personal_settings.clone() {
+                let clock: Arc<dyn router_clock::RuntimeClock> = self.clock.clone();
+                let claude = crate::claude_servers_of(&settings, clock);
+                runtime.start_harness_setup(root, settings, claude);
             }
             self.runtime = Some(runtime);
             self.schema_digest = digest;

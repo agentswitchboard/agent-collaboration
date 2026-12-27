@@ -212,8 +212,12 @@ pub(crate) async fn compose_provider_startup(
                         Arc::new(acp_provider_adapters::AntigravityAcpBehavior::default())
                     }
                     ProviderKind::ClaudeCode => {
-                        let (prepared, behavior) =
-                            crate::claude_managed_workers::qualified(launch, clock.as_ref()).await;
+                        let (prepared, behavior) = crate::claude_managed_workers::qualified(
+                            launch,
+                            clock.as_ref(),
+                            binding.personal_settings.as_ref(),
+                        )
+                        .await;
                         launch = prepared;
                         behavior
                     }

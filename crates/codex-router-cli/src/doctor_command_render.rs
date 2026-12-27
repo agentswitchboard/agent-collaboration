@@ -126,6 +126,10 @@ pub(super) fn write_text_report(
         }
         write_provider_version(stdout, provider)?;
     }
+    if !report.programs.is_empty() {
+        writeln!(stdout, "programs:")?;
+        crate::setup_command::write_reports(stdout, "  ", &report.programs)?;
+    }
     Ok(())
 }
 

@@ -2,7 +2,9 @@
 use crate::ClaudeAdapterError as Error;
 use serde_json::{Map, Value};
 use std::{fs, io::ErrorKind, path::Path};
-use switchboard_harness_baseline::{RouterEndpoints, allow_in_claude, drop_router_servers};
+use switchboard_harness_baseline::{
+    RouterEndpoints, allow_in_claude, drop_router_servers, restrict_session_servers_in_claude,
+};
 use switchboard_workspace_extensions::skill_projection::{link_if_present, write_if_changed};
 
 type JsonObject = Map<String, Value>;
@@ -41,6 +43,7 @@ fn sync_settings(user: &Path, config: &Path) -> Result<(), Error> {
     if let Err(error) = allow_in_claude(&mut settings) {
         tracing::warn!(%error, "Claude asks before it uses the Router's tools in this profile");
     }
+    restrict_session_servers_in_claude(&mut settings);
     publish_object(&path, &settings)
 }
 

@@ -594,3 +594,74 @@ async fn doctor_reports_permissions_settings_enrollment_and_running_host() {
         SettingsStatus::Invalid { .. }
     ));
 }
+
+/// Everything below `folder`, with its content.
+fn everything_in(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.insert(path.clone(), Vec::new());
+                folders.push(path);
+            } else {
+                found.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_reads_the_programs_of_a_home_that_nobody_may_write() {
+    use std::os::unix::fs::PermissionsExt;
+    // Arrange
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    for (name, text) in [
+        (
+            ".claude.json",
+            r#"{"mcpServers":{"agent-router-session":{"command":"my-own"}},"private":"secret-canary"}"#,
+        ),
+        (
+            ".claude/settings.json",
+            r#"{"permissions":{"deny":["mcp__agent-router-workspace"]}}"#,
+        ),
+        (".codex/config.toml", "model = [\n"),
+    ] {
+        fs::create_dir_all(home.join(name).parent().unwrap()).unwrap();
+        fs::write(home.join(name), text).unwrap();
+    }
+    let before = everything_in(&home);
+    let set_mode = |folder: u32| {
+        for path in before.keys().rev().chain([&home]) {
+            let mode = if path.is_dir() { folder } else { 0o400 };
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set_mode(0o500);
+    let context = CliContext::new(vec![("HOME".to_owned(), home.display().to_string())]);
+
+    // Act
+    let report = collect_doctor_report(&temp.path().join("router"), &context).await;
+
+    // Assert
+    let after = everything_in(&home);
+    set_mode(0o700);
+    assert_eq!(after, before);
+    let mut text = Vec::new();
+    render::write_text_report(&mut text, &report).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    for line in [
+        "agent-router-session: is a server of your own, so ours are left out",
+        "mcp__agent-router-workspace__*: held back by your own settings",
+        "Antigravity: not used on this Mac",
+        "config.toml",
+    ] {
+        assert!(text.contains(line), "`{line}` in {text}");
+    }
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!text.contains("secret-canary") && !json.contains("secret-canary"));
+}

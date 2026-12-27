@@ -40,6 +40,8 @@ pub(crate) struct HostCollaborationInputs {
 }
 
 mod connector_relay_startup;
+mod harness_setup_startup;
+pub use harness_setup_startup::claude_servers_of;
 mod managed_codex_composition;
 mod managed_codex_startup;
 mod message_startup;
@@ -81,6 +83,9 @@ pub struct ExternalProviderLaunchBinding {
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
+    /// The person's own settings, when sessions of this agent run on them. A session that
+    /// gets the Router's tools switches the same ones of the person's settings off.
+    pub personal_settings: Option<switchboard_harness_setup::PersonalSettings>,
 }
 impl ExternalProviderLaunchBinding {
     /// Sessions of an agent without HTTP MCP reach the Router's MCP
@@ -148,6 +153,7 @@ impl ExternalProviderLaunchBinding {
             cache_warm: None,
             work_roots: Vec::new(),
             mcp_stdio_bridge: None,
+            personal_settings: None,
         })
     }
 
@@ -211,6 +217,8 @@ pub struct CollaborationRuntime {
     /// Scratch scopes with a Codex session open in this Host.
     open_scratch_scopes: std::sync::Arc<collaboration_runtime::OpenScratchScopes>,
     scratch_sweep: Option<tokio::task::JoinHandle<()>>,
+    /// Ends with the runtime, wherever it is: each file is changed whole or not at all.
+    harness_setup: Option<tokio_util::task::AbortOnDropHandle<()>>,
     directory: PathBuf,
     /// The native schema bundle the Host started with, published as the manifest's
     /// `nativeSchemaDigest`.

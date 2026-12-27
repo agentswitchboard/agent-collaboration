@@ -71,6 +71,7 @@ pub struct HostConfig {
     collaboration_codex_home: Option<PathBuf>,
     collaboration_peer_registry_directory: Option<PathBuf>,
     collaboration_antigravity_conversations_directory: Option<PathBuf>,
+    personal_settings: Option<switchboard_harness_setup::PersonalSettings>,
     coordination_paths: HostCoordinationPaths,
     router_endpoint: SocketAddr,
     mcp_bind: SocketAddr,
@@ -122,6 +123,7 @@ impl HostConfig {
             collaboration_codex_home: None,
             collaboration_peer_registry_directory: None,
             collaboration_antigravity_conversations_directory: None,
+            personal_settings: None,
             coordination_paths: inputs.coordination_paths,
             router_endpoint: inputs.router_endpoint,
             mcp_bind: inputs.mcp_bind,
@@ -220,6 +222,22 @@ impl HostConfig {
     pub fn collaboration_antigravity_conversations_directory(&self) -> Option<&Path> {
         self.collaboration_antigravity_conversations_directory
             .as_deref()
+    }
+
+    /// The person's own settings, which this Router keeps in line. Only the person's installed
+    /// Router names them: any other Host, a debug one or a test, leaves them alone.
+    #[must_use]
+    pub fn with_personal_settings(
+        mut self,
+        settings: switchboard_harness_setup::PersonalSettings,
+    ) -> Self {
+        self.personal_settings = Some(settings);
+        self
+    }
+
+    #[must_use]
+    pub const fn personal_settings(&self) -> Option<&switchboard_harness_setup::PersonalSettings> {
+        self.personal_settings.as_ref()
     }
 
     #[must_use]

@@ -89,7 +89,8 @@ impl Accounts {
             created_at_ms: now,
             updated_at_ms: now,
         };
-        codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?
+        self.default_homes()
+            .await?
             .prepare_profile_home(
                 std::path::absolute(&self.root)?,
                 &profile,

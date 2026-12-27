@@ -101,6 +101,18 @@ impl ExternalProviderStartup {
         }
     }
 
+    /// The person's own settings, which a session of this launch finds beside the Router's.
+    #[must_use]
+    pub(crate) fn with_personal_settings(
+        mut self,
+        settings: Option<&switchboard_harness_setup::PersonalSettings>,
+    ) -> Self {
+        if let Self::Launch(binding) = &mut self {
+            binding.personal_settings = settings.cloned();
+        }
+        self
+    }
+
     pub fn unavailable(
         provider: ProviderKind,
         reason: String,

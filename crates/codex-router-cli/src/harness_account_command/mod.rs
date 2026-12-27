@@ -95,20 +95,31 @@ impl Accounts {
         ) {
             return Err(Error::Phase2HarnessDeferred);
         }
-        let results =
-            codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?
-                .sync_profile(
-                    std::path::absolute(&self.root)?,
-                    profile,
-                    self.clock.clone(),
-                )
-                .await?;
+        let results = self
+            .default_homes()
+            .await?
+            .sync_profile(
+                std::path::absolute(&self.root)?,
+                profile,
+                self.clock.clone(),
+            )
+            .await?;
         for (id, result) in results {
             result.map_err(|_| {
                 std::io::Error::other(format!("Could not sync workspace {}", id.as_str()))
             })?;
         }
         Ok(())
+    }
+
+    /// The person's homes, with the address of the Router when it runs.
+    async fn default_homes(&self) -> Result<codex_router_host::HarnessDefaultHomes, Error> {
+        let homes = codex_router_host::HarnessDefaultHomes::beside_codex_home(&self.default_home)?;
+        let router = crate::doctor_command::running_router_endpoints(&self.root).await;
+        Ok(match router {
+            Some(router) => homes.with_router(router),
+            None => homes,
+        })
     }
 
     async fn execute(

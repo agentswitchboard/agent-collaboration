@@ -161,6 +161,7 @@ pub use router_settings::{
 };
 mod provider_endpoint_capabilities;
 mod provider_mcp_servers;
+pub use provider_mcp_servers::router_endpoints;
 mod provider_startup_composition;
 pub use provider_session_machines::ProviderSessionActivity;
 pub use provider_startup_composition::ExternalProviderStartup;
@@ -288,7 +289,7 @@ pub use collaboration_runtime::scratch_sweep::{
 };
 pub use collaboration_runtime::{
     BackendSchemaEvidence, CollaborationFailure, CollaborationRuntime, CollaborationRuntimeInputs,
-    ExternalProviderLaunchBinding, FULL_ACCESS_LAUNCH_REFUSAL,
+    ExternalProviderLaunchBinding, FULL_ACCESS_LAUNCH_REFUSAL, claude_servers_of,
 };
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 pub use collaboration_runtime::{

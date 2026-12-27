@@ -26,6 +26,8 @@ mod compiled_cli_host_fixture;
 use compiled_cli_host_fixture::{kill_fixture_processes, sign_debug_binary};
 #[path = "compiled_cli_host_fixture_test.rs"]
 mod fixture_tests;
+#[path = "../support/personal_setup_journey.rs"]
+mod personal_setup_journey;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -277,7 +279,7 @@ async fn run_host_install_journey(atomic_install: bool) -> Result<(), Box<dyn st
         "--port",
         &port.to_string(),
         "--mcp-bind",
-        "127.0.0.1:0",
+        &format!("127.0.0.1:{}", reserve_loopback_port()?),
     ])
     .env("CODEX_ROUTER_USE_HOME_DEFAULT", "1")
     .env("OTEL_SDK_DISABLED", "true")
@@ -359,6 +361,8 @@ async fn run_host_install_journey(atomic_install: bool) -> Result<(), Box<dyn st
             status_stdout.contains("desktop relaunch: restart required if already running"),
             &status_stdout,
         )?;
+
+        personal_setup_journey::setup_goes_in_and_out(&candidate_binary, &router_root, &directory.path().join("person")).await?;
 
         let original_host_pid = host.id().ok_or("owned Host PID missing")?;
         verify_host_image(original_host_pid, &binary)?;

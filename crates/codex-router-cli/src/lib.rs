@@ -49,6 +49,7 @@ mod session_command_contract;
 mod session_full_access_command;
 #[cfg(test)]
 mod session_test_host;
+mod setup_command;
 mod telemetry;
 pub mod token;
 
@@ -178,6 +179,7 @@ pub async fn run_async() -> i32 {
         || matches!(&parsed_command, Ok(CliCommand::HarnessAccount(_)))
         || matches!(&parsed_command, Ok(CliCommand::Host(_)))
         || matches!(&parsed_command, Ok(CliCommand::Doctor(_)))
+        || matches!(&parsed_command, Ok(CliCommand::Setup(_)))
         || matches!(&parsed_command, Ok(CliCommand::Session(_)));
     #[cfg(unix)]
     let uses_async_dispatch = uses_async_dispatch
@@ -347,6 +349,19 @@ where
         CliCommand::Doctor(command) => {
             let router_root = router_root_or_default(command.router_root)?;
             doctor_command::run_doctor_command(&router_root, command.json, context, stdout).await?;
+            stderr.flush().map_err(CliError::Stderr)
+        }
+        CliCommand::Setup(command) => {
+            let router_root = router_root_or_default(command.router_root.clone())?;
+            let clock = std::sync::Arc::new(router_clock::SystemRuntimeClock::default());
+            Box::pin(setup_command::run_setup_command(
+                command,
+                &router_root,
+                context,
+                clock,
+                stdout,
+            ))
+            .await?;
             stderr.flush().map_err(CliError::Stderr)
         }
         CliCommand::Session(command) => {
@@ -597,7 +612,9 @@ where
         CliCommand::Host(_) | CliCommand::Session(_) => {
             return Err(CliError::HostRequiresAsyncDispatch);
         }
-        CliCommand::Doctor(_) => return Err(CliError::DoctorRequiresAsyncDispatch),
+        CliCommand::Doctor(_) | CliCommand::Setup(_) => {
+            return Err(CliError::DoctorRequiresAsyncDispatch);
+        }
         #[cfg(unix)]
         CliCommand::Central(central_command::CentralCommand::Help(text)) => {
             stdout
@@ -615,6 +632,11 @@ where
         CliCommand::McpStdioBridge { .. } => return Err(CliError::McpStdioBridgeRequiresProcessIo),
         CliCommand::Version => {
             writeln!(stdout, "codex-router {}", env!("CARGO_PKG_VERSION"))
+                .map_err(CliError::Stdout)?;
+        }
+        CliCommand::SetupHelp(text) => {
+            stdout
+                .write_all(text.as_bytes())
                 .map_err(CliError::Stdout)?;
         }
         CliCommand::Help(text) => {

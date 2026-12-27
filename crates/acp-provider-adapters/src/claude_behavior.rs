@@ -17,12 +17,28 @@ pub enum ClaudeSkillSource {
     Unavailable(SkillSourceError),
 }
 
+/// Names the servers of the person's settings that a session's own set stands in for.
+type OtherServers = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+
 pub struct ClaudeAcpBehavior {
     source: ClaudeSkillSource,
+    beside: Option<OtherServers>,
 }
 impl ClaudeAcpBehavior {
     pub fn new(source: ClaudeSkillSource) -> Self {
-        Self { source }
+        Self {
+            source,
+            beside: None,
+        }
+    }
+
+    /// Sessions run on settings that already have the Router's tools, from the servers that
+    /// `servers` names. Each session is started without those, so it has the tools once. It is
+    /// asked at each start, because the person can change the settings.
+    #[must_use]
+    pub fn beside(mut self, servers: impl Fn() -> Vec<String> + Send + Sync + 'static) -> Self {
+        self.beside = Some(Box::new(servers));
+        self
     }
 }
 
@@ -173,19 +189,29 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         workspace_plugin_paths: &[std::path::PathBuf],
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
         let mut metadata = serde_json::Map::new();
+        let mut router = serde_json::Map::new();
         if work_roots.router_auto {
             let directories = work_roots
                 .roots
                 .iter()
                 .map(|root| root.to_string_lossy())
                 .collect::<Vec<_>>();
-            metadata.insert(
-                "codexRouter".into(),
-                serde_json::json!({
-                    "startMode": "auto",
-                    "workRootSettings": {"permissions": {"additionalDirectories": directories}},
-                }),
+            router.insert("startMode".into(), "auto".into());
+            router.insert(
+                "workRootSettings".into(),
+                serde_json::json!({"permissions": {"additionalDirectories": directories}}),
             );
+        }
+        let other = self
+            .beside
+            .as_ref()
+            .map(|servers| servers())
+            .unwrap_or_default();
+        if !other.is_empty() {
+            router.insert("deniedServers".into(), other.into());
+        }
+        if !router.is_empty() {
+            metadata.insert("codexRouter".into(), router.into());
         }
         if !workspace_plugin_paths.is_empty() {
             let plugins = workspace_plugin_paths
