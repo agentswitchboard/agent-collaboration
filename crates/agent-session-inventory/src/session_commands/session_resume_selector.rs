@@ -4,6 +4,7 @@ use super::{
     SessionsProvider, claude_launch_target::ClaudeLaunchTarget,
     load_session_records_for_query_with_identity, validate_exact_uuid_session_id,
 };
+use crate::picker_runtime_status::ManagedSessionCoverage;
 use collaboration_client::protocol::ProviderSessionSummary;
 use std::path::Path;
 
@@ -22,6 +23,11 @@ pub async fn resolve_session_resume_selector(
         return Ok(());
     }
     let mut candidates = Vec::new();
+    let gap = |coverage: ManagedSessionCoverage| match coverage {
+        ManagedSessionCoverage::OlderRouter => None,
+        coverage => coverage.notice(),
+    };
+    let mut unread = gap(folders.coverage);
     if let Some(claude) = claude {
         let inventory = claude.complete_resume_inventory().await?;
         if !exact {
@@ -47,28 +53,29 @@ pub async fn resolve_session_resume_selector(
     }
     if !command.provider.is_claude_code() {
         match tokio::fs::metadata(codex_home.join("state_5.sqlite")).await {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && folders.accounts.is_empty() => {}
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(SessionsCommandError::ResumeSelection(format!(
                     "Could not read Codex inventory: {error}"
                 )));
             }
-            Ok(_) => {
+            Ok(_) | Err(_) => {
                 let query = if exact {
                     SessionRecordQuery::for_session_id(selector)
                 } else {
                     SessionRecordQuery::for_session_prefix()
                 };
-                for record in load_session_records_for_query_with_identity(
+                let listed = load_session_records_for_query_with_identity(
                     query,
                     codex_home,
                     current_directory,
                     None,
                     folders,
                 )
-                .await?
-                .records
-                {
+                .await?;
+                unread = gap(listed.managed_sessions);
+                for record in listed.records {
                     if matches_selector(&record.session_id, selector, exact) {
                         let title = record
                             .name
@@ -82,9 +89,10 @@ pub async fn resolve_session_resume_selector(
         }
     }
     match candidates.as_slice() {
-        [] => Err(SessionsCommandError::ResumeSelection(format!(
-            "no session with that ID: {selector}"
-        ))),
+        [] => Err(SessionsCommandError::ResumeSelection(match unread {
+            Some(unread) => format!("no session with that ID: {selector}. {unread}"),
+            None => format!("no session with that ID: {selector}"),
+        })),
         [(is_claude, id, _)] => {
             if *is_claude {
                 command.provider = SessionsProvider::ClaudeCode;

@@ -51,6 +51,9 @@ pub use session_catalog_records::{
     SessionConversationPreview, SessionConversationSource, SessionPickerIdentity,
     SessionPickerRecord, SessionRowProvenance,
 };
+#[path = "session_commands/codex_session_owner.rs"]
+mod codex_session_owner;
+pub use codex_session_owner::{CodexSessionOwner, find_codex_session_owner};
 #[path = "session_commands/managed_codex_sessions.rs"]
 pub mod managed_codex_sessions;
 pub use managed_codex_sessions::{ManagedSessionFolders, read_managed_session_folders};

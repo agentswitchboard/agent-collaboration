@@ -343,6 +343,7 @@ impl CodexAccountServers for Accounts {
 }
 
 pub struct Rig {
+    sequence: CodexGenerationSequence,
     root: tempfile::TempDir,
     pub shared: FakeCodex,
     pub accounts: Arc<Accounts>,
@@ -389,6 +390,7 @@ impl Rig {
         let endpoints = EndpointDirectory::new(service);
         endpoints.publish(description.clone()).unwrap();
         Self {
+            sequence,
             root,
             shared,
             accounts,
@@ -396,6 +398,18 @@ impl Rig {
             endpoints,
             description,
         }
+    }
+
+    /// This server ends and runs again, on the same socket and with a new generation.
+    pub fn restart(&self, codex: &FakeCodex) {
+        let gate = &codex.backend.gate;
+        gate.retire().unwrap();
+        gate.activate(
+            self.sequence.next_generation().unwrap(),
+            codex.home().join("n.sock"),
+            Some(native_schemas()),
+        )
+        .unwrap();
     }
 
     /// Save a session's row, with its account when it is a managed one.

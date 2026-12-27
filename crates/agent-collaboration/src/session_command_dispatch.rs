@@ -9,12 +9,13 @@ use crate::CliContext;
 use crate::session_environment::{codex_home, current_provider_for_picker, sessions_launch_target};
 use agent_session_inventory::picker_data_query::SessionsPickerRoot;
 use agent_session_inventory::sessions::{
-    ManagedSessionFolders, ProcessSessionsCommandRunner, RouterRegistryRead,
+    CodexSessionOwner, ManagedSessionFolders, ProcessSessionsCommandRunner, RouterRegistryRead,
     SessionActionSelection, SessionPickerRecord, SessionRecord, SessionRecordQuery,
     SessionsCommand, SessionsCommandError, SessionsCommandRunner, SessionsFormat,
-    SessionsLaunchTarget, discover_repository_identity, human_session_row, load_session_records,
-    load_session_records_for_query_with_identity, normalize_path, read_managed_session_folders,
-    run_claude_sessions_command, validate_exact_uuid_session_id,
+    SessionsLaunchTarget, discover_repository_identity, find_codex_session_owner,
+    human_session_row, load_session_records, load_session_records_for_query_with_identity,
+    normalize_path, read_managed_session_folders, run_claude_sessions_command,
+    validate_exact_uuid_session_id,
 };
 use agent_session_inventory::{
     session_picker_record_loader::session_picker_record_loader,
@@ -161,7 +162,28 @@ fn run_id_session<W: Write>(
     if validate_exact_uuid_session_id(session_id).is_err() {
         return Err(SessionsCommandError::InvalidResumeSessionId);
     }
-    let (model_choice, account) = stored_choices_for_session(context, session_id, command.local);
+    let service_directory = match launch_target {
+        SessionsLaunchTarget::Hosted {
+            service_directory, ..
+        } => Some(service_directory.as_path()),
+        SessionsLaunchTarget::Local { .. } => None,
+    };
+    let home = codex_home(context)?;
+    let owner = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(SessionsCommandError::Runtime)?
+        .block_on(find_codex_session_owner(
+            service_directory,
+            &home,
+            session_id,
+            command.dry_run,
+        ))?;
+    let (model_choice, account) = match owner {
+        CodexSessionOwner::Person => (stored_choice_for_session(context, session_id), None),
+        // Its account's server has it with its own model.
+        CodexSessionOwner::Account(label) => (ResumeModelChoice::default(), Some(label)),
+    };
     if command.dry_run {
         return write_codex_resume_dry_run(
             stdout,
@@ -179,15 +201,10 @@ fn run_id_session<W: Write>(
     )
 }
 
-/// Reads the model and reasoning effort one stored session last ran with, and the managed
-/// account that it belongs to.
+/// Reads the model and reasoning effort one of the person's own sessions last ran with.
 ///
 /// A session that is no longer in the catalog resumes exactly as it did before.
-fn stored_choices_for_session(
-    context: &CliContext,
-    session_id: &str,
-    local: bool,
-) -> (ResumeModelChoice, Option<String>) {
+fn stored_choice_for_session(context: &CliContext, session_id: &str) -> ResumeModelChoice {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -198,13 +215,12 @@ fn stored_choices_for_session(
         return Default::default();
     };
     let loaded = runtime.block_on(async {
-        let folders = managed_folders(context, local).await;
         load_session_records_for_query_with_identity(
             SessionRecordQuery::for_session_id(session_id),
             &codex_home,
             context.current_dir(),
             None,
-            &folders,
+            &ManagedSessionFolders::default(),
         )
         .await
     });
@@ -214,7 +230,7 @@ fn stored_choices_for_session(
     let mut records = loaded.records.into_iter();
     records
         .find(|record| record.session_id == session_id)
-        .map(|record| (stored_model_choice_from_record(&record), record.account))
+        .map(|record| stored_model_choice_from_record(&record))
         .unwrap_or_default()
 }
 

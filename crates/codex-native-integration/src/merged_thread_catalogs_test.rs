@@ -268,3 +268,24 @@ async fn an_account_that_cannot_be_read_is_reported_and_hides_nothing_else() {
     };
     assert!(unreadable);
 }
+
+#[tokio::test]
+async fn the_accounts_are_listed_also_when_the_owner_never_ran_codex() {
+    let homes = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [never_used, account] = &homes;
+    let threads = [("managed", Some(1))];
+    let stored = store(account.path(), &threads).await;
+    stored.close().await.unwrap();
+    let accounts = [account.path().to_owned()];
+    let mut catalogues = MergedThreadCatalogs::open(never_used.path(), &accounts)
+        .await
+        .unwrap();
+    let shown = walk(&mut catalogues, 10).await;
+    assert_eq!(shown, [("managed".to_owned(), ThreadFolder::Account(0))]);
+    assert!(!catalogues.is_incomplete());
+    catalogues.close().await;
+
+    // Without accounts a missing catalogue is still an error.
+    let alone = MergedThreadCatalogs::open(never_used.path(), &[]).await;
+    assert!(alone.is_err());
+}
