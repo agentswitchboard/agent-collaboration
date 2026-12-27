@@ -127,23 +127,26 @@ pub(super) fn write_text_report(
         }
         write_provider_version(stdout, provider)?;
     }
-    if let Some(skills) = &report.agent_skills {
-        write_agent_skills(stdout, skills)?;
-    }
-    Ok(())
+    write_agent_skills(stdout, &report.agent_skills)
 }
 
 fn write_agent_skills(
     stdout: &mut impl Write,
     report: &AgentSkillDoctorReport,
 ) -> std::io::Result<()> {
-    let enabled = match report.enabled {
+    let (enabled, skills) = match report {
+        AgentSkillDoctorReport::Looked { enabled, skills } => (enabled, skills),
+        AgentSkillDoctorReport::CannotLook { problem } => {
+            return writeln!(stdout, "agent skills: {problem}");
+        }
+    };
+    let enabled = match enabled {
         Some(true) => "on",
         Some(false) => "off",
         None => "agent-skill.json cannot be read",
     };
     writeln!(stdout, "agent skills: {enabled}")?;
-    for skill in &report.skills {
+    for skill in skills {
         let state = match &skill.state {
             SkillState::Current => "current",
             SkillState::Outdated => {

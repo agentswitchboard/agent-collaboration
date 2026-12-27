@@ -110,8 +110,7 @@ impl AgentSkills {
             SetupReason::RouterStarts => {}
             SetupReason::PersonAsks => switch.set(true)?,
         }
-        self.take_out_dropped();
-        Ok(self.each(|folder, skill| {
+        let mut reports = self.each(|folder, skill| {
             let had = match skill_folder::look(folder)? {
                 Found::Persons => return Ok(SkillState::PersonsOwn),
                 Found::Nothing => BTreeMap::new(),
@@ -122,7 +121,9 @@ impl AgentSkills {
                 skill_folder::replace(folder, &had, &wanted)?;
             }
             Ok(SkillState::Current)
-        }))
+        });
+        reports.extend(self.take_out_dropped());
+        Ok(reports)
     }
 
     /// Takes out what is ours, and stays off until the person asks again.
@@ -131,9 +132,10 @@ impl AgentSkills {
     /// Nothing was done.
     pub fn remove(&self) -> Result<Vec<SkillReport>, Unchanged> {
         may_change(&self.home, &self.router_root)?;
-        Switch::hold(&self.router_root)?.set(false)?;
-        self.take_out_dropped();
-        Ok(self.each(|folder, _| {
+        // Held until the last file is out, or a setup could put them in between.
+        let mut switch = Switch::hold(&self.router_root)?;
+        switch.set(false)?;
+        let mut reports = self.each(|folder, _| {
             Ok(match skill_folder::look(folder)? {
                 Found::Persons => SkillState::PersonsOwn,
                 Found::Nothing => SkillState::Missing,
@@ -142,7 +144,9 @@ impl AgentSkills {
                     SkillState::Missing
                 }
             })
-        }))
+        });
+        reports.extend(self.take_out_dropped());
+        Ok(reports)
     }
 
     fn each(&self, act: impl Fn(&Path, &Skill) -> std::io::Result<SkillState>) -> Vec<SkillReport> {
@@ -170,21 +174,33 @@ impl AgentSkills {
         reports
     }
 
-    /// A skill that this version has no more. What cannot be taken out now is tried again.
-    fn take_out_dropped(&self) {
+    /// The skills that this version has no more. Reports only what cannot be taken out; the next
+    /// setup tries it again.
+    fn take_out_dropped(&self) -> Vec<SkillReport> {
+        let mut left = Vec::new();
         for program in AgentProgram::ALL {
             let skills = program.skills_folder(&self.home);
             if skill_folder::is_anothers(&skills) {
                 continue;
             }
-            for name in self.dropped {
-                let folder = skills.join(name);
-                if let Ok(Found::Ours(had)) = skill_folder::look(&folder) {
-                    let _tried_again_at_the_next_setup =
-                        skill_folder::replace(&folder, &had, &BTreeMap::new());
+            for skill in self.dropped {
+                let path = skills.join(skill);
+                let out = skill_folder::look(&path).and_then(|found| match found {
+                    Found::Ours(had) => skill_folder::replace(&path, &had, &BTreeMap::new()),
+                    Found::Nothing | Found::Persons => Ok(()),
+                });
+                if let Err(error) = out {
+                    let reason = format!("it is of an earlier version and cannot go: {error}");
+                    left.push(SkillReport {
+                        program,
+                        skill,
+                        path,
+                        state: SkillState::NotUsable(reason),
+                    });
                 }
             }
         }
+        left
     }
 }
 

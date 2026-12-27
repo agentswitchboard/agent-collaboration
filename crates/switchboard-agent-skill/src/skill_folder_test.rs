@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
 
@@ -14,11 +14,24 @@ pub enum Stop {
 
 struct WasKilled;
 
+/// Looks at every step and counts them.
+struct Watch {
+    steps: usize,
+    look: Box<dyn Fn()>,
+}
+
 thread_local! {
     static NEXT: Cell<Option<(usize, Stop)>> = const { Cell::new(None) };
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
 pub fn step() -> io::Result<()> {
+    WATCH.with_borrow_mut(|watch| {
+        if let Some(watch) = watch {
+            watch.steps += 1;
+            (watch.look)();
+        }
+    });
     match NEXT.take() {
         None => Ok(()),
         Some((0, Stop::Killed)) => resume_unwind(Box::new(WasKilled)),
@@ -28,6 +41,17 @@ pub fn step() -> io::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Runs `work` and looks at each step. Tells how many there were.
+pub fn watched<T>(look: impl Fn() + 'static, work: impl FnOnce() -> T) -> (T, usize) {
+    WATCH.set(Some(Watch {
+        steps: 0,
+        look: Box::new(look),
+    }));
+    let done = work();
+    let steps = WATCH.take().map_or(0, |watch| watch.steps);
+    (done, steps)
 }
 
 /// Runs `work` with a stop after `steps` steps, and tells whether the stop was reached.
@@ -66,6 +90,11 @@ fn a_file_that_changed_after_the_look_is_kept() {
             fs::read_to_string(folder.join("SKILL.md")).unwrap(),
             "mine\n"
         );
+        let left: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["SKILL.md"], "nothing of ours is left beside it");
     }
     assert_eq!(look(&folder).unwrap(), Found::Persons);
 }

@@ -14,8 +14,21 @@ pub struct SkillFile {
     pub text: &'static str,
 }
 
-/// Every skill of this version.
-pub const SKILLS: &[Skill] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
+/// Every skill of this version. Each file of `agent-skills/` has its line here; a test tells who
+/// forgot one.
+pub const SKILLS: &[Skill] = &[Skill {
+    name: "agent-collaboration",
+    files: &[
+        SkillFile {
+            path: "SKILL.md",
+            text: include_str!("../../../agent-skills/agent-collaboration/SKILL.md"),
+        },
+        SkillFile {
+            path: "references/mcp-usage.md",
+            text: include_str!("../../../agent-skills/agent-collaboration/references/mcp-usage.md"),
+        },
+    ],
+}];
 
 /// The names of skills that an earlier version had. They are taken out where they are ours.
 pub(crate) const DROPPED: &[&str] = &[];

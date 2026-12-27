@@ -143,13 +143,19 @@ fn write(folder: &Path, path: &str, had: Option<&String>, text: &str) -> io::Res
     let next = parent.join(format!(".{}.switchboard-next", name.to_string_lossy()));
     remove_file(&next)?;
     step()?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&next)?;
+    let done = write_beside(&next, &place, had, text);
+    if done.is_err() {
+        // Should this fail too, the next setup takes it away.
+        let _is_left_over = remove_file(&next);
+    }
+    done
+}
+
+fn write_beside(next: &Path, place: &Path, had: Option<&String>, text: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(next)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
-    unchanged(&place, had)?;
+    unchanged(place, had)?;
     step()?;
     fs::rename(next, place)
 }

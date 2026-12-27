@@ -10,13 +10,21 @@ fn tell(done: &Result<Vec<SkillReport>, Unchanged>) {
     match done {
         Ok(reports) => {
             for report in reports {
-                if let SkillState::NotUsable(reason) = &report.state {
-                    tracing::warn!(
-                        program = report.program.name(),
-                        skill = report.skill,
-                        %reason,
-                        "a program did not get the Router's skill; `agent-collaboration skill status` tells more, and the next start tries again"
-                    );
+                let (program, skill) = (report.program.name(), report.skill);
+                let path = report.path.display();
+                match &report.state {
+                    SkillState::NotUsable(reason) => tracing::warn!(
+                        program, skill, %path, %reason,
+                        "the Router could not bring a program's skill up to date; the next start tries again"
+                    ),
+                    SkillState::PersonsOwn => tracing::info!(
+                        program, skill, %path,
+                        "a program keeps the person's own skill, which the Router does not update"
+                    ),
+                    SkillState::Current
+                    | SkillState::Outdated
+                    | SkillState::Missing
+                    | SkillState::NotUsed => {}
                 }
             }
         }

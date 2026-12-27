@@ -46,7 +46,7 @@ For the CLI, open only the named `agent-collaboration <group> --help` or `<group
 | Request one-shot full-access approval | `codex-router session request-full-access --help` | Approval ID and URL for the exact start or elevation |
 | List, read, decide or pass on routed approvals | `agent-collaboration approval --help` (`list\|read\|decide\|pass-on`) | Request and decision or pass-on state |
 | List or inspect conversations | `endpoints list --json`, `sessions list`, `session inspect` | Exact target or gap |
-| Create or manage conversations | `agent-collaboration conversation --help` (`create\|prompt\|load\|resume\|close\|cancel\|settings\|operation`) | SessionRef and observed stage |
+| Create or manage conversations | `agent-collaboration conversation --help` (`create\|prompt\|load\|resume\|close\|reopen\|cancel\|settings\|operation`) | SessionRef and observed stage |
 | Inspect an uncertain operation | `conversation operation show\|wait\|reconcile --operation-id UUID --json` | Operation ID, stage and remaining uncertainty |
 | Create an organization workspace with owner Sign-in | `codex-router central workspace create --name NAME --json` | Workspace ID and name |
 | Work on a Central project board | `agent-collaboration area --help`, `project --help`, `thread --help` or `work-trail --help` | Item ID, change position, page or refusal |

@@ -24,40 +24,86 @@ async fn the_start_of_the_host_brings_the_skills_and_an_off_holds() {
     assert_eq!(states(&skills).last(), Some(&SkillState::Missing));
 }
 
-/// The names in the text are the ones under which a program sees the Router's servers: in a
-/// session that the Router started, and with `agent-` before it in a chat that a person opened.
+/// Everything that is logged at level information and above.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        let log = self.0.lock();
+        log.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write(line)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A skill that stays old is not silent, whoever it belongs to.
+#[test]
+fn the_start_says_which_skill_it_leaves_as_it_is_and_why() {
+    let report = |state, name: &str| SkillReport {
+        program: switchboard_agent_skill::AgentProgram::Codex,
+        skill: "agent-collaboration",
+        path: std::path::Path::new("/home").join(name),
+        state,
+    };
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tell(&Ok(vec![
+            report(SkillState::Current, "current"),
+            report(SkillState::PersonsOwn, "theirs"),
+            report(SkillState::NotUsable("disk full".to_owned()), "stuck"),
+        ]));
+    });
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let [theirs, stuck] = log.lines().collect::<Vec<_>>()[..] else {
+        panic!("one line for each that stays: {log}");
+    };
+    for (line, words) in [
+        (theirs, ["INFO", "Codex", "/home/theirs"]),
+        (stuck, ["WARN", "/home/stuck", "disk full"]),
+    ] {
+        assert!(words.iter().all(|word| line.contains(word)), "{line}");
+    }
+}
+
+/// A session that the Router started sees the servers under their own names, a chat that a
+/// person opened under the same with `agent-` before it. The text has both, and no other.
 #[test]
 fn the_skill_names_the_servers_that_the_router_serves() {
     use collaboration_protocol::McpEndpoint;
+    use std::collections::BTreeSet;
     let texts = switchboard_agent_skill::SKILLS
         .iter()
         .flat_map(|skill| skill.files)
         .map(|file| file.text);
     let all = texts.collect::<Vec<_>>().join("\n");
-    let table: Vec<_> = all
-        .lines()
-        .filter(|line| line.starts_with('|') && line.contains("`/mcp/"))
-        .collect();
-    assert_eq!(table.len(), McpEndpoint::ALL.len(), "one line for each");
+    let mut served = BTreeSet::new();
     for endpoint in McpEndpoint::ALL {
-        let served = crate::provider_mcp_servers::harness_server_name(endpoint);
+        let name = crate::provider_mcp_servers::harness_server_name(endpoint);
         let path = format!("`{}`", endpoint.path());
-        let line = table.iter().find(|line| line.contains(&path));
-        let names: Vec<_> = line
-            .expect("a line for this server")
-            .split('`')
-            .filter(|word| word.contains("router-"))
+        let lines: Vec<_> = all
+            .lines()
+            .filter(|line| line.starts_with('|') && line.contains(&path))
             .collect();
-        assert!(!names.is_empty());
-        for name in names {
-            assert_eq!(name.trim_start_matches("agent-"), served);
-        }
+        let [line] = lines.as_slice() else {
+            panic!("one line of the table for {path}: {lines:?}");
+        };
+        assert!(line.contains(&format!("`agent-{name}`")), "{line}");
+        served.extend([name.to_owned(), format!("agent-{name}")]);
     }
-    // Nowhere else is a server named that is not one of them.
-    for name in all.split(|letter: char| !letter.is_ascii_lowercase() && letter != '-') {
-        let ends = ["session", "coordination", "workspace"];
-        if let Some(rest) = name.strip_prefix("agent-router-") {
-            assert!(ends.contains(&rest), "{name}");
-        }
-    }
+    let named: BTreeSet<_> = all
+        .split(|sign: char| !sign.is_ascii_alphanumeric() && sign != '-')
+        .map(|word| word.trim_end_matches('-'))
+        .filter(|word| word.starts_with("router-") || word.starts_with("agent-router-"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(named, served);
 }

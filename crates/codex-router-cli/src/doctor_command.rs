@@ -92,16 +92,21 @@ pub(crate) struct LocalDoctorReport {
     pub enrollment: EnrollmentDoctorReport,
     pub settings: SettingsDoctorReport,
     pub providers: Vec<ProviderBinaryReport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent_skills: Option<AgentSkillDoctorReport>,
+    pub agent_skills: AgentSkillDoctorReport,
 }
 
 /// The skills that come with the Router, in the person's own programs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub(crate) struct AgentSkillDoctorReport {
-    /// `null` when it cannot be read.
-    pub enabled: Option<bool>,
-    pub skills: Vec<switchboard_agent_skill::SkillReport>,
+#[serde(untagged)]
+pub(crate) enum AgentSkillDoctorReport {
+    Looked {
+        /// `null` when it cannot be read.
+        enabled: Option<bool>,
+        skills: Vec<switchboard_agent_skill::SkillReport>,
+    },
+    CannotLook {
+        problem: &'static str,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -225,16 +230,17 @@ pub(crate) async fn collect_doctor_report(
     }
 }
 
-fn inspect_agent_skills(
-    router_root: &Path,
-    context: &CliContext,
-) -> Option<AgentSkillDoctorReport> {
-    let home = PathBuf::from(context.env_var("HOME")?);
+fn inspect_agent_skills(router_root: &Path, context: &CliContext) -> AgentSkillDoctorReport {
+    let Some(home) = context.env_var("HOME").map(PathBuf::from) else {
+        return AgentSkillDoctorReport::CannotLook {
+            problem: "cannot look: HOME is not set",
+        };
+    };
     let skills = switchboard_agent_skill::AgentSkills::new(home, router_root.to_owned());
-    Some(AgentSkillDoctorReport {
+    AgentSkillDoctorReport::Looked {
         enabled: switchboard_agent_skill::is_enabled(router_root).ok(),
         skills: skills.status(),
-    })
+    }
 }
 
 fn inspect_router_root(router_root: &Path) -> RouterRootReport {

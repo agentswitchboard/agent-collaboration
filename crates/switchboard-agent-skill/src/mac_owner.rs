@@ -11,7 +11,8 @@ pub struct NotThisMacsUser;
 
 /// Whether this build may change the skills in `home`. In the home of this Mac's user only a
 /// release build with that user's own Router folder may, and nowhere may a link lead another
-/// build there. In any other home, as a test has it, there is nobody's work to protect.
+/// build there. The Router's folder holds the person's switch, so the same goes for it. In any
+/// other home, as a test has it, there is nobody's work to protect.
 ///
 /// # Errors
 /// It may not.
@@ -22,6 +23,7 @@ pub fn may_change(home: &Path, router_root: &Path) -> Result<(), NotThisMacsUser
         && is_same(home, &owner)
         && is_same(router_root, &owner.join(".codex-router"));
     let leads_to_owner = is_same(home, &owner)
+        || lies_in(router_root, &owner)
         || AgentProgram::ALL
             .into_iter()
             .any(|program| lies_in(&program.skills_folder(home), &owner));

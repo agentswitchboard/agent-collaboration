@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     SkillFile,
-    skill_folder::tests::{Stop, stopped_at},
+    skill_folder::tests::{Stop, stopped_at, watched},
 };
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use reach_test_support::ReachTracker;
@@ -259,6 +259,26 @@ fn off_stays_off_for_the_router_until_the_person_asks() {
     assert_eq!(states(&new.status()), [&SkillState::Missing; 4]);
 }
 
+/// Another setup can begin only when the last file is where it should be.
+#[test]
+fn nobody_else_gets_the_switch_before_the_work_is_done() {
+    let mac = Mac::new();
+    let root = mac.folder.path().join("root");
+    let is_busy = move || {
+        assert_eq!(Switch::hold(&root).err(), Some(SwitchProblem::Busy));
+    };
+    let skills = mac.skills(VERSIONS[0]);
+    let act: [fn(&AgentSkills) -> _; 2] = [
+        |skills| skills.setup(SetupReason::PersonAsks),
+        AgentSkills::remove,
+    ];
+    for act in act {
+        let (done, steps) = watched(is_busy.clone(), || act(&skills));
+        done.unwrap();
+        assert!(steps > 0, "it did work");
+    }
+}
+
 /// A program that was never used gets no folder. A folder above the skill can be a link.
 #[test]
 fn only_used_programs_get_it_and_a_link_above_is_followed() {
@@ -306,4 +326,26 @@ fn a_dropped_skill_goes_only_where_it_is_ours() {
         [0, 1, 2, 3].map(|program| mac.place(program).exists()),
         [false, false, false, true]
     );
+}
+
+/// One of ours that stays is said, also when nothing else is to do.
+#[test]
+fn a_dropped_skill_that_cannot_go_is_reported() {
+    let mac = Mac::new();
+    mac.skills(VERSIONS[0])
+        .setup(SetupReason::RouterStarts)
+        .unwrap();
+    let later = AgentSkills {
+        dropped: &[SKILL],
+        ..mac.skills(&[])
+    };
+    let (done, _) = stopped_at(0, Stop::Refused, || later.setup(SetupReason::RouterStarts));
+    let done = done.unwrap().unwrap();
+    let [left] = done.as_slice() else {
+        panic!("one was refused: {done:?}");
+    };
+    assert_eq!((left.skill, &left.path), (SKILL, &mac.place(0)));
+    assert!(matches!(&left.state, SkillState::NotUsable(reason) if reason.contains("refused")));
+    assert_eq!(later.setup(SetupReason::RouterStarts), Ok(Vec::new()));
+    assert!(!mac.place(0).exists());
 }

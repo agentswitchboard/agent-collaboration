@@ -28,7 +28,7 @@ const quotaSupportDirectories = ["scripts/verification/tui", ".sqlx"] as const;
 /** The skills are compiled into the programs, and these check that their text is true. */
 const skillDirectory = "agent-skills";
 const skillConsumers = [
-  "crates/switchboard-agent-skill/build.rs",
+  "crates/switchboard-agent-skill/src/skill_texts.rs",
   "crates/fleet-actor-identity/src/session_delegate_depth_test.rs",
 ] as const;
 const tsOnlyDirectories = [

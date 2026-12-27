@@ -51,7 +51,12 @@ const packages: readonly FixturePackage[] = [
   {
     name: "agent-collaboration",
     dir: "crates/agent-collaboration",
-    dependencies: ["agent-session-inventory"],
+    dependencies: ["agent-session-inventory", "switchboard-agent-skill"],
+  },
+  {
+    name: "codex-router-host",
+    dir: "crates/codex-router-host",
+    dependencies: ["switchboard-agent-skill"],
   },
   { name: "acp-client-runtime", dir: "crates/acp-client-runtime" },
   {
@@ -203,7 +208,13 @@ test("a skill is compiled into the programs, so its text alone runs the crates t
   assert.equal(skillPlan.mode, "scoped");
   assert.equal(skillPlan.runRust, true);
   assert.equal(skillPlan.runTests, true);
-  for (const name of ["switchboard-agent-skill", "fleet-actor-identity", "codex-router-cli"]) {
+  for (const name of [
+    "switchboard-agent-skill",
+    "fleet-actor-identity",
+    "agent-collaboration",
+    "codex-router-host",
+    "codex-router-cli",
+  ]) {
     assert.ok(skillPlan.testPackages.includes(name), name);
   }
 });

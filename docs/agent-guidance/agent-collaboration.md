@@ -296,9 +296,10 @@ or reports), and recheck the ID and caller on `notVisible`. Retain
 `--operation-id` and reuse the exact same ID on `AnswerLost` (24-hour
 idempotency; mint a new ID only on `invalid` or `operationConflict`).
 
-Only a live ordinary parent session can create a delegate (as its own child);
-delegates create no child sessions, and operator, owner-grant, or admission
-starts create ordinary sessions only. Cross-Mac
+There are two levels of delegates. A live ordinary session can create
+delegates, each of those can create delegates of its own, and these create no
+sessions. A session creates a delegate only as its own child. Operator,
+owner-grant, or admission starts create ordinary sessions only. Cross-Mac
 `conversation create --target-machine-id` supports `claude-local`,
 `cursor-local` and `antigravity-local` only (`codex-local` delegates are
 local-only on the same Mac) and requires a non-full-access `--mode`.

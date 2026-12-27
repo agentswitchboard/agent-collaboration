@@ -8,7 +8,12 @@ fn root() -> std::path::PathBuf {
 fn files_below(folder: &Path, below: &str, found: &mut BTreeSet<(String, String)>) {
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
-        let name = format!("{below}{}", path.file_name().unwrap().to_string_lossy());
+        let name = path.file_name().unwrap().to_string_lossy();
+        // Finder writes such a file into every folder that somebody has looked at.
+        if name.starts_with('.') {
+            continue;
+        }
+        let name = format!("{below}{name}");
         if path.is_dir() {
             files_below(&path, &format!("{name}/"), found);
         } else {

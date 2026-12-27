@@ -1,6 +1,7 @@
 //! The skills in the four programs of a person, brought by the compiled Host at its start.
 use super::check;
-use std::path::Path;
+use router_clock::{RuntimeClock as _, SystemRuntimeClock, timeout};
+use std::{path::Path, time::Duration};
 
 /// The person has used all four programs before the Host starts.
 pub fn programs_were_used(home: &Path) -> std::io::Result<()> {
@@ -17,6 +18,16 @@ pub async fn the_host_brought_the_skill(
     home: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source = include_str!("../../../../agent-skills/agent-collaboration/SKILL.md");
+    // The start step works beside the Host's start. Cursor's is the last file that it writes.
+    let last = home.join(".cursor/skills/agent-collaboration/SKILL.md");
+    let clock = SystemRuntimeClock::new();
+    timeout(&clock, Duration::from_secs(20), async {
+        while !last.exists() {
+            clock.sleep_for(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "the Host's start brought no skill")?;
     for skills in [
         ".claude/skills",
         ".codex/skills",

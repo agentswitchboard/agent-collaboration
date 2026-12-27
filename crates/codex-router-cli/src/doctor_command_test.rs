@@ -164,6 +164,10 @@ async fn doctor_reports_missing_root_without_creating_state_or_leaking_secrets()
         text.contains("antigravity: not configured, executable=agy, missing\n"),
         "{text}"
     );
+    assert!(
+        text.contains("agent skills: cannot look: HOME is not set\n"),
+        "{text}"
+    );
     assert!(!text.contains("doctor-secret-canary"));
 
     let mut json_stdout = Vec::new();

@@ -19,6 +19,17 @@ fn a_debug_build_may_change_no_home_that_leads_to_this_macs_user() {
     let home = folder.path().join("home");
     std::fs::create_dir(&home).unwrap();
     assert_eq!(may_change(&home, folder.path()), Ok(()));
+    // A home of the test's own, but the folder of the Router that this Mac's user runs.
+    let router = folder.path().join("router");
+    symlink(&owner, &router).unwrap();
+    for root in [
+        root.clone(),
+        owner.join("not-there/yet"),
+        router.join(".codex-router"),
+        router,
+    ] {
+        assert_eq!(may_change(&home, &root), Err(NotThisMacsUser), "{root:?}");
+    }
     symlink(&owner, home.join(".cursor")).unwrap();
     assert_eq!(may_change(&home, folder.path()), Err(NotThisMacsUser));
     let link = folder.path().join("link");
