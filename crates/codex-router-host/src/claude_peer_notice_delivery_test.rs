@@ -254,3 +254,26 @@ async fn rex_changes_approval_and_wake_routing_but_an_open_unsupported_terminal_
         Answer::Failed
     );
 }
+
+#[tokio::test]
+async fn unreadable_live_record_returns_lookup_unavailable_without_calling_before_write() {
+    let registry = PeerRegistry::empty();
+    let pid = std::process::id();
+    std::fs::write(registry.root.path().join(format!("{pid}.json")), "{broken")
+        .expect("write unreadable live peer record");
+    let writer = RecordingPeerWriter::written();
+    let terminals = registry.terminals(writer.clone(), manual_clock());
+    let before_write = std::sync::atomic::AtomicBool::new(false);
+    let outcome = terminals
+        .approval_outcome(
+            &mail_target(MACHINE),
+            "only the id",
+            true,
+            Duration::from_secs(5),
+            || before_write.store(true, std::sync::atomic::Ordering::SeqCst),
+        )
+        .await;
+    assert_eq!(outcome, TerminalApprovalOutcome::LookupUnavailable);
+    assert!(!before_write.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(writer.writes().is_empty());
+}

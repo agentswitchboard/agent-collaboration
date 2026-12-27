@@ -555,7 +555,7 @@ async fn managed_permission_refuses_once_without_payload_retention() {
         .expect("prompt settles after permission cancellation");
     assert_eq!(outcome.stop_reason, ProviderPromptStopReason::EndTurn);
     let refused = ExternalProviderApprovalRefusalReason::Managed {
-        refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
+        refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::SessionWithoutApprovals,
     };
     assert_eq!(outcome.permission_refusal_reason, Some(refused.clone()));
     assert_eq!(

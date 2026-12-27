@@ -3,7 +3,7 @@ use acp_client_runtime::{
     CompactionTrigger, PreparedCompact, ProviderBehavior, ProviderCommand, ProviderError,
     ProviderUpdate,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use session_event_model::{
     PromptContent, ProviderSubmission, SelectedSkill, SkillInvocationName, SkillSourceError,
     SkillView, ToolCallStatus,
@@ -247,4 +247,32 @@ fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
             NoAnswerCarrier::CancelledThenMessage
         ],
     );
+}
+
+/// The person's settings can change while the Router runs, so each start asks again.
+#[test]
+fn a_session_beside_the_persons_own_servers_is_started_without_those() {
+    let there = std::sync::Arc::new(std::sync::Mutex::new(vec![
+        "agent-router-session".to_owned(),
+    ]));
+    let servers = there.clone();
+    let behavior = ClaudeAcpBehavior::new(ClaudeSkillSource::Annotated)
+        .beside(move || servers.lock().unwrap().clone());
+    let roots = |router_auto| acp_client_runtime::SessionWorkRoots {
+        roots: Vec::new(),
+        router_auto,
+    };
+    let meta = behavior.session_new_meta(&roots(false)).unwrap();
+    assert_eq!(
+        Value::Object(meta),
+        json!({"codexRouter": {"deniedServers": ["agent-router-session"]}})
+    );
+    let meta = behavior.session_new_meta(&roots(true)).unwrap();
+    assert_eq!(meta["codexRouter"]["startMode"], "auto");
+    assert_eq!(
+        meta["codexRouter"]["deniedServers"],
+        json!(["agent-router-session"])
+    );
+    there.lock().unwrap().clear();
+    assert_eq!(behavior.session_new_meta(&roots(false)), None);
 }

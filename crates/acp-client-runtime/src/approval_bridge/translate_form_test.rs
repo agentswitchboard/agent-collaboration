@@ -8,7 +8,8 @@ use approval_request_protocol::{
 use serde_json::json;
 use switchboard_approval_ports::{ProviderAskEnding, ProviderAskOffer, ReplyKind};
 
-use super::{encode_form_reply, translate_form_request};
+use super::translate_form_request;
+use crate::approval_bridge::{FormReplyOutcome, encode_form_reply};
 
 #[test]
 fn empty_choice_reaches_a_person_and_answers_empty_string_and_uses_description_alone() {
@@ -94,6 +95,8 @@ fn empty_choice_reaches_a_person_and_answers_empty_string_and_uses_description_a
     .expect("encode reply");
     assert_eq!(
         reply,
-        json!({"action": "accept", "content": {"plain": "", "described": ""}})
+        FormReplyOutcome::Wire(
+            json!({"action": "accept", "content": {"plain": "", "described": ""}})
+        )
     );
 }

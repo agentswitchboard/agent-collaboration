@@ -278,6 +278,16 @@ automated cross-repo cutover wrapper is `draft`, satisfy this gate with a
 manual joined live Tier 3 smoke or an explicit written
 [§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation).
 
+When `changes.json` sets `requiresDualHostStagingParity`, follow the §3.9
+prepare, start and check sequence for the joined stack. Use the receipt for
+the running binary, `--staging-host self-hosted-tokio-node`, that stack's
+target file, distinct web and Central origins and a fresh evidence directory.
+Do not rebuild over a running Host. The gate rejects reuse of either Cloudflare
+origin or either report digest. Include at least one passing Router
+`approvals` row. Supply Switchboard results from this host too when its product
+changed. Keep the live joined smoke receipt with the reports. Only an explicit
+§3.7 waiver pinned to both candidates can excuse missing parity.
+
 ### 3.7 Cutover unverified-boundary reconciliation
 
 Before declaring any Central, Auth, Homebrew or TUI production or client
@@ -305,6 +315,59 @@ First list what this release changes: every merged pull request since the versio
 | tools, sessions, approvals, upgrade | every release |
 | time, board | when [VERIFICATION.md](VERIFICATION.md#which-features-to-check) names them for a change in this release |
 
+From the Router candidate root, use full production and candidate commit IDs.
+Keep evidence outside both clean checkouts in a private directory (`umask 077`).
+Fetch the release tags before comparing the live Router with the latest tag.
+Use `--switchboard-unchanged-at "$PROD_WEB"` in place of the Switchboard range
+only when that candidate is unchanged.
+
+```sh
+node verification/release/release-changes.ts --since "$PROD_ROUTER" --until "$ROUTER_SHA" \
+  --switchboard-dir "$WEB" --switchboard-since "$PROD_WEB" --switchboard-until "$WEB_SHA" \
+  --json > "$EVIDENCE/changes.json"
+```
+
+Inspect the inventory and add every touched journey to the baseline below.
+Use `--allow-non-latest-prod-tag` only after confirming why live production
+differs. Missing tickets warn. Reserve `--require-links` for PR review.
+
+1. **Prepare the build before starting the Host.** Save the [pre-upgrade inventory](.agents/skills/verify-codex-router/references/feature-upgrade.md)
+   before upgrading. From the clean candidate checkout, build and sign both
+   executables and record their paths, inodes and SHA-512 digests in a new
+   private receipt.
+
+   ```sh
+   node verification/release/release-run-features.ts \
+     --prepare-build "$EVIDENCE/build-receipt.json" --router-dir .
+   ```
+
+2. **Start the staging Host** from the receipt's `routerBinaryPath`. Set up the
+   [admitted staging target](.agents/skills/verify-codex-router/references/feature-checks.md)
+   named `staging` with the receipt's `cliBinaryPath` and both Macs. Rebuilding or
+   signing again can replace the live executable. If the build changes, start
+   over with a new receipt.
+3. **Run the checks** with that receipt and a fresh evidence directory. Verify
+   the origins against the deployment yourself. The runner checks both
+   checkouts and the listening executable without rebuilding. It records the
+   supplied origins without querying the Host's Central enrollment.
+
+```sh
+node verification/release/release-run-features.ts tools sessions approvals upgrade \
+  --build-receipt "$EVIDENCE/build-receipt.json" \
+  --router-dir . --switchboard-dir "$WEB" --target "$TARGET" --before "$BEFORE" \
+  --target-origin "$WEB_ORIGIN" --central-origin "$CENTRAL_ORIGIN" \
+  --staging-host cloudflare --evidence "$EVIDENCE/cloudflare" \
+  --switchboard-results "$WEB_RESULTS" --other-mac-receipt "$OTHER_MAC_RECEIPT" \
+  --worker-deploy-receipt "$WORKER_RECEIPT"
+```
+
+When Switchboard changes, include sign-in, approvals and every touched feature
+from its §3 step 4. Supply a [Switchboard report](verification/release/release-schemas.ts)
+with matching `target`, `switchboardCommit` and a nonempty `rows` array naming
+the evidence paths, or repeat `--switchboard-feature-cmd 'feature=command'`
+with trusted commands run from its checkout. Omit both for an unchanged website.
+Check the second Mac and Worker receipts separately. Local hashes cover neither.
+
 A Router whose agent programs are switched off proves the website and the board, and nothing about sessions.
 
 Every row must pass, with one exception: a row that fails in the same way on the version now in production, and that this release does not claim to repair, does not stop it. Name it in the receipt with its ticket. "Not run" is not a pass.
@@ -318,6 +381,27 @@ satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 ## 4. Production Cloudflare Cutover (Standing Promotion After Staging Pass, §0.1)
 
 Execute automatically once a 100% PASS staging receipt is recorded (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) — do not pause to ask the owner for per-release approval ([§0.1](#0-authorization--safety-boundaries)).
+
+Before cutover, run the check below against the exact staging evidence.
+Append `--self-hosted-report`, `--self-hosted-provenance` and, for a changed
+website, `--self-hosted-switchboard-report` from §3.6 when parity is required.
+Omit `--switchboard-report` only if none was collected or required.
+
+```sh
+node verification/release/release-promote.ts --check-only --changes "$EVIDENCE/changes.json" \
+  --prod-router-sha "$PROD_ROUTER" --candidate-router-sha "$ROUTER_SHA" \
+  --candidate-router-version "$VERSION" --prod-switchboard-sha "$PROD_WEB" \
+  --candidate-switchboard-sha "$WEB_SHA" --report "$EVIDENCE/cloudflare/report.json" \
+  --provenance "$EVIDENCE/cloudflare/report-provenance.json" \
+  --switchboard-report "$EVIDENCE/cloudflare/switchboard-report.json" --json
+```
+
+Record the decision and reconcile the four listed manual steps and all §3
+receipts. Exit 1 refuses promotion and exit 2 means invalid inputs. Both stop
+cutover. Exit 0 covers the scripted checks only. For documented exceptions,
+pass `--exceptions` with an `exceptions` array using the [pinned variants](verification/release/release-schemas.ts).
+Verify the owner quote or compare the exact failed check with live production
+and its ticket. A known production failure can never excuse `notRun`.
 
 ### 4.1 Preflight & `before-full.json` (`0600`)
 

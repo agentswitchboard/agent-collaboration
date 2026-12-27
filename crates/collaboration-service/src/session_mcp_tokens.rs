@@ -617,6 +617,13 @@ impl SessionMcpTokenAuthenticator for SessionMcpTokenRegistry {
             session_id,
         )
     }
+
+    fn is_router_launched(&self, session_id: &collaboration_protocol::SessionId) -> bool {
+        is_router_launched(
+            &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+            session_id,
+        )
+    }
 }
 
 impl SessionTokenAtCreation for SessionMcpTokenRegistry {
@@ -683,7 +690,7 @@ pub use persistent_tokens::{PersistentTokenError, PersistentTokenIssue};
 
 #[path = "session_mcp_admitted_chats.rs"]
 mod admitted_chats;
-use admitted_chats::{AdmittedChats, admitted_chat};
+use admitted_chats::{AdmittedChats, admitted_chat, is_router_launched};
 
 #[cfg(test)]
 #[path = "session_mcp_tokens_test.rs"]
