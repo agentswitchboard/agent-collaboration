@@ -342,9 +342,8 @@ live, on the Mac and in Central.
 - **Classify severity first:** Distinguish active production or fleet
   emergencies (**P0**) and urgent broken-path regressions (**P1**) from
   ordinary feature work.
-- **Contain blast radius on P0:** Pause unrelated work that depends on the
-  broken surface before building the fix so active work does not compound the
-  failure.
+- **Prioritize immediately for remediation:** Move a P0/P1 hotfix to the front
+  of competing work for fast remediation without stopping unrelated work.
 - **Ground truth before edits:** Inspect live runtime state, logs, and the
   owning code path, and capture a minimal reproduction of the failing behavior
   before changing code.
@@ -353,6 +352,8 @@ live, on the Mac and in Central.
   ([REVIEW.md](REVIEW.md)) and real-path verification of the failing
   reproduction ([VERIFICATION.md](VERIFICATION.md),
   [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md)).
-- **Coordinated rollout:** Follow [RELEASE.md](RELEASE.md) for staging,
-  production, and local service restart boundaries, and verify the reproduction
-  passes on the deployed runtime before closing.
+- **Deploy immediately once verified:** Deploy the hotfix immediately as soon
+  as it is verified to work and solve the issue, following
+  [RELEASE.md](RELEASE.md) for staging, production, and local service restart
+  boundaries, and verify the reproduction passes on the deployed runtime before
+  closing.
