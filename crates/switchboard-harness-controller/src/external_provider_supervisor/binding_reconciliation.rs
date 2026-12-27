@@ -74,10 +74,14 @@ impl SupervisorInner {
         live: &LiveOperation,
         target: Option<SessionRef>,
     ) {
-        let Some(kind) = live.kind().filter(|kind| kind.unknown_outcome_blocks()) else {
+        // Without a kind it blocks, as any work on a session does.
+        let kind = live
+            .kind()
+            .unwrap_or(collaboration_protocol::ProviderOperationKind::ConversationPrompt);
+        if !kind.unknown_outcome_blocks() {
             live.uncertainty_recorded();
             return;
-        };
+        }
         let Some(identity) = live
             .binding()
             .and_then(|endpoint| self.binding_identity(endpoint))

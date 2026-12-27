@@ -10,7 +10,8 @@ use collaboration_protocol::{
 use switchboard_session_store_contracts::{StoredUncertainOperation, decode_pin};
 
 impl ProviderOperationStore {
-    /// The unknown outcomes that can hold other work back.
+    /// The unknown outcomes that can hold other work back. The query lets some
+    /// starts through; `unknown_outcome_blocks` is the rule.
     pub async fn stored_uncertain_operations(
         &mut self,
         binding: &ProviderBindingIdentity,
@@ -19,10 +20,11 @@ impl ProviderOperationStore {
         let candidates = sqlx::query!(
             "SELECT antigravity_account_id,operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id
              FROM provider_operations WHERE effect=?
-                AND NOT (operation_kind=? AND stage=? AND reconciliation_state=?)
+                AND NOT ((operation_kind=? OR (operation_kind=? AND antigravity_account_id IS NOT NULL)) AND stage=? AND reconciliation_state=?)
              ORDER BY operation_id",
             unknown,
             encode_enum(ProviderOperationKind::ConversationPrompt)?,
+            encode_enum(ProviderOperationKind::ConversationCreate)?,
             encode_enum(ProviderOperationStage::Terminal)?,
             encode_enum(collaboration_protocol::ProviderReconciliationState::NotReconcilable)?,
         )

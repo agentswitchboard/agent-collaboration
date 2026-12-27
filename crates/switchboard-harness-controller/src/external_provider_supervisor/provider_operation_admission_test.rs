@@ -223,17 +223,17 @@ fn a_blocked_admission_advises_a_reconcile_only_where_it_helps() {
             "close or reopen it again",
         ),
         (
-            Kind::ConversationCancel,
+            Some(Kind::ConversationCancel),
             false,
             "after its program has restarted",
         ),
         (
-            Kind::ConversationLoad,
+            Some(Kind::ConversationLoad),
             false,
             "after its program has restarted",
         ),
         (
-            Kind::ConversationResume,
+            Some(Kind::ConversationResume),
             false,
             "after its program has restarted",
         ),
