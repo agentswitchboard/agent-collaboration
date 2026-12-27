@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.1.260
+## 0.1.268
 
 **Approvals**
 
@@ -10,6 +10,28 @@
 - A Lead in a Claude terminal gets approval requests. Before, the Router asked Codex first, took its "I do not know this session" for a failure, and never asked the terminal. (#743)
 
 **Only for the Macs.** Nothing changes at Central, nothing stored changes. The order of installation of 0.1.259 still holds: Central and the website first.
+
+## 0.1.267
+
+**Questions from agents**
+
+- An agent can ask for a number, or for a text with a rule such as "at most 20 characters". You see the rule in words and answer. Before, the whole question was refused, nobody was asked, and the agent's turn was cancelled. (#746)
+- When your answer does not fit the rule, the agent gets the rule and your answer and can ask again. (#746)
+- When a question cannot be shown, the agent is told why and goes on working. (#746)
+
+**Only for the Macs.** Nothing changes at Central or on the website, nothing stored changes. The order of installation of 0.1.259 still holds.
+
+## 0.1.262
+
+**The Router's tools in sessions that the Router starts**
+
+- A Claude or Codex session that the Router starts sees the Router's tools once. Before, a session on a Mac whose own settings list the same servers saw them twice. The second set does not carry the session's proof, so its calls were refused with `authenticationRequired`. Your settings are only read; a server of your own under one of these names stays.
+- What you set for these servers in Codex, such as switched-off tools, also holds in such a session.
+- When a session still calls the wrong set, for example in Cursor or Antigravity, the refusal names the server to use.
+- The skill text says which names to use: `router-session`, `router-coordination` and `router-workspace` in a session that the Router started, the `agent-router-` names in a chat that you opened.
+- **Known limit:** a Codex session that has to be loaded again, for example after its Codex server restarted, gets only the set of your settings, as before.
+
+**No change** at Central or in stored data; to go back, install the version before.
 
 ## 0.1.259
 

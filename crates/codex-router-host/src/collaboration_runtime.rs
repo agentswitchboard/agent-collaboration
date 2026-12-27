@@ -79,6 +79,8 @@ pub struct ExternalProviderLaunchBinding {
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
+    /// The person's own settings, which this program reads too. Absent where nobody names them.
+    pub personal_settings: Option<std::sync::Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ExternalProviderLaunchBinding {
     /// Sessions of an agent without HTTP MCP reach the Router's MCP
@@ -146,6 +148,7 @@ impl ExternalProviderLaunchBinding {
             cache_warm: None,
             work_roots: Vec::new(),
             mcp_stdio_bridge: None,
+            personal_settings: None,
         })
     }
 

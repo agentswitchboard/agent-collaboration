@@ -6,6 +6,8 @@
 
 #[path = "joined_approval_stack/fixture.rs"]
 mod fixture;
+#[path = "joined_approval_stack/form_rules_cases.rs"]
+mod form_rules_cases;
 #[path = "joined_approval_stack/isolation_cases.rs"]
 mod isolation_cases;
 #[path = "joined_approval_stack/lane_resume_cases.rs"]

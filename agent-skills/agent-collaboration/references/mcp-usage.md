@@ -12,6 +12,8 @@ The Host advertises its loopback HTTP base through the selectors in `service.jso
 | `agent-router-coordination` | `/mcp/coordination` | Exchange messages, manage timed work and answer routed approvals |
 | `agent-router-workspace` | `/mcp/workspace` | Work with Central project boards and their records |
 
+Use `router-session`, `router-coordination` and `router-workspace` when your session has them, and the `agent-router-*` names in a chat that a person opened.
+
 ### Sessions
 
 Discover with `installation_show`, `endpoints_list`, `sessions_list` and `provider_sessions_list`. Use `session_inspect` or `provider_session_inspect` for one target. Check the advertised support for `session_rename`, `session_read_*`, `session_command_*`, `events_observe` and `turn_interrupt`.
