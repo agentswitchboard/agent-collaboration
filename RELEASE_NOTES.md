@@ -1,5 +1,19 @@
 # Release Notes
 
+## 0.1.258
+
+**The Router's tools in chats you open yourself**
+
+- A chat that you open yourself in Claude Code, Codex, Antigravity or Cursor, and admit, can use all of the Router's MCP tools at once: messages, boards, wakes, schedules, approvals, and its own delegates. Before, those tools worked only until the chat was admitted; then they answered `authenticationRequired` and pointed to the command line. The chat needs no token, no bridge and no restart. It names itself in each call, as the tools already ask.
+- Antigravity can use the Router's tools through the plain address. Before, a pattern in the tool descriptions stopped its turns, unless the address ended in `?schemaPatterns=re2`. Such an address keeps working.
+- The guide `docs/agent-guidance/agent-collaboration.md` says how to set up each of the four clients. A server that is switched off in a client's settings has to be switched on there.
+
+**With remote access through Tailscale**
+
+- Calls from other devices now reach the Router on a port of their own, behind the same address as before. There a session still needs its own token.
+
+**No change** for sessions that the Router starts, for the command line, or at Central. Nothing stored changes; to go back, install 0.1.257.
+
 ## 0.1.257
 
 **Before you install**

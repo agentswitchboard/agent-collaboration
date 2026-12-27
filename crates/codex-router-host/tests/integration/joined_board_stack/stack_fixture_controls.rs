@@ -120,7 +120,6 @@ impl JoinedBoardStack {
             collaboration_mcp::CollaborationApiListener::LoopbackTcp {
                 allow_switchboard_ticket: true,
                 address,
-                proxy_authority: None,
             },
         );
         let serving = tokio::spawn(collaboration_mcp::serve_collaboration_api(
