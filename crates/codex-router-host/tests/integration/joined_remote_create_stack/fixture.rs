@@ -18,7 +18,9 @@ mod controls;
 mod link_kinds;
 #[path = "ws_wire_tap.rs"]
 mod wire_tap;
-use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap};
+use approvals::{
+    CountedProofs, NoticeHold, NoticePauses, PromptTap, SwitchableOwnership, SwitchableTier,
+};
 use link_kinds::LinkKinds;
 pub(super) use wire_tap::WireLog;
 pub(crate) use wire_tap::{RegistrationHold, WireTap};
@@ -80,6 +82,7 @@ pub(super) const MAC_B_OWNER_HUMAN_ID: &str = "mac-b-real-owner";
 pub(super) struct MacNode {
     pub(super) machine_id: MachineId,
     pub(super) endpoint: EndpointRef,
+    pub(super) enrolled: EnrolledFixtureMac,
     pub(super) mac: RunningFixtureMac,
     pub(super) supervisor: Arc<ExternalProviderSupervisor>,
     pub(super) store: Arc<Mutex<ProviderOperationStore>>,
@@ -110,6 +113,9 @@ pub(super) struct MacNode {
     /// The same notice port the link delivers to, so a case can offer it a notice again.
     pub(super) notice_port:
         Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>,
+    /// Case-controlled live-ownership check and terminal tier wired into the composite notice port.
+    pub(super) ownership: Arc<SwitchableOwnership>,
+    pub(super) terminal_tier: Arc<SwitchableTier>,
     /// Every session-proof lookup the approval unit made.
     pub(super) proof_lookups: Arc<CountedProofs>,
     /// The tap this Mac dials Central through: every frame of its one shared link.
@@ -232,13 +238,26 @@ impl MacNode {
         let (kinds, executors) =
             LinkKinds::compose(supervisor.remote_create_executor(), clock.clone());
         let approval_link = kinds.approval_link.clone();
-        // As the Host composes it: the notice port reads `credentials.sqlite` once it opens.
+        // As the Host composes it: the real composite notice port reads `credentials.sqlite`
+        // once opened, checks awake tiers first, and wakes sleeping managed sessions over a
+        // `Weak` provider store.
         let notice_credentials = Arc::new(std::sync::OnceLock::new());
         let notice_pauses = NoticePauses::open();
+        let ownership = SwitchableOwnership::not_live();
+        let terminal_tier = SwitchableTier::not_here();
         let (notice_port, notice_hold) = approvals::held_notice_port(
-            supervisor.approval_notice_delivery_port_with_pauses_for_test(
-                notice_credentials.clone(),
-                notice_pauses.clone(),
+            codex_router_host::composite_approval_notice_delivery_port_for_test(
+                codex_router_host::CompositeApprovalNoticeTestConfig {
+                    machine: machine_id.clone(),
+                    credentials: notice_credentials.clone(),
+                    supervisor: supervisor.clone(),
+                    store: Arc::downgrade(&store),
+                    ownership: ownership.clone(),
+                    pauses: Some(notice_pauses.clone()),
+                    codex: None,
+                    claude: Some(terminal_tier.as_tier()),
+                    fallback: None,
+                },
             ),
         );
         let notice_port_for_cases = Arc::clone(&notice_port);
@@ -395,6 +414,7 @@ impl MacNode {
         Self {
             machine_id,
             endpoint,
+            enrolled,
             mac,
             supervisor,
             store,
@@ -415,6 +435,8 @@ impl MacNode {
             notice_hold,
             notice_pauses,
             notice_port: notice_port_for_cases,
+            ownership,
+            terminal_tier,
             proof_lookups,
             wire,
             kinds,
@@ -504,6 +526,29 @@ impl MacNode {
     /// case to release it.
     pub(super) fn prompt_tap(&self) -> PromptTap {
         PromptTap::listen(&self.prompt_tap_path)
+    }
+
+    /// The real composite notice port over this Mac's supervisor, store, and credentials,
+    /// without the fixture's `NoticeHold`.
+    pub(super) fn composite_notice_port_without_hold(
+        &self,
+    ) -> Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>
+    {
+        let credentials = Arc::new(std::sync::OnceLock::new());
+        let _installed = credentials.set(Arc::clone(&self.credentials));
+        codex_router_host::composite_approval_notice_delivery_port_for_test(
+            codex_router_host::CompositeApprovalNoticeTestConfig {
+                machine: self.machine_id.clone(),
+                credentials,
+                supervisor: Arc::clone(&self.supervisor),
+                store: Arc::downgrade(&self.store),
+                ownership: self.ownership.clone(),
+                pauses: None,
+                codex: None,
+                claude: Some(self.terminal_tier.as_tier()),
+                fallback: None,
+            },
+        )
     }
 
     async fn close(self) {

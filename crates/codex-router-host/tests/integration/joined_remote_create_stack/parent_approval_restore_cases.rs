@@ -4,8 +4,9 @@
 //!
 //! - Closing G1 revokes its bearer at once: the old bearer is refused with HTTP 401 before any
 //!   session proof is looked up, before and after the restore.
-//! - Between the two runs the parent is registered in `credentials.sqlite` with no live run
-//!   loaded (cold): a notice for it is `NotHere` and prompts nothing.
+//! - While closed, a notice for the parent is `NotHere` and prompts nothing. Once reopened
+//!   with no live run (asleep, messages/D13), a notice wakes it automatically as G2 with a
+//!   rotated bearer without leaking G1's old RAM queue.
 //! - G1's busy queue lived only in RAM: G2 is not told of anything G1 kept. A notice held at
 //!   the Host port across the replacement reaches G2 alone, once.
 //! - After the link redials, Central offers again only the request the parent has not read,
@@ -267,10 +268,8 @@ async fn a_restored_parent_gets_a_rotated_bearer_and_is_offered_again_only_what_
     assert!(matches!(revoked, ToolAnswer::Http(401)), "{revoked:?}");
     assert_eq!(stack.mac_a.proof_lookups.lookups(), lookups);
 
-    // Reopen restores the registered parent without loading a run.
-    reopen_parent(&stack, &parent).await;
-
-    // Assert (V15): registered, with no live run loaded, the parent is not here.
+    // Assert (V15, messages/D13): while closed, a notice for the parent is NotHere and prompts
+    // nothing (using a separate composite port without the case's NoticeHold).
     let registered = stack
         .mac_a
         .credentials
@@ -280,33 +279,46 @@ async fn a_restored_parent_gets_a_rotated_bearer_and_is_offered_again_only_what_
         .await
         .unwrap();
     assert!(registered.is_some(), "the parent's credential is gone");
-    // The Host's own notice port over this Mac's supervisor and credentials, without the
-    // case's hold (which keeps the third notice back).
-    let credentials = std::sync::Arc::new(std::sync::OnceLock::new());
-    let _installed = credentials.set(std::sync::Arc::clone(&stack.mac_a.credentials));
-    let host_port = stack
-        .mac_a
-        .supervisor
-        .approval_notice_delivery_port_for_test(credentials);
-    let cold = host_port
+    let host_port = stack.mac_a.composite_notice_port_without_hold();
+    let closed = host_port
         .deliver_notice(parent_central.clone(), kept.clone())
         .await;
-    assert_eq!(cold, ApprovalNoticeDelivery::NotHere);
-    assert!(tap.none_waiting().await, "a cold parent was prompted");
+    assert_eq!(closed, ApprovalNoticeDelivery::NotHere);
+    assert!(tap.none_waiting().await, "a closed parent was prompted");
 
-    // Act: the managed restore loads the session as G2, with a rotated bearer.
-    restore_run(&stack, &parent).await;
+    // Reopen restores the registered parent to Open without loading a run (asleep, D13).
+    reopen_parent(&stack, &parent).await;
+
+    // Act (T-0257): offering a notice to the reopened, unloaded parent keeps it and wakes G2
+    // automatically with a rotated bearer.
+    let woken = host_port
+        .deliver_notice(parent_central.clone(), kept.clone())
+        .await;
+    assert_eq!(woken, ApprovalNoticeDelivery::Kept);
+    let woke_prompt = tap.next().await;
+    assert_eq!(woke_prompt.session_id, local);
+    assert!(
+        woke_prompt.text.contains(kept.as_str()),
+        "{}",
+        woke_prompt.text
+    );
+    assert!(
+        !woke_prompt.text.contains(read.as_str()),
+        "{}",
+        woke_prompt.text
+    );
+    woke_prompt.release().await;
     let bearers = captured_tokens_for(&stack.mac_a.capture_path, &local);
     assert_eq!(
         bearers.len(),
         2,
-        "one bearer at creation, one at the restore"
+        "one bearer at creation, one at the wake restore"
     );
     let second_bearer = bearers[1].clone();
     assert_ne!(second_bearer, first_bearer);
 
-    // Assert (V15): nothing G1 kept reached G2 from RAM.
-    assert!(tap.none_waiting().await, "G2 was told of G1's queue");
+    // Assert (V15): nothing extra from G1's old RAM queue followed the wake.
+    assert!(tap.none_waiting().await, "G2 was told twice");
 
     // Assert (V13): the rotated bearer answers as the parent; the old one is still refused.
     let page = coordination(&stack, Some(&second_bearer), "approval_list", json!({})).await;

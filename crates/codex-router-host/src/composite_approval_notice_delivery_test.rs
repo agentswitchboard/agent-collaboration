@@ -1,23 +1,49 @@
 use super::{
     Answer, ApprovalNoticeDeliveryPort, ApprovalRequestId, BoxFuture, CentralSessionId,
-    CompositeApprovalNoticeDeliveryPort, FallbackNudgePort, SessionRef, Tier, WaitingFallbackBatch,
-    WaitingFallbackPayload,
+    CompositeApprovalNoticeDeliveryPort, FallbackNudgePort, ManagedApprovalNoticePort, SessionRef,
+    Tier, WaitingFallbackBatch, WaitingFallbackPayload,
 };
 use crate::push_delivery_test_support::{MACHINE, OTHER_MACHINE, mail_target, manual_clock};
 use router_clock::RuntimeClock;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use switchboard_message_system::approval_notice_driver::deliver_then_shut_for_test;
-struct Managed(Answer);
+struct Managed {
+    live: Answer,
+    wake: Answer,
+    wake_calls: Arc<AtomicUsize>,
+}
+impl Managed {
+    fn live_only(live: Answer) -> Self {
+        Self {
+            live,
+            wake: Answer::NotHere,
+            wake_calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
 impl ApprovalNoticeDeliveryPort for Managed {
     fn deliver_notice(
         &self,
         _: CentralSessionId,
         _: ApprovalRequestId,
     ) -> BoxFuture<'static, Answer> {
-        Box::pin(std::future::ready(self.0))
+        Box::pin(std::future::ready(self.live))
+    }
+}
+impl ManagedApprovalNoticePort for Managed {
+    fn wake_if_managed(
+        &self,
+        _: CentralSessionId,
+        _: ApprovalRequestId,
+    ) -> BoxFuture<'static, Answer> {
+        self.wake_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(self.wake))
     }
 }
 #[derive(Default)]
@@ -93,7 +119,8 @@ async fn rex_approval_precedence_and_shutdown_deadlines() {
         let port = CompositeApprovalNoticeDeliveryPort {
             book: Default::default(),
             machine: Some(MACHINE.parse().unwrap()),
-            managed: managed.map(|a| Arc::new(Managed(a)) as Arc<dyn ApprovalNoticeDeliveryPort>),
+            managed: managed
+                .map(|a| Arc::new(Managed::live_only(a)) as Arc<dyn ManagedApprovalNoticePort>),
             lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
             codex: tier(codex, log.clone(), 2),
             claude: tier(claude, log.clone(), 3),
@@ -294,4 +321,60 @@ async fn two_unknown_writes_use_up_the_one_repeat_across_routes() {
         Answer::Received
     );
     assert_eq!(&*calls.lock().unwrap(), &[1, 3, 2]);
+}
+
+#[tokio::test]
+async fn awake_terminal_tier_wins_before_waking_and_wake_skips_fallback_nudge() {
+    let session: CentralSessionId = "01934a50-1000-7000-8000-000000000020".parse().unwrap();
+    let request: ApprovalRequestId = "01934a50-1000-7000-8000-000000000030".parse().unwrap();
+
+    // Case 1: Claude terminal is awake -> answers Received, wake_if_managed is never called.
+    let wake_calls = Arc::new(AtomicUsize::new(0));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let hints = Arc::new(Hints::default());
+    let terminal_port = CompositeApprovalNoticeDeliveryPort {
+        book: Default::default(),
+        machine: Some(MACHINE.parse().unwrap()),
+        managed: Some(Arc::new(Managed {
+            live: Answer::NotHere,
+            wake: Answer::Kept,
+            wake_calls: wake_calls.clone(),
+        })),
+        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
+        codex: tier(Answer::NotHere, log.clone(), 1),
+        claude: tier(Answer::Received, log.clone(), 2),
+        fallback: Some(hints.clone()),
+        clock: manual_clock(),
+    };
+    assert_eq!(
+        terminal_port
+            .deliver_notice(session.clone(), request.clone())
+            .await,
+        Answer::Received
+    );
+    assert_eq!(wake_calls.load(Ordering::SeqCst), 0);
+    assert!(hints.0.lock().unwrap().is_empty());
+
+    // Case 2: All awake tiers answer NotHere -> wake_if_managed answers Kept, no fallback nudge.
+    let wake_calls = Arc::new(AtomicUsize::new(0));
+    let wake_port = CompositeApprovalNoticeDeliveryPort {
+        book: Default::default(),
+        machine: Some(MACHINE.parse().unwrap()),
+        managed: Some(Arc::new(Managed {
+            live: Answer::NotHere,
+            wake: Answer::Kept,
+            wake_calls: wake_calls.clone(),
+        })),
+        lookup: Arc::new(|_| Box::pin(std::future::ready(Ok(Some(mail_target(MACHINE)))))),
+        codex: tier(Answer::NotHere, log.clone(), 1),
+        claude: tier(Answer::NotHere, log, 2),
+        fallback: Some(hints.clone()),
+        clock: manual_clock(),
+    };
+    assert_eq!(
+        wake_port.deliver_notice(session, request).await,
+        Answer::Kept
+    );
+    assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+    assert!(hints.0.lock().unwrap().is_empty());
 }

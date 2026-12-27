@@ -25,6 +25,11 @@ mod claude_provider_launch_environment;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
 mod composite_approval_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use composite_approval_notice_delivery::{
+    ApprovalNoticeTier, CompositeApprovalNoticeTestConfig,
+    composite_approval_notice_delivery_port_for_test,
+};
 mod composite_notice_delivery;
 mod composite_wake_delivery;
 #[cfg(test)]

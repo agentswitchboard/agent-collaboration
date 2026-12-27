@@ -5,6 +5,43 @@ use super::{
 };
 
 impl ApprovalNoticeAdapter {
+    pub(super) fn spawn_drain_when_idle(
+        &self,
+        session: CentralSessionId,
+        target: SessionRef,
+        run: ParentRun,
+        snapshots: watch::Receiver<SessionSnapshot>,
+    ) {
+        if self
+            .0
+            .supervisor
+            .services
+            .central_registration_stop
+            .is_cancelled()
+        {
+            self.forget_gone_run(&session, run);
+            return;
+        }
+        // The watcher owns the first idle boundary after this notice, tracked in
+        // `operation_tasks` so Host shutdown ends and drains it.
+        let adapter = self.clone();
+        self.0
+            .supervisor
+            .services
+            .operation_tasks
+            .spawn(async move {
+                adapter
+                    .drain_when_idle(session, target, run, snapshots)
+                    .await;
+            });
+    }
+
+    /// Drops the gone `run`'s queue. Its ids stay only in Central, which holds every request
+    /// until it is answered and offers the unread ones again.
+    pub(super) fn forget_gone_run(&self, session: &CentralSessionId, run: ParentRun) {
+        self.state().busy.discard(session, run);
+    }
+
     /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
     /// After a batch is handed back it waits for the run to change; when an earlier send on the
     /// session's binding held it, also for that hold's release, which the run's snapshot does
@@ -17,20 +54,30 @@ impl ApprovalNoticeAdapter {
         run: ParentRun,
         mut snapshots: watch::Receiver<SessionSnapshot>,
     ) {
+        let stop = self.0.supervisor.services.central_registration_stop.clone();
         let mut eligibility = self.0.supervisor.dispatch_eligibility(&target.endpoint);
         loop {
+            if stop.is_cancelled() {
+                return self.forget_gone_run(&session, run);
+            }
             let state = run_state(&snapshots.borrow_and_update(), run);
             match state {
                 RunState::Gone => return self.forget_gone_run(&session, run),
                 RunState::Busy => {
-                    if snapshots.changed().await.is_err() {
-                        return self.forget_gone_run(&session, run);
+                    tokio::select! {
+                        biased;
+                        () = stop.cancelled() => return self.forget_gone_run(&session, run),
+                        changed = snapshots.changed() => {
+                            if changed.is_err() {
+                                return self.forget_gone_run(&session, run);
+                            }
+                        }
                     }
                     continue;
                 }
                 RunState::Idle => {}
             }
-            let taken = self.queues().take(&session, run);
+            let taken = self.state().busy.take(&session, run);
             let Some(mut batch) = taken else {
                 return;
             };
@@ -57,7 +104,8 @@ impl ApprovalNoticeAdapter {
             batch.retain_ids(|id| claims.contains_key(id));
             if batch.ids().is_empty() && !batch.overflowed() {
                 if self
-                    .queues()
+                    .state()
+                    .busy
                     .settle(&session, run, batch, DrainSettlement::Accepted)
                     == AfterDrain::Done
                 {
@@ -89,7 +137,7 @@ impl ApprovalNoticeAdapter {
             if let Some(pauses) = &self.0.pauses {
                 pauses.before_drain_settles(batch.ids(), settlement).await;
             }
-            let after = self.queues().settle(&session, run, batch, settlement);
+            let after = self.state().busy.settle(&session, run, batch, settlement);
             let answer = match settlement {
                 DrainSettlement::Accepted => ApprovalNoticeDelivery::Received,
                 DrainSettlement::BusyRace => ApprovalNoticeDelivery::Kept,
@@ -106,11 +154,17 @@ impl ApprovalNoticeAdapter {
                 AfterDrain::WaitForIdle => {
                     let changed = if ending.wait_for_hold_release {
                         tokio::select! {
+                            biased;
+                            () = stop.cancelled() => return self.forget_gone_run(&session, run),
                             changed = snapshots.changed() => changed,
                             Ok(()) = eligibility.changed() => Ok(()),
                         }
                     } else {
-                        snapshots.changed().await
+                        tokio::select! {
+                            biased;
+                            () = stop.cancelled() => return self.forget_gone_run(&session, run),
+                            changed = snapshots.changed() => changed,
+                        }
                     };
                     if changed.is_err() {
                         return self.forget_gone_run(&session, run);

@@ -302,13 +302,15 @@ impl NoticePause {
 }
 
 /// The Host notice port's pause points: after a notice resolved a busy run and before it is
-/// kept, after the watcher took a batch and before its prompt is submitted, and after that
-/// submission ended and before its settlement. Every settlement a real submission produced is
-/// recorded with its batch.
+/// kept, after the watcher took a batch and before its prompt is submitted, after that
+/// submission ended and before its settlement, before a wake load attempt, and before a wake
+/// handoff. Every settlement a real submission produced is recorded with its batch.
 pub(in super::super) struct NoticePauses {
     pub(in super::super) before_retain: NoticePause,
     pub(in super::super) before_drain_submits: NoticePause,
     pub(in super::super) before_drain_settles: NoticePause,
+    pub(in super::super) before_wake_load: NoticePause,
+    pub(in super::super) before_wake_handoff: NoticePause,
     settlements: std::sync::Mutex<Vec<(Vec<ApprovalRequestId>, DrainSettlement)>>,
 }
 
@@ -318,6 +320,8 @@ impl NoticePauses {
             before_retain: NoticePause::open(),
             before_drain_submits: NoticePause::open(),
             before_drain_settles: NoticePause::open(),
+            before_wake_load: NoticePause::open(),
+            before_wake_handoff: NoticePause::open(),
             settlements: std::sync::Mutex::default(),
         })
     }
@@ -382,6 +386,101 @@ impl codex_router_host::NoticeDeliveryPauses for NoticePauses {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((batch.to_vec(), settlement));
         self.before_drain_settles.pass(batch.to_vec())
+    }
+
+    fn before_wake_load(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        self.before_wake_load.pass(Vec::new())
+    }
+
+    fn before_wake_handoff(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        self.before_wake_handoff.pass(Vec::new())
+    }
+}
+
+/// Case-controlled `LiveSessionOwnershipCheck` for the joined stack (defaults to `NotLive`).
+pub(in super::super) struct SwitchableOwnership(
+    std::sync::Mutex<codex_router_host::LiveSessionOwnership>,
+);
+
+impl SwitchableOwnership {
+    pub(super) fn not_live() -> Arc<Self> {
+        Arc::new(Self(std::sync::Mutex::new(
+            codex_router_host::LiveSessionOwnership::NotLive,
+        )))
+    }
+
+    pub(in super::super) fn set(&self, state: codex_router_host::LiveSessionOwnership) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+}
+
+impl codex_router_host::LiveSessionOwnershipCheck for SwitchableOwnership {
+    fn check<'a>(
+        &'a self,
+        _target: &'a SessionRef,
+    ) -> collaboration_contracts::DeliveryFuture<'a, codex_router_host::LiveSessionOwnership> {
+        let state = *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Box::pin(async move { Ok(state) })
+    }
+}
+
+/// Case-controlled terminal tier for the joined composite port (defaults to `NotHere`).
+pub(in super::super) struct SwitchableTier {
+    answer: std::sync::Mutex<ApprovalNoticeDelivery>,
+    received: std::sync::Mutex<Vec<String>>,
+}
+
+impl SwitchableTier {
+    pub(super) fn not_here() -> Arc<Self> {
+        Arc::new(Self {
+            answer: std::sync::Mutex::new(ApprovalNoticeDelivery::NotHere),
+            received: std::sync::Mutex::default(),
+        })
+    }
+
+    pub(in super::super) fn set(&self, answer: ApprovalNoticeDelivery) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = answer;
+    }
+
+    pub(in super::super) fn received_prompts(&self) -> Vec<String> {
+        self.received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn as_tier(self: &Arc<Self>) -> codex_router_host::ApprovalNoticeTier {
+        let tier = Arc::clone(self);
+        Arc::new(move |_, _, prompt| {
+            let answer = *tier
+                .answer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if answer == ApprovalNoticeDelivery::Received {
+                tier.received
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(prompt);
+            }
+            Box::pin(std::future::ready(answer))
+        })
     }
 }
 

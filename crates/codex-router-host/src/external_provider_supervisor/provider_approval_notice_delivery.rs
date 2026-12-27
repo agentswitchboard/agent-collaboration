@@ -14,13 +14,17 @@
 //! prompt carries offer content: the parent reads the request itself through the approval
 //! tools.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 
 use collaboration_protocol::{OperationId, SessionRef};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     SessionGeneration,
     approval_notice_queue::{AfterDrain, BusyNotices, DrainSettlement, NoticeBatch, Retained},
+    approval_notice_wake::WakingNotices,
     session_lifecycle_machine::SessionLifecycle,
     session_owner::{OwnerAddress, SessionSnapshot},
     session_turn_machine::SessionTurn,
@@ -39,9 +43,14 @@ use crate::session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_s
 mod drain;
 #[path = "provider_approval_notice_settlement.rs"]
 mod settlement;
+#[path = "provider_approval_notice_wake.rs"]
+mod wake;
 #[cfg(test)]
 use settlement::drain_settlement;
 use settlement::{SubmissionEnding, submission_ending};
+pub(crate) use wake::{
+    ApprovalNoticeWakePort, ManagedApprovalNoticePort, WakeSavedStateCheck, WakeSessionLoad,
+};
 
 /// `credentials.sqlite`, installed once the Host opens it.
 pub(crate) type NoticeCredentials =
@@ -98,38 +107,64 @@ pub trait NoticeDeliveryPauses: Send + Sync {
         batch: &[ApprovalRequestId],
         settlement: DrainSettlement,
     ) -> BoxFuture<'static, ()>;
+
+    /// Before a sleeping parent's wake runs load attempt `attempt`.
+    fn before_wake_load(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// After a sleeping parent's load succeeded and before its batch moves to `BusyNotices`.
+    fn before_wake_handoff(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// How many times one notice re-resolves the parent's run after finding it replaced
 /// mid-delivery, before answering `Failed` so Central offers it again.
-const RUN_RESOLUTION_ATTEMPTS: usize = 3;
+pub(super) const RUN_RESOLUTION_ATTEMPTS: usize = 3;
 
-type Queues = Mutex<BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>;
-
-struct NoticeDelivery {
-    supervisor: Arc<ExternalProviderSupervisor>,
-    credentials: NoticeCredentials,
-    busy: Queues,
-    book: NoticeBook,
-    #[cfg(any(test, feature = "test-support"))]
-    pauses: Option<Arc<dyn NoticeDeliveryPauses>>,
+#[derive(Default)]
+pub(super) struct ApprovalNoticeState {
+    pub(super) busy: BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>,
+    pub(super) waking: WakingNotices<CentralSessionId, ApprovalRequestId>,
+    pub(super) wake_notifiers: BTreeMap<CentralSessionId, Arc<tokio::sync::Notify>>,
 }
 
-/// The Host's notice port: shared by every notice and every drain watcher.
+/// The Host's notice port: shared by every notice, every drain watcher, and every wake.
 #[derive(Clone)]
-struct ApprovalNoticeAdapter(Arc<NoticeDelivery>);
+pub(super) struct ApprovalNoticeAdapter(pub(super) Arc<NoticeDelivery>);
+
+pub(super) struct NoticeDelivery {
+    pub(super) supervisor: Arc<ExternalProviderSupervisor>,
+    pub(super) credentials: NoticeCredentials,
+    pub(super) state: Mutex<ApprovalNoticeState>,
+    pub(super) book: NoticeBook,
+    pub(super) wake: Option<Arc<dyn ApprovalNoticeWakePort>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) pauses: Option<Arc<dyn NoticeDeliveryPauses>>,
+}
 
 impl crate::external_provider_supervisor::HostSupervisor {
     pub(crate) fn approval_notice_delivery_port(
         self: &Arc<Self>,
         credentials: NoticeCredentials,
         book: NoticeBook,
-    ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
+        wake: Option<Arc<dyn ApprovalNoticeWakePort>>,
+    ) -> Arc<dyn ManagedApprovalNoticePort> {
         Arc::new(ApprovalNoticeAdapter(Arc::new(NoticeDelivery {
             supervisor: self.clone(),
             credentials,
             book,
-            busy: Mutex::default(),
+            state: Mutex::default(),
+            wake,
             #[cfg(any(test, feature = "test-support"))]
             pauses: None,
         })))
@@ -153,7 +188,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
             OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>,
         >,
     ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
-        self.approval_notice_delivery_port(credentials, NoticeBook::default())
+        self.approval_notice_delivery_port(credentials, NoticeBook::default(), None)
     }
 
     /// The same port, passing through `pauses` at each of their points: for the cases that
@@ -165,13 +200,12 @@ impl crate::external_provider_supervisor::HostSupervisor {
         >,
         pauses: Arc<dyn NoticeDeliveryPauses>,
     ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
-        Arc::new(ApprovalNoticeAdapter(Arc::new(NoticeDelivery {
-            supervisor: self.clone(),
+        self.approval_notice_delivery_port_with_wake_and_pauses(
             credentials,
-            busy: Mutex::default(),
-            book: NoticeBook::default(),
-            pauses: Some(pauses),
-        })))
+            NoticeBook::default(),
+            None,
+            Some(pauses),
+        )
     }
 
     /// The session-proof owner the Host gives the approval, wake and schedule units.
@@ -301,7 +335,7 @@ impl ApprovalNoticeAdapter {
             owner: snapshot.owner,
             generation,
         };
-        if self.queues().holds(session, run, request_id) {
+        if self.state().busy.holds(session, run, request_id) {
             return RunDelivery::Answered(ApprovalNoticeDelivery::Kept);
         }
         if matches!(run_state(&snapshot, run), RunState::Idle) {
@@ -353,51 +387,48 @@ impl ApprovalNoticeAdapter {
         snapshots: watch::Receiver<SessionSnapshot>,
     ) -> Retained {
         let retained = {
-            let mut queues = self.queues();
+            let mut state = self.state();
             if self.current_run(target) != Some(run) {
                 return Retained::Stale;
             }
-            queues.retain(session, run, request_id.clone())
+            state.busy.retain(session, run, request_id.clone())
         };
         if retained == Retained::StartedQueue {
-            // The watcher owns the first idle boundary after this notice.
-            let adapter = self.clone();
-            let (session, target) = (session.clone(), target.clone());
-            tokio::spawn(async move {
-                adapter
-                    .drain_when_idle(session, target, run, snapshots)
-                    .await;
-            });
+            self.spawn_drain_when_idle(session.clone(), target.clone(), run, snapshots);
         }
         retained
     }
 
-    /// Drops the gone `run`'s queue. Its ids stay only in Central, which holds every request
-    /// until it is answered and offers the unread ones again.
-    fn forget_gone_run(&self, session: &CentralSessionId, run: ParentRun) {
-        self.queues().discard(session, run);
-    }
-
     /// The live run of the owner the session has now, if any.
     fn current_run(&self, target: &SessionRef) -> Option<ParentRun> {
+        self.live_owner_run(target).map(|(run, _)| run)
+    }
+
+    /// The live run and snapshot receiver of the owner the session has now, if any.
+    pub(super) fn live_owner_run(
+        &self,
+        target: &SessionRef,
+    ) -> Option<(ParentRun, watch::Receiver<SessionSnapshot>)> {
         let owner = self
             .0
             .supervisor
             .session_door(target)
             .and_then(|door| door.existing(target))?;
-        live_run(&owner.snapshots().borrow())
+        let snapshots = owner.snapshots();
+        let run = live_run(&snapshots.borrow())?;
+        Some((run, snapshots))
     }
 
-    fn queues(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>
-    {
-        self.0.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn state(&self) -> std::sync::MutexGuard<'_, ApprovalNoticeState> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The local session `session` names in `credentials.sqlite`, or `None` when it names no
     /// session of this Mac. `Err` when the store cannot answer now.
-    async fn local_session(&self, session: &CentralSessionId) -> Result<Option<SessionRef>, ()> {
+    pub(super) async fn local_session(
+        &self,
+        session: &CentralSessionId,
+    ) -> Result<Option<SessionRef>, ()> {
         let store = self.0.credentials.get().ok_or(())?;
         let credential = store
             .lock()
