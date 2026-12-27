@@ -6,7 +6,7 @@
 
 - A session that starts a helper gets one message when the helper's turn ends: which helper, and whether it finished, was stopped, refused, reached a limit or was cut off. It no longer has to wait in the call or ask again and again. (#747)
 - When the Router stops or crashes while a helper works, its Lead is told after the next start. (#747)
-- A Codex helper is reported for prompts that the Router sent, not for turns that a message started. (#747)
+- A Codex helper is reported for prompts and schedules of the Router, not for turns that a message started, and not after a crash of the Router. (#747)
 
 **Only for the Macs.** Nothing changes at Central. The Mac's store of outgoing messages gets one new column; what is in it stays. The order of installation of 0.1.259 still holds.
 
