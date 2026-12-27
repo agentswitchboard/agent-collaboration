@@ -492,16 +492,17 @@ async function requireAuthentication(
   evidence: string,
 ): Promise<void> {
   const anonymous = new StreamingMcpClient(publication.mcp.session.url);
-  const actor = parentActor(publication, binding).session;
+  const endpoint = parentActor(publication, binding).session.endpoint;
+  const unadmitted = { endpoint, sessionId: "route-a-unadmitted" };
   const result = await anonymous.callTool(
     "conversation_create",
     {
       operationId: newOperationId(),
-      endpoint: actor.endpoint,
+      endpoint,
       workingDirectory: binding.workspace,
       access: "write-restricted",
-      createdBy: actor,
-      approver: actor,
+      createdBy: unadmitted,
+      approver: unadmitted,
       timeoutSeconds: 10,
     },
     { timeoutMs: 15000 },

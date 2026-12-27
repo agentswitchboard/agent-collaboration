@@ -16,9 +16,9 @@ use crate::host_qualification::{
     contains_port, qualify_artifacts, require_http_serve_backend, require_serve_during,
     require_serve_restored, serve_snapshot,
 };
+use crate::mcp_boundary_probes::{observe_http_boundary, observe_tailscale_untrusted_call};
 use crate::mcp_observation::{
-    NativeReadiness, observe_http_boundary, observe_local_inventory, observe_native_readiness,
-    parse_manifest_mcp, tool,
+    NativeReadiness, observe_local_inventory, observe_native_readiness, parse_manifest_mcp, tool,
 };
 use crate::owned_host::with_owned_child;
 use crate::process_identity::{ProcessIdentity, lookup_identity, observe_owned, require_protected};
@@ -48,6 +48,7 @@ fn driver_binding(plan: &HostPlan) -> DriverResult<Value> {
         "host_plan.rs",
         "host_lifecycle.rs",
         "host_qualification.rs",
+        "mcp_boundary_probes.rs",
         "mcp_observation.rs",
         "process_identity.rs",
         "owned_host.rs",
@@ -185,14 +186,33 @@ fn await_readiness(
             }
             let during = serve_snapshot(&plan.tailscale)?;
             require_serve_during(before, &during, plan.https_port)?;
-            let session = require_http_serve_backend(&during, &local, &plan.https)?;
-            let boundary = observe_http_boundary(&local, &plan.https)?;
+            let serve = require_http_serve_backend(&during, &local, &plan.https)?;
+            let boundary = observe_http_boundary(&local, &serve.backend, &plan.https)?;
             let local_inventory =
-                observe_local_inventory(&local, &plan.https, (service_id, service_epoch))?;
+                observe_local_inventory(&serve.backend, &plan.https, (service_id, service_epoch))?;
+            let untrusted_call = observe_tailscale_untrusted_call(
+                &local,
+                &serve.backend,
+                &plan.https,
+                service_id,
+                &plan.admitted_session_id,
+            )?;
             save_record(&plan.evidence().join("serve-during.json"), &during)?;
             save_record(
                 &plan.evidence().join("host-ready.json"),
-                &json!({"manifest":manifest,"inventory":inventory,"localInventory":local_inventory,"https":plan.https.url,"peerTls":"unobserved; requires the separate peer journey","httpBoundary":boundary,"ownedServeSession":session,"nativeActions":"none; endpoint/generation readiness only"}),
+                &json!({
+                    "manifest": manifest,
+                    "localMcp": local.url,
+                    "tailscaleMcp": serve.backend.url,
+                    "inventory": inventory,
+                    "localInventory": local_inventory,
+                    "https": plan.https.url,
+                    "peerTls": "unobserved; requires the separate peer journey",
+                    "httpBoundary": boundary,
+                    "tailscaleUntrustedCall": untrusted_call,
+                    "ownedServeSession": serve.session,
+                    "nativeActions": "none; endpoint/generation readiness only"
+                }),
             )?;
             return Ok(());
         }

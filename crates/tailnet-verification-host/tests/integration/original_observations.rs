@@ -79,7 +79,8 @@ fn invoke(case: &OracleCase) -> DriverResult<Value> {
                 .to_owned(),
             )?;
             let remote: HttpsEndpoint = serde_json::from_value(argument(case, 2)?.clone())?;
-            Ok(json!(require_http_serve_backend(first, &local, &remote)?))
+            let found = require_http_serve_backend(first, &local, &remote)?;
+            Ok(json!({"session": found.session, "backendUrl": found.backend.url}))
         }
         "rpc_result" => rpc_result(HttpReply {
             status: port(

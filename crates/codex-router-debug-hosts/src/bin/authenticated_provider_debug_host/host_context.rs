@@ -132,6 +132,19 @@ pub(super) fn prepare_directory(options: &LaunchOptions) -> HostResult<()> {
         }
         private_directory(&path)?;
     }
+    if let Some(admit_directory) = &options.admit_directory {
+        let relative = admit_directory
+            .strip_prefix(&options.run)
+            .map_err(|_| "admit directory must stay inside the run directory")?;
+        let mut current = options.run.clone();
+        for component in relative.components() {
+            current.push(component);
+            if options.mode == LaunchMode::Fresh || !current.try_exists()? {
+                fs::DirBuilder::new().mode(0o700).create(&current)?;
+            }
+            private_directory(&current)?;
+        }
+    }
     Ok(())
 }
 pub(super) fn save_enrollment(options: &LaunchOptions, enrollment: &Enrollment) -> HostResult<()> {
