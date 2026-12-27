@@ -209,6 +209,22 @@ function checkHost(
   checkWebsite(assessment, host, evidence);
 }
 
+function checkDistinctHosts(assessment: Assessment, secondary: ReportProvenance): void {
+  const { input, reasons } = assessment;
+  const primary = input.cloudflare.provenance;
+  if (secondary.targetOrigin === primary.targetOrigin)
+    reasons.push("duplicateDualHostTargetOrigin");
+  if (secondary.centralOrigin === primary.centralOrigin)
+    reasons.push("duplicateDualHostCentralOrigin");
+  if (secondary.reportSha512 === primary.reportSha512)
+    reasons.push("duplicateDualHostReportSha512");
+  if (
+    secondary.switchboardReportSha512 !== undefined &&
+    secondary.switchboardReportSha512 === primary.switchboardReportSha512
+  )
+    reasons.push("duplicateDualHostSwitchboardReportSha512");
+}
+
 export function evaluatePromotion(input: PromotionInput): PromotionDecision {
   const { changes, selfHosted } = input;
   const reasons: string[] = [];
@@ -234,6 +250,7 @@ export function evaluatePromotion(input: PromotionInput): PromotionDecision {
     (!selfHosted.report || !selfHosted.provenance)
   )
     reasons.push("missingSelfHostedStagingParity");
+  if (selfHosted.provenance) checkDistinctHosts(assessment, selfHosted.provenance);
   if (supplied) checkHost(assessment, "self-hosted-tokio-node", selfHosted);
   return promotionDecisionSchema.parse({
     kind: reasons.length ? "refused" : "allowed",

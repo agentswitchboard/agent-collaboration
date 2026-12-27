@@ -2,9 +2,17 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { parse } from "smol-toml";
 import { z } from "zod";
 import type { Target } from "../observations/features/target.ts";
-import { readJson, sha512 } from "./release-schemas.ts";
+import {
+  buildReceiptSchema,
+  commitSchema,
+  versionSchema,
+  readJson,
+  sha512,
+  type BuildReceipt,
+} from "./release-schemas.ts";
 
 export interface CommandResult {
   readonly status: number;
@@ -23,12 +31,19 @@ export function checked(command: string, result: CommandResult): string {
     throw new Error(command + " exited " + result.status + ": " + result.stderr);
   return result.stdout;
 }
+interface LiveExecutable {
+  readonly path: string;
+  readonly inode: string;
+}
+function fileInode(path: string): string {
+  return String(statSync(path, { bigint: true }).ino);
+}
 export interface BinaryInspector {
   readonly hash: (file: string) => string;
-  readonly runningHost: (target: Target, run: RunCommand) => string;
+  readonly runningHost: (target: Target, run: RunCommand) => LiveExecutable;
 }
 const manifest = z.object({ mcp: z.object({ session: z.object({ url: z.url() }) }) });
-export function runningHost(target: Target, run: RunCommand): string {
+export function runningHost(target: Target, run: RunCommand): LiveExecutable {
   const service =
     target.serviceDirectory ?? join(homedir(), ".codex-router", "agent-communication");
   const endpoint = new URL(readJson(join(service, "service.json"), manifest).mcp.session.url);
@@ -51,9 +66,9 @@ export function runningHost(target: Target, run: RunCommand): string {
   const first = text.split(/^ftxt$/mu)[1];
   const path = first?.match(/^n(\/.+)$/mu)?.[1];
   const inode = first?.match(/^i(\d+)$/mu)?.[1];
-  if (!path || !inode || String(statSync(path, { bigint: true }).ino) !== inode)
+  if (!path || !inode || fileInode(path) !== inode)
     throw new Error("Cannot match running Host executable to its live inode");
-  return path;
+  return { path, inode };
 }
 export const localInspector: BinaryInspector = {
   hash: (file) => sha512(readFileSync(file)),
@@ -75,19 +90,38 @@ function builtExecutables(output: string): Map<string, string> {
   }
   return executables;
 }
-interface Candidate {
+const cargoManifest = z.object({
+  workspace: z.object({ package: z.object({ version: versionSchema }) }),
+});
+export function checkout(directory: string, run: RunCommand): { commit: string; dirty: boolean } {
+  const git = (...args: string[]): string => checked("git", run(directory, "git", args)).trim();
+  return {
+    dirty: git("status", "--porcelain", "--untracked-files=all") !== "",
+    commit: commitSchema.parse(git("rev-parse", "HEAD")),
+  };
+}
+
+export function workspaceVersion(routerDir: string): string {
+  return cargoManifest.parse(parse(readFileSync(join(routerDir, "Cargo.toml"), "utf8"))).workspace
+    .package.version;
+}
+
+interface CandidateContext {
   readonly routerDir: string;
-  readonly routerBinary: string;
-  readonly target: Target;
   readonly run: RunCommand;
   readonly inspector: BinaryInspector;
+  readonly allowDirty: boolean;
 }
-export function verifyCandidate(input: Candidate): {
-  expectedRouterBinarySha512: string;
-  cliBinarySha512: string;
-  runningHostBinarySha512: string;
-} {
-  const { routerDir, routerBinary, target, run, inspector } = input;
+interface PrepareInput extends CandidateContext {
+  readonly routerBinary: string;
+  readonly now: () => number;
+}
+
+export function prepareCandidateBuild(input: PrepareInput): BuildReceipt {
+  const { routerDir, routerBinary, run, inspector, allowDirty, now } = input;
+  const before = checkout(routerDir, run);
+  if (before.dirty && !allowDirty) throw new Error("Dirty Router checkout");
+  const routerVersion = workspaceVersion(routerDir);
   const useGc = process.env.PATH?.split(delimiter).some((dir) => existsSync(join(dir, "cargo-gc")));
   const release = resolve(routerDir, "target/release/codex-router") === routerBinary;
   const build = run(routerDir, "cargo", [
@@ -110,11 +144,57 @@ export function verifyCandidate(input: Candidate): {
     "debug signing",
     run(routerDir, "scripts/cargo_debug_signing_runner.sh", ["--sign-only", router, cli]),
   );
-  const expectedRouterBinarySha512 = inspector.hash(router);
-  const cliBinarySha512 = inspector.hash(cli);
+  const routerBinaryPath = realpathSync(router);
+  const cliBinaryPath = realpathSync(cli);
+  const after = checkout(routerDir, run);
+  if (before.commit !== after.commit) throw new Error("Router commit changed during build");
+  if (after.dirty && !allowDirty) throw new Error("Dirty Router checkout after build");
+  return buildReceiptSchema.parse({
+    schemaVersion: 1,
+    routerCommit: before.commit,
+    routerVersion,
+    routerDirty: before.dirty || after.dirty,
+    routerBinaryPath,
+    routerBinaryInode: fileInode(routerBinaryPath),
+    expectedRouterBinarySha512: inspector.hash(routerBinaryPath),
+    cliBinaryPath,
+    cliBinaryInode: fileInode(cliBinaryPath),
+    cliBinarySha512: inspector.hash(cliBinaryPath),
+    recordedAt: new Date(now()).toISOString(),
+  });
+}
+
+interface VerifyInput extends CandidateContext {
+  readonly routerCommit: string;
+  readonly routerVersion: string;
+  readonly buildReceipt: BuildReceipt;
+  readonly target: Target;
+}
+
+// Rebuilding or signing here would replace the file backing the running Host.
+export function verifyPreparedCandidate(input: VerifyInput): {
+  expectedRouterBinarySha512: string;
+  cliBinarySha512: string;
+  runningHostBinarySha512: string;
+} {
+  const { buildReceipt, target, inspector, run } = input;
+  if (buildReceipt.routerCommit !== input.routerCommit)
+    throw new Error("Build receipt Router commit differs");
+  if (buildReceipt.routerVersion !== input.routerVersion)
+    throw new Error("Build receipt Router version differs");
+  if (buildReceipt.routerDirty && !input.allowDirty) throw new Error("Dirty Router build receipt");
+  const { routerBinaryPath, routerBinaryInode, expectedRouterBinarySha512, cliBinarySha512 } =
+    buildReceipt;
+  if (fileInode(routerBinaryPath) !== routerBinaryInode)
+    throw new Error("Prepared Router inode changed");
+  if (inspector.hash(routerBinaryPath) !== expectedRouterBinarySha512)
+    throw new Error("Prepared Router digest changed");
   if (inspector.hash(target.cli) !== cliBinarySha512)
     throw new Error("target.cli differs from candidate");
-  const runningHostBinarySha512 = inspector.hash(inspector.runningHost(target, run));
+  const live = inspector.runningHost(target, run);
+  if (live.inode !== routerBinaryInode)
+    throw new Error("Running Host inode differs from candidate");
+  const runningHostBinarySha512 = inspector.hash(live.path);
   if (runningHostBinarySha512 !== expectedRouterBinarySha512)
     throw new Error("Running Host differs from candidate");
   return { expectedRouterBinarySha512, cliBinarySha512, runningHostBinarySha512 };

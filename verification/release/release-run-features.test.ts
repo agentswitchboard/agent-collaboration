@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+  copyFileSync,
+  renameSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,12 +16,20 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import type { FeatureReport } from "../observations/features/report.ts";
 import { targetSchema } from "../observations/features/target.ts";
-import { localInspector, runCommand, runningHost, type RunCommand } from "./candidate-binaries.ts";
+import {
+  checked,
+  localInspector,
+  runCommand,
+  runningHost,
+  type RunCommand,
+} from "./candidate-binaries.ts";
 import { runFeatures } from "./release-run-features.ts";
 import {
+  buildReceiptSchema,
   readJson,
   reportProvenanceSchema,
   sha512,
@@ -82,7 +93,10 @@ function runnerFiles(t: TestContext) {
     }),
   );
   serviceManifest(dir, 32123);
-  writeFileSync(results, JSON.stringify({ rows: recordedRows }));
+  writeFileSync(
+    results,
+    JSON.stringify({ target: "staging", switchboardCommit: website, rows: recordedRows }),
+  );
   writeFileSync(live, "signed");
   return { dir, sw, evidence, bin, host, cli, live, target, results };
 }
@@ -116,7 +130,10 @@ function runnerFixture(
   const state = {
     dirty: false,
     oldInode: false,
+    changeLiveBytes: false,
+    livePath: host,
     exit: 0,
+    crash: false,
     routerHead: router,
     listeners: "p42\nf13\n",
   };
@@ -155,11 +172,12 @@ function runnerFixture(
         return ok(state.listeners);
       }
       assert.equal(args[1], "42");
+      if (state.changeLiveBytes) writeFileSync(host, "changed after disk check");
       return ok(
         "p42\nftxt\ni" +
-          (state.oldInode ? "0" : statSync(live, { bigint: true }).ino) +
+          (state.oldInode ? "0" : statSync(state.livePath, { bigint: true }).ino) +
           "\nn" +
-          live +
+          state.livePath +
           "\n",
       );
     }
@@ -178,6 +196,8 @@ function runnerFixture(
     ]);
     events.push("features");
     duringChecks?.(state);
+    if (state.crash)
+      return { status: 1, stderr: "  Host did not answer\n", stdout: "  checking tools\n" };
     writeFileSync(join(evidence, "report.json"), JSON.stringify(routerReport));
     return ok();
   };
@@ -188,25 +208,32 @@ function runnerFixture(
       return localInspector.hash(file);
     },
   };
-  const args = featureArguments(files);
+  const build = join(dir, "prepared.json");
+  const deps = { run, inspector, now: () => Date.parse(instant) };
+  const prepare = (...extra: string[]): number =>
+    runFeatures(["--router-dir", dir, "--prepare-build", build, ...extra], deps);
   const execute = (...extra: string[]): number =>
-    runFeatures([...args, ...extra], { run, inspector, now: () => Date.parse(instant) });
+    runFeatures([...featureArguments(files), "--build-receipt", build, ...extra], deps);
   const receipt = (): ReportProvenance =>
     readJson(join(evidence, "report-provenance.json"), reportProvenanceSchema);
-  return { execute, events, state, live, evidence, receipt, results, target };
+  return { host, build, prepare, execute, events, state, live, evidence, receipt, results, target };
 }
 test("fresh build and signing precede live binding and feature checks, with per-feature evidence", (t) => {
   const f = runnerFixture(t);
+  assert.equal(f.prepare(), 0);
+  assert.deepEqual(f.events, ["build", "sign", "hash", "hash"]);
   assert.equal(
     f.execute("--switchboard-feature-cmd", "sign-in=check", "--switchboard-results", f.results),
     0,
   );
-  assert.deepEqual(f.events, ["build", "sign", "hash", "hash", "hash", "hash", "features"]);
+  assert.deepEqual(f.events, ["build", "sign", "hash", "hash", "hash", "hash", "hash", "features"]);
   const receipt = f.receipt();
   assert.equal(receipt.expectedRouterBinarySha512, sha512("signed"));
   assert.equal(receipt.runningHostBinarySha512, sha512("signed"));
   assert.equal(receipt.cliBinarySha512, sha512("CLI"));
   assert.equal(receipt.recordedAt, instant);
+  assert.equal(receipt.externalVerificationLimits.length, 3);
+  assert.match(receipt.externalVerificationLimits.join(), /operator-supplied/u);
   assert.equal(receipt.reportSha512, sha512(readFileSync(join(f.evidence, "report.json"))));
   const file = join(f.evidence, "switchboard-report.json");
   assert.equal(receipt.switchboardReportSha512, sha512(readFileSync(file)));
@@ -224,26 +251,39 @@ test("fresh build and signing precede live binding and feature checks, with per-
 test("dirty checkouts stop before build and stay dirty in preview provenance", (t) => {
   const f = runnerFixture(t);
   f.state.dirty = true;
-  assert.throws(() => f.execute(), /Dirty/u);
+  assert.throws(() => f.prepare(), /Dirty/u);
   assert.deepEqual(f.events, []);
+  f.prepare("--allow-dirty");
+  assert.throws(() => f.execute(), /Dirty Router or Switchboard/u);
+  f.state.dirty = false;
+  assert.throws(() => f.execute(), /Dirty Router build receipt/u);
   f.state.exit = 1;
   assert.equal(f.execute("--allow-dirty", "--switchboard-feature-cmd", "sign-in=check"), 1);
-  assert.ok(f.receipt().routerDirty && f.receipt().switchboardDirty);
+  assert.ok(f.receipt().routerDirty && !f.receipt().switchboardDirty);
   assert.equal(
     readJson(join(f.evidence, "switchboard-report.json"), switchboardPersonReportSchema).rows[0]
       ?.status,
     "failed",
   );
 });
-test("unbuilt path, stale live image and replaced inode stop before checks", (t) => {
+test("unbuilt path and mismatched live inodes stop before checks", (t) => {
   const f = runnerFixture(t);
-  assert.throws(() => f.execute("--router-binary", f.live), /produced/u);
-  writeFileSync(f.live, "old host");
-  assert.throws(() => f.execute(), /Running Host/u);
+  assert.throws(() => f.prepare("--router-binary", f.live), /produced/u);
+  f.prepare();
+  f.state.livePath = f.live;
+  assert.throws(() => f.execute(), /Running Host inode differs/u);
   f.state.oldInode = true;
   assert.throws(() => f.execute(), /inode/u);
   assert.ok(!f.events.includes("features"));
   assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
+});
+
+test("the live executable must still hash to the receipt even on the same inode", (t) => {
+  const f = runnerFixture(t);
+  f.prepare();
+  f.state.changeLiveBytes = true;
+  assert.throws(() => f.execute(), /Running Host differs from candidate/u);
+  assert.ok(!f.events.includes("features"));
 });
 
 test("runningHost resolves the executable serving a real loopback socket via lsof", async (t) => {
@@ -255,12 +295,9 @@ test("runningHost resolves the executable serving a real loopback socket via lso
     const address = listener.address();
     assert.ok(address && typeof address === "object");
     serviceManifest(dir, address.port);
-    const path = runningHost(readJson(target, targetSchema), runCommand);
+    const { path, inode } = runningHost(readJson(target, targetSchema), runCommand);
     assert.equal(realpathSync(path), realpathSync(process.execPath));
-    assert.equal(
-      statSync(path, { bigint: true }).ino,
-      statSync(process.execPath, { bigint: true }).ino,
-    );
+    assert.equal(inode, String(statSync(process.execPath, { bigint: true }).ino));
   } finally {
     const closed = once(listener, "close");
     listener.close();
@@ -271,6 +308,7 @@ test("runningHost resolves the executable serving a real loopback socket via lso
 
 test("Host lookup refuses no PID and multiple distinct PIDs before feature checks", (t) => {
   const f = runnerFixture(t);
+  f.prepare();
   for (const lines of ["", "f13\n", "p42\nf13\np43\nf14\n"]) {
     f.state.listeners = lines;
     assert.throws(() => f.execute(), /Cannot identify one listening Host/u);
@@ -280,6 +318,7 @@ test("Host lookup refuses no PID and multiple distinct PIDs before feature check
 });
 test("multiple descriptors and repeated PID records still identify one Host", (t) => {
   const f = runnerFixture(t);
+  f.prepare();
   f.state.listeners = "p42\nf13\nf14\np42\nf15\n";
   assert.equal(f.execute(), 0);
   assert.equal(f.receipt().runningHostBinarySha512, sha512("signed"));
@@ -287,6 +326,7 @@ test("multiple descriptors and repeated PID records still identify one Host", (t
 
 test("target CLI with different bytes refuses before running features", (t) => {
   const f = runnerFixture(t);
+  f.prepare();
   const target = readJson(f.target, targetSchema);
   const staleCli = join(target.folder, "old-cli");
   writeFileSync(staleCli, "old CLI");
@@ -299,6 +339,7 @@ test("moving HEAD during a run invalidates the report even with --allow-dirty", 
   const f = runnerFixture(t, (state) => {
     state.routerHead = "e".repeat(40);
   });
+  f.prepare();
   assert.throws(() => f.execute("--allow-dirty"), /Candidate changed during checks/u);
   assert.ok(f.events.includes("features"));
   assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
@@ -307,22 +348,25 @@ test("checkout dirtied by the checks cannot receive clean provenance", (t) => {
   const f = runnerFixture(t, (state) => {
     state.dirty = true;
   });
+  f.prepare();
   assert.throws(() => f.execute(), /Dirty checkout after checks/u);
   assert.ok(f.events.includes("features"));
   assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
 });
-test("existing evidence stops the run before build and stays intact", (t) => {
+test("existing evidence stops the run before live checks and stays intact", (t) => {
   const f = runnerFixture(t);
+  f.prepare();
   mkdirSync(f.evidence);
   const path = join(f.evidence, "report.json");
   writeFileSync(path, "previous report");
   assert.throws(() => f.execute(), /fresh evidence folder/u);
-  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.events, ["build", "sign", "hash", "hash"]);
   assert.equal(readFileSync(path, "utf8"), "previous report");
 });
 test("recorded website evidence must match both the target and candidate", (t) => {
   for (const mismatch of [{ target: "preview" }, { switchboardCommit: router }]) {
     const f = runnerFixture(t);
+    f.prepare();
     const recorded = {
       target: "staging",
       switchboardCommit: website,
@@ -336,5 +380,212 @@ test("recorded website evidence must match both the target and candidate", (t) =
     );
     assert.ok(!existsSync(join(f.evidence, "switchboard-report.json")));
     assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
+  }
+});
+
+test("runner surfaces the feature child exit and both streams when no report exists", (t) => {
+  const f = runnerFixture(t);
+  f.prepare();
+  f.state.crash = true;
+  assert.throws(() => f.execute(), /exited 1[\s\S]*Host did not answer[\s\S]*checking tools/u);
+  assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
+});
+test("recorded website evidence refuses unbound rows and empty reports", (t) => {
+  for (const invalid of [
+    recordedRows,
+    { rows: recordedRows },
+    { target: "staging", switchboardCommit: website, rows: [] },
+  ]) {
+    const f = runnerFixture(t);
+    f.prepare();
+    writeFileSync(f.results, JSON.stringify(invalid));
+    assert.throws(() => f.execute("--switchboard-results", f.results), { name: "ZodError" });
+    assert.ok(!existsSync(join(f.evidence, "report-provenance.json")));
+  }
+});
+
+test("receipt cannot be overwritten or used for another commit, version or binary", (t) => {
+  const f = runnerFixture(t);
+  f.prepare();
+  const receipt = readJson(f.build, buildReceiptSchema);
+  assert.throws(() => f.prepare(), /already exists/u);
+  assert.deepEqual(f.events, ["build", "sign", "hash", "hash"]);
+  f.state.routerHead = "e".repeat(40);
+  assert.throws(() => f.execute(), /commit differs/u);
+  f.state.routerHead = router;
+  writeFileSync(f.build, JSON.stringify({ ...receipt, routerVersion: "0.1.258" }));
+  assert.throws(() => f.execute(), /version differs/u);
+  writeFileSync(f.build, JSON.stringify(receipt));
+  writeFileSync(f.host, "altered in place");
+  assert.throws(() => f.execute(), /digest changed/u);
+  assert.ok(!f.events.includes("features"));
+});
+test("run requires a receipt and a dirty preview stays marked on both checkouts", (t) => {
+  const f = runnerFixture(t);
+  assert.throws(() => runFeatures(["tools", "--router-dir", "."]), /Missing --build-receipt/u);
+  f.prepare();
+  f.state.dirty = true;
+  assert.equal(f.execute("--allow-dirty"), 0);
+  assert.ok(f.receipt().routerDirty && f.receipt().switchboardDirty);
+});
+
+const listenerSource = `use std::io::{self, Write};
+use std::net::TcpListener;
+
+fn main() -> io::Result<()> {
+    let socket = TcpListener::bind("127.0.0.1:0")?;
+    println!("{}", socket.local_addr()?.port());
+    io::stdout().flush()?;
+    io::stdin().read_line(&mut String::new())?;
+    Ok(())
+}
+`;
+
+// Model the signing runner's file replacement without using a developer credential.
+const signCopies = `#!/bin/sh
+set -eu
+test "$1" = --sign-only
+shift
+for file do
+  cp "$file" "$file.signed"
+  if [ "$(uname -s)" = Darwin ]; then
+    codesign --force --sign - --timestamp=none "$file.signed"
+  fi
+  mv -f "$file.signed" "$file"
+done
+`;
+
+function fixtureCommit(cwd: string): string {
+  const git = (...args: string[]): string => checked("git", runCommand(cwd, "git", args)).trim();
+  git("init", "-q");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "fixture",
+  );
+  return git("rev-parse", "HEAD");
+}
+
+function cargoWorkspace(t: TestContext) {
+  const files = runnerFiles(t);
+  const { dir, sw } = files;
+  const names = ["codex-router-cli", "agent-collaboration"];
+  writeFileSync(
+    join(dir, "Cargo.toml"),
+    '[workspace]\nresolver="2"\nmembers=' +
+      JSON.stringify(names) +
+      '\n[workspace.package]\nversion="' +
+      version +
+      '"\n',
+  );
+  for (const name of names) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    const binary = name === "codex-router-cli" ? "codex-router" : name;
+    writeFileSync(
+      join(dir, name, "Cargo.toml"),
+      '[package]\nname="' +
+        name +
+        '"\nversion.workspace=true\nedition="2021"\n[[bin]]\nname="' +
+        binary +
+        '"\npath="src/main.rs"\n',
+    );
+    writeFileSync(
+      join(dir, name, "src/main.rs"),
+      name === "codex-router-cli" ? listenerSource : "fn main() {}\n",
+    );
+  }
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts/cargo_debug_signing_runner.sh"), signCopies, { mode: 0o700 });
+  writeFileSync(join(dir, ".gitignore"), "/website/\n/target/\n/proof*/\n/*.json\n/live\n");
+  checked("cargo generate-lockfile", runCommand(dir, "cargo", ["generate-lockfile", "--offline"]));
+  writeFileSync(join(sw, "README.md"), "fixture");
+  const switchboardCommit = fixtureCommit(sw);
+  const routerCommit = fixtureCommit(dir);
+  writeFileSync(
+    files.results,
+    JSON.stringify({ target: "staging", switchboardCommit, rows: recordedRows }),
+  );
+  return { ...files, routerCommit, switchboardCommit };
+}
+
+test("prepared Cargo Host remains live through proof and a replaced binary refuses", async (t) => {
+  const files = cargoWorkspace(t);
+  const { dir, host, cli, evidence, results } = files;
+  const buildReceipt = join(dir, "build-receipt.json");
+  const prepare = spawnSync(
+    process.execPath,
+    [
+      join(import.meta.dirname, "release-run-features.ts"),
+      "--prepare-build",
+      buildReceipt,
+      "--router-dir",
+      dir,
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, CARGO_NET_OFFLINE: "true", CARGO_TARGET_DIR: join(dir, "target") },
+    },
+  );
+  assert.equal(prepare.status, 0, prepare.stderr);
+  assert.equal(statSync(buildReceipt).mode & 0o777, 0o600);
+  const build = readJson(buildReceipt, buildReceiptSchema);
+  assert.equal(build.routerBinaryPath, realpathSync(host));
+  assert.equal(build.cliBinaryPath, realpathSync(cli));
+  assert.equal(build.cliBinaryInode, String(statSync(cli, { bigint: true }).ino));
+  const child = spawn(build.routerBinaryPath, [], { cwd: dir, stdio: ["pipe", "pipe", "inherit"] });
+  const closed = once(child, "close");
+  const output = createInterface({ input: child.stdout });
+  try {
+    const line = await output[Symbol.asyncIterator]().next();
+    assert.ok(!line.done, "Cargo Host exited before publishing its port");
+    serviceManifest(dir, Number(line.value));
+    let checks = 0;
+    const run: RunCommand = (cwd, command, args) => {
+      if (command !== process.execPath || args[0] !== "verification/observations/features/run.ts")
+        return runCommand(cwd, command, args);
+      checks++;
+      writeFileSync(join(evidence, "report.json"), JSON.stringify(routerReport));
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const verify = (folder: string): number =>
+      runFeatures(
+        [
+          ...featureArguments({ ...files, evidence: folder }),
+          "--build-receipt",
+          buildReceipt,
+          "--switchboard-results",
+          results,
+        ],
+        { run, inspector: localInspector, now: () => Date.parse(instant) },
+      );
+    const initial = statSync(host, { bigint: true }).ino;
+    assert.equal(verify(evidence), 0);
+    const receipt = readJson(join(evidence, "report-provenance.json"), reportProvenanceSchema);
+    assert.equal(receipt.routerCommit, files.routerCommit);
+    assert.equal(receipt.switchboardCommit, files.switchboardCommit);
+    assert.equal(receipt.runningHostBinarySha512, sha512(readFileSync(host)));
+    assert.equal(receipt.cliBinarySha512, sha512(readFileSync(cli)));
+    assert.equal(
+      receipt.switchboardReportSha512,
+      sha512(readFileSync(join(evidence, "switchboard-report.json"))),
+    );
+    assert.equal(statSync(host, { bigint: true }).ino, initial);
+    copyFileSync(host, host + ".new");
+    renameSync(host + ".new", host);
+    assert.notEqual(statSync(host, { bigint: true }).ino, initial);
+    assert.equal(child.exitCode, null);
+    assert.throws(() => verify(join(dir, "proof-again")), /inode/u);
+    assert.equal(checks, 1);
+  } finally {
+    output.close();
+    child.stdin.end();
+    assert.equal((await closed)[0], 0);
   }
 });

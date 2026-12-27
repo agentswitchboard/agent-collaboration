@@ -67,9 +67,16 @@ function proof(
   people = allPeople,
   host: ReportProvenance["stagingHost"] = "cloudflare",
 ): HostEvidence {
-  const bytes = Buffer.from(JSON.stringify(report(rows)));
+  const selfHosted = host === "self-hosted-tokio-node";
+  const observations = selfHosted
+    ? rows.map((row) => ({ ...row, observed: "self-hosted " + row.observed }))
+    : rows;
+  const websiteRows = selfHosted
+    ? people.map((row) => ({ ...row, observed: "self-hosted/" + row.observed }))
+    : people;
+  const bytes = Buffer.from(JSON.stringify(report(observations)));
   const sw = Buffer.from(
-    JSON.stringify({ target: "staging", switchboardCommit: website, rows: people }),
+    JSON.stringify({ target: "staging", switchboardCommit: website, rows: websiteRows }),
   );
   return {
     report: bytes,
@@ -80,8 +87,8 @@ function proof(
       stagingHost: host,
       routerCommit: router,
       switchboardCommit: website,
-      targetOrigin: "https://staging.example",
-      centralOrigin: "https://central.example",
+      targetOrigin: selfHosted ? "https://self-hosted.example" : "https://staging.example",
+      centralOrigin: selfHosted ? "https://self-hosted-central.example" : "https://central.example",
       routerDirty: false,
       switchboardDirty: false,
       routerVersion: version,
@@ -91,7 +98,7 @@ function proof(
       recordedAt: instant,
       reportSha512: sha512(bytes),
       switchboardReportSha512: sha512(sw),
-      externalVerificationLimits: ["otherMac", "workerDeployReceipt"],
+      externalVerificationLimits: ["otherMac", "workerDeployReceipt", "operator-supplied origins"],
     },
   };
 }
@@ -266,6 +273,53 @@ test("dual-host parity requires primary Cloudflare and separate passing Tokio/No
   );
   secondary.provenance.routerDirty = true;
   verify(t, { ...input, selfHosted: secondary, exceptions: [parity] }, "routerDirty");
+});
+test("relabelling Cloudflare as self-hosted reports every duplicate", (t) => {
+  const input = candidate();
+  input.changes.requiresDualHostStagingParity = true;
+  const selfHosted = {
+    ...input.cloudflare,
+    provenance: { ...input.cloudflare.provenance, stagingHost: "self-hosted-tokio-node" as const },
+  };
+  verify(
+    t,
+    { ...input, selfHosted },
+    "duplicateDualHostTargetOrigin",
+    "duplicateDualHostCentralOrigin",
+    "duplicateDualHostReportSha512",
+    "duplicateDualHostSwitchboardReportSha512",
+  );
+});
+test("each reused origin or report independently refuses even optional parity evidence", (t) => {
+  const input = candidate();
+  const primary = input.cloudflare;
+  const secondary = proof(complete, allPeople, "self-hosted-tokio-node");
+  const run = (
+    patch: Partial<ReportProvenance>,
+    files: Partial<HostEvidence>,
+    reason: string,
+  ): void => {
+    const selfHosted = {
+      ...secondary,
+      ...files,
+      provenance: { ...secondary.provenance, ...patch },
+    };
+    const attempt = { ...input, selfHosted };
+    verify(t, attempt, reason);
+    assert.deepEqual(evaluatePromotion(attempt).reasons, [reason]);
+  };
+  run({ targetOrigin: primary.provenance.targetOrigin }, {}, "duplicateDualHostTargetOrigin");
+  run({ centralOrigin: primary.provenance.centralOrigin }, {}, "duplicateDualHostCentralOrigin");
+  run(
+    { reportSha512: primary.provenance.reportSha512 },
+    { report: primary.report },
+    "duplicateDualHostReportSha512",
+  );
+  run(
+    { switchboardReportSha512: primary.provenance.switchboardReportSha512 },
+    { switchboardReport: primary.switchboardReport },
+    "duplicateDualHostSwitchboardReportSha512",
+  );
 });
 test("website-only coupling still requires all baseline Router journeys", (t) => {
   for (const link of ["approvals", "person-link", "machine-login", "central-link"]) {

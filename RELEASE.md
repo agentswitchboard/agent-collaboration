@@ -278,9 +278,12 @@ automated cross-repo cutover wrapper is `draft`, satisfy this gate with a
 manual joined live Tier 3 smoke or an explicit written
 [§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation).
 
-When `changes.json` sets `requiresDualHostStagingParity`, repeat §3.9 with
-`--staging-host self-hosted-tokio-node`, the joined stack's target and origins,
-and a separate evidence directory. Include at least one passing Router
+When `changes.json` sets `requiresDualHostStagingParity`, follow the §3.9
+prepare, start and check sequence for the joined stack. Use the receipt for
+the running binary, `--staging-host self-hosted-tokio-node`, that stack's
+target file, distinct web and Central origins and a fresh evidence directory.
+Do not rebuild over a running Host. The gate rejects reuse of either Cloudflare
+origin or either report digest. Include at least one passing Router
 `approvals` row. Supply Switchboard results from this host too when its product
 changed. Keep the live joined smoke receipt with the reports. Only an explicit
 §3.7 waiver pinned to both candidates can excuse missing parity.
@@ -309,7 +312,7 @@ First list what this release changes: every merged pull request since the versio
 
 | Run | When |
 | --- | --- |
-| tools, sessions, approvals, upgrade | every release |
+| tools, sessions, approvals, upgrade | every release with Router product changes, or Switchboard changes touching approvals, person-link, machine-login, or central-link |
 | time, board | when [VERIFICATION.md](VERIFICATION.md#which-features-to-check) names them for a change in this release |
 
 From the Router candidate root, use full production and candidate commit IDs.
@@ -328,13 +331,29 @@ Inspect the inventory and add every touched journey to the baseline below.
 Use `--allow-non-latest-prod-tag` only after confirming why live production
 differs. Missing tickets warn. Reserve `--require-links` for PR review.
 
-Start the signed candidate Host and use the [admitted staging target](.agents/skills/verify-codex-router/references/feature-checks.md)
-named `staging` with the matching CLI and both Macs. Save the [pre-upgrade inventory](.agents/skills/verify-codex-router/references/feature-upgrade.md)
-before upgrading. The runner rebuilds, signs and checks the listening Host
-before starting sessions. Use a fresh evidence folder for each run.
+1. **Prepare the build before starting the Host.** Save the [pre-upgrade inventory](.agents/skills/verify-codex-router/references/feature-upgrade.md)
+   before upgrading. From the clean candidate checkout, build and sign both
+   executables and record their paths, inodes and SHA-512 digests in a new
+   private receipt.
+
+   ```sh
+   node verification/release/release-run-features.ts \
+     --prepare-build "$EVIDENCE/build-receipt.json" --router-dir .
+   ```
+
+2. **Start the staging Host** from the receipt's `routerBinaryPath`. Set up the
+   [admitted staging target](.agents/skills/verify-codex-router/references/feature-checks.md)
+   named `staging` with the receipt's `cliBinaryPath` and both Macs. Rebuilding or
+   signing again can replace the live executable. If the build changes, start
+   over with a new receipt.
+3. **Run the checks** with that receipt and a fresh evidence directory. Verify
+   the origins against the deployment yourself. The runner checks both
+   checkouts and the listening executable without rebuilding. It records the
+   supplied origins without querying the Host's Central enrollment.
 
 ```sh
 node verification/release/release-run-features.ts tools sessions approvals upgrade \
+  --build-receipt "$EVIDENCE/build-receipt.json" \
   --router-dir . --switchboard-dir "$WEB" --target "$TARGET" --before "$BEFORE" \
   --target-origin "$WEB_ORIGIN" --central-origin "$CENTRAL_ORIGIN" \
   --staging-host cloudflare --evidence "$EVIDENCE/cloudflare" \
@@ -343,8 +362,9 @@ node verification/release/release-run-features.ts tools sessions approvals upgra
 ```
 
 When Switchboard changes, include sign-in, approvals and every touched feature
-from its §3 step 4. Supply recorded [person rows](verification/release/release-schemas.ts)
-with evidence paths or repeat `--switchboard-feature-cmd 'feature=command'`
+from its §3 step 4. Supply a [Switchboard report](verification/release/release-schemas.ts)
+with matching `target`, `switchboardCommit` and a nonempty `rows` array naming
+the evidence paths, or repeat `--switchboard-feature-cmd 'feature=command'`
 with trusted commands run from its checkout. Omit both for an unchanged website.
 Check the second Mac and Worker receipts separately. Local hashes cover neither.
 

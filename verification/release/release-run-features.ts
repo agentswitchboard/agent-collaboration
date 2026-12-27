@@ -1,24 +1,25 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { parse } from "smol-toml";
+import { decodeAuthoredJson } from "../exact-json.ts";
 import { z } from "zod";
 import { featureNameSchema, reportPassed } from "../observations/features/report.ts";
 import { targetSchema } from "../observations/features/target.ts";
 import { runtimeClock, saveRecord } from "../observations/runtime/runtime-plan.ts";
 import {
-  checked,
+  checkout,
   localInspector,
   runCommand,
-  verifyCandidate,
+  prepareCandidateBuild,
+  verifyPreparedCandidate,
+  workspaceVersion,
   type BinaryInspector,
   type RunCommand,
 } from "./candidate-binaries.ts";
 import {
-  commitSchema,
+  buildReceiptSchema,
   featureReportSchema,
   nonblank,
-  personRowSchema,
   readJson,
   reportProvenanceSchema,
   required,
@@ -27,7 +28,6 @@ import {
   stagingHostSchema,
   switchboardFeatureNameSchema,
   switchboardPersonReportSchema,
-  versionSchema,
   type SwitchboardFeatureName,
   type SwitchboardPersonReport,
 } from "./release-schemas.ts";
@@ -42,17 +42,6 @@ const system: Dependencies = {
   inspector: localInspector,
   now: runtimeClock.wallNow,
 };
-const manifest = z.object({
-  workspace: z.object({ package: z.object({ version: versionSchema }) }),
-});
-function checkout(directory: string, run: RunCommand): { commit: string; dirty: boolean } {
-  const git = (...args: string[]): string => checked("git", run(directory, "git", args)).trim();
-  return {
-    dirty: git("status", "--porcelain", "--untracked-files=all") !== "",
-    commit: commitSchema.parse(git("rev-parse", "HEAD")),
-  };
-}
-
 interface FeatureCommand {
   readonly feature: SwitchboardFeatureName;
   readonly command: string;
@@ -71,6 +60,8 @@ function parseOptions(args: string[]) {
     args,
     allowPositionals: true,
     options: {
+      "prepare-build": string,
+      "build-receipt": string,
       target: string,
       evidence: string,
       "router-dir": string,
@@ -88,10 +79,27 @@ function parseOptions(args: string[]) {
     },
   });
   const routerDir = resolve(required(values["router-dir"], "router-dir"));
+  if (values["prepare-build"] !== undefined) {
+    const allowed = ["prepare-build", "router-dir", "router-binary", "allow-dirty"];
+    if (positionals.length || Object.keys(values).some((key) => !allowed.includes(key)))
+      throw new Error("--prepare-build does not accept feature run options");
+    return {
+      kind: "prepare" as const,
+      routerDir,
+      receiptFile: resolve(required(values["prepare-build"], "prepare-build")),
+      routerBinary: resolve(
+        values["router-binary"] ?? join(routerDir, "target/debug/codex-router"),
+      ),
+      allowDirty: values["allow-dirty"] === true,
+    };
+  }
+  if (values["router-binary"] !== undefined)
+    throw new Error("--router-binary requires --prepare-build");
   return {
+    kind: "run" as const,
+    receiptFile: resolve(required(values["build-receipt"], "build-receipt")),
     routerDir,
     switchboardDir: resolve(required(values["switchboard-dir"], "switchboard-dir")),
-    routerBinary: resolve(values["router-binary"] ?? join(routerDir, "target/debug/codex-router")),
     targetFile: resolve(required(values.target, "target")),
     evidence: resolve(required(values.evidence, "evidence")),
     targetOrigin: z.url().parse(values["target-origin"]),
@@ -106,18 +114,13 @@ function parseOptions(args: string[]) {
     workerDeployReceipt: values["worker-deploy-receipt"],
   };
 }
-type Options = ReturnType<typeof parseOptions>;
+type Options = Extract<ReturnType<typeof parseOptions>, { kind: "run" }>;
 interface WebsiteRun {
   readonly options: Options;
   readonly run: RunCommand;
   readonly target: string;
   readonly switchboardCommit: string;
 }
-const recordedSchema = z.union([
-  switchboardPersonReportSchema,
-  z.strictObject({ rows: z.array(personRowSchema).min(1) }),
-  z.array(personRowSchema).min(1),
-]);
 function collectWebsite({
   options,
   run,
@@ -128,13 +131,10 @@ function collectWebsite({
   if (!commands.length && results === undefined) return undefined;
   const rows: SwitchboardPersonReport["rows"] = [];
   if (results !== undefined) {
-    const recorded = readJson(results, recordedSchema);
-    if (
-      "target" in recorded &&
-      (recorded.target !== target || recorded.switchboardCommit !== switchboardCommit)
-    )
+    const recorded = readJson(results, switchboardPersonReportSchema);
+    if (recorded.target !== target || recorded.switchboardCommit !== switchboardCommit)
       throw new Error("Recorded Switchboard target or commit differs");
-    rows.push(...(Array.isArray(recorded) ? recorded : recorded.rows));
+    rows.push(...recorded.rows);
   }
   const seen = new Set<string>();
   for (const [index, { feature, command }] of commands.entries()) {
@@ -159,14 +159,23 @@ function collectWebsite({
 
 export function runFeatures(args: string[], dependencies: Dependencies = system): number {
   const options = parseOptions(args);
-  const { routerDir, switchboardDir, evidence, targetFile, routerBinary } = options;
+  if (options.kind === "prepare") {
+    if (existsSync(options.receiptFile)) throw new Error("Build receipt already exists");
+    const receipt = prepareCandidateBuild({ ...options, ...dependencies });
+    saveRecord(options.receiptFile, receipt);
+    return 0;
+  }
+  return runPreparedFeatures(options, dependencies);
+}
+function runPreparedFeatures(options: Options, dependencies: Dependencies): number {
+  const { routerDir, switchboardDir, evidence, targetFile, receiptFile } = options;
+  const buildReceipt = readJson(receiptFile, buildReceiptSchema);
   const { run, inspector, now } = dependencies;
   const router = checkout(routerDir, run);
   const website = checkout(switchboardDir, run);
   if ((router.dirty || website.dirty) && !options.allowDirty)
     throw new Error("Dirty Router or Switchboard checkout");
-  const routerVersion = manifest.parse(parse(readFileSync(join(routerDir, "Cargo.toml"), "utf8")))
-    .workspace.package.version;
+  const routerVersion = workspaceVersion(routerDir);
   const target = readJson(targetFile, targetSchema);
   if (
     ["report.json", "report.md", "report-provenance.json", "switchboard-report.json"].some((file) =>
@@ -174,7 +183,16 @@ export function runFeatures(args: string[], dependencies: Dependencies = system)
     )
   )
     throw new Error("Use a fresh evidence folder");
-  const hashes = verifyCandidate({ routerDir, routerBinary, target, run, inspector });
+  const hashes = verifyPreparedCandidate({
+    routerDir,
+    routerCommit: router.commit,
+    routerVersion,
+    buildReceipt,
+    target,
+    run,
+    inspector,
+    allowDirty: options.allowDirty,
+  });
   mkdirSync(evidence, { recursive: true, mode: 0o700 });
   const result = run(routerDir, process.execPath, [
     "verification/observations/features/run.ts",
@@ -185,10 +203,16 @@ export function runFeatures(args: string[], dependencies: Dependencies = system)
     evidence,
     ...(options.before ? ["--before", options.before] : []),
   ]);
-  if (result.status !== 0 && result.status !== 1)
-    throw new Error("Router feature runner exited " + result.status);
-  const bytes = readFileSync(join(evidence, "report.json"));
-  const report = featureReportSchema.parse(JSON.parse(bytes.toString("utf8")));
+  const reportPath = join(evidence, "report.json");
+  if (result.status !== 0 && (result.status !== 1 || !existsSync(reportPath))) {
+    throw new Error(
+      ["Router feature runner exited " + result.status, result.stderr.trim(), result.stdout.trim()]
+        .filter(Boolean)
+        .join("\n"),
+    );
+  }
+  const bytes = readFileSync(reportPath);
+  const report = featureReportSchema.parse(decodeAuthoredJson(bytes.toString("utf8")));
   if (
     report.target !== target.name ||
     report.routerVersion !== routerVersion ||
@@ -205,7 +229,7 @@ export function runFeatures(args: string[], dependencies: Dependencies = system)
   const websiteAfter = checkout(switchboardDir, run);
   if (routerAfter.commit !== router.commit || websiteAfter.commit !== website.commit)
     throw new Error("Candidate changed during checks");
-  const routerDirty = router.dirty || routerAfter.dirty;
+  const routerDirty = buildReceipt.routerDirty || router.dirty || routerAfter.dirty;
   const switchboardDirty = website.dirty || websiteAfter.dirty;
   if ((routerDirty || switchboardDirty) && !options.allowDirty)
     throw new Error("Dirty checkout after checks");
@@ -232,7 +256,8 @@ export function runFeatures(args: string[], dependencies: Dependencies = system)
       : {}),
     externalVerificationLimits: [
       "The otherMac binary requires the SHA-512 build record in otherMacReceipt.",
-      "Cloudflare Workers staging-auth, staging-central-p1 and staging-app require version IDs and section 2 bundle evidence in workerDeployReceipt.",
+      "Deployed Cloudflare staging Workers require version IDs and section 2 bundle evidence in workerDeployReceipt.",
+      "The --target-origin and --central-origin values are operator-supplied and are not queried back from the Host's live Central enrollment.",
     ],
   });
   saveRecord(join(evidence, "report-provenance.json"), provenance);

@@ -91,9 +91,25 @@ export const personRowSchema = z.strictObject({
 export const switchboardPersonReportSchema = z.strictObject({
   target: nonblank,
   switchboardCommit: commitSchema,
-  rows: z.array(personRowSchema),
+  rows: z.array(personRowSchema).min(1),
 });
 export type SwitchboardPersonReport = z.infer<typeof switchboardPersonReportSchema>;
+const inode = z.string().regex(/^\d+$/u);
+export const buildReceiptSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  routerCommit: commitSchema,
+  routerDirty: z.boolean(),
+  routerVersion: versionSchema,
+  routerBinaryPath: nonblank,
+  routerBinaryInode: inode,
+  expectedRouterBinarySha512: digest,
+  cliBinaryPath: nonblank,
+  cliBinaryInode: inode,
+  cliBinarySha512: digest,
+  recordedAt: timestamp,
+});
+export type BuildReceipt = z.infer<typeof buildReceiptSchema>;
+
 export const reportProvenanceSchema = z.strictObject({
   schemaVersion: z.literal(1),
   target: nonblank,
@@ -113,7 +129,7 @@ export const reportProvenanceSchema = z.strictObject({
   recordedAt: timestamp,
   otherMacReceipt: nonblank.optional(),
   workerDeployReceipt: nonblank.optional(),
-  externalVerificationLimits: z.array(nonblank).min(2),
+  externalVerificationLimits: z.array(nonblank).min(3),
 });
 export type ReportProvenance = z.infer<typeof reportProvenanceSchema>;
 
