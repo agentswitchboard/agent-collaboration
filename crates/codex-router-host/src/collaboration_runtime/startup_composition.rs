@@ -544,6 +544,7 @@ impl CollaborationRuntime {
                     recorder: recorder.clone(),
                     scopes: open_scratch_scopes.clone(),
                     servers: harness_mcp_servers,
+                    codex_home: inputs.codex_home.clone(),
                     bridge: inputs.mcp_stdio_bridge,
                     clock: worker_clock.clone(),
                 }))

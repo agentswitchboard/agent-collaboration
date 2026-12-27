@@ -234,9 +234,15 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorCreatePl
             return Ok(Handled::Yes);
         };
         let claims = Arc::clone(&self.callback_claims);
+        let has_custody = self.approval_bindings.approval_custody().is_some();
         self.approval_bindings
             .spawn_callback(&connection, async move {
-                if let Some(refusal) = context.managed_refusal(port.as_ref()) {
+                if let Some(policy_refusal) = context.managed_refusal(port.as_ref()) {
+                    let refusal = if has_custody {
+                        session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::PlanApprovalUnavailable
+                    } else {
+                        policy_refusal
+                    };
                     let declined = json!({"outcome":"cancelled"});
                     let response = refusal.acp_cursor_plan();
                     let (open, queued) = response_guard.commit(|disposition| match disposition {

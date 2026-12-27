@@ -12,7 +12,7 @@ mod session_store_error;
 pub use conversation_operation_projection::conversation_operation_snapshot;
 pub use provider_operation_record::{
     ProviderOperationAdmission, ProviderOperationAdmissionResult, ProviderOperationRecord,
-    StoredUncertainOperation, StoredUncertainOperationsScan, decode_pin, valid_pin,
+    StoredUncertainOperation, decode_pin, valid_pin,
 };
 pub use provider_session_record::{ProviderSessionRecord, ProviderSessionResumeInputs};
 pub use provider_session_registration::{

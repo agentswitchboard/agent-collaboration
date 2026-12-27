@@ -23,6 +23,7 @@ pub(super) const NORMAL: &[&str] = &[
 ];
 const DEV: &[&str] = &[
     CONTROLLER,
+    "reach-test-support",
     "router-clock",
     "switchboard-harness-contracts",
     "switchboard-session-store",

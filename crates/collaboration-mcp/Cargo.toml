@@ -35,6 +35,7 @@ collaboration-client = { path = "../collaboration-client", version = "0.1.30" }
 central-tool-port.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.30" }
 switchboard-coordination-ports.workspace = true
+switchboard-harness-baseline.workspace = true
 switchboard-workspace-ports.workspace = true
 collaboration-service = { path = "../collaboration-service", version = "0.1.30" }
 codex-native-integration.workspace = true

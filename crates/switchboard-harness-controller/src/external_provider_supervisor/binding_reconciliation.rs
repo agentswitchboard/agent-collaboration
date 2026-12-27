@@ -22,18 +22,12 @@ impl SupervisorInner {
         if cell.outcomes.get().is_none() {
             let mut store = self.store.lock().await;
             if cell.outcomes.get().is_none() {
-                let scan = store
-                    .stored_uncertain_operations_scan(binding)
+                let rows = store
+                    .stored_uncertain_operations(binding)
                     .await
                     .map_err(|_| ())?;
-                if scan.skipped_legacy_unpinned_creates > 0 {
-                    tracing::warn!(
-                        skipped = scan.skipped_legacy_unpinned_creates,
-                        "Skipped legacy unpinned Antigravity create operations during uncertainty recovery"
-                    );
-                }
                 let mut unknown = BindingOutcomes::default();
-                for row in scan.operations {
+                for row in rows {
                     use crate::session_close_evidence::{
                         RestoreCloseEvidence, RestoreUncertainty, classify_restore_uncertainty,
                     };
@@ -50,6 +44,7 @@ impl SupervisorInner {
                     };
                     unknown.record_scoped_unknown(
                         row.operation,
+                        row.kind,
                         row.target,
                         row.antigravity_account_id,
                         recovery,
@@ -79,6 +74,14 @@ impl SupervisorInner {
         live: &LiveOperation,
         target: Option<SessionRef>,
     ) {
+        // Without a kind it blocks, as any work on a session does.
+        let kind = live
+            .kind()
+            .unwrap_or(collaboration_protocol::ProviderOperationKind::ConversationPrompt);
+        if !kind.unknown_outcome_blocks() {
+            live.uncertainty_recorded();
+            return;
+        }
         let Some(identity) = live
             .binding()
             .and_then(|endpoint| self.binding_identity(endpoint))
@@ -93,6 +96,7 @@ impl SupervisorInner {
         };
         crate::binding_dispatch_permit::lock(record).record_scoped_unknown(
             operation_id.clone(),
+            kind,
             target.or_else(|| live.target()),
             live.account,
             crate::binding_dispatch_permit::UnknownRecovery::Blocks,

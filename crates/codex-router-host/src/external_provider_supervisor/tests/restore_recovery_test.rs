@@ -43,6 +43,8 @@ mod cursor_lost_session_tests;
 
 #[path = "restore_recovery/approval_close_test.rs"]
 mod approval_close_tests;
+#[path = "restore_recovery/unknown_outcome_answers_test.rs"]
+mod unknown_outcome_answers_tests;
 
 #[path = "restore_recovery/fixture.rs"]
 pub(crate) mod restore_recovery_fixture;

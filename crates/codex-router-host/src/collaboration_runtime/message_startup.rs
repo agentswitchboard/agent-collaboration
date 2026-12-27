@@ -268,6 +268,11 @@ pub(super) async fn start_message_services(
         ))),
         fallback: fallback.clone(),
         provider_supervisor: inventories.provider_supervisor.clone(),
+        provider_store: provider_store_for_warm.as_ref().map(Arc::downgrade),
+        ownership: inventories
+            .provider_delivery
+            .as_ref()
+            .map(|route| route.ownership_check()),
         routes: inventories.host_text_routes,
         claude_sessions: claude_sessions_for_push,
         machine_label: inventories.machine_label,
