@@ -250,11 +250,19 @@ export async function toolCalls(cli: RouterCli, session: SessionRef): Promise<To
   return toolCallsFromEvents(output);
 }
 
+function parsedLine(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined; // the stream was cut in the middle of a line
+  }
+}
+
 export function toolCallsFromEvents(output: string): ToolCall[] {
   const calls = new Map<string, ToolCall>();
   for (const line of output.split("\n")) {
     if (!line.includes('"toolCall"')) continue;
-    const event = toolCallEventSchema.safeParse(JSON.parse(line));
+    const event = toolCallEventSchema.safeParse(parsedLine(line));
     if (!event.success) continue;
     const { itemId, kind, text } = event.data.event.event.item;
     calls.set(itemId, { id: itemId, text, status: kind.status });
@@ -275,4 +283,14 @@ export function requestToMessage(caller: Caller, mark: string): string {
 /** The next mark of Central's five-minute grid that is at least a minute away. */
 export function nextFiveMinuteMark(now = runtimeClock.wallNow()): Date {
   return new Date(Math.ceil((now + 60_000) / 300_000) * 300_000);
+}
+
+/** Adds the agent's own words to a missing effect. They explain a failure; they never decide it. */
+export async function orSay<T>(answer: string, effect: Promise<T>): Promise<T> {
+  try {
+    return await effect;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${reason}; the agent said: ${answer}`);
+  }
 }

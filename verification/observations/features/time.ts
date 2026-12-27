@@ -90,7 +90,10 @@ async function checkProgram(
     }
     return { value: true, observed: `due ${due.toISOString()}, ${mark} arrived; disabled` };
   });
-  await closeSession(cli, turn.session);
+  await list.run("it can be closed", async () => {
+    await closeSession(cli, turn.session);
+    return { value: true, observed: "closed" };
+  });
   return list.rows;
 }
 

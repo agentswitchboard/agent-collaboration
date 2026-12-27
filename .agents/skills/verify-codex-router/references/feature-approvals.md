@@ -14,5 +14,6 @@ Each program is started in the mode that asks. It is told to create one file wit
 | then the command runs | the file exists |
 | its request reaches this chat and can be declined | as above |
 | then the command does not run | the file does not exist |
+| each session can be closed | the close is accepted |
 
 **It does not show:** an answer on the website, a request that is passed on to a person, a caller that is asleep, or a program's own question. For the website, use the approvals check of the Switchboard repository's `verify-auth` skill.

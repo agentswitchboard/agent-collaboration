@@ -5,6 +5,7 @@ import {
   closeSession,
   messageArrives,
   newMark,
+  orSay,
   requestToMessage,
   sendMessage,
   startAndAsk,
@@ -66,14 +67,14 @@ async function checkOnThisMac(
   });
   await list.run("a session of its own does the work", async () => {
     const parentMark = newMark("parent");
-    await askAgain(cli, first.session, requestToMessage(caller, parentMark));
-    const parent = await messageArrives(cli, parentMark);
-    await askAgain(
+    const asked = await askAgain(cli, first.session, requestToMessage(caller, parentMark));
+    const parent = await orSay(asked.answer, messageArrives(cli, parentMark));
+    const delegated = await askAgain(
       cli,
       first.session,
       requestForHelper(program, cli.target.folder, requestToMessage(caller, helperMark)),
     );
-    const helper = await messageArrives(cli, helperMark);
+    const helper = await orSay(delegated.answer, messageArrives(cli, helperMark));
     if (helper.sender === parent.sender) {
       throw new Error("the first session sent the message itself; no second session did");
     }

@@ -5,6 +5,7 @@ import { runtimeClock } from "../runtime/runtime-plan.ts";
 import { checkApprovals } from "./approvals.ts";
 import { checkBoard } from "./board.ts";
 import {
+  CheckList,
   featureNameSchema,
   renderReport,
   reportPassed,
@@ -66,7 +67,20 @@ async function runFeatures(
   const caller = await cli.caller();
   const rows: CheckRow[] = [];
   // One feature after the other: together they would start a dozen programs at once.
-  for (const feature of features) rows.push(...(await checkFeature(feature, cli, caller, options)));
+  for (const feature of features) {
+    try {
+      rows.push(...(await checkFeature(feature, cli, caller, options)));
+    } catch (error) {
+      // What the other features showed must still be reported.
+      const list = new CheckList(feature, "the check itself");
+      list.add(
+        "it runs to its end",
+        "failed",
+        error instanceof Error ? error.message : String(error),
+      );
+      rows.push(...list.rows);
+    }
+  }
   const report = {
     target: cli.target.name,
     routerVersion: caller.routerVersion,

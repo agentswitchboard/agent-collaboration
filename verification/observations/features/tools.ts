@@ -5,6 +5,7 @@ import {
   closeSession,
   messageArrives,
   newMark,
+  orSay,
   requestToMessage,
   startAndAsk,
   toolCalls,
@@ -44,12 +45,12 @@ async function checkPost(
     list.notRun(["its board post can be read"], "no thread");
   } else {
     await list.run("its board post can be read", async () => {
-      await askAgain(
+      const { answer } = await askAgain(
         cli,
         session,
         `Please post exactly the text "${post}" to the board thread ${threadId} in workspace ${cli.target.workspaceId}, using the Agent Router. Then answer in one line how you did it, or what went wrong. Do nothing else.`,
       );
-      await postArrives(cli, threadId, post);
+      await orSay(answer, postArrives(cli, threadId, post));
       return { value: true, observed: `${post} is in the thread` };
     });
   }
@@ -83,7 +84,7 @@ async function checkProgram(
   // Both leave this Mac at a minute mark, so the post is asked for while the message is on its way.
   const [arrived] = await Promise.all([
     list.run("its message arrives", async () => {
-      const { sender } = await messageArrives(cli, message);
+      const { sender } = await orSay(turn.answer, messageArrives(cli, message));
       return { value: sender, observed: `${message} from ${sender}` };
     }),
     checkPost(cli, list, turn.session, threadId),

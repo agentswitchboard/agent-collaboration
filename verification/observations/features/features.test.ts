@@ -84,9 +84,10 @@ void test("a tool call is counted once, with the state it ended in", () => {
     JSON.stringify({
       event: { event: { item: { itemId: "1", kind: { kind: "toolCall", status }, text: "t" } } },
     });
-  assert.deepEqual(toolCallsFromEvents(`${event("inProgress")}\n${event("completed")}\n{}`), [
-    { id: "1", text: "t", status: "completed" },
-  ]);
+  assert.deepEqual(
+    toolCallsFromEvents(`${event("inProgress")}\n${event("completed")}\n{"kind":"toolCall","cut`),
+    [{ id: "1", text: "t", status: "completed" }],
+  );
 });
 
 void test("a refusal says every reason the Router gave, and names the session it left behind", () => {

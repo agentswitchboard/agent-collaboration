@@ -11,6 +11,7 @@ const pageSchema = z.looseObject({
     items: z.array(
       z.looseObject({ requestId: z.string(), state: z.looseObject({ kind: z.string() }) }),
     ),
+    next: z.string().nullish(),
   }),
 });
 const requestSchema = z.looseObject({
@@ -32,13 +33,23 @@ interface WaitingRequest {
   readonly decline: number;
 }
 
+/** Every waiting request, page by page. */
+async function* waitingRequests(cli: RouterCli): AsyncGenerator<string> {
+  let cursor: string | null | undefined;
+  do {
+    const from = cursor == null ? [] : ["--cursor", cursor];
+    const page = pageSchema.parse(await cli.call(["approval", "list", ...from]));
+    for (const item of page.value.items) {
+      if (item.state.kind === "waiting") yield item.requestId;
+    }
+    cursor = page.value.next;
+  } while (cursor != null);
+}
+
 /** Only this run's own command is ever answered; any other request stays untouched. */
 async function findRequest(cli: RouterCli, file: string): Promise<WaitingRequest | undefined> {
-  const page = pageSchema.parse(await cli.call(["approval", "list"]));
-  for (const item of page.value.items) {
-    if (item.state.kind !== "waiting") continue;
-    const answer = await cli.call(["approval", "read", item.requestId]);
-    const request = requestSchema.safeParse(answer);
+  for await (const requestId of waitingRequests(cli)) {
+    const request = requestSchema.safeParse(await cli.call(["approval", "read", requestId]));
     if (!request.success) continue;
     const { offer } = request.data.value.view;
     const text = `${offer.title} ${offer.subject ?? ""} ${offer.description ?? ""}`;
@@ -51,7 +62,7 @@ async function findRequest(cli: RouterCli, file: string): Promise<WaitingRequest
     if (allow === undefined || decline === undefined) {
       throw new Error("the request offers no allow and decline for this one time");
     }
-    return { requestId: item.requestId, allowOnce: allow.id, decline: decline.id };
+    return { requestId, allowOnce: allow.id, decline: decline.id };
   }
   return undefined;
 }
@@ -103,7 +114,12 @@ async function checkAnswer(
     });
   }
   rmSync(path, { force: true });
-  if ("value" in result) await closeSession(cli, result.value.session);
+  if ("value" in result) {
+    await list.run(`the session that was ${word} can be closed`, async () => {
+      await closeSession(cli, result.value.session);
+      return { value: true, observed: "closed" };
+    });
+  }
 }
 
 /** A session asks, whoever started it answers, and the session goes on accordingly. */

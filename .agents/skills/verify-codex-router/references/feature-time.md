@@ -13,5 +13,6 @@ A session of every program is started and left with nothing to do. A wake for th
 | a session is there to be woken | the turn ends normally |
 | a wake is delivered and acted on | its mark arrives in the caller's inbox |
 | a schedule runs | its mark arrives in the caller's inbox |
+| it can be closed | the close is accepted |
 
 **It does not show:** a session that was unloaded in between, a Mac that slept or was offline at the time, or a repeating schedule's second run. The timing rules themselves have component checks: [wakes](s4a-wakes.md) and [schedules](s4b-schedules.md).
