@@ -37,6 +37,9 @@ workspace = true
 
 [dependencies]
 switchboard-agent-skill.workspace = true
+toml = "1.1.2"
+switchboard-harness-baseline.workspace = true
+switchboard-harness-setup.workspace = true
 switchboard-harness-controller.workspace = true
 switchboard-harness-shared-mechanics.workspace = true
 codex-account-adapter.workspace = true

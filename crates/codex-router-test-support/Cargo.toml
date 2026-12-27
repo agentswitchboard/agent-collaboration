@@ -26,6 +26,7 @@ router-fixtures = [
 ]
 
 [dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
 node-test-fixture = { version = "0.1.105", path = "../node-test-fixture", optional = true }
 collaboration-client = { path = "../collaboration-client", version = "0.1.14", optional = true }
 codex-router-cli = { path = "../codex-router-cli", version = "0.1.4", features = ["keychain-test-support"], optional = true }

@@ -194,6 +194,9 @@ pub(super) async fn run_foreground_host(
     if let Some(home) = context.env_var("HOME") {
         // It decides itself whether this build may change that home.
         config = config.with_agent_skills(AgentSkills::new(PathBuf::from(home), skill_root));
+        config = config.with_personal_settings(
+            switchboard_harness_setup::PersonalSettings::in_home(PathBuf::from(home)),
+        );
     }
     if let Some(retention_days) = provider_operation_retention_days {
         config = config.with_provider_operation_retention_days(retention_days);
