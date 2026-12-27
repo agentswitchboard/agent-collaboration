@@ -162,6 +162,7 @@ pub type ProviderSteeringOutcome = acp_client_runtime::ProviderSteeringOutcome<
 >;
 mod recipient_antigravity_inventory;
 mod recipient_codex_inventory;
+mod recipient_inventory_readability;
 pub mod recipient_session_inventory;
 mod recipient_terminal_inventory;
 mod router_compatibility;

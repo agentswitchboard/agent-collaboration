@@ -387,6 +387,8 @@ async fn damaged_endpoint_preserves_other_matches_and_prevents_authoritative_abs
     });
     assert_eq!(
         directory.query_recipient_session(&id).await,
+        // Both claude-local and cursor-local hold rows for `SAVED`, so `saved_delivery` reports
+        // `Unavailable` (`SessionIdCollision`) and custody keeps `CouldNotTell`.
         RecipientSessionAnswer::CouldNotTell
     );
 }
@@ -405,7 +407,7 @@ async fn a_saved_close_beats_the_codex_catalog_after_restart_and_reopen_counts_o
     let codex = inventory
         .endpoints
         .iter()
-        .position(|(endpoint, _)| String::from(endpoint.endpoint_id.clone()) == "codex-local")
+        .position(|(endpoint, _, _)| String::from(endpoint.endpoint_id.clone()) == "codex-local")
         .unwrap();
     let record = provider_record(&inventory, codex, root.path());
     {
@@ -500,7 +502,7 @@ async fn every_managed_harness_refuses_messages_and_wakes_after_archive_and_rest
         let index = inventory
             .endpoints
             .iter()
-            .position(|(candidate, _)| String::from(candidate.endpoint_id.clone()) == endpoint)
+            .position(|(candidate, _, _)| String::from(candidate.endpoint_id.clone()) == endpoint)
             .unwrap();
         let mut record = provider_record(&inventory, index, root.path());
         if agent_program == StoredHarness::Antigravity {

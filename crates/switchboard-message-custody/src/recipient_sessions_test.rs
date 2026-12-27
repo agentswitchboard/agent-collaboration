@@ -47,8 +47,9 @@ fn expected_answer(answers: [(usize, bool); 3]) -> RecipientSessionAnswer {
         .fold(0_usize, usize::saturating_add);
     match total {
         2.. => AmbiguousSession,
-        _ if answers.iter().any(|(_, may_hide_match)| *may_hide_match) => CouldNotTell,
+        // T-0295: one proved match is known even when another list cannot be read.
         1 => KnownOnce,
+        _ if answers.iter().any(|(_, may_hide_match)| *may_hide_match) => CouldNotTell,
         _ => UnknownSession,
     }
 }
@@ -304,8 +305,12 @@ async fn two_proved_claims_finish_without_a_source_held_before_or_after_them() {
 }
 
 #[tokio::test]
-async fn budget_defers_with_one_or_zero_claims_when_a_source_is_still_pending() {
-    for count in [0, 1] {
+async fn budget_waits_for_pending_source_then_answers_known_for_one_and_could_not_tell_for_zero() {
+    for (count, expected) in [
+        (0, RecipientSessionAnswer::CouldNotTell),
+        // T-0295: readable lists are still waited for to catch a true double, then 1 found = known.
+        (1, RecipientSessionAnswer::KnownOnce),
+    ] {
         let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(HeldInventory),
             managed_providers: Arc::new(FixedObservation(count)),
@@ -320,16 +325,17 @@ async fn budget_defers_with_one_or_zero_claims_when_a_source_is_still_pending() 
         let mut cx = Context::from_waker(Waker::noop());
         assert!(lookup.as_mut().poll(&mut cx).is_pending());
         clock.advance(budget).unwrap();
-        assert_eq!(
-            lookup.as_mut().poll(&mut cx),
-            Poll::Ready(RecipientSessionAnswer::CouldNotTell)
-        );
+        assert_eq!(lookup.as_mut().poll(&mut cx), Poll::Ready(expected));
     }
 }
 
 #[tokio::test]
-async fn an_unavailable_authority_makes_zero_and_one_claim_inconclusive() {
-    for other_claims in [0, 1] {
+async fn an_unavailable_authority_defers_zero_claims_but_admits_one_proved_claim() {
+    for (other_claims, expected) in [
+        (0, RecipientSessionAnswer::CouldNotTell),
+        // T-0295: one proved claim is known even when another authority is unreadable.
+        (1, RecipientSessionAnswer::KnownOnce),
+    ] {
         let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(FixedObservation(other_claims)),
             managed_providers: Arc::new(FixedObservation(0)),
@@ -340,7 +346,7 @@ async fn an_unavailable_authority_makes_zero_and_one_claim_inconclusive() {
             directory
                 .query_recipient_session(&"target".parse().unwrap())
                 .await,
-            RecipientSessionAnswer::CouldNotTell
+            expected
         );
     }
 }
@@ -398,10 +404,14 @@ fn claude_precedence_preserves_distinct_claims_and_lookup_completeness() {
     for (managed, terminal, independent, expected) in [
         (Complete(1), Complete(2), Complete(0), KnownOnce),
         (Complete(1), Complete(1), Complete(1), AmbiguousSession),
-        (Complete(1), AtLeast(2), Complete(0), CouldNotTell),
-        (AtLeast(1), Complete(2), Complete(0), CouldNotTell),
+        // T-0295: managed Claude proved 1 match; incomplete terminal does not refuse it.
+        (Complete(1), AtLeast(2), Complete(0), KnownOnce),
+        (AtLeast(1), Complete(2), Complete(0), KnownOnce),
+        // T-0295 point 3: managed unreadable beside 2 local sightings keeps CouldNotTell.
         (AtLeast(0), Complete(2), Complete(0), CouldNotTell),
+        (AtLeast(0), AtLeast(2), Complete(0), CouldNotTell),
         (AtLeast(0), Complete(2), Complete(1), AmbiguousSession),
+        (AtLeast(0), Complete(1), Complete(0), KnownOnce),
         (Complete(0), Complete(2), Complete(0), AmbiguousSession),
         (Complete(0), Complete(1), Complete(0), KnownOnce),
         (Complete(0), Complete(0), Complete(0), UnknownSession),
@@ -482,209 +492,5 @@ async fn terminal_twins_wait_for_managed_presence_or_absence() {
     }
 }
 
-#[test]
-fn antigravity_managed_and_cli_sources_deduplicate_without_hiding_distinct_claims() {
-    use RecipientSessionAnswer::{AmbiguousSession, CouldNotTell, KnownOnce, UnknownSession};
-    use SessionInventoryAnswer::{AtLeast, Complete};
-    use SessionInventorySource::{AntigravityCli, Independent, ManagedAntigravity};
-
-    for (managed, cli, independent, expected) in [
-        (Complete(1), Complete(1), Complete(0), KnownOnce),
-        (Complete(1), Complete(0), Complete(0), KnownOnce),
-        (Complete(0), Complete(1), Complete(0), KnownOnce),
-        (Complete(0), Complete(0), Complete(0), UnknownSession),
-        (Complete(1), Complete(1), Complete(1), AmbiguousSession),
-        (Complete(0), Complete(1), Complete(1), AmbiguousSession),
-        (AtLeast(0), Complete(1), Complete(0), CouldNotTell),
-        (AtLeast(0), Complete(1), Complete(1), AmbiguousSession),
-        (Complete(1), AtLeast(0), Complete(0), CouldNotTell),
-    ] {
-        let parts = [
-            (ManagedAntigravity, managed),
-            (AntigravityCli, cli),
-            (Independent, independent),
-        ];
-        assert_eq!(resolve_recipient_parts(parts), expected, "{parts:?}");
-        assert_eq!(
-            resolve_recipient_parts(parts.into_iter().rev()),
-            expected,
-            "{parts:?}"
-        );
-    }
-}
-
-struct FixedAnswer(SessionInventoryAnswer);
-
-impl SessionInventory for FixedAnswer {
-    fn lookup_session<'lookup>(
-        &'lookup self,
-        _: &'lookup SessionId,
-    ) -> super::InventoryRead<'lookup> {
-        Box::pin(ready(self.0))
-    }
-}
-
-fn admitted_directory(
-    codex: SessionInventoryAnswer,
-    managed: SessionInventoryAnswer,
-    admitted: SessionInventoryAnswer,
-) -> CombinedRecipientSessionDirectory {
-    CombinedRecipientSessionDirectory::new(RecipientSessionSources {
-        codex: Arc::new(FixedAnswer(codex)),
-        managed_providers: Arc::new(FixedAnswer(managed)),
-        claude_terminal: Arc::new(FixedObservation(0)),
-        antigravity_cli: Arc::new(FixedObservation(0)),
-    })
-    .with_admitted_interactive_sessions(Arc::new(FixedAnswer(admitted)))
-}
-
-#[tokio::test]
-async fn an_admitted_chat_is_known_once_whether_or_not_another_source_sees_it() {
-    use SessionInventoryAnswer::{AtLeast, Complete};
-    let target = "admitted-chat".parse().unwrap();
-    for (codex, managed, admitted, expected) in [
-        // A directly opened Cursor chat: only its credential knows it.
-        (
-            Complete(0),
-            Complete(0),
-            Complete(1),
-            RecipientSessionAnswer::KnownOnce,
-        ),
-        // A Codex CLI chat seen in the thread store and admitted is still one chat.
-        (
-            Complete(1),
-            Complete(0),
-            Complete(1),
-            RecipientSessionAnswer::KnownOnce,
-        ),
-        // Managed providers still starting cannot hide a second admitted chat.
-        (
-            Complete(0),
-            AtLeast(0),
-            Complete(1),
-            RecipientSessionAnswer::KnownOnce,
-        ),
-        // Two sightings stay ambiguous.
-        (
-            Complete(2),
-            Complete(0),
-            Complete(1),
-            RecipientSessionAnswer::AmbiguousSession,
-        ),
-        // Never admitted and unknown everywhere.
-        (
-            Complete(0),
-            Complete(0),
-            Complete(0),
-            RecipientSessionAnswer::UnknownSession,
-        ),
-        // An unreadable credential store proves nothing.
-        (
-            Complete(0),
-            Complete(0),
-            AtLeast(0),
-            RecipientSessionAnswer::CouldNotTell,
-        ),
-        (
-            Complete(1),
-            Complete(0),
-            AtLeast(0),
-            RecipientSessionAnswer::CouldNotTell,
-        ),
-    ] {
-        let answer = admitted_directory(codex, managed, admitted)
-            .query_recipient_session(&target)
-            .await;
-        assert_eq!(answer, expected, "{codex:?} {managed:?} {admitted:?}");
-    }
-}
-
-#[hegel::test(test_cases = 300)]
-fn an_admitted_credential_counts_once_and_only_fills_a_gap(case: hegel::TestCase) {
-    let draw = |case: &hegel::TestCase| {
-        observation(
-            case.draw(gs::integers::<usize>().max_value(3)),
-            case.draw(gs::booleans()),
-        )
-    };
-    let sighted = draw(&case);
-    let admitted = draw(&case);
-
-    let answer = resolve_recipient_parts([
-        (SessionInventorySource::Independent, sighted),
-        (SessionInventorySource::AdmittedInteractive, admitted),
-    ]);
-
-    let expected = match (sighted, admitted) {
-        (sighted, SessionInventoryAnswer::Complete(0)) => combine_inventory_answers([sighted]),
-        (sighted, SessionInventoryAnswer::AtLeast(0)) => {
-            combine_inventory_answers([sighted, SessionInventoryAnswer::AtLeast(0)])
-        }
-        (SessionInventoryAnswer::Complete(2..) | SessionInventoryAnswer::AtLeast(2..), _) => {
-            RecipientSessionAnswer::AmbiguousSession
-        }
-        _ => RecipientSessionAnswer::KnownOnce,
-    };
-    assert_eq!(answer, expected, "{sighted:?} {admitted:?}");
-}
-
-struct NativeLookup(Arc<tokio::sync::Notify>);
-
-impl SessionInventory for NativeLookup {
-    fn lookup_session<'a>(&'a self, _: &'a SessionId) -> super::InventoryRead<'a> {
-        Box::pin(async {
-            self.0.notify_one();
-            SessionInventoryAnswer::Complete(1)
-        })
-    }
-}
-
-struct ClosedInventory(Arc<tokio::sync::Notify>);
-
-impl SessionInventory for ClosedInventory {
-    fn lookup_session<'a>(&'a self, _: &'a SessionId) -> super::InventoryRead<'a> {
-        Box::pin(ready(SessionInventoryAnswer::Complete(1)))
-    }
-
-    fn saved_delivery<'a>(
-        &'a self,
-        _: &'a SessionId,
-        _: super::DeliveryKind,
-    ) -> super::SavedDeliveryRead<'a> {
-        // Model the provider store held until the native list request starts.
-        Box::pin(async {
-            self.0.notified().await;
-            super::SavedDelivery::Closed
-        })
-    }
-}
-
-#[test]
-fn saved_close_beats_interactive_credentials_and_native_sightings() {
-    for managed_closed in [false, true] {
-        let native_started = Arc::new(tokio::sync::Notify::new());
-        let closed: Arc<dyn SessionInventory> = Arc::new(ClosedInventory(native_started.clone()));
-        let open: Arc<dyn SessionInventory> = Arc::new(FixedObservation(1));
-        let (managed_providers, admitted) = if managed_closed {
-            (closed, open)
-        } else {
-            (open, closed)
-        };
-        let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
-            codex: Arc::new(NativeLookup(native_started)),
-            managed_providers,
-            claude_terminal: Arc::new(FixedObservation(1)),
-            antigravity_cli: Arc::new(FixedObservation(1)),
-        })
-        .with_admitted_interactive_sessions(admitted);
-        let target = "closed".parse().unwrap();
-        let mut lookup = directory.query_recipient_session(&target);
-        let mut cx = Context::from_waker(Waker::noop());
-        assert_eq!(lookup.as_mut().poll(&mut cx), Poll::Pending);
-        assert_eq!(
-            lookup.as_mut().poll(&mut cx),
-            Poll::Ready(RecipientSessionAnswer::SessionClosed),
-            "the native lookup must run while the saved answer is pending",
-        );
-    }
-}
+#[path = "recipient_sessions_precedence_test.rs"]
+mod precedence_tests;

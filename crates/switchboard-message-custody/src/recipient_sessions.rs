@@ -167,8 +167,11 @@ impl SessionInventory for UnavailableSessionInventory {
     }
 }
 
-/// Defer while fewer than two matches are proved and any authority is
-/// incomplete. Two proved claims already establish ambiguity.
+/// Combine inventory evidence into one directory answer:
+/// - two or more truly distinct matches -> `AmbiguousSession`
+/// - one proved match (even if another authority could not be read) -> `KnownOnce`
+/// - zero proved matches with an incomplete authority -> `CouldNotTell`
+/// - zero proved matches with all authorities complete -> `UnknownSession`
 pub fn combine_inventory_answers(
     answers: impl IntoIterator<Item = SessionInventoryAnswer>,
 ) -> RecipientSessionAnswer {
@@ -184,9 +187,48 @@ const fn recipient_answer(summary: SessionInventoryAnswer) -> RecipientSessionAn
         SessionInventoryAnswer::Complete(2..) | SessionInventoryAnswer::AtLeast(2..) => {
             RecipientSessionAnswer::AmbiguousSession
         }
-        SessionInventoryAnswer::AtLeast(_) => RecipientSessionAnswer::CouldNotTell,
-        SessionInventoryAnswer::Complete(1) => RecipientSessionAnswer::KnownOnce,
+        SessionInventoryAnswer::Complete(1) | SessionInventoryAnswer::AtLeast(1) => {
+            RecipientSessionAnswer::KnownOnce
+        }
+        SessionInventoryAnswer::AtLeast(0) => RecipientSessionAnswer::CouldNotTell,
         SessionInventoryAnswer::Complete(0) => RecipientSessionAnswer::UnknownSession,
+    }
+}
+
+/// Combined sighting evidence across sources before converting to [`RecipientSessionAnswer`].
+/// Preserves the difference between a clear single match and an unresolved managed/local
+/// duplicate (`AtLeast(0)` managed beside two or more local sightings).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CombinedEvidence {
+    Clear(SessionInventoryAnswer),
+    UnresolvedDuplicate { proved: usize },
+}
+
+impl CombinedEvidence {
+    const EMPTY: Self = Self::Clear(EMPTY_INVENTORY);
+
+    const fn proved(self) -> usize {
+        match self {
+            Self::Clear(answer) => answer.proved(),
+            Self::UnresolvedDuplicate { proved } => proved,
+        }
+    }
+
+    const fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Clear(left), Self::Clear(right)) => Self::Clear(left.merge(right)),
+            (left, right) => Self::UnresolvedDuplicate {
+                proved: left.proved().saturating_add(right.proved()),
+            },
+        }
+    }
+
+    const fn into_answer(self) -> RecipientSessionAnswer {
+        match self {
+            Self::Clear(summary) => recipient_answer(summary),
+            Self::UnresolvedDuplicate { proved: 2.. } => RecipientSessionAnswer::AmbiguousSession,
+            Self::UnresolvedDuplicate { proved: 0..=1 } => RecipientSessionAnswer::CouldNotTell,
+        }
     }
 }
 
@@ -215,14 +257,14 @@ fn resolve_recipient_parts(
         *slot = slot.merge(answer);
     }
     let sighted = [
-        independent,
+        CombinedEvidence::Clear(independent),
         prefer_managed_over_local(managed_codex, codex_catalog),
         prefer_managed_over_local(managed_claude, claude_terminal),
         prefer_managed_over_local(managed_antigravity, antigravity_cli),
     ]
     .into_iter()
-    .fold(EMPTY_INVENTORY, SessionInventoryAnswer::merge);
-    recipient_answer(count_admitted_once(sighted, admitted_interactive))
+    .fold(CombinedEvidence::EMPTY, CombinedEvidence::merge);
+    count_admitted_once(sighted, admitted_interactive).into_answer()
 }
 
 /// An admitted interactive credential names exactly one chat on this Mac: every other
@@ -231,16 +273,16 @@ fn resolve_recipient_parts(
 /// once and fills the gap the sightings leave, without ever making an admitted chat look
 /// ambiguous or unknown. An unreadable credential store proves nothing either way.
 fn count_admitted_once(
-    sighted: SessionInventoryAnswer,
+    sighted: CombinedEvidence,
     admitted: SessionInventoryAnswer,
-) -> SessionInventoryAnswer {
+) -> CombinedEvidence {
     if admitted.proved() == 0 {
-        return sighted.merge(admitted);
+        return sighted.merge(CombinedEvidence::Clear(admitted));
     }
-    if sighted.proved() >= 2 {
-        sighted
-    } else {
-        SessionInventoryAnswer::Complete(1)
+    match sighted {
+        CombinedEvidence::UnresolvedDuplicate { .. } => sighted,
+        CombinedEvidence::Clear(answer) if answer.proved() >= 2 => sighted,
+        CombinedEvidence::Clear(_) => CombinedEvidence::Clear(SessionInventoryAnswer::Complete(1)),
     }
 }
 
@@ -255,22 +297,38 @@ fn count_admitted_once(
 /// `agy` session also writes its `<uuid>.db` file under
 /// `~/.gemini/antigravity-cli/conversations/`, so both sightings belong to the
 /// same session and must count once.
+///
+/// When the managed list cannot prove absence (`AtLeast(0)`) while local files
+/// show two or more matches, evidence for two exists that only the managed list
+/// can resolve, so this returns [`CombinedEvidence::UnresolvedDuplicate`] rather
+/// than collapsing to a clear single match.
 fn prefer_managed_over_local(
     managed: SessionInventoryAnswer,
     local: SessionInventoryAnswer,
-) -> SessionInventoryAnswer {
-    let local_count = match managed {
-        SessionInventoryAnswer::Complete(0) => return local,
-        // Until the managed lookup can prove absence, local sightings establish
-        // at most one guaranteed claim for this provider pair.
-        SessionInventoryAnswer::AtLeast(0) => local.proved().min(1),
-        SessionInventoryAnswer::Complete(_) | SessionInventoryAnswer::AtLeast(_) => 0,
-    };
-    let local = match local {
-        SessionInventoryAnswer::Complete(_) => SessionInventoryAnswer::Complete(local_count),
-        SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(local_count),
-    };
-    managed.merge(local)
+) -> CombinedEvidence {
+    match managed {
+        SessionInventoryAnswer::Complete(0) => CombinedEvidence::Clear(local),
+        SessionInventoryAnswer::AtLeast(0) if local.proved() >= 2 => {
+            CombinedEvidence::UnresolvedDuplicate { proved: 1 }
+        }
+        SessionInventoryAnswer::AtLeast(0) => {
+            let local_count = local.proved().min(1);
+            let local = match local {
+                SessionInventoryAnswer::Complete(_) => {
+                    SessionInventoryAnswer::Complete(local_count)
+                }
+                SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(local_count),
+            };
+            CombinedEvidence::Clear(managed.merge(local))
+        }
+        SessionInventoryAnswer::Complete(_) | SessionInventoryAnswer::AtLeast(_) => {
+            let local = match local {
+                SessionInventoryAnswer::Complete(_) => SessionInventoryAnswer::Complete(0),
+                SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(0),
+            };
+            CombinedEvidence::Clear(managed.merge(local))
+        }
+    }
 }
 
 /// Resolves endpoint-free addresses against the Mac's session sources.
