@@ -610,7 +610,19 @@ impl JoinedScheduleStack {
         if schedule_driver_waiting {
             self.clock.advance(schedule_stop_budget).unwrap();
         }
+        eprintln!(
+            "waiting for the Mac to finish stopping (runs_running={running}, \
+             schedule_driver_waiting={schedule_driver_waiting}); clock will not advance further"
+        );
         assert_eq!(closing.await.unwrap(), CloseReport::Closed);
+        assert!(
+            self.clock
+                .wait_registrations_since(stop_checkpoint)
+                .into_iter()
+                .any(|wait| wait.deadline == schedule_stop_deadline),
+            "expected a wait at {schedule_stop_deadline:?} matching STOP_BUDGET \
+             ({schedule_stop_budget:?}) in schedule_run_driver.rs"
+        );
         (central, running)
     }
 
