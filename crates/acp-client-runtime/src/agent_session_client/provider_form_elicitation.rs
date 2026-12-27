@@ -316,7 +316,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
                 Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes }) => {
                     let ask = crate::approval_bridge::OpenAsk::new(
                         crate::approval_bridge::AskingRun {
-                            provider_session_id: session_id.clone(),
+                            provider_session_id: session_id,
                             incarnation: context.incarnation,
                             generation: context.generation,
                         },

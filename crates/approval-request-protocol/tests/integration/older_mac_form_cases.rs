@@ -21,33 +21,35 @@ const SESSION_ID: &str = "01934a50-1000-7000-8000-000000001004";
 const RAISED_AT: &str = "2026-11-22T10:00:00Z";
 const DEADLINE: &str = "2026-11-22T11:00:00Z";
 
-fn request_id() -> ApprovalRequestId {
-    REQUEST_ID.parse().unwrap()
+type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn request_id() -> TestResult<ApprovalRequestId> {
+    Ok(REQUEST_ID.parse()?)
 }
 
-fn session_id() -> CentralSessionId {
-    SESSION_ID.parse().unwrap()
+fn session_id() -> TestResult<CentralSessionId> {
+    Ok(SESSION_ID.parse()?)
 }
 
-fn person() -> DecidedBy {
-    DecidedBy::Person {
-        person_id: PERSON_ID.parse::<PersonId>().unwrap(),
-    }
+fn person() -> TestResult<DecidedBy> {
+    Ok(DecidedBy::Person {
+        person_id: PERSON_ID.parse::<PersonId>()?,
+    })
 }
 
-fn window() -> ApprovalWindow {
-    let raised: CentralTime = serde_json::from_value(json!(RAISED_AT)).unwrap();
-    let deadline: CentralTime = serde_json::from_value(json!(DEADLINE)).unwrap();
-    ApprovalWindow::new(raised, deadline).unwrap()
+fn window() -> TestResult<ApprovalWindow> {
+    let raised: CentralTime = serde_json::from_value(json!(RAISED_AT))?;
+    let deadline: CentralTime = serde_json::from_value(json!(DEADLINE))?;
+    Ok(ApprovalWindow::new(raised, deadline)?)
 }
 
-fn option(id: u8, label: &str, effect: OptionEffect) -> OfferedOption {
-    OfferedOption {
-        id: OfferedOptionId::new(id).unwrap(),
-        label: Label::new(label).unwrap(),
+fn option(id: u8, label: &str, effect: OptionEffect) -> TestResult<OfferedOption> {
+    Ok(OfferedOption {
+        id: OfferedOptionId::new(id)?,
+        label: Label::new(label)?,
         effect,
         lasts: OptionLifetime::ThisRequest {},
-    }
+    })
 }
 
 #[test]
@@ -56,7 +58,7 @@ fn older_form_and_decide_guard_cover_tool_requests_and_every_question_limit() {
     //    because 1..=16 are all used; answering 1 MUST be refused (never triggers Allow 1).
     let seventeen_allows = OfferedOptions::new(
         (1..=17)
-            .map(|id| option(id, &format!("Allow {id}"), OptionEffect::Allow))
+            .map(|id| option(id, &format!("Allow {id}"), OptionEffect::Allow).unwrap())
             .collect(),
     )
     .unwrap();
@@ -118,8 +120,8 @@ fn older_form_and_decide_guard_cover_tool_requests_and_every_question_limit() {
             locations: Vec::new(),
             attachments: Vec::new(),
             options: OfferedOptions::new(vec![
-                option(1, "Allow", OptionEffect::Allow),
-                option(2, "Deny", OptionEffect::Decline),
+                option(1, "Allow", OptionEffect::Allow).unwrap(),
+                option(2, "Deny", OptionEffect::Decline).unwrap(),
             ])
             .unwrap(),
         })
@@ -147,14 +149,14 @@ fn older_form_and_decide_guard_cover_tool_requests_and_every_question_limit() {
     // 3. RequestView::older_mac_form converts Giver -> Standing so an older Mac never checks
     //    its own hidden Allow answer against the adapted Decline-only offer.
     let raise = Raise::ToolRequest {
-        request_id: request_id(),
+        request_id: request_id().unwrap(),
         holder: ProviderHolder {
-            session_id: session_id(),
+            session_id: session_id().unwrap(),
             router_run: RUN_ID.parse::<RouterRunId>().unwrap(),
         },
         offer: tool_offer,
     };
-    let actor = person();
+    let actor = person().unwrap();
     let members = [actor.clone()];
     let admitted = AdmittedDestination::for_request(&raise, &actor, &members).unwrap();
     let ending = DeliverEndingRequest::from_raise(
@@ -167,11 +169,12 @@ fn older_form_and_decide_guard_cover_tool_requests_and_every_question_limit() {
         },
     )
     .unwrap();
+    let win = window().unwrap();
     let giver_view = RequestView::ended(
         &admitted,
-        window(),
+        win,
         &ending,
-        window().raised_at(),
+        win.raised_at(),
         Delivery::ReceivedByHolder {},
     )
     .unwrap()

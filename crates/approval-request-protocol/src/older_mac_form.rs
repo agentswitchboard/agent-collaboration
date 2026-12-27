@@ -5,23 +5,14 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Answer, ApprovalOffer, DESCRIPTION_MAX_CHARACTERS, Description, DestinationEnding,
-    InvalidAnswer, LABEL_MAX_CHARACTERS, Label, OfferView, OfferedOption, OfferedOptionId,
-    OfferedOptions, OptionEffect, OptionLifetime, QuestionAnswer, QuestionField, QuestionFieldId,
-    QuestionFields, QuestionOffer, RequestStateView, RequestView, StandingEnding,
-    TITLE_MAX_CHARACTERS, Title, approval_request_views::RequestViewFields,
+    Answer, ApprovalOffer, Description, DestinationEnding, InvalidAnswer, Label,
+    OLDER_MAC_DESCRIPTION_MAX_CHARACTERS, OLDER_MAC_LABEL_MAX_CHARACTERS,
+    OLDER_MAC_MAX_FIELD_ORDINAL, OLDER_MAC_MAX_OFFERED_OPTIONS, OLDER_MAC_MAX_OPTION_ORDINAL,
+    OLDER_MAC_MAX_QUESTION_FIELDS, OLDER_MAC_TITLE_MAX_CHARACTERS, OfferView, OfferedOption,
+    OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, QuestionAnswer, QuestionField,
+    QuestionFieldId, QuestionFields, QuestionOffer, RequestStateView, RequestView, StandingEnding,
+    Title, approval_request_views::RequestViewFields, approval_values::chars_within,
 };
-
-/// Exact reader limits enforced by shipped `v0.1.256` and `v0.1.257` Macs.
-/// Kept beside [`older_form`] because JSON Schema cannot observe `TryFrom`
-/// character and ordinal caps.
-pub const OLDER_MAC_TITLE_MAX_CHARACTERS: usize = TITLE_MAX_CHARACTERS;
-pub const OLDER_MAC_DESCRIPTION_MAX_CHARACTERS: usize = DESCRIPTION_MAX_CHARACTERS;
-pub const OLDER_MAC_LABEL_MAX_CHARACTERS: usize = LABEL_MAX_CHARACTERS;
-pub const OLDER_MAC_MAX_OPTION_ORDINAL: u8 = 16;
-pub const OLDER_MAC_MAX_OFFERED_OPTIONS: usize = OLDER_MAC_MAX_OPTION_ORDINAL as usize;
-pub const OLDER_MAC_MAX_FIELD_ORDINAL: u8 = 32;
-pub const OLDER_MAC_MAX_QUESTION_FIELDS: usize = OLDER_MAC_MAX_FIELD_ORDINAL as usize;
 
 /// Plain sentence shown to a parent agent on a Mac whose Router is below
 /// vocabulary 2 whenever an offer cannot be shown in full.
@@ -34,10 +25,6 @@ pub const OLDER_MAC_NOTICE: &str =
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("cannot project approval offer into the older Mac form")]
 pub struct OlderFormUnavailable;
-
-pub(crate) fn chars_within(text: &str, maximum: usize) -> bool {
-    text.chars().take(maximum + 1).count() <= maximum
-}
 
 /// Returns the `v0.1.256`/`v0.1.257`-readable form of `offer`:
 /// - `Ok(None)`: `offer` already goes out unchanged.

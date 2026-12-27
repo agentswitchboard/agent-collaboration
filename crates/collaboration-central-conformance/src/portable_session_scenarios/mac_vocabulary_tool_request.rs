@@ -27,14 +27,19 @@ use central_link_protocol::{
     person_link_rpc::{
         DecidePersonApproval, DecidePersonApprovalRpc, ReadPersonApproval, ReadPersonApprovalRpc,
     },
+    session_lifecycle_rpc::RegisterFleetSessionRpc,
+};
+use fleet_identity_protocol::{
+    AttachmentGeneration, HarnessKind, PresentedSessionSecret, RegisterFleetSession,
+    RegisterFleetSessionReply, RegisterMode, SessionCreator, SessionKind,
 };
 use fleet_rpc::Envelope;
 use serde_json::json;
 
 use super::{
     super::{
-        MACHINE_B, PortableSessionFixture, call_central, connect_ready_machine,
-        install_owner_and_member_floors, owner_with_fresh_2fa, register_delegate, uuid_key,
+        BoundSession, MACHINE_B, PortableSessionFixture, call_central, connect_ready_machine,
+        install_owner_and_member_floors, owner_with_fresh_2fa, reattach_and_bind, uuid_key,
     },
     OldMacReader,
 };
@@ -89,14 +94,63 @@ pub async fn run_two_mac_tool_request_scenario(
     let parent = parent_reader
         .register_ordinary(&org, &ws, &parent_mac, "old-mac-parent", 0xf610)
         .await?;
-    let child = register_delegate(
+    let delegate_raw = parent_reader
+        .call_central::<RegisterFleetSessionRpc>(
+            org.clone(),
+            RegisterFleetSession {
+                agent_session_id: "new-mac-child-initial".parse()?,
+                workspace_id: Some(ws.clone()),
+                agent_program: HarnessKind::Codex,
+                session_kind: SessionKind::Delegate {
+                    parent: parent.central_session_id.clone(),
+                },
+                creator: SessionCreator::Session {
+                    session_id: parent.central_session_id.clone(),
+                    presented: PresentedSessionSecret::Secret {
+                        secret: parent.secret.clone(),
+                    },
+                },
+                mode: RegisterMode::Initial {},
+                title: None,
+            },
+            0xf612,
+        )
+        .await?;
+    let TypedCallResult::Answered { reply } = delegate_raw else {
+        return Err(format!("expected answered delegate register, got {delegate_raw:?}").into());
+    };
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        secret,
+    } = RegisterFleetSessionRpc::take_reply(reply)
+        .ok_or("unexpected delegate register reply")?
+        .body
+    else {
+        return Err("expected Registered for delegate".into());
+    };
+    let child_on_parent = BoundSession {
+        central_session_id,
+        address,
+        enrollment_id: parent_mac.enrollment_id.clone(),
+        generation: AttachmentGeneration::INITIAL,
+        secret,
+    };
+    let mut owner_sock = fixture
+        .connect_person(
+            &owner_with_fresh_2fa(&org, fixture.now_seconds())?,
+            300,
+            600,
+        )
+        .await?;
+    let child = reattach_and_bind(
+        fixture,
+        &mut owner_sock,
         &mut child_sock,
-        &org,
-        &ws,
+        &child_on_parent,
         &child_mac,
         "new-mac-child",
-        &parent,
-        0xf612,
+        0xf614,
     )
     .await?;
 
@@ -215,7 +269,10 @@ pub async fn run_two_mac_tool_request_scenario(
         Some(OLDER_MAC_NOTICE)
     );
     assert_eq!(shown_offer.options().as_slice().len(), 1);
-    assert_eq!(shown_offer.options().as_slice()[0].id.get(), 2);
+    let Some(only_option) = shown_offer.options().as_slice().first() else {
+        return Err("expected one decline option on old Parent Mac".into());
+    };
+    assert_eq!(only_option.id.get(), 2);
 
     // 2. Old Parent Mac tries to decide with the unseen Allow option (1): refused with Invalid!
     let decide_raw = parent_reader
@@ -277,13 +334,6 @@ pub async fn run_two_mac_tool_request_scenario(
     );
 
     // 4. Person reads the FULL ToolRequest and allows option 1.
-    let mut owner_sock = fixture
-        .connect_person(
-            &owner_with_fresh_2fa(&org, fixture.now_seconds())?,
-            300,
-            600,
-        )
-        .await?;
     let person_read_raw = call_central::<ReadPersonApprovalRpc>(
         &mut owner_sock,
         org.clone(),
@@ -367,13 +417,22 @@ pub async fn run_two_mac_tool_request_scenario(
         return Err("expected Request view after person decision".into());
     };
     let after_json = serde_json::to_value(&after_view)?;
-    assert_eq!(after_json["kind"], "providerApproval");
-    assert_eq!(after_json["state"]["kind"], "ended");
-    assert_eq!(after_json["state"]["ending"]["kind"], "standing");
-    assert_eq!(after_json["state"]["ending"]["ending"]["kind"], "decided");
     assert_eq!(
-        after_json["state"]["ending"]["ending"]["by"]["kind"],
-        "person"
+        after_json.pointer("/kind"),
+        Some(&json!("providerApproval"))
+    );
+    assert_eq!(after_json.pointer("/state/kind"), Some(&json!("ended")));
+    assert_eq!(
+        after_json.pointer("/state/ending/kind"),
+        Some(&json!("standing"))
+    );
+    assert_eq!(
+        after_json.pointer("/state/ending/ending/kind"),
+        Some(&json!("decided"))
+    );
+    assert_eq!(
+        after_json.pointer("/state/ending/ending/by/kind"),
+        Some(&json!("person"))
     );
     assert!(!parent_reader.is_dropped());
     Ok(())

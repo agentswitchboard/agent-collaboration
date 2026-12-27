@@ -247,7 +247,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                     let title = wire.title.as_deref().unwrap_or("Answer questions");
                     let ask = crate::approval_bridge::OpenAsk::new(
                         crate::approval_bridge::AskingRun {
-                            provider_session_id: session_id.clone(),
+                            provider_session_id: session_id,
                             incarnation: context.incarnation,
                             generation: context.generation,
                         },

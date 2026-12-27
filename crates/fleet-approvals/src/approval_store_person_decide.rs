@@ -1,8 +1,7 @@
 //! Applies or replays a signed-in person's decision on the organization transaction.
 
 use approval_request_protocol::{
-    AdmittedDestination, Answer, CentralTime, DecidedBy, Ending, GiverDecision, InvalidAnswer,
-    InvalidApprovalEnding,
+    AdmittedDestination, CentralTime, DecidedBy, Ending, GiverDecision, InvalidApprovalEnding,
 };
 use central_engine_model::supported_time;
 use central_storage::StoreFailure;

@@ -233,7 +233,7 @@ async fn a_person_read_at_the_deadline_rolls_back_its_timeout() {
         panic!("expected a People read");
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::Request { .. }
     ));
     assert_eq!(output.effects.release(&proof).unwrap().endings.len(), 1);
@@ -289,7 +289,7 @@ async fn a_cli_socket_reads_an_approval_through_the_client_type_policy() {
         panic!("expected a People read");
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::Request { .. }
     ));
 }
@@ -400,7 +400,7 @@ async fn gateway_approval_pin_prevents_foreign_reads_decisions_and_retained_retr
         panic!("expected read")
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::NotVisible {}
     ));
     assert!(evidence.sql_writes.is_empty());
@@ -410,7 +410,7 @@ async fn gateway_approval_pin_prevents_foreign_reads_decisions_and_retained_retr
         panic!("expected read")
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::Request { .. }
     ));
 

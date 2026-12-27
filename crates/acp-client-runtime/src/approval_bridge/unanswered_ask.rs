@@ -320,19 +320,13 @@ impl OpenAsk {
         queued
     }
 
-    pub(crate) fn finish_too_large_permission(
+    pub(crate) fn for_permission(
         request: &agent_client_protocol::schema::v1::RequestPermissionRequest,
         incarnation: OwnerIncarnation,
         generation: SessionGeneration,
         carriers: NoAnswerCarriers,
         sink: Option<Arc<dyn UnansweredAskSink>>,
-        bytes: usize,
-        responder: agent_client_protocol::Responder<
-            agent_client_protocol::schema::v1::RequestPermissionResponse,
-        >,
-        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
-        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
-    ) -> Result<(), agent_client_protocol::Error> {
+    ) -> Self {
         let title = request
             .tool_call
             .fields
@@ -340,7 +334,7 @@ impl OpenAsk {
             .as_deref()
             .or(request.tool_call.fields.name.as_deref())
             .unwrap_or("Agent permission request");
-        let ask = Self::new(
+        Self::new(
             AskingRun {
                 provider_session_id: request.session_id.0.to_string(),
                 incarnation,
@@ -350,8 +344,19 @@ impl OpenAsk {
             title,
             carriers,
             sink,
-        );
-        ask.finish_too_large(bytes, responder, response_guard, callback_claims, || {
+        )
+    }
+
+    pub(crate) fn finish_too_large_permission(
+        self,
+        bytes: usize,
+        responder: agent_client_protocol::Responder<
+            agent_client_protocol::schema::v1::RequestPermissionResponse,
+        >,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+    ) -> Result<(), agent_client_protocol::Error> {
+        self.finish_too_large(bytes, responder, response_guard, callback_claims, || {
             agent_client_protocol::schema::v1::RequestPermissionResponse::new(
                 agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
             )

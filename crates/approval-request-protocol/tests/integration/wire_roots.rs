@@ -345,7 +345,7 @@ fn text_and_collection_bounds_apply_at_construction_and_decode() {
         .collect();
     offer_at_limit["options"] = json!(options);
     assert!(serde_json::from_value::<ApprovalOffer>(offer_at_limit.clone()).is_ok());
-    let mut option_17 = base_option.clone();
+    let mut option_17 = base_option;
     option_17["id"] = json!(17);
     offer_at_limit["options"]
         .as_array_mut()

@@ -5,9 +5,7 @@ use crate::{
     apply_failure::SessionApplySuccess,
     approval_delivery::ApprovalDelivery,
     approval_dispatch::{ApprovalLinkApplication, HolderCommand, HolderReply},
-    parent_session_dispatch::{
-        ParentApprovalCall, ParentApprovalOperation, dispatch_parent_approval,
-    },
+    parent_session_dispatch::{ParentApprovalCall, dispatch_parent_approval},
     schedule_dispatch::{ScheduleLinkCall, dispatch_schedule_call},
     session_applying_adapters::{ApplyingIds, FillSessionSecret},
     session_reattach_dispatch::{authorize_session_reattachment, reattach_session},
@@ -547,16 +545,20 @@ where
                     self.dispatch_keep_warm_command(machine, request).await
                 }
                 CentralCall::ListApprovalsForSession(request) => {
-                    dispatch_parent_approval(&self.approval_delivery(), machine, ParentApprovalCall::new(request, carrier.vocabulary(), ParentApprovalOperation::List)).await
+                    let call = ParentApprovalCall::list(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::ReadApprovalForSession(request) => {
-                    dispatch_parent_approval(&self.approval_delivery(), machine, ParentApprovalCall::new(request, carrier.vocabulary(), ParentApprovalOperation::Read)).await
+                    let call = ParentApprovalCall::read(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::DecideApprovalAsSession(request) => {
-                    dispatch_parent_approval(&self.approval_delivery(), machine, ParentApprovalCall::new(request, carrier.vocabulary(), ParentApprovalOperation::Decide)).await
+                    let call = ParentApprovalCall::decide(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::PassOnApproval(request) => {
-                    dispatch_parent_approval(&self.approval_delivery(), machine, ParentApprovalCall::new(request, carrier.vocabulary(), ParentApprovalOperation::PassOn)).await
+                    let call = ParentApprovalCall::pass_on(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::RegisterRun(request) => {
                     let run = request.body.router_run.clone();

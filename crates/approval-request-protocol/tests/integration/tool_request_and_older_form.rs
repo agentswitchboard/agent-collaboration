@@ -24,40 +24,42 @@ const SESSION_ID: &str = "01934a50-1000-7000-8000-000000001004";
 const RAISED_AT: &str = "2026-11-22T10:00:00Z";
 const DEADLINE: &str = "2026-11-22T11:00:00Z";
 
-fn request_id() -> ApprovalRequestId {
-    REQUEST_ID.parse().unwrap()
+type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn request_id() -> TestResult<ApprovalRequestId> {
+    Ok(REQUEST_ID.parse()?)
 }
 
-fn session_id() -> CentralSessionId {
-    SESSION_ID.parse().unwrap()
+fn session_id() -> TestResult<CentralSessionId> {
+    Ok(SESSION_ID.parse()?)
 }
 
-fn person() -> DecidedBy {
-    DecidedBy::Person {
-        person_id: PERSON_ID.parse::<PersonId>().unwrap(),
-    }
+fn person() -> TestResult<DecidedBy> {
+    Ok(DecidedBy::Person {
+        person_id: PERSON_ID.parse::<PersonId>()?,
+    })
 }
 
-fn holder() -> ProviderHolder {
-    ProviderHolder {
-        session_id: session_id(),
-        router_run: RUN_ID.parse::<RouterRunId>().unwrap(),
-    }
+fn holder() -> TestResult<ProviderHolder> {
+    Ok(ProviderHolder {
+        session_id: session_id()?,
+        router_run: RUN_ID.parse::<RouterRunId>()?,
+    })
 }
 
-fn window() -> ApprovalWindow {
-    let raised: CentralTime = serde_json::from_value(json!(RAISED_AT)).unwrap();
-    let deadline: CentralTime = serde_json::from_value(json!(DEADLINE)).unwrap();
-    ApprovalWindow::new(raised, deadline).unwrap()
+fn window() -> TestResult<ApprovalWindow> {
+    let raised: CentralTime = serde_json::from_value(json!(RAISED_AT))?;
+    let deadline: CentralTime = serde_json::from_value(json!(DEADLINE))?;
+    Ok(ApprovalWindow::new(raised, deadline)?)
 }
 
-fn option(id: u8, label: &str, effect: OptionEffect) -> OfferedOption {
-    OfferedOption {
-        id: OfferedOptionId::new(id).unwrap(),
-        label: Label::new(label).unwrap(),
+fn option(id: u8, label: &str, effect: OptionEffect) -> TestResult<OfferedOption> {
+    Ok(OfferedOption {
+        id: OfferedOptionId::new(id)?,
+        label: Label::new(label)?,
         effect,
         lasts: OptionLifetime::ThisRequest {},
-    }
+    })
 }
 
 fn draw_tool_kind(case: &TestCase) -> ToolKind {
@@ -84,7 +86,7 @@ fn draw_attachment_kind(case: &TestCase) -> AttachmentKind {
     }
 }
 
-fn draw_tool_request_offer(case: &TestCase) -> ToolRequestOffer {
+fn draw_tool_request_offer(case: &TestCase) -> TestResult<ToolRequestOffer> {
     let title = case.draw(gs::text().min_size(0).max_size(120));
     let tool = case.draw(gs::optional(gs::text().min_size(1).max_size(60)));
     let kind = draw_tool_kind(case);
@@ -95,7 +97,7 @@ fn draw_tool_request_offer(case: &TestCase) -> ToolRequestOffer {
         // Carry floats, arrays, objects, and an integer beyond 64 bits as raw JSON text.
         let json_text = format!(
             "{{\"argv\":[\"rm\",\"-rf\",{}],\"count\":{number},\"scale\":0.{scale},\"bigInt\":999999999999999999999999999999}}",
-            serde_json::to_string(&arg).unwrap(),
+            serde_json::to_string(&arg)?,
         );
         ToolInput::Reported { json: json_text }
     } else {
@@ -153,10 +155,9 @@ fn draw_tool_request_offer(case: &TestCase) -> ToolRequestOffer {
                 let label = format!("Option {id}: {}", "a".repeat(usize::from(id) * 12));
                 option(id, &label, effect)
             })
-            .collect(),
-    )
-    .unwrap();
-    ToolRequestOffer::new(ToolRequestOfferFields {
+            .collect::<TestResult<Vec<_>>>()?,
+    )?;
+    Ok(ToolRequestOffer::new(ToolRequestOfferFields {
         title,
         tool,
         kind,
@@ -166,17 +167,16 @@ fn draw_tool_request_offer(case: &TestCase) -> ToolRequestOffer {
         locations,
         attachments,
         options,
-    })
-    .unwrap()
+    })?)
 }
 
 #[test]
 fn hegel_tool_request_offer_round_trips_through_raise_digest_offer_and_request_view() {
     Hegel::new(|case| {
-        let offer = draw_tool_request_offer(&case);
+        let offer = draw_tool_request_offer(&case).unwrap();
         let raise = Raise::ToolRequest {
-            request_id: request_id(),
-            holder: holder(),
+            request_id: request_id().unwrap(),
+            holder: holder().unwrap(),
             offer: offer.clone(),
         };
         let digest = raise.contents_digest().unwrap();
@@ -190,7 +190,7 @@ fn hegel_tool_request_offer_round_trips_through_raise_digest_offer_and_request_v
         let decoded_offer: OfferView = serde_json::from_str(&offer_json).unwrap();
         assert_eq!(decoded_offer, offer_view);
 
-        let actor = person();
+        let actor = person().unwrap();
         let members = [actor.clone()];
         let admitted = AdmittedDestination::for_request(&raise, &actor, &members).unwrap();
         let first_option_id = offer.options().as_slice()[0].id.clone();
@@ -204,11 +204,12 @@ fn hegel_tool_request_offer_round_trips_through_raise_digest_offer_and_request_v
             },
         )
         .unwrap();
+        let win = window().unwrap();
         let view = RequestView::ended(
             &admitted,
-            window(),
+            win,
             &ending,
-            window().raised_at(),
+            win.raised_at(),
             Delivery::ReceivedByHolder {},
         )
         .unwrap()
@@ -234,7 +235,8 @@ fn tool_request_offer_enforces_exact_max_bytes_and_fits_list_page() {
         texts: Vec::new(),
         locations: Vec::new(),
         attachments: Vec::new(),
-        options: OfferedOptions::new(vec![option(1, "Allow", OptionEffect::Allow)]).unwrap(),
+        options: OfferedOptions::new(vec![option(1, "Allow", OptionEffect::Allow).unwrap()])
+            .unwrap(),
     })
     .unwrap();
     let base_bytes = serde_json::to_vec(&base).unwrap().len();
@@ -266,19 +268,20 @@ fn tool_request_offer_enforces_exact_max_bytes_and_fits_list_page() {
         serde_json::from_value::<Raise>(json!({
             "kind": "providerToolRequest",
             "requestId": REQUEST_ID,
-            "holder": holder(),
+            "holder": holder().unwrap(),
             "offer": exact_val,
         }))
         .is_err()
     );
 
     // An exact max-size offer still fits on an approval list page with its ended Giver view.
+    let req_id = request_id().unwrap();
     let raise = Raise::ToolRequest {
-        request_id: request_id(),
-        holder: holder(),
+        request_id: req_id.clone(),
+        holder: holder().unwrap(),
         offer: exact,
     };
-    let actor = person();
+    let actor = person().unwrap();
     let members = [actor.clone()];
     let admitted = AdmittedDestination::for_request(&raise, &actor, &members).unwrap();
     let ending = DeliverEndingRequest::from_raise(
@@ -291,26 +294,23 @@ fn tool_request_offer_enforces_exact_max_bytes_and_fits_list_page() {
         },
     )
     .unwrap();
+    let win = window().unwrap();
     let view = RequestView::ended(
         &admitted,
-        window(),
+        win,
         &ending,
-        window().raised_at(),
+        win.raised_at(),
         Delivery::ReceivedByHolder {},
     )
     .unwrap()
     .for_recipient(&actor)
     .unwrap();
     assert!(
-        ApprovalListReply::fits_on_empty_page(
-            &request_id(),
-            &view,
-            APPROVAL_PAGE_BODY_BUDGET_BYTES
-        )
-        .unwrap()
+        ApprovalListReply::fits_on_empty_page(&req_id, &view, APPROVAL_PAGE_BODY_BUDGET_BYTES)
+            .unwrap()
     );
     let ApprovalListReply::Page { items, next } = ApprovalListReply::fill_within(
-        vec![(request_id(), Some(view))],
+        vec![(req_id, Some(view))],
         false,
         APPROVAL_PAGE_BODY_BUDGET_BYTES,
     )
@@ -359,7 +359,7 @@ fn question_offer_and_answer_enforce_exact_max_bytes_while_stored_legacy_300k_an
         serde_json::from_value::<Raise>(json!({
             "kind": "providerQuestion",
             "requestId": REQUEST_ID,
-            "holder": holder(),
+            "holder": holder().unwrap(),
             "offer": big_offer_val,
         }))
         .is_err()
@@ -395,12 +395,13 @@ fn question_offer_and_answer_enforce_exact_max_bytes_while_stored_legacy_300k_an
     );
 
     // Combined max QuestionOffer + max QuestionAnswer fits on one list page.
+    let req_id = request_id().unwrap();
     let raise = Raise::ProviderQuestion {
-        request_id: request_id(),
-        holder: holder(),
+        request_id: req_id.clone(),
+        holder: holder().unwrap(),
         offer: exact_offer,
     };
-    let actor = person();
+    let actor = person().unwrap();
     let members = [actor.clone()];
     let admitted = AdmittedDestination::for_request(&raise, &actor, &members).unwrap();
     let ending = DeliverEndingRequest::from_raise(
@@ -413,23 +414,20 @@ fn question_offer_and_answer_enforce_exact_max_bytes_while_stored_legacy_300k_an
         },
     )
     .unwrap();
+    let win = window().unwrap();
     let view = RequestView::ended(
         &admitted,
-        window(),
+        win,
         &ending,
-        window().raised_at(),
+        win.raised_at(),
         Delivery::ReceivedByHolder {},
     )
     .unwrap()
     .for_recipient(&actor)
     .unwrap();
     assert!(
-        ApprovalListReply::fits_on_empty_page(
-            &request_id(),
-            &view,
-            APPROVAL_PAGE_BODY_BUDGET_BYTES
-        )
-        .unwrap()
+        ApprovalListReply::fits_on_empty_page(&req_id, &view, APPROVAL_PAGE_BODY_BUDGET_BYTES)
+            .unwrap()
     );
 
     // A stored 0.1.257 question answer of 300 KiB still decodes cleanly, while

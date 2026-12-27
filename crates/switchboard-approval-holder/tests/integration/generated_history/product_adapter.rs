@@ -53,7 +53,7 @@ impl Product {
                     self.apply_local(RequestEvent::AuthorityEnded)
                         .unwrap()
                         .into_iter()
-                        .map(Observation::Wait),
+                        .map(Observation::wait),
                 ),
                 GateEffect::Register { .. } => {}
             }
@@ -112,7 +112,7 @@ impl Product {
                             .unwrap_or_default(),
                     );
                 }
-                other => observed.push(Observation::Wait(other)),
+                other => observed.push(Observation::wait(other)),
             }
         }
         Some(observed)

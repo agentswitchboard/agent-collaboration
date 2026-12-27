@@ -60,6 +60,7 @@ pub enum TypedCallCarrier {
         vocabulary: central_link_protocol::MacVocabulary,
     },
     Approval {
+        vocabulary: central_link_protocol::MacVocabulary,
         registered_run: Option<workspace_ids::RouterRunId>,
         recover_after_registration: bool,
     },
@@ -69,8 +70,7 @@ impl TypedCallCarrier {
     #[must_use]
     pub const fn vocabulary(&self) -> central_link_protocol::MacVocabulary {
         match self {
-            Self::Session { vocabulary } => *vocabulary,
-            Self::Approval { .. } => central_link_protocol::MacVocabulary::CURRENT,
+            Self::Session { vocabulary } | Self::Approval { vocabulary, .. } => *vocabulary,
         }
     }
 }

@@ -115,20 +115,6 @@ export type ApprovalWindowFields = {
 
 export type Attachment = Attachment_Serialize | Attachment_Deserialize;
 
-export type AttachmentKind = "image" | "audio" | "resource" | "terminal";
-
-export type Attachment_Deserialize = {
-	kind: AttachmentKind,
-	name?: string | null,
-	size?: number | null,
-};
-
-export type Attachment_Serialize = {
-	kind: AttachmentKind,
-	name: string | null,
-	size: number | null,
-};
-
 /**  A workspace-unique attachment name; tools appear as `<alias>__<tool>`. */
 export type AttachmentAlias = string;
 
@@ -158,6 +144,8 @@ export type AttachmentBinding_Serialize = { kind: "noAuth" } | { kind: "orgShare
  *  to it or loosens its default (D12).
  */
 { kind: "personalOwnerOnly"; ownerPersonId: PersonId; accountId: McpAccountId | null; ownerPersonalDefault: ToolRuleMode };
+
+export type AttachmentKind = "image" | "audio" | "resource" | "terminal";
 
 /**  How an attachment's tools are exposed in tools/list. */
 export type AttachmentLoadingMode = "indirect" | "direct";
@@ -196,6 +184,18 @@ export type AttachmentView_Serialize = {
 	state: AttachmentState,
 	attachmentRevision: number,
 	workspacePolicyRevision: number,
+};
+
+export type Attachment_Deserialize = {
+	kind: AttachmentKind,
+	name?: string | null,
+	size?: number | null,
+};
+
+export type Attachment_Serialize = {
+	kind: AttachmentKind,
+	name: string | null,
+	size: number | null,
 };
 
 export type AuditChangeKind = "organizationProvisioned" | "stampRenewed" | "workspaceCreated" | "machineEnrolled" | "machineRevoked" | "machineExpired" | "ticketSigningKeyStaged" | "ticketSigningKeyActivated" | "ticketSigningKeyRetired" | "ticketSigningKeyRevoked";
@@ -1330,6 +1330,14 @@ export type PostToThread = {
 	addressees: ActorIdentityId[],
 };
 
+/**  What Central asks Vault to prepare for one connect ceremony. */
+export type PreparedCeremony = {
+	accountId: McpAccountId,
+	ceremonyId: McpCeremonyId,
+	expectedPriorGeneration: number,
+	targetGeneration: number,
+};
+
 export type ProposedChange = ProposedChange_Serialize | ProposedChange_Deserialize;
 
 export type ProposedChange_Deserialize = {
@@ -1342,14 +1350,6 @@ export type ProposedChange_Serialize = {
 	path: string,
 	oldText: string | null,
 	newText: string,
-};
-
-/**  What Central asks Vault to prepare for one connect ceremony. */
-export type PreparedCeremony = {
-	accountId: McpAccountId,
-	ceremonyId: McpCeremonyId,
-	expectedPriorGeneration: number,
-	targetGeneration: number,
 };
 
 export type ProviderCancellation = { kind: "stopped"; cause: ProviderStopCause } | { kind: "requesterGone" } | { kind: "sessionEnded" } | { kind: "enrollmentEnded" };

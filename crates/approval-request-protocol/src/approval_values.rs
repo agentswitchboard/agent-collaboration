@@ -5,6 +5,18 @@ pub const TITLE_MAX_CHARACTERS: usize = 200;
 pub const DESCRIPTION_MAX_CHARACTERS: usize = 2_000;
 pub const SUBJECT_MAX_CHARACTERS: usize = 500;
 pub const LABEL_MAX_CHARACTERS: usize = 200;
+/// Exact reader limits enforced by shipped `v0.1.256` and `v0.1.257` Macs.
+pub const OLDER_MAC_TITLE_MAX_CHARACTERS: usize = TITLE_MAX_CHARACTERS;
+pub const OLDER_MAC_DESCRIPTION_MAX_CHARACTERS: usize = DESCRIPTION_MAX_CHARACTERS;
+pub const OLDER_MAC_LABEL_MAX_CHARACTERS: usize = LABEL_MAX_CHARACTERS;
+pub const OLDER_MAC_MAX_OPTION_ORDINAL: u8 = 16;
+pub const OLDER_MAC_MAX_OFFERED_OPTIONS: usize = OLDER_MAC_MAX_OPTION_ORDINAL as usize;
+pub const OLDER_MAC_MAX_FIELD_ORDINAL: u8 = 32;
+pub const OLDER_MAC_MAX_QUESTION_FIELDS: usize = OLDER_MAC_MAX_FIELD_ORDINAL as usize;
+
+pub(crate) fn chars_within(text: &str, maximum: usize) -> bool {
+    text.chars().take(maximum + 1).count() <= maximum
+}
 /// How long an approval request waits for an answer.
 pub const APPROVAL_WINDOW_HOURS: i64 = 1;
 

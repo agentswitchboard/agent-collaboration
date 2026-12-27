@@ -74,6 +74,46 @@ impl ParentApprovalCall {
             operation: operation(request.body.input),
         }
     }
+
+    pub(crate) fn list(
+        request: Envelope<
+            ApprovalServiceTarget,
+            ApprovalSessionCall<SessionSecret, ListApprovalsForSessionRequest>,
+        >,
+        vocabulary: MacVocabulary,
+    ) -> Self {
+        Self::new(request, vocabulary, ParentApprovalOperation::List)
+    }
+
+    pub(crate) fn read(
+        request: Envelope<
+            ApprovalServiceTarget,
+            ApprovalSessionCall<SessionSecret, ReadApprovalForSessionRequest>,
+        >,
+        vocabulary: MacVocabulary,
+    ) -> Self {
+        Self::new(request, vocabulary, ParentApprovalOperation::Read)
+    }
+
+    pub(crate) fn decide(
+        request: Envelope<
+            ApprovalServiceTarget,
+            ApprovalSessionCall<SessionSecret, DecideApprovalAsSessionRequest>,
+        >,
+        vocabulary: MacVocabulary,
+    ) -> Self {
+        Self::new(request, vocabulary, ParentApprovalOperation::Decide)
+    }
+
+    pub(crate) fn pass_on(
+        request: Envelope<
+            ApprovalServiceTarget,
+            ApprovalSessionCall<SessionSecret, PassOnApprovalRequest>,
+        >,
+        vocabulary: MacVocabulary,
+    ) -> Self {
+        Self::new(request, vocabulary, ParentApprovalOperation::PassOn)
+    }
 }
 
 enum ParentPendingReply {

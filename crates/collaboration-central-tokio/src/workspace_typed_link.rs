@@ -108,6 +108,7 @@ pub(super) async fn reply_to_typed_call(
         }
         (
             TypedCallCarrier::Approval {
+                vocabulary: writes.mac_vocabulary(),
                 registered_run: calls.registered_run(),
                 recover_after_registration: calls.should_recover_after_registration(),
             },

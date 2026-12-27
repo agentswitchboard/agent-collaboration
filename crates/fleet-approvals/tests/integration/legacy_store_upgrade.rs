@@ -183,7 +183,7 @@ async fn filled_0_1_257_store_reads_300k_answer_and_lists_past_oversized_legacy_
     let PersonApprovalStoreReply::Read(pending) = out.reply else {
         panic!("expected Read reply");
     };
-    let ApprovalReadReply::Request { view } = pending.take_fixture_reply(&proof).unwrap() else {
+    let ApprovalReadReply::Request { view } = (*pending).take_fixture_reply(&proof).unwrap() else {
         panic!("300 KiB stored 0.1.257 row must read cleanly");
     };
     let view_json = serde_json::to_value(&view).unwrap();

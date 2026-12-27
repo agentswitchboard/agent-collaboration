@@ -235,12 +235,14 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                     state
                         .permission_outcome
                         .store(1, std::sync::atomic::Ordering::Relaxed);
-                    return crate::approval_bridge::OpenAsk::finish_too_large_permission(
+                    return crate::approval_bridge::OpenAsk::for_permission(
                         &request,
                         context.incarnation,
                         context.generation,
                         state.no_answer_carriers,
                         custody_scope.unanswered_ask_sink(),
+                    )
+                    .finish_too_large_permission(
                         bytes,
                         responder,
                         response_guard,
