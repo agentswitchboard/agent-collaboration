@@ -31,7 +31,7 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<CodexSessionServerRequest>,
     ) -> CallToolResult {
-        if !self.owner_socket {
+        if !self.trust.is_owner_socket() {
             return super::validation_failure("this call is answered on the owner socket only");
         }
         success_result(
