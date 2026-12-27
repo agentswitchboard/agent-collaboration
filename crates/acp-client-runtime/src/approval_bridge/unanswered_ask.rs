@@ -18,7 +18,7 @@ pub(crate) struct OpenAsk {
     run: AskingRun,
     kind: UnansweredAskKind,
     title: String,
-    carrier: NoAnswerCarrier,
+    carriers: NoAnswerCarriers,
     sink: Option<Arc<dyn UnansweredAskSink>>,
 }
 
@@ -34,7 +34,7 @@ impl OpenAsk {
             run,
             kind,
             title: title.chars().take(TITLE_MAX_CHARACTERS).collect(),
-            carrier: carriers.for_kind(kind),
+            carriers,
             sink,
         }
     }
@@ -45,7 +45,7 @@ impl OpenAsk {
         &self,
         reason: &NoAnswerReason,
     ) -> Option<agent_client_protocol::Error> {
-        match self.carrier {
+        match self.carriers.for_ask(self.kind, reason) {
             NoAnswerCarrier::ErrorCarriesReason => Some(reason.acp_error()),
             NoAnswerCarrier::CancelledThenMessage | NoAnswerCarrier::Cancelled => None,
         }
@@ -54,7 +54,7 @@ impl OpenAsk {
     /// Asks for the correction its program needs. Call it once the answer has
     /// been handed to the connection.
     pub(crate) fn answered_without(&self, reason: NoAnswerReason) {
-        let needs_message = match self.carrier {
+        let needs_message = match self.carriers.for_ask(self.kind, &reason) {
             NoAnswerCarrier::CancelledThenMessage => true,
             NoAnswerCarrier::ErrorCarriesReason | NoAnswerCarrier::Cancelled => false,
         };
@@ -139,6 +139,12 @@ impl OpenAsk {
         Response: agent_client_protocol::JsonRpcResponse,
     {
         let reason = on_unshowable_ask(self.kind, uncarriable);
+        tracing::warn!(
+            kind = ?self.kind,
+            provider_session_id = %self.run.provider_session_id,
+            reason = %uncarriable,
+            "ask cannot be shown to a person; answered with reason without cancelling turn"
+        );
         self.finish_immediately(
             reason,
             responder,

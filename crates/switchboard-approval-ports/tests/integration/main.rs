@@ -95,6 +95,7 @@ fn read_unadmitted(reason: UncarriableAsk) {
             }
             | UncarriableShape::ImpossibleRule { detail: _ }
             | UncarriableShape::UnsupportedDetail { detail: _ }
+            | UncarriableShape::UnreadableForm { detail: _ }
             | UncarriableShape::UnsupportedShape => {}
         },
     }

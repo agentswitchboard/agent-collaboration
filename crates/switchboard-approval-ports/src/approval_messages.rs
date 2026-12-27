@@ -107,6 +107,8 @@ pub enum UncarriableShape {
     ImpossibleRule { detail: String },
     #[error("has a shape that cannot be shown: {detail}")]
     UnsupportedDetail { detail: String },
+    #[error("could not be read: {detail}")]
+    UnreadableForm { detail: String },
     #[error("has a shape that cannot be shown")]
     UnsupportedShape,
 }

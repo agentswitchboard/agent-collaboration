@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use switchboard_approval_ports::{ProviderAskEnding, ProviderAskOffer, ReplyKind};
 
 use super::{
-    FormReplyOutcome, encode_form_reply, form_decimal::ExactDecimal, translate_form_request,
+    FormReplyOutcome, encode_form_reply, form_decimal::ExactDecimal,
+    form_rules::should_check_pattern, translate_form_request,
 };
 
 fn person() -> DecidedBy {
@@ -48,27 +49,27 @@ enum GenFieldSpec {
     Text {
         min_len: Option<u32>,
         max_len: Option<u32>,
-        pattern: Option<String>,
+        pattern: Option<&'static str>,
         format: Option<&'static str>,
-        default: Option<String>,
+        default: Option<&'static str>,
     },
     Boolean {
         default: Option<bool>,
     },
     SingleChoice {
         titled: bool,
-        values: Vec<String>,
-        default: Option<String>,
+        values: &'static [&'static str],
+        default: Option<&'static str>,
     },
     MultiChoice {
         titled: bool,
-        values: Vec<String>,
+        values: &'static [&'static str],
         min_items: Option<u64>,
         max_items: Option<u64>,
-        default: Option<Vec<String>>,
+        default: Option<&'static [&'static str]>,
     },
     Unknown {
-        kind: String,
+        kind: &'static str,
     },
 }
 
@@ -95,40 +96,27 @@ fn draw_field_spec(case: &hegel::TestCase) -> GenFieldSpec {
         2 => GenFieldSpec::Text {
             min_len: opt_sample(case, vec![0_u32, 1, 3, 5]),
             max_len: opt_sample(case, vec![1_u32, 3, 8, 20]),
-            pattern: opt_sample(
-                case,
-                vec![
-                    "^[a-z]+$".to_owned(),
-                    "^[0-9]{2,4}$".to_owned(),
-                    "(?=.*[a-z]).+".to_owned(),
-                ],
-            ),
+            pattern: opt_sample(case, vec!["^[a-z]+$", "^[0-9]{2,4}$", "(?=.*[a-z]).+"]),
             format: opt_sample(case, vec!["email", "uri", "date", "date-time"]),
-            default: opt_sample(case, vec!["".to_owned(), "hello".to_owned()]),
+            default: opt_sample(case, vec!["", "hello"]),
         },
         3 => GenFieldSpec::Boolean {
             default: case.draw(gs::booleans()).then(|| case.draw(gs::booleans())),
         },
         4 => GenFieldSpec::SingleChoice {
             titled: case.draw(gs::booleans()),
-            values: vec!["alpha".to_owned(), "beta".to_owned(), "gamma".to_owned()],
-            default: opt_sample(case, vec!["beta".to_owned(), "ghost".to_owned()]),
+            values: &["alpha", "beta", "gamma"],
+            default: opt_sample(case, vec!["beta", "ghost"]),
         },
         5 => GenFieldSpec::MultiChoice {
             titled: case.draw(gs::booleans()),
-            values: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
+            values: &["x", "y", "z"],
             min_items: opt_sample(case, vec![0_u64, 1, 2, 4, 300]),
             max_items: opt_sample(case, vec![1_u64, 2, 3, 500]),
-            default: opt_sample(
-                case,
-                vec![vec!["x".to_owned()], vec!["ghost".to_owned()], vec![]],
-            ),
+            default: opt_sample(case, vec![&["x"][..], &["ghost"][..], &[][..]]),
         },
         _ => GenFieldSpec::Unknown {
-            kind: case.draw(gs::sampled_from(vec![
-                "photo".to_owned(),
-                "file".to_owned(),
-            ])),
+            kind: case.draw(gs::sampled_from(vec!["photo", "file"])),
         },
     }
 }
@@ -357,14 +345,15 @@ fn value_fits_spec(spec: &GenFieldSpec, value: &Value) -> bool {
                 max_len.is_none_or(|hi| chars <= usize::try_from(hi).unwrap_or(usize::MAX));
             let pat_ok = pattern
                 .as_deref()
+                .filter(|p| should_check_pattern(p, text))
                 .and_then(|p| regex::Regex::new(p).ok())
                 .is_none_or(|re| re.is_match(text));
             min_ok && max_ok && pat_ok
         }
         GenFieldSpec::Boolean { .. } => value.is_boolean(),
-        GenFieldSpec::SingleChoice { values, .. } => value
-            .as_str()
-            .is_some_and(|s| values.iter().any(|v| v == s)),
+        GenFieldSpec::SingleChoice { values, .. } => {
+            value.as_str().is_some_and(|s| values.contains(&s))
+        }
         GenFieldSpec::MultiChoice {
             values,
             min_items,
@@ -377,10 +366,9 @@ fn value_fits_spec(spec: &GenFieldSpec, value: &Value) -> bool {
             let len = u64::try_from(arr.len()).unwrap_or(u64::MAX);
             min_items.is_none_or(|lo| len >= lo)
                 && max_items.is_none_or(|hi| len <= hi)
-                && arr.iter().all(|v| {
-                    v.as_str()
-                        .is_some_and(|s| values.iter().any(|opt| opt == s))
-                })
+                && arr
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| values.contains(&s)))
         }
         GenFieldSpec::Unknown { .. } => false,
     }
@@ -398,12 +386,17 @@ fn spec_default_value(spec: &GenFieldSpec) -> Option<Value> {
             default.map(|d| Value::Number(serde_json::Number::from(d)))
         }
         GenFieldSpec::Text { default, .. } | GenFieldSpec::SingleChoice { default, .. } => {
-            default.as_ref().map(|s| Value::String(s.clone()))
+            default.map(|s| Value::String(s.to_owned()))
         }
         GenFieldSpec::Boolean { default } => default.map(Value::Bool),
-        GenFieldSpec::MultiChoice { default, .. } => default
-            .as_ref()
-            .map(|items| Value::Array(items.iter().cloned().map(Value::String).collect())),
+        GenFieldSpec::MultiChoice { default, .. } => default.map(|items| {
+            Value::Array(
+                items
+                    .iter()
+                    .map(|s| Value::String((*s).to_owned()))
+                    .collect(),
+            )
+        }),
         GenFieldSpec::Unknown { .. } => None,
     }
 }
@@ -528,12 +521,30 @@ fn hegel_generated_forms_either_offer_every_rule_and_default_or_give_true_reason
                     assert_field_carries_rules_and_default(spec, *is_req, field);
                 }
 
-                // Draw a Central-valid answer and track which fields were left empty.
+                // Draw a Central-valid answer and track which fields were left empty
+                // (missing, or "" / [] when a fill-in default exists).
                 let mut answers = Vec::new();
+                let mut filled_from_empty = std::collections::BTreeSet::new();
                 let mut answered_names = std::collections::BTreeSet::new();
-                for ((name, _, _), field) in specs.iter().zip(offer.fields().as_slice().iter()) {
+                for ((name, spec, is_req), field) in
+                    specs.iter().zip(offer.fields().as_slice().iter())
+                {
+                    let has_fill = expected_fill_default(spec, *is_req).is_some();
                     if let Some(value) = draw_central_answer_for_field(&case, field) {
-                        answered_names.insert(name.as_str());
+                        let empty_val = matches!(
+                            &value,
+                            QuestionAnswerValue::Text { value } if value.is_empty()
+                        ) || matches!(
+                            &value,
+                            QuestionAnswerValue::SelectedOptions {
+                                selected_option_ids
+                            } if selected_option_ids.is_empty()
+                        );
+                        if empty_val && has_fill {
+                            filled_from_empty.insert(name.as_str());
+                        } else {
+                            answered_names.insert(name.as_str());
+                        }
                         answers.push(QuestionFieldAnswer {
                             field_id: field.field_id().clone(),
                             value,
@@ -549,24 +560,19 @@ fn hegel_generated_forms_either_offer_every_rule_and_default_or_give_true_reason
                         for (name, spec, is_req) in &specs {
                             if answered_names.contains(name.as_str()) {
                                 let val = content.get(name).expect("answered field present");
-                                assert!(
-                                    value_fits_spec(spec, val),
-                                    "value {val} failed spec {spec:?}"
-                                );
+                                assert!(value_fits_spec(spec, val), "value {val} failed {spec:?}");
                             } else {
                                 assert_eq!(
                                     content.get(name),
                                     expected_fill_default(spec, *is_req).as_ref(),
-                                    "empty field {name} default mismatch"
+                                    "empty field {name} (explicit={}) default mismatch",
+                                    filled_from_empty.contains(name.as_str())
                                 );
                             }
                         }
                     }
                     FormReplyOutcome::BreaksRule { detail } => {
-                        assert!(
-                            detail.contains("The answer to \""),
-                            "violation must carry the person's answer: {detail}"
-                        );
+                        assert!(detail.contains("The answer to \""), "{detail}");
                     }
                 }
 

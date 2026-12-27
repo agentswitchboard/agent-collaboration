@@ -233,11 +233,16 @@ impl JoinedApprovalStack {
         }
 
         let session_database = enrolled.root().join("provider-operations.sqlite");
-        let store = Arc::new(AsyncMutex::new(
-            ProviderOperationStore::open(&session_database)
-                .await
-                .unwrap(),
-        ));
+        let mut raw_store = ProviderOperationStore::open(&session_database)
+            .await
+            .unwrap();
+        let calls_for_store = mac.system.central_calls();
+        raw_store.restrict_registered_reads(move |_, attachment| {
+            calls_for_store.registered_link().is_ok_and(|live_link| {
+                attachment.enrollment_id.as_str() == live_link.enrollment().enrollment_id.as_str()
+            })
+        });
+        let store = Arc::new(AsyncMutex::new(raw_store));
         let key_custody = KeychainDataKeyCustody::with_keychain(
             enrolled.root().join("secrets"),
             Arc::new(FixtureKeychain),

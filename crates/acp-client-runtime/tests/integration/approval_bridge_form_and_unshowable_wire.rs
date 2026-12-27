@@ -36,12 +36,10 @@ const MESSAGE_CARRIER: NoAnswerCarrierBehavior = NoAnswerCarrierBehavior {
     question: NoAnswerCarrier::CancelledThenMessage,
 };
 
-fn person() -> DecidedBy {
-    DecidedBy::Person {
-        person_id: "01900000-0000-7000-8000-000000000099"
-            .parse()
-            .expect("person id"),
-    }
+fn person() -> Result<DecidedBy, Box<dyn std::error::Error>> {
+    Ok(DecidedBy::Person {
+        person_id: "01900000-0000-7000-8000-000000000099".parse()?,
+    })
 }
 
 fn port_and_slug_form(id: u64) -> Value {
@@ -135,7 +133,7 @@ async fn form_with_number_and_pattern_enters_custody_checks_rules_and_never_canc
                             },
                         ])
                         .expect("answer"),
-                        by: person(),
+                        by: person().expect("person"),
                     },
                 }),
             ),
@@ -172,7 +170,7 @@ async fn form_with_number_and_pattern_enters_custody_checks_rules_and_never_canc
                             },
                         ])
                         .expect("answer"),
-                        by: person(),
+                        by: person().expect("person"),
                     },
                 }),
             ),
@@ -400,7 +398,44 @@ async fn unshowable_asks_of_all_three_kinds_report_true_reason_in_both_carriers_
             "This question does not belong to a session. Nobody was asked. Ask in another way."
         );
 
-        // 6. Cursor question with no options.
+        // 6. Unreadable form (`minimum: 0.5` on an integer field) reports parser reason without
+        //    cancelling the turn.
+        fixture
+            .peer
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 607,
+                "method": "elicitation/create",
+                "params": {
+                    "mode": "form",
+                    "sessionId": SESSION,
+                    "message": "Bad integer bound",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "port": {"type": "integer", "minimum": 0.5}
+                        }
+                    }
+                }
+            }))
+            .await;
+        let unreadable_wire = fixture.peer.read().await;
+        if error_carrier {
+            assert_eq!(unreadable_wire["error"]["code"], -32000);
+            let msg = unreadable_wire["error"]["message"].as_str().expect("msg");
+            assert!(
+                msg.starts_with("This question could not be read: ")
+                    && msg.ends_with(". Nobody was asked. Ask in another way."),
+                "{msg}"
+            );
+        } else {
+            assert_eq!(
+                unreadable_wire,
+                json!({"jsonrpc":"2.0","id":607,"result":{"action":"cancel"}})
+            );
+        }
+
+        // 7. Cursor question with no options.
         fixture
             .peer
             .send(json!({
@@ -447,10 +482,10 @@ async fn unshowable_asks_of_all_three_kinds_report_true_reason_in_both_carriers_
             assert!(fixture.unanswered_asks.ended().is_empty());
         } else {
             let ended = fixture.unanswered_asks.ended();
-            assert_eq!(ended.len(), 5);
+            assert_eq!(ended.len(), 6);
             assert_eq!(
-                ended,
-                vec![
+                &ended[0..4],
+                &[
                     UnansweredAsk {
                         kind: UnansweredAskKind::Permission,
                         title: "Empty perm".to_owned(),
@@ -485,15 +520,31 @@ async fn unshowable_asks_of_all_three_kinds_report_true_reason_in_both_carriers_
                                 .to_owned(),
                         },
                     },
-                    UnansweredAsk {
-                        kind: UnansweredAskKind::Question,
-                        title: "Broken cursor question".to_owned(),
-                        reason: NoAnswerReason::CannotShow {
-                            kind: UnansweredAskKind::Question,
-                            detail: "has no options".to_owned(),
-                        },
-                    },
                 ]
+            );
+            assert_eq!(ended[4].kind, UnansweredAskKind::Question);
+            assert_eq!(ended[4].title, "Bad integer bound");
+            assert!(
+                matches!(
+                    &ended[4].reason,
+                    NoAnswerReason::CannotShow {
+                        kind: UnansweredAskKind::Question,
+                        detail,
+                    } if detail.starts_with("could not be read: ")
+                ),
+                "{:?}",
+                ended[4]
+            );
+            assert_eq!(
+                ended[5],
+                UnansweredAsk {
+                    kind: UnansweredAskKind::Question,
+                    title: "Broken cursor question".to_owned(),
+                    reason: NoAnswerReason::CannotShow {
+                        kind: UnansweredAskKind::Question,
+                        detail: "has no options".to_owned(),
+                    },
+                }
             );
         }
 

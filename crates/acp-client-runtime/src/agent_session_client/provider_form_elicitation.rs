@@ -260,25 +260,99 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
             drop(responder);
             return Ok(Handled::Yes);
         }
-        let request =
-            match serde_json::from_value::<CreateElicitationRequest>(request.params().clone()) {
-                Ok(request) => request,
-                Err(_) => {
-                    responder.respond_with_error(Error::invalid_params())?;
+        let params = request.params();
+        let request = match serde_json::from_value::<CreateElicitationRequest>(params.clone()) {
+            Ok(request) => request,
+            Err(parse_err) => {
+                let is_url_mode = params.get("mode").and_then(Value::as_str) == Some("url");
+                if !is_url_mode
+                    && let Some(custody_scope) = self.approval_bindings.approval_custody()
+                {
+                    let detail = parse_err.to_string();
+                    let detail = detail.trim_end_matches('.').to_owned();
+                    let uncarriable = switchboard_approval_ports::UncarriableAsk::InvalidOffer(
+                        switchboard_approval_ports::UncarriableShape::UnreadableForm { detail },
+                    );
+                    let raw_session_id = params.get("sessionId").and_then(Value::as_str);
+                    let raw_title = params
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Agent form request");
+                    let active_context = raw_session_id.and_then(|sid| {
+                        self.approval_bindings
+                            .active
+                            .lock()
+                            .ok()
+                            .and_then(|contexts| contexts.get(sid).cloned())
+                    });
+                    if let (Some(sid), Some(context)) = (raw_session_id, active_context)
+                        && let Some(response_guard) = context.track_response(
+                            "elicitation/create",
+                            responder.id(),
+                            responder.cancellation(),
+                        )
+                    {
+                        let ask = crate::approval_bridge::OpenAsk::new(
+                            crate::approval_bridge::AskingRun {
+                                provider_session_id: sid.to_owned(),
+                                incarnation: context.incarnation,
+                                generation: context.generation,
+                            },
+                            crate::UnansweredAskKind::Question,
+                            raw_title,
+                            self.no_answer_carriers,
+                            custody_scope.unanswered_ask_sink(),
+                        );
+                        ask.finish_unshowable(
+                            &uncarriable,
+                            responder,
+                            response_guard,
+                            &self.callback_claims,
+                            || json!({"action":"cancel"}),
+                        )?;
+                        return Ok(Handled::Yes);
+                    }
+                    if responder.cancellation().is_cancelled() {
+                        self.callback_claims
+                            .retire_or_suppress_withdrawn(responder.id());
+                        drop(responder);
+                        return Ok(Handled::Yes);
+                    }
+                    tracing::warn!(
+                        kind = ?crate::UnansweredAskKind::Question,
+                        provider_session_id = raw_session_id.unwrap_or("<none>"),
+                        reason = %uncarriable,
+                        "ask cannot be shown to a person; answered with reason without cancelling turn"
+                    );
+                    let reason = crate::approval_bridge::on_unshowable_ask(
+                        crate::UnansweredAskKind::Question,
+                        &uncarriable,
+                    );
+                    responder.respond_with_error(reason.acp_error())?;
                     return Ok(Handled::Yes);
                 }
-            };
+                responder.respond_with_error(Error::invalid_params())?;
+                return Ok(Handled::Yes);
+            }
+        };
         if !matches!(request.mode, ElicitationMode::Form(_)) {
             responder.respond_with_error(Error::invalid_params())?;
             return Ok(Handled::Yes);
         }
         let ElicitationScope::Session(scope) = request.scope() else {
             if self.approval_bindings.approval_custody().is_some() {
+                let uncarriable = switchboard_approval_ports::UncarriableAsk::InvalidOffer(
+                    switchboard_approval_ports::UncarriableShape::NonSessionForm,
+                );
+                tracing::warn!(
+                    kind = ?crate::UnansweredAskKind::Question,
+                    provider_session_id = "<none>",
+                    reason = %uncarriable,
+                    "ask cannot be shown to a person; answered with reason without cancelling turn"
+                );
                 let reason = crate::approval_bridge::on_unshowable_ask(
                     crate::UnansweredAskKind::Question,
-                    &switchboard_approval_ports::UncarriableAsk::InvalidOffer(
-                        switchboard_approval_ports::UncarriableShape::NonSessionForm,
-                    ),
+                    &uncarriable,
                 );
                 responder.respond_with_error(reason.acp_error())?;
             } else {

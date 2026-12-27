@@ -370,8 +370,51 @@ pub(super) fn check_number_answer(
     }
 }
 
+/// Returns `false` when Rust `regex` and JavaScript RegExp can disagree on `pattern`
+/// for `value`, so the Mac leaves the pattern unchecked for the agent instead of
+/// risking a false refusal.
+#[must_use]
+pub(super) fn should_check_pattern(pattern: &str, value: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut idx = 0_usize;
+    let mut in_class = false;
+    let mut has_shorthand_class = false;
+    while let Some(&byte) = bytes.get(idx) {
+        if byte == b'\\' {
+            let Some(&next) = bytes.get(idx + 1) else {
+                return false;
+            };
+            match next {
+                b'<' | b'>' => return false,
+                b'w' | b'W' | b'd' | b'D' | b'b' | b'B' | b's' | b'S' => {
+                    has_shorthand_class = true;
+                }
+                _ => {}
+            }
+            idx += 2;
+            continue;
+        }
+        if in_class {
+            match byte {
+                b'[' => return false,
+                b']' => in_class = false,
+                b'&' | b'-' | b'~' if bytes.get(idx + 1) == Some(&byte) => return false,
+                _ => {}
+            }
+        } else if byte == b'[' {
+            in_class = true;
+        }
+        idx += 1;
+    }
+    if has_shorthand_class && !value.is_ascii() {
+        return false;
+    }
+    true
+}
+
 /// Checks a person's string answer against character-length bounds and any `regex`-supported
-/// pattern. Patterns the `regex` crate cannot compile are left for the agent to check.
+/// pattern whose semantics match JavaScript RegExp. Format rules, unreadable patterns, and
+/// dialect-divergent patterns are left for the agent to check.
 pub(super) fn check_text_answer(label: &str, rules: &TextRules, value: &str) -> Result<(), String> {
     let chars = value.chars().count();
     let below_min = rules
@@ -382,6 +425,9 @@ pub(super) fn check_text_answer(label: &str, rules: &TextRules, value: &str) -> 
         .is_some_and(|max| chars > usize::try_from(max).unwrap_or(usize::MAX));
     let length_failed = below_min || above_max;
     let failed_pattern = rules.pattern.as_deref().and_then(|pattern| {
+        if !should_check_pattern(pattern, value) {
+            return None;
+        }
         let compiled = regex::Regex::new(pattern).ok()?;
         (!compiled.is_match(value)).then_some(pattern)
     });
@@ -433,3 +479,7 @@ pub(super) fn format_rule_violations(
     }
     detail
 }
+
+#[cfg(test)]
+#[path = "form_rules_test.rs"]
+mod tests;

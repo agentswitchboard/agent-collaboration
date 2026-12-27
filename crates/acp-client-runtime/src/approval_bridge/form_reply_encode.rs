@@ -80,6 +80,12 @@ fn encode_answered_form(
         };
         match (&mapping.kind, value) {
             (FormFieldKind::Text(rules), QuestionAnswerValue::Text { value }) => {
+                if value.is_empty()
+                    && let Some(default_value) = &mapping.default_value
+                {
+                    content.insert(mapping.property_name.clone(), default_value.clone());
+                    continue;
+                }
                 match check_text_answer(&mapping.label, rules, &value) {
                     Ok(()) => {
                         let shown = serde_json::to_string(&value)
@@ -147,6 +153,12 @@ fn encode_answered_form(
                     selected_option_ids,
                 },
             ) => {
+                if selected_option_ids.is_empty()
+                    && let Some(default_value) = &mapping.default_value
+                {
+                    content.insert(mapping.property_name.clone(), default_value.clone());
+                    continue;
+                }
                 if selected_option_ids.len() < *min || selected_option_ids.len() > *max {
                     return Err(ReplyTranslationFault::InvalidFieldValue);
                 }

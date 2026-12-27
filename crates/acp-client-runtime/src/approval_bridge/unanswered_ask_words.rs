@@ -2,9 +2,21 @@
 //! or why a person's answer could not be used.
 
 use approval_request_protocol::APPROVAL_WINDOW_HOURS;
+use provider_session_machines::unanswered_ask_queue::UnansweredAskNote;
 
 use super::unanswered_ask_reason::{NoAnswerReason, UnansweredAsk};
 use crate::UnansweredAskKind;
+
+impl UnansweredAskNote for UnansweredAsk {
+    fn carries_answer(&self) -> bool {
+        matches!(self.reason, NoAnswerReason::AnswerBreaksRule { .. })
+    }
+
+    fn encoded_bytes(&self) -> usize {
+        // Reserve room for `"; "` joining multiple entries in one correction message.
+        ending_words(self).len().saturating_add(2)
+    }
+}
 
 /// JSON-RPC's first implementation-defined server error code.
 const NO_ANSWER_ERROR_CODE: i32 = -32_000;
@@ -135,24 +147,16 @@ pub fn correction_message(asks: &[UnansweredAsk], more: usize) -> String {
         && asks
             .iter()
             .all(|ask| matches!(ask.reason, NoAnswerReason::AnswerBreaksRule { .. }));
-    let any_too_large = asks
-        .iter()
-        .any(|ask| matches!(ask.reason, NoAnswerReason::TooLarge { .. }));
     let advice = if all_timed_out {
-        "You may ask again if you still need them."
+        "You may ask again if you still need them.".to_owned()
     } else if all_too_large {
-        "Split them, or write the files in parts."
+        "Split them, or write the files in parts.".to_owned()
     } else if all_cannot_show {
-        "Ask in another way."
+        "Ask in another way.".to_owned()
     } else if all_breaks_rule {
-        "Ask again with the rule in the question."
-    } else if any_too_large {
-        "For any request that was too large, split it or write the file in parts. For the others, \
-         asking again right away will most likely end the same way: go on without them if you \
-         can, or say in your answer that you are waiting for them."
+        "Ask again with the rule in the question.".to_owned()
     } else {
-        "Asking again right away will most likely end the same way: go on without them if you \
-         can, or say in your answer that you are waiting for them."
+        mixed_list_advice(asks, more)
     };
     // A question doesn't run; the kinds of the asks past the list aren't known.
     let all_questions = more == 0
@@ -197,6 +201,52 @@ fn ending_words(ask: &UnansweredAsk) -> String {
         }
     };
     format!("{kind} \"{}\" {ending}", ask.title)
+}
+
+fn mixed_list_advice(asks: &[UnansweredAsk], more: usize) -> String {
+    let any_breaks_rule = asks
+        .iter()
+        .any(|ask| matches!(ask.reason, NoAnswerReason::AnswerBreaksRule { .. }));
+    let any_too_large = asks
+        .iter()
+        .any(|ask| matches!(ask.reason, NoAnswerReason::TooLarge { .. }));
+    let any_cannot_show = asks
+        .iter()
+        .any(|ask| matches!(ask.reason, NoAnswerReason::CannotShow { .. }));
+    let any_timed_out = asks
+        .iter()
+        .any(|ask| ask.reason == NoAnswerReason::TimedOut);
+    let any_not_asked = asks
+        .iter()
+        .any(|ask| ask.reason == NoAnswerReason::NotAsked);
+
+    if !any_breaks_rule && !any_too_large && !any_cannot_show {
+        return "Asking again right away will most likely end the same way: go on without them \
+                if you can, or say in your answer that you are waiting for them."
+            .to_owned();
+    }
+
+    let mut parts = Vec::new();
+    if any_breaks_rule {
+        parts.push(
+            "For any question whose answer broke a rule: Ask again with the rule in the question.",
+        );
+    }
+    if any_too_large {
+        parts.push("For any request that was too large, split it or write the file in parts.");
+    }
+    if any_cannot_show {
+        parts.push("For any ask that could not be shown, ask in another way.");
+    }
+    if any_not_asked || more > 0 {
+        parts.push(
+            "For the others, asking again right away will most likely end the same way: go on \
+             without them if you can, or say in your answer that you are waiting for them.",
+        );
+    } else if any_timed_out {
+        parts.push("For any ask that timed out, you may ask again if you still need it.");
+    }
+    parts.join(" ")
 }
 
 fn approval_window_words() -> String {

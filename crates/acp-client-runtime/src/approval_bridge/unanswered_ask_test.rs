@@ -396,4 +396,61 @@ fn cannot_show_and_answer_breaks_rule_words_match_single_and_batched_contracts()
         "[Switchboard] Correction to the last tool result: nobody refused it. The answer to \
          \"Port\" was 99999. The form allows 1 to 65535. Ask again with the rule in the question."
     );
+
+    // Mixed lists with a broken rule always give the broken-rule advice and accurate per-kind
+    // advice for the other entries.
+    let broken_ask = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Configure port".to_owned(),
+        reason: NoAnswerReason::AnswerBreaksRule {
+            detail: "The answer to \"Port\" was 99999. The form allows 1 to 65535.".to_owned(),
+        },
+    };
+    let timed_out_ask = UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Run tests".to_owned(),
+        reason: TimedOut,
+    };
+    let too_large_ask = UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Big write".to_owned(),
+        reason: NoAnswerReason::TooLarge {
+            bytes: 1_400_000,
+            maximum: approval_request_protocol::APPROVAL_OFFER_MAX_BYTES,
+        },
+    };
+    let mixed_broken_timed_out =
+        correction_message(&[broken_ask.clone(), timed_out_ask.clone()], 0);
+    assert!(
+        mixed_broken_timed_out.contains("Ask again with the rule in the question."),
+        "{mixed_broken_timed_out}"
+    );
+    assert!(
+        mixed_broken_timed_out.contains("timed out, you may ask again"),
+        "{mixed_broken_timed_out}"
+    );
+    assert!(
+        !mixed_broken_timed_out
+            .contains("Asking again right away will most likely end the same way"),
+        "{mixed_broken_timed_out}"
+    );
+
+    let mixed_all_three =
+        correction_message(&[broken_ask.clone(), too_large_ask, timed_out_ask], 0);
+    assert!(
+        mixed_all_three.contains("Ask again with the rule in the question."),
+        "{mixed_all_three}"
+    );
+    assert!(mixed_all_three.contains("split it"), "{mixed_all_three}");
+    assert!(
+        mixed_all_three.contains("timed out, you may ask again"),
+        "{mixed_all_three}"
+    );
+
+    let mixed_with_more = correction_message(&[broken_ask], 2);
+    assert!(
+        mixed_with_more.contains("Ask again with the rule in the question."),
+        "{mixed_with_more}"
+    );
+    assert!(mixed_with_more.contains("and 2 more"), "{mixed_with_more}");
 }

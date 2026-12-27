@@ -399,3 +399,137 @@ async fn an_idle_session_still_held_by_its_last_send_is_told_once_that_is_over()
     let root = agent.finish().await;
     assert!(root.path().join("told").is_file());
 }
+
+#[tokio::test]
+async fn cursor_real_carriers_send_correction_for_unshowable_permission_and_question() {
+    // Finding 1 with Cursor's real production CursorAcpBehavior: an unshowable permission
+    // (empty options) and an unshowable Cursor question both receive cancelled + the follow-up
+    // correction message naming the true reason, without cancelling the turn.
+    let expected_perm_msg = "[Switchboard] Correction to the last tool result: nobody refused it. \
+         The approval request \"Empty perm\" has no options, so nobody was asked. It did not run. \
+         Ask in another way.";
+    let expected_q_msg = "[Switchboard] Correction to the last tool result: nobody refused it. \
+         The question \"Empty cursor ask\" has no options, so nobody was asked. Ask in another \
+         way.";
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .send(json!({
+                    "jsonrpc": "2.0",
+                    "id": 901,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": SESSION,
+                        "toolCall": {"toolCallId": "tc-901", "title": "Empty perm"},
+                        "options": []
+                    }
+                }))
+                .expect_message(cancelled(901))
+                .expect_request("perm_corr", "session/prompt", prompt(expected_perm_msg))
+                .respond("perm_corr", json!({"stopReason": "end_turn"}))
+                .send(json!({
+                    "jsonrpc": "2.0",
+                    "id": 902,
+                    "method": "cursor/ask_question",
+                    "params": {
+                        "toolCallId": "tc-902",
+                        "title": "Empty cursor ask",
+                        "questions": [{
+                            "id": "q1",
+                            "prompt": "Pick one",
+                            "options": [],
+                            "allowMultiple": false
+                        }]
+                    }
+                }))
+                .expect_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 902,
+                    "result": {"outcome": {"outcome": "cancelled"}}
+                }))
+                .expect_request("q_corr", "session/prompt", prompt(expected_q_msg))
+                .write_marker(&root.join("told_both"))
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .respond("q_corr", json!({"stopReason": "end_turn"}))
+        },
+        Arc::new(acp_provider_adapters::CursorAcpBehavior),
+    )
+    .await;
+
+    agent.until(is_idle).await;
+    let root = agent.finish().await;
+    assert!(root.path().join("told_both").is_file());
+}
+
+#[tokio::test]
+async fn broken_rule_notes_split_across_follow_up_prompts_when_exceeding_budget() {
+    // Finding 5: notes carrying a person's answer are never collapsed into `more`,
+    // precede ordinary notes, and follow up in a second prompt when one prompt fills.
+    let first_answer = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Port 1".to_owned(),
+        reason: NoAnswerReason::AnswerBreaksRule {
+            detail: "The answer to \"Port\" was 99999. The form allows 1 to 65535.".to_owned(),
+        },
+    };
+    let second_answer = UnansweredAsk {
+        kind: UnansweredAskKind::Question,
+        title: "Port 2".to_owned(),
+        reason: NoAnswerReason::AnswerBreaksRule {
+            detail: "The answer to \"Port\" was 70000. The form allows 1 to 65535.".to_owned(),
+        },
+    };
+    let expected_first = acp_client_runtime::approval_bridge::correction_message(
+        std::slice::from_ref(&first_answer),
+        0,
+    );
+    let expected_second = acp_client_runtime::approval_bridge::correction_message(
+        std::slice::from_ref(&second_answer),
+        0,
+    );
+
+    let mut agent = AskingAgent::start(
+        |root| {
+            working_agent()
+                .respond("work", json!({"stopReason": "end_turn"}))
+                .expect_request("first", "session/prompt", prompt(&expected_first))
+                .respond("first", json!({"stopReason": "end_turn"}))
+                .expect_request("second", "session/prompt", prompt(&expected_second))
+                .write_marker(&root.join("told_two"))
+                .respond("second", json!({"stopReason": "end_turn"}))
+        },
+        agy(),
+    )
+    .await;
+    agent.until(is_idle).await;
+    agent
+        .supervisor
+        .wait_until_no_send_holds(&agent.target)
+        .await;
+    let first_turn = agent.snapshots.borrow().last_live_turn.clone().unwrap();
+    // Envelope is 512 bytes; 660 leaves room for one broken-rule entry (~120 bytes) per prompt.
+    let delivery =
+        UnansweredAskDelivery::with_max_batch_bytes(Arc::downgrade(&agent.supervisor), 660);
+    let mut settled = delivery.0.settled.subscribe();
+    let run = AskingRun {
+        provider_session_id: SESSION.to_owned(),
+        incarnation: agent.snapshots.borrow().owner.incarnation,
+        generation: first_turn.generation,
+    };
+    delivery.ask_ended_without_answer(run.clone(), first_answer);
+    delivery.ask_ended_without_answer(run, second_answer);
+
+    settled
+        .wait_for(|items| {
+            items
+                .iter()
+                .filter(|ending| **ending == AttemptEnding::PerhapsTaken)
+                .count()
+                >= 2
+        })
+        .await
+        .unwrap();
+    agent.until(is_idle).await;
+    let root = agent.finish().await;
+    assert!(root.path().join("told_two").is_file());
+}

@@ -95,6 +95,8 @@ pub trait UnansweredAskSink: Send + Sync {
 pub struct NoAnswerCarriers {
     permission: NoAnswerCarrier,
     question: NoAnswerCarrier,
+    unshowable_permission: NoAnswerCarrier,
+    unshowable_question: NoAnswerCarrier,
 }
 
 impl NoAnswerCarriers {
@@ -103,14 +105,26 @@ impl NoAnswerCarriers {
         Self {
             permission: behavior.no_answer_carrier(UnansweredAskKind::Permission),
             question: behavior.no_answer_carrier(UnansweredAskKind::Question),
+            unshowable_permission: behavior.unshowable_carrier(UnansweredAskKind::Permission),
+            unshowable_question: behavior.unshowable_carrier(UnansweredAskKind::Question),
         }
     }
 
     #[must_use]
-    pub(crate) const fn for_kind(self, kind: UnansweredAskKind) -> NoAnswerCarrier {
-        match kind {
-            UnansweredAskKind::Permission => self.permission,
-            UnansweredAskKind::Question => self.question,
+    pub(crate) const fn for_ask(
+        self,
+        kind: UnansweredAskKind,
+        reason: &NoAnswerReason,
+    ) -> NoAnswerCarrier {
+        match (kind, reason) {
+            (UnansweredAskKind::Permission, NoAnswerReason::CannotShow { .. }) => {
+                self.unshowable_permission
+            }
+            (UnansweredAskKind::Question, NoAnswerReason::CannotShow { .. }) => {
+                self.unshowable_question
+            }
+            (UnansweredAskKind::Permission, _) => self.permission,
+            (UnansweredAskKind::Question, _) => self.question,
         }
     }
 }

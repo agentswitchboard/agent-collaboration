@@ -128,57 +128,59 @@ fn rule_form_request(id: u64, session_id: &str) -> Value {
 }
 
 fn assert_form_fields_and_rules(fields: &[QuestionField]) {
-    assert_eq!(fields.len(), 4);
-    assert!(matches!(fields[0], QuestionField::Number { .. }));
+    let [f0, f1, f2, f3] = fields else {
+        assert_eq!(fields.len(), 4);
+        return;
+    };
+    assert!(matches!(f0, QuestionField::Number { .. }));
     assert_eq!(
-        fields[0].description().map(|d| d.as_str()),
+        f0.description().map(|d| d.as_str()),
         Some("TCP listen port\nA whole number.\nBetween 1 and 65535.\nThe agent suggests: 8080.")
     );
-    assert!(matches!(fields[1], QuestionField::Number { .. }));
+    assert!(matches!(f1, QuestionField::Number { .. }));
     assert_eq!(
-        fields[1].description().map(|d| d.as_str()),
+        f1.description().map(|d| d.as_str()),
         Some("Between 0.1 and 1.5.")
     );
-    assert!(matches!(fields[2], QuestionField::Text { .. }));
+    assert!(matches!(f2, QuestionField::Text { .. }));
     assert_eq!(
-        fields[2].description().map(|d| d.as_str()),
+        f2.description().map(|d| d.as_str()),
         Some("At least 3 and at most 20 characters.\nMust match: `^[a-z]+$`.")
     );
-    assert!(matches!(fields[3], QuestionField::Text { .. }));
+    assert!(matches!(f3, QuestionField::Text { .. }));
     assert_eq!(
-        fields[3].description().map(|d| d.as_str()),
+        f3.description().map(|d| d.as_str()),
         Some("An email address.")
     );
 }
 
-fn valid_form_answers() -> QuestionAnswer {
-    QuestionAnswer::answered(vec![
+fn valid_form_answers() -> Result<QuestionAnswer, Box<dyn std::error::Error>> {
+    Ok(QuestionAnswer::answered(vec![
         QuestionFieldAnswer {
-            field_id: QuestionFieldId::new(1).unwrap(),
+            field_id: QuestionFieldId::new(1)?,
             value: QuestionAnswerValue::Number {
-                value: QuestionNumber::new("8080").unwrap(),
+                value: QuestionNumber::new("8080")?,
             },
         },
         QuestionFieldAnswer {
-            field_id: QuestionFieldId::new(2).unwrap(),
+            field_id: QuestionFieldId::new(2)?,
             value: QuestionAnswerValue::Number {
-                value: QuestionNumber::new("0.1").unwrap(),
+                value: QuestionNumber::new("0.1")?,
             },
         },
         QuestionFieldAnswer {
-            field_id: QuestionFieldId::new(3).unwrap(),
+            field_id: QuestionFieldId::new(3)?,
             value: QuestionAnswerValue::Text {
                 value: "alpha".to_owned(),
             },
         },
         QuestionFieldAnswer {
-            field_id: QuestionFieldId::new(4).unwrap(),
+            field_id: QuestionFieldId::new(4)?,
             value: QuestionAnswerValue::Text {
                 value: "ops@example.test".to_owned(),
             },
         },
-    ])
-    .unwrap()
+    ])?)
 }
 
 #[tokio::test]
@@ -269,7 +271,7 @@ async fn form_with_numbers_and_rules_reaches_parent_and_person_over_real_central
                 request_id: child_request_id.clone(),
                 operation_id: "019f0000-0000-7000-8000-00000000d701".parse().unwrap(),
                 answer: ProviderAnswer::Question {
-                    answer: valid_form_answers(),
+                    answer: valid_form_answers().expect("valid answers"),
                 },
             },
         )
@@ -322,7 +324,7 @@ async fn form_with_numbers_and_rules_reaches_parent_and_person_over_real_central
                 .parse::<RequestId>()
                 .unwrap(),
             Answer::Question {
-                answer: valid_form_answers(),
+                answer: valid_form_answers().expect("valid answers"),
             },
         )
         .await
