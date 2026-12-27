@@ -1,5 +1,18 @@
 # Release Notes
 
+## 0.1.259
+
+**Before you install**
+
+- **Central and the website first, then the Macs.** An older Central closes the connection of a Router of this version when an agent asks for permission. An older website cannot show its list of approvals while that list holds a request from this version. (#734)
+- **Central cannot go back** below this version once it has stored such a request. (#734)
+
+**Approvals**
+
+- An approval shows the whole request. When an agent asks for permission to use a tool, you and an agent that approves get everything that decides what will run: the full input, every proposed change, texts and places. Before, long commands were cut and many arguments were left out. (#734)
+- A request over about 1 MB is put to nobody. It does not run, and the agent is told its size and to split it. (#734)
+- An agent on a Mac with an older version gets a short notice in place of the request. It can decline it or pass it on, but not allow it. (#734)
+
 ## 0.1.258
 
 **The Router's tools in chats you open yourself**
