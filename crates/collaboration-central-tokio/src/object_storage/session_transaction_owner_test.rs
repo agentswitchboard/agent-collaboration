@@ -139,7 +139,9 @@ async fn reject_foreign_executor(fixture: &MachineLinkFixture) -> Result<()> {
         .dispatch(
             &machine,
             call,
-            collaboration_central_core::TypedCallCarrier::Session,
+            collaboration_central_core::TypedCallCarrier::Session {
+                vocabulary: central_link_protocol::MacVocabulary::CURRENT,
+            },
         )
         .await;
     if !matches!(result, Err(StoreFailure::Corrupt { reason: CorruptReason::BadValue { ref column } }) if column == "signin_organization_identity.id")

@@ -216,7 +216,11 @@ impl CentralObject {
                 turn,
             )
         } else {
-            (TypedCallCarrier::Session, authority.clone(), None)
+            (
+                TypedCallCarrier::Session { vocabulary },
+                authority.clone(),
+                None,
+            )
         };
         let dispatched = if matches!(request, Some(CentralCall::CreateSession(_))) {
             let Some(tag) = socket_tag(&self.state, socket) else {

@@ -147,12 +147,17 @@ impl ParentSetup {
         if matches!(chain, Chain::KeptOption)
             && let Raise::ProviderApproval { offer, .. } = &mut approval
         {
-            let mut options = offer.options.as_slice().to_vec();
+            let mut options = offer.options().as_slice().to_vec();
             let offered = options
                 .first_mut()
                 .ok_or("provider approval had no options")?;
             offered.lasts = approval_request_protocol::OptionLifetime::NotVerified {};
-            offer.options = approval_request_protocol::OfferedOptions::new(options)?;
+            *offer = approval_request_protocol::ApprovalOffer::new(
+                offer.title().clone(),
+                offer.description().cloned(),
+                offer.subject().cloned(),
+                approval_request_protocol::OfferedOptions::new(options)?,
+            )?;
         }
         require_receipt(raise(&mut socket, organization, approval.clone()).await?)?;
         acknowledge_notice(

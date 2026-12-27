@@ -1,7 +1,8 @@
 //! Applies or replays a signed-in person's decision on the organization transaction.
 
 use approval_request_protocol::{
-    AdmittedDestination, CentralTime, DecidedBy, Ending, GiverDecision, InvalidApprovalEnding,
+    AdmittedDestination, Answer, CentralTime, DecidedBy, Ending, GiverDecision, InvalidAnswer,
+    InvalidApprovalEnding,
 };
 use central_engine_model::supported_time;
 use central_storage::StoreFailure;
@@ -248,6 +249,14 @@ where
             std::slice::from_ref(&recipient),
         )
         .map_err(|_| corrupt("approval_store.person_destination"))?;
+        if request.answer.check_new_size().is_err() {
+            let reason = super::oversized_question_answer_reason(&request.answer, None);
+            return Ok(ApprovalTransitionOutput::with_reply(
+                ApprovalDecideReply::Invalid {
+                    reason: ApprovalInvalidReason::InvalidAnswer { reason },
+                },
+            ));
+        }
         if let Err(reason) = destination.decide(request.answer.clone()) {
             return Ok(ApprovalTransitionOutput::with_reply(invalid_reply(reason)));
         }

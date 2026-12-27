@@ -8,6 +8,48 @@ pub const LABEL_MAX_CHARACTERS: usize = 200;
 /// How long an approval request waits for an answer.
 pub const APPROVAL_WINDOW_HOURS: i64 = 1;
 
+/// Maximum encoded JSON size of an approval offer (`D204`).
+///
+/// Central's WebSocket links close with `1009` (`MessageTooBig`) on any text
+/// frame over 1 MiB (`1,048,576` bytes). Subtracting 8 KiB leaves room for the
+/// 14-byte masked WebSocket header, the 4 KiB link/RPC envelope budget
+/// (`APPROVAL_PAGE_BODY_BUDGET_BYTES`), and the largest `RequestView` +
+/// `ApprovalListReply::Page` wrapper around a single offer.
+pub const APPROVAL_OFFER_MAX_BYTES: usize = 1024 * 1024 - 8 * 1024;
+
+/// Maximum encoded JSON size of one [`crate::QuestionAnswer`] (`D204`).
+///
+/// A question and its answer appear together in an ended `RequestView` and in
+/// `ApprovalListReply`, so this share is reserved out of
+/// [`APPROVAL_OFFER_MAX_BYTES`] to keep every answered question listable for
+/// its full 60-day retention window.
+pub const QUESTION_ANSWER_MAX_BYTES: usize = 128 * 1024;
+
+/// Maximum encoded JSON size of one [`crate::QuestionOffer`] (`D204`):
+/// [`APPROVAL_OFFER_MAX_BYTES`] less the [`QUESTION_ANSWER_MAX_BYTES`] reserved
+/// for its answer.
+pub const QUESTION_OFFER_MAX_BYTES: usize = APPROVAL_OFFER_MAX_BYTES - QUESTION_ANSWER_MAX_BYTES;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("approval offer is {bytes} encoded JSON bytes, exceeding the {maximum}-byte limit")]
+pub struct ApprovalOfferTooLarge {
+    pub bytes: usize,
+    pub maximum: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("question answer is {bytes} encoded JSON bytes, exceeding the {maximum}-byte limit")]
+pub struct QuestionAnswerTooLarge {
+    pub bytes: usize,
+    pub maximum: usize,
+}
+
+pub(crate) fn encoded_json_bytes(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value)
+        .map(|encoded| encoded.len())
+        .unwrap_or(usize::MAX)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidApprovalText {
     #[error("{field} cannot be empty")]
@@ -83,11 +125,11 @@ macro_rules! approval_text {
 }
 
 approval_text!(Title, Some(TITLE_MAX_CHARACTERS), false);
-approval_text!(Description, Some(DESCRIPTION_MAX_CHARACTERS), false);
+approval_text!(Description, None, false);
 approval_text!(Subject, Some(SUBJECT_MAX_CHARACTERS), false);
-approval_text!(Label, Some(LABEL_MAX_CHARACTERS), false);
-const MAX_OPTION_ORDINAL: u8 = 16;
-const MAX_FIELD_ORDINAL: u8 = 32;
+approval_text!(Label, None, false);
+const MAX_OPTION_ORDINAL: u8 = u8::MAX;
+const MAX_FIELD_ORDINAL: u8 = u8::MAX;
 pub const MAX_OFFERED_OPTIONS: usize = MAX_OPTION_ORDINAL as usize;
 pub const MAX_QUESTION_FIELDS: usize = MAX_FIELD_ORDINAL as usize;
 

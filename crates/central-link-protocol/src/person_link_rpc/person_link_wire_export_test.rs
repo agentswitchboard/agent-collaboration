@@ -426,6 +426,34 @@ fn canonical_person_link_fixtures_typecheck_in_typescript() {
     let refusal = LinkCallRefusal::AuthorityLapsed {
         cause: crate::MachineLinkCloseCode::Expired,
     };
+    let tool_request_read = round_trip(
+        &json!({"kind":"centralCallReply","correlationId":CORRELATION,
+        "result":{"kind":"answered","reply":{"call":"readPersonApproval",
+        "envelope":{"target":ORGANIZATION,"body":{"kind":"request","view":{
+            "kind":"providerToolRequest",
+            "requestId":APPROVAL,
+            "sessionId":PERSON,
+            "offer":{
+                "title":"Run command",
+                "tool":"run_command",
+                "kind":"execute",
+                "input":{"kind":"reported","json":"{\"CommandLine\":\"echo hi\",\"scale\":0.5}"},
+                "changes":[{"path":"/tmp/a.txt","oldText":"two","newText":"TWO"}],
+                "texts":["details"],
+                "locations":[{"path":"/tmp/a.txt","line":2}],
+                "attachments":[{"kind":"terminal","name":null,"size":null}],
+                "options":[{"id":1,"label":"Allow","effect":"allow","lasts":{"kind":"thisRequest"}}]
+            },
+            "state":{"kind":"waiting","status":"pending"},
+            "window":{"raisedAt":"2026-11-22T10:00:00Z","deadline":"2026-11-22T11:00:00Z"}
+        }}}}}}),
+        FrameDirection::ToRouter,
+    );
+    writeln!(
+        assignments,
+        "({tool_request_read} satisfies Wire.PersonLinkReplyEnvelope_Serialize);"
+    )
+    .unwrap();
     let refused = round_trip(
         &json!({"kind":"centralCallReply","correlationId":CORRELATION,
                 "result":{"kind":"refused","reason":refusal}}),

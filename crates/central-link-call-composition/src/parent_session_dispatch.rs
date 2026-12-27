@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use approval_request_protocol::{
     ApprovalSessionCall, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest,
-    ListApprovalsForSessionReply, ListApprovalsForSessionRequest, PassOnApprovalReply,
-    PassOnApprovalRequest, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
+    InvalidAnswer, ListApprovalsForSessionReply, ListApprovalsForSessionRequest,
+    PassOnApprovalReply, PassOnApprovalRequest, ReadApprovalForSessionReply,
+    ReadApprovalForSessionRequest,
 };
 use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
-    CentralCallReply, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
+    CentralCallReply, CentralLinkRpc, LinkCallRefusal, MacVocabulary, TypedCallResult,
     approval_rpc::{
         ApprovalServiceTarget, DecideApprovalAsSessionRpc, ListApprovalsForSessionRpc,
         PassOnApprovalForSessionRpc, ReadApprovalForSessionRpc,
@@ -21,8 +22,8 @@ use collaboration_central_core::{
 use fleet_actor_identity::SessionService;
 use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalCommitProof, ApprovalCommitScope, ApprovalEnrollment,
-    ApprovalReplyAddress, ApprovalSession, ApprovalStoreTransaction, PendingApprovalEffects,
-    PendingApprovalReply, SessionDecisionApply, SessionReadApply,
+    ApprovalReplyAddress, ApprovalSession, ApprovalStoreTransaction, CallerOfferCompatibility,
+    PendingApprovalEffects, PendingApprovalReply, SessionDecisionApply, SessionReadApply,
 };
 use fleet_identity_protocol::{PresentedSessionSecret, SessionSecret};
 use fleet_lent_transaction::CentralTransaction;
@@ -55,18 +56,21 @@ pub(crate) struct ParentApprovalCall {
     target: ApprovalServiceTarget,
     session: CentralSessionId,
     secret: SessionSecret,
+    vocabulary: MacVocabulary,
     operation: ParentApprovalOperation,
 }
 
 impl ParentApprovalCall {
     pub(crate) fn new<Input>(
         request: Envelope<ApprovalServiceTarget, ApprovalSessionCall<SessionSecret, Input>>,
+        vocabulary: MacVocabulary,
         operation: impl FnOnce(Input) -> ParentApprovalOperation,
     ) -> Self {
         Self {
             target: request.target,
             session: request.body.session_id,
             secret: request.body.secret,
+            vocabulary,
             operation: operation(request.body.input),
         }
     }
@@ -82,6 +86,7 @@ enum ParentPendingReply {
 enum ParentPendingApply {
     Refused(LinkCallRefusal),
     PersonRequired,
+    Invalid(InvalidAnswer),
     Answer {
         address: ApprovalReplyAddress,
         reply: Box<ParentPendingReply>,
@@ -170,6 +175,19 @@ where
             reply: DecideApprovalAsSessionRpc::reply(Envelope {
                 target,
                 body: DecideApprovalAsSessionReply::PersonRequired {},
+            }),
+        }
+        .into()),
+        Ok((
+            _,
+            crate::CommittedApprovalApply {
+                output: ParentPendingApply::Invalid(reason),
+                ..
+            },
+        )) => Ok(TypedCallResult::Answered {
+            reply: DecideApprovalAsSessionRpc::reply(Envelope {
+                target,
+                body: DecideApprovalAsSessionReply::Invalid { reason },
             }),
         }
         .into()),
@@ -287,10 +305,21 @@ where
                 }
             }
             ParentApprovalOperation::Decide(input) => {
-                match store.decide_as_session(&admitted, input).await? {
+                let caller_offers = if call.vocabulary.number() < 2 {
+                    CallerOfferCompatibility::LegacyBeforeV2
+                } else {
+                    CallerOfferCompatibility::Full
+                };
+                match store
+                    .decide_as_session(&admitted, input, caller_offers)
+                    .await?
+                {
                     SessionDecisionApply::Reply(reply) => ParentPendingReply::Decide(reply),
                     SessionDecisionApply::PersonRequired => {
                         return Ok(ParentPendingApply::PersonRequired);
+                    }
+                    SessionDecisionApply::Invalid(reason) => {
+                        return Ok(ParentPendingApply::Invalid(reason));
                     }
                 }
             }

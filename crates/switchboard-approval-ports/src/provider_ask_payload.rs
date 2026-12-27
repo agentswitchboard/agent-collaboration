@@ -1,12 +1,13 @@
 use approval_request_protocol::{
     ApprovalOffer, HolderEnding, OfferedOptionId, PrivateEnding, ProviderCancellation,
-    QuestionAnswer, QuestionOffer,
+    QuestionAnswer, QuestionOffer, ToolRequestOffer,
 };
 
 /// The checked provider offer the harness supplies, narrowing central's OfferView to ACP asks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProviderAskOffer {
     ProviderApproval { offer: ApprovalOffer },
+    ToolRequest { offer: ToolRequestOffer },
     ProviderQuestion { offer: QuestionOffer },
 }
 

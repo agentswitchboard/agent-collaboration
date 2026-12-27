@@ -242,3 +242,41 @@ fn only_a_list_that_may_hold_an_approval_request_says_that_nothing_ran() {
         assert!(message.contains(" None of them ran. "), "{message}");
     }
 }
+
+#[test]
+fn too_large_words_name_size_and_split_advice_in_single_and_batched_corrections() {
+    let reason = NoAnswerReason::TooLarge { bytes: 1_400_000 };
+    assert_eq!(
+        reason.tool_result_words(),
+        "This request is 1.4 MB. A person can be shown at most 1 MB, so nobody was asked. \
+         It did not run. Split it, or write the file in parts."
+    );
+
+    let big_perm = UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Write huge file".to_owned(),
+        reason,
+    };
+    let single = correction_message(std::slice::from_ref(&big_perm), 0);
+    assert!(single.contains("1.4 MB"), "{single}");
+    assert!(
+        single.contains("Split it, or write the file in parts."),
+        "{single}"
+    );
+
+    let timed_out = UnansweredAsk {
+        kind: UnansweredAskKind::Permission,
+        title: "Run tests".to_owned(),
+        reason: TimedOut,
+    };
+    let mixed = correction_message(&[big_perm.clone(), timed_out], 0);
+    assert!(mixed.contains("1.4 MB"), "{mixed}");
+    assert!(mixed.contains("split it"), "{mixed}");
+
+    let all_big = correction_message(&[big_perm.clone(), big_perm], 0);
+    assert!(all_big.contains("1.4 MB"), "{all_big}");
+    assert!(
+        all_big.contains("Split them, or write the files in parts."),
+        "{all_big}"
+    );
+}

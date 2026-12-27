@@ -242,11 +242,13 @@ pub fn translate_form_request(
     }
 
     let fields = QuestionFields::new(fields).map_err(|_| unsupported())?;
+    let offer =
+        QuestionOffer::new(prompt, fields).map_err(|too_large| UncarriableAsk::TooLarge {
+            bytes: too_large.bytes,
+        })?;
     Ok((
         scope.session_id.0.to_string(),
-        ProviderAskOffer::ProviderQuestion {
-            offer: QuestionOffer { prompt, fields },
-        },
+        ProviderAskOffer::ProviderQuestion { offer },
         FormReplyTable { fields: mappings },
     ))
 }

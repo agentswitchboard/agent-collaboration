@@ -29,6 +29,16 @@ pub enum NoAnswerReason {
     TimedOut,
     /// The Router or Central could not put the ask to anybody.
     NotAsked,
+    /// The whole request exceeded the single-message limit, so nobody was asked.
+    TooLarge { bytes: usize },
+}
+
+/// Option A of T-0228: when an ask is too large to show in full, nobody is
+/// asked and the agent is told its size and to split it. Kept in one place so
+/// another owner decision changes only this function.
+#[must_use]
+pub(crate) const fn on_too_large_ask(bytes: usize) -> NoAnswerReason {
+    NoAnswerReason::TooLarge { bytes }
 }
 
 impl NoAnswerReason {
@@ -47,6 +57,12 @@ impl NoAnswerReason {
                  not run. {}",
                 self.advice_for_one()
             ),
+            Self::TooLarge { bytes } => format!(
+                "This request is {}. A person can be shown at most 1 MB, so nobody was asked. \
+                 It did not run. {}",
+                format_request_size(bytes),
+                self.advice_for_one()
+            ),
         }
     }
 
@@ -59,12 +75,26 @@ impl NoAnswerReason {
                 "Asking again right away will most likely end the same way: go on without it if \
                  you can, or say in your answer that you are waiting for it."
             }
+            Self::TooLarge { .. } => "Split it, or write the file in parts.",
         }
     }
 
     #[must_use]
     pub(crate) fn acp_error(self) -> agent_client_protocol::Error {
         agent_client_protocol::Error::new(NO_ANSWER_ERROR_CODE, self.tool_result_words())
+    }
+}
+
+fn format_request_size(bytes: usize) -> String {
+    if bytes >= 1_050_000 {
+        let tenths = (bytes + 50_000) / 100_000;
+        format!("{}.{} MB", tenths / 10, tenths % 10)
+    } else if bytes >= 1_000_000 {
+        let hundredths = (bytes + 5_000) / 10_000;
+        format!("{}.{:02} MB", hundredths / 100, hundredths % 100)
+    } else {
+        let kilobytes = (bytes + 500) / 1_000;
+        format!("{kilobytes} KB")
     }
 }
 
@@ -93,8 +123,21 @@ pub fn correction_message(asks: &[UnansweredAsk], more: usize) -> String {
         && asks
             .iter()
             .all(|ask| ask.reason == NoAnswerReason::TimedOut);
+    let all_too_large = more == 0
+        && asks
+            .iter()
+            .all(|ask| matches!(ask.reason, NoAnswerReason::TooLarge { .. }));
+    let any_too_large = asks
+        .iter()
+        .any(|ask| matches!(ask.reason, NoAnswerReason::TooLarge { .. }));
     let advice = if all_timed_out {
         "You may ask again if you still need them."
+    } else if all_too_large {
+        "Split them, or write the files in parts."
+    } else if any_too_large {
+        "For any request that was too large, split it or write the file in parts. For the others, \
+         asking again right away will most likely end the same way: go on without them if you \
+         can, or say in your answer that you are waiting for them."
     } else {
         "Asking again right away will most likely end the same way: go on without them if you \
          can, or say in your answer that you are waiting for them."
@@ -129,6 +172,10 @@ fn ending_words(ask: &UnansweredAsk) -> String {
             )
         }
         NoAnswerReason::NotAsked => "could not be put to anyone".to_owned(),
+        NoAnswerReason::TooLarge { bytes } => format!(
+            "is {}, over the 1 MB limit so nobody was asked",
+            format_request_size(bytes)
+        ),
     };
     format!("{kind} \"{}\" {ending}", ask.title)
 }
@@ -236,6 +283,79 @@ impl OpenAsk {
                 },
             );
         }
+    }
+
+    /// Ends an ask that exceeded the single-message offer limit immediately
+    /// without entering approval custody or any fallback path.
+    pub(crate) fn finish_too_large<Response>(
+        self,
+        bytes: usize,
+        responder: agent_client_protocol::Responder<Response>,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+        cancelled: impl Fn() -> Response,
+    ) -> Result<(), agent_client_protocol::Error>
+    where
+        Response: agent_client_protocol::JsonRpcResponse,
+    {
+        let reason = on_too_large_ask(bytes);
+        let response = self.error_for(reason).map_or_else(|| Ok(cancelled()), Err);
+        let (open, queued) = response_guard.commit(|disposition| match disposition {
+            crate::approval_response_barrier::ResponseCommitDisposition::Open => {
+                (true, responder.respond_with_result(response))
+            }
+            crate::approval_response_barrier::ResponseCommitDisposition::ScopeClosed => {
+                (false, responder.respond(cancelled()))
+            }
+            crate::approval_response_barrier::ResponseCommitDisposition::PeerWithdrawn => {
+                callback_claims.retire_or_suppress_withdrawn(responder.id());
+                drop(responder);
+                (false, Ok(()))
+            }
+        });
+        drop(response_guard);
+        if open && queued.is_ok() {
+            self.answered_without(reason);
+        }
+        queued
+    }
+
+    pub(crate) fn finish_too_large_permission(
+        request: &agent_client_protocol::schema::v1::RequestPermissionRequest,
+        incarnation: OwnerIncarnation,
+        generation: SessionGeneration,
+        carriers: NoAnswerCarriers,
+        sink: Option<Arc<dyn UnansweredAskSink>>,
+        bytes: usize,
+        responder: agent_client_protocol::Responder<
+            agent_client_protocol::schema::v1::RequestPermissionResponse,
+        >,
+        response_guard: crate::approval_response_barrier::PermissionResponseGuard,
+        callback_claims: &crate::provider_callback_claims::ProviderCallbackClaims,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let title = request
+            .tool_call
+            .fields
+            .title
+            .as_deref()
+            .or(request.tool_call.fields.name.as_deref())
+            .unwrap_or("Agent permission request");
+        let ask = Self::new(
+            AskingRun {
+                provider_session_id: request.session_id.0.to_string(),
+                incarnation,
+                generation,
+            },
+            UnansweredAskKind::Permission,
+            title,
+            carriers,
+            sink,
+        );
+        ask.finish_too_large(bytes, responder, response_guard, callback_claims, || {
+            agent_client_protocol::schema::v1::RequestPermissionResponse::new(
+                agent_client_protocol::schema::v1::RequestPermissionOutcome::Cancelled,
+            )
+        })
     }
 }
 

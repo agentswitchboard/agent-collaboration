@@ -111,6 +111,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         let todo_state = owner_wire.cursor_plan_items();
         let connection_behavior = Arc::clone(&behavior);
         let permission_behavior = Arc::clone(&behavior);
+        let no_answer_carriers = crate::approval_bridge::NoAnswerCarriers::of(behavior.as_ref());
         // The names of the Router MCP servers this connection's sessions
         // carry, known once the agent's hello says which transport it takes.
         let injected_mcp_names = Arc::new(std::sync::OnceLock::<
@@ -338,6 +339,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     callback_question_bindings,
                     callback_question_port,
                     question_claims,
+                    no_answer_carriers,
                 ))
                 .with_handler(ProviderCursorCreatePlanHandler::new(
                     Arc::clone(&callbacks),
@@ -352,6 +354,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                     callback_elicitation_bindings,
                     callback_elicitation_port,
                     elicitation_claims,
+                    no_answer_carriers,
                 ))
                 .with_handler(ProviderCursorTodoHandler::new(
                     callbacks,

@@ -100,6 +100,28 @@ impl QuestionField {
     }
 
     #[must_use]
+    pub const fn label(&self) -> &Label {
+        match self {
+            Self::Text { label, .. }
+            | Self::Number { label, .. }
+            | Self::Boolean { label, .. }
+            | Self::SingleChoice { label, .. }
+            | Self::MultiChoice { label, .. } => label,
+        }
+    }
+
+    #[must_use]
+    pub const fn description(&self) -> Option<&Description> {
+        match self {
+            Self::Text { description, .. }
+            | Self::Number { description, .. }
+            | Self::Boolean { description, .. }
+            | Self::SingleChoice { description, .. }
+            | Self::MultiChoice { description, .. } => description.as_ref(),
+        }
+    }
+
+    #[must_use]
     pub const fn required(&self) -> bool {
         match self {
             Self::Text { required, .. }

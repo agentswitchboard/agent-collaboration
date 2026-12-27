@@ -200,6 +200,15 @@ impl NativeSessionApprovalFixture {
     pub async fn raise(&self, number: u16) -> approval_request_protocol::ApprovalRequestId {
         let request = key(&self.holder.run, number);
         let raise = provider(&request, &self.requester, "Routed to a session");
+        self.raise_custom(raise).await;
+        request.request_id
+    }
+
+    pub fn holder_scope(&self) -> &ApprovalHolderScope {
+        &self.holder
+    }
+
+    pub async fn raise_custom(&self, raise: approval_request_protocol::Raise) {
         let holder = ApprovalHolderAdmission::for_connection(
             &self.machine,
             self.holder.run.router_run.clone(),
@@ -222,7 +231,6 @@ impl NativeSessionApprovalFixture {
             reply.take_fixture_reply(&proof).unwrap(),
             RaiseReply::Receipt { .. }
         ));
-        request.request_id
     }
 
     pub async fn authenticate(

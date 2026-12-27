@@ -94,18 +94,19 @@ pub fn raise_for(request_id: workspace_ids::ApprovalRequestId) -> Raise {
             session_id: "01890f2e-7b4c-7cc0-98c4-000000000003".parse().unwrap(),
             router_run: authority().router_run,
         },
-        offer: ApprovalOffer {
-            title: "Approval".to_owned().try_into().unwrap(),
-            description: None,
-            subject: None,
-            options: OfferedOptions::new(vec![OfferedOption {
+        offer: ApprovalOffer::new(
+            "Approval".to_owned().try_into().unwrap(),
+            None,
+            None,
+            OfferedOptions::new(vec![OfferedOption {
                 id: OfferedOptionId::new(1).unwrap(),
                 label: "Allow".to_owned().try_into().unwrap(),
                 effect: OptionEffect::Allow,
                 lasts: OptionLifetime::ThisRequest {},
             }])
             .unwrap(),
-        },
+        )
+        .unwrap(),
     }
 }
 

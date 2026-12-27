@@ -45,6 +45,24 @@ fn approval_raise() -> Value {
     json!({ "kind": "providerApproval", "requestId": REQUEST_ID, "holder": holder(), "offer": approval_offer() })
 }
 
+fn tool_request_offer() -> Value {
+    json!({
+        "title": "Run tests",
+        "tool": "run_command",
+        "kind": "execute",
+        "input": {"kind": "reported", "json": "{\"command\":\"cargo test\"}"},
+        "changes": [{"path": "src/lib.rs", "oldText": "old", "newText": "new"}],
+        "texts": ["Runs the unit tests"],
+        "locations": [{"path": "src/lib.rs", "line": 42}],
+        "attachments": [{"kind": "resource", "name": "spec.md", "size": 128}],
+        "options": offered_options()
+    })
+}
+
+fn tool_request_raise() -> Value {
+    json!({ "kind": "providerToolRequest", "requestId": REQUEST_ID, "holder": holder(), "offer": tool_request_offer() })
+}
+
 fn question_offer() -> Value {
     json!({
         "prompt": "Choose a region",
@@ -135,6 +153,7 @@ macro_rules! expected_wire_roots {
             json!({"kind":"runNotRegistered"}), json!({"kind":"enrollmentEnded"}));
         $root!(RunRefusal, json!({"kind":"runRetired"}), json!({"kind":"runNotRegistered"}), json!({"kind":"enrollmentEnded"}));
         $root!(Raise, approval_raise(),
+            tool_request_raise(),
             json!({"kind":"providerQuestion","requestId":REQUEST_ID,"holder":holder(),"offer":question_offer()}));
         $root!(RaiseReceipt, json!({"requestId":REQUEST_ID,"window":approval_window()}));
         $root!(RaiseReply, json!({"kind":"receipt","receipt":{"requestId":REQUEST_ID,"window":approval_window()}}),
@@ -176,6 +195,7 @@ macro_rules! expected_wire_roots {
         $root!(PassOnRequest, json!({"requestId":REQUEST_ID}));
         $root!(PassOnReply, json!({"kind":"forwarded"}),json!({"kind":"notVisible"}),json!({"kind":"tooLate"}),json!({"kind":"ended"}));
         $root!(OfferView, offered_approval(),
+            json!({"kind":"providerToolRequest","offer":tool_request_offer()}),
             json!({"kind":"providerQuestion","offer":question_offer()}));
         $root!(Answer, approval_answer(),
             json!({"kind":"question","answer":{"kind":"declined"}}),
@@ -189,6 +209,9 @@ macro_rules! expected_wire_roots {
         $root!(Delivery, json!({"kind":"owed"}), json!({"kind":"receivedByHolder"}), json!({"kind":"closedWithoutReceipt"}));
         $root!(RequestState, json!({"kind":"waiting","status":"passedOn"}), json!({"kind":"ended","ending":ending()}));
         $root!(RequestView, request_view(),
+            json!({"kind":"providerToolRequest","requestId":REQUEST_ID,"sessionId":CENTRAL_SESSION_ID,"offer":tool_request_offer(),"window":approval_window(),
+                "state":{"kind":"ended","ending":{"kind":"giver","decision":{"answer":1,"by":deciding_person()}},
+                         "endedAt":RAISED_AT,"delivery":{"kind":"receivedByHolder"}}}),
             json!({"kind":"providerQuestion","requestId":REQUEST_ID,"sessionId":CENTRAL_SESSION_ID,"offer":question_offer(),"window":approval_window(),
                 "state":{"kind":"ended","ending":{"kind":"giver","decision":{"answer":{"kind":"declined"},"by":deciding_person()}},
                          "endedAt":RAISED_AT,"delivery":{"kind":"owed"}}}));
@@ -201,6 +224,15 @@ macro_rules! expected_wire_roots {
         $root!(ProviderHolder, holder());
         $root!(QuestionOffer, question_with_all_fields());
         $root!(QuestionFieldAnswer, json!({"fieldId":1,"value":{"kind":"number","value":"2.50"}}));
+        $root!(ToolRequestOffer, tool_request_offer());
+        $root!(ToolKind, json!("read"), json!("edit"), json!("delete"), json!("move"), json!("search"),
+            json!("execute"), json!("think"), json!("fetch"), json!("switchMode"), json!("other"));
+        $root!(ToolInput, json!({"kind":"reported","json":"{}"}), json!({"kind":"notReported"}));
+        $root!(ProposedChange, json!({"path":"src/lib.rs","oldText":null,"newText":"pub fn a() {}"}));
+        $root!(Location, json!({"path":"src/lib.rs","line":10}), json!({"path":"src/lib.rs","line":null}));
+        $root!(AttachmentKind, json!("image"), json!("audio"), json!("resource"), json!("terminal"));
+        $root!(Attachment, json!({"kind":"terminal","name":null,"size":null}),
+            json!({"kind":"resource","name":"a.md","size":42}));
     }};
 }
 
@@ -295,12 +327,13 @@ fn text_and_collection_bounds_apply_at_construction_and_decode() {
     assert!(Title::new(&at_limit).is_ok());
     assert!(Title::new(&too_long).is_err());
     assert!(serde_json::from_str::<Title>(&json!(&too_long).to_string()).is_err());
-    assert!(serde_json::from_value::<Label>(json!(too_long)).is_err());
+    assert!(serde_json::from_value::<Label>(json!(too_long)).is_ok());
     assert!(serde_json::from_value::<Description>(json!("é".repeat(2_000))).is_ok());
-    assert!(serde_json::from_value::<Description>(json!("é".repeat(2_001))).is_err());
+    assert!(serde_json::from_value::<Description>(json!("é".repeat(2_001))).is_ok());
     assert!(serde_json::from_value::<Subject>(json!("é".repeat(500))).is_ok());
     assert!(serde_json::from_value::<Subject>(json!("é".repeat(501))).is_err());
 
+    // Legacy ApprovalOffer keeps its exact 0.1.257 limits at construction and decode.
     let mut offer_at_limit = approval_offer();
     let base_option = offer_at_limit["options"][0].clone();
     let options: Vec<_> = (1..=16)
@@ -312,24 +345,34 @@ fn text_and_collection_bounds_apply_at_construction_and_decode() {
         .collect();
     offer_at_limit["options"] = json!(options);
     assert!(serde_json::from_value::<ApprovalOffer>(offer_at_limit.clone()).is_ok());
-    let options = offer_at_limit["options"].as_array_mut().unwrap();
-    options.push(base_option);
+    let mut option_17 = base_option.clone();
+    option_17["id"] = json!(17);
+    offer_at_limit["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(option_17);
     assert!(serde_json::from_value::<ApprovalOffer>(offer_at_limit).is_err());
 
-    let mut question_at_limit = question_offer();
-    let base_field = question_at_limit["fields"][0].clone();
-    let fields: Vec<_> = (1..=32)
+    let mut legacy_long_label = approval_offer();
+    legacy_long_label["options"][0]["label"] = json!("é".repeat(201));
+    assert!(serde_json::from_value::<ApprovalOffer>(legacy_long_label).is_err());
+
+    let mut legacy_long_description = approval_offer();
+    legacy_long_description["description"] = json!("é".repeat(2_001));
+    assert!(serde_json::from_value::<ApprovalOffer>(legacy_long_description).is_err());
+
+    // QuestionOffer now allows up to 255 fields, bounded by QUESTION_OFFER_MAX_BYTES on new offers.
+    let mut question_many_fields = question_offer();
+    let base_field = question_many_fields["fields"][0].clone();
+    let fields: Vec<_> = (1..=40)
         .map(|index| {
             let mut field = base_field.clone();
             field["fieldId"] = json!(index);
             field
         })
         .collect();
-    question_at_limit["fields"] = json!(fields);
-    assert!(serde_json::from_value::<QuestionOffer>(question_at_limit.clone()).is_ok());
-    let fields = question_at_limit["fields"].as_array_mut().unwrap();
-    fields.push(base_field);
-    assert!(serde_json::from_value::<QuestionOffer>(question_at_limit).is_err());
+    question_many_fields["fields"] = json!(fields);
+    assert!(serde_json::from_value::<QuestionOffer>(question_many_fields).is_ok());
 
     let mut duplicate_option = approval_offer();
     duplicate_option["options"] = json!([
@@ -463,8 +506,9 @@ fn each_concrete_ending_and_request_state_uses_the_named_reader() -> Result<(), 
     use super::map_only::assert_objects_require_named_maps;
     use approval_request_protocol::{EndingView, PrivateEnding, RequestView};
 
-    for (kind, offer, answer, reasons) in [
+    for (kind, ending_kind, offer, answer, reasons) in [
         (
+            "providerApproval",
             "providerApproval",
             approval_offer(),
             json!(1),
@@ -478,6 +522,21 @@ fn each_concrete_ending_and_request_state_uses_the_named_reader() -> Result<(), 
             ][..],
         ),
         (
+            "providerToolRequest",
+            "providerApproval",
+            tool_request_offer(),
+            json!(1),
+            &[
+                "requesterGone",
+                "enrollmentEnded",
+                "sessionEnded",
+                "turnStopped",
+                "askWithdrawn",
+                "holderRefusedLocally",
+            ][..],
+        ),
+        (
+            "providerQuestion",
             "providerQuestion",
             question_offer(),
             json!({"kind":"declined"}),
@@ -508,7 +567,7 @@ fn each_concrete_ending_and_request_state_uses_the_named_reader() -> Result<(), 
         for private in endings {
             let mut public = private.clone();
             assert_objects_require_named_maps::<PrivateEnding>(
-                &json!({"kind":kind,"ending":private}),
+                &json!({"kind":ending_kind,"ending":private}),
             )?;
             let visible = if private["kind"] == "decided" {
                 public.as_object_mut().unwrap().remove("answer");
@@ -518,7 +577,7 @@ fn each_concrete_ending_and_request_state_uses_the_named_reader() -> Result<(), 
             };
             for projection in [visible, json!({"kind":"standing","ending":public})] {
                 assert_objects_require_named_maps::<EndingView>(
-                    &json!({"kind":kind,"ending":projection}),
+                    &json!({"kind":ending_kind,"ending":projection}),
                 )?;
                 let end_time = if private["kind"] == "timedOut" {
                     DEADLINE

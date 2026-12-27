@@ -245,8 +245,9 @@ impl ConnectionApprovalScope {
         let session_run = NonZeroU64::new(admitted.generation.number()).unwrap_or(NonZeroU64::MIN);
         let scope = ApprovalScope::from_admitted_turn(session_binding, session_run, turn_id);
         let title = match &offer {
-            ProviderAskOffer::ProviderApproval { offer } => offer.title.as_str().to_owned(),
-            ProviderAskOffer::ProviderQuestion { offer } => offer.prompt.as_str().to_owned(),
+            ProviderAskOffer::ProviderApproval { offer } => offer.title().as_str().to_owned(),
+            ProviderAskOffer::ToolRequest { offer } => offer.title().to_owned(),
+            ProviderAskOffer::ProviderQuestion { offer } => offer.prompt().as_str().to_owned(),
         };
         let nonce = self.attachment.mint_local_nonce();
         let ask = match admitted.tool_call {

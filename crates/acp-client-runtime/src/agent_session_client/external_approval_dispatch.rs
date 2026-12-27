@@ -230,6 +230,23 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
         (Some(custody_scope), Some(turn)) => {
             match crate::approval_bridge::translate_permission_request(&request) {
                 Ok(translated) => Ok((custody_scope, turn, translated)),
+                Err(switchboard_approval_ports::UncarriableAsk::TooLarge { bytes }) => {
+                    #[cfg(any(test, feature = "test-observation"))]
+                    state
+                        .permission_outcome
+                        .store(1, std::sync::atomic::Ordering::Relaxed);
+                    return crate::approval_bridge::OpenAsk::finish_too_large_permission(
+                        &request,
+                        context.incarnation,
+                        context.generation,
+                        state.no_answer_carriers,
+                        custody_scope.unanswered_ask_sink(),
+                        bytes,
+                        responder,
+                        response_guard,
+                        &state.callback_claims,
+                    );
+                }
                 Err(uncarriable) => Err(CustodyFallthrough::UncarriableAsk(uncarriable)),
             }
         }

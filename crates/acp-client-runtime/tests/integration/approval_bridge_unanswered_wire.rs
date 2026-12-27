@@ -266,14 +266,14 @@ async fn every_way_an_ask_stops_waiting_is_counted_once() {
 
 #[tokio::test]
 async fn an_ask_that_never_reached_custody_was_not_asked() {
-    // The first offer is malformed; the second is well formed, but its label is
-    // too long for custody and the Host has nobody else to ask.
+    // The first offer is malformed (duplicate option id); the second has an
+    // empty option id so custody refuses it and the Host has nobody else to ask.
     let duplicate = json!([
         {"optionId": "same", "name": "Allow", "kind": "allow_once"},
         {"optionId": "same", "name": "Deny", "kind": "reject_once"}
     ]);
-    let overlong = json!([{"optionId": "allow", "name": "a".repeat(400), "kind": "allow_once"}]);
-    for options in [duplicate, overlong] {
+    let empty_id = json!([{"optionId": "", "name": "Allow", "kind": "allow_once"}]);
+    for options in [duplicate, empty_id] {
         for (behavior, expected_told) in [
             (PASSES_ERRORS_ON, vec![]),
             (
@@ -318,8 +318,8 @@ async fn an_ask_that_never_reached_custody_was_not_asked() {
 
 #[tokio::test]
 async fn a_managed_policy_refusal_reads_as_before_for_every_program() {
-    // The label is too long for custody, so the Host's own policy refuses the ask.
-    let overlong = json!([{"optionId": "allow", "name": "a".repeat(400), "kind": "allow_once"}]);
+    // Empty option id is uncarriable (not TooLarge), so the Host's own policy refuses the ask.
+    let empty_id = json!([{"optionId": "", "name": "Allow", "kind": "allow_once"}]);
     for behavior in [PASSES_ERRORS_ON, CALLS_ALL_A_DENIAL] {
         // Arrange
         let mut fixture =
@@ -330,7 +330,7 @@ async fn a_managed_policy_refusal_reads_as_before_for_every_program() {
             .install(SESSION.to_owned(), fixture.run, fixture.turn, 1)
             .expect("lease");
         let mut request = permission_request(10, "Run tests");
-        request["params"]["options"] = overlong.clone();
+        request["params"]["options"] = empty_id.clone();
 
         // Act
         fixture.peer.send(request).await;

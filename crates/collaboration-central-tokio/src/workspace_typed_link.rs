@@ -37,12 +37,13 @@ pub(super) fn spawn_deferred_typed_call(
 ) {
     let stop = writes.stop.clone();
     let replaced = writes.replaced.clone();
+    let vocabulary = writes.mac_vocabulary();
     tasks.spawn(async move {
         let outcome = runtime
             .dispatch_typed_central_call(
                 connection.attachment_ref(),
                 Some(request),
-                TypedCallCarrier::Session,
+                TypedCallCarrier::Session { vocabulary },
                 || !replaced.is_cancelled() && !stop.is_cancelled(),
             )
             .await;
@@ -113,7 +114,12 @@ pub(super) async fn reply_to_typed_call(
             turn,
         )
     } else {
-        (TypedCallCarrier::Session, None)
+        (
+            TypedCallCarrier::Session {
+                vocabulary: writes.mac_vocabulary(),
+            },
+            None,
+        )
     };
     let dispatched = match runtime
         .dispatch_typed_central_call(connection.attachment_ref(), request, carrier, || {

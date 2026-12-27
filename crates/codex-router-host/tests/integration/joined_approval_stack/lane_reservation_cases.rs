@@ -423,7 +423,7 @@ async fn two_approvals_due_at_once_second_gets_its_own_reservation_and_goes_out_
         if let CentralCall::Raise(env) = call
             && let Raise::ProviderApproval { offer, .. } = env.body
         {
-            raised_titles.push(offer.title.as_str().to_owned());
+            raised_titles.push(offer.title().as_str().to_owned());
         }
     }
     assert_eq!(raised_titles.len(), 2);
