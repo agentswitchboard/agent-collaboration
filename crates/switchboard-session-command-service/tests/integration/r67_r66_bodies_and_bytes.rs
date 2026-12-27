@@ -6,7 +6,7 @@
 
 #[path = "queue_durability.rs"]
 mod durability;
-pub(crate) use durability::interleavings::QueueFault;
+pub(crate) use durability::interleavings::{FaultKind, QueueFault};
 
 use std::num::{NonZeroU32, NonZeroU64};
 

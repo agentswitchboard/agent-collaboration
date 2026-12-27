@@ -75,7 +75,11 @@ fn start_next(pastes: &mut [Paste]) {
     }
 }
 
-async fn check_history(rig: &Rig, session: &TestSession, pastes: &[Paste]) {
+async fn check_history(
+    rig: &Rig,
+    session: &TestSession,
+    pastes: &[Paste],
+) -> Vec<switchboard_session_log::WaitingEntry> {
     let waiting = rig.waiting(session).await;
     assert_eq!(waiting, rig.rebuilt(session).await);
     let actual: Vec<_> = waiting
@@ -128,9 +132,66 @@ async fn check_history(rig: &Rig, session: &TestSession, pastes: &[Paste]) {
             );
         }
     }
+    waiting
 }
 
-async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
+// Each targeted run varies the backlog, intervening release and the
+// ordering of independent actions. Shrinks retain the same prerequisite.
+fn opening(case: &hegel::TestCase, target: Option<Step>) -> Vec<Step> {
+    use Step::{
+        Queue, RefusedStop, Resume, ResumeDuringStop, SecondStop, SendDuringStop, SendNow, Stop,
+    };
+    let Some(target) = target else {
+        return Vec::new();
+    };
+    let pair = matches!(
+        target,
+        Step::ResumeBeforeOutsideEnd | Step::SendBeforeOutsideEnd | Step::SendBeforeServiceEnd
+    );
+    let mut path = vec![Queue];
+    if pair || case.draw(gs::integers::<u8>().max_value(4)) == 1 {
+        path.push(Queue);
+    }
+    if target == Step::SendBeforeServiceEnd {
+        path.insert(
+            case.draw(gs::integers::<usize>().min_value(1).max_value(2)),
+            Resume,
+        );
+    } else if target == Step::SendBeforeOutsideEnd {
+        path.insert(
+            case.draw(gs::integers::<usize>().min_value(1).max_value(2)),
+            SendNow,
+        );
+    } else if case.draw(gs::booleans()) {
+        path.push(case.draw(gs::sampled_from(vec![Resume, SendNow])));
+    }
+    match target {
+        Step::Stop => {
+            path.push(Stop);
+            let mut repeats = [SecondStop, RefusedStop];
+            let mut releases = [SendDuringStop, ResumeDuringStop];
+            if case.draw(gs::booleans()) {
+                repeats.reverse();
+            }
+            if case.draw(gs::booleans()) {
+                releases.reverse();
+            }
+            path.extend(repeats);
+            path.extend(releases);
+        }
+        Step::OutsideStop => path.extend([target, Step::EndTurn, Step::LateEnd, Step::Restart]),
+        Step::TurnAtClaim => path.extend([target, Step::Delete]),
+        Step::FailPause => path.extend([
+            case.draw(gs::sampled_from(vec![Stop, Step::OutsideStop])),
+            target,
+        ]),
+        _ => path.push(target),
+    }
+    path
+}
+
+async fn history(case: hegel::TestCase, target: Option<Step>, reach: &mut BTreeMap<Step, usize>) {
+    let mut required = opening(&case, target).into_iter();
     let probe = Arc::new(TurnAtClaim::default());
     let mut rig = Rig::open_with_steps(probe.clone()).await;
     let shared = workspace(1);
@@ -147,9 +208,9 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
     // A stop from another client is under way, and the command owner has not heard of it.
     let mut outside = false;
     let mut last_ended = None;
+    let mut waiting = rig.waiting(&session).await;
     for index in 0..case.draw(gs::integers::<u8>().min_value(9).max_value(18)) {
         let running = rig.agent.running().is_some();
-        let waiting = rig.waiting(&session).await;
         let mut choices = vec![Step::Queue, Step::Queue, Step::Restart];
         if running {
             choices.push(Step::EndTurn);
@@ -195,6 +256,9 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
             }
         } else if unloaded {
             Step::Reload
+        } else if let Some(next) = required.next() {
+            assert!(choices.contains(&next), "unavailable {next:?}");
+            next
         } else if pastes.is_empty() {
             Step::Queue
         } else {
@@ -474,25 +538,54 @@ async fn history(case: hegel::TestCase, reach: &mut BTreeMap<Step, usize>) {
                 ));
             }
         }
-        check_history(&rig, &session, &pastes).await;
+        waiting = check_history(&rig, &session, &pastes).await;
         *reach.entry(step).or_default() += 1;
     }
 }
 
 #[test]
 fn generated_queue_histories_keep_every_accepted_paste_until_a_saved_ending() {
-    let mut reach = BTreeMap::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     for seed in [0x134, RandomState::new().hash_one("queue histories")] {
         eprintln!("queue durability seed={seed:#x} cases=64");
-        hegel::Hegel::new(|case| runtime.block_on(Box::pin(history(case, &mut reach))))
-            .settings(hegel::Settings::new().test_cases(64).seed(Some(seed)))
-            .run();
-        eprintln!("queue durability cumulative reach {reach:?}");
+        let mut reach = BTreeMap::new();
+        let targets = [
+            Step::ResumeBeforeOutsideEnd,
+            Step::SendBeforeOutsideEnd,
+            Step::SendBeforeServiceEnd,
+            Step::Stop,
+            Step::OutsideStop,
+            Step::HandBackBehind,
+            Step::Unload,
+            Step::TurnAtClaim,
+            Step::FailClaim,
+            Step::FailPause,
+        ];
+        for (index, (target, cases)) in targets
+            .into_iter()
+            .map(|step| (Some(step), 5))
+            .chain([(None, 14)])
+            .enumerate()
+        {
+            let group_seed = seed ^ u64::try_from(index).expect("group");
+            eprintln!("queue {target:?} seed={group_seed:#x} cases={cases}");
+            hegel::Hegel::new(|case| runtime.block_on(Box::pin(history(case, target, &mut reach))))
+                .settings(
+                    hegel::Settings::new()
+                        .test_cases(cases)
+                        .seed(Some(group_seed)),
+                )
+                .run();
+        }
+        eprintln!("queue durability reach {reach:?}");
+        assert_reach(&reach);
     }
+}
+
+fn assert_reach(reach: &BTreeMap<Step, usize>) {
     for step in [
         Step::Unload,
         Step::Reload,
@@ -519,6 +612,9 @@ fn generated_queue_histories_keep_every_accepted_paste_until_a_saved_ending() {
         Step::SendNow,
         Step::Delete,
     ] {
-        assert!(reach.contains_key(&step), "not exercised: {step:?}");
+        assert!(
+            reach.get(&step).is_some_and(|n| *n >= 5),
+            "too few {step:?}: {reach:?}"
+        );
     }
 }

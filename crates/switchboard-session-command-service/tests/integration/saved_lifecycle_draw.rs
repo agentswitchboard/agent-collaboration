@@ -74,3 +74,95 @@ pub(super) fn next(case: &hegel::TestCase, state: State, running: bool, waiting:
     }
     case.draw(gs::sampled_from(choices))
 }
+
+// The target is constant for a Hegel run, including every shrink. Draw
+// surrounding operations that preserve the target's admission conditions.
+use crate::queue_hold_steps::{Edit, HOLDS, Hold, HoldStep};
+use crate::r67_r66_bodies_and_bytes::FaultKind;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Target {
+    Fault(FaultKind),
+    Held(Hold),
+    LostReply(bool),
+    Free,
+}
+
+pub(super) fn groups() -> impl Iterator<Item = (Target, u64)> {
+    FaultKind::ALL
+        .into_iter()
+        .map(Target::Fault)
+        .chain(HOLDS.map(Target::Held))
+        .chain([false, true].map(Target::LostReply))
+        .map(|target| (target, 5))
+        .chain([(Target::Free, 9)])
+}
+
+pub(super) fn opening(case: &hegel::TestCase, target: Target) -> Vec<Step> {
+    use Step::{
+        Archive, Close, Compact, Edit as Change, Fault, Fork, Hold as PlaceHold, Lost, OtherDoor,
+        Prompt, Queue, Reconnect, Reopen, Restart, Resume, SendNow, Stop,
+    };
+    let mut path = Vec::new();
+    for _ in 0..case.draw(gs::integers::<u8>().max_value(3)) {
+        path.push(case.draw(gs::sampled_from(vec![Reconnect, OtherDoor, Fork])));
+    }
+    match target {
+        Target::Fault(kind) => {
+            path.push(case.draw(gs::sampled_from(vec![Prompt, Queue, Compact])));
+            path.push(Fault(kind.draw(case)));
+            match kind {
+                FaultKind::CloseWhileOwed => path.extend([SendNow, Stop, Resume]),
+                FaultKind::StopWhileOwed => path.extend([Resume, Queue, Stop, Restart]),
+                FaultKind::StopWhileBehind => path.extend([Reconnect, OtherDoor, SendNow]),
+                FaultKind::KnownNeighbour => path.extend([Prompt, Close, Reopen]),
+                FaultKind::UnknownNeighbour => path.extend([Stop, Compact]),
+            }
+        }
+        Target::Held(kind) => {
+            path.push(PlaceHold(HoldStep {
+                kind,
+                seed: case.draw(gs::integers::<u8>()),
+            }));
+            if case.draw(gs::booleans()) {
+                path.push(Reconnect);
+            }
+            match kind {
+                Hold::Uncertain => path.push(Change(Edit::Send)),
+                Hold::Unsupported => path.push(Change(Edit::Delete)),
+                Hold::Damaged => path.push(Change(Edit::Pull)),
+                Hold::Withdrawn => path.push(Resume),
+            }
+        }
+        Target::LostReply(applied) => {
+            let fork = Lost(Operation::Fork, applied);
+            path.push(Lost(Operation::Compact, applied));
+            if applied {
+                path.push(Stop);
+            }
+            path.push(Lost(Operation::Close, applied));
+            if !applied {
+                path.push(Close);
+            }
+            path.push(Lost(Operation::Reopen, applied));
+            if !applied {
+                path.push(Reopen);
+            }
+            path.push(Lost(Operation::Archive, applied));
+            if !applied {
+                path.push(Archive);
+            }
+            let at = case.draw(gs::integers::<usize>().max_value(path.len() - 1));
+            path.insert(at, fork);
+        }
+        Target::Free => path.push(case.draw(gs::sampled_from(vec![
+            Prompt,
+            Compact,
+            Queue,
+            Lost(Operation::Compact, true),
+            Close,
+            Lost(Operation::Compact, false),
+        ]))),
+    }
+    path
+}

@@ -326,11 +326,10 @@ async fn history(
     let mut holds = Vec::<HeldPrompt>::new();
     let version = ReadContractVersion::V2;
     rig.agent.enable_compact();
-    let mut has_waiting = false;
+    let mut prior = rig.waiting(&session).await;
     for _ in 0..count {
-        let step = draw(state, rig.agent.running().is_some(), has_waiting);
+        let step = draw(state, rig.agent.running().is_some(), !prior.is_empty());
         let before = rig.agent.call_count();
-        let prior = rig.waiting(&session).await;
         match step {
             Step::Fault(fault) => {
                 assert!(prior.is_empty());
@@ -540,7 +539,6 @@ async fn history(
         }
         let waiting = rig.waiting(&session).await;
         assert_eq!(waiting, rig.rebuilt(&session).await);
-        has_waiting = !waiting.is_empty();
         for hold in &holds {
             hold.check(&rig, &session, &waiting, state == State::Archived)
                 .await;
@@ -577,6 +575,7 @@ async fn history(
                 "prompt {id} after {step:?}"
             );
         }
+        prior = waiting;
     }
 }
 
@@ -632,43 +631,36 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
     let coverage = Mutex::new(Coverage::default());
     let seed = RandomState::new().hash_one("saved lifecycle");
     eprintln!("saved lifecycle seed={seed:#x}");
-    hegel::Hegel::new(|case| {
-        let mut opening = Some(case.draw(hegel::generators::sampled_from(vec![
-            Step::Prompt,
-            Step::Compact,
-            Step::Queue,
-            Step::Lost(Operation::Compact, true),
-            Step::Close,
-            Step::Lost(Operation::Compact, false),
-        ])));
-        let mut fault_after = case.draw(
-            hegel::generators::integers::<u8>()
-                .min_value(1)
-                .max_value(4),
-        );
-        let mut try_uncertain = false;
-        runtime.block_on(Box::pin(history(
-            24,
-            |state, running, waiting| {
-                if std::mem::take(&mut try_uncertain) {
-                    return Step::Edit(Edit::Send);
-                }
-                if fault_after == 0 && state == State::Open && !waiting {
-                    fault_after = u8::MAX;
-                    return Step::Fault(QueueFault::draw(&case));
-                }
-                fault_after = fault_after.saturating_sub(1);
-                let step = opening
-                    .take()
-                    .unwrap_or_else(|| draw::next(&case, state, running, waiting));
-                try_uncertain = matches!(step,Step::Hold(hold) if hold.kind==Hold::Uncertain);
-                step
-            },
-            &coverage,
-        )));
-    })
-    .settings(hegel::Settings::new().test_cases(64).seed(Some(seed)))
-    .run();
+    // Eleven groups of five and nine unrestricted histories, 64 total.
+    for (index, (target, cases)) in draw::groups().enumerate() {
+        let group_seed = seed ^ u64::try_from(index).expect("group");
+        eprintln!("lifecycle {target:?} seed={group_seed:#x} cases={cases}");
+        hegel::Hegel::new(|case| {
+            let mut opening = draw::opening(&case, target).into_iter();
+            let mut try_uncertain = false;
+            runtime.block_on(Box::pin(history(
+                24,
+                |state, running, waiting| {
+                    if let Some(step) = opening.next() {
+                        return step;
+                    }
+                    if std::mem::take(&mut try_uncertain) {
+                        return Step::Edit(Edit::Send);
+                    }
+                    let step = draw::next(&case, state, running, waiting);
+                    try_uncertain = matches!(step,Step::Hold(hold) if hold.kind==Hold::Uncertain);
+                    step
+                },
+                &coverage,
+            )));
+        })
+        .settings(
+            hegel::Settings::new()
+                .test_cases(cases)
+                .seed(Some(group_seed)),
+        )
+        .run();
+    }
     assert_reached_all(coverage, true);
 }
 
@@ -678,8 +670,12 @@ fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
         "saved lifecycle states={:?} steps={:?}",
         hits.states, hits.steps
     );
+    let minimum = if generated { 5 } else { 1 };
     for state in [State::Open, State::Closed, State::Archived] {
-        assert!(hits.states.get(&state).is_some_and(|n| *n > 0), "{state:?}");
+        assert!(
+            hits.states.get(&state).is_some_and(|n| *n >= minimum),
+            "{state:?}"
+        );
     }
     if generated {
         let mut close = 0;
@@ -706,10 +702,14 @@ fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
             "lifecycle reached close={close} stop={stop} stop_while_behind={stop_while_behind} known={known} unknown={unknown} uncertain_send={send}"
         );
         assert!(
-            stop_while_behind > 0,
+            stop_while_behind >= 5,
             "no outside stop during a recording delay"
         );
-        assert!(close > 0 && stop > 0 && known > 0 && unknown > 0 && send > 0);
+        assert!(
+            [close, stop, known, unknown, send]
+                .into_iter()
+                .all(|count| count >= 5)
+        );
         for kind in HOLDS {
             let count: usize = hits
                 .steps
@@ -719,10 +719,17 @@ fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
                 })
                 .sum();
             eprintln!("lifecycle hold {kind:?}={count}");
-            assert!(count > 0, "missing {kind:?}");
+            assert!(count >= 5, "too few {kind:?}");
         }
     }
-    for step in steps() {
-        assert!(hits.steps.get(&step).is_some_and(|n| *n > 0), "{step:?}");
+    for step in steps().into_iter().chain(
+        [Step::Edit(Edit::Delete), Step::Edit(Edit::Pull)]
+            .into_iter()
+            .filter(|_| generated),
+    ) {
+        assert!(
+            hits.steps.get(&step).is_some_and(|n| *n >= minimum),
+            "{step:?}"
+        );
     }
 }

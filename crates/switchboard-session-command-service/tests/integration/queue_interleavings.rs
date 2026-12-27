@@ -334,27 +334,51 @@ pub(crate) enum QueueFault {
     },
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FaultKind {
+    CloseWhileOwed,
+    StopWhileOwed,
+    StopWhileBehind,
+    KnownNeighbour,
+    UnknownNeighbour,
+}
+
+impl FaultKind {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::CloseWhileOwed,
+        Self::StopWhileOwed,
+        Self::StopWhileBehind,
+        Self::KnownNeighbour,
+        Self::UnknownNeighbour,
+    ];
+
+    pub(crate) fn draw(self, case: &hegel::TestCase) -> QueueFault {
+        let flag = || case.draw(hegel::generators::booleans());
+        match self {
+            Self::CloseWhileOwed => QueueFault::CloseWhileOwed {
+                beside: flag(),
+                again: flag(),
+            },
+            Self::StopWhileOwed => QueueFault::StopWhileOwed {
+                beside: flag(),
+                again: flag(),
+            },
+            Self::StopWhileBehind => QueueFault::StopWhileBehind {
+                hand_back_owed: flag(),
+                next_ended: flag(),
+            },
+            Self::KnownNeighbour | Self::UnknownNeighbour => QueueFault::PartialFeed {
+                pull: flag(),
+                known: matches!(self, Self::KnownNeighbour),
+            },
+        }
+    }
+}
+
 impl QueueFault {
     pub(crate) fn draw(case: &hegel::TestCase) -> Self {
-        use hegel::generators as gs;
-        let beside = case.draw(gs::booleans());
-        let again = case.draw(gs::booleans());
-        case.draw(gs::sampled_from(vec![
-            Self::CloseWhileOwed { beside, again },
-            Self::StopWhileOwed { beside, again },
-            Self::StopWhileBehind {
-                hand_back_owed: case.draw(gs::booleans()),
-                next_ended: case.draw(gs::booleans()),
-            },
-            Self::PartialFeed {
-                pull: beside,
-                known: true,
-            },
-            Self::PartialFeed {
-                pull: beside,
-                known: false,
-            },
-        ]))
+        case.draw(hegel::generators::sampled_from(FaultKind::ALL.to_vec()))
+            .draw(case)
     }
 
     // Use the history's current session. The returned prompts stay in its model.
