@@ -111,6 +111,7 @@ const otherCrates = new Set([
   "switchboard-account-controller",
   "switchboard-account-machines",
   "switchboard-account-store",
+  "switchboard-agent-skill",
   "switchboard-approval-custody",
   "switchboard-approval-holder",
   "switchboard-approval-ports",

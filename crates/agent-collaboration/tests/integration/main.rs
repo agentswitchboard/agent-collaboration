@@ -42,5 +42,6 @@ mod served_schedule_commands;
 mod served_thread_commands;
 mod served_wake_commands;
 mod skill_cli_contract;
+mod skill_command;
 mod whoami_dm_address;
 mod whoami_machine_identity;

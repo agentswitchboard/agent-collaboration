@@ -6,7 +6,6 @@
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     const CLI_NAME: &str = "agent-collaboration";
@@ -47,23 +46,6 @@ mod tests {
         Word,
         /// A flag, a shell variable, a placeholder, or a quoted value.
         Opaque,
-    }
-
-    fn skill_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent-skills/agent-collaboration")
-    }
-
-    fn skill_markdown_files() -> Vec<PathBuf> {
-        let root = skill_root();
-        let mut files = vec![root.join("SKILL.md")];
-        let mut references = std::fs::read_dir(root.join("references"))
-            .unwrap_or_else(|error| panic!("read references: {error}"))
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
-            .collect::<Vec<_>>();
-        references.sort();
-        files.append(&mut references);
-        files
     }
 
     /// Every shell line the skill prints: fenced `sh` blocks plus inline code spans.
@@ -208,17 +190,14 @@ mod tests {
     }
 
     fn skill_invocations() -> Vec<SkillInvocation> {
+        // Every file in every folder of the skill: a test of that crate compares the list.
         let mut invocations = Vec::new();
-        for path in skill_markdown_files() {
-            let contents = std::fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            let file = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("unknown")
-                .to_owned();
-            for (line_number, line) in command_lines(&contents) {
-                if let Some(invocation) = parse_invocation(&file, line_number, &line) {
+        for file in switchboard_agent_skill::SKILLS
+            .iter()
+            .flat_map(|skill| skill.files)
+        {
+            for (line_number, line) in command_lines(file.text) {
+                if let Some(invocation) = parse_invocation(file.path, line_number, &line) {
                     invocations.push(invocation);
                 }
             }

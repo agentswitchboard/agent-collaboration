@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 83] = [
+const LAYER_POLICY: [(&str, &[&str]); 84] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -39,6 +39,8 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
     // The native-only owner of each process's rustls provider: a leaf that only
     // native entrypoints and hosts depend on, never a Worker crate.
     ("switchboard-outbound-tls", &[]),
+    // The texts of the skills and their place in a person's programs. It knows no Router part.
+    ("switchboard-agent-skill", &[]),
     (
         "workspace-model",
         &[
@@ -507,6 +509,7 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
     (
         "agent-collaboration",
         &[
+            "switchboard-agent-skill",
             "agent-session-inventory",
             "agent-session-tui",
             "agent-collaboration-tui",
@@ -555,6 +558,7 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
     (
         "codex-router-host",
         &[
+            "switchboard-agent-skill",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
             workspace_boundaries::HARNESS_BASELINE.0,
@@ -600,6 +604,7 @@ const LAYER_POLICY: [(&str, &[&str]); 83] = [
     (
         "codex-router-cli",
         &[
+            "switchboard-agent-skill",
             // Names the home whose settings the started programs read too.
             workspace_boundaries::HARNESS_SETUP.0,
             "switchboard-account-contracts",
