@@ -536,6 +536,25 @@ impl Case<'_> {
         record.target.session_id = id.as_str().to_string().try_into().unwrap();
         record.resume.requested_mode = Some("auto".into());
         let target = record.target.clone();
+        {
+            use switchboard_session_command_service::CommandAgentPort;
+            let native = switchboard_session_log::SessionLogKey::for_hub_session(
+                &String::from(target.endpoint.service_id.clone()),
+                "codex-local",
+                id.as_str(),
+            );
+            let view = self
+                .adapter
+                .capabilities_for_client(&native, true, true)
+                .await
+                .unwrap();
+            assert!(view.working_directory.is_none());
+            assert_eq!(
+                view.agent_program,
+                switchboard_session_payloads::session_client::AgentProgram::Codex
+            );
+            assert!(self.adapter.working_directory(&native).await.is_none());
+        }
         let start = ConversationCreateRequest {
             operation_id: OperationId::generate(),
             endpoint: target.endpoint.clone(),

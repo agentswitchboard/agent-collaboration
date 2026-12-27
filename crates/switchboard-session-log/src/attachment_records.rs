@@ -21,6 +21,7 @@ pub struct StoredUpload {
     pub encoded_hash: Sha256Hex,
     pub bytes: u64,
     pub expires_at_ms: u64,
+    pub claimed: bool,
 }
 
 pub struct AttachmentBody {

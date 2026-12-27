@@ -30,6 +30,7 @@
     },
     "ActionReason": {
       "enum": [
+        "notOpen",
         "notLoaded",
         "agentCannot",
         "notDriver",
@@ -288,12 +289,14 @@
           "$ref": "#/$defs/AgentLoadState"
         },
         "workingDirectory": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "agentProgram",
-        "workingDirectory",
         "state",
         "current",
         "models",

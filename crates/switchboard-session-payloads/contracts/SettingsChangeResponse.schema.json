@@ -68,6 +68,7 @@
     },
     "SettingReason": {
       "enum": [
+        "notOpen",
         "notOffered",
         "needsApproval",
         "agentRefused",

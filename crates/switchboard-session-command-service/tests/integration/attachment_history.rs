@@ -39,8 +39,21 @@ fn begin_image(rig: &Rig, s: &TestSession) -> BeginStageRequest {
 }
 
 async fn upload(rig: &Rig, s: &TestSession, sender: &VerifiedReadPrincipal) -> AttachmentId {
-    let piece = STANDARD.encode(RAW);
+    upload_bytes(rig, s, sender, RAW).await
+}
+async fn upload_bytes(
+    rig: &Rig,
+    s: &TestSession,
+    sender: &VerifiedReadPrincipal,
+    raw: &[u8],
+) -> AttachmentId {
+    let piece = STANDARD.encode(raw);
     let mut begin = begin_image(rig, s);
+    begin.encoded_len = u64::try_from(piece.len())
+        .expect("size")
+        .try_into()
+        .expect("positive");
+    begin.sha256_hex = sha256_hex(piece.as_bytes());
     let StageResponse::Staging { stage_id, .. } =
         rig.service.begin_stage(sender, begin.clone()).await
     else {
@@ -76,7 +89,7 @@ async fn upload(rig: &Rig, s: &TestSession, sender: &VerifiedReadPrincipal) -> A
     else {
         panic!("finalize {reply:?}")
     };
-    assert_eq!(bytes, 10);
+    assert_eq!(bytes, u64::try_from(raw.len()).expect("file length"));
     assert_eq!(expires_at_ms, rig.now_ms() + 600000);
     assert_eq!(
         rig.service.begin_stage(sender, begin.clone()).await,
@@ -255,25 +268,14 @@ async fn history(branch: u8) {
     rig.close().await;
 }
 
-#[test]
-fn generated_attachment_histories() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let mut counts = std::collections::BTreeMap::new();
-    hegel::Hegel::new(|case| {
-        let branch = case.draw(hegel::generators::integers::<u8>().max_value(6));
-        runtime.block_on(Box::pin(history(branch)));
-        *counts.entry(branch).or_insert(0) += 1;
-    })
-    .settings(hegel::Settings::new().test_cases(28).seed(Some(1382)))
-    .run();
-    eprintln!("attachment history counts {counts:?}");
+#[tokio::test]
+async fn fixed_attachment_histories() {
     for branch in 0..=6 {
-        assert!(counts.get(&branch).is_some_and(|n| *n >= 1));
+        Box::pin(history(branch)).await;
     }
 }
+#[path = "attachment_sequence.rs"]
+mod sequence;
 
 #[tokio::test]
 async fn only_new_authorized_uploads_restore_history() {
@@ -471,6 +473,117 @@ async fn resume_after_restart_restores_and_delivers_the_original_file_once() {
     assert_eq!(image.id, id);
     assert_eq!(STANDARD.decode(&image.encoded).expect("bytes"), RAW);
     assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+        0
+    );
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn immediate_files_survive_only_until_handover_or_restart_after_a_failed_save() {
+    use crate::support::made_up_agent::{CallHold, Placement};
+    for placement in [
+        Placement::Lost,
+        Placement::Refuse(Code::ContentUnsupported),
+        Placement::Place,
+    ] {
+        let rig = Rig::open().await;
+        let w = workspace(1);
+        let s = rig.add_session("lost", Some(&w)).await;
+        let sender = driver(person(1), &w);
+        let id = upload(&rig, &s, &sender).await;
+        let ask = rig.command(&s, &rig.new_request_id(), action(&id, false));
+        rig.agent.answer_next([placement]);
+        let hold = std::sync::Arc::new(CallHold::default());
+        *rig.agent.placement_hold.lock().expect("hold") = Some(hold.clone());
+        let result = {
+            let delivery = rig.ending(&sender, ask);
+            tokio::pin!(delivery);
+            tokio::select! {
+                ()=hold.arrived()=>{},
+                reply=&mut delivery=>panic!("early answer {reply:?}"),
+            }
+            assert_eq!(count_rows(&rig.path,"SELECT COUNT(*) FROM session_attachments WHERE claimed_by_request_id IS NOT NULL").await,1);
+            let lock = if placement == Placement::Lost {
+                None
+            } else {
+                Some(lock_the_file(&rig).await)
+            };
+            hold.release();
+            let answer = delivery.await;
+            if let Some(lock) = lock {
+                unlock_the_file(lock).await;
+            }
+            answer
+        };
+        assert!(
+            matches!(
+                result,
+                End::MayHaveHappened { .. }
+                    | End::Refused {
+                        event_number: None,
+                        ..
+                    }
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+            i64::from(placement != Placement::Lost)
+        );
+        let rig = rig.restart().await;
+        assert_eq!(
+            count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+            0
+        );
+        rig.close().await;
+    }
+}
+
+#[tokio::test]
+async fn uncertain_queue_handover_keeps_bytes_until_explicit_removal() {
+    use crate::support::made_up_agent::Placement;
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let s = rig.add_session("waiting", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    let id = upload(&rig, &s, &sender).await;
+    rig.agent.begin_turn(turn("busy"));
+    let request = rig.new_request_id();
+    let queued = rig
+        .ending(&sender, rig.command(&s, &request, action(&id, true)))
+        .await;
+    assert!(matches!(queued, End::Queued { .. }));
+    rig.agent.answer_next([Placement::Lost]);
+    rig.end_turn(&s).await;
+    let rig = rig.restart().await;
+    let waiting = rig.waiting(&s).await;
+    let [entry] = waiting.as_slice() else {
+        panic!("uncertain queue missing")
+    };
+    assert_eq!(
+        entry.hold_reason,
+        Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+    );
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+        1
+    );
+    let delete = Action::DeleteQueued {
+        target_request_id: request,
+        expected_version: version(entry.version),
+    };
+    let removed = rig
+        .ending(&sender, rig.command(&s, &rig.new_request_id(), delete))
+        .await;
+    assert!(matches!(
+        removed,
+        End::QueueChanged {
+            change: QueueChange::Deleted,
+            ..
+        }
+    ));
     assert_eq!(
         count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
         0

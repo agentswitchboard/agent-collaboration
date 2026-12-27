@@ -294,6 +294,13 @@ impl SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
         }
+        if matches!(
+            request.verb,
+            switchboard_session_calls::StagedVerb::Attachment
+        ) && self.core.agent.is_codex_session(&admitted.log_key)
+        {
+            return command(unrecorded(CommandRefusalCode::ContentUnsupported));
+        }
         if let Err(reason) = self
             .core
             .agent
@@ -328,6 +335,11 @@ impl SessionCommandService {
         ) && let Err(reason) = self.core.prepare_upload(&admitted, &request).await
         {
             return command(unrecorded(reason));
+        }
+        if !self.core.gate.holds(&admitted.fence) {
+            return StageResponse::Command {
+                response: CommandResponse::Refused,
+            };
         }
         match self
             .core

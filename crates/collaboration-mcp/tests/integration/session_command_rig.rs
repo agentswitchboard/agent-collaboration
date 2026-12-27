@@ -70,6 +70,14 @@ impl CommandRig {
         bound_to: Option<u16>,
         saved: Option<switchboard_session_calls::session_client::AgentProgram>,
     ) -> Self {
+        Self::with_saved_state(feed, bound_to, saved, None).await
+    }
+    pub(crate) async fn with_saved_state(
+        feed: ReadTicketFixture,
+        bound_to: Option<u16>,
+        saved: Option<switchboard_session_calls::session_client::AgentProgram>,
+        refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
+    ) -> Self {
         switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let directory = tempfile::tempdir().expect("tempdir");
         let bound_to = bound_to.map(|index| workspace(index).parse().expect("workspace"));
@@ -126,6 +134,7 @@ impl CommandRig {
                         Arc::clone(&central),
                         program,
                         false,
+                        refusal,
                     ),
                 }),
             }),

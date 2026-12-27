@@ -435,7 +435,7 @@ async fn session_client_tools_enforce_version_and_ticket_scope_before_effects() 
     }
     let start = rig.call("session_start_options", &options, &owner).await.2;
     assert_eq!(start["folders"], json!(["/work"]), "{start}");
-    let denied = json!({"readVersion":2,"address":address,"model":"must-never-send","mode":"bypassPermissions"});
+    let denied = json!({"readVersion":2,"address":address,"model":"must-never-send","effort":"high","mode":"bypassPermissions"});
     let refusal = rig.call("session_settings_change", &denied, &owner).await.2;
     assert_eq!(refusal["refused"]["reason"], "needsApproval");
     assert_eq!(refusal["applied"], json!({}));
@@ -465,6 +465,25 @@ async fn settings_load_an_idle_saved_session_but_codex_stays_unloaded() {
         let outcome = rig.call("session_settings_change", &change, &owner).await.2;
         let after = rig.call("session_capabilities", &view, &owner).await.2;
         if program == AgentProgram::Codex {
+            assert!(before.get("workingDirectory").is_none());
+            let files = rig
+                .call(
+                    "session_files_find",
+                    &json!({"address":address,"query":"","limit":10,"kind":"any","readVersion":2}),
+                    &owner,
+                )
+                .await
+                .2;
+            assert_eq!(files, json!({"refused":"folderMissing"}));
+            let begin = image_upload(&rig);
+            let upload = rig
+                .call("session_command_stage_begin", &begin, &owner)
+                .await
+                .2;
+            assert_eq!(
+                upload["response"]["ending"]["reason"], "contentUnsupported",
+                "{upload}"
+            );
             assert_eq!(outcome["refused"]["reason"], "notOffered");
             assert_eq!(outcome["applied"], json!({}));
             assert_eq!(after["state"], "notLoaded");
@@ -513,15 +532,7 @@ async fn an_attachment_through_the_ticket_listener_is_private_and_reusable_until
     ))];
     let call = async |tool: &str, args: &Value| rig.call(tool, args, &owner).await.2;
     let piece = "iVBORw0KGgo=";
-    let mut begin = begin_stage(&rig, 0xa114);
-    begin["verb"] = json!({"kind":"attachment"});
-    begin["mediaType"] = json!("image/png");
-    begin["isText"] = json!(false);
-    begin["name"] = json!("shot.png");
-    begin["encodedLen"] = json!(piece.len());
-    begin["sha256Hex"] = json!(switchboard_session_command_service::sha256_hex(
-        piece.as_bytes()
-    ));
+    let begin = image_upload(&rig);
     let mut invalid = begin.clone();
     invalid["readVersion"] = json!(1);
     assert_ne!(
@@ -543,6 +554,22 @@ async fn an_attachment_through_the_ticket_listener_is_private_and_reusable_until
         "staging"
     );
     append["piece"] = json!(piece);
+    for (tool, mut old) in [
+        ("session_command_stage_append", append.clone()),
+        (
+            "session_command_stage_finalize",
+            finalize_stage(&rig, stage),
+        ),
+        ("session_command_stage_cancel", cancel_stage(&rig, stage)),
+    ] {
+        old["readVersion"] = json!(1);
+        let answer = call(tool, &old).await;
+        assert!(
+            answer == json!({"kind":"refused"})
+                || answer == json!({"kind":"command","response":{"kind":"refused"}}),
+            "{tool} {answer}"
+        );
+    }
     assert_eq!(
         call("session_command_stage_append", &append).await["receivedBytes"],
         piece.len()
@@ -572,10 +599,181 @@ async fn an_attachment_through_the_ticket_listener_is_private_and_reusable_until
     )
     .await;
     assert_eq!(queued["ending"]["kind"], "queued", "{queued}");
+    let mut old_status = status(&rig, 0xa115);
+    old_status["readVersion"] = json!(1);
+    let result = call("session_command_status", &old_status).await;
+    assert_eq!(result["outcome"]["standing"], "queued", "{result}");
+    assert!(result["outcome"].get("waitingReason").is_none());
+    assert!(!result.to_string().contains(id));
     let mut reuse = rename(&rig, 0xa116, "unused");
     reuse["action"] = json!({"kind":"queuePrompt","parts":[{"kind":"attachment","attachmentId":id}],"settings":{}});
     assert_eq!(
         call("session_command_submit", &reuse).await["ending"]["reason"],
         "contentUnsupported"
     );
+}
+
+fn image_upload(rig: &CommandRig) -> Value {
+    let piece = "iVBORw0KGgo=";
+    let mut begin = begin_stage(rig, 0xa114);
+    begin["verb"] = json!({"kind":"attachment"});
+    begin["mediaType"] = json!("image/png");
+    begin["isText"] = json!(false);
+    begin["name"] = json!("shot.png");
+    begin["encodedLen"] = json!(piece.len());
+    begin["sha256Hex"] = json!(switchboard_session_command_service::sha256_hex(
+        piece.as_bytes()
+    ));
+    begin
+}
+
+#[tokio::test]
+async fn revoked_tickets_release_no_client_reply() {
+    use crate::read_ticket_fixture::workspace;
+    for tool in [
+        "session_capabilities",
+        "session_start_options",
+        "session_settings_change",
+        "session_files_find",
+    ] {
+        let rig = CommandRig::open(ReadTicketFixture::synced(1), Some(1)).await;
+        let owner = [ticket(&ReadTicketFixture::ticket_granting(
+            OWNER,
+            1,
+            WorkspacePermissions::ReadWrite,
+        ))];
+        let address = rig.session.address();
+        let args = match tool {
+            "session_start_options" => json!({"workspaceId":workspace(1),"readVersion":2}),
+            "session_files_find" => {
+                json!({"address":address,"kind":"any","query":"a","limit":50,"readVersion":2})
+            }
+            "session_settings_change" => {
+                json!({"address":address,"model":"second","readVersion":2})
+            }
+            _ => json!({"address":address,"readVersion":2}),
+        };
+        let gate = rig.feed.gate.gate().clone();
+        let held = gate.release_hold().hold().await;
+        let request = rig.tool_request(tool, &args, &owner);
+        let mut result =
+            tokio::spawn(
+                async move { crate::session_command_rig::answer(request.send().await).await },
+            );
+        tokio::select! {
+            ()=gate.release_hold().until_waiting(1)=>{},
+            _=&mut result=>panic!("{tool} bypassed the release gate"),
+        }
+        gate.advance_allowance_generation(&workspace(1).parse().expect("workspace"), 2);
+        drop(held);
+        assert_eq!(
+            result.await.expect("join").2,
+            json!({"kind":"refused"}),
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn revocation_between_model_and_effort_stops_the_next_effect() {
+    let rig = CommandRig::open(ReadTicketFixture::synced(1), Some(1)).await;
+    let owner = [ticket(&ReadTicketFixture::ticket_granting(
+        OWNER,
+        1,
+        WorkspacePermissions::ReadWrite,
+    ))];
+    let args = json!({"address":rig.session.address(),"model":"revoke","effort":"must-never-send","readVersion":2});
+    let reply = rig.call("session_settings_change", &args, &owner).await.2;
+    assert_eq!(reply, json!({"kind":"refused"}));
+}
+
+#[tokio::test]
+async fn revocation_between_begin_and_finalize_never_stores_the_file() {
+    use crate::read_ticket_fixture::workspace;
+    let rig = CommandRig::open(ReadTicketFixture::synced(1), Some(1)).await;
+    let owner = [ticket(&ReadTicketFixture::ticket_granting(
+        OWNER,
+        1,
+        WorkspacePermissions::ReadWrite,
+    ))];
+    let stage = rig
+        .call("session_command_stage_begin", &image_upload(&rig), &owner)
+        .await
+        .2;
+    let id = stage["stageId"].as_str().expect("stage");
+    let mut append = append_piece(&rig, id);
+    append["piece"] = json!("iVBORw0KGgo=");
+    assert_eq!(
+        rig.call("session_command_stage_append", &append, &owner)
+            .await
+            .2["receivedBytes"],
+        12
+    );
+    rig.feed
+        .gate
+        .gate()
+        .advance_allowance_generation(&workspace(1).parse().expect("workspace"), 2);
+    assert_eq!(
+        rig.call(
+            "session_command_stage_finalize",
+            &finalize_stage(&rig, id),
+            &owner
+        )
+        .await
+        .2,
+        json!({"kind":"refused"})
+    );
+    use sqlx::Connection as _;
+    let mut db = sqlx::SqliteConnection::connect(&format!("sqlite://{}", rig.log_path().display()))
+        .await
+        .expect("reader");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM session_attachments")
+        .fetch_one(&mut db)
+        .await
+        .expect("read");
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn saved_state_refusal_prevents_settings_and_uploads_from_restoring_sessions() {
+    use switchboard_session_payloads::{CommandRefusalCode as Code, session_client::AgentProgram};
+    for refusal in [
+        Code::SessionClosed,
+        Code::SessionArchived,
+        Code::SessionEnded,
+    ] {
+        let rig = CommandRig::with_saved_state(
+            ReadTicketFixture::synced(1),
+            Some(1),
+            Some(AgentProgram::Claude),
+            Some(refusal),
+        )
+        .await;
+        let owner = [ticket(&ReadTicketFixture::ticket_granting(
+            OWNER,
+            1,
+            WorkspacePermissions::ReadWrite,
+        ))];
+        let call = async |name: &str, args: Value| rig.call(name, &args, &owner).await.2;
+        let address = rig.session.address();
+        let answer = call(
+            "session_settings_change",
+            json!({"address":address,"readVersion":2,"model":"never"}),
+        )
+        .await;
+        assert_eq!(answer["refused"]["reason"], "notOpen");
+        let upload = call("session_command_stage_begin", image_upload(&rig)).await;
+        assert_eq!(upload["response"]["ending"]["reason"], json!(refusal));
+        let view = call(
+            "session_capabilities",
+            json!({"address":address,"readVersion":2}),
+        )
+        .await;
+        assert_eq!(view["state"], "notLoaded");
+        for op in ["changeSettings", "attach", "compact"] {
+            assert_eq!(view["can"][op]["no"], "notOpen");
+        }
+        assert_eq!(view["can"]["findFiles"]["yes"], true);
+        assert_eq!(view["can"]["fork"]["yes"], true);
+    }
 }

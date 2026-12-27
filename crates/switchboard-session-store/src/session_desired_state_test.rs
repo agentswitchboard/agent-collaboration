@@ -127,6 +127,15 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
       FROM ids CROSS JOIN provider_session_records WHERE target_session_id='target'")
       .bind(count).execute(&mut store.connection).await.unwrap();
     assert_eq!(seeded.rows_affected(), u64::try_from(count).unwrap());
+    let mut folder_targets = Vec::new();
+    for i in 0..200 {
+        let mut distinct = record.clone();
+        distinct.target.session_id = format!("folder-{i}").try_into().unwrap();
+        distinct.target.endpoint.endpoint_id = "cursor-local".to_owned().try_into().unwrap();
+        distinct.working_directory = format!("/fixture/{i}").try_into().unwrap();
+        store.record_session(&distinct).await.unwrap();
+        folder_targets.push(distinct.target);
+    }
     assert_plans(&mut store).await;
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
@@ -197,9 +206,9 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
     let exact_miss = measured();
     assert!(store.session_record(&unknown).await.unwrap().is_none());
     let folder_miss = measured();
-    for _ in 0..200 {
-        let row = store.session_record(&target).await.unwrap().unwrap();
-        assert_eq!(String::from(row.working_directory), "/fixture");
+    for (i, distinct) in folder_targets.iter().enumerate() {
+        let row = store.session_record(distinct).await.unwrap().unwrap();
+        assert_eq!(String::from(row.working_directory), format!("/fixture/{i}"));
     }
     let folder_page = measured();
     assert!(

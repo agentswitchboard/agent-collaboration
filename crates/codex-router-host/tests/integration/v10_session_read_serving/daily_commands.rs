@@ -326,7 +326,7 @@ async fn client_choices_on_the_owner_ticket_and_settings_load_the_fork() {
     );
     let refusal = call(
         "session_settings_change",
-        json!({"readVersion":2,"address":address,"model":"never","mode":"bypassPermissions"}),
+        json!({"readVersion":2,"address":address,"model":"never","effort":"high","mode":"bypassPermissions"}),
     )
     .await;
     assert_eq!(refusal["refused"]["reason"], "needsApproval");
@@ -543,4 +543,142 @@ async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, col
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["data"], "iVBORw0KGgo=");
     assert_eq!(blocks[2]["resource"]["blob"], "JVBERi0=");
+}
+
+#[tokio::test]
+async fn client_catalogue_changes_refusals_and_closed_state_cross_the_acp_wire() {
+    use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
+    use serde_json::json;
+    let mut stack = V10Stack::start_client_offers().await;
+    let target = super::live_session::create_for_endpoint(
+        &stack.supervisor(),
+        &stack.session,
+        stack.work_directory(),
+        stack.owner(),
+        "019f0000-0000-7000-8000-00000000df61",
+        None,
+        "cursor-local",
+    )
+    .await;
+    let session = String::from(target.session_id.clone());
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    stack.reader = super::read_client::DirectReader::unix_socket(
+        &stack.work_directory().join("c/control.sock"),
+    );
+    stack.inspect_when_ready(&ticket).await;
+    let address = stack.address_of(&session);
+    let call = async |tool: &str, args: Value| {
+        stack
+            .reader
+            .call(tool, &args, Some(&ticket))
+            .await
+            .unwrap()
+            .structured()
+    };
+    let inspect = json!({"address":address,"readVersion":2});
+    let options = json!({"workspaceId":SESSION_WORKSPACE,"readVersion":2});
+    let models = |v: &Value| {
+        v["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agentProgram"] == "cursor")
+            .unwrap()["models"]
+            .clone()
+    };
+    let initial = call("session_start_options", options.clone()).await;
+    assert_eq!(models(&initial).as_array().unwrap().len(), 2);
+    prompt(
+        &stack,
+        &target,
+        "019f0000-0000-7000-8000-00000000df62",
+        "refresh client catalogue",
+    )
+    .await;
+    let live = call("session_capabilities", inspect.clone()).await;
+    let updated = call("session_start_options", options.clone()).await;
+    assert_eq!(live["models"][2]["id"], "redirect", "{live}");
+    assert_eq!(models(&updated), live["models"]);
+    for (changes, field, actual) in [
+        (
+            json!({"model":"redirect","effort":"high","mode":"plan"}),
+            "model",
+            "new",
+        ),
+        (json!({"effort":"high","mode":"plan"}), "effort", "low"),
+        (json!({"mode":"plan"}), "mode", "ask"),
+    ] {
+        let mut args = inspect.clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        let refused = call("session_settings_change", args).await;
+        assert_eq!(refused["refused"]["reason"], "agentRefused", "{refused}");
+        assert_eq!(refused["refused"]["setting"], field);
+        assert_eq!(refused["applied"], json!({}));
+        assert_eq!(refused["current"][field], actual, "{refused}");
+    }
+    let accepted = call(
+        "session_settings_change",
+        json!({"address":address,"readVersion":2,"model":"old"}),
+    )
+    .await;
+    assert_eq!(accepted["applied"]["model"], "old", "{accepted}");
+    for (action, expected) in [
+        (Action::CloseSession, "closed"),
+        (Action::ArchiveSession, "archived"),
+    ] {
+        let answer = submit(
+            &stack,
+            &ticket,
+            &session,
+            if expected == "closed" { 67 } else { 68 },
+            action,
+        )
+        .await;
+        assert_eq!(answer["kind"], expected, "{answer}");
+        let view = call("session_capabilities", inspect.clone()).await;
+        for op in ["changeSettings", "compact", "attach"] {
+            assert_eq!(view["can"][op]["no"], "notOpen", "{view}");
+        }
+        assert_eq!(view["can"]["findFiles"]["yes"], true);
+        let changed = call(
+            "session_settings_change",
+            json!({"address":address,"readVersion":2,"model":"new"}),
+        )
+        .await;
+        assert_eq!(changed["refused"]["reason"], "notOpen", "{changed}");
+        assert_eq!(
+            call("session_capabilities", inspect.clone()).await["state"],
+            "notLoaded"
+        );
+        let last = call("session_start_options", options.clone()).await;
+        assert_eq!(models(&last)[2]["id"], "redirect");
+    }
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn legacy_mode_success_after_a_confirmed_mode_does_not_keep_the_old_value() {
+    use serde_json::json;
+    let (mut stack, ticket, session) = Box::pin(live()).await;
+    let address = stack.address_of(&session);
+    let change = async |mode: &str| {
+        stack
+            .reader
+            .call(
+                "session_settings_change",
+                &json!({"address":address,"readVersion":2,"mode":mode}),
+                Some(&ticket),
+            )
+            .await
+            .unwrap()
+            .structured()
+    };
+    let first = change("plan").await;
+    assert_eq!(first["applied"]["mode"], "plan", "{first}");
+    let second = change("acceptEdits").await;
+    assert_eq!(second["applied"]["mode"], "acceptEdits", "{second}");
+    assert_ne!(second["current"]["mode"], "plan");
+    stack.stop().await;
 }

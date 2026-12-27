@@ -186,14 +186,23 @@ impl HostSessionCommandAdapter {
 use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
 use switchboard_harness_controller::session_authority::RegistrationDisposition;
 
+fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
+    session
+        .hub_session()
+        .and_then(|(_, endpoint, _)| {
+            collaboration_protocol::ProviderKind::from_canonical_endpoint_id(endpoint)
+        })
+        .is_none_or(|kind| collaboration_contracts::is_full_access_mode(kind, mode))
+}
+
 impl CommandAgentPort for HostSessionCommandAdapter {
-    fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
+    fn is_codex_session(&self, session: &SessionLogKey) -> bool {
         session
             .hub_session()
-            .and_then(|(_, endpoint, _)| {
-                collaboration_protocol::ProviderKind::from_canonical_endpoint_id(endpoint)
-            })
-            .is_some_and(|kind| collaboration_contracts::is_full_access_mode(kind, mode))
+            .is_some_and(|(_, endpoint, _)| endpoint == "codex-local")
+    }
+    fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
+        mode_needs_approval(session, mode)
     }
 
     fn change_setting<'a>(
@@ -275,7 +284,11 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     {
         Box::pin(async move {
             let target = provider_session(session)?;
-            let record = self.store.session_record(&target).await.ok()??;
+            let Some(record) = self.store.session_record(&target).await.ok()? else {
+                return self
+                    .is_codex_session(session)
+                    .then(switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor::native_codex_capabilities);
+            };
             self.supervisor
                 .client_capabilities(record, driver, owner)
                 .await
@@ -593,3 +606,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
 mod central;
 #[path = "saved_session_control.rs"]
 mod saved_session_control;
+
+#[cfg(test)]
+#[path = "mode_preflight_test.rs"]
+mod tests;

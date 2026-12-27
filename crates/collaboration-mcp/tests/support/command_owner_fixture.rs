@@ -21,6 +21,8 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 
 /// The agent behind the session: a turn is always running.
 struct AgentWithRunningTurn {
+    refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
+    gate: Arc<switchboard_session_read_service::RevocationGate>,
     program: switchboard_session_calls::session_client::AgentProgram,
     loaded: std::sync::atomic::AtomicBool,
 }
@@ -60,6 +62,9 @@ impl CommandAgentPort for AgentWithRunningTurn {
         person.as_str() == crate::read_ticket_fixture::OWNER
     }
 
+    fn is_codex_session(&self, _: &SessionLogKey) -> bool {
+        self.program == switchboard_session_payloads::session_client::AgentProgram::Codex
+    }
     fn needs_approval(&self, _: &SessionLogKey, mode: &str) -> bool {
         mode == "bypassPermissions"
     }
@@ -84,7 +89,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
             Some(SessionCapabilities {
                 agent_program: self.program,
                 agent_version: None,
-                working_directory: "/work".into(),
+                working_directory: (self.program != AgentProgram::Codex).then(|| "/work".into()),
                 state: if self.loaded.load(std::sync::atomic::Ordering::Acquire) {
                     AgentLoadState::Loaded
                 } else {
@@ -117,7 +122,10 @@ impl CommandAgentPort for AgentWithRunningTurn {
     }
 
     fn working_directory<'a>(&'a self, _: &'a SessionLogKey) -> PortCall<'a, Option<String>> {
-        Box::pin(async { Some("/work".to_owned()) })
+        Box::pin(async move {
+            (self.program != switchboard_session_calls::session_client::AgentProgram::Codex)
+                .then(|| "/work".to_owned())
+        })
     }
 
     fn change_setting<'a>(
@@ -138,7 +146,16 @@ impl CommandAgentPort for AgentWithRunningTurn {
         Box::pin(async move {
             match setting {
                 ClientSetting::Model => {
-                    assert_eq!(value, "second");
+                    if value == "revoke" {
+                        self.gate.advance_allowance_generation(
+                            &crate::read_ticket_fixture::workspace(1)
+                                .parse()
+                                .expect("workspace"),
+                            2,
+                        );
+                    } else {
+                        assert_eq!(value, "second");
+                    }
                     Ok(SessionChoices {
                         model: Some(value),
                         ..Default::default()
@@ -199,6 +216,9 @@ impl CommandAgentPort for AgentWithRunningTurn {
             switchboard_session_payloads::CommandRefusalCode,
         >,
     > {
+        if let Some(reason) = self.refusal {
+            return Box::pin(std::future::ready(Err(reason)));
+        }
         Box::pin(std::future::ready(Ok((
             switchboard_session_command_service::SavedAdmission::Allowed,
             0,
@@ -326,6 +346,7 @@ pub(crate) fn command_owner(
         central,
         switchboard_session_calls::session_client::AgentProgram::Claude,
         true,
+        None,
     )
 }
 
@@ -335,12 +356,15 @@ pub(crate) fn command_owner_for(
     central: Arc<CentralTitles>,
     program: switchboard_session_calls::session_client::AgentProgram,
     loaded: bool,
+    refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
 ) -> SessionCommandService {
     SessionCommandService::new(CommandServiceParts {
         writer: session.writer(),
         directory: session.directory(),
         gate: Arc::clone(feed.gate.gate()),
         agent: Arc::new(AgentWithRunningTurn {
+            refusal,
+            gate: Arc::clone(feed.gate.gate()),
             program,
             loaded: std::sync::atomic::AtomicBool::new(loaded),
         }),

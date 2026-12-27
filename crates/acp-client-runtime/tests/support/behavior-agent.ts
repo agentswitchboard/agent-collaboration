@@ -163,6 +163,8 @@ function savePrimaryEnterState(): void {
       }),
     );
 }
+let updatedCatalogue = false;
+let clientMode = "agent";
 function settingsOptions(): unknown[] {
   return [
     {
@@ -171,9 +173,12 @@ function settingsOptions(): unknown[] {
       category: "model",
       type: "select",
       currentValue: currentModel,
-      options: (compactCase === "model-catalog" ? ["old", "new", "rejected"] : ["old", "new"]).map(
-        (value) => ({ value, name: value }),
-      ),
+      options: (clientOffers && updatedCatalogue
+        ? ["old", "new", "redirect"]
+        : compactCase === "model-catalog"
+          ? ["old", "new", "rejected"]
+          : ["old", "new"]
+      ).map((value) => ({ value, name: value })),
     },
     {
       id: "effort",
@@ -183,7 +188,7 @@ function settingsOptions(): unknown[] {
       currentValue: currentEffort,
       options: (compactCase === "primary-enter-select" && currentModel === "new"
         ? ["low"]
-        : primaryEnter || currentModel === "new"
+        : primaryEnter || currentModel === "new" || (clientOffers && updatedCatalogue)
           ? ["low", "high"]
           : ["low"]
       ).map((value) => ({
@@ -191,6 +196,18 @@ function settingsOptions(): unknown[] {
         name: value,
       })),
     },
+    ...(clientOffers
+      ? [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            type: "select",
+            currentValue: clientMode,
+            options: ["agent", "ask", "plan"].map((value) => ({ value, name: value })),
+          },
+        ]
+      : []),
   ];
 }
 function queueReleasePoolContention(): void {
@@ -427,7 +444,9 @@ for (;;) {
     publishOffers(sessionId);
   } else if (
     request.method === "session/set_config_option" &&
-    (["settings", "model-catalog", "held-model-catalog"].includes(compactCase) || primaryEnter)
+    (clientOffers ||
+      ["settings", "model-catalog", "held-model-catalog"].includes(compactCase) ||
+      primaryEnter)
   ) {
     if (!lifecycleProfile) appendFileSync(receipt, `${JSON.stringify(request)}\n`);
     const configId = field(params, "configId");
@@ -440,7 +459,14 @@ for (;;) {
       });
       continue;
     }
-    if (configId === "model" && (value === "old" || value === "new")) {
+    if (clientOffers && configId === "mode" && typeof value === "string") {
+      clientMode = value === "plan" ? "ask" : value;
+    } else if (clientOffers && configId === "model" && value === "redirect") {
+      currentModel = "new";
+      currentEffort = "low";
+    } else if (clientOffers && configId === "effort" && value === "high") {
+      currentEffort = "low";
+    } else if (configId === "model" && (value === "old" || value === "new")) {
       currentModel = value;
       restoreSavedModelEffort(value);
     } else if (
@@ -461,6 +487,13 @@ for (;;) {
     const prompt = field(params, "prompt");
     const first: unknown = Array.isArray(prompt) ? prompt[0] : undefined;
     const text = field(first, "text");
+    if (clientOffers && text === "refresh client catalogue") {
+      updatedCatalogue = true;
+      publishUpdate(
+        { sessionUpdate: "config_option_update", configOptions: settingsOptions() },
+        sessionId,
+      );
+    }
     if (dailyCommands && text === "verify the attached pair") {
       appendFileSync(receipt, JSON.stringify({ method: "fixture/file-prompt", prompt }) + "\n");
     }

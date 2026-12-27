@@ -93,17 +93,19 @@ impl CommandCore {
             Err(_) => return Some(Err(Code::RecordingBehind)),
             Ok(Some(row)) => {
                 return Some(
-                    if row.sender == a.person
-                        && row.encoded_len == m.encoded_len.get()
-                        && row.encoded_hash == m.sha256_hex
+                    if row.sender != a.person
+                        || row.encoded_len != m.encoded_len.get()
+                        || row.encoded_hash != m.sha256_hex
                     {
+                        Err(Code::RequestIdConflict)
+                    } else if !row.claimed && row.expires_at_ms <= self.now_ms() {
+                        Err(Code::RequestExpired)
+                    } else {
                         Ok(StageResponse::AttachmentStored {
                             attachment_id: row.id,
                             bytes: row.bytes,
                             expires_at_ms: row.expires_at_ms,
                         })
-                    } else {
-                        Err(Code::RequestIdConflict)
                     },
                 );
             }

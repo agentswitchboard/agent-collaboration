@@ -15,6 +15,14 @@ use switchboard_session_calls::{
 use switchboard_session_ports::{GuardedReply, VerifiedReadPrincipal};
 use switchboard_session_read_service::{GateBarrier, ReleaseFence, authorize_session_for};
 
+fn not_open(reason: switchboard_session_payloads::CommandRefusalCode) -> bool {
+    use switchboard_session_payloads::CommandRefusalCode as Code;
+    matches!(
+        reason,
+        Code::SessionClosed | Code::SessionArchived | Code::SessionEnded
+    )
+}
+
 fn refused<T>() -> ClientReply<T> {
     ClientReply::End(ClientEnding::Refused)
 }
@@ -69,10 +77,24 @@ impl SessionCommandService {
         )
         .is_some();
         let owner = core.agent.owns_machine(&admitted.person);
-        let answer = core
+        let mut answer = core
             .agent
             .capabilities_for_client(&admitted.log_key, driver, owner)
             .await;
+        if let Some(view) = &mut answer
+            && view.working_directory.is_some()
+            && core
+                .agent
+                .check_saved_state(&admitted.log_key, crate::SavedSessionCommand::Prompt)
+                .await
+                .is_err_and(not_open)
+        {
+            use switchboard_session_payloads::session_client::{ActionAvailability, ActionReason};
+            let closed = ActionAvailability::No(ActionReason::NotOpen);
+            view.can.change_settings = closed;
+            view.can.attach = closed;
+            view.can.compact = closed;
+        }
         self.client_reply(admitted.fence, answer)
     }
 }
@@ -159,10 +181,42 @@ impl SessionCommandService {
             current: view.current,
             refused: None,
         };
-        if request
-            .mode
-            .as_deref()
-            .is_some_and(|mode| core.agent.needs_approval(key, mode))
+        let first = if request.model.is_some() {
+            ClientSetting::Model
+        } else if request.effort.is_some() {
+            ClientSetting::Effort
+        } else {
+            ClientSetting::Mode
+        };
+        if view.agent_program == AgentProgram::Codex && view.working_directory.is_none() {
+            result.refused = Some(SettingRefusal {
+                setting: first,
+                reason: SettingReason::NotOffered,
+                detail: "The Router has no catalogue for Codex.".into(),
+            });
+        } else if let Err(reason) = core
+            .agent
+            .check_saved_state(key, crate::SavedSessionCommand::Prompt)
+            .await
+        {
+            result.refused = Some(if not_open(reason) {
+                SettingRefusal {
+                    setting: first,
+                    reason: SettingReason::NotOpen,
+                    detail: "This session is not open.".into(),
+                }
+            } else {
+                SettingRefusal {
+                    setting: first,
+                    reason: SettingReason::NotKnown,
+                    detail: "Could not read this session's saved state.".into(),
+                }
+            });
+        } else if view.agent_program != AgentProgram::Codex
+            && request
+                .mode
+                .as_deref()
+                .is_some_and(|mode| core.agent.needs_approval(key, mode))
         {
             result.refused = Some(SettingRefusal {
                 setting: ClientSetting::Mode,

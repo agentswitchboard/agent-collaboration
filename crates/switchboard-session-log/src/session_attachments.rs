@@ -10,9 +10,34 @@ use workspace_ids::PersonId;
 
 pub const LIFETIME_MS: i64 = 600_000;
 const SESSION_MAX: i64 = 128 * 1024 * 1024;
-pub(crate) async fn sweep_expired(db: &mut SqliteConnection, now: i64) -> Result<(), Error> {
-    sqlx::query("DELETE FROM session_attachments WHERE expires_at_ms <= ? AND claimed_by_request_id IS NULL")
-        .bind(now).execute(db).await.map_err(Error::from_sqlx)?;
+const PRUNE_EXPIRED: &str = "DELETE FROM session_attachments WHERE rowid IN (
+    SELECT rowid FROM session_attachments INDEXED BY session_attachment_expiry
+    WHERE expires_at_ms <= ? AND claimed_by_request_id IS NULL ORDER BY expires_at_ms LIMIT 64)";
+const AT_CAPACITY: &str =
+    "SELECT 1 FROM session_attachments WHERE session_log_id=? LIMIT 1 OFFSET 255";
+const RELEASE_CLAIM: &str =
+    "DELETE FROM session_attachments WHERE session_log_id=? AND claimed_by_request_id=?";
+
+pub(crate) async fn sweep_expired(db: &mut SqliteConnection, now: i64) -> Result<u64, Error> {
+    Ok(sqlx::query(PRUNE_EXPIRED)
+        .bind(now)
+        .execute(db)
+        .await
+        .map_err(Error::from_sqlx)?
+        .rows_affected())
+}
+
+pub(crate) async fn release_claim(
+    db: &mut SqliteConnection,
+    session: &str,
+    request: &str,
+) -> Result<(), Error> {
+    sqlx::query(RELEASE_CLAIM)
+        .bind(session)
+        .bind(request)
+        .execute(db)
+        .await
+        .map_err(Error::from_sqlx)?;
     Ok(())
 }
 
@@ -25,7 +50,7 @@ impl SessionLogStore {
     ) -> Result<Option<StoredUpload>, Error> {
         let db = self.connection.get().await?;
         sweep_expired(db, now).await?;
-        let row=sqlx::query("SELECT attachment_id,sender_person_id,encoded_len,encoded_sha256,raw_bytes,COALESCE(expires_at_ms,created_at+?) AS expiry FROM session_attachments WHERE session_log_id=? AND upload_request_id=?")
+        let row=sqlx::query("SELECT attachment_id,sender_person_id,encoded_len,encoded_sha256,raw_bytes,expires_at_ms IS NULL AS claimed,COALESCE(expires_at_ms,created_at+?) AS expiry FROM session_attachments WHERE session_log_id=? AND upload_request_id=?")
             .bind(LIFETIME_MS).bind(session).bind(request).fetch_optional(db).await.map_err(Error::from_sqlx)?;
         row.map(|r| {
             let text = |field| r.try_get::<String, _>(field).map_err(Error::from_sqlx);
@@ -46,6 +71,7 @@ impl SessionLogStore {
                     .map_err(|_| Error::InvalidRow("encoded_sha256"))?,
                 bytes: number("raw_bytes")?,
                 expires_at_ms: number("expiry")?,
+                claimed: r.try_get("claimed").map_err(Error::from_sqlx)?,
             })
         })
         .transpose()
@@ -63,7 +89,17 @@ impl SessionLogStore {
         let mut tx = sqlx::Connection::begin_with(self.connection.get().await?, "BEGIN IMMEDIATE")
             .await
             .map_err(Error::from_sqlx)?;
-        sweep_expired(&mut tx, now).await?;
+        // Begin has already spent this upload's single expiry batch. The
+        // indexed 256th row includes claims and bounds the following sum.
+        if sqlx::query_scalar::<_, i64>(AT_CAPACITY)
+            .bind(session)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(Error::from_sqlx)?
+            .is_some()
+        {
+            return Ok(None);
+        }
         let total: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(raw_bytes),0) FROM session_attachments WHERE session_log_id=?",
         )
@@ -86,6 +122,7 @@ impl SessionLogStore {
             encoded_hash: input.encoded_hash,
             bytes: size.unsigned_abs(),
             expires_at_ms: expiry.unsigned_abs(),
+            claimed: false,
         }))
     }
 
@@ -178,17 +215,19 @@ pub(crate) async fn project_command(
         } => target_request_id.as_str(),
         _ => return Ok(()),
     };
-    sqlx::query(
-        "DELETE FROM session_attachments WHERE session_log_id=? AND claimed_by_request_id=?",
-    )
-    .bind(session)
-    .bind(release)
-    .execute(db)
-    .await
-    .map_err(Error::from_sqlx)?;
-    Ok(())
+    release_claim(db, session, release).await
 }
 impl SessionLogStore {
+    pub async fn release_immediate_files(
+        &mut self,
+        key: &crate::SessionLogKey,
+        request: &str,
+    ) -> Result<(), Error> {
+        if let Some(head) = self.head(key).await? {
+            release_claim(self.connection.get().await?, &head.session_log_id, request).await?;
+        }
+        Ok(())
+    }
     pub async fn release_ended_files(&mut self, key: &crate::SessionLogKey) -> Result<(), Error> {
         sqlx::query("DELETE FROM session_attachments WHERE session_log_id=(SELECT session_log_id FROM session_headers WHERE session_key=?) AND claimed_by_request_id IS NOT NULL")
         .bind(key.as_str()).execute(self.connection.get().await?).await.map_err(Error::from_sqlx)?;

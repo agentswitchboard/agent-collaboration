@@ -15,7 +15,7 @@ wire_string_enum! {
 }
 wire_string_enum! {
     #[derive(Copy)]
-    pub enum ActionReason { NotLoaded, AgentCannot, NotDriver, NotOwner, NoCatalogue }
+    pub enum ActionReason { NotOpen, NotLoaded, AgentCannot, NotDriver, NotOwner, NoCatalogue }
 }
 
 #[derive(
@@ -122,7 +122,8 @@ wire_object! {
         pub agent_program: AgentProgram,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub agent_version: Option<String>,
-        pub working_directory: String,
+        #[serde(skip_serializing_if="Option::is_none")]
+        pub working_directory: Option<String>,
         pub state: AgentLoadState,
         pub current: SessionChoices,
         pub models: Vec<AgentModel>,
@@ -171,7 +172,7 @@ wire_string_enum! {
 }
 wire_string_enum! {
     #[derive(Copy)]
-    pub enum SettingReason { NotOffered, NeedsApproval, AgentRefused, TurnRunning, NotKnown }
+    pub enum SettingReason { NotOpen, NotOffered, NeedsApproval, AgentRefused, TurnRunning, NotKnown }
 }
 wire_object! {
     pub struct SettingRefusal {

@@ -193,12 +193,13 @@ impl FolderSearch<'_> {
                 .collect::<Vec<_>>();
             for folder in parents.into_iter().rev() {
                 if ignored(&rules, folder, true) {
-                    return;
+                    rules = Arc::default();
+                    break;
                 }
                 self.extend_rules(folder, &mut rules);
             }
             if ignored(&rules, self.root, true) {
-                return;
+                rules = Arc::default();
             }
         }
         self.pending.push_back(PendingFolder {
@@ -233,6 +234,14 @@ impl FolderSearch<'_> {
             depth,
             mut rules,
         } = folder;
+        // A queued directory or an ancestor may have become a link. The short
+        // check-to-read race remains accepted for owner-only name discovery.
+        if !path.starts_with(self.root)
+            || path.canonicalize().as_deref().ok() != Some(path.as_path())
+        {
+            self.truncated = true;
+            return;
+        }
         let Ok(children) = fs::read_dir(&path) else {
             self.truncated = true;
             return;

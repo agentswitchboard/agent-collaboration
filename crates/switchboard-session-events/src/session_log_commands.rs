@@ -16,6 +16,19 @@ use crate::recording_health::{RecordingBehindReason, RecordingHealth};
 use switchboard_session_log::attachment_records::{AttachmentBody, StoredUpload, Upload};
 
 impl SessionLogWriter {
+    pub async fn release_immediate_files(
+        &self,
+        key: &SessionLogKey,
+        request: &str,
+    ) -> Result<(), SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .release_immediate_files(key, request)
+            .await?)
+    }
     pub async fn release_ended_files(
         &self,
         key: &SessionLogKey,

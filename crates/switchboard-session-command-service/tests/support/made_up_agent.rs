@@ -98,6 +98,7 @@ struct AgentScript {
 pub struct MadeUpAgent {
     pub daily: Arc<DailyCommands>,
     pub fork_hold: Mutex<Option<Arc<CallHold>>>,
+    pub placement_hold: Mutex<Option<Arc<CallHold>>>,
     pub restore_hold: Mutex<Option<Arc<CallHold>>>,
     script: Mutex<AgentScript>,
     /// A hold the next live-state read waits on, so the command making it stays in flight
@@ -156,6 +157,7 @@ impl MadeUpAgent {
             }),
             next_live_state_hold: Mutex::new(None),
             fork_hold: Mutex::default(),
+            placement_hold: Mutex::new(None),
             restore_hold: Mutex::new(None),
         }
     }
@@ -546,7 +548,13 @@ impl CommandAgentPort for MadeUpAgent {
             text: prompt.text.clone(),
             running_at_call,
         });
-        ready(answer)
+        let hold = self.placement_hold.lock().expect("placement hold").take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+            answer
+        })
     }
 
     fn steer_turn<'call>(

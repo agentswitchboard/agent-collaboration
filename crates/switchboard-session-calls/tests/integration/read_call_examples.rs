@@ -588,7 +588,7 @@ pub(super) fn session_client_examples() -> [RootExamples; 6] {
     let view = SessionCapabilities {
         agent_program: AgentProgram::Claude,
         agent_version: None,
-        working_directory: "/project".into(),
+        working_directory: Some("/project".into()),
         state: AgentLoadState::NotLoaded,
         current: SessionChoices {
             mode: Some("plan".into()),

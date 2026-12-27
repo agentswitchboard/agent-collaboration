@@ -1,10 +1,10 @@
-// Generated from the published schemas of session-read-contract-v1-r9. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r10. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
 export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
 
-export type ActionReason = ("notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue");
+export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue");
 
 export type AgentCommand = { description: string; inputHint?: (string | null); name: string };
 
@@ -449,7 +449,7 @@ export type SessionActions = { attach: ActionAvailability; changeSettings: Actio
 
 export type SessionBody = ({ kind: "notice"; text: string } | { kind: "settingChange"; text: string } | { kind: "usage"; reading: UsageReading } | { fullBytes: DecimalCount; kind: "oversizedNotice"; originalKind: string } | { kind: "other"; sourceKind: string; text?: (string | null) });
 
-export type SessionCapabilities = { agentProgram: AgentProgram; agentVersion?: (string | null); attachments: AttachmentLimits; can: SessionActions; commands: Array<AgentCommand>; current: SessionChoices; models: Array<AgentModel>; modes: Array<AgentMode>; skills: Array<AgentSkill>; skillsNote?: (SkillsNote | null); state: AgentLoadState; workingDirectory: string };
+export type SessionCapabilities = { agentProgram: AgentProgram; agentVersion?: (string | null); attachments: AttachmentLimits; can: SessionActions; commands: Array<AgentCommand>; current: SessionChoices; models: Array<AgentModel>; modes: Array<AgentMode>; skills: Array<AgentSkill>; skillsNote?: (SkillsNote | null); state: AgentLoadState; workingDirectory?: (string | null) };
 
 export type SessionChoices = { effort?: (string | null); mode?: (string | null); model?: (string | null) };
 
@@ -510,7 +510,7 @@ export type SessionRef = { machineId: MachineId; sessionId: SessionId };
  */
 export type SessionTargetError = ({ kind: "itemTooLarge"; neededBytes: number } | { kind: "hitExpired" });
 
-export type SettingReason = ("notOffered" | "needsApproval" | "agentRefused" | "turnRunning" | "notKnown");
+export type SettingReason = ("notOpen" | "notOffered" | "needsApproval" | "agentRefused" | "turnRunning" | "notKnown");
 
 export type SettingRefusal = { detail: string; reason: SettingReason; setting: ClientSetting };
 

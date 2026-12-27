@@ -140,6 +140,31 @@ impl ExternalProviderSupervisor {
             .map(|report| attachment_limits(Some(report)))
     }
 
+    #[must_use]
+    pub fn native_codex_capabilities() -> SessionCapabilities {
+        let cannot = ActionAvailability::No(ActionReason::AgentCannot);
+        SessionCapabilities {
+            agent_program: AgentProgram::Codex,
+            state: AgentLoadState::NotLoaded,
+            agent_version: None,
+            working_directory: None,
+            current: SessionChoices::default(),
+            models: vec![],
+            modes: vec![],
+            skills: vec![],
+            commands: vec![],
+            skills_note: None,
+            attachments: attachment_limits(None),
+            can: SessionActions {
+                change_settings: ActionAvailability::No(ActionReason::NoCatalogue),
+                compact: cannot,
+                attach: cannot,
+                find_files: cannot,
+                fork: cannot,
+            },
+        }
+    }
+
     pub async fn client_capabilities(
         &self,
         record: ProviderSessionRecord,
@@ -233,7 +258,7 @@ impl ExternalProviderSupervisor {
         Some(SessionCapabilities {
             agent_program,
             agent_version,
-            working_directory: String::from(record.working_directory),
+            working_directory: Some(String::from(record.working_directory)),
             state,
             current,
             models,

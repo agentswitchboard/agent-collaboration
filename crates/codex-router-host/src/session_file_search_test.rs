@@ -153,3 +153,67 @@ async fn walk_returns_the_top_level_at_300_ms_before_the_hang_timeout() {
         })
     );
 }
+
+#[test]
+fn queued_folder_and_swapped_ancestor_are_rechecked_before_read() {
+    for middle in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let sub = root.join("sub");
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(sub.join("child")).unwrap();
+        fs::create_dir(outside.path().join("child")).unwrap();
+        fs::write(outside.path().join("secret"), "").unwrap();
+        fs::write(outside.path().join("child/secret"), "").unwrap();
+        let path = if middle {
+            sub.join("child")
+        } else {
+            sub.clone()
+        };
+        let queued = PendingFolder {
+            path,
+            depth: 1,
+            rules: Arc::default(),
+        };
+        fs::rename(&sub, root.join("old")).unwrap();
+        symlink(outside.path(), &sub).unwrap();
+        let mut walk = FolderSearch {
+            root: &root,
+            query: "secret".into(),
+            filter: FileFilter::Any,
+            limit: 20,
+            expired: &|| false,
+            entries: BTreeSet::new(),
+            seen: 0,
+            truncated: false,
+            stopped_by: None,
+            pending: VecDeque::new(),
+        };
+        walk.visit(queued);
+        assert!(walk.truncated && walk.entries.is_empty() && walk.pending.is_empty());
+        assert_eq!(walk.seen, 0);
+    }
+}
+
+#[test]
+fn ignored_session_root_starts_a_fresh_ignore_scope() {
+    for ignored in ["app/", "parent/"] {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().join("parent/app");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(repo.path().join(".git")).unwrap();
+        fs::write(
+            repo.path().join(".gitignore"),
+            format!("{ignored}\nvisible.txt\n"),
+        )
+        .unwrap();
+        fs::write(root.join(".gitignore"), "hidden.txt\n").unwrap();
+        for name in ["visible.txt", "hidden.txt"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        let answer = search(&root, "txt", FileFilter::File, 10, || false);
+        assert!(
+            matches!(answer,FileResults::Found{entries,..} if matches!(entries.as_slice(),[entry] if entry.path=="visible.txt"))
+        );
+    }
+}
