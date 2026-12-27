@@ -28,6 +28,8 @@
 //   offer-fast: sessions also offer a select option "fast" (false, true),
 //     starting at "true".
 //   refuse-fast-once: the first fast change is answered with an error.
+//   refuse-untrusted-restore: with advertise-restore, every restore is refused as Cursor
+//     refuses a folder that it does not trust.
 //   advertise-restore: the agent advertises session/load and session/resume,
 //     records each restore's additionalDirectories and _meta, and answers it
 //     with the session in its profile's start mode.
@@ -61,6 +63,7 @@ const known = [
   "restore-session-not-found",
   "restore-other-session-not-found",
   "restore-invalid-cwd",
+  "refuse-untrusted-restore",
   "malformed-mode-reply",
   "advertise-close",
   "hold-close-refusal",
@@ -311,6 +314,19 @@ requests: for (;;) {
       agent.receipt(receipt, observed);
       if (behaviours.has("disconnect-during-restore")) break requests;
       if (behaviours.has("silent-first-restore") && observed.restores.length === 1) break;
+      if (behaviours.has("refuse-untrusted-restore")) {
+        const workspacePath = String(params.cwd);
+        agent.send({
+          jsonrpc: "2.0",
+          id: request.id,
+          error: {
+            code: -32600,
+            message: `Invalid request: Workspace Trust Required: ${workspacePath} is not trusted.`,
+            data: { workspacePath },
+          },
+        });
+        break;
+      }
       const invalidParams = behaviours.has("restore-session-not-found")
         ? `Session "${sessionId}" not found`
         : behaviours.has("restore-other-session-not-found")
