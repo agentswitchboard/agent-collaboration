@@ -1,5 +1,11 @@
 //! One server on 127.0.0.1 for two model APIs and the Router's tool servers. The model asks
 //! for the planned calls, one after the other, and then ends its turn.
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "A stand-in that cannot listen or answer must fail its test; a JSON field that is missing reads as null."
+)]
+
 use axum::{
     Router,
     extract::State,
@@ -12,27 +18,33 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(super) const TOOL_RAN: &str = "TOOL-RAN";
+/// The call with which a Codex model lists its tools, where Codex gives them to a script and not
+/// to the model. The answer to it counts as the offer.
+pub const LIST_CODEX_TOOLS: &str = r#"text(ALL_TOOLS.map((tool) => tool.name).join(" "))"#;
+
+/// What a call to the stand-in's own tool servers gives back.
+pub const TOOL_RAN: &str = "TOOL-RAN";
 
 #[derive(Default)]
 struct Turn {
     plan: Vec<Value>,
     /// What each call that was made gave back, in the order of the plan.
     results: Vec<String>,
-    /// Every tool that Claude offered its model.
+    /// The Router's and other servers' tools that the newest request with any offered.
     offered: Vec<String>,
+    requests: Vec<Value>,
 }
 
 type Shared = Arc<Mutex<Turn>>;
 
-pub(super) struct StandIn {
+pub struct StandInModel {
     address: SocketAddr,
     turn: Shared,
     _server: tokio_util::task::AbortOnDropHandle<()>,
 }
 
-impl StandIn {
-    pub(super) async fn start() -> Self {
+impl StandInModel {
+    pub async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let turn = Shared::default();
@@ -45,28 +57,103 @@ impl StandIn {
         }
     }
 
-    pub(super) fn origin(&self) -> String {
+    #[must_use]
+    pub fn origin(&self) -> String {
         format!("http://{}", self.address)
     }
 
-    pub(super) fn plan(&self, plan: Vec<Value>) {
+    /// Starts over with these calls: `tool`, `input`, and for Codex `namespace`, or a `script`
+    /// alone.
+    pub fn plan(&self, plan: Vec<Value>) {
         *self.turn.lock().unwrap() = Turn {
             plan,
             ..Turn::default()
         };
     }
 
+    /// Every request to the model since the plan was made.
+    #[must_use]
+    pub fn requests(&self) -> Vec<Value> {
+        self.turn.lock().unwrap().requests.clone()
+    }
+
+    /// The tool servers whose tools were offered, each once and in order. Codex writes `_` for
+    /// the `-` in a name.
+    #[must_use]
+    pub fn offered_servers(&self) -> Vec<String> {
+        let servers: std::collections::BTreeSet<_> = self
+            .offered()
+            .iter()
+            .filter_map(|name| {
+                let (server, _) = name.strip_prefix("mcp__")?.split_once("__")?;
+                Some(server.replace('_', "-"))
+            })
+            .collect();
+        servers.into_iter().collect()
+    }
+
     /// The names of the offered tools, as often as each was offered in one request.
-    pub(super) fn offered(&self) -> Vec<String> {
+    #[must_use]
+    pub fn offered(&self) -> Vec<String> {
         self.turn.lock().unwrap().offered.clone()
     }
 
-    pub(super) fn results(&self) -> Vec<String> {
+    /// What each call that was made gave back, in the order of the plan.
+    #[must_use]
+    pub fn results(&self) -> Vec<String> {
         self.turn.lock().unwrap().results.clone()
     }
 }
 
+/// Adds each tool below `value` that comes from a tool server. Codex names some of them in the
+/// input of a request, and it groups a server's tools under one name.
+fn add_server_tools(value: &Value, offered: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| add_server_tools(item, offered)),
+        Value::Object(object) => {
+            let name = object.get("name").and_then(Value::as_str);
+            if let Some(name) = name.filter(|name| name.starts_with("mcp__")) {
+                if let Some(tools) = object.get("tools").and_then(Value::as_array) {
+                    let names = tools.iter().filter_map(|tool| tool["name"].as_str());
+                    offered.extend(names.map(|tool| format!("{name}__{tool}")));
+                } else {
+                    offered.push(name.to_owned());
+                }
+                return;
+            }
+            object
+                .values()
+                .for_each(|item| add_server_tools(item, offered));
+        }
+        _ => {}
+    }
+}
+
 impl Turn {
+    fn receive(&mut self, request: &Value) {
+        self.requests.push(request.clone());
+        let mut offered = Vec::new();
+        add_server_tools(&request["tools"], &mut offered);
+        for item in list(request, "input").filter(|item| !item["tools"].is_null()) {
+            add_server_tools(item, &mut offered);
+        }
+        for item in list(request, "input").filter(|item| item["type"] == "custom_tool_call_output")
+        {
+            let listed = item["output"].to_string();
+            let words = listed.split(|sign: char| !sign.is_ascii_alphanumeric() && sign != '_');
+            offered.extend(
+                words
+                    .filter(|word| word.starts_with("mcp__"))
+                    .map(str::to_owned),
+            );
+        }
+        if !offered.is_empty() {
+            self.offered = offered;
+        }
+    }
+
     /// Keeps the newest result and gives the next call. Only a request with tools is a turn.
     fn next_call(&mut self, results: Vec<&Value>, has_tools: bool) -> Option<Value> {
         if !has_tools {
@@ -88,8 +175,10 @@ async fn answer(State(turn): State<Shared>, uri: Uri, body: String) -> Response 
     if path.starts_with("/mcp/") || path == "/the-persons-own" {
         tool_server(&body)
     } else if path.ends_with("/v1/messages") {
+        turn.receive(&body);
         anthropic(&mut turn, &body)
     } else if path.ends_with("/responses") {
+        turn.receive(&body);
         openai(&mut turn, &body)
     } else {
         StatusCode::NOT_FOUND.into_response()
@@ -142,12 +231,6 @@ fn anthropic(turn: &mut Turn, request: &Value) -> Response {
         .filter(|part| part["type"] == "tool_result")
         .collect::<Vec<_>>();
     let id = format!("toolu_{}", results.len());
-    let offered: Vec<_> = list(request, "tools")
-        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
-        .collect();
-    if !offered.is_empty() {
-        turn.offered = offered;
-    }
     let call = turn.next_call(results, list(request, "tools").next().is_some());
     let stop = if call.is_some() {
         "tool_use"
@@ -196,6 +279,10 @@ fn openai(turn: &mut Turn, request: &Value) -> Response {
     let id = format!("call_{}", results.len());
     // Codex names its tools in the input too, so an empty list says nothing here.
     let item = match turn.next_call(results, true) {
+        Some(call) if call["script"].is_string() => {
+            json!({"type": "custom_tool_call", "id": format!("ctc_{id}"), "call_id": id,
+                "namespace": "functions", "name": "exec", "input": call["script"]})
+        }
         Some(call) => {
             let mut item = json!({"type": "function_call", "id": format!("fc_{id}"), "call_id": id,
                 "name": call["tool"], "arguments": call["input"].to_string()});

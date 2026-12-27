@@ -16,7 +16,8 @@ fn a_thread_gets_nothing_more_where_the_configuration_has_no_plain_set() {
     }
 }
 
-/// A tool that the person switched off on the plain server is off in the session too.
+/// A tool that the person switched off on the plain server is off in the session too. The whole
+/// server switched off is about the person's own chats: a session keeps its tools.
 #[test]
 fn a_thread_switches_the_plain_set_off_and_keeps_what_the_person_holds_back() {
     let config: Table = r#"
@@ -29,8 +30,10 @@ approval_mode = "approve"
 [mcp_servers.agent-router-coordination]
 url = "http://127.0.0.1:27999/mcp/coordination"
 enabled = false
+enabled_tools = ["message_send"]
 [mcp_servers.agent-router-workspace]
 url = "http://127.0.0.1:27999/mcp/workspace"
+enabled = false
 "#
     .parse()
     .unwrap();
@@ -43,7 +46,7 @@ url = "http://127.0.0.1:27999/mcp/workspace"
             "tools": {"endpoints_list": {"approval_mode": "approve"}}
         },
         "agent-router-coordination": {"url": url("coordination"), "enabled": false},
-        "router-coordination": {"enabled": false},
+        "router-coordination": {"enabled_tools": ["message_send"]},
         "agent-router-workspace": {"url": url("workspace"), "enabled": false}
     });
     assert_eq!(Json::Object(codex_thread_servers(&config)), expected);

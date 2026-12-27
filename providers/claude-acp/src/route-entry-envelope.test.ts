@@ -492,6 +492,20 @@ await test("shipped Router names the servers that a session stands in for, besid
   }
 });
 
+await test("shipped Router leaves the servers out of a session in a named mode too", async (): Promise<void> => {
+  const params = {
+    sessionId: "fixture",
+    _meta: { codexRouter: { deniedServers: ["agent-router-session"] } },
+  };
+  const row = await runEntry(params, lifecycleMethods);
+  assert.equal(row.calls.length, 3);
+  for (const call of row.calls)
+    assert.deepEqual(optionsFor(call.params).settings, {
+      deniedMcpServers: [{ serverName: "agent-router-session" }],
+      ...defaultSettings,
+    });
+});
+
 await test("shipped malformed Router work-root layer refuses without delegation", async (): Promise<void> => {
   for (const codexRouter of [
     [],

@@ -235,9 +235,14 @@ impl HostConfig {
         self
     }
 
+    /// The configured providers as they are started: each beside the person's own settings.
     #[must_use]
-    pub const fn personal_settings(&self) -> Option<&switchboard_harness_setup::PersonalSettings> {
-        self.personal_settings.as_ref()
+    pub fn provider_launches(&self) -> Vec<crate::ExternalProviderStartup> {
+        self.external_provider_startups
+            .iter()
+            .cloned()
+            .map(|startup| startup.with_personal_settings(self.personal_settings.as_ref()))
+            .collect()
     }
 
     #[must_use]

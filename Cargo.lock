@@ -1829,6 +1829,7 @@ name = "codex-router-test-support"
 version = "0.1.262"
 dependencies = [
  "agent-client-protocol",
+ "axum",
  "codex-native-integration",
  "codex-router-cli",
  "codex-router-core",
@@ -6741,13 +6742,12 @@ dependencies = [
 name = "switchboard-harness-setup"
 version = "0.1.262"
 dependencies = [
- "axum",
+ "codex-router-test-support",
  "router-clock",
  "serde_json",
  "switchboard-harness-baseline",
  "tempfile",
  "tokio",
- "tokio-util",
  "toml",
  "tracing",
 ]

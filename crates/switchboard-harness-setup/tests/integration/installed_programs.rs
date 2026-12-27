@@ -1,12 +1,11 @@
 //! A session that the Router starts beside the person's own settings has each of the Router's
 //! tools once, in the programs that are installed here.
 mod json_lines_program;
-mod stand_in;
 
+use codex_router_test_support::stand_in_model::{StandInModel, TOOL_RAN};
 use json_lines_program::JsonLinesProgram;
 use router_clock::{RuntimeClock as _, SystemRuntimeClock};
 use serde_json::{Value, json};
-use stand_in::StandIn;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -37,7 +36,7 @@ async fn answered<T>(work: impl Future<Output = T>) -> T {
 
 struct Home {
     folder: tempfile::TempDir,
-    stand_in: StandIn,
+    stand_in: StandInModel,
 }
 
 impl Home {
@@ -48,7 +47,7 @@ impl Home {
         }
         Self {
             folder,
-            stand_in: StandIn::start().await,
+            stand_in: StandInModel::start().await,
         }
     }
 
@@ -116,15 +115,19 @@ async fn claude_turn(home: &Home, denied: &[String], tool: &str) -> (Vec<String>
 #[tokio::test]
 #[ignore = "requires installed Claude"]
 async fn claude_has_each_tool_once_and_keeps_the_persons_own_server() {
-    // Arrange: two plain servers, and one of the person's own under the third name.
+    // Arrange: two plain servers, one of the person's own under the third name, and one that the
+    // person denies. Claude adds the denials up.
     let home = Home::new().await;
     let own = format!("{}/the-persons-own", home.stand_in.origin());
     let settings = json!({"mcpServers": {
         "agent-router-session": {"type": "http", "url": home.url(RouterTools::Session)},
         "agent-router-coordination": {"type": "http", "url": home.url(RouterTools::Coordination)},
-        "agent-router-workspace": {"type": "http", "url": own}
+        "agent-router-workspace": {"type": "http", "url": own},
+        "denied-by-the-person": {"type": "http", "url": own}
     }});
     fs::write(home.path("home/.claude.json"), settings.to_string()).unwrap();
+    let denials = json!({"deniedMcpServers": [{"serverName": "denied-by-the-person"}]});
+    fs::write(home.path("home/.claude/settings.json"), denials.to_string()).unwrap();
     let denied = plain_claude_servers(&PersonalSettings::in_home(home.path("home")));
     let tool = "mcp__router-session__endpoints_list";
 
@@ -151,7 +154,7 @@ async fn claude_has_each_tool_once_and_keeps_the_persons_own_server() {
     let [result] = results.as_slice() else {
         panic!("one call was planned: {results:?}");
     };
-    assert!(result.contains(stand_in::TOOL_RAN), "{result}");
+    assert!(result.contains(TOOL_RAN), "{result}");
 }
 
 async fn codex_turn(home: &Home, executable: &Path, config: Value) -> Vec<String> {
@@ -238,7 +241,7 @@ async fn codex_gives_a_thread_of_the_routers_one_set_and_keeps_the_persons_choic
 
     // Assert
     let ran = |results: &[String]| -> Vec<bool> {
-        let ran = |result: &String| result.contains(stand_in::TOOL_RAN);
+        let ran = |result: &String| result.contains(TOOL_RAN);
         results.iter().map(ran).collect()
     };
     assert_eq!(ran(&before), [true], "the fault is not shown any more");

@@ -4,10 +4,10 @@ use crate::{RouterTools, is_router_address_of_this_mac};
 use serde_json::{Map, Value as Json, json};
 use toml::{Table, Value};
 
-/// What a person can have set on a plain server that holds back its tools. It holds for the
-/// same server in a session too.
-const RESTRICTIONS: [&str; 5] = [
-    "enabled",
+/// What a person can have set on a plain server that holds back some of its tools. It holds for
+/// the same server in a session too. A plain server that is switched off is not one of these:
+/// that is about the person's own chats, and a session needs its tools.
+const RESTRICTIONS: [&str; 4] = [
     "enabled_tools",
     "disabled_tools",
     "tools",

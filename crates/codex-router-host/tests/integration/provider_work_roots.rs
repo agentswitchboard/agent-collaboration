@@ -5,15 +5,17 @@
 
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "A Host or fixture that cannot start or answer must fail its test."
 )]
 
-use crate::provider_conversation_submission::submit_provider_create;
-use crate::provider_send_behaviour::ComposedHost;
+use crate::provider_conversation_submission::{submit_provider_create, submit_provider_load};
+use crate::provider_send_behaviour::{ComposedHost, until_recorded};
 use codex_router_host::ExternalProviderLaunchBinding;
+use collaboration_client::ConversationOperationResult;
 use collaboration_protocol::{
-    ConversationCreateRequest, OperationId, ProviderRequestedPolicy, ProviderWorkingDirectory,
-    RouterAccess,
+    ConversationCreateRequest, ConversationLoadRequest, ConversationResumeRequest, OperationId,
+    ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -289,37 +291,112 @@ async fn claude_auto_keeps_native_settings_with_empty_configured_roots() {
     assert!(settings["permissions"]["additionalDirectories"].is_array());
 }
 
+/// A Host's configuration over `root` with this Claude and the person's settings in `home`,
+/// and the launch that it gives the Host.
+fn launch_beside_the_settings_in(
+    home: &Path,
+    claude: ExternalProviderLaunchBinding,
+) -> ExternalProviderLaunchBinding {
+    let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let config = codex_router_host::HostConfig::new(codex_router_host::HostConfigInputs {
+        coordination_paths: codex_router_host::HostCoordinationPaths::for_router_root(home),
+        router_endpoint: loopback,
+        mcp_bind: loopback,
+        app_server_socket: home.join("app-server.sock"),
+        managed_executable: home.join("codex"),
+        deadlines: codex_router_host::HostDeadlines::production(),
+    })
+    .with_personal_settings(switchboard_harness_setup::PersonalSettings::in_home(
+        home.to_owned(),
+    ))
+    .with_external_provider_startup(codex_router_host::ExternalProviderStartup::Launch(claude));
+    let Some(codex_router_host::ExternalProviderStartup::Launch(launch)) =
+        config.provider_launches().pop()
+    else {
+        panic!("the configured Claude is launched");
+    };
+    launch
+}
+
 /// The person's own Claude settings have the Router's tools too, without a token. A session
 /// that the Router starts is told to leave those servers out, and no server of the person's.
+/// It is told again when it comes back after a restart, whichever way it does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claude_is_started_without_the_plain_servers_of_the_persons_settings() {
+async fn claude_leaves_out_the_plain_servers_of_the_persons_settings_at_every_start() {
     // Arrange
-    let staging = tempfile::tempdir().expect("receipt folder");
-    let receipt = staging.path().join("wire.json");
+    let home = tempfile::tempdir().expect("home and receipts");
     let settings = serde_json::json!({"mcpServers": {
         "agent-router-session": {"type": "http", "url": "http://127.0.0.1:19742/mcp/session"},
         "agent-router-workspace": {"command": "the-persons-own"},
         "notes": {"command": "notes"}
     }});
-    std::fs::write(staging.path().join(".claude.json"), settings.to_string()).expect("settings");
-    let mut binding = claude_send_race(&receipt);
-    binding.personal_settings = Some(std::sync::Arc::new(
-        switchboard_harness_setup::PersonalSettings::in_home(staging.path().to_owned()),
-    ));
-    let host = ComposedHost::start(binding, "claude-local").await;
+    std::fs::write(home.path().join(".claude.json"), settings.to_string()).expect("settings");
+    let receipt = |start: &str| home.path().join(format!("{start}.json"));
+    let claude = |start: &str| {
+        let mut claude = claude_send_race(&receipt(start));
+        for behaviour in ["replay-on-load", "resumes"] {
+            claude.launch.arguments.push(behaviour.to_owned());
+        }
+        launch_beside_the_settings_in(home.path(), claude)
+    };
+    let owner = ComposedHost::human("work-roots-owner");
+    let requested_policy = ProviderRequestedPolicy {
+        access: RouterAccess::WriteRestricted,
+    };
 
-    // Act
-    let _target = host.create(&ComposedHost::human("work-roots-owner")).await;
+    // Act: the session is created, then loaded and resumed, each in a Host of its own.
+    let host = ComposedHost::start(claude("new"), "claude-local").await;
+    let target = host.create(&owner).await;
+    host.runtime.shutdown().await.expect("Host shutdown");
+    let host = ComposedHost::start_in(host.root, claude("load"), "claude-local").await;
+    let working_directory =
+        ProviderWorkingDirectory::try_from(host.root.path().display().to_string())
+            .expect("working directory");
+    let loaded = submit_provider_load(
+        &host.client,
+        ConversationLoadRequest {
+            operation_id: OperationId::generate(),
+            target: target.clone(),
+            generation: None,
+            working_directory: working_directory.clone(),
+            requested_by: owner.clone(),
+            approver: owner.clone(),
+            requested_policy: requested_policy.clone(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(loaded, Ok(ConversationOperationResult::Completed { .. })),
+        "{loaded:?}"
+    );
+    host.runtime.shutdown().await.expect("Host shutdown");
+    let host = ComposedHost::start_in(host.root, claude("resume"), "claude-local").await;
+    host.client
+        .resume_provider_conversation(ConversationResumeRequest {
+            operation_id: OperationId::generate(),
+            target,
+            generation: None,
+            working_directory,
+            requested_by: owner.clone(),
+            approver: owner,
+            requested_policy,
+        })
+        .await
+        .expect("resume submitted");
+    until_recorded(&receipt("resume"), "session/resume", 1).await;
     host.runtime.shutdown().await.expect("Host shutdown");
 
     // Assert
-    let session_new = frames(&receipt)
-        .into_iter()
-        .find(|frame| frame["method"] == "session/new")
-        .expect("session/new reached the agent");
-    let params = &session_new["params"];
-    assert_eq!(
-        params["_meta"]["codexRouter"]["deniedServers"],
-        serde_json::json!(["agent-router-session"])
-    );
+    for start in ["new", "load", "resume"] {
+        let method = format!("session/{start}");
+        let frame = frames(&receipt(start))
+            .into_iter()
+            .find(|frame| frame["method"] == method.as_str())
+            .unwrap_or_else(|| panic!("{method} reached the agent"));
+        assert_eq!(
+            frame["params"]["_meta"]["codexRouter"]["deniedServers"],
+            serde_json::json!(["agent-router-session"]),
+            "{method}"
+        );
+    }
 }

@@ -8,7 +8,7 @@
 - What you set for these servers in Codex, such as switched-off tools, also holds in such a session.
 - When a session still calls the wrong set, for example in Cursor or Antigravity, the refusal names the server to use.
 - The skill text says which names to use: `router-session`, `router-coordination` and `router-workspace` in a session that the Router started, the `agent-router-` names in a chat that you opened.
-- **Known limit:** a Codex session that is opened again after its Codex server restarted gets only the set of your settings, as before.
+- **Known limit:** a Codex session that has to be loaded again, for example after its Codex server restarted, gets only the set of your settings, as before.
 
 **No change** at Central or in stored data; to go back, install the version before.
 
