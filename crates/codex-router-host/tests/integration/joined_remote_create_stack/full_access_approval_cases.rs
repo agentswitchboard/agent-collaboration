@@ -245,7 +245,7 @@ async fn a_running_session_moves_into_full_access_once_with_its_owner_approval()
     stack.close().await;
 }
 
-/// Oracle: Central's one 15-minute window for a full-access approval
+/// Oracle: Central's 24-hour window for a full-access approval
 /// (`SESSION_APPROVAL_LIFETIME_SECONDS`), as `consume_full_access` enforces
 /// it; Verifier and Reviewer on e8ff10184 named this refusal unproven. An
 /// approved start presented after its window is refused by real Central as
@@ -268,12 +268,13 @@ async fn an_expired_full_access_approval_starts_nothing() {
     );
     // Both Macs live through the window on the one clock, keeping their links
     // and renewing their bearers, so the refusal can only be Central's.
-    live_until(
-        &stack,
-        None,
-        raised_at + window + chrono::Duration::seconds(1),
-    )
-    .await;
+    let past_expiry = raised_at + window + chrono::Duration::seconds(1);
+    let renewals = live_until(&stack, None, past_expiry).await;
+    assert_eq!(stack.clock.utc_now(), past_expiry);
+    assert!(
+        renewals >= 144,
+        "24 hours of 600-second bearers: {renewals} renewals"
+    );
 
     // Act
     let refused = start_full_access(&stack, EXPIRED, Some(approval.clone())).await;
