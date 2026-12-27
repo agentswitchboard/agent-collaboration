@@ -47,7 +47,7 @@ the cost of a different query or caller.
 
 - `.cargo/config.toml` sets `SQLX_OFFLINE = "true"`, so workspace builds compile against committed offline descriptions in `.sqlx/**` rather than a live database.
 - See `sqlitePreparationTargets` in [prepare-sqlx.ts](../../../../verification/tooling/prepare-sqlx.ts) for the SQLite preparation targets and their migration inputs.
-- `.sqlx/**` must match the prepared SQLite queries and migrations as verified by `node verification/tooling/prepare-sqlx.ts --check` (CI `Checks, SQLx and E2E` step `Check SQLx query metadata against native migrations`); an unchanged `.sqlx/**` diff is valid when a migration or query edit does not alter any checked query's metadata.
+- `.sqlx/**` must match the prepared SQLite queries and migrations as verified by `node verification/tooling/prepare-sqlx.ts --check` (CI CI (`Check SQLx query metadata against native migrations`, covered by `CI Gate`)); an unchanged `.sqlx/**` diff is valid when a migration or query edit does not alter any checked query's metadata.
 - **Evidence boundary:** SQLx checked queries prove SQL syntax and schema compatibility only — they do not prove Rust domain validation, transaction atomicity, or migration behavior on real SQLite/DO stores.
 
 ## 3. Tokio vs Cloudflare Worker / Durable Object dual-host parity
@@ -56,8 +56,8 @@ Central runs one shared core (`crates/collaboration-central-core` plus `fleet-*`
 
 Check:
 
-- **Shared core compiles cleanly on native and `wasm32-unknown-unknown`.** CI `Checks, SQLx and E2E` step `Check the shared asynchronous core on native and wasm` runs `cargo check` (native), `cargo check --target wasm32-unknown-unknown`, and `cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings` on `collaboration-central-core`, `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, and `fleet-engine` (native Clippy comes from the separate `Lint Rust workspace` step). No native-only syscall, ambient clock, host zoneinfo read, or `tokio::time` dependency may leak into the wasm-portable core.
-- **Worker shell & portable conformance contract.** CI jobs `Build Central Worker WASM bundles` and `Central Worker workerd (1-6/6)` check:
+- **Shared core compiles cleanly on native and `wasm32-unknown-unknown`.** CI CI (`Check the shared asynchronous core on native and wasm`, covered by `CI Gate`) runs `cargo check` (native), `cargo check --target wasm32-unknown-unknown`, and `cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings` on `collaboration-central-core`, `fleet-runtime-ports`, `fleet-contracts`, `fleet-runtime`, `fleet-storage-schema`, `fleet-workspace-access`, and `fleet-engine` (native Clippy comes from the separate `Lint Rust workspace` step). No native-only syscall, ambient clock, host zoneinfo read, or `tokio::time` dependency may leak into the wasm-portable core.
+- **Worker shell & portable conformance contract.** CI jobs `CI Gate` Worker WASM & `workerd` checks check:
   - `cargo fmt --manifest-path crates/collaboration-central-cloudflare/Cargo.toml -- --check`
   - `cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings`
   - `cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown`
@@ -65,7 +65,7 @@ Check:
   - Surviving `workerd` process check (`pgrep -x workerd` must match nothing)
 - **Behavioral parity & leak-free `workerd` conformance.**
   - Behavioral changes to Central handlers, storage, alarms, wakes, schedules, mail, notices, approvals, or links — on **either** host, including a Tokio-only production change such as `crates/collaboration-central-tokio/src/workspace_alarm_owner.rs` that can alter externally visible timing or delivery semantics across hosts — must keep Tokio (`collaboration-central-tokio`) and Cloudflare (`collaboration-central-cloudflare`) aligned under `collaboration-central-conformance` and `workerd` (`pnpm --dir verification run test:workerd` and `cargo nextest run --locked --profile worker-ci -p collaboration-central-cloudflare --features test-support --test integration`). Pure Tokio test-fixture edits (such as `crates/collaboration-central-tokio/src/test_support.rs`, changing no shared Central behavior contract) require Tokio/conformance proof without an unrelated Worker bundle/`workerd` run.
-  - CI's `Select CI plan` enforces the Tokio leg separately from Worker bundle reachability: any changed file of `collaboration-central-tokio` or of its normal/build workspace dependencies runs `Build Central Worker WASM bundles` and `Central Worker workerd (1-6/6)`, except files under a package's `tests/` directory. The planner cannot infer semantics from a path, so it also runs both hosts for a `src/test_support.rs` edit that this rubric would not require; the Worker bundle closure remains the separate trigger for §4's production artifact gates.
+  - CI's `Select CI plan` enforces the Tokio leg separately from Worker bundle reachability: any changed file of `collaboration-central-tokio` or of its normal/build workspace dependencies runs `CI Gate` Worker WASM & `workerd` checks, except files under a package's `tests/` directory. The planner cannot infer semantics from a path, so it also runs both hosts for a `src/test_support.rs` edit that this rubric would not require; the Worker bundle closure remains the separate trigger for §4's production artifact gates.
   - Nextest logs for `workerd` integration runs must contain zero `LEAK` lines (matching CI's `grep -Eq '^[[:space:]]*LEAK[[:space:]]'` guard). Any surviving `workerd` child process or unverified host leg is Blocking if the PR's claim depends on dual-host parity.
   - Note: local `workerd`/Miniflare conformance proves local Worker/DO behavior only — never hosted Cloudflare deployment, natural idle hibernation timing, or production billing (`verify-codex-router` `durable-object-hibernation.md`).
 
@@ -86,7 +86,7 @@ Apply the blocking rule in
 Check the release procedure in [RELEASE.md §1.5](../../../../RELEASE.md#15-code-derived-required-secrets-and-release-receipt),
 [§3.4](../../../../RELEASE.md#34-live-staging-key-custody-verification),
 [§3.6](../../../../RELEASE.md#36-self-hosted-tokio-and-node-tier-3-parity) and
-[§4](../../../../RELEASE.md#4-production-cloudflare-cutover-explicit-owner-go-required).
+[§4](../../../../RELEASE.md#4-production-cloudflare-cutover-standing-promotion-after-staging-pass-01).
 
 To derive the names, set `target` to the pinned commit and run
 `git grep -nF '.secret(' "$target" -- crates/collaboration-central-cloudflare/src/`.
@@ -111,7 +111,7 @@ Under `D-PH-4 Option A`, Signing Keys belongs under Security in the
     - session lifecycle: `cargo nextest run ... -p fleet-identity-protocol --features wire-export --test integration` for `session_typescript::session_lifecycle_types_match_generated_typescript`.
   - Also confirm doc-test authority invariants (`fleet-actor-identity`, `fleet-mail` `AdmittedReceipt`, `fleet-signin`, `fleet-runtime-ports` deterministic-nonce seal that must not compile without `test-support`) when session/receipt/approval authority or runtime-port types change.
 - **Keep `specta` out of production dependency graphs (CRITICAL).**
-  - `wire-export` must remain an opt-in non-default feature. CI `Variants, Native Guard and Cycles` step `Keep Specta out of production dependency graphs` runs `cargo tree --locked --offline --prefix none -e normal,build` against:
+  - `wire-export` must remain an opt-in non-default feature. CI (`Keep Specta out of production dependency graphs`, covered by `CI Gate`) runs `cargo tree --locked --offline --prefix none -e normal,build` against:
     - `--target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration`
     - `-p collaboration-central-tokio --no-default-features`
     - `--target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features`
