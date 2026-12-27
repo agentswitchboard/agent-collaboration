@@ -12,8 +12,7 @@ use fleet_identity_protocol::EnrollmentId;
 use crate::{
     AdmittedDecider, ApprovalDecideInput, ApprovalEffect, ApprovalEnrollment, ApprovalEvent,
     ApprovalLifecycle, ApprovalReceipt, ApprovalRefusal, ApprovalRequestKey, ApprovalRouting,
-    ApprovalRun, ApprovalSession, ApprovalState, MAX_OUTSTANDING_PER_RUN,
-    ProviderSessionAvailability, RaiseAdmission,
+    ApprovalRun, ApprovalSession, ApprovalState, ProviderSessionAvailability, RaiseAdmission,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -156,14 +155,11 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
         )
         .unwrap(),
     };
-    let start = |routing, provider_session, outstanding| ApprovalEvent::Raise {
+    let start = |routing, provider_session| ApprovalEvent::Raise {
         key: key.clone(),
         raise: Box::new(raise.clone()),
         routing,
-        admission: RaiseAdmission {
-            provider_session,
-            outstanding,
-        },
+        admission: RaiseAdmission { provider_session },
     };
     let live = ProviderSessionAvailability::Live;
     let delegated = start(
@@ -171,9 +167,8 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
             admitted_parent: parent.clone(),
         },
         live,
-        0,
     );
-    let owner = start(ApprovalRouting::Owner, live, 0);
+    let owner = start(ApprovalRouting::Owner, live);
     let stopped = |bound: ApprovalRequestKey, digest| ApprovalEvent::Stop {
         key: bound,
         request: StopRequest::Provider {
@@ -250,21 +245,16 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
     let unavailable = start(
         ApprovalRouting::Owner,
         ProviderSessionAvailability::NotAvailable,
-        0,
     );
-    let at_capacity = start(ApprovalRouting::Owner, live, MAX_OUTSTANDING_PER_RUN);
-    for (event, expected) in [
-        (unavailable.clone(), RaiseReply::SessionEnded {}),
-        (at_capacity.clone(), RaiseReply::TooManyOutstanding {}),
-    ] {
-        assert_eq!(
-            apply(&unraised, event, 1),
-            Ok((
-                unraised.clone(),
-                vec![ApprovalEffect::Reply(ApprovalReceipt::Raise(expected))],
-            ))
-        );
-    }
+    assert_eq!(
+        apply(&unraised, unavailable.clone(), 1),
+        Ok((
+            unraised.clone(),
+            vec![ApprovalEffect::Reply(ApprovalReceipt::Raise(
+                RaiseReply::SessionEnded {}
+            ))],
+        ))
+    );
     assert_eq!(
         apply(&delegated_waiting, erroneous_stop.clone(), 1),
         Ok((
@@ -282,7 +272,6 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
             },
         },
         live,
-        0,
     );
     assert_eq!(
         apply(&unraised, self_route, 1),
@@ -305,7 +294,6 @@ fn row_matrix_witnesses_every_declared_edge_and_asserts_typed_refusals() {
         owner,
         delegated,
         unavailable,
-        at_capacity,
         stop,
         erroneous_stop,
         unelected_stop,

@@ -1,4 +1,4 @@
-//! Single-authority custody state, capacity accounting, and type conversions.
+//! Single-authority custody state and type conversions.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -15,9 +15,6 @@ use switchboard_run_gate::{CallAttempt, CallKey, LinkAttempt, RunAuthority, RunG
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 use crate::wait_log::{WaitLogClose, WaitLogLink};
-
-/// Maximum outstanding approval waits per Router run (mirrors Central's admission cap).
-pub const MAX_OUTSTANDING_WAITS: usize = 256;
 
 const MAX_RETAINED_CONFLICTS: usize = 256;
 
@@ -295,7 +292,7 @@ pub(crate) fn reply_kind_from_provider_reply(
 fn local_negative_to_refusal(negative: LocalNegative) -> Option<LocalApprovalRefusal> {
     match negative {
         LocalNegative::SessionNotBound => Some(LocalApprovalRefusal::UnknownCentralSession),
-        LocalNegative::HolderAtCapacity => Some(LocalApprovalRefusal::NoRoom),
+        LocalNegative::WaitNotSaved => Some(LocalApprovalRefusal::WaitNotSaved),
         LocalNegative::Stopped(cause) => match cause {
             ProviderStopCause::TurnStopped => Some(LocalApprovalRefusal::WaitStopped(
                 ReplyableStopCause::TurnStopped,

@@ -99,8 +99,8 @@ async fn a_lookup_whose_row_reports_another_scope_is_corrupt() {
     assert_eq!(snapshot(&fixture).await, before);
 }
 
-/// Copies the run's one waiting request 256 times, leaving 257 outstanding: one more
-/// than any run can reach through the store.
+/// Copies the run's one waiting request 256 times, leaving 257 outstanding so the next
+/// raise is the 258th in the run.
 const OVERFULL_RUN: &str = "
 WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM copies WHERE n < 256)
 INSERT INTO approval_lifecycle_requests (
@@ -123,33 +123,21 @@ JOIN actor_machine_sessions AS holder ON holder.central_session_id=request.holde
 WHERE request.approval_row_id LIKE '019b1000-0000-7000-8000-%'";
 
 #[tokio::test]
-async fn more_outstanding_requests_than_a_run_can_hold_are_corrupt() {
+async fn more_than_256_outstanding_requests_in_a_run_are_admitted() {
     // Arrange
     let (fixture, holder, requester) = fixture_with_owner().await;
     let first = provider(&key(&holder.run, 1), &requester, "First outstanding");
     let (raised, _) = raise_and_commit(&fixture, &holder, &first).await;
     assert!(matches!(raised, RaiseReply::Receipt { .. }));
     fixture.alter_fixture(OVERFULL_RUN).await;
-    let next = provider(&key(&holder.run, 2), &requester, "Over capacity");
-    let before = snapshot(&fixture).await;
+    let next = provider(&key(&holder.run, 2), &requester, "Past former 256 cap");
 
     // Act
-    let (reply, evidence) = fixture
-        .apply(None, async |store| {
-            store
-                .apply_holder_command(
-                    &ApprovalHolderAdmission::for_fixture_scope(&holder),
-                    ApprovalHolderCommand::Raise(Box::new(next.clone())),
-                )
-                .await
-        })
-        .await;
+    let (reply, _) = raise_and_commit(&fixture, &holder, &next).await;
 
     // Assert
     assert!(
-        corrupt_column(&reply, "approval_requests.outstanding"),
-        "a run holding more outstanding requests than its bound was counted: {reply:?}"
+        matches!(reply, RaiseReply::Receipt { .. }),
+        "the 258th outstanding request in a run was not admitted: {reply:?}"
     );
-    assert!(evidence.sql_writes.is_empty());
-    assert_eq!(snapshot(&fixture).await, before);
 }

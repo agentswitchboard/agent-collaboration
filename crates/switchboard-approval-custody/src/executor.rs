@@ -19,9 +19,8 @@ use crate::{
     },
     ports::{ApprovalIdMint, ApprovalSessionRecordPort},
     state::{
-        AwaitingRunAsk, CustodyState, DueWaitForce, MAX_OUTSTANDING_WAITS, PendingWireCommand,
-        WaitDurability, WaitEntry, build_raise, reply_kind_from_provider_reply,
-        submission_to_writer_outcome,
+        AwaitingRunAsk, CustodyState, DueWaitForce, PendingWireCommand, WaitDurability, WaitEntry,
+        build_raise, reply_kind_from_provider_reply, submission_to_writer_outcome,
     },
     wait_log::{WaitForceOutcome, WaitLogLink},
 };
@@ -84,14 +83,6 @@ where
         return Vec::new();
     };
 
-    if state.outstanding_count() >= MAX_OUTSTANDING_WAITS {
-        let entry = WaitEntry::new(WaitState::at_capacity(waiting_request.clone()), None, None);
-        state.insert_wait(waiting_request.clone(), entry);
-        submit_claimed_locked(state, &waiting_request, ctx);
-        state.prune_if_forgettable(&waiting_request);
-        return Vec::new();
-    }
-
     let request_id = id_mint.mint_request_id();
     let link = WaitLogLink {
         turn_id: scope.turn_id().as_str().to_owned(),
@@ -146,8 +137,7 @@ where
 }
 
 /// The log's answer to a wait's open-force. A forced wait becomes publishable; a wait whose
-/// record could not be saved is never forwarded and is refused locally as the holder having
-/// no room.
+/// record could not be saved is never forwarded and is refused locally as `WaitNotSaved`.
 pub(crate) fn wait_forced_locked<Enrollment, Connection, Association, H>(
     state: &mut CustodyState<Enrollment, Connection, Association>,
     waiting_request: &WaitingRequestId,
@@ -190,7 +180,11 @@ where
                 state.by_request_id.remove(&request_id);
             }
             state.wait_order.retain(|id| id != waiting_request);
-            let entry = WaitEntry::new(WaitState::at_capacity(waiting_request.clone()), None, None);
+            let entry = WaitEntry::new(
+                WaitState::wait_not_saved(waiting_request.clone()),
+                None,
+                None,
+            );
             state.insert_wait(waiting_request.clone(), entry);
             submit_claimed_locked(state, waiting_request, ctx);
             state.prune_if_forgettable(waiting_request);

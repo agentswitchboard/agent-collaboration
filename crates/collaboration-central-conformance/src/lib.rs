@@ -21,6 +21,18 @@ pub mod approval_machine_provenance_scenarios;
 pub mod approval_provider_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod approval_seed;
+#[cfg(all(
+    feature = "signin-test-support",
+    feature = "session-link-test-support",
+    not(target_arch = "wasm32")
+))]
+pub mod approval_uncapped_scale_scenarios;
+#[cfg(all(
+    feature = "signin-test-support",
+    feature = "session-link-test-support",
+    not(target_arch = "wasm32")
+))]
+pub mod approval_uncapped_scenarios;
 #[cfg(feature = "crypto-port-vectors")]
 pub mod crypto_port_known_answers;
 #[cfg(feature = "crypto-port-vectors")]

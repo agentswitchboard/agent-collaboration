@@ -140,6 +140,55 @@ impl CompositionStore {
         sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
     }
 
+    /// A live delegate session of `parent`, registered and committed at `at_ms`.
+    pub(crate) async fn register_delegate_session(
+        &self,
+        machine: &ValidatedMachineConnection,
+        agent: &str,
+        parent: &CentralSessionId,
+        parent_secret: SessionSecret,
+        number: u8,
+        at_ms: i64,
+    ) -> (CentralSessionId, SessionSecret) {
+        let mut loan = self.loan().await;
+        let request = RegisterFleetSession {
+            agent_session_id: agent.parse().unwrap(),
+            workspace_id: None,
+            agent_program: HarnessKind::Codex,
+            session_kind: SessionKind::Delegate {
+                parent: parent.clone(),
+            },
+            creator: SessionCreator::Session {
+                session_id: parent.clone(),
+                presented: fleet_identity_protocol::PresentedSessionSecret::Secret {
+                    secret: parent_secret,
+                },
+            },
+            mode: RegisterMode::Initial {},
+            title: None,
+        };
+        let ids = CountingIds(AtomicU64::new(0x9000 + 0x100 * u64::from(number)));
+        let mut engine_ids = TestEngineIds(&ids);
+        let mut context = Context {
+            now: EngineTime::from_timestamp_millis(at_ms).unwrap(),
+            ids: &mut engine_ids,
+        };
+        let registered = SessionService::in_transaction(&mut loan)
+            .register(machine, request, &mut context, &mut SeededSecrets(number))
+            .await
+            .unwrap();
+        loan.commit().await;
+        let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+            central_session_id,
+            secret,
+            ..
+        }) = registered
+        else {
+            panic!("the delegate session must register, got {registered:?}");
+        };
+        (central_session_id, secret)
+    }
+
     /// A live ordinary session of the seeded machine, `agent`, registered and committed at
     /// `at_ms` as a register call would, in a workspace the machine may use: its central id
     /// and the secret it was issued. Each fixture `number` draws its own ids and secret.

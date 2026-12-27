@@ -129,7 +129,7 @@ fn permission_translation_preserves_order_and_marks_always_options_unverified() 
                 reason: ProviderCancellation::RequesterGone {},
             },
         }),
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ] {
         let resp = encode_permission_reply(&table, reply).expect("cancelled");
         assert_eq!(resp.outcome, RequestPermissionOutcome::Cancelled);
@@ -250,7 +250,7 @@ fn cursor_question_translation_and_reply_roundtrip_strictly_in_order() {
     assert_eq!(
         encode_cursor_question_reply(
             &table,
-            ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom)
+            ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved)
         )
         .expect("cancelled"),
         json!({"outcome": {"outcome": "cancelled"}})

@@ -1,7 +1,10 @@
 //! Re-offer unread approvals after the destination machine reconnects.
 use std::sync::Arc;
 
-use central_link_protocol::approval_rpc::ApprovalNoticeEnvelope;
+use central_link_protocol::{
+    MacCallAddress,
+    approval_rpc::{ApprovalHolderTarget, ApprovalNoticeEnvelope},
+};
 use central_storage::StoreFailure;
 use collaboration_central_core::{
     LinkCallCompletion, ValidatedMachineConnection, recheck_lent_link_authority,
@@ -20,7 +23,10 @@ use sqlx_core::{
 use crate::{
     ApprovalAlarmPublication, ApprovalTransactionFuture, OrganizationApprovalTransactions,
     approval_delivery::ApprovalDelivery,
-    approval_dispatch::{ApprovalApplyingClock, ApprovalApplyingIds, ApprovalStore},
+    approval_dispatch::{
+        ApprovalApplyingClock, ApprovalApplyingIds, ApprovalStore, HolderApplied, HolderCommand,
+        HolderReply,
+    },
     approval_transaction::commit_approval,
 };
 
@@ -154,6 +160,88 @@ where
         self.recover_round(machine, None, true)
     }
 
+    pub(crate) async fn recover_ending_pages(
+        &self,
+        machine: &ValidatedMachineConnection,
+        run: approval_request_protocol::RouterRunId,
+    ) {
+        let address = MacCallAddress::DeliverEnding(ApprovalHolderTarget {
+            organization_id: machine.organization_id().clone(),
+            machine_id: machine.machine_id().clone(),
+            enrollment_id: machine.enrollment_id().clone(),
+            router_run: run.clone(),
+        });
+        let mut initial_socket = self.transport.rounds_for(&address, None);
+        let mut cursor = None;
+        loop {
+            match self
+                .application
+                .apply_holder(
+                    machine.clone(),
+                    run.clone(),
+                    HolderCommand::Recover { after: cursor },
+                )
+                .await
+            {
+                Ok(HolderApplied::Answer {
+                    reply: HolderReply::Recover(Ok(next)),
+                    offers,
+                    ..
+                }) => {
+                    if !offers.is_empty() {
+                        self.offer_rounds(offers, crate::ApprovalTry::Recovery)
+                            .await;
+                    }
+                    cursor = next;
+                    if cursor.is_none() {
+                        return;
+                    }
+                    let still_live =
+                        match (&initial_socket, self.transport.rounds_for(&address, None)) {
+                            (Some(initial), Some(current)) => Arc::ptr_eq(initial, &current),
+                            (None, Some(current)) => {
+                                initial_socket = Some(current);
+                                true
+                            }
+                            (_, None) => false,
+                        };
+                    if !still_live {
+                        return;
+                    }
+                }
+                Ok(HolderApplied::Answer {
+                    reply: HolderReply::Recover(Err(refusal)),
+                    ..
+                }) => {
+                    tracing::debug!(
+                        ?refusal,
+                        "registered holder no longer has approval authority"
+                    );
+                    return;
+                }
+                Ok(HolderApplied::Answer {
+                    reply:
+                        HolderReply::Register(_)
+                        | HolderReply::Raise(_)
+                        | HolderReply::Stop(_)
+                        | HolderReply::DeliveryAnswer,
+                    ..
+                }) => {
+                    tracing::error!("approval recovery returned the wrong reply");
+                    return;
+                }
+                Ok(HolderApplied::AuthorityLapsed(cause)) => {
+                    tracing::debug!(?cause, "registered approval link authority lapsed");
+                    return;
+                }
+                Err(failure) => {
+                    tracing::warn!(?failure, "approval ending recovery failed");
+                    return;
+                }
+            }
+        }
+    }
+
     pub(crate) async fn collect_notice_pages(
         &self,
         machine: &ValidatedMachineConnection,
@@ -251,3 +339,7 @@ where
         }
     })
 }
+
+#[cfg(test)]
+#[path = "approval_paged_recovery_test.rs"]
+mod paged_recovery_tests;

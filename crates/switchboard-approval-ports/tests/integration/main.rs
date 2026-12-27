@@ -25,7 +25,7 @@ fn read_reply(reply: ReplyKind) {
         ReplyKind::LocalRefusal(refusal) => match refusal {
             LocalApprovalRefusal::UnregisteredSessionBinding
             | LocalApprovalRefusal::UnknownCentralSession
-            | LocalApprovalRefusal::NoRoom => {}
+            | LocalApprovalRefusal::WaitNotSaved => {}
             LocalApprovalRefusal::WaitStopped(cause) => match cause {
                 ReplyableStopCause::TurnStopped
                 | ReplyableStopCause::SessionClosed

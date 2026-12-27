@@ -191,7 +191,7 @@ where
                         HolderCommand::Stop(_) => HolderReply::Stop(StopReply::AuthorityRefused {
                             refusal: RunRefusal::RunNotRegistered {},
                         }),
-                        HolderCommand::Recover | HolderCommand::DeliveryAnswer { .. } => {
+                        HolderCommand::Recover { .. } | HolderCommand::DeliveryAnswer { .. } => {
                             return Err(corrupt("typed_approval_call.direction"));
                         }
                     };
@@ -200,7 +200,7 @@ where
                     }
                     .into());
                 }
-                (HolderCommand::Recover | HolderCommand::DeliveryAnswer { .. }, _) => {
+                (HolderCommand::Recover { .. } | HolderCommand::DeliveryAnswer { .. }, _) => {
                     return Err(corrupt("typed_approval_call.direction"));
                 }
             };
@@ -264,7 +264,6 @@ where
     ) -> LinkCallCompletion {
         Box::pin(async move {
             let delivery = self;
-            let mut recovered = CommittedApprovalEffects::default();
             #[cfg(feature = "test-support")]
             let has_run = run.is_some();
             if let Some(run) = run {
@@ -273,45 +272,19 @@ where
                     .transport
                     .fixture_mac_delivery_event(FixtureMacDeliveryEvent::MacEndingRecoveryStarted)
                     .await;
-                match delivery
-                    .application
-                    .apply_holder(machine.clone(), run, HolderCommand::Recover)
-                    .await
-                {
-                    Ok(HolderApplied::Answer {
-                        reply: HolderReply::Recover(Ok(())),
-                        offers,
-                        ..
-                    }) => recovered = offers,
-                    Ok(HolderApplied::Answer {
-                        reply: HolderReply::Recover(Err(refusal)),
-                        ..
-                    }) => tracing::debug!(
-                        ?refusal,
-                        "registered holder no longer has approval authority"
-                    ),
-                    Ok(HolderApplied::Answer {
-                        reply:
-                            HolderReply::Register(_)
-                            | HolderReply::Raise(_)
-                            | HolderReply::Stop(_)
-                            | HolderReply::DeliveryAnswer,
-                        ..
-                    }) => tracing::error!("approval recovery returned the wrong reply"),
-                    Ok(HolderApplied::AuthorityLapsed(cause)) => {
-                        tracing::debug!(?cause, "registered approval link authority lapsed")
-                    }
-                    Err(failure) => tracing::warn!(?failure, "approval ending recovery failed"),
-                }
+                delivery.recover_ending_pages(&machine, run).await;
             }
             if notices {
+                let mut recovered = CommittedApprovalEffects::default();
                 delivery
                     .collect_notice_pages(&machine, &mut recovered)
                     .await;
+                if !recovered.is_empty() {
+                    delivery
+                        .offer_rounds(recovered, crate::ApprovalTry::Recovery)
+                        .await;
+                }
             }
-            delivery
-                .offer_rounds(recovered, crate::ApprovalTry::Recovery)
-                .await;
             #[cfg(feature = "test-support")]
             if has_run {
                 delivery

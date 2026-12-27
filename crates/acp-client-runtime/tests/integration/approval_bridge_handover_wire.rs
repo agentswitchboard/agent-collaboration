@@ -477,7 +477,7 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
         harness.release_unstarted_wait(custody_values.release_unstarted_wait(form_wait.clone()));
     let blocked = harness.submit_started_reply(custody_values.started_reply_submission(
         form_wait,
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ));
     assert_eq!(
         blocked.kind(),
@@ -488,7 +488,7 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     // cannot undo or double-write (returns SlotGoneBeforeSubmission; peer observes one reply).
     let submitted = harness.submit_started_reply(custody_values.started_reply_submission(
         cancelled_wait.clone(),
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ));
     assert_eq!(
         submitted.kind(),
@@ -500,7 +500,7 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     );
     let second_submit = harness.submit_started_reply(custody_values.started_reply_submission(
         cancelled_wait,
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ));
     assert_eq!(
         second_submit.kind(),
@@ -587,7 +587,7 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     let accepted_before_drop =
         harness.submit_started_reply(custody_values.started_reply_submission(
             drop_wait,
-            ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+            ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
         ));
     assert_eq!(
         accepted_before_drop.kind(),
@@ -603,7 +603,7 @@ async fn form_stays_bound_to_admitted_turn_and_session_close_and_connection_loss
     assert_eq!(lost_wait, retired_wait);
     let refused = harness.submit_started_reply(custody_values.started_reply_submission(
         retired_wait,
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ));
     assert_eq!(
         refused.kind(),
