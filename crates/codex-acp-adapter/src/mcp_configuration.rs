@@ -97,13 +97,25 @@ impl McpConfiguration {
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty()
     }
-    /// Insert into native thread/start's `config`; empty input leaves native preconfiguration alone.
+    /// Insert into native thread/start's `config`; empty input leaves native preconfiguration
+    /// alone. `settings` adds to a server of this configuration, or names one that the thread
+    /// has from elsewhere.
     #[must_use]
-    pub fn native_overrides(&self) -> Option<Value> {
-        if self.is_empty() {
+    pub fn native_overrides(&self, settings: &serde_json::Map<String, Value>) -> Option<Value> {
+        if self.is_empty() && settings.is_empty() {
             return None;
         }
-        let servers = self.servers.iter().map(|(name, server)| (name.clone(), json!({"command":server.command,"args":server.arguments,"env":server.environment}))).collect::<serde_json::Map<_, _>>();
+        let mut servers = self.servers.iter().map(|(name, server)| (name.clone(), json!({"command":server.command,"args":server.arguments,"env":server.environment}))).collect::<serde_json::Map<_, _>>();
+        for (name, added) in settings {
+            match (servers.get_mut(name), added) {
+                (Some(Value::Object(server)), Value::Object(added)) => {
+                    server.extend(added.clone());
+                }
+                _ => {
+                    servers.insert(name.clone(), added.clone());
+                }
+            }
+        }
         Some(json!({"mcp_servers":servers}))
     }
 }

@@ -246,7 +246,7 @@ fn observed_message_system_fixture_with_mode(
     })
 }
 
-fn observed_message_system_fixture(
+pub(super) fn observed_message_system_fixture(
     enrolled: Arc<EnrolledFixtureMac>,
     link: DialAddress,
     clock: Arc<dyn RuntimeClock>,

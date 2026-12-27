@@ -105,6 +105,9 @@ enum CreatorAdmission {
     Answer(RegisterFleetSessionReply),
 }
 
+/// How many delegates can stand below an ordinary session, one under the other.
+const MAX_DELEGATE_DEPTH: usize = 2;
+
 impl<Transaction: OrganizationTransaction> SessionService<'_, Transaction>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
@@ -120,8 +123,6 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
-    const MAX_DELEGATE_DEPTH: usize = 2;
-
     /// The immutable launch chain determines depth even after an ancestor ends.
     pub(super) async fn creator_may_spawn_delegate(
         &mut self,
@@ -136,7 +137,7 @@ where
             if visited.contains(&next) {
                 return Err(corrupt("actor_delegates.parent_session_id"));
             }
-            if visited.len() >= Self::MAX_DELEGATE_DEPTH {
+            if visited.len() >= MAX_DELEGATE_DEPTH {
                 return Ok(false);
             }
             let state = self.repository.for_approval_chain(&next).await?;
@@ -680,3 +681,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "session_delegate_depth_test.rs"]
+mod delegate_depth_tests;

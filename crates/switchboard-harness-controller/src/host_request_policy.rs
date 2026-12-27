@@ -83,7 +83,7 @@ impl RequestPolicy<HostRequestPayloads> for HostRequestPolicy {
     }
 
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
-        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+        Some(ManagedInteractionRefusal::SessionWithoutApprovals)
     }
 
     fn cancel_after_managed_refusal(

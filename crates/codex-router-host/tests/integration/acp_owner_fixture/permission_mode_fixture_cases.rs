@@ -44,7 +44,7 @@ impl Fixture {
         Self::start_with_approval_policy(
             profile,
             behaviours,
-            Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild),
+            Some(ManagedInteractionRefusal::SessionWithoutApprovals),
         )
         .await
     }
@@ -204,7 +204,7 @@ impl Fixture {
         );
         assert_eq!(
             outcome.permission_refusal_reason.as_ref().map(Reason::code),
-            Some("approvalsUnavailableOnBuild")
+            Some("sessionWithoutApprovals")
         );
         assert!(
             cancellation.is_cancelled(),

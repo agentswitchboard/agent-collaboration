@@ -70,7 +70,7 @@ impl RequestPolicy<WirePayloads> for RefusalPolicy {
     }
     fn bind_owner_scope(&self, _context: &mut u64, _turn: ExactTurn) {}
     fn managed_refusal(&self) -> Option<ManagedInteractionRefusal> {
-        Some(ManagedInteractionRefusal::ApprovalsUnavailableOnBuild)
+        Some(ManagedInteractionRefusal::SessionWithoutApprovals)
     }
     fn cancel_after_managed_refusal(
         &self,

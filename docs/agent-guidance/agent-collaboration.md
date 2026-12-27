@@ -32,6 +32,16 @@ argument the tool's schema has for its caller: `callerSessionId`, `createdBy`,
 This holds on the chat's own Mac. A call that reaches the Router through its
 Tailscale address needs the session's own token.
 
+## The skill in your agent programs
+
+The Router brings the skill `agent-collaboration` with it. At each start it puts the
+text of its own version into Claude, Codex, Antigravity and Cursor, where the person
+uses them. A skill that the person wrote or changed is left as it is.
+`agent-collaboration skill status` tells what stands where, `skill remove` takes ours
+out for good, and `skill setup` puts it in again. A chat that is open keeps what it
+has read. `agent-collaboration skill show agent-collaboration` prints the text of the
+installed version for it.
+
 ## Register the Router MCP endpoints with a client
 
 Registration changes the client's local configuration. Use it only when authorized
@@ -286,9 +296,10 @@ or reports), and recheck the ID and caller on `notVisible`. Retain
 `--operation-id` and reuse the exact same ID on `AnswerLost` (24-hour
 idempotency; mint a new ID only on `invalid` or `operationConflict`).
 
-Only a live ordinary parent session can create a delegate (as its own child);
-delegates create no child sessions, and operator, owner-grant, or admission
-starts create ordinary sessions only. Cross-Mac
+There are two levels of delegates. A live ordinary session can create
+delegates, each of those can create delegates of its own, and these create no
+sessions. A session creates a delegate only as its own child. Operator,
+owner-grant, or admission starts create ordinary sessions only. Cross-Mac
 `conversation create --target-machine-id` supports `claude-local`,
 `cursor-local` and `antigravity-local` only (`codex-local` delegates are
 local-only on the same Mac) and requires a non-full-access `--mode`.

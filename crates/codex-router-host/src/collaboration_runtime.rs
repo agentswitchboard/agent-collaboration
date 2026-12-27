@@ -79,6 +79,8 @@ pub struct ExternalProviderLaunchBinding {
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
     pub mcp_stdio_bridge: Option<acp_client_runtime::McpStdioBridge>,
+    /// The person's own settings, which this program reads too. Absent where nobody names them.
+    pub personal_settings: Option<std::sync::Arc<switchboard_harness_setup::PersonalSettings>>,
 }
 impl ExternalProviderLaunchBinding {
     /// Sessions of an agent without HTTP MCP reach the Router's MCP
@@ -146,6 +148,7 @@ impl ExternalProviderLaunchBinding {
             cache_warm: None,
             work_roots: Vec::new(),
             mcp_stdio_bridge: None,
+            personal_settings: None,
         })
     }
 
@@ -424,6 +427,8 @@ fn create_private_socket_directory(path: &std::path::Path) -> io::Result<()> {
     }
 }
 
+#[path = "collaboration_runtime/agent_skill_startup.rs"]
+pub(crate) mod agent_skill_startup;
 #[path = "collaboration_runtime/provider_retention.rs"]
 mod provider_retention;
 #[path = "collaboration_runtime/scratch_sweep.rs"]
