@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT antigravity_account_id,operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id\n             FROM provider_operations WHERE effect=?\n                AND NOT ((operation_kind=? OR (operation_kind=? AND antigravity_account_id IS NOT NULL)) AND stage=? AND reconciliation_state=?)\n             ORDER BY operation_id",
+  "query": "SELECT antigravity_account_id,operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id\n             FROM provider_operations WHERE effect=?\n                AND NOT (operation_kind=? AND stage=? AND reconciliation_state=?)\n             ORDER BY operation_id",
   "describe": {
     "columns": [
       {
@@ -93,7 +93,7 @@
       }
     ],
     "parameters": {
-      "Right": 5
+      "Right": 4
     },
     "nullable": [
       true,
@@ -106,5 +106,5 @@
       true
     ]
   },
-  "hash": "521517571a38c59441c44fb011f03bb22c83e17ff88be5bd1ce1ba1f5d4b27ce"
+  "hash": "80550114840e4b32e68e5a16f412a12f039a80c9837f0dd28d49214a495fa9fa"
 }

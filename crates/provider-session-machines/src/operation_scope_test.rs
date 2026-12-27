@@ -48,8 +48,8 @@ fn concurrent_creates_and_reconciliation_preserve_other_holds() {
                 DurableOutcome::Unknown
             };
             let is_prompt = matches!(existing, OperationScope::Session(_));
-            let hold = apply_durable_row_reconciliation(&existing, is_prompt, status);
-            assert_eq!(hold, !settle || i == 3);
+            let hold = apply_durable_row_reconciliation(is_prompt, status);
+            assert_eq!(hold, !settle || !is_prompt);
             if hold {
                 holds = Machine::transition(
                     &holds,
@@ -64,9 +64,7 @@ fn concurrent_creates_and_reconciliation_preserve_other_holds() {
                 holds = Machine::transition(&holds, UncertaintyEvent::Reconciled { operation: i })
                     .unwrap()
                     .0;
-                if i < 2 {
-                    reach.mark("released");
-                }
+                reach.mark("released");
             }
             active[usize::from(i)] = hold;
             let check = Machine::transition(
@@ -86,7 +84,6 @@ fn concurrent_creates_and_reconciliation_preserve_other_holds() {
 #[test]
 fn unresolved_non_prompt_session_operation_still_blocks() {
     assert!(apply_durable_row_reconciliation(
-        &OperationScope::Session(1u8),
         false,
         DurableOutcome::TerminalNotReconcilable
     ));

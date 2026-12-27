@@ -182,10 +182,10 @@ fn a_blocked_admission_names_each_blocking_state_and_its_step() {
 
     // Act
     let answers = [
-        only_unknown.answer(),
-        only_in_flight.answer(),
-        both.answer(),
-        AdmissionBlockers::default().answer(),
+        only_unknown.answer(|_| None),
+        only_in_flight.answer(|_| None),
+        both.answer(|_| None),
+        AdmissionBlockers::default().answer(|_| None),
     ];
 
     // Assert
@@ -203,4 +203,43 @@ fn a_blocked_admission_names_each_blocking_state_and_its_step() {
             None,
         ]
     );
+}
+
+/// A reconcile settles a prompt and nothing else, so it is advised for a prompt only.
+#[test]
+fn a_blocked_admission_advises_a_reconcile_only_where_it_helps() {
+    use ProviderOperationKind as Kind;
+    for (kind, reconcile, step) in [
+        (Kind::ConversationPrompt, true, "check the session"),
+        (Kind::ConversationClose, false, "close or reopen it again"),
+        (Kind::ConversationReopen, false, "close or reopen it again"),
+        (
+            Kind::ConversationCancel,
+            false,
+            "after its program has restarted",
+        ),
+        (
+            Kind::ConversationLoad,
+            false,
+            "after its program has restarted",
+        ),
+        (
+            Kind::ConversationResume,
+            false,
+            "after its program has restarted",
+        ),
+    ] {
+        let blockers = AdmissionBlockers {
+            unknown: vec![OperationId::generate()],
+            in_flight: Vec::new(),
+        };
+        let answer = blockers.answer(|_| Some(kind)).unwrap();
+        assert_eq!(
+            answer.contains("run operation reconcile"),
+            reconcile,
+            "{answer}"
+        );
+        assert!(answer.contains(step), "{answer}");
+        assert!(answer.contains(blockers.unknown[0].as_str()), "{answer}");
+    }
 }

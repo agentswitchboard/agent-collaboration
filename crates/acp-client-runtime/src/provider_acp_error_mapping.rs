@@ -35,6 +35,11 @@ impl ExternalProviderRuntimeError {
                 code,
                 correlation_id,
             } => (Kind::RequestCancelled, code, correlation_id),
+            RuntimeError::Recognized {
+                code,
+                correlation_id,
+                explanation,
+            } => (Kind::Recognized { explanation }, code, correlation_id),
             RuntimeError::ProviderRejected {
                 code,
                 correlation_id,
@@ -87,6 +92,11 @@ impl From<ProviderWireFailure> for ExternalProviderRuntimeError {
             Kind::RequestCancelled => Self::RequestCancelled {
                 code,
                 correlation_id,
+            },
+            Kind::Recognized { explanation } => Self::Recognized {
+                code,
+                correlation_id,
+                explanation,
             },
             Kind::QuotaExhausted | Kind::QuotaInspectionUnavailable | Kind::Rejected => {
                 Self::ProviderRejected {
@@ -232,6 +242,28 @@ pub(crate) fn acp_operation_error(
     }
 }
 
+/// A refusal of a start or a restore that the program's behaviour can explain.
+fn recognized_session_refusal(
+    error: &agent_client_protocol::Error,
+    behavior: &dyn crate::ProviderBehavior,
+) -> Option<ExternalProviderRuntimeError> {
+    let explanation = behavior.explain_session_refusal(error.code.into(), error.data.as_ref())?;
+    let code = i64::from(i32::from(error.code));
+    let reported = ReportedProviderErrorKind::from_error_data(error.data.as_ref());
+    Some(ExternalProviderRuntimeError::Recognized {
+        code,
+        correlation_id: log_provider_error(code, &error.message, reported),
+        explanation,
+    })
+}
+
+pub(crate) fn acp_new_session_error(
+    error: agent_client_protocol::Error,
+    behavior: &dyn crate::ProviderBehavior,
+) -> ExternalProviderRuntimeError {
+    recognized_session_refusal(&error, behavior).unwrap_or_else(|| acp_operation_error(error))
+}
+
 pub(crate) fn acp_load_session_error(
     error: agent_client_protocol::Error,
     requested_session_id: &str,
@@ -239,6 +271,9 @@ pub(crate) fn acp_load_session_error(
 ) -> ExternalProviderRuntimeError {
     if agent_client_protocol::is_incoming_transport_closed(&error) {
         return ExternalProviderRuntimeError::RestoreDisconnected;
+    }
+    if let Some(refusal) = recognized_session_refusal(&error, behavior) {
+        return refusal;
     }
     if error.code == ErrorCode::ResourceNotFound
         || (error.code == ErrorCode::InvalidParams

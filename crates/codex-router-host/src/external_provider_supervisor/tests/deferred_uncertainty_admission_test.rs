@@ -239,7 +239,7 @@ impl ControlFixture {
     }
 }
 
-fn wait_for_operation(operation_id: OperationId) -> ConversationOperationWaitRequest {
+pub(super) fn wait_for_operation(operation_id: OperationId) -> ConversationOperationWaitRequest {
     ConversationOperationWaitRequest {
         operation_id,
         timeout_seconds: PositiveSeconds::try_from(10).expect("bound"),

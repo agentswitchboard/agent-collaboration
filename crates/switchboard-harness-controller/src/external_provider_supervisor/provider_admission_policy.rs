@@ -143,7 +143,28 @@ pub struct AdmissionBlockers {
 }
 
 impl AdmissionBlockers {
-    pub fn answer(&self) -> Option<String> {
+    /// What the caller can do. `kind_of` names each unknown operation's kind where it is
+    /// known: only a prompt's outcome is settled by a reconcile.
+    pub fn answer(
+        &self,
+        kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
+    ) -> Option<String> {
+        use ProviderOperationKind as Kind;
+        let (mut prompts, mut closings, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        for operation in &self.unknown {
+            match kind_of(operation) {
+                None | Some(Kind::ConversationPrompt) => prompts.push(operation.clone()),
+                Some(Kind::ConversationClose | Kind::ConversationReopen) => {
+                    closings.push(operation.clone());
+                }
+                Some(
+                    Kind::ConversationLoad
+                    | Kind::ConversationResume
+                    | Kind::ConversationCancel
+                    | Kind::ConversationCreate,
+                ) => others.push(operation.clone()),
+            }
+        }
         let ids = |operations: &[OperationId]| {
             operations
                 .iter()
@@ -152,10 +173,22 @@ impl AdmissionBlockers {
                 .join(", ")
         };
         let mut clauses = Vec::new();
-        if !self.unknown.is_empty() {
+        if !prompts.is_empty() {
             clauses.push(format!(
                 "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
-                ids(&self.unknown)
+                ids(&prompts)
+            ));
+        }
+        if !closings.is_empty() {
+            clauses.push(format!(
+                "nobody knows whether an earlier close or reopen of this session took effect; close or reopen it again ({})",
+                ids(&closings)
+            ));
+        }
+        if !others.is_empty() {
+            clauses.push(format!(
+                "an earlier cancel or restore of this session has an unknown outcome, and a reconcile cannot settle it; the session takes work again after its program has restarted ({})",
+                ids(&others)
             ));
         }
         if !self.in_flight.is_empty() {

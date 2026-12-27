@@ -146,7 +146,7 @@ impl SessionStoreLaneWriter {
                     .and_then(Option::as_ref)
                     .is_some_and(|row| row.target.as_ref() == Some(&self.target))
             {
-                binding.preserve_residual(&operation, Some(self.target.clone()), observed);
+                binding.preserve_residual(&operation, None, Some(self.target.clone()), observed);
             }
         }
         if let Some(dispatch) = dispatch {

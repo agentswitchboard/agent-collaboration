@@ -2,23 +2,8 @@ use super::*;
 use futures_util::FutureExt as _;
 use hegel::generators as gs;
 
-#[hegel::test(seed = Some(2911802), test_cases = 100)]
-fn release_before_the_queue_waiter_polls_still_wakes_it(case: hegel::TestCase) {
-    let binding = BindingUncertainty::default();
-    let mut watcher = binding.subscribe_eligibility();
-    let before = *watcher.borrow_and_update();
-    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(16)) {
-        binding.eligibility_changed();
-    }
-    assert!(matches!(watcher.changed().now_or_never(), Some(Ok(()))));
-    assert_ne!(*watcher.borrow_and_update(), before);
-}
-
-#[hegel::test(seed = Some(2912201), test_cases = 100)]
-fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
-    let operation = OperationId::generate();
-    let unrelated = OperationId::generate();
-    let identity = ProviderBindingIdentity {
+fn test_identity() -> ProviderBindingIdentity {
+    ProviderBindingIdentity {
         endpoint: collaboration_protocol::EndpointRef {
             service_id: "0ff962c5-7fa3-4c18-a5ca-1bbe8db09e89"
                 .to_owned()
@@ -47,7 +32,26 @@ fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
         }]
         .try_into()
         .unwrap(),
-    };
+    }
+}
+
+#[hegel::test(seed = Some(2911802), test_cases = 100)]
+fn release_before_the_queue_waiter_polls_still_wakes_it(case: hegel::TestCase) {
+    let binding = BindingUncertainty::default();
+    let mut watcher = binding.subscribe_eligibility();
+    let before = *watcher.borrow_and_update();
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(16)) {
+        binding.eligibility_changed();
+    }
+    assert!(matches!(watcher.changed().now_or_never(), Some(Ok(()))));
+    assert_ne!(*watcher.borrow_and_update(), before);
+}
+
+#[hegel::test(seed = Some(2912201), test_cases = 100)]
+fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
+    let operation = OperationId::generate();
+    let unrelated = OperationId::generate();
+    let identity = test_identity();
     let target = SessionRef {
         endpoint: identity.endpoint.clone(),
         session_id: "same-session".to_owned().try_into().unwrap(),
@@ -125,4 +129,135 @@ fn guarded_refresh_tracks_every_committed_blocker(case: hegel::TestCase) {
         );
         assert!(same_session.contains(&unrelated));
     }
+}
+
+fn row_of(
+    operation: &OperationId,
+    kind: ProviderOperationKind,
+    target: Option<&SessionRef>,
+    binding: ProviderBindingIdentity,
+) -> ProviderOperationRecord {
+    ProviderOperationRecord {
+        antigravity_account_id: None,
+        operation_id: operation.clone(),
+        operation_kind: kind,
+        binding: ConversationBindingIdentity::ExternalProvider { binding },
+        target: target.cloned(),
+        stage: ProviderOperationStage::MayHaveDispatched,
+        effect: ProviderOperationEffect::Unknown,
+        reconciliation_state: ProviderReconciliationState::Unresolved,
+        admitted_at_ms: 0,
+        dispatched_at_ms: None,
+        terminal_at_ms: None,
+        terminal_stop_reason: None,
+        updated_at_ms: 0,
+    }
+}
+
+/// Starts, prompts and restores in any order, over several sessions, each with a known or an
+/// unknown end, however the end is learned: a start is never held back by another
+/// operation's unknown end, and an unknown start holds nothing back.
+#[test]
+fn an_unknown_start_blocks_nothing_in_any_history() {
+    use ProviderOperationKind as Kind;
+    let mut reach = reach_test_support::ReachTracker::new(&[
+        "unknown start",
+        "start with an account",
+        "start with a session",
+        "unreadable row",
+        "unknown prompt blocks",
+        "settled prompt",
+        "restore",
+    ]);
+    hegel::Hegel::new(|case| {
+        let identity = test_identity();
+        let sessions: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|name| SessionRef {
+                endpoint: identity.endpoint.clone(),
+                session_id: name.to_owned().try_into().unwrap(),
+            })
+            .collect();
+        let cell = BindingUncertainty::default();
+        cell.identity.set(identity.clone()).unwrap();
+        let fresh = Mutex::new(BindingOutcomes::default());
+        assert!(cell.outcomes.set(fresh).is_ok());
+        let mut prompts = Vec::<(OperationId, usize)>::new();
+        for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(24)) {
+            let operation = OperationId::generate();
+            let index = usize::from(case.draw(gs::integers::<u8>().max_value(2)));
+            let session = &sessions[index];
+            match case.draw(gs::integers::<u8>().max_value(5)) {
+                0..=2 => {
+                    let known_session = case.draw(gs::booleans()).then_some(session);
+                    let mut row = row_of(
+                        &operation,
+                        Kind::ConversationCreate,
+                        known_session,
+                        identity.clone(),
+                    );
+                    if known_session.is_some() {
+                        reach.mark("start with a session");
+                    }
+                    if case.draw(gs::booleans()) {
+                        row.antigravity_account_id = Some(uuid::Uuid::now_v7());
+                        reach.mark("start with an account");
+                    }
+                    if case.draw(gs::booleans()) {
+                        cell.refresh_durable_row(&row, None);
+                    } else {
+                        let lost = Err(SessionStoreError::InvalidRecord);
+                        let kind = Some(Kind::ConversationCreate);
+                        cell.preserve_residual(&operation, kind, row.target, lost);
+                        reach.mark("unreadable row");
+                    }
+                    reach.mark("unknown start");
+                }
+                3 | 4 => {
+                    let prompt = Kind::ConversationPrompt;
+                    let mut row = row_of(&operation, prompt, Some(session), identity.clone());
+                    cell.refresh_durable_row(&row, None);
+                    if case.draw(gs::booleans()) {
+                        row.stage = ProviderOperationStage::Terminal;
+                        row.effect = ProviderOperationEffect::Applied;
+                        cell.refresh_durable_row(&row, None);
+                        reach.mark("settled prompt");
+                    } else {
+                        prompts.push((operation, index));
+                    }
+                }
+                _ => {
+                    let mut row = row_of(
+                        &operation,
+                        Kind::ConversationLoad,
+                        Some(session),
+                        identity.clone(),
+                    );
+                    row.stage = ProviderOperationStage::Terminal;
+                    cell.refresh_durable_row(&row, None);
+                    reach.mark("restore");
+                }
+            }
+            let outcomes = lock(cell.outcomes.get().unwrap());
+            for account in [None, Some(uuid::Uuid::now_v7())] {
+                let of_a_start = outcomes.scoped_blockers(None, account, false, false);
+                assert_eq!(of_a_start, Vec::new());
+            }
+            for (index, session) in sessions.iter().enumerate() {
+                let mut expected: Vec<_> = prompts
+                    .iter()
+                    .filter(|(_, of)| *of == index)
+                    .map(|(operation, _)| operation.clone())
+                    .collect();
+                expected.sort();
+                if !expected.is_empty() {
+                    reach.mark("unknown prompt blocks");
+                }
+                assert_eq!(outcomes.blockers(Some(session), false), expected);
+            }
+        }
+    })
+    .settings(hegel::Settings::new().test_cases(200))
+    .run();
+    reach.assert_all_reached();
 }
