@@ -296,7 +296,20 @@ blocks cutover.
 
 Stop the direct child Host process, remove its ephemeral temp root, confirm ephemeral ports are free, confirm zero leftover LaunchAgents, and confirm running production Mac `codex-router` processes were untouched.
 
-**Stop if any staging check (§3.1–§3.8) fails.** Fix the defect via normal
+### 3.9 Feature checks with real agent programs
+
+First list what this release changes: every merged pull request since the version now in production. Then run the [feature checks](.agents/skills/verify-codex-router/SKILL.md#features) against staging, on Routers built from the release candidate, with the real agent programs switched on and settings like a person's own.
+
+| Run | When |
+| --- | --- |
+| tools, sessions, approvals, upgrade | every release |
+| time, board | when [VERIFICATION.md](VERIFICATION.md#which-features-to-check) names them for a change in this release |
+
+A Router whose agent programs are switched off proves the website and the board, and nothing about sessions.
+
+Every row must pass, with one exception: a row that fails in the same way on the version now in production, and that this release does not claim to repair, does not stop it. Name it in the receipt with its ticket. "Not run" is not a pass.
+
+**Stop if any staging check (§3.1–§3.9) fails.** Fix the defect via normal
 reviewed PRs and re-run staging from §3.1. A written §3.7 Owner Waiver
 satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
@@ -386,6 +399,7 @@ If any post-deploy smoke, inventory invariant, or real-browser check fails, halt
    - Once the build job has published the GitHub release asset, optionally run `node verification/tooling/publish-homebrew-tap-local.ts` from the repository root on Apple Silicon to verify the digest, update `ShravanSunder/homebrew-taps`, test a real Homebrew install, and push without waiting for a second CI runner. Confirm `.github/workflows/release.yml` completes green on both jobs.
    - Do **not** `cargo install` release binaries into `~/.cargo/bin` (they shadow `/opt/homebrew/bin`).
    - A passing `RELEASE.md` promotion covers installation and restarting the production Router on each enrolled Mac at a quiet moment ([§0.1](#0-authorization--safety-boundaries)). Outside a release promotion or a direct owner request for the restart, installing or upgrading Homebrew alone never authorizes a restart.
+   - **On each real Mac:** save the [upgrade](.agents/skills/verify-codex-router/references/feature-upgrade.md) inventory before the upgrade. Afterwards run the upgrade, tools and sessions checks there, with the person's own settings, under the same rule as [§3.9](#39-feature-checks-with-real-agent-programs). They start a few short sessions and close them.
    - Complete [§3.7 Cutover unverified-boundary reconciliation](#37-cutover-unverified-boundary-reconciliation)
      before declaring a Homebrew release cutover complete.
 
