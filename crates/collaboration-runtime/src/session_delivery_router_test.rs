@@ -268,7 +268,7 @@ fn not_found_preserves_its_reason_in_aggregate_presence_without_blocking_live_ro
         reason: "Codex thread is missing".to_owned(),
     };
     assert_eq!(
-        super::aggregate_presence(&[missing.clone()]),
+        super::aggregate_presence(std::slice::from_ref(&missing)),
         TargetPresence::Unreachable {
             reason: "Codex thread is missing".to_owned(),
         }

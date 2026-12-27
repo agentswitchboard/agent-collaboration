@@ -196,10 +196,13 @@ impl ScriptedCodexAppServer {
 fn assemble_port(
     stack: &TwoMacRemoteCreateStack,
     codex: Option<(Arc<CodexAppServerDeliveryRoute>, EndpointRef)>,
-) -> (
-    Arc<dyn ApprovalNoticeDeliveryPort>,
-    Arc<RecordingClaudePeerWriter>,
-) {
+) -> Result<
+    (
+        Arc<dyn ApprovalNoticeDeliveryPort>,
+        Arc<RecordingClaudePeerWriter>,
+    ),
+    String,
+> {
     let slot = Arc::new(std::sync::OnceLock::new());
     let _ = slot.set(stack.mac_a.credentials.clone());
     let writer = RecordingClaudePeerWriter::new();
@@ -215,9 +218,8 @@ fn assemble_port(
             claude_registry_dir: stack.mac_a.peer_registry_dir.clone(),
             claude_writer: Some(writer.clone()),
             fallback: None,
-        })
-        .unwrap();
-    (port, writer)
+        })?;
+    Ok((port, writer))
 }
 
 async fn try_reopen(
@@ -385,7 +387,7 @@ async fn claude_lead_retries_across_unreadable_terminal_record_and_wakes_once_ab
         let codex_arg = scripted
             .as_ref()
             .map(|s| (s.route.clone(), s.endpoint.clone()));
-        let (port, writer) = assemble_port(&stack, codex_arg);
+        let (port, writer) = assemble_port(&stack, codex_arg).unwrap();
 
         // Unreadable live Claude record in the registry folder:
         // Claude Lead is kept (NOT NotKnown, NOT Failed), waits 15 s without loading,
@@ -496,7 +498,8 @@ async fn codex_lead_ignores_unreadable_claude_record_and_answers_received_not_he
     let (port_up, _) = assemble_port(
         &stack,
         Some((scripted.route.clone(), scripted.endpoint.clone())),
-    );
+    )
+    .unwrap();
     let r1: ApprovalRequestId = "019a0000-0000-7000-8000-00000000c203".parse().unwrap();
     assert_eq!(
         port_up.deliver_notice(live_central.clone(), r1).await,
@@ -511,7 +514,7 @@ async fn codex_lead_ignores_unreadable_claude_record_and_answers_received_not_he
     scripted.close().await;
 
     // Codex DOWN (unactivated gate): returns Failed (never silently lost as NotHere).
-    let (port_down, _) = assemble_port(&stack, None);
+    let (port_down, _) = assemble_port(&stack, None).unwrap();
     let r3: ApprovalRequestId = "019a0000-0000-7000-8000-00000000c205".parse().unwrap();
     assert_eq!(
         port_down.deliver_notice(live_central, r3).await,
@@ -550,7 +553,7 @@ async fn cursor_and_antigravity_leads_wake_immediately_past_unreadable_claude_re
             let codex_arg = scripted
                 .as_ref()
                 .map(|s| (s.route.clone(), s.endpoint.clone()));
-            let (port, _) = assemble_port(&stack, codex_arg);
+            let (port, _) = assemble_port(&stack, codex_arg).unwrap();
 
             let req_id = holder.raise(&child, 1).await;
             stack.mac_a.notice_hold.until_arrived(1).await;
