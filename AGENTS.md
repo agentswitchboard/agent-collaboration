@@ -342,8 +342,8 @@ live, on the Mac and in Central.
 - **Classify severity first:** Distinguish active production or fleet
   emergencies (**P0**) and urgent broken-path regressions (**P1**) from
   ordinary feature work.
-- **Prioritize immediately for remediation:** Move a P0/P1 hotfix to the front
-  of competing work for fast remediation without stopping unrelated work.
+- **Prioritize immediately for remediation:** Start a P0/P1 hotfix at once,
+  ahead of other work.
 - **Ground truth before edits:** Inspect live runtime state, logs, and the
   owning code path, and capture a minimal reproduction of the failing behavior
   before changing code.
