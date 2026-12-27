@@ -2,11 +2,12 @@
 #![forbid(unsafe_code)]
 
 mod board_dispatch;
+pub use board_dispatch::PersonBoardCall;
 use board_dispatch::board;
 mod connection_registry;
 mod gateway_policy;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
-use gateway_policy::{gateway_permits, refusal, refuse_request, reply};
+use gateway_policy::{gateway_permits, mcp_person, refusal, refuse_request, reply};
 
 use fleet_identity_protocol::{AuthorizeSessionReattachment, OrganizationId};
 use fleet_signin::FleetPermission;
@@ -21,13 +22,12 @@ use central_link_protocol::{
     mcp_control_plane_rpc::McpPersonOp,
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
-        CreateOrganizationWorkspace, FetchPersonInbox, IssueMachineCapabilityTicket,
-        ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonSessions, ListThreadPosts,
-        ListWorkspaceThreads, LookupOrganizationWorkspace, OrganizationEngineRepairRequest,
-        OrganizationTicketSigningKeysRequest, PersonSessionApprovalOp, PostToThread,
-        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment, SendPersonDirectNudge,
-        SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
-        WorkspaceMembershipRequest,
+        CreateOrganizationWorkspace, IssueMachineCapabilityTicket, ListOrganizationMachines,
+        ListOrganizationWorkspaces, ListPersonSessions, LookupOrganizationWorkspace,
+        OrganizationEngineRepairRequest, OrganizationTicketSigningKeysRequest,
+        PersonSessionApprovalOp, ReadOrganizationChangeRecords,
+        RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
+        UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
     ticket_authority_feed::{
@@ -149,68 +149,6 @@ pub enum PersonFrame {
     ProtocolViolation {
         reason: &'static str,
     },
-}
-
-/// The Board reads and writes and the private nudge a person may send over
-/// their link, each addressed to the connection's own organization.
-pub enum PersonBoardCall {
-    ListWorkspaceThreads(Envelope<OrganizationId, ListWorkspaceThreads>),
-    ListThreadPosts(Envelope<OrganizationId, ListThreadPosts>),
-    PostToThread(Envelope<OrganizationId, PostToThread>),
-    FetchPersonInbox(Envelope<OrganizationId, FetchPersonInbox>),
-    SendPersonDirectNudge(Envelope<OrganizationId, SendPersonDirectNudge>),
-}
-
-impl PersonBoardCall {
-    #[must_use]
-    pub fn target(&self) -> &OrganizationId {
-        match self {
-            Self::ListWorkspaceThreads(request) => &request.target,
-            Self::ListThreadPosts(request) => &request.target,
-            Self::PostToThread(request) => &request.target,
-            Self::FetchPersonInbox(request) => &request.target,
-            Self::SendPersonDirectNudge(request) => &request.target,
-        }
-    }
-}
-
-/// Another organization is refused before any read; a client that may not
-/// answer approvals cannot list, read or decide MCP tool approvals either.
-fn mcp_person(
-    connection: &PersonSocketAttachment,
-    correlation: CorrelationId,
-    request: Envelope<OrganizationId, McpPersonOp>,
-) -> PersonFrame {
-    if &request.target != connection.organization() {
-        return refusal(correlation, LinkCallRefusal::WrongTarget);
-    }
-    let decides_approvals = match &request.body {
-        McpPersonOp::ListMcpToolApprovals { .. }
-        | McpPersonOp::ReadMcpToolApproval { .. }
-        | McpPersonOp::DecideMcpToolApproval { .. } => true,
-        McpPersonOp::RegisterConnector { .. }
-        | McpPersonOp::UpdateConnectorTools { .. }
-        | McpPersonOp::ListConnectors { .. }
-        | McpPersonOp::StartAccountConnect { .. }
-        | McpPersonOp::DisconnectAccount { .. }
-        | McpPersonOp::ListAccounts {}
-        | McpPersonOp::AttachConnector { .. }
-        | McpPersonOp::BindPersonalAccount { .. }
-        | McpPersonOp::SetAttachmentCeiling { .. }
-        | McpPersonOp::SetOwnerPersonalDefault { .. }
-        | McpPersonOp::SetAttachmentState { .. }
-        | McpPersonOp::SetSubjectGrant { .. }
-        | McpPersonOp::PreviewPolicyChange { .. }
-        | McpPersonOp::ConfirmPolicyProposal { .. }
-        | McpPersonOp::ReadWorkspaceMcp { .. } => false,
-    };
-    if decides_approvals && !connection.client_type().allows_approval() {
-        return refusal(correlation, LinkCallRefusal::NotPermitted);
-    }
-    PersonFrame::McpPerson {
-        correlation,
-        request,
-    }
 }
 
 fn approval(

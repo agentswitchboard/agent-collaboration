@@ -30,6 +30,51 @@ impl Rpc for McpPersonRpc {
     type Reply = Box<McpPersonReply>;
 }
 
+/// Maximum UTF-8 bytes of stored argument JSON returned in one
+/// `readMcpToolArguments` reply part (128 KiB).
+///
+/// Reason: in the worst case (only control characters, each encoded as
+/// `\u00XX`), JSON string encoding expands the stored text 6x to 786,432 bytes,
+/// which with ~360 bytes of reply framing still fits `LINK_MAX_EGRESS_TEXT_BYTES`
+/// (1,048,562 bytes) with over 261 KiB of headroom, fits nearly every call in
+/// one part, and exceeds the 4-byte maximum UTF-8 character width so every part
+/// strictly advances.
+pub const MCP_TOOL_ARGUMENTS_PART_MAX_BYTES: usize = 128 * 1024;
+
+/// Stored arguments JSON of one tool approval, read in UTF-8 byte parts.
+///
+/// For the page: `fromByte`, `nextByte`, and `totalBytes` count UTF-8 bytes,
+/// not JavaScript UTF-16 `string.length`. Hand `nextByte` back verbatim on the
+/// next call, stop at `null`, and join the `text` parts directly. On any
+/// failure between parts (`expired`, `notPermitted`, `notFound`, reconnect or
+/// disconnect), discard all buffered parts: never show half a text as whole and
+/// keep Allow off.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+pub enum McpToolArguments {
+    /// One non-empty UTF-8 slice of the stored JSON text.
+    Part {
+        text: String,
+        /// UTF-8 byte offset where `text` starts.
+        from_byte: u32,
+        /// UTF-8 byte offset to pass next, or `null` at the end.
+        next_byte: Option<u32>,
+        /// Total UTF-8 byte length of the stored text.
+        total_bytes: u32,
+    },
+    /// Central keeps the stored argument text no longer.
+    Expired {},
+}
+
 /// How a new attachment binds credentials.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
@@ -37,6 +82,10 @@ impl Rpc for McpPersonRpc {
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
 )]
 pub enum AttachmentBindingRequest {
     NoAuth {},
@@ -53,6 +102,10 @@ pub enum AttachmentBindingRequest {
 /// Approve or decline one tool call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum McpToolApprovalDecision {
     Approve,
     Decline,
@@ -61,6 +114,10 @@ pub enum McpToolApprovalDecision {
 /// One requested rule for one exact tool.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct RequestedToolRule {
     pub tool_name: McpToolName,
     pub setting: ToolRuleSetting,
@@ -72,6 +129,10 @@ pub struct RequestedToolRule {
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
 )]
 pub enum McpPersonOp {
     RegisterConnector {
@@ -171,6 +232,12 @@ pub enum McpPersonOp {
     ReadMcpToolApproval {
         approval_id: McpToolApprovalId,
     },
+    /// Read one UTF-8 byte part of a tool approval's stored arguments JSON.
+    /// Start at `fromByte = 0`, pass each `nextByte` back verbatim, and stop at `null`.
+    ReadMcpToolArguments {
+        approval_id: McpToolApprovalId,
+        from_byte: u32,
+    },
     DecideMcpToolApproval {
         operation_id: RequestId,
         approval_id: McpToolApprovalId,
@@ -210,7 +277,8 @@ impl McpPersonOp {
             | Self::ListAccounts {}
             | Self::ReadWorkspaceMcp { .. }
             | Self::ListMcpToolApprovals { .. }
-            | Self::ReadMcpToolApproval { .. } => false,
+            | Self::ReadMcpToolApproval { .. }
+            | Self::ReadMcpToolArguments { .. } => false,
             Self::RegisterConnector { .. }
             | Self::UpdateConnectorTools { .. }
             | Self::StartAccountConnect { .. }
@@ -236,7 +304,8 @@ impl McpPersonOp {
             | Self::ListAccounts {}
             | Self::ReadWorkspaceMcp { .. }
             | Self::ListMcpToolApprovals { .. }
-            | Self::ReadMcpToolApproval { .. } => None,
+            | Self::ReadMcpToolApproval { .. }
+            | Self::ReadMcpToolArguments { .. } => None,
             Self::RegisterConnector { operation_id, .. }
             | Self::UpdateConnectorTools { operation_id, .. }
             | Self::StartAccountConnect { operation_id, .. }
@@ -257,6 +326,10 @@ impl McpPersonOp {
 /// One attachment with its grants and rules.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub struct WorkspaceAttachmentPolicy {
     pub attachment: AttachmentView,
     pub grants: Vec<SubjectGrantView>,
@@ -269,6 +342,10 @@ pub struct WorkspaceAttachmentPolicy {
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
+)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
 )]
 pub enum McpPersonReply {
     Connector {
@@ -305,6 +382,9 @@ pub enum McpPersonReply {
     Approval {
         approval: Box<McpToolApprovalCard>,
     },
+    ToolArguments {
+        arguments: McpToolArguments,
+    },
     Refused {
         reason: McpPersonRefusal,
     },
@@ -313,6 +393,10 @@ pub enum McpPersonReply {
 /// Why Central refused a person's MCP call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
 pub enum McpPersonRefusal {
     /// The caller may not do this (role, F-35 owner pin, or D12 split).
     NotPermitted,
@@ -330,4 +414,6 @@ pub enum McpPersonRefusal {
     InvalidConnectGrant,
     ConnectGrantUnavailable,
     InvalidRequest,
+    /// `fromByte` is at or past the end of the stored text, or inside a UTF-8 character.
+    InvalidPosition,
 }

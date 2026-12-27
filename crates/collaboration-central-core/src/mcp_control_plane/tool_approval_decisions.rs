@@ -5,13 +5,14 @@
 //! `ApproveToolCalls`. Only a person decides in v1: no session, bot, pass-on or
 //! auto-decide reaches here. A decision never changes a standing rule.
 use super::control_plane::{Committed, McpControlPlane, plan_due_entry};
-use super::operation_rows::read_operation;
+use super::operation_rows::{read_operation, read_operation_canonical_invocation_json};
 use super::tool_approval_rows::{ToolApprovalRow, read_tool_approval, read_tool_approval_page};
 use super::tool_approval_writes::plan_tool_approval_change;
 use super::workspace_policy_rows::read_attachment;
 use crate::workspace_governance_store::workspace_access::holds_workspace_permission;
 use central_link_protocol::mcp_control_plane_rpc::{
-    McpPersonRefusal, McpPersonReply, McpToolApprovalCard, McpToolApprovalDecision,
+    MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonRefusal, McpPersonReply, McpToolApprovalCard,
+    McpToolApprovalDecision, McpToolArguments,
 };
 use central_storage::StoreFailure;
 use fleet_engine::DueKind;
@@ -31,6 +32,54 @@ pub const MCP_APPROVAL_PAGE_LIMIT: u16 = 100;
 
 fn refused(reason: McpPersonRefusal) -> McpPersonReply {
     McpPersonReply::Refused { reason }
+}
+
+/// Slice one non-empty UTF-8 part of `stored` starting at `from_byte`.
+///
+/// Stored JSON that is empty or longer than `u32::MAX` bytes is corrupt data.
+/// A `from_byte` at or past the end, or inside a UTF-8 character, is refused
+/// with `InvalidPosition`. `next_byte` is `None` exactly when the part reaches
+/// the end of `stored`.
+pub(super) fn slice_tool_arguments_part(
+    stored: &str,
+    from_byte: u32,
+) -> Result<McpPersonReply, StoreFailure> {
+    if stored.is_empty() {
+        return Err(corrupt("mcp_operations.canonical_invocation_json"));
+    }
+    let total_bytes = u32::try_from(stored.len())
+        .map_err(|_| corrupt("mcp_operations.canonical_invocation_json"))?;
+    if from_byte >= total_bytes {
+        return Ok(refused(McpPersonRefusal::InvalidPosition));
+    }
+    let Ok(start) = usize::try_from(from_byte) else {
+        return Ok(refused(McpPersonRefusal::InvalidPosition));
+    };
+    if !stored.is_char_boundary(start) {
+        return Ok(refused(McpPersonRefusal::InvalidPosition));
+    }
+    let cap = start
+        .saturating_add(MCP_TOOL_ARGUMENTS_PART_MAX_BYTES)
+        .min(stored.len());
+    let end = stored.floor_char_boundary(cap);
+    let Some(text) = stored.get(start..end).filter(|slice| !slice.is_empty()) else {
+        return Err(corrupt("mcp_operations.canonical_invocation_json"));
+    };
+    let end_u32 =
+        u32::try_from(end).map_err(|_| corrupt("mcp_operations.canonical_invocation_json"))?;
+    let next_byte = if end_u32 == total_bytes {
+        None
+    } else {
+        Some(end_u32)
+    };
+    Ok(McpPersonReply::ToolArguments {
+        arguments: McpToolArguments::Part {
+            text: text.to_owned(),
+            from_byte,
+            next_byte,
+            total_bytes,
+        },
+    })
 }
 
 impl<Host: CentralStore> McpControlPlane<'_, Host> {
@@ -129,6 +178,39 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         Ok(McpPersonReply::Approval {
             approval: Box::new(row.card()),
         })
+    }
+
+    /// Stored arguments JSON of one approval, read in bounded UTF-8 byte parts.
+    ///
+    /// Order is fixed: approval lookup (`NotFound`), `may_decide`
+    /// (`NotPermitted`), text column read (`Corrupt` on missing row; `Expired`
+    /// on NULL), then position check (`InvalidPosition`) and slicing.
+    pub async fn read_tool_approval_arguments(
+        &self,
+        person: &PersonId,
+        approval: &McpToolApprovalId,
+        from_byte: u32,
+    ) -> Result<McpPersonReply, StoreFailure> {
+        let Some(row) = read_tool_approval(self.host, approval).await? else {
+            return Ok(refused(McpPersonRefusal::NotFound));
+        };
+        if !self
+            .may_decide(person, &row.workspace, row.required_approver.as_ref())
+            .await?
+        {
+            return Ok(refused(McpPersonRefusal::NotPermitted));
+        }
+        let Some(stored) =
+            read_operation_canonical_invocation_json(self.host, &row.operation).await?
+        else {
+            return Err(corrupt("mcp_tool_approval_details.operation_id"));
+        };
+        let Some(stored) = stored else {
+            return Ok(McpPersonReply::ToolArguments {
+                arguments: McpToolArguments::Expired {},
+            });
+        };
+        slice_tool_arguments_part(&stored, from_byte)
     }
 
     /// Approve or decline one pending approval as `person`. Answers with the

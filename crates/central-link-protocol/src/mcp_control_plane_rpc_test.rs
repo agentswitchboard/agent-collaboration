@@ -1,4 +1,7 @@
-use super::{McpPersonOp, McpPortalOp, McpPortalRefusal, McpPortalReply, McpToolApprovalDecision};
+use super::{
+    MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonOp, McpPersonRefusal, McpPersonReply, McpPortalOp,
+    McpPortalRefusal, McpPortalReply, McpToolApprovalDecision, McpToolArguments,
+};
 use serde_json::json;
 
 const WORKSPACE: &str = "019f0000-0000-7000-8000-00000000000a";
@@ -96,5 +99,95 @@ fn a_person_decides_with_a_closed_decision_only() {
             json!({"operation": "passOnMcpToolApproval", "approvalId": KEY})
         )
         .is_err()
+    );
+}
+
+#[test]
+fn read_mcp_tool_arguments_is_a_closed_read_with_part_expired_and_invalid_position() {
+    assert_eq!(MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, 128 * 1024);
+    let read_json = json!({
+        "operation": "readMcpToolArguments",
+        "approvalId": KEY,
+        "fromByte": 0,
+    });
+    let op: McpPersonOp = serde_json::from_value(read_json.clone()).unwrap();
+    assert!(!op.mutates());
+    assert!(op.operation_id().is_none());
+    assert_eq!(serde_json::to_value(&op).unwrap(), read_json);
+
+    let mut with_extra = read_json.clone();
+    with_extra["extra"] = json!(true);
+    assert!(serde_json::from_value::<McpPersonOp>(with_extra).is_err());
+
+    let mut negative_offset = read_json.clone();
+    negative_offset["fromByte"] = json!(-1);
+    assert!(serde_json::from_value::<McpPersonOp>(negative_offset).is_err());
+
+    let mut string_offset = read_json.clone();
+    string_offset["fromByte"] = json!("0");
+    assert!(serde_json::from_value::<McpPersonOp>(string_offset).is_err());
+
+    let mut uuid_v4 = read_json;
+    uuid_v4["approvalId"] = json!("8f0c1c9e-8b8c-4d2a-9f3e-1a2b3c4d5e6f");
+    assert!(serde_json::from_value::<McpPersonOp>(uuid_v4).is_err());
+
+    let single = McpPersonReply::ToolArguments {
+        arguments: McpToolArguments::Part {
+            text: "{\"title\":\"Bug\"}".to_owned(),
+            from_byte: 0,
+            next_byte: None,
+            total_bytes: 15,
+        },
+    };
+    let single_json = serde_json::to_value(&single).unwrap();
+    assert_eq!(
+        single_json,
+        json!({
+            "result": "toolArguments",
+            "arguments": {
+                "kind": "part",
+                "text": "{\"title\":\"Bug\"}",
+                "fromByte": 0,
+                "nextByte": null,
+                "totalBytes": 15,
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<McpPersonReply>(single_json).unwrap(),
+        single
+    );
+
+    let expired = McpPersonReply::ToolArguments {
+        arguments: McpToolArguments::Expired {},
+    };
+    let expired_json = serde_json::to_value(&expired).unwrap();
+    assert_eq!(
+        expired_json,
+        json!({"result": "toolArguments", "arguments": {"kind": "expired"}})
+    );
+    assert_eq!(
+        serde_json::from_value::<McpPersonReply>(expired_json).unwrap(),
+        expired
+    );
+    assert!(
+        serde_json::from_value::<McpPersonReply>(json!({
+            "result": "toolArguments",
+            "arguments": {"kind": "expired", "extra": 1}
+        }))
+        .is_err()
+    );
+
+    let invalid = McpPersonReply::Refused {
+        reason: McpPersonRefusal::InvalidPosition,
+    };
+    let invalid_json = serde_json::to_value(&invalid).unwrap();
+    assert_eq!(
+        invalid_json,
+        json!({"result": "refused", "reason": {"kind": "invalidPosition"}})
+    );
+    assert_eq!(
+        serde_json::from_value::<McpPersonReply>(invalid_json).unwrap(),
+        invalid
     );
 }

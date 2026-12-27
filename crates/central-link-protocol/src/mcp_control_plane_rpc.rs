@@ -8,8 +8,9 @@ mod mcp_portal_rpc;
 mod mcp_views;
 
 pub use mcp_person_rpc::{
-    AttachmentBindingRequest, McpPersonOp, McpPersonRefusal, McpPersonReply, McpPersonRpc,
-    McpToolApprovalDecision, RequestedToolRule, WorkspaceAttachmentPolicy,
+    AttachmentBindingRequest, MCP_TOOL_ARGUMENTS_PART_MAX_BYTES, McpPersonOp, McpPersonRefusal,
+    McpPersonReply, McpPersonRpc, McpToolApprovalDecision, McpToolArguments, RequestedToolRule,
+    WorkspaceAttachmentPolicy,
 };
 pub use mcp_portal_rpc::{
     MCP_PORTAL_ROUTE, McpPortalOp, McpPortalRefusal, McpPortalReply, McpPortalRequest,

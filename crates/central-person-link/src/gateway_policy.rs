@@ -1,8 +1,66 @@
 use super::{PersonFrame, PersonSocketAttachment};
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, LinkCallRefusal, LinkFrame, ReplyPayload,
-    TypedCallResult,
+    TypedCallResult, mcp_control_plane_rpc::McpPersonOp,
 };
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::Envelope;
+
+/// Another organization is refused before any read; a client that may not
+/// answer approvals cannot list, read, read arguments for, or decide MCP tool
+/// approvals either.
+pub(super) fn mcp_person(
+    connection: &PersonSocketAttachment,
+    correlation: CorrelationId,
+    request: Envelope<OrganizationId, McpPersonOp>,
+) -> PersonFrame {
+    mcp_person_with_approval_gate(
+        connection,
+        correlation,
+        request,
+        connection.client_type().allows_approval(),
+    )
+}
+
+pub(super) fn mcp_person_with_approval_gate(
+    connection: &PersonSocketAttachment,
+    correlation: CorrelationId,
+    request: Envelope<OrganizationId, McpPersonOp>,
+    allows_approval: bool,
+) -> PersonFrame {
+    if &request.target != connection.organization() {
+        return refusal(correlation, LinkCallRefusal::WrongTarget);
+    }
+    let decides_approvals = match &request.body {
+        McpPersonOp::ListMcpToolApprovals { .. }
+        | McpPersonOp::ReadMcpToolApproval { .. }
+        | McpPersonOp::ReadMcpToolArguments { .. }
+        | McpPersonOp::DecideMcpToolApproval { .. } => true,
+        McpPersonOp::RegisterConnector { .. }
+        | McpPersonOp::UpdateConnectorTools { .. }
+        | McpPersonOp::ListConnectors { .. }
+        | McpPersonOp::StartAccountConnect { .. }
+        | McpPersonOp::DisconnectAccount { .. }
+        | McpPersonOp::ListAccounts {}
+        | McpPersonOp::AttachConnector { .. }
+        | McpPersonOp::BindPersonalAccount { .. }
+        | McpPersonOp::SetAttachmentCeiling { .. }
+        | McpPersonOp::SetOwnerPersonalDefault { .. }
+        | McpPersonOp::SetAttachmentState { .. }
+        | McpPersonOp::SetSubjectGrant { .. }
+        | McpPersonOp::PreviewPolicyChange { .. }
+        | McpPersonOp::ConfirmPolicyProposal { .. }
+        | McpPersonOp::ReadWorkspaceMcp { .. } => false,
+    };
+    if decides_approvals && !allows_approval {
+        return refusal(correlation, LinkCallRefusal::NotPermitted);
+    }
+    PersonFrame::McpPerson {
+        correlation,
+        request,
+    }
+}
+
 pub(super) fn gateway_permits(connection: &PersonSocketAttachment, request: &CentralCall) -> bool {
     let Some(pin) = connection.target_machine_id() else {
         return false;
