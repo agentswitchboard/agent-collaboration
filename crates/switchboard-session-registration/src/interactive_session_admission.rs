@@ -8,6 +8,10 @@
 //! bearer token through an [`InteractiveSessionBearers`] port, bound to the exact
 //! `SessionRef` the MCP endpoints check.
 //!
+//! The MCP client of a directly opened chat has no token to send. Once its admission is
+//! complete, MCP calls on this Mac may name the chat without one
+//! ([`InteractiveSessionBearers::believe`]); the token file serves the command line.
+//!
 //! Five rules hold the security of an admitted session:
 //! - One admission runs at a time, from the credential lookup through the token file write
 //!   to the live binding, so two concurrent admits of one session can never leave the file
@@ -105,6 +109,12 @@ pub trait InteractiveSessionBearers: Send + Sync {
     fn issue(&self, session: &SessionRef) -> Result<PathBuf, BearerFileRefusal>;
     /// Re-binds `session`'s existing token file; never writes one.
     fn adopt(&self, session: &SessionRef) -> Result<BearerAdoption, BearerFileRefusal>;
+    /// Lets MCP calls on this Mac name `session`, whose admission is complete, without a
+    /// token: the MCP client of a directly opened chat has none to send.
+    fn believe(&self, session: &SessionRef);
+    /// Makes `sessions`, every chat admitted under the active enrollment, the only ones MCP
+    /// calls on this Mac may name without a token.
+    fn believe_only(&self, sessions: Vec<SessionRef>);
 }
 
 /// The operator's admission request before validation.
@@ -241,7 +251,7 @@ pub enum InteractiveAdmissionRefusal {
     #[error("{0}")]
     Admission(#[from] InteractiveAdmissionFailure),
     #[error(
-        "the session is admitted, but its token file was refused: {0}. Bearerless calls naming this session are refused until it is fixed. {next}",
+        "the session is admitted, but its token file was refused: {0}. The Router's MCP tools work in this chat; the agent-collaboration command line stays refused until the file is fixed. {next}",
         next = .0.next_step()
     )]
     BearerFile(BearerFileRefusal),
@@ -252,12 +262,12 @@ pub enum InteractiveAdmissionRefusal {
 pub struct BearerReloadReport {
     /// Admitted sessions whose token file was bound again.
     pub rebound: usize,
-    /// Admitted sessions with no token file; bearerless calls naming them stay refused.
+    /// Admitted sessions with no token file, which only the command line reads.
     pub missing: usize,
-    /// Admitted sessions whose token file was refused; bearerless calls stay refused.
+    /// Admitted sessions whose token file was refused; only the command line reads it.
     pub refused: Vec<(SessionRef, BearerFileRefusal)>,
     /// Interactive credentials outside this Mac's active enrollment. They prove nothing
-    /// and no token is bound for them; bearerless calls naming them stay refused.
+    /// and no token is bound for them; MCP calls naming them stay refused.
     pub outside_active_enrollment: usize,
 }
 
@@ -463,6 +473,9 @@ impl InteractiveSessionAdmissionService {
         if self.retired.is_cancelled() {
             return Err(InteractiveAdmissionRefusal::Retired);
         }
+        // Before the token file, which only the command line reads: a refused or unwritable
+        // file never keeps the chat's MCP tools from working.
+        self.bearers.believe(&session);
         let token_file = self
             .bearers
             .issue(&session)
@@ -506,6 +519,11 @@ impl InteractiveSessionAdmissionService {
     ) -> Result<BearerReloadReport, InteractiveAdmissionFailure> {
         let stored = credentials.stored_interactive_sessions().await?;
         let mut report = BearerReloadReport::default();
+        let admitted_now: Vec<SessionRef> = stored
+            .active
+            .iter()
+            .map(|admitted| admitted.session.clone())
+            .collect();
         let mut sessions =
             Vec::with_capacity(stored.outside_active_enrollment.len() + stored.active.len());
         // A credential outside the active enrollment proves nothing, but it is still marked:
@@ -537,6 +555,7 @@ impl InteractiveSessionAdmissionService {
             return Ok(report);
         }
         credentials.open_interactive_proofs();
+        self.bearers.believe_only(admitted_now);
         Ok(report)
     }
 

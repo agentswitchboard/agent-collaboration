@@ -69,18 +69,57 @@ pub struct CollaborationApiConfig {
     pub shutdown: CancellationToken,
 }
 
-/// The listener a router copy is served on, which decides the origins it accepts.
+/// The listener a router copy is served on, which decides the origins it accepts and whom it
+/// believes.
 #[derive(Clone, Debug)]
 pub enum CollaborationApiListener {
-    /// Localhost TCP, for models; browsers on this machine may only use this exact origin.
+    /// Localhost TCP, for the models on this Mac; browsers on this machine may only use this
+    /// exact origin. It believes a chat admitted on this Mac that names itself.
     LoopbackTcp {
         allow_switchboard_ticket: bool,
         address: SocketAddr,
-        proxy_authority: Option<crate::ProxyAuthority>,
+    },
+    /// Localhost TCP that only a private proxy (Tailscale Serve) forwards other devices' calls
+    /// to, under `proxy_authority`. It believes only credentials.
+    ProxiedLoopbackTcp {
+        allow_switchboard_ticket: bool,
+        address: SocketAddr,
+        proxy_authority: crate::ProxyAuthority,
     },
     /// The owner-only Unix socket, for the CLIs; no browser origin is accepted.
     UnixSocket,
     DaemonMcpUnixSocket,
+}
+
+/// Whom a listener believes without a credential.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ListenerTrust {
+    /// The owner-only socket: its callers act for this Mac's owner, and an admitted chat that
+    /// names itself is believed.
+    OwnerSocket,
+    /// The local model listener: an admitted chat that names itself is believed.
+    AdmittedChats,
+    /// Calls can come from elsewhere: nobody is believed.
+    CredentialsOnly,
+}
+
+impl ListenerTrust {
+    const fn of(listener: &CollaborationApiListener) -> Self {
+        match listener {
+            CollaborationApiListener::UnixSocket => Self::OwnerSocket,
+            CollaborationApiListener::LoopbackTcp { .. } => Self::AdmittedChats,
+            CollaborationApiListener::ProxiedLoopbackTcp { .. }
+            | CollaborationApiListener::DaemonMcpUnixSocket => Self::CredentialsOnly,
+        }
+    }
+
+    pub(crate) const fn is_owner_socket(self) -> bool {
+        matches!(self, Self::OwnerSocket)
+    }
+
+    pub(crate) const fn believes_admitted_chats(self) -> bool {
+        matches!(self, Self::OwnerSocket | Self::AdmittedChats)
+    }
 }
 
 /// One listener's copy of the collaboration API, ready to serve.
@@ -130,25 +169,25 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         CollaborationApiListener::LoopbackTcp {
             allow_switchboard_ticket: false,
             ..
+        } | CollaborationApiListener::ProxiedLoopbackTcp {
+            allow_switchboard_ticket: false,
+            ..
         }
     );
-    let owner_socket = matches!(listener, CollaborationApiListener::UnixSocket);
-    let normalization = match &listener {
-        CollaborationApiListener::LoopbackTcp {
+    let trust = ListenerTrust::of(&listener);
+    let proxy_authority = match &listener {
+        CollaborationApiListener::ProxiedLoopbackTcp {
             proxy_authority, ..
-        } => proxy_authority.clone(),
-        CollaborationApiListener::UnixSocket | CollaborationApiListener::DaemonMcpUnixSocket => {
-            None
-        }
+        } => Some(proxy_authority.clone()),
+        CollaborationApiListener::LoopbackTcp { .. }
+        | CollaborationApiListener::UnixSocket
+        | CollaborationApiListener::DaemonMcpUnixSocket => None,
     };
     service_config = match listener {
-        CollaborationApiListener::LoopbackTcp {
-            address,
-            proxy_authority,
-            ..
-        } => {
+        CollaborationApiListener::LoopbackTcp { address, .. }
+        | CollaborationApiListener::ProxiedLoopbackTcp { address, .. } => {
             let mut hosts = vec![address.ip().to_string(), "localhost".to_owned()];
-            if let Some(authority) = proxy_authority {
+            if let Some(authority) = &proxy_authority {
                 hosts.push(authority.authority());
             }
             service_config
@@ -172,13 +211,7 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
         }
         router = router.route_service(
             endpoint.path(),
-            endpoint_service(
-                config,
-                endpoint,
-                service_config.clone(),
-                &tool_calls,
-                owner_socket,
-            ),
+            endpoint_service(config, endpoint, service_config.clone(), &tool_calls, trust),
         );
     }
     let admission = Arc::new(Semaphore::new(if daemon {
@@ -237,7 +270,8 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
     if daemon {
         router = router.layer(middleware::from_fn(daemon_session_only));
     }
-    if let Some(authority) = normalization.filter(|authority| authority.https_port().get() == 443) {
+    if let Some(authority) = proxy_authority.filter(|authority| authority.https_port().get() == 443)
+    {
         router = router.layer(middleware::from_fn_with_state(
             authority,
             crate::proxy_authority::normalize_default_https_host,
@@ -257,7 +291,7 @@ fn endpoint_service(
     endpoint: McpEndpoint,
     service_config: StreamableHttpServerConfig,
     tool_calls: &ToolCallRegistry,
-    owner_socket: bool,
+    trust: ListenerTrust,
 ) -> StreamableHttpService<CollaborationMcpServer, NeverSessionManager> {
     let server_config = config.clone();
     let server_tool_calls = tool_calls.clone();
@@ -271,7 +305,7 @@ fn endpoint_service(
                 &server_config,
                 Arc::clone(&surface),
                 server_tool_calls.clone(),
-                owner_socket,
+                trust,
             ))
         },
         Arc::new(NeverSessionManager::default()),

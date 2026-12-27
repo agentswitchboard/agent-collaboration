@@ -37,6 +37,8 @@ pub mod request_slot_holder;
 pub mod test_support;
 
 #[cfg(test)]
+mod admitted_chat_http_tests;
+#[cfg(test)]
 mod api_test_harness;
 #[cfg(test)]
 mod approval_tools_http_tests;
