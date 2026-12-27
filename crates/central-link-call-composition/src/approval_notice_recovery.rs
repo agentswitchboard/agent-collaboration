@@ -48,6 +48,7 @@ use crate::{
 struct StreamPassOutcome {
     needs_retry: bool,
     ledger_full: bool,
+    delivered_any: bool,
 }
 
 impl<Transactions, Db> ApprovalDelivery<Transactions>
@@ -211,6 +212,7 @@ where
                     )
                     .await;
                 let ledger_full = endings.ledger_full || notices.ledger_full;
+                let delivered_any = endings.delivered_any || notices.delivered_any;
                 let retry_run = endings.needs_retry.then_some(current.run).flatten();
                 let retry_notices = notices.needs_retry;
                 if !ledger_full && (retry_run.is_some() || retry_notices) {
@@ -256,6 +258,16 @@ where
                 let Some(next) = run_owner.take_due_or_finish() else {
                     return;
                 };
+                if ledger_full && !delivered_any {
+                    delivery.transport.wait_for_retry().await;
+                    let still_live = delivery
+                        .transport
+                        .rounds_for_machine(&machine)
+                        .is_some_and(|active| Arc::ptr_eq(&active, &socket));
+                    if !still_live {
+                        return;
+                    }
+                }
                 current = next;
             }
         })
@@ -308,6 +320,7 @@ where
             enrollment_id: machine.enrollment_id().clone(),
             router_run: run.clone(),
         });
+        let read_failed = Arc::new(AtomicBool::new(false));
         struct EndingStreamState<Transactions> {
             delivery: ApprovalDelivery<Transactions>,
             machine: ValidatedMachineConnection,
@@ -315,6 +328,7 @@ where
             run: RouterRunId,
             address: MacCallAddress,
             stop_reading: Arc<AtomicBool>,
+            read_failed: Arc<AtomicBool>,
             cursor: Option<ApprovalEndingCursor>,
             page: VecDeque<CommittedApprovalOffer>,
             done: bool,
@@ -326,6 +340,7 @@ where
             run,
             address,
             stop_reading: Arc::clone(stop_reading),
+            read_failed: Arc::clone(&read_failed),
             cursor: None,
             page: VecDeque::new(),
             done: false,
@@ -403,6 +418,9 @@ where
                     }
                     Err(failure) => {
                         tracing::warn!(?failure, "approval ending recovery failed");
+                        if is_transient_ending_read_failure(&failure) {
+                            state.read_failed.store(true, Ordering::SeqCst);
+                        }
                         return None;
                     }
                 }
@@ -442,10 +460,14 @@ where
         let mut summary = StreamPassOutcome::default();
         while let Some(outcome) = attempts.next().await {
             match outcome {
-                OfferOutcome::Done => {}
+                OfferOutcome::Done => summary.delivered_any = true,
+                OfferOutcome::NotNeeded => {}
                 OfferOutcome::Retry => summary.needs_retry = true,
                 OfferOutcome::LedgerFull => summary.ledger_full = true,
             }
+        }
+        if read_failed.load(Ordering::SeqCst) {
+            summary.needs_retry = true;
         }
         summary
     }
@@ -520,6 +542,8 @@ where
                     Ok((_, None)) => return None,
                     Ok((proof, Some(pending))) => (proof, pending),
                     Err(failure) => {
+                        // A notice page that cannot be read waits for the next start of the
+                        // recovery, as before; the endings do not depend on it.
                         tracing::warn!(?failure, "approval notice recovery failed");
                         return None;
                     }
@@ -578,12 +602,39 @@ where
         let mut summary = StreamPassOutcome::default();
         while let Some(outcome) = attempts.next().await {
             match outcome {
-                OfferOutcome::Done => {}
+                OfferOutcome::Done => summary.delivered_any = true,
+                OfferOutcome::NotNeeded => {}
                 OfferOutcome::Retry => summary.needs_retry = true,
                 OfferOutcome::LedgerFull => summary.ledger_full = true,
             }
         }
         summary
+    }
+}
+
+const fn is_transient_ending_read_failure(
+    failure: &crate::approval_dispatch::ApprovalDispatchFailure,
+) -> bool {
+    match failure {
+        crate::approval_dispatch::ApprovalDispatchFailure::Transaction(
+            crate::ApprovalTransactionFailure::Store(store)
+            | crate::ApprovalTransactionFailure::Loan(crate::OrganizationLoanFailure::Store(store))
+            | crate::ApprovalTransactionFailure::RolledBack(
+                fleet_approvals::ApprovalApplyFailure::Store(store),
+            ),
+        ) => !matches!(store, StoreFailure::Corrupt { .. }),
+        crate::approval_dispatch::ApprovalDispatchFailure::Transaction(
+            crate::ApprovalTransactionFailure::RolledBack(
+                fleet_approvals::ApprovalApplyFailure::GuardChanged,
+            ),
+        ) => true,
+        crate::approval_dispatch::ApprovalDispatchFailure::Transaction(
+            crate::ApprovalTransactionFailure::Loan(crate::OrganizationLoanFailure::Wiring(_))
+            | crate::ApprovalTransactionFailure::RolledBack(
+                fleet_approvals::ApprovalApplyFailure::Lifecycle(_),
+            ),
+        )
+        | crate::approval_dispatch::ApprovalDispatchFailure::Release(_) => false,
     }
 }
 

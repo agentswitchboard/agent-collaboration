@@ -174,6 +174,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
             let starter = WorkerRecoveryStarter {
                 runtime: Arc::downgrade(&runtime),
                 state: state.clone(),
+                clock: clock.clone(),
                 pending: pending_calls.clone(),
             };
             let approval_attempt = match claim_worker_attempt(&socket, item, attempt, starter)? {
@@ -284,6 +285,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
     ) -> LinkCallCompletion {
         let runtime = self.runtime.get().and_then(Weak::upgrade);
         let state = self.state.clone();
+        let clock = self.clock.clone();
         let pending_calls = self.pending.clone();
         Box::pin(SendFuture::new(async move {
             let Some(organization) = address.organization_id() else {
@@ -304,7 +306,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
                 && resume
                 && let Some(runtime) = runtime
             {
-                schedule_worker_recovery(&runtime, &state, &socket, &pending_calls);
+                schedule_worker_recovery(&runtime, &state, &clock, &socket, &pending_calls);
             }
         }))
     }
@@ -390,6 +392,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
             let starter = WorkerRecoveryStarter {
                 runtime: Arc::downgrade(&runtime),
                 state: state.clone(),
+                clock: clock.clone(),
                 pending: pending_calls.clone(),
             };
             let approval_attempt = match claim_worker_attempt(&socket, item, attempt, starter)? {
@@ -538,6 +541,7 @@ impl ApprovalDeliveryTransport for WorkerApprovalDelivery {
 struct WorkerRecoveryStarter {
     runtime: Weak<OrgRuntime>,
     state: Arc<SendWrapper<State>>,
+    clock: WorkspaceClock,
     pending: PendingMacCalls,
 }
 
@@ -616,7 +620,13 @@ impl WorkerApprovalAttempt {
             && let Some(starter) = self.starter.take()
             && let Some(runtime) = starter.runtime.upgrade()
         {
-            schedule_worker_recovery(&runtime, &starter.state, &self.socket, &starter.pending);
+            schedule_worker_recovery(
+                &runtime,
+                &starter.state,
+                &starter.clock,
+                &self.socket,
+                &starter.pending,
+            );
         }
     }
 }
@@ -630,6 +640,7 @@ impl Drop for WorkerApprovalAttempt {
 fn schedule_worker_recovery(
     runtime: &Arc<OrgRuntime>,
     state: &Arc<SendWrapper<State>>,
+    clock: &WorkspaceClock,
     socket: &WebSocket,
     pending_calls: &PendingMacCalls,
 ) {
@@ -659,15 +670,34 @@ fn schedule_worker_recovery(
     }
     let runtime = runtime.clone();
     let state_for_task = Arc::clone(state);
+    let clock_for_task = clock.clone();
     let socket_for_task = SendWrapper::new(socket.clone());
     let authority = current.authority;
     pending_calls.run_socket_completion(
         state,
         socket,
         Box::pin(SendFuture::new(async move {
-            let Ok(MachineLinkRequestAuthority::Admitted(machine)) =
-                runtime.restore_machine_link_request(&authority).await
-            else {
+            let mut machine = None;
+            for attempt in 0..2_u8 {
+                if attempt > 0 {
+                    let due = clock_for_task
+                        .now()
+                        .after(std::time::Duration::from_secs(1));
+                    clock_for_task.wait_until(due).await;
+                }
+                if !is_current_socket(&state_for_task, &socket_for_task, authority.machine_id()) {
+                    return;
+                }
+                match runtime.restore_machine_link_request(&authority).await {
+                    Ok(MachineLinkRequestAuthority::Admitted(admitted)) => {
+                        machine = Some(admitted);
+                        break;
+                    }
+                    Ok(_) | Err(central_storage::StoreFailure::Corrupt { .. }) => return,
+                    Err(_) => continue,
+                }
+            }
+            let Some(machine) = machine else {
                 return;
             };
             if !is_current_socket(&state_for_task, &socket_for_task, machine.machine_id()) {

@@ -20,6 +20,7 @@ pub(crate) const OPEN_OFFERS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OfferOutcome {
     Done,
+    NotNeeded,
     Retry,
     LedgerFull,
 }
@@ -116,7 +117,7 @@ where
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, socket))
         {
-            return OfferOutcome::Done;
+            return OfferOutcome::NotNeeded;
         }
         match offer {
             Offer::Ending(ending) => self.offer_one(ending.clone(), attempt).await,
@@ -159,10 +160,10 @@ where
             Ok(crate::ApprovalMacCall::Skipped(ApprovalMacCallSkip::LedgerFull)) => {
                 OfferOutcome::LedgerFull
             }
-            Ok(
-                crate::ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded)
-                | crate::ApprovalMacCall::Settled,
-            ) => OfferOutcome::Done,
+            Ok(crate::ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded)) => {
+                OfferOutcome::NotNeeded
+            }
+            Ok(crate::ApprovalMacCall::Settled) => OfferOutcome::Done,
             Ok(crate::ApprovalMacCall::Attempted(Ok(
                 central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {},
             ))) => {

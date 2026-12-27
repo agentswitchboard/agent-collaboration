@@ -1,7 +1,8 @@
-//! Change 2–4 Hegel property test (without a host, without a clock):
-//! Real 96-slot `SocketMacCallState` + 64-slot typed-call queue, 300 endings from one session end,
-//! random answer order, `HolderNotReady` and silent (`AnswerLost`) Mac answers, interleaved parent
-//! notices, and random mid-flight socket loss + reconnect.
+//! Change 2–5 Hegel property test (without a host, without a clock):
+//! Real 96-slot `SocketMacCallState` + 64-slot typed-call queue, 128 endings from one session end
+//! (28 generated cases so the suite stays under 25 s), random answer order, `HolderNotReady`,
+//! silent (`AnswerLost`) Mac answers, random store read failures, interleaved parent notices, and
+//! random mid-flight socket loss + reconnect.
 //! Proves: at every idle point of the executor, while an ending is owed and the socket is alive,
 //! something is under way (in-flight call, active run/mark, or open retry pause); every ending
 //! arrives once (confirmed ones never re-offered), never two recovery runs at once
@@ -25,9 +26,9 @@ use hegel::{Hegel, Settings, TestCase, generators as gs};
 use workspace_ids::ApprovalRequestId;
 
 use self::transport::{
-    EndSessionLoan, HegelLedgerTransport, MacAnswerMode, SeedBurstLoan, SharedLedgerTransport,
+    EndSessionLoan, FaultyStoreTx, HegelLedgerTransport, MacAnswerMode, SeedBurstLoan,
+    SharedLedgerTransport,
 };
-use super::paged_recovery_tests::StoreTx;
 use crate::{
     approval_delivery::ApprovalDelivery,
     approval_dispatch::{ApprovalLinkApplication, HolderApplied, HolderCommand, HolderReply},
@@ -41,6 +42,7 @@ struct CampaignCoverage {
     saw_deferred: AtomicBool,
     saw_not_ready: AtomicBool,
     saw_silent: AtomicBool,
+    saw_read_failure: AtomicBool,
     saw_retry_pause: AtomicBool,
     saw_drop: AtomicBool,
     saw_no_drop: AtomicBool,
@@ -51,6 +53,7 @@ async fn run_one_hegel_case(
     fault_roll: &[u8],
     notice_at: &[u16],
     drop_at: Option<u16>,
+    fail_read_at: Option<usize>,
     preoccupy_ledger: bool,
     coverage: &CampaignCoverage,
 ) {
@@ -85,10 +88,9 @@ async fn run_one_hegel_case(
         .await;
     let run: RouterRunId = "019ac19f-aa00-7000-8000-00000000b301".parse().unwrap();
 
+    let transactions = Arc::new(FaultyStoreTx::no_fault(Arc::clone(&store)));
     let app = ApprovalLinkApplication {
-        transactions: Arc::new(StoreTx {
-            store: Arc::clone(&store),
-        }),
+        transactions: Arc::clone(&transactions),
         clock: Arc::new(FixedClock(2_000)),
         ids: Arc::new(CountingIds::default()),
     };
@@ -136,6 +138,10 @@ async fn run_one_hegel_case(
     };
     assert_eq!(burst_offers.endings.len(), ENDINGS);
 
+    if let Some(on_call) = fail_read_at {
+        transactions.arm_single_failure(on_call);
+    }
+
     let transport = Arc::new(HegelLedgerTransport::new(machine.clone(), run.clone()));
     let delivery = ApprovalDelivery {
         application: app,
@@ -172,6 +178,7 @@ async fn run_one_hegel_case(
             let mut answered_after_drop = BTreeSet::new();
             let mut faulted_once = BTreeSet::new();
             let mut dropped = false;
+            let mut pass2_started = false;
             let mut pick_cursor = 0_usize;
             let mut fault_cursor = 0_usize;
             let mut notice_cursor = 0_usize;
@@ -200,6 +207,7 @@ async fn run_one_hegel_case(
                         assert!(old.peak_held_endings() <= 8);
                     }
                     let fresh = transport.reconnect();
+                    pass2_started = false;
                     sockets.push(fresh);
                     transport.spawn_socket_task(delivery.clone().recover_round(
                         machine.clone(),
@@ -213,9 +221,10 @@ async fn run_one_hegel_case(
                     let roll = fault_roll[fault_cursor % fault_roll.len()];
                     fault_cursor += 1;
                     let (received_id, mode) = transport.answer_random_with_mode(pick, |id| {
-                        // Each ending faults at most once so Pass 2 or live retry must finish it
-                        // without relying on renewal.
-                        if faulted_once.len() < 12 && !faulted_once.contains(id) {
+                        // Only inject HolderNotReady / Silent before Pass 2 starts; Pass 2
+                        // intentionally stops after a second failure and waits for renewal.
+                        if !pass2_started && faulted_once.len() < 12 && !faulted_once.contains(id)
+                        {
                             if roll == 0 {
                                 faulted_once.insert(id.clone());
                                 return MacAnswerMode::HolderNotReady;
@@ -264,6 +273,8 @@ async fn run_one_hegel_case(
                         continue;
                     }
                     if transport.release_retry_waits() > 0 {
+                        pass2_started = true;
+                        transactions.disarm_failure();
                         coverage.saw_retry_pause.store(true, Ordering::SeqCst);
                     }
                     continue;
@@ -343,6 +354,9 @@ async fn run_one_hegel_case(
     if transport.saw_deferred_recovery.load(Ordering::SeqCst) {
         coverage.saw_deferred.store(true, Ordering::SeqCst);
     }
+    if transactions.saw_read_failure.load(Ordering::SeqCst) {
+        coverage.saw_read_failure.store(true, Ordering::SeqCst);
+    }
     assert_eq!(
         store
             .count("SELECT COUNT(*) FROM approval_lifecycle_requests WHERE delivery_state='owed'")
@@ -382,6 +396,13 @@ fn hegel_128_endings_96_ledger_64_calls_idle_invariant_and_socket_loss() {
         notice_at.sort_unstable();
         let should_drop = case.draw(gs::booleans());
         let preoccupy_ledger = case.draw(gs::booleans());
+        let fail_read_at = if case.draw(gs::booleans()) {
+            Some(usize::from(
+                case.draw(gs::integers::<u8>().min_value(1).max_value(18)),
+            ))
+        } else {
+            None
+        };
         let drop_at = if should_drop {
             coverage.saw_drop.store(true, Ordering::SeqCst);
             Some(case.draw(gs::integers::<u16>().min_value(1).max_value(110)))
@@ -394,11 +415,12 @@ fn hegel_128_endings_96_ledger_64_calls_idle_invariant_and_socket_loss() {
             &fault_roll,
             &notice_at,
             drop_at,
+            fail_read_at,
             preoccupy_ledger,
             &coverage,
         ));
     })
-    .settings(Settings::new().test_cases(20).seed(Some(261)))
+    .settings(Settings::new().test_cases(28).seed(Some(261)))
     .run();
 
     assert!(
@@ -420,6 +442,10 @@ fn hegel_128_endings_96_ledger_64_calls_idle_invariant_and_socket_loss() {
     assert!(
         coverage.saw_silent.load(Ordering::SeqCst),
         "campaign must exercise silent (AnswerLost) replies"
+    );
+    assert!(
+        coverage.saw_read_failure.load(Ordering::SeqCst),
+        "campaign must exercise store read failure recovery"
     );
     assert!(
         coverage.saw_retry_pause.load(Ordering::SeqCst),
@@ -465,9 +491,7 @@ fn peer_connection_drop_does_not_abort_first_sockets_recovery_run() {
             .await;
         let run: RouterRunId = "019ac19f-aa00-7000-8000-00000000b311".parse().unwrap();
         let app = ApprovalLinkApplication {
-            transactions: Arc::new(StoreTx {
-                store: Arc::clone(&store),
-            }),
+            transactions: Arc::new(FaultyStoreTx::no_fault(Arc::clone(&store))),
             clock: Arc::new(FixedClock(2_000)),
             ids: Arc::new(CountingIds::default()),
         };
@@ -601,9 +625,7 @@ fn dropped_attempt_freeing_last_place_starts_recovery_and_delivers_rest() {
             .await;
         let run: RouterRunId = "019ac19f-aa00-7000-8000-00000000b312".parse().unwrap();
         let app = ApprovalLinkApplication {
-            transactions: Arc::new(StoreTx {
-                store: Arc::clone(&store),
-            }),
+            transactions: Arc::new(FaultyStoreTx::no_fault(Arc::clone(&store))),
             clock: Arc::new(FixedClock(2_000)),
             ids: Arc::new(CountingIds::default()),
         };

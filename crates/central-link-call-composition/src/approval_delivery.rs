@@ -302,9 +302,10 @@ where
             Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::LedgerFull)) => {
                 return OfferOutcome::LedgerFull;
             }
-            Ok(
-                ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded) | ApprovalMacCall::Settled,
-            ) => return OfferOutcome::Done,
+            Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded)) => {
+                return OfferOutcome::NotNeeded;
+            }
+            Ok(ApprovalMacCall::Settled) => return OfferOutcome::Done,
             Err(failure) => {
                 self.transport.observe(attempt.missed_observation(
                     offer.request_id().clone(),

@@ -176,6 +176,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             let starter = NativeRecoveryStarter {
                 runtime: runtime.as_ref().map(Arc::downgrade),
                 registry: registry.clone(),
+                clock: clock.clone(),
                 address: address.clone(),
                 attachment,
                 ended: ended.clone(),
@@ -256,6 +257,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
     ) -> LinkCallCompletion {
         let registry = self.registry.clone();
         let runtime = self.runtime.get().and_then(Weak::upgrade);
+        let clock = self.clock.clone();
         Box::pin(async move {
             let Some(organization) = address.organization_id() else {
                 return;
@@ -268,7 +270,9 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             if socket.reclaim_settled_item(&item)
                 && let Some(runtime) = runtime
             {
-                schedule_socket_recovery(runtime, registry, socket, address, attachment, ended);
+                schedule_socket_recovery(
+                    runtime, registry, clock, socket, address, attachment, ended,
+                );
             }
         })
     }
@@ -338,6 +342,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             let starter = NativeRecoveryStarter {
                 runtime: runtime.as_ref().map(Arc::downgrade),
                 registry: registry.clone(),
+                clock: clock.clone(),
                 address: MacCallAddress::DeliverEnding(target.clone()),
                 attachment: attachment.clone(),
                 ended: ended.clone(),
@@ -369,8 +374,8 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                         else {
                             return;
                         };
-                        if let Ok(MachineLinkRequestAuthority::Admitted(current)) = answer_runtime
-                            .restore_machine_link_request(&attachment)
+                        if let Ok(Ok(current)) = answer_runtime
+                            .restore_machine_in_held_turn(&attachment)
                             .await
                         {
                             apply(current).await;
@@ -439,6 +444,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
 struct NativeRecoveryStarter {
     runtime: Option<Weak<Runtime>>,
     registry: MachinePushRegistry,
+    clock: Arc<dyn RuntimeClock>,
     address: MacCallAddress,
     attachment: fleet_contracts::MachineConnectionAttachment,
     ended: tokio_util::sync::CancellationToken,
@@ -497,6 +503,7 @@ impl NativeApprovalAttempt {
             schedule_socket_recovery(
                 runtime,
                 starter.registry,
+                starter.clock,
                 self.socket.clone(),
                 starter.address,
                 starter.attachment,
@@ -515,6 +522,7 @@ impl Drop for NativeApprovalAttempt {
 fn schedule_socket_recovery(
     runtime: Arc<Runtime>,
     registry: MachinePushRegistry,
+    clock: Arc<dyn RuntimeClock>,
     socket: MacCallSender,
     address: MacCallAddress,
     attachment: fleet_contracts::MachineConnectionAttachment,
@@ -535,16 +543,32 @@ fn schedule_socket_recovery(
         let Some(organization) = address.organization_id() else {
             return;
         };
-        let Ok((current, selected, _)) = registry.select_delivery_socket(organization, &address)
-        else {
-            return;
-        };
-        if !socket.same_socket(&selected) || current != attachment {
-            return;
+        let mut machine = None;
+        for attempt in 0..2_u8 {
+            if attempt > 0 {
+                let due = clock
+                    .monotonic_now()
+                    .after(std::time::Duration::from_secs(1));
+                clock.sleep_until(due).await;
+            }
+            let Ok((current, selected, _)) =
+                registry.select_delivery_socket(organization, &address)
+            else {
+                return;
+            };
+            if !socket.same_socket(&selected) || current != attachment {
+                return;
+            }
+            match runtime.restore_machine_link_request(&current).await {
+                Ok(MachineLinkRequestAuthority::Admitted(admitted)) => {
+                    machine = Some(admitted);
+                    break;
+                }
+                Ok(_) | Err(central_storage::StoreFailure::Corrupt { .. }) => return,
+                Err(_) => continue,
+            }
         }
-        let Ok(MachineLinkRequestAuthority::Admitted(machine)) =
-            runtime.restore_machine_link_request(&current).await
-        else {
+        let Some(machine) = machine else {
             return;
         };
         let (holder_run, notices) = socket.recovery_kinds();

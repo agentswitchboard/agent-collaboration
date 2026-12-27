@@ -5,7 +5,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -27,14 +27,87 @@ use fleet_rpc::{CallFailure, Envelope};
 use tokio::sync::oneshot;
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
-use super::super::paged_recovery_tests::StoreTx;
 use crate::{
-    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalMacCallSkip,
-    ApprovalTry, EndingSendOutcome, NoticeAnswer, SelectedApprovalSocket, SocketApprovalRounds,
+    ApprovalAlarmPublication, ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall,
+    ApprovalMacCallSkip, ApprovalTransactionFailure, ApprovalTransactionFuture, ApprovalTry,
+    CommittedApprovalApply, EndingSendOutcome, NoticeAnswer, OrganizationApprovalTransactions,
+    SelectedApprovalSocket, SocketApprovalRounds,
     approval_delivery::ApprovalDelivery,
     approval_dispatch::{ApprovalApplyingClock, ApprovalApplyingIds},
-    composition_test_store::CountingIds,
+    composition_test_store::{CompositionStore, CountingIds, TestLoan},
 };
+
+pub(super) struct FaultyStoreTx {
+    store: Arc<CompositionStore>,
+    calls: AtomicUsize,
+    fail_on_call: AtomicUsize,
+    pub(super) saw_read_failure: AtomicBool,
+}
+
+impl FaultyStoreTx {
+    pub(super) fn no_fault(store: Arc<CompositionStore>) -> Self {
+        Self {
+            store,
+            calls: AtomicUsize::new(0),
+            fail_on_call: AtomicUsize::new(0),
+            saw_read_failure: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn arm_single_failure(&self, on_call: usize) {
+        self.calls.store(0, Ordering::SeqCst);
+        self.fail_on_call.store(on_call, Ordering::SeqCst);
+    }
+
+    pub(super) fn disarm_failure(&self) {
+        self.fail_on_call.store(0, Ordering::SeqCst);
+    }
+}
+
+impl OrganizationApprovalTransactions for FaultyStoreTx {
+    type Transaction<'connection> = TestLoan;
+
+    fn apply_approval<Output: Send + 'static>(
+        &self,
+        _organization: fleet_identity_protocol::OrganizationId,
+        _alarm: ApprovalAlarmPublication,
+        apply: impl for<'loan, 'connection> FnOnce(
+            &'loan mut Self::Transaction<'connection>,
+        ) -> ApprovalTransactionFuture<'loan, Output>
+        + Send
+        + 'static,
+    ) -> impl Future<Output = Result<CommittedApprovalApply<Output>, ApprovalTransactionFailure>> + Send
+    {
+        let store = Arc::clone(&self.store);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let target = self.fail_on_call.load(Ordering::SeqCst);
+        let should_fail = target != 0
+            && call == target
+            && self
+                .fail_on_call
+                .compare_exchange(target, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+        if should_fail {
+            self.saw_read_failure.store(true, Ordering::SeqCst);
+        }
+        async move {
+            if should_fail {
+                return Err(ApprovalTransactionFailure::Store(
+                    central_storage::StoreFailure::Unavailable,
+                ));
+            }
+            let mut loan = store.loan().await;
+            let output = apply(&mut loan)
+                .await
+                .map_err(ApprovalTransactionFailure::RolledBack)?;
+            loan.commit().await;
+            Ok(CommittedApprovalApply {
+                output,
+                publication_failure: None,
+            })
+        }
+    }
+}
 
 enum PendingMacCall {
     Ending {
@@ -86,7 +159,7 @@ pub(super) struct HegelLedgerTransport {
     settled_endings: Mutex<std::collections::BTreeSet<ApprovalRequestId>>,
     retry_waits: Mutex<Vec<oneshot::Sender<()>>>,
     socket_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    pub(super) delivery: OnceLock<ApprovalDelivery<StoreTx>>,
+    pub(super) delivery: OnceLock<ApprovalDelivery<FaultyStoreTx>>,
     pub(super) saw_saturation: AtomicBool,
     pub(super) saw_typed_call_cap: AtomicBool,
     pub(super) saw_deferred_recovery: AtomicBool,

@@ -251,6 +251,11 @@ impl SocketMacCallState {
     /// because all pending typed-call slots were busy, and records saturation so a freed
     /// place starts recovery. Returns `true` when `have_typed_call_room` is already true
     /// (a slot freed before this call ran) and recovery should start immediately.
+    ///
+    /// Note: this mark is woken when another approval call finishes or settles. If all 64
+    /// typed-call slots are held solely by non-approval calls (session starts, schedules,
+    /// admissions), their completion does not wake the approval ledger until the next
+    /// approval call finishes or token renewal runs.
     pub fn defer_for_capacity(
         &mut self,
         item: &MacCallDeliveryKey,

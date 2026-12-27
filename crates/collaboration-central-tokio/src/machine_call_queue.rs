@@ -300,7 +300,8 @@ impl MacCallSender {
 
     pub(crate) fn defer_approval_item(&self, item: &MacCallDeliveryKey) -> bool {
         let mut state = self.calls.state();
-        let have_typed_call_room = self.calls.capacity.available_permits() > 0;
+        let have_typed_call_room =
+            self.calls.capacity.available_permits() > 0 && self.queue.capacity() > 0;
         state
             .delivery
             .defer_for_capacity(item, have_typed_call_room)
