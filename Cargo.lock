@@ -21,6 +21,7 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "provider-session-machines",
+ "regex",
  "router-clock",
  "rustix",
  "serde",

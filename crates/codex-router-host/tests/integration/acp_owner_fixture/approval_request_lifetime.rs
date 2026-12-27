@@ -475,7 +475,7 @@ async fn managed_refusal_queues_before_cancel_while_an_independent_batch_sibling
     assert_eq!(
         outcome.permission_refusal_reason,
         Some(acp_client_runtime::ExternalProviderApprovalRefusalReason::Managed {
-            refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
+            refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::SessionWithoutApprovals,
         }),
         "the committed managed refusal reaches the prompt caller"
     );

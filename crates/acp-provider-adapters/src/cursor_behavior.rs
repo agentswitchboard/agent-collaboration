@@ -143,6 +143,12 @@ impl ProviderBehavior for CursorAcpBehavior {
             UnansweredAskKind::Question => NoAnswerCarrier::CancelledThenMessage,
         }
     }
+
+    /// When an ask cannot be shown at all, Cursor's permission also uses the
+    /// follow-up message so the agent hears why instead of a bare cancellation.
+    fn unshowable_carrier(&self, _ask: UnansweredAskKind) -> NoAnswerCarrier {
+        NoAnswerCarrier::CancelledThenMessage
+    }
 }
 
 fn invocable_name(name: &str) -> bool {

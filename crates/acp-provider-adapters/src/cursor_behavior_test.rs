@@ -197,4 +197,12 @@ fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
             NoAnswerCarrier::CancelledThenMessage
         ],
     );
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.unshowable_carrier(ask)),
+        [
+            NoAnswerCarrier::CancelledThenMessage,
+            NoAnswerCarrier::CancelledThenMessage
+        ],
+    );
 }
