@@ -173,6 +173,7 @@ impl ReadFollow {
                 staged.push_back(FrameBody::Baseline {
                     history_id: wire_history.clone(),
                     as_of,
+                    open_turn_id: None,
                     items: Vec::new(),
                 });
                 as_of
@@ -311,11 +312,13 @@ impl ReadFollow {
             FrameBody::Baseline {
                 history_id,
                 as_of,
+                open_turn_id,
                 items,
             } => FollowFrame::Baseline {
                 ordinal,
                 history_id,
                 as_of: as_of.into(),
+                open_turn_id,
                 items,
             },
             FrameBody::OpenText {
@@ -356,8 +359,6 @@ impl FollowFrames for ReadFollow {
     }
 }
 
-/// The frame of a saved event a reader is sent: only an event that carries an item has a
-/// published wire form; the log's own turn and wait events advance the position silently.
 /// The item a saved event ends or replaces: its finish, interruption or correction.
 fn item_ended_or_replaced(payload: &SessionLogEventPayload) -> Option<&ItemId> {
     match payload {

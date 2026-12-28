@@ -440,6 +440,10 @@ impl CommandCore {
             }
         }
 
+        self.writer
+            .release_ended_files(key)
+            .await
+            .map_err(|_| RecordingBlocked)?;
         state.authority_wait = None;
         self.report_wait(key, None);
         Ok(())

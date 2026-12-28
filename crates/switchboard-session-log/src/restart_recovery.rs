@@ -91,7 +91,12 @@ async fn recover_uncertain_prompts(
         let id: String = row.get(1);
         match crate::command_projection::queued_order(scope.connection, &session, &id).await {
             Ok(Some(_)) => {}
-            Ok(None) => continue,
+            Ok(None) => {
+                // No original queue receipt and no waiting entry. No caller
+                // can retry or take back these bytes after an uncertain send.
+                crate::session_attachments::release_claim(scope.connection, &session, &id).await?;
+                continue;
+            }
             Err(SessionLogStoreError::Decode(_) | SessionLogStoreError::InvalidRow(_)) => {
                 unreadable = unreadable.saturating_add(1);
                 continue;
@@ -171,6 +176,7 @@ async fn save_repair(
         context: SessionLogEventContext::default(),
     };
     let mut writer = MemberWriter {
+        codec: scope.codec,
         connection: &mut transaction,
         ids: scope.ids,
         at_ms,
@@ -209,6 +215,7 @@ async fn sweep_body_store(
     scope: &mut SaveScope<'_>,
     at_ms: i64,
 ) -> Result<BodySweepReport, SessionLogStoreError> {
+    while crate::session_attachments::sweep_expired(scope.connection, at_ms).await? == 64 {}
     let mut transaction = sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
@@ -312,6 +319,7 @@ async fn repair_history(
     .map_err(SessionLogStoreError::from_sqlx)?;
     let mut number = stored_count(newest, "newest_event_number")?;
     let mut writer = MemberWriter {
+        codec: scope.codec,
         connection: &mut transaction,
         ids: scope.ids,
         at_ms,

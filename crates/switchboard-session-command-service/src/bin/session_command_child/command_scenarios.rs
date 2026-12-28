@@ -84,6 +84,7 @@ pub(super) async fn stage(
                 expires_at_ms: u64::try_from(START_MS).expect("start") + 3_600_000,
                 verb: StagedVerb::Auto,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(BODY.len()).expect("len"))
                     .expect("positive"),
                 sha256_hex: sha256_hex(BODY.as_bytes()),

@@ -33,6 +33,7 @@ impl ProviderBehavior for LiteralBehavior {
     }
     fn observe(&self, _: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
         Ok(ProviderFacts {
+            offered_commands: Vec::new(),
             skill_view: Some(self.view.clone()),
             compaction: None,
         })

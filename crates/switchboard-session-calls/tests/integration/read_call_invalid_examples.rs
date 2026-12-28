@@ -6,6 +6,7 @@ fn page_reply_with(change: impl FnOnce(&mut Value)) -> Value {
         pin_id: PIN_ID.parse().unwrap(),
         history_id: HISTORY_ID.parse().unwrap(),
         as_of: 41.into(),
+        open_turn_id: None,
         items: vec![item()],
         older: PageEdge::More { from: 7.into() },
         newer: PageEdge::Exhausted,

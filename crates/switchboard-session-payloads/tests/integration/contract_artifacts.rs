@@ -52,7 +52,29 @@ fn session_read_contract_artifacts_match_generation() {
     let event_negatives = refused_event_records(&event_validator);
     let reads = output_reads(&item_validator);
     check_read_and_refusal_inventory(&reads, &negatives, &event_negatives);
+    use switchboard_session_payloads::{SessionEventPayload, TurnOutcome, TurnState};
+    let turn = |state, outcome| SessionEventRecord {
+        payload: SessionEventPayload::TurnChanged {
+            turn_id: "turn-a".parse().unwrap(),
+            state,
+            outcome,
+        },
+        ..event_record("")
+    };
+    let approvals = |turn_id| SessionEventRecord {
+        payload: SessionEventPayload::ApprovalsChanged { turn_id },
+        ..event_record("")
+    };
     let events = [
+        ("turn-running", turn(TurnState::Running, None)),
+        ("turn-ended", turn(TurnState::Ended, None)),
+        ("turn-lost", turn(TurnState::Ended, Some(TurnOutcome::Lost))),
+        ("turn-interrupted", turn(TurnState::Interrupted, None)),
+        (
+            "approvals-changed",
+            approvals(Some("turn-a".parse().unwrap())),
+        ),
+        ("approvals-without-turn", approvals(None)),
         ("event-without-cause", event_record("")),
         ("event-with-made-up-cause", event_record(MADE_UP_REQUEST_ID)),
     ];

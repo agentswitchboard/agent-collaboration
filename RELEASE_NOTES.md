@@ -2,12 +2,46 @@
 
 ## 0.1.275
 
-**Approvals**
+**No limit on open approvals**
 
 - There is no limit on how many approvals can be open. Before, the 257th open request of a Router was refused and nobody was asked. (#745)
 - When a session ends, or when a stopped Router starts again, all of its open requests end, however many there are. (#745)
 
-Install Central first, then the Macs. Either works with an older version of the other; whichever side is older still refuses the 257th request. Nothing stored changes. The order of installation of 0.1.259 still holds.
+**Approvals, messages, wakes and schedules**
+
+- A session that this Mac knows is no longer refused because another program's list of sessions cannot be read. Before, without a running Codex app-server or with one unreadable record in Claude's folder, every session was told "This Mac could not verify that the reported session exists": it could not answer an approval, and messages to it were put off. (#754)
+- A message or a wake asks only the program that the session belongs to, when that program is saved on this Mac. A fault in one program no longer stops the sessions of another. (#754)
+- The log names the list that cannot be read, once, and says when it can be read again. (#754)
+- **Known limits:** while the Codex app-server hangs, each call waits 10 seconds and then goes on, and messages and wakes arrive, but can be some minutes late. While the record of a running Claude program cannot be read, a sleeping Claude session is not woken, because it could be that program; the Router tries again for up to an hour. A session without a saved program gets no notice while Codex hangs. (#754)
+
+**Install Central first, then the Macs.** For the limit, whichever side is older still refuses the 257th request; the rest is only for the Macs. Nothing stored changes. The order of installation of 0.1.259 still holds. To go back, install the version before.
+
+## 0.1.274
+
+**Before you install**
+
+- **Keep a copy of `credentials.sqlite`** from the Router's folder. This version adds a table to it, and an older Router does not open the file any more. Going back needs that copy; chats that you admit after it was made are not in it.
+- **If your settings already have `rex_fallback.enabled`,** the Router starts to use it now. Until this version it had no effect.
+
+**Messages in chats that run in Rex**
+
+- When a message or an approval waits for a chat in a Rex terminal and no other way reaches it, the Router types one line into the chat's pane, and the chat reads its inbox. It works for Claude, Codex, Antigravity and Cursor, also in a pane that you do not look at. It is off unless you switch it on.
+- **Only into a chat that rests.** While a program works, nothing is typed; the message is told when the turn has ended. After `/clear` or `/resume` in Claude, a line for the earlier chat is not typed into the new one.
+- **What you have half written is never touched.** The Router looks at the input line in every pane right before. Text of yours, an open question, a menu, a shell or a screen that it does not know: then it types nothing. In the last tenth of a second a key can still slip in between; Rex cannot prevent that.
+- The Router remembers a chat's pane over its own restart and over an update of the program. The pane comes back by itself when the chat runs an `agent-collaboration` command.
+- `codex-router session admit` says whether the chat's pane is known, and why not. `codex-router doctor` lists the chats in Rex with the last try.
+- It needs Rex 1.0.2 or later.
+
+## 0.1.273
+
+**For the terminal client**
+
+- The client can start a session on this Mac and gets the agents, models and recent folders to choose from. (#730)
+- It can show and change the model, effort and mode of a session, and list its skills and commands. Full access can not be reached this way.
+- It can send pictures and PDFs with a prompt. A file may have up to 768 KiB for now. The Router keeps it only until the prompt has been handed over.
+- It can find files in the folder of a session.
+
+**Stored data** gets new tables when the Router starts; nothing is removed.
 
 ## 0.1.272
 

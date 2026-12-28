@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::TurnId;
 use crate::command_receipt::CommandReceiptStatus;
 use crate::object_reader::{deserialize_object, wire_enum, wire_string_enum};
 use crate::session_item::Item;
@@ -54,6 +55,16 @@ wire_string_enum! {
     }
 }
 
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum TurnState { Running, Ended, Interrupted }
+}
+
+wire_string_enum! {
+    #[derive(Copy)]
+    pub enum TurnOutcome { Lost }
+}
+
 wire_enum! {
     /// What a saved event says. The session log adds its own event kinds beside these.
     pub enum SessionEventPayload {
@@ -67,5 +78,17 @@ wire_enum! {
         ReceiptStatus { status: CommandReceiptStatus },
         /// The Router's own title for the session changed (R75).
         TitleChanged { title: String },
+        /// The saved turn boundary. A normal end has no outcome field.
+        TurnChanged {
+            turn_id: TurnId,
+            state: TurnState,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            outcome: Option<TurnOutcome>,
+        },
+        /// Re-read the authorized approvals list. A wait need not belong to a turn.
+        ApprovalsChanged {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            turn_id: Option<TurnId>,
+        },
     }
 }

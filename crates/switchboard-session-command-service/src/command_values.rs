@@ -47,6 +47,7 @@ pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
     parts
         .iter()
         .map(|part| match part {
+            AdmittedPart::Attachment { .. } => 0,
             AdmittedPart::Text { text } => text.len(),
             AdmittedPart::ByReference { body_ref, .. } => {
                 usize::try_from(body_ref.full_bytes.get()).unwrap_or(usize::MAX)
@@ -100,6 +101,7 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
+    AgentUnavailable,
     HandBackOwed(Vec<SessionLogEventPayload>),
     TextUnreadable,
     Hold {
@@ -128,25 +130,38 @@ pub(crate) fn message_text(
     Option<switchboard_session_payloads::LargeBodyRef>,
 ) {
     let bound = |text: &str| bounded_head_and_tail(text, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL);
-    let Some(reference) = parts.iter().find_map(|part| match part {
-        AdmittedPart::ByReference { body_ref, .. } => Some(body_ref),
-        AdmittedPart::Text { .. } => None,
-    }) else {
-        return (bound(delivered_text), None);
+    let mut labels = String::new();
+    let mut staged = None;
+    for part in parts {
+        match part {
+            AdmittedPart::Attachment { .. } => {
+                if !delivered_text.is_empty() || !labels.is_empty() {
+                    labels.push('\n');
+                }
+                labels.push_str(&part.preview_line());
+            }
+            AdmittedPart::ByReference { preview, body_ref } => staged = Some((preview, body_ref)),
+            AdmittedPart::Text { .. } => {}
+        }
+    }
+    let Some((preview, reference)) = staged else {
+        return (
+            if labels.is_empty() {
+                bound(delivered_text)
+            } else {
+                bound(&format!("{delivered_text}{labels}"))
+            },
+            None,
+        );
     };
-    // A staged preview can be the file name. Only a strict prefix represents cut text.
-    let preview: String = parts
-        .iter()
-        .map(|part| match part {
-            AdmittedPart::Text { text } => text.as_str(),
-            AdmittedPart::ByReference { preview, .. } => preview.as_str(),
-        })
-        .collect();
-    let bounded = if delivered_text.len() > preview.len() && delivered_text.starts_with(&preview) {
-        let kept = bound(&preview);
-        BoundedText::cut(kept.text(), full_size(delivered_text)).unwrap_or(kept)
+    let kept = bound(&format!("{preview}{labels}"));
+    let bounded = if delivered_text.len() > preview.len() && delivered_text.starts_with(preview) {
+        let full = full_size(delivered_text)
+            .get()
+            .saturating_add(full_size(&labels).get());
+        BoundedText::cut(kept.text(), full.into()).unwrap_or(kept)
     } else {
-        BoundedText::whole(preview)
+        kept
     };
     (bounded, Some(reference.clone()))
 }
@@ -311,3 +326,7 @@ pub(crate) const fn stage_end_reason(end: RetiredStageEnd) -> StageEndReason {
         RetiredStageEnd::StatusQuestion => StageEndReason::StatusQuestion,
     }
 }
+
+#[cfg(test)]
+#[path = "command_values_test.rs"]
+mod tests;

@@ -5,7 +5,9 @@ use super::{
     FinalizeStageRequest, RequestStatusRequest, RequestStatusResponse, SessionCommandPort,
     SessionCommandService, StageResponse, VerifiedReadPrincipal,
 };
-use switchboard_session_calls::{ReadContractVersion as Version, RequestStatusOutcome};
+use switchboard_session_calls::{
+    PulledBackPart, QueueChange, ReadContractVersion as Version, RequestStatusOutcome,
+};
 
 fn command_reply(version: Version, mut reply: CommandResponse) -> CommandResponse {
     use CommandEnding as End;
@@ -22,6 +24,12 @@ fn command_reply(version: Version, mut reply: CommandResponse) -> CommandRespons
                     return CommandResponse::Refused;
                 };
                 *reason = known;
+            }
+            End::QueueChanged {
+                change: QueueChange::PulledBack { parts },
+                ..
+            } => {
+                parts.retain(|part| !matches!(part, PulledBackPart::Attachment { .. }));
             }
             End::Received { .. }
             | End::Queued { .. }
@@ -75,6 +83,17 @@ impl SessionCommandPort for SessionCommandService {
         principal: &VerifiedReadPrincipal,
         request: CommandRequest,
     ) -> CommandResponse {
+        if request.read_version == Version::V1
+            && let CommandAction::AutoPrompt { parts, .. }
+            | CommandAction::ExplicitStart { parts, .. }
+            | CommandAction::ExplicitSteer { parts, .. }
+            | CommandAction::QueuePrompt { parts, .. } = &request.action
+            && parts
+                .iter()
+                .any(|p| matches!(p, switchboard_session_calls::PromptPart::Attachment { .. }))
+        {
+            return CommandResponse::Refused;
+        }
         if request.read_version == Version::V1
             && matches!(
                 request.action,

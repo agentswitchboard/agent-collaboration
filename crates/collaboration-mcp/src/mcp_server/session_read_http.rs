@@ -93,11 +93,13 @@ pub(crate) async fn serve_session_reads(
         InterceptedCall::Read(call) => (&call.id, &call.arguments),
         InterceptedCall::Command { call, .. } => (&call.id, &call.arguments),
     };
-    if let Some(version) = arguments.get("readVersion")
-        && !version
-            .as_u64()
-            .and_then(|raw| ReadContractVersion::try_from(raw).ok())
-            .is_some_and(ReadContractVersion::is_served)
+    let requires_v2 = matches!(&call, InterceptedCall::Command { call, .. } if matches!(call.tool, SessionCommandTool::FilesFind | SessionCommandTool::Capabilities | SessionCommandTool::StartOptions | SessionCommandTool::ChangeSettings));
+    let supplied = arguments.get("readVersion");
+    let version = supplied
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|raw| ReadContractVersion::try_from(raw).ok());
+    if (requires_v2 && version != Some(ReadContractVersion::V2))
+        || (supplied.is_some() && !version.is_some_and(ReadContractVersion::is_served))
     {
         return axum::Json(serde_json::json!({
             "jsonrpc": "2.0", "id": id,

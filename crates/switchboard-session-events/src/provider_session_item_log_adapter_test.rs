@@ -549,3 +549,334 @@ fn a_reply_placed_and_finished_in_one_batch_is_saved_once_finished_with_no_live_
     );
     assert!(one_shot.live.is_empty(), "{:?}", one_shot.live);
 }
+
+fn described(command: &str, state: ToolState) -> Item {
+    let mut item = tool("run", state);
+    let ItemBody::Assistant {
+        body: AssistantBody::ToolCall { call },
+        ..
+    } = &mut item.body
+    else {
+        panic!("tool")
+    };
+    call.action = ToolAction::Shell {
+        command: BoundedText::whole(command),
+        folder: None,
+    };
+    item
+}
+
+#[test]
+fn first_input_then_wait_then_run_save_only_changes_and_stop_after_four_openings() {
+    let mut record = SessionLogItemRecord::default();
+    let update = |item| {
+        vec![agent(
+            TypedItemChange::Updated(item),
+            named(ItemFamily::ToolCall, "agent-id"),
+        )]
+    };
+    let initial = plan(&mut record, update(tool("run", ToolState::Pending)));
+    assert_eq!(initial.events.len(), 1);
+    let first = described("p", ToolState::Pending);
+    let saved = plan(&mut record, update(first.clone()));
+    assert_eq!(
+        payloads(&saved),
+        [SessionLogEventPayload::ItemOpened {
+            item: first.clone()
+        }]
+    );
+    record.revert(saved.undo);
+    assert_eq!(plan(&mut record, update(first)).events.len(), 1);
+    let waiting = described("pw", ToolState::Pending);
+    assert!(plan(&mut record, update(waiting.clone())).events.is_empty());
+    let wait = SessionLogEventPayload::ApprovalWaitOpened {
+        private_ref: "wait".to_owned(),
+        turn_id: Some(turn()),
+        item_id: Some(id("agent-id")),
+    };
+    let (_, _, undo) = record.approval_description(&wait).unwrap();
+    record.undo_approval(undo);
+    assert_eq!(
+        record.approval_description(&wait).unwrap().0,
+        SessionLogEventPayload::ItemOpened { item: waiting }
+    );
+    let running = described(
+        "pwd",
+        ToolState::Running {
+            output_so_far: None,
+        },
+    );
+    assert_eq!(
+        payloads(&plan(&mut record, update(running.clone()))),
+        [SessionLogEventPayload::ItemOpened { item: running }]
+    );
+    for state in [
+        ToolState::Pending,
+        ToolState::Running {
+            output_so_far: None,
+        },
+    ] {
+        assert!(
+            plan(&mut record, update(described("pwd -P", state)))
+                .events
+                .is_empty()
+        );
+        assert!(record.approval_description(&wait).is_none());
+    }
+}
+
+#[test]
+fn simultaneous_input_and_output_save_before_streaming_and_late_input_keeps_the_cursor() {
+    let update = |item| {
+        vec![agent(
+            TypedItemChange::Updated(item),
+            named(ItemFamily::ToolCall, "agent-id"),
+        )]
+    };
+    let output = |text: &str| ToolState::Running {
+        output_so_far: Some(BoundedText::whole(text)),
+    };
+    for together in [true, false] {
+        let mut record = SessionLogItemRecord::default();
+        plan(&mut record, update(tool("run", ToolState::Pending)));
+        let first = if together {
+            described("pwd", output("abc"))
+        } else {
+            tool("run", output("abc"))
+        };
+        let batch = plan(&mut record, update(first));
+        let at = usize::from(together);
+        assert_eq!(batch.events.len(), at);
+        if together {
+            assert_eq!(
+                payloads(&batch),
+                [SessionLogEventPayload::ItemOpened {
+                    item: described(
+                        "pwd",
+                        ToolState::Running {
+                            output_so_far: None
+                        }
+                    )
+                }]
+            );
+        }
+        assert_eq!(
+            batch.live,
+            [
+                (at, begin("run", "toolOutput", LivePartKind::ToolOutput, 1)),
+                (at, append("run", "toolOutput", 1, 0, "abc"))
+            ]
+        );
+        let late = plan(&mut record, update(described("pwd -P", output("abc"))));
+        assert!(late.events.is_empty() && late.live.is_empty());
+        let more = plan(&mut record, update(described("pwd -P", output("abcdef"))));
+        assert!(more.events.is_empty());
+        assert_eq!(more.live, [(0, append("run", "toolOutput", 1, 3, "def"))]);
+        let end = plan(
+            &mut record,
+            update(described(
+                "pwd -P",
+                ToolState::Completed {
+                    output: Some(BoundedText::whole("abcdef")),
+                    exit_code: Some(0),
+                },
+            )),
+        );
+        assert!(end.events.is_empty());
+        let batch = plan(
+            &mut record,
+            vec![agent(
+                TypedItemChange::Completed(id("run")),
+                named(ItemFamily::ToolCall, "agent-id"),
+            )],
+        );
+        assert_eq!(
+            payloads(&batch),
+            [SessionLogEventPayload::ItemFinished {
+                item: described(
+                    "pwd -P",
+                    ToolState::Completed {
+                        output: Some(BoundedText::whole("abcdef")),
+                        exit_code: Some(0)
+                    }
+                )
+            }]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_tool_refresh_saves_the_original_wait_once_and_an_uncertain_save_is_not_repeated()
+{
+    use crate::{
+        ApprovalWaitRecord, RecordingBudget, SessionLogCommitFailure, SessionLogWriter,
+        provider_session_event_hub::SessionHistory,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use switchboard_session_log::{
+        SessionLogFaultPoint, SessionLogKey, SessionLogSessionInput, SessionLogStore,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    for lose_answer in [false, true] {
+        let folder = tempfile::tempdir().expect("log");
+        let groups = Arc::new(AtomicUsize::new(0));
+        let count = groups.clone();
+        let lose = Arc::new(AtomicBool::new(false));
+        let store = SessionLogStore::open(&folder.path().join(crate::SESSION_LOG_FILE_NAME))
+            .await
+            .expect("open")
+            .with_lost_answer_for_test(lose.clone())
+            .with_probe(Box::new(move |point| {
+                if point == SessionLogFaultPoint::GroupBegun {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            }));
+        let (writer, task) = SessionLogWriter::with_store(
+            store,
+            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+            RecordingBudget::default(),
+        );
+        writer.run_startup_recovery().await.expect("repair");
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(task.run(stop.clone()));
+        let key = SessionLogKey::new("approval");
+        let session = SessionLogSessionInput {
+            session_key: key.clone(),
+            agent_kind: None,
+            agent_session_id: None,
+        };
+        let history = Arc::new(tokio::sync::Mutex::new(SessionHistory::new(8)));
+        writer.register_tool_waits(&key, history.clone());
+        let update = |command| {
+            agent(
+                TypedItemChange::Updated(described(command, ToolState::Pending)),
+                named(ItemFamily::ToolCall, "agent-id"),
+            )
+        };
+        {
+            let mut history = history.lock().await;
+            let record = &mut history.typed.log_record;
+            assert_eq!(plan(record, vec![update("p")]).events.len(), 1);
+            assert!(plan(record, vec![update("pwd")]).events.is_empty());
+        }
+        // A stale adapter still considers the tool open. The file already
+        // finished it, so a second opening must be refused by the real log.
+        let item = described("p", ToolState::Pending);
+        let prior = if lose_answer {
+            SessionLogEventPayload::ItemOpened { item }
+        } else {
+            SessionLogEventPayload::ItemFinished { item }
+        };
+        writer
+            .commit_events(
+                key.clone(),
+                Some(session.clone()),
+                vec![writer.new_event(prior)],
+            )
+            .await
+            .expect("seed");
+        let wait = ApprovalWaitRecord {
+            private_ref: "wait-1".into(),
+            turn_id: Some(turn()),
+            item_id: Some(id("agent-id")),
+        };
+        let before = groups.load(Ordering::SeqCst);
+        lose.store(lose_answer, Ordering::SeqCst);
+        let answer = writer
+            .force_wait_open(session.clone(), wait.clone(), "run".into())
+            .await;
+        let attempts = groups.load(Ordering::SeqCst) - before;
+        let durable = writer
+            .durable_cut(&key, 1)
+            .await
+            .expect("cut")
+            .expect("session");
+        assert!(!lose.load(Ordering::SeqCst));
+        let saved = durable.events.last().expect("durable wait");
+        assert_eq!(
+            saved.record.payload,
+            SessionLogEventPayload::ApprovalWaitOpened {
+                private_ref: wait.private_ref.clone(),
+                turn_id: wait.turn_id.clone(),
+                item_id: wait.item_id.clone(),
+            }
+        );
+        if lose_answer {
+            assert!(matches!(answer, Err(SessionLogCommitFailure::NotSaved(_))));
+            assert_eq!(attempts, 1);
+            assert_eq!(durable.events.len(), 2);
+            assert_eq!(
+                durable.events[0].record.payload,
+                SessionLogEventPayload::ItemOpened {
+                    item: described("pwd", ToolState::Pending),
+                }
+            );
+        } else {
+            assert_eq!(answer.expect("wait-only save"), saved.event_id);
+            assert_eq!(attempts, 2);
+            assert_eq!(durable.events.len(), 1);
+            assert!(
+                history
+                    .lock()
+                    .await
+                    .typed
+                    .log_record
+                    .approval_description(&saved.record.payload)
+                    .is_some(),
+                "refusal must roll back the description checkpoint"
+            );
+            let before = groups.load(Ordering::SeqCst);
+            let duplicate = writer
+                .force_wait_open(
+                    session,
+                    ApprovalWaitRecord {
+                        item_id: None,
+                        ..wait
+                    },
+                    "run".into(),
+                )
+                .await;
+            assert!(matches!(
+                duplicate,
+                Err(SessionLogCommitFailure::Refused(
+                    crate::SessionLogEventRefusal::WaitAlreadyOpened
+                ))
+            ));
+            assert_eq!(
+                groups.load(Ordering::SeqCst) - before,
+                1,
+                "no retry for a lone wait"
+            );
+        }
+        stop.cancel();
+        task.await.expect("writer task");
+    }
+}
+
+#[test]
+fn reverting_an_old_batch_cannot_restore_a_tool_in_a_replaced_history() {
+    let mut record = SessionLogItemRecord::default();
+    let update = |command| {
+        agent(
+            TypedItemChange::Updated(described(command, ToolState::Pending)),
+            named(ItemFamily::ToolCall, "agent-id"),
+        )
+    };
+    plan(&mut record, vec![update("first")]);
+    let old_batch = plan(&mut record, vec![update("old")]);
+    record.replace_history();
+    let current = described("current", ToolState::Pending);
+    let new_batch = plan(&mut record, vec![update("current")]);
+    assert_eq!(
+        payloads(&new_batch),
+        [SessionLogEventPayload::ItemOpened {
+            item: current.clone()
+        }]
+    );
+    record.revert(old_batch.undo);
+    assert_eq!(record.saved_item(&id("run")), Some(&current));
+}

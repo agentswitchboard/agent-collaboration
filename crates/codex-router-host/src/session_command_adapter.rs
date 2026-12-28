@@ -18,10 +18,13 @@ use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
 use switchboard_session_command_service::{
     AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CommandAgentPort, CommandSender,
-    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
+    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, SessionFolder,
+    StopOutcome, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
-use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
+use switchboard_session_payloads::{
+    CommandRefusalCode, ItemId, TurnId, session_client::AttachmentMediaType,
+};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 
@@ -102,9 +105,32 @@ impl HostSessionCommandAdapter {
             Ok(None) => return PlacementOutcome::NotNow(CommandRefusalCode::HistoryNotRestored),
             Err(_) => return PlacementOutcome::NotNow(CommandRefusalCode::SessionStateChanged),
         };
-        let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
-            return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
-        };
+        let mut contents = Vec::new();
+        if !prompt.text.is_empty() || prompt.attachments.is_empty() {
+            let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
+                return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
+            };
+            contents.push(content);
+        }
+        for file in &prompt.attachments {
+            let block = if file.media_type == AttachmentMediaType::Pdf.as_str() {
+                session_event_model::PromptContent::embedded_blob(
+                    format!("attachment:{}", file.id),
+                    Some(file.media_type.clone()),
+                    file.encoded.clone(),
+                )
+            } else {
+                session_event_model::PromptContent::image(
+                    file.media_type.clone(),
+                    file.encoded.clone(),
+                    None,
+                )
+            };
+            let Ok(content) = block else {
+                return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
+            };
+            contents.push(content);
+        }
         let request = ProviderPromptContentsRequest {
             operation_id: OperationId::generate(),
             input_id: session_event_model::InputId::generate(),
@@ -112,7 +138,7 @@ impl HostSessionCommandAdapter {
             requested_by,
             approver: record.approver,
             input: session_event_model::ProviderTurnInput::Prompt(
-                session_event_model::ProviderSubmission::plain(vec![content]),
+                session_event_model::ProviderSubmission::plain(contents),
             ),
             busy: if steer {
                 PromptBusyPolicy::Send(MessageDelivery::Steer)
@@ -163,7 +189,119 @@ impl HostSessionCommandAdapter {
 use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
 use switchboard_harness_controller::session_authority::RegistrationDisposition;
 
+fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
+    session
+        .hub_session()
+        .and_then(|(_, endpoint, _)| {
+            collaboration_protocol::ProviderKind::from_canonical_endpoint_id(endpoint)
+        })
+        .is_none_or(|kind| collaboration_contracts::is_full_access_mode(kind, mode))
+}
+
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn is_codex_session(&self, session: &SessionLogKey) -> bool {
+        session
+            .hub_session()
+            .is_some_and(|(_, endpoint, _)| endpoint == "codex-local")
+    }
+    fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
+        mode_needs_approval(session, mode)
+    }
+
+    fn change_setting<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        person: &'a workspace_ids::PersonId,
+        setting: switchboard_session_payloads::session_client::ClientSetting,
+        value: String,
+        expected_model: Option<String>,
+    ) -> PortCall<
+        'a,
+        Result<
+            switchboard_session_payloads::session_client::SessionChoices,
+            switchboard_session_payloads::session_client::SettingRefusal,
+        >,
+    > {
+        Box::pin(async move {
+            use switchboard_session_payloads::session_client::{SettingReason, SettingRefusal};
+            let target = provider_session(session)
+                .filter(|_| self.owns_machine(person))
+                .ok_or_else(|| SettingRefusal {
+                    setting,
+                    reason: SettingReason::NotKnown,
+                    detail: "No owner session".into(),
+                })?;
+            self.supervisor
+                .change_client_setting(
+                    target,
+                    self.local_owner.clone(),
+                    setting,
+                    value,
+                    expected_model,
+                )
+                .await
+        })
+    }
+
+    fn file_search(&self) -> Option<&dyn switchboard_session_command_service::SessionFileSearch> {
+        Some(self)
+    }
+    fn start_agents(
+        &self,
+    ) -> PortCall<'_, Vec<switchboard_session_payloads::session_client::StartAgent>> {
+        Box::pin(std::future::ready(self.supervisor.client_start_agents()))
+    }
+
+    fn working_directory<'a>(&'a self, session: &'a SessionLogKey) -> PortCall<'a, SessionFolder> {
+        Box::pin(async move {
+            let Some(target) = provider_session(session) else {
+                return SessionFolder::Missing;
+            };
+            match self.store.session_record(&target).await {
+                Ok(Some(row)) => SessionFolder::Available(String::from(row.working_directory)),
+                Ok(None) => SessionFolder::Missing,
+                Err(_) => {
+                    tracing::warn!("session folder could not be read");
+                    SessionFolder::StoreUnavailable
+                }
+            }
+        })
+    }
+
+    fn owns_machine(&self, person: &workspace_ids::PersonId) -> bool {
+        self.owner_person.as_ref() == Some(person)
+    }
+
+    fn attachment_limits<'a>(
+        &'a self,
+        key: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        let limits = provider_session(key)
+            .and_then(|target| self.supervisor.live_attachment_limits(&target));
+        Box::pin(std::future::ready(limits))
+    }
+
+    fn capabilities_for_client<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        driver: bool,
+        owner: bool,
+        open: bool,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::SessionCapabilities>>
+    {
+        Box::pin(async move {
+            let target = provider_session(session)?;
+            let Some(record) = self.store.session_record(&target).await.ok()? else {
+                use switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor as Controller;
+                return self
+                    .is_codex_session(session)
+                    .then(|| Controller::native_codex_capabilities(driver, owner, open));
+            };
+            self.supervisor
+                .client_capabilities(record, driver, owner, open)
+                .await
+        })
+    }
     fn compact_session<'a>(
         &'a self,
         session: &'a SessionLogKey,
@@ -476,3 +614,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
 mod central;
 #[path = "saved_session_control.rs"]
 mod saved_session_control;
+
+#[cfg(test)]
+#[path = "mode_preflight_test.rs"]
+mod tests;
