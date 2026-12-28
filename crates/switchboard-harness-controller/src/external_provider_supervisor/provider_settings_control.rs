@@ -463,6 +463,19 @@ fn result(
     }
 }
 
+/// What a loaded session runs with, as a load of it would answer. `None` when its record cannot be
+/// read or it is not loaded any more.
+pub(super) async fn of_loaded_session(
+    supervisor: &ExternalProviderSupervisor,
+    target: &SessionRef,
+) -> Option<collaboration_protocol::EffectiveProviderSettings> {
+    let mut store = supervisor.inner.store.lock().await;
+    let record = store.session_record(target).await.ok().flatten()?;
+    drop(store);
+    let observed = snapshot_settings(&supervisor.owner_session_snapshot(target)?);
+    Some(result(target.clone(), record, observed).effective_settings)
+}
+
 test_visible! {
     pub(crate) fn setting_outcome_unknown(
         target: &SessionRef,

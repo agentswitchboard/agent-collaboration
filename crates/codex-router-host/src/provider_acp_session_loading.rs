@@ -128,17 +128,32 @@ pub(crate) async fn ensure_provider_session_loaded(
     if !supervisor.has_binding(&target.endpoint) {
         return unavailable("provider runtime is unavailable");
     }
-    use provider_session_machines::{
-        session_lifecycle_machine::SessionLifecycle,
-        session_owner::{RunAttempt, SessionOwnerReply},
-    };
+    use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
     let is_live = supervisor
         .owner_session_snapshot(target)
         .is_some_and(|session| matches!(session.lifecycle, SessionLifecycle::Live { .. }));
-    let _until_the_load_ends = if load_policy == LoadPolicy::MayLoad && !is_live {
-        Some(supervisor.session_load_turn(target).await)
-    } else {
-        None
+    if load_policy != LoadPolicy::MayLoad || is_live {
+        return load_on_its_turn(supervisor, store, ownership, target, load_policy).await;
+    }
+    let turn = supervisor.session_load_turn(target).await;
+    let outcome = load_on_its_turn(supervisor, store, ownership, target, load_policy).await;
+    // For an explicit load that came meanwhile.
+    turn.end(Some(crate::prompt_session_loader::load_result(
+        outcome.clone(),
+    )));
+    outcome
+}
+
+async fn load_on_its_turn(
+    supervisor: &ExternalProviderSupervisor,
+    store: &Arc<Mutex<ProviderOperationStore>>,
+    ownership: &dyn LiveSessionOwnershipCheck,
+    target: &SessionRef,
+    load_policy: LoadPolicy,
+) -> ProviderSessionLoadOutcome {
+    use provider_session_machines::{
+        session_lifecycle_machine::SessionLifecycle,
+        session_owner::{RunAttempt, SessionOwnerReply},
     };
     if let Some(snapshot) = supervisor.owner_session_snapshot(target) {
         match snapshot.lifecycle {

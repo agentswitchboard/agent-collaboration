@@ -12,7 +12,7 @@ use collaboration_protocol::{
     CodexGeneration, ConversationCloseRequest, ConversationReopenRequest,
     ConversationResumeRequest, ProviderBindingIdentity,
 };
-use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+use provider_session_machines::session_lifecycle_machine::{RestoreVia, SessionLifecycle};
 use session_event_model::SessionState;
 use switchboard_session_store_contracts::{ProviderRegistrationState, SessionDesiredState};
 
@@ -37,7 +37,11 @@ pub(crate) fn resume(
         {
             return Ok(existing);
         }
-        let turn = backend.free_session_load_turn(&target);
+        let Some(turn) = backend.free_session_load_turn(&target) else {
+            return backend
+                .join_running_load(request.operation_id, target, RestoreVia::Resume)
+                .await;
+        };
         let (lease, load_ticket) = backend.fence_load(&target, &request.operation_id).await?;
         let deadline = backend.admission_deadline();
         let (binding, runtime) = backend.runtime_binding(
@@ -94,15 +98,16 @@ pub(crate) fn resume(
                 ));
                 let completion_backend = backend.clone();
                 backend.spawn_operation_for_handoff(operation_id.clone(), live, async move {
-                    let _until_the_load_ends = turn;
-                    super::provider_owner_operations::restore(
+                    let ended = super::provider_owner_operations::restore(
                         &completion_backend,
                         operation_id,
                         record,
-                        provider_session_machines::session_lifecycle_machine::RestoreVia::Resume,
+                        RestoreVia::Resume,
                         load_ticket,
                     )
-                    .await
+                    .await;
+                    turn.end(super::session_load_turns::end_of(&ended));
+                    ended
                 });
                 Ok(admitted_submission(snapshot))
             }

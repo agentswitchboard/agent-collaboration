@@ -110,7 +110,8 @@ export async function cancelRestartCase(inputs: CaseInputs): Promise<CaseResult>
   const prospect = requests.newOperationId();
   const token = "session-control-" + prospect;
   const probe = { operationId: prospect, token, text: inputs.promptText + " [" + token + "]" };
-  const refusal = await startPrompt(inputs, "cancel-restart-before-load", target, probe);
+  // A plain prompt would load the session. A steer needs a turn, so it still shows the refusal.
+  const refusal = await startPrompt(inputs, "cancel-restart-before-load", target, probe, "steer");
   const kind = z
     .looseObject({ kind: z.string() })
     .safeParse(refusal.kind === "refused" ? refusal.value : null);
@@ -122,7 +123,7 @@ export async function cancelRestartCase(inputs: CaseInputs): Promise<CaseResult>
       prospect,
       target,
       kind.data.kind,
-      "session is not loaded; load it or resume it",
+      "the session is not loaded, so there is no turn to steer",
     ).effect !== "none" ||
     wireEntries(inputs).some(promptFrame(target, probe.token))
   )

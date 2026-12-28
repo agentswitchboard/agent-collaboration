@@ -5,8 +5,8 @@ use crate::provider_acp_session_loading::{
 };
 use collaboration_contracts::LoadPolicy;
 use collaboration_protocol::{
-    ConversationCancelRequest, ConversationOperationQueueState, ConversationOperationShowRequest,
-    ProviderOperationStage,
+    ConversationCancelRequest, ConversationOperationQueueState, ConversationOperationSettlement,
+    ConversationOperationShowRequest, ConversationOperationWaitOutput, ProviderOperationStage,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -161,4 +161,146 @@ async fn a_message_and_a_prompt_at_the_same_moment_share_one_load() {
     host.shutdown().await.expect("fixture shutdown");
     let restores = rig.wire_receipt()["restores"].as_array().map(Vec::len);
     assert_eq!(restores, Some(1), "one load");
+}
+
+/// The prompt has the load, and its owner does not know of it yet. An explicit load used to take
+/// that load over there, and the prompt was told "already being loaded". Now it waits for the
+/// prompt's load and has its result.
+#[tokio::test]
+async fn an_explicit_load_joins_the_load_of_a_prompt() {
+    an_explicit_restore_joins_the_load_of_a_prompt(false).await;
+}
+
+#[tokio::test]
+async fn an_explicit_resume_joins_the_load_of_a_prompt() {
+    an_explicit_restore_joins_the_load_of_a_prompt(true).await;
+}
+
+async fn an_explicit_restore_joins_the_load_of_a_prompt(resumes: bool) {
+    let rig = RestoreRig::new();
+    let ownership = Arc::new(NotLiveElsewhere {
+        held: Some(tokio::sync::Semaphore::new(0)),
+        ..NotLiveElsewhere::default()
+    });
+    let host = host_with_loader(&rig, Arc::clone(&ownership)).await;
+    let (prompt, explicit) = (OperationId::generate(), OperationId::generate());
+    host.prompt(rig.prompt_request(prompt.clone(), "before the load"))
+        .await
+        .expect("the prompt is on record");
+    ownership.entered.notified().await;
+
+    let admitted = if resumes {
+        host.resume(rig.resume_request(explicit.clone())).await
+    } else {
+        host.load(rig.load_request(explicit.clone())).await
+    };
+    admitted.expect("it is on record at once");
+    let shown = host
+        .show(ConversationOperationShowRequest {
+            operation_id: explicit.clone(),
+        })
+        .await
+        .expect("it is on record");
+    ownership
+        .held
+        .as_ref()
+        .expect("held")
+        .add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    let joined = host
+        .wait(wait_request(explicit))
+        .await
+        .expect("the session is loaded");
+    rig.until_wire_request("prompts").await;
+
+    assert_eq!(shown.stage, ProviderOperationStage::Admitted);
+    let ConversationOperationWaitOutput::Available { settlement } = joined.output else {
+        panic!("it has a result: {joined:?}");
+    };
+    assert!(
+        if resumes {
+            matches!(&settlement, ConversationOperationSettlement::Resumed { target, .. } if target == &rig.target)
+        } else {
+            matches!(&settlement, ConversationOperationSettlement::Loaded { target, .. } if target == &rig.target)
+        },
+        "{settlement:?}"
+    );
+    host.shutdown().await.expect("fixture shutdown");
+    let restores = rig.wire_receipt()["restores"].as_array().map(Vec::len);
+    assert_eq!(restores, Some(1), "one load");
+}
+
+/// Two calls with one operation ID, both before their admission, and a cancel of it. One of the
+/// two is admitted, and the cancel reaches that one; it used to end the other and say that it
+/// worked.
+#[tokio::test]
+async fn a_cancel_beside_two_calls_with_one_id_reaches_the_admitted_one() {
+    let rig = RestoreRig::new();
+    let ownership = Arc::new(NotLiveElsewhere {
+        held: Some(tokio::sync::Semaphore::new(0)),
+        ..NotLiveElsewhere::default()
+    });
+    let host = host_with_loader(&rig, Arc::clone(&ownership)).await;
+    let (prompt, cancel) = (OperationId::generate(), OperationId::generate());
+    let (pause, entered, go_on) = admission_pause();
+    *host
+        .controller
+        .test_state()
+        .admission_test_pause
+        .lock()
+        .unwrap() = Some(pause);
+    let mut calls = Vec::new();
+    let submit = || {
+        let (host, request) = (
+            Arc::clone(&host),
+            rig.prompt_request(prompt.clone(), "never sent"),
+        );
+        tokio::spawn(async move { host.prompt(request).await })
+    };
+    calls.push(submit());
+    entered.await.expect("the first call is being admitted");
+    calls.push(submit());
+    let cancelling = tokio::spawn({
+        let host = Arc::clone(&host);
+        let request = ConversationCancelRequest {
+            operation_id: cancel.clone(),
+            target_operation_id: prompt.clone(),
+            target: rig.target.clone(),
+            generation: Some(generation()),
+            requested_by: rig.target.clone().into(),
+            approver: rig.target.clone().into(),
+        };
+        async move { host.cancel(request).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!cancelling.is_finished(), "there is nothing to cancel yet");
+
+    go_on.send(()).expect("the admission goes on");
+    for call in calls {
+        call.await.expect("call").expect("the prompt is on record");
+    }
+    cancelling
+        .await
+        .expect("call")
+        .expect("the cancel is admitted");
+    host.wait(wait_request(cancel))
+        .await
+        .expect("the cancel worked");
+    let ended = host
+        .wait(wait_request(prompt))
+        .await
+        .expect_err("the prompt is not sent");
+
+    assert_eq!(String::from(ended.message), "cancelled before sending");
+    host.prompt(rig.prompt_request(OperationId::generate(), "the only one"))
+        .await
+        .expect("the next prompt is on record");
+    ownership
+        .held
+        .as_ref()
+        .expect("held")
+        .add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    rig.until_wire_request("prompts").await;
+    host.shutdown().await.expect("fixture shutdown");
+    let sent = rig.wire_receipt()["prompts"].as_array().map(Vec::len);
+    assert_eq!(sent, Some(1), "only the next prompt was sent");
 }

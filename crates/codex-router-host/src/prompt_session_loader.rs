@@ -63,7 +63,9 @@ impl PromptSessionLoader for SavedSessionPromptLoader {
     }
 }
 
-fn load_result(outcome: ProviderSessionLoadOutcome) -> Result<(), PromptSessionLoadFailure> {
+pub(crate) fn load_result(
+    outcome: ProviderSessionLoadOutcome,
+) -> Result<(), PromptSessionLoadFailure> {
     use ConversationOperationFailureKind as Kind;
     Err(match outcome {
         ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => {

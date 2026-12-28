@@ -111,6 +111,7 @@ pub(crate) struct PromptsBeforeLoad {
 struct Line {
     next_ticket: u64,
     places: BTreeMap<u64, Arc<WaitingPrompt>>,
+    /// A place was left, or a prompt was admitted or ended by a close.
     moved: Arc<Notify>,
 }
 
@@ -144,7 +145,7 @@ impl PromptsBeforeLoad {
         let prompt = Arc::new(WaitingPrompt {
             operation,
             input_id,
-            state: watch::Sender::new(State::Waiting),
+            state: watch::Sender::new(State::Joined),
         });
         let mut lines = self.lines();
         let line = lines.entry(target.clone()).or_default();
@@ -160,18 +161,35 @@ impl PromptsBeforeLoad {
         }
     }
 
-    /// The prompt of this operation, unless its session's owner has it or it has ended.
-    pub(crate) fn before_owner(
+    /// The prompt of this operation, unless its session's owner has it or it has ended. Two calls
+    /// with the same ID can be in the line for a moment, and only one of them is admitted; so this
+    /// waits until none is still being admitted.
+    pub(crate) async fn before_owner(
         &self,
         target: &SessionRef,
         operation: &OperationId,
     ) -> Option<Arc<WaitingPrompt>> {
-        self.lines()
-            .get(target)?
-            .places
-            .values()
-            .find(|prompt| &prompt.operation == operation && prompt.is_before_owner())
-            .cloned()
+        loop {
+            let moved = Arc::clone(&self.lines().get(target)?.moved);
+            let changed = moved.notified();
+            {
+                let lines = self.lines();
+                let same = || {
+                    let places = lines
+                        .get(target)
+                        .into_iter()
+                        .flat_map(|line| line.places.values());
+                    places.filter(|prompt| &prompt.operation == operation)
+                };
+                if let Some(prompt) = same().find(|prompt| prompt.is_before_owner()) {
+                    return Some(Arc::clone(prompt));
+                }
+                if !same().any(|prompt| *prompt.state.borrow() == State::Joined) {
+                    return None;
+                }
+            }
+            changed.await;
+        }
     }
 
     /// A saved close ends every prompt that came before it, so none of them is sent when the
@@ -181,11 +199,18 @@ impl PromptsBeforeLoad {
             for prompt in line.places.values() {
                 let _the_owner_has_it_or_it_ended = prompt.apply(Event::SessionClosed);
             }
+            line.moved.notify_waiters();
         }
     }
 }
 
 impl PlaceInLine {
+    /// The prompt is on record. From here it can be cancelled.
+    pub(crate) fn admitted(&self) {
+        let _a_close_ended_it_already = self.prompt.apply(Event::Admitted);
+        self.moved.notify_waiters();
+    }
+
     fn is_first(&self) -> bool {
         self.line
             .lines()

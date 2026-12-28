@@ -1,6 +1,8 @@
 //! Directional conflicts between one admission and an existing operation.
 
-use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
+use collaboration_protocol::{
+    ConversationOperationFailureKind, OperationId, ProviderOperationKind, SessionRef,
+};
 use provider_session_machines::session_owner::{
     BEING_CLOSED, earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
 };
@@ -149,6 +151,20 @@ pub struct AdmissionBlockers {
 }
 
 impl AdmissionBlockers {
+    /// While the session is being closed it does not help to wait and send again.
+    pub(crate) fn failure_kind(
+        &self,
+        kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
+    ) -> ConversationOperationFailureKind {
+        let is_close =
+            |operation| kind_of(operation) == Some(ProviderOperationKind::ConversationClose);
+        if self.in_flight.iter().any(is_close) {
+            ConversationOperationFailureKind::SessionClosed
+        } else {
+            ConversationOperationFailureKind::Busy
+        }
+    }
+
     /// What the caller can do. `kind_of` names an operation's kind where it is known: only a
     /// prompt's outcome is settled by a reconcile, and a close in flight is no earlier send.
     pub fn answer(

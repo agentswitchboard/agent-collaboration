@@ -41,7 +41,7 @@ impl ExternalProviderSupervisor {
         let _already_installed = self.inner.prompt_session_loader.set(loader);
     }
 
-    fn session_is_live(&self, target: &SessionRef) -> bool {
+    pub(super) fn session_is_live(&self, target: &SessionRef) -> bool {
         self.owner_session_snapshot(target)
             .is_some_and(|session| matches!(session.lifecycle, SessionLifecycle::Live { .. }))
     }
@@ -141,6 +141,7 @@ impl ExternalProviderSupervisor {
             }
             PreparedOperation::Admitted { snapshot, live } => (snapshot, live),
         };
+        place.admitted();
         snapshot.queue_state = Some(ConversationOperationQueueState::RouterQueued);
         snapshot.input_id = Some(request.input_id.clone());
         let backend = self.clone();
@@ -279,7 +280,7 @@ impl ExternalProviderSupervisor {
     }
 
     /// The target prompt of a cancel, while its session's owner does not have it.
-    pub(super) fn prompt_before_load(
+    pub(super) async fn prompt_before_load(
         &self,
         request: &ConversationCancelRequest,
     ) -> Option<Arc<WaitingPrompt>> {
@@ -290,6 +291,7 @@ impl ExternalProviderSupervisor {
         self.inner
             .prompts_before_load
             .before_owner(&request.target, &request.target_operation_id)
+            .await
     }
 
     /// Cancels a prompt that its session's owner does not have yet. When the owner has it by

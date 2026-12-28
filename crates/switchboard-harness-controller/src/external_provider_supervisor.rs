@@ -66,7 +66,7 @@ pub mod supervisor_builder;
 pub use provider_create_result::provider_create_failure;
 mod provider_session_inspection;
 mod session_load_turns;
-pub use session_load_turns::SessionLoadTurn;
+pub use session_load_turns::{SessionLoadEnd, SessionLoadTurn};
 mod provider_session_lifecycle;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_session_scratch;

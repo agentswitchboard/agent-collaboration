@@ -264,13 +264,17 @@ fn an_admission_blocked_by_a_close_says_that_the_session_is_being_closed() {
             ProviderOperationKind::ConversationPrompt
         })
     };
-    let blocked_by = |in_flight: &[&OperationId]| {
-        AdmissionBlockers {
-            unknown: Vec::new(),
-            in_flight: in_flight.iter().copied().cloned().collect(),
-        }
-        .answer(kind_of)
+    let blockers = |in_flight: &[&OperationId]| AdmissionBlockers {
+        unknown: Vec::new(),
+        in_flight: in_flight.iter().copied().cloned().collect(),
     };
+    let blocked_by = |in_flight: &[&OperationId]| blockers(in_flight).answer(kind_of);
+    let kind = |in_flight: &[&OperationId]| blockers(in_flight).failure_kind(kind_of);
+
+    use collaboration_protocol::ConversationOperationFailureKind as Failure;
+    assert_eq!(kind(&[&close]), Failure::SessionClosed);
+    assert_eq!(kind(&[&close, &send]), Failure::SessionClosed);
+    assert_eq!(kind(&[&send]), Failure::Busy);
 
     assert_eq!(
         blocked_by(&[&close]).as_deref(),

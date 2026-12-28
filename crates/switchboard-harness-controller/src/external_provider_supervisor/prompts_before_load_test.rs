@@ -79,9 +79,77 @@ fn prompts_of_one_session_go_one_behind_the_other_and_another_session_does_not_w
     assert!(join(&one).is_first());
 }
 
+fn state_of(
+    line: &PromptsBeforeLoad,
+    target: &SessionRef,
+    operation: &OperationId,
+) -> Option<State> {
+    let lines = line.lines();
+    let mut places = lines.get(target)?.places.values();
+    let prompt = places.find(|prompt| &prompt.operation == operation)?;
+    let state = *prompt.state.borrow();
+    Some(state)
+}
+
+/// Two calls with one operation ID stand in the line, and only the later one is admitted. A
+/// cancel of that ID finds the admitted one, and waits as long as neither is.
+#[test]
+fn a_cancel_finds_the_admitted_one_of_two_calls_with_the_same_id() {
+    let line = PromptsBeforeLoad::default();
+    let (target, operation) = (session("one"), OperationId::generate());
+    let (kept, repeated) = (InputId::generate(), InputId::generate());
+    let first = line.join(&target, operation.clone(), repeated);
+    let second = line.join(&target, operation.clone(), kept.clone());
+    let found = Rc::new(RefCell::new(None));
+    let tasks = Tasks::default();
+    tasks.spawn({
+        let found = Rc::clone(&found);
+        async move {
+            let prompt = line.before_owner(&target, &operation).await;
+            *found.borrow_mut() = Some(prompt.map(|prompt| prompt.input_id.clone()));
+        }
+    });
+
+    tasks.run_until_all_wait();
+    assert_eq!(*found.borrow(), None, "neither is on record");
+    second.admitted();
+    tasks.run_until_all_wait();
+
+    assert_eq!(*found.borrow(), Some(Some(kept)));
+    drop((first, second));
+}
+
+/// Nothing is cancelled when the admission fails: the prompt never was on record.
+#[test]
+fn a_cancel_finds_nothing_when_the_admission_fails() {
+    let line = PromptsBeforeLoad::default();
+    let (target, operation) = (session("one"), OperationId::generate());
+    let place = line.join(&target, operation.clone(), InputId::generate());
+    let found = Rc::new(RefCell::new(None));
+    let tasks = Tasks::default();
+    tasks.spawn({
+        let found = Rc::clone(&found);
+        async move {
+            let prompt = line.before_owner(&target, &operation).await;
+            *found.borrow_mut() = Some(prompt.is_some());
+        }
+    });
+
+    tasks.run_until_all_wait();
+    assert_eq!(*found.borrow(), None);
+    drop(place);
+    tasks.run_until_all_wait();
+
+    assert_eq!(*found.borrow(), Some(false));
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Step {
+    /// It joins the line. Its admission is another step.
     Prompt,
+    AdmissionEnds {
+        works: bool,
+    },
     /// Of the newest prompts, counted from the last.
     Cancel(usize),
     CancelFirstInLine,
@@ -104,6 +172,7 @@ enum Step {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum End {
     Sent,
+    NotAdmitted,
     Ended(PromptNotHandedOver),
     /// The session was closed when it came, or when its load was about to start.
     WasClosed,
@@ -132,6 +201,7 @@ struct World {
     closes: usize,
     loads: usize,
     refused_loads: usize,
+    admissions: std::collections::VecDeque<oneshot::Sender<bool>>,
     load: Option<oneshot::Sender<bool>>,
     preparing: Option<oneshot::Sender<()>>,
     asking_owner: Option<oneshot::Sender<bool>>,
@@ -159,6 +229,7 @@ impl Rig {
                 closes: 0,
                 loads: 0,
                 refused_loads: 0,
+                admissions: std::collections::VecDeque::new(),
                 load: None,
                 preparing: None,
                 asking_owner: None,
@@ -184,12 +255,23 @@ impl Rig {
             });
             world.prompts.len() - 1
         };
-        if !self.world.borrow().open {
-            self.end(number, End::WasClosed);
-            return;
-        }
+        let (admit, admission) = oneshot::channel();
+        self.world.borrow_mut().admissions.push_back(admit);
         let rig = self.clone();
         self.tasks.spawn(async move {
+            let works = admission.await.unwrap();
+            if !works || !rig.world.borrow().open {
+                rig.end(
+                    number,
+                    if works {
+                        End::WasClosed
+                    } else {
+                        End::NotAdmitted
+                    },
+                );
+                return;
+            }
+            place.admitted();
             let load = |place| rig.load(place);
             let hand_over = |prompt| rig.hand_over(number, prompt);
             let end = match load_then_hand_over(place, load, hand_over).await {
@@ -276,10 +358,9 @@ impl Rig {
             world.prompts[number].operation.clone()
         };
         let index = self.world.borrow().prompts[number].cancels.len() - 1;
-        let waiting = self.line.before_owner(&self.target, &operation);
         let rig = self.clone();
         self.tasks.spawn(async move {
-            let not_sent = match waiting {
+            let not_sent = match rig.line.before_owner(&rig.target, &operation).await {
                 Some(prompt) => prompt.cancel().await,
                 None => false,
             };
@@ -302,8 +383,13 @@ impl Rig {
         world.prompts.iter().filter(waits).count()
     }
 
-    fn apply(&self, step: Step, reach: &Mutex<ReachTracker>) {
-        let mark = |label| reach.lock().unwrap().mark(label);
+    /// Labels are for the generated steps; the rest of a history runs without them.
+    fn apply(&self, step: Step, reach: Option<&Mutex<ReachTracker>>) {
+        let mark = |label| {
+            if let Some(reach) = reach {
+                reach.lock().unwrap().mark(label);
+            }
+        };
         let (loading, preparing, asking) = {
             let world = self.world.borrow();
             (
@@ -315,12 +401,20 @@ impl Rig {
         let step = match step {
             Step::GoesOn { well } if asking => Step::OwnerAnswers { takes: well },
             Step::GoesOn { .. } if preparing => Step::Prepared,
-            Step::GoesOn { well } => Step::LoadEnds { works: well },
+            Step::GoesOn { well } if loading => Step::LoadEnds { works: well },
+            Step::GoesOn { well } => Step::AdmissionEnds { works: well },
             other => other,
         };
         match step {
             Step::Prompt => {
                 self.prompt();
+                self.tasks.run_until_all_wait();
+            }
+            Step::AdmissionEnds { works } => {
+                let admission = self.world.borrow_mut().admissions.pop_front();
+                if let Some(admission) = admission {
+                    admission.send(works).unwrap();
+                }
                 self.tasks.run_until_all_wait();
             }
             Step::Cancel(back) => {
@@ -336,15 +430,18 @@ impl Rig {
                 };
                 let others = self.waiting() > 1;
                 let operation = self.world.borrow().prompts[first].operation.clone();
-                // A close or a cancel can have ended it while it is still being prepared.
-                let is_open = self.line.before_owner(&self.target, &operation).is_some();
+                let state = state_of(&self.line, &self.target, &operation);
                 self.cancel(first);
                 self.tasks.run_until_all_wait();
                 let answer = self.world.borrow().prompts[first].cancels.last().copied();
                 if asking {
                     assert_eq!(answer, Some(None), "only the owner's answer decides");
                     mark("cancel during the handover");
-                } else if is_open {
+                } else if state == Some(State::Joined) {
+                    assert_eq!(answer, Some(None), "only its admission decides");
+                    mark("cancel during the admission");
+                } else if state == Some(State::Waiting) {
+                    // A close or a cancel can have ended it while it is still being prepared.
                     assert_eq!(answer, Some(Some(CancelAnswer::NotSent)));
                     if preparing {
                         mark("cancel between the load and the owner");
@@ -366,15 +463,17 @@ impl Rig {
                 self.line.end_for_close(&self.target);
                 self.tasks.run_until_all_wait();
                 // Being prepared, a prompt ends at the handover; with the owner, the owner ends it.
-                let may_wait = usize::from(preparing || asking);
+                // One that is not on record yet ends with its admission.
+                let may_wait =
+                    usize::from(preparing || asking) + self.world.borrow().admissions.len();
                 assert!(self.waiting() <= may_wait, "a close ends all at once");
                 if waited > 1 && loading {
                     mark("close with several waiting");
                 }
             }
             Step::Reopen => {
-                self.world.borrow_mut().open = true;
-                if loading {
+                let was_open = std::mem::replace(&mut self.world.borrow_mut().open, true);
+                if loading && !was_open {
                     mark("reopened while the old load runs");
                 }
             }
@@ -408,20 +507,46 @@ impl Rig {
         }
     }
 
-    fn let_everything_end(&self, reach: &Mutex<ReachTracker>) {
+    fn let_everything_end(&self) {
         while self.waiting() > 0 || self.world.borrow().load.is_some() {
             for step in [
+                Step::AdmissionEnds { works: true },
                 Step::LoadEnds { works: true },
                 Step::Prepared,
                 Step::OwnerAnswers { takes: true },
             ] {
-                self.apply(step, reach);
+                self.apply(step, None);
             }
         }
     }
 
-    fn check(&self, reach: &Mutex<ReachTracker>) {
-        let mark = |label| reach.lock().unwrap().mark(label);
+    /// How the prompts have ended so far.
+    fn mark_ends(&self, reach: &Mutex<ReachTracker>) {
+        let mut reach = reach.lock().unwrap();
+        let world = self.world.borrow();
+        let mut behind_a_cancelled_one = false;
+        for prompt in &world.prompts {
+            match prompt.end {
+                Some(End::Sent) => {
+                    reach.mark("sent");
+                    if prompt.closes_before > 0 {
+                        reach.mark("sent after a reopen");
+                    }
+                    if behind_a_cancelled_one {
+                        reach.mark("sent behind a cancelled one");
+                    }
+                }
+                Some(End::NotAdmitted) => reach.mark("not admitted"),
+                Some(End::WasClosed) => reach.mark("came while closed"),
+                Some(End::LoadRefused) => reach.mark("load refused"),
+                Some(End::OwnerRefused) => reach.mark("owner refused"),
+                Some(End::Ended(_)) | None => {}
+            }
+            behind_a_cancelled_one = prompt.end == Some(End::Ended(PromptNotHandedOver::Cancelled));
+        }
+    }
+
+    fn check(&self) {
         let world = self.world.borrow();
         assert!(!self.line.someone_waits(&self.target), "nobody is left");
         assert!(
@@ -436,31 +561,18 @@ impl Rig {
             world.closes,
             world.refused_loads
         );
-        let mut last_cancelled_first = None;
         for (number, prompt) in world.prompts.iter().enumerate() {
             let end = prompt.end.expect("every prompt ends");
             assert_eq!(end == End::Sent, world.sent.contains(&number));
             let closed_since = world.closes > prompt.closes_before;
             match end {
-                End::Sent => {
-                    mark("sent");
-                    if prompt.closes_before > 0 {
-                        mark("sent after a reopen");
-                    }
-                    if last_cancelled_first == Some(number.wrapping_sub(1)) {
-                        mark("sent behind a cancelled one");
-                    }
-                }
                 End::Ended(PromptNotHandedOver::SessionClosed) => assert!(closed_since),
-                End::WasClosed => mark("came while closed"),
-                End::LoadRefused => {
-                    assert!(world.refused_loads > 0);
-                    mark("load refused");
-                }
-                End::OwnerRefused => mark("owner refused"),
-                End::Ended(PromptNotHandedOver::Cancelled) => {
-                    last_cancelled_first = Some(number);
-                }
+                End::LoadRefused => assert!(world.refused_loads > 0),
+                End::Sent
+                | End::NotAdmitted
+                | End::WasClosed
+                | End::OwnerRefused
+                | End::Ended(PromptNotHandedOver::Cancelled) => {}
                 End::Ended(PromptNotHandedOver::Refused) => {
                     panic!("a refusal has its own reason")
                 }
@@ -480,14 +592,16 @@ impl Rig {
     }
 }
 
-/// Any order of prompts, cancels, closes, reopens, ends of loads and answers of the owner.
+/// Any order of prompts, admissions, cancels, closes, reopens, ends of loads and answers of the owner.
 #[test]
 fn every_prompt_ends_once_truly_and_in_order_whatever_comes_between() {
     let reach = Mutex::new(ReachTracker::new(&[
         "sent",
         "sent after a reopen",
         "sent behind a cancelled one",
+        "not admitted",
         "came while closed",
+        "cancel during the admission",
         "load refused",
         "owner refused",
         "cancel of the first during its load",
@@ -497,9 +611,13 @@ fn every_prompt_ends_once_truly_and_in_order_whatever_comes_between() {
         "reopened while the old load runs",
     ]));
     hegel::Hegel::new(|tc| {
+        // Most of what is waited for goes well, or few histories would get past a load.
+        let mostly = || gs::integers::<u8>().max_value(5).map(|drawn| drawn != 0);
         let step = hegel::one_of!(
             gs::just(Step::Prompt),
             gs::just(Step::Prompt),
+            gs::just(Step::Prompt),
+            gs::booleans().map(|works| Step::AdmissionEnds { works }),
             gs::integers::<usize>()
                 .min_value(0)
                 .max_value(3)
@@ -510,19 +628,23 @@ fn every_prompt_ends_once_truly_and_in_order_whatever_comes_between() {
             gs::booleans().map(|works| Step::LoadEnds { works }),
             gs::just(Step::Prepared),
             gs::booleans().map(|takes| Step::OwnerAnswers { takes }),
-            gs::booleans().map(|well| Step::GoesOn { well }),
-            gs::booleans().map(|well| Step::GoesOn { well }),
-            gs::booleans().map(|well| Step::GoesOn { well }),
+            mostly().map(|well| Step::GoesOn { well }),
+            mostly().map(|well| Step::GoesOn { well }),
+            mostly().map(|well| Step::GoesOn { well }),
+            mostly().map(|well| Step::GoesOn { well }),
+            mostly().map(|well| Step::GoesOn { well }),
+            mostly().map(|well| Step::GoesOn { well }),
         );
         let steps = tc.draw(gs::vecs(step).max_size(40));
         let rig = Rig::new();
         for step in steps {
-            rig.apply(step, &reach);
+            rig.apply(step, Some(&reach));
+            rig.mark_ends(&reach);
         }
-        rig.let_everything_end(&reach);
-        rig.check(&reach);
+        rig.let_everything_end();
+        rig.check();
     })
-    .settings(hegel::Settings::new().test_cases(600).database(None))
+    .settings(hegel::Settings::new().test_cases(3000).database(None))
     .run();
     reach.lock().unwrap().assert_all_reached();
 }

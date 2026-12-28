@@ -472,19 +472,20 @@ impl ExternalProviderSupervisor {
                 .get(operation)
                 .and_then(|live| live.kind())
         };
-        let Some(answer) = blocking.answer(|operation| {
+        let kind_of = |operation: &OperationId| {
             kinds
                 .get(operation)
                 .copied()
                 .or_else(|| live_kind(operation))
-        }) else {
+        };
+        let Some(answer) = blocking.answer(kind_of) else {
             return Err(unavailable_failure(
                 request.operation.clone(),
                 request.target.cloned(),
             ));
         };
         Err(failure(
-            ConversationOperationFailureKind::Busy,
+            blocking.failure_kind(kind_of),
             ConversationOperationFailureStage::Validation,
             ProviderOperationEffect::None,
             &answer,
