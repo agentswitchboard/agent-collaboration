@@ -48,6 +48,7 @@ impl Rig {
         let started = self
             .supervisor
             .create(ConversationCreateRequest {
+                session_kind: None,
                 operation_id: operation.clone(),
                 endpoint: endpoint(),
                 generation: None,

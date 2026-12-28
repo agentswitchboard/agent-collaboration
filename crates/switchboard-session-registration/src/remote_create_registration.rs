@@ -11,9 +11,8 @@ use central_link_protocol::{
     },
 };
 use collaboration_protocol::{
-    ConversationCreateRequest, EndpointRef, OperationId, ProviderIdentity, ProviderKind,
-    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
-    SessionRef,
+    ConversationCreateRequest, EndpointRef, OperationId, ProviderIdentity, ProviderRequestedPolicy,
+    ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionRef,
 };
 use fleet_identity_protocol::{EndSessionTarget, HarnessKind, RouterEndCause, SessionCreateGrant};
 use switchboard_message_system::{
@@ -69,7 +68,7 @@ pub struct RemoteCreateRuntimeTarget {
 /// Resolves the active local `ProviderSessionRegistration` and local `EndpointRef` for
 /// incoming `CallMac(CreateSession)` execution.
 pub type LookupRemoteCreateRuntime =
-    Arc<dyn Fn(ProviderKind) -> Option<RemoteCreateRuntimeTarget> + Send + Sync>;
+    Arc<dyn Fn(HarnessKind) -> Option<RemoteCreateRuntimeTarget> + Send + Sync>;
 
 /// Builds a [`RemoteCreateExecutionPort`] that validates incoming `CallMac(CreateSession)`
 /// requests, admits them through `ProviderSessionRegistration::admit_central_grant_start`,
@@ -79,7 +78,18 @@ pub fn remote_create_executor(
     lookup: LookupRemoteCreateRuntime,
     run_admitted: RunAdmittedRemoteCreate,
 ) -> Arc<dyn RemoteCreateExecutionPort> {
+    remote_create_with_operations(lookup, run_admitted, None)
+}
+
+pub fn remote_create_with_operations(
+    lookup: LookupRemoteCreateRuntime,
+    run_admitted: RunAdmittedRemoteCreate,
+    operations: Option<
+        Arc<dyn switchboard_message_system::remote_session_ops_port::RemoteSessionOpsPort>,
+    >,
+) -> Arc<dyn RemoteCreateExecutionPort> {
     Arc::new(CentralGrantCreateExecutor {
+        operations,
         lookup,
         run_admitted,
         in_flight: Arc::default(),
@@ -87,12 +97,21 @@ pub fn remote_create_executor(
 }
 
 struct CentralGrantCreateExecutor {
+    operations:
+        Option<Arc<dyn switchboard_message_system::remote_session_ops_port::RemoteSessionOpsPort>>,
     in_flight: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     lookup: LookupRemoteCreateRuntime,
     run_admitted: RunAdmittedRemoteCreate,
 }
 
 impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
+    fn session_operations(
+        &self,
+    ) -> Option<Arc<dyn switchboard_message_system::remote_session_ops_port::RemoteSessionOpsPort>>
+    {
+        self.operations.clone()
+    }
+
     fn execute_create_session(
         &self,
         target: CreateSessionTarget,
@@ -107,20 +126,10 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                     reason: CreateRemoteSessionRefusal::FullAccessForbidden {},
                 };
             }
-            let provider = match request.agent_program {
-                HarnessKind::Claude => ProviderKind::ClaudeCode,
-                HarnessKind::Cursor => ProviderKind::Cursor,
-                HarnessKind::Antigravity => ProviderKind::Antigravity,
-                HarnessKind::Codex => {
-                    return ExecuteCreateSessionReply::Refused {
-                        reason: CreateRemoteSessionRefusal::UnsupportedProgram {},
-                    };
-                }
-            };
             let Some(RemoteCreateRuntimeTarget {
                 registrar,
                 endpoint,
-            }) = (lookup)(provider)
+            }) = (lookup)(request.agent_program.clone())
             else {
                 return ExecuteCreateSessionReply::Refused {
                     reason: CreateRemoteSessionRefusal::UnsupportedProgram {},
@@ -130,8 +139,17 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                 Ok(built) => built,
                 Err(reason) => return ExecuteCreateSessionReply::Refused { reason },
             };
+            if request.agent_program == HarnessKind::Codex
+                && let Err(reason) =
+                    crate::create_admission_policy::check_remote_codex_settings(&create_request)
+            {
+                return ExecuteCreateSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::execution_failed(reason),
+                };
+            }
             let parent = match &request.creator {
-                RemoteCreateCreator::Person { .. } => None,
+                RemoteCreateCreator::Person { .. }
+                | RemoteCreateCreator::OrdinarySessionCreator { .. } => None,
                 RemoteCreateCreator::ParentSession {
                     parent_central_session_id,
                 } => Some(parent_central_session_id.clone()),
@@ -141,7 +159,21 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                     reason: CreateRemoteSessionRefusal::CreatorNotAllowed {},
                 };
             };
+            let session_creator = match &request.creator {
+                RemoteCreateCreator::OrdinarySessionCreator {
+                    creator_central_session_id,
+                } => Some(creator_central_session_id.clone()),
+                RemoteCreateCreator::ParentSession { .. } | RemoteCreateCreator::Person { .. } => {
+                    None
+                }
+            };
             let authority = match request.creator {
+                RemoteCreateCreator::OrdinarySessionCreator {
+                    creator_central_session_id,
+                } => fleet_identity_protocol::StartAuthority::SessionOrdinaryGrant {
+                    grant: request.grant.clone(),
+                    creator: creator_central_session_id,
+                },
                 RemoteCreateCreator::Person { person_id } => {
                     fleet_identity_protocol::StartAuthority::OwnerGrant {
                         grant: request.grant.clone(),
@@ -172,6 +204,7 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                 request.grant,
                 request.workspace_id,
                 parent,
+                session_creator,
                 execution,
             ) {
                 Ok(admitted) => admitted,
@@ -268,6 +301,9 @@ fn build_local_create_request(
     // settings RPC is out of scope for Slice 1c+2a; remote Parent creators stay non-session
     // `central-parent:<id>` attributions. Model TCP refuses a claim to either under D76.
     let actor_label = match &request.creator {
+        RemoteCreateCreator::OrdinarySessionCreator {
+            creator_central_session_id,
+        } => format!("central-session:{}", creator_central_session_id.as_str()),
         RemoteCreateCreator::Person { person_id } => {
             format!("central-person:{}", person_id.as_str())
         }
@@ -284,6 +320,12 @@ fn build_local_create_request(
     };
     let fast = request.fast.clone();
     Ok(ConversationCreateRequest {
+        session_kind: Some(match request.creator {
+            RemoteCreateCreator::ParentSession { .. } => {
+                collaboration_protocol::RequestedSessionKind::Delegate
+            }
+            _ => collaboration_protocol::RequestedSessionKind::Ordinary,
+        }),
         operation_id,
         endpoint: endpoint.clone(),
         generation: None,
@@ -312,6 +354,7 @@ impl ProviderSessionRegistration {
         grant: SessionCreateGrant,
         workspace: WorkspaceId,
         parent: Option<CentralSessionId>,
+        session_creator: Option<CentralSessionId>,
         execution: fleet_identity_protocol::SessionStartExecution,
     ) -> Result<AdmittedProviderStart, RegistrationFailure> {
         self.admit_exact_start(
@@ -320,6 +363,7 @@ impl ProviderSessionRegistration {
                 grant,
                 workspace,
                 parent,
+                session_creator,
                 execution,
             },
         )

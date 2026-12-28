@@ -75,6 +75,7 @@ async fn a_refused_create_activation_keeps_the_applied_session_for_public_restor
     };
     let create = OperationId::generate();
     host.create(ConversationCreateRequest {
+        session_kind: None,
         operation_id: create.clone(),
         endpoint: binding.endpoint,
         generation: None,
@@ -229,6 +230,7 @@ async fn adopted_create_configure_failure_settles_as_created_with_configuring_fa
     .expect("compose the live ACP fixture Host");
     let operation_id = OperationId::generate();
     host.create(ConversationCreateRequest {
+        session_kind: None,
         operation_id: operation_id.clone(),
         endpoint: target.endpoint.clone(),
         generation: None,

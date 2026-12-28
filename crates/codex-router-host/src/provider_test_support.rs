@@ -193,6 +193,7 @@ pub(crate) async fn register_sleeping_session(
     let admitted = registration
         .admit_fixture_start(
             collaboration_protocol::ConversationCreateRequest {
+                session_kind: None,
                 operation_id: OperationId::generate(),
                 endpoint: target.endpoint.clone(),
                 generation: None,

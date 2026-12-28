@@ -16,6 +16,7 @@ import {
   enrollmentId,
   fixtureSecret,
   fixtureTime,
+  fixtureWorkspace,
   machineId,
   measuredRows,
   presentedSecret,
@@ -114,25 +115,51 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
 
 const refusal = (kind: string): JsonValue => ({ result: "refused", reason: { kind } });
 
-test("D136 refuses an ordinary child or a delegate outside the parent workspace", async () => {
+test("D136 allows ordinary peers only in the creator's workspace and denies ordinary starts by delegates", async () => {
   const object = "session-parent-constraint";
   await command(object, { kind: "seed", unrelatedSessions: 0 });
   const parent = await register(object, registerCommand("parent", 100, 1));
   const parentCreator = creator(parent.centralSessionId, presentedSecret(parent.secret));
   const child = { kind: "delegate", parent: parent.centralSessionId };
-  for (const workspaceId of [sessionId(0x8f0), sessionId(0x8f1)]) {
-    const ordinary = registerCommand("ordinary", 101, 2, { creator: parentCreator, workspaceId });
-    assert.deepEqual((await command(object, ordinary)).reply, refusal("creatorNotAllowed"));
-  }
-  const override = registerCommand("cross-workspace", 101, 2, {
+  const otherWorkspace = sessionId(0x8f1);
+
+  const sibling = await register(
+    object,
+    registerCommand("sibling", 101, 2, { creator: parentCreator, workspaceId: fixtureWorkspace }),
+  );
+  assert.deepEqual(
+    (await command(object, { kind: "facts", sessionId: sibling.centralSessionId })).reply,
+    { state: "live" },
+  );
+
+  const foreignOrdinary = registerCommand("foreign-ordinary", 102, 3, {
+    creator: parentCreator,
+    workspaceId: otherWorkspace,
+  });
+  const foreignDelegate = registerCommand("foreign-delegate", 103, 4, {
     creator: parentCreator,
     sessionKind: child,
-    workspaceId: sessionId(0x8f1),
+    workspaceId: otherWorkspace,
   });
-  assert.deepEqual(
-    (await command(object, override)).reply,
-    refusal("crossWorkspaceDelegateDenied"),
+  for (const request of [foreignOrdinary, foreignDelegate]) {
+    assert.deepEqual(
+      (await command(object, request)).reply,
+      refusal("crossWorkspaceDelegateDenied"),
+    );
+  }
+
+  const delegate = await register(
+    object,
+    registerCommand("delegate", 104, 5, { creator: parentCreator, sessionKind: child }),
   );
+  const delegateCreator = creator(delegate.centralSessionId, presentedSecret(delegate.secret));
+  for (const [index, workspaceId] of [fixtureWorkspace, otherWorkspace].entries()) {
+    const request = registerCommand(`delegate-ordinary-${index}`, 105 + index, 6 + index, {
+      creator: delegateCreator,
+      workspaceId,
+    });
+    assert.deepEqual((await command(object, request)).reply, refusal("creatorNotAllowed"));
+  }
 });
 
 test("Workerd orders creator authentication first and keeps a delegate in its parent's workspace", async () => {

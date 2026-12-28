@@ -35,12 +35,29 @@ fn register_checks_creator_kind_and_workspace_before_emitting_or_returning_a_rep
         "kind":"session", "sessionId":SESSION, "presented":{"kind":"nothing"},
     });
     let ordinary = json!({"kind":"ordinary"});
+    let grant = json!({
+        "kind":"centralGrant", "grant":SECRET,
+        "execution":{"operationId":SESSION,"mode":"auto","access":"workspaceWrite"}
+    });
     let delegate = json!({"kind":"delegate","parent":SESSION});
     let named = json!(WORKSPACE);
     let unnamed = Value::Null;
     let no_secret = json!({"result":"noSecret"});
     let already = json!({"result":"alreadyRegistered"});
     use SessionReplyMismatch as Mismatch;
+
+    for creator in [&with_secret, &grant] {
+        for (workspace, mismatch) in [
+            (&named, None),
+            (&unnamed, Some(Mismatch::CrossWorkspaceUnexpected)),
+        ] {
+            check_pair::<RegisterFleetSessionRpc>(
+                register(creator, &ordinary, workspace),
+                &refused("crossWorkspaceDelegateDenied"),
+                mismatch,
+            );
+        }
+    }
 
     for (creator, kind, workspace, reply, expected) in [
         (&operator, &ordinary, &named, already.clone(), None),

@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT message_id, CAST(resolved_sender_json AS BLOB) AS \"sender!: Vec<u8>\",\n                      typeof(resolved_sender_json) = 'text' AS \"is_text!: bool\"\n               FROM inbox_messages\n               WHERE message_id IN (SELECT value FROM json_each(?))\n                 AND resolved_sender_json IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "inbox_messages",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "sender!: Vec<u8>",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": "Expression"
+      },
+      {
+        "name": "is_text!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "3485cc0cce6d2ec9dad780a416e72ba6dc7852bfdbf2b0fc22823947cd4cc105"
+}

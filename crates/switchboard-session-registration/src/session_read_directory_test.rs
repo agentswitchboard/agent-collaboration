@@ -112,6 +112,7 @@ impl Rig {
                 record,
                 &attachment,
                 &ProviderRegistrationLaunch {
+                    central_grant_origin: false,
                     agent_program,
                     session_kind: StoredSessionKind::Ordinary {},
                     creator: ProviderRegistrationCreator::RouterOperator,

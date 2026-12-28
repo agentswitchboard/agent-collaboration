@@ -29,6 +29,12 @@ use crate::{
         EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
         RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
+    session_remote_ops_rpc::{
+        ControlRemoteSessionRpc, ControlSessionRpc, DeliverRemotePromptOutcomeRpc,
+        ListWorkspaceSessionsRpc, PromptRemoteSessionRpc, PromptSessionRpc,
+        ReadMachineSessionControlStateRpc, ReadPromptPartRpc, ReadRemotePromptPartRpc,
+        ReportRemotePromptOutcomeRpc, StagePromptPartRpc, StageRemotePromptPartRpc,
+    },
     ticket_authority_feed::{
         RevocationPush, RevocationSyncChunk, RevocationSyncReady, TicketAuthorityRefused,
     },
@@ -94,6 +100,46 @@ pub(super) enum MacToRouterFrame {
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "call", content = "envelope", deny_unknown_fields)]
 pub(super) enum MacCentralCallReply {
+    #[serde(rename = "listWorkspaceSessions")]
+    ListWorkspaceSessions(
+        Envelope<
+            <ListWorkspaceSessionsRpc as Rpc>::Target,
+            <ListWorkspaceSessionsRpc as Rpc>::Reply,
+        >,
+    ),
+    #[serde(rename = "controlRemoteSession")]
+    ControlRemoteSession(
+        Envelope<<ControlRemoteSessionRpc as Rpc>::Target, <ControlRemoteSessionRpc as Rpc>::Reply>,
+    ),
+    #[serde(rename = "readMachineSessionControlState")]
+    ReadMachineSessionControlState(
+        Envelope<
+            <ReadMachineSessionControlStateRpc as Rpc>::Target,
+            <ReadMachineSessionControlStateRpc as Rpc>::Reply,
+        >,
+    ),
+    #[serde(rename = "stageRemotePromptPart")]
+    StageRemotePromptPart(
+        Envelope<
+            <StageRemotePromptPartRpc as Rpc>::Target,
+            <StageRemotePromptPartRpc as Rpc>::Reply,
+        >,
+    ),
+    #[serde(rename = "promptRemoteSession")]
+    PromptRemoteSession(
+        Envelope<<PromptRemoteSessionRpc as Rpc>::Target, <PromptRemoteSessionRpc as Rpc>::Reply>,
+    ),
+    #[serde(rename = "readRemotePromptPart")]
+    ReadRemotePromptPart(
+        Envelope<<ReadRemotePromptPartRpc as Rpc>::Target, <ReadRemotePromptPartRpc as Rpc>::Reply>,
+    ),
+    #[serde(rename = "reportRemotePromptOutcome")]
+    ReportRemotePromptOutcome(
+        Envelope<
+            <ReportRemotePromptOutcomeRpc as Rpc>::Target,
+            <ReportRemotePromptOutcomeRpc as Rpc>::Reply,
+        >,
+    ),
     #[serde(rename = "registerRun")]
     RegisterRun(Envelope<<RegisterRunRpc as Rpc>::Target, <RegisterRunRpc as Rpc>::Reply>),
     #[serde(rename = "raise")]
@@ -220,6 +266,27 @@ pub(super) enum MacCentralCallReply {
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "call", content = "envelope", deny_unknown_fields)]
 pub(super) enum MacProductionCall {
+    #[serde(rename = "controlSession")]
+    ControlSession(
+        Envelope<<ControlSessionRpc as Rpc>::Target, <ControlSessionRpc as Rpc>::Request>,
+    ),
+    #[serde(rename = "promptSession")]
+    PromptSession(Envelope<<PromptSessionRpc as Rpc>::Target, <PromptSessionRpc as Rpc>::Request>),
+    #[serde(rename = "stagePromptPart")]
+    StagePromptPart(
+        Envelope<<StagePromptPartRpc as Rpc>::Target, <StagePromptPartRpc as Rpc>::Request>,
+    ),
+    #[serde(rename = "readPromptPart")]
+    ReadPromptPart(
+        Envelope<<ReadPromptPartRpc as Rpc>::Target, <ReadPromptPartRpc as Rpc>::Request>,
+    ),
+    #[serde(rename = "deliverRemotePromptOutcome")]
+    DeliverRemotePromptOutcome(
+        Envelope<
+            <DeliverRemotePromptOutcomeRpc as Rpc>::Target,
+            <DeliverRemotePromptOutcomeRpc as Rpc>::Request,
+        >,
+    ),
     #[serde(rename = "deliverEnding")]
     DeliverEnding(Envelope<<DeliverEndingRpc as Rpc>::Target, <DeliverEndingRpc as Rpc>::Request>),
     #[serde(rename = "approvalNotice")]
@@ -373,6 +440,27 @@ fn project_central_call_reply_exhaustive(reply: CentralCallReply) -> Option<MacC
         CentralCallReply::EndFleetSession(e) => Some(MacCentralCallReply::EndFleetSession(e)),
         CentralCallReply::EndedSessionsSince(e) => Some(MacCentralCallReply::EndedSessionsSince(e)),
         CentralCallReply::UpdateSessionTitle(e) => Some(MacCentralCallReply::UpdateSessionTitle(e)),
+        CentralCallReply::ListWorkspaceSessions(e) => {
+            Some(MacCentralCallReply::ListWorkspaceSessions(e))
+        }
+        CentralCallReply::ControlRemoteSession(e) => {
+            Some(MacCentralCallReply::ControlRemoteSession(e))
+        }
+        CentralCallReply::ReadMachineSessionControlState(e) => {
+            Some(MacCentralCallReply::ReadMachineSessionControlState(e))
+        }
+        CentralCallReply::StageRemotePromptPart(e) => {
+            Some(MacCentralCallReply::StageRemotePromptPart(e))
+        }
+        CentralCallReply::PromptRemoteSession(e) => {
+            Some(MacCentralCallReply::PromptRemoteSession(e))
+        }
+        CentralCallReply::ReadRemotePromptPart(e) => {
+            Some(MacCentralCallReply::ReadRemotePromptPart(e))
+        }
+        CentralCallReply::ReportRemotePromptOutcome(e) => {
+            Some(MacCentralCallReply::ReportRemotePromptOutcome(e))
+        }
         CentralCallReply::CreateSession(e) => Some(MacCentralCallReply::CreateSession(e)),
         CentralCallReply::ReattachSession(e) => Some(MacCentralCallReply::ReattachSession(e)),
         CentralCallReply::ReportMessageWaits(e) => Some(MacCentralCallReply::ReportMessageWaits(e)),
@@ -426,6 +514,13 @@ fn project_mac_call_exhaustive(call: MacCall) -> Option<MacProductionCall> {
         MacCall::DeliverEnding(e) => Some(MacProductionCall::DeliverEnding(e)),
         MacCall::ApprovalNotice(e) => Some(MacProductionCall::ApprovalNotice(e)),
         MacCall::StartScheduleRun(e) => Some(MacProductionCall::StartScheduleRun(e)),
+        MacCall::ControlSession(e) => Some(MacProductionCall::ControlSession(e)),
+        MacCall::PromptSession(e) => Some(MacProductionCall::PromptSession(e)),
+        MacCall::StagePromptPart(e) => Some(MacProductionCall::StagePromptPart(e)),
+        MacCall::ReadPromptPart(e) => Some(MacProductionCall::ReadPromptPart(e)),
+        MacCall::DeliverRemotePromptOutcome(e) => {
+            Some(MacProductionCall::DeliverRemotePromptOutcome(e))
+        }
         MacCall::CreateSession(e) => Some(MacProductionCall::CreateSession(e)),
         MacCall::SessionAdmissionApproved(e) => {
             Some(MacProductionCall::SessionAdmissionApproved(e))

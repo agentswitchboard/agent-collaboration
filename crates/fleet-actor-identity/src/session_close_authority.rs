@@ -20,6 +20,25 @@ impl SessionCloseAuthority {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteControlAction {
+    Close,
+    Reopen,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RemoteControlDecision {
+    Saved {
+        session_id: CentralSessionId,
+        enrollment_id: fleet_identity_protocol::EnrollmentId,
+        closed_at: Option<fleet_identity_protocol::SessionTime>,
+    },
+    NotAuthorized,
+    CrossWorkspaceDenied,
+    NotFound,
+    SessionEnded,
+}
+
 #[cfg(test)]
 #[path = "session_close_authority_test.rs"]
 mod tests;

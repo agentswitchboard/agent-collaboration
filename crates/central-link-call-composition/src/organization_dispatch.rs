@@ -55,8 +55,12 @@ mod organization_session_apply;
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
 
+#[path = "saved_session_dispatch.rs"]
+mod saved_session_dispatch;
 #[path = "session_create_dispatch.rs"]
 mod session_create_dispatch;
+#[path = "session_remote_ops_dispatch.rs"]
+mod session_remote_ops_dispatch;
 
 #[path = "session_request_dispatch.rs"]
 mod session_request_dispatch;
@@ -204,6 +208,31 @@ where
     > {
         self.approval_delivery()
             .fixture_decide(organization, decision)
+    }
+
+    fn recover_session_controls(
+        &self,
+        machine: ValidatedMachineConnection,
+    ) -> collaboration_central_core::LinkCallCompletion {
+        use central_link_protocol::{
+            MacCall,
+            session_create_rpc::CreateSessionTarget,
+            session_remote_ops_rpc::{ControlSession, ControlSessionScope},
+        };
+        let transport = self.remote_create_transport.clone();
+        let target = CreateSessionTarget {
+            organization_id: machine.organization_id().clone(),
+            machine_id: machine.machine_id().clone(),
+            enrollment_id: machine.enrollment_id().clone(),
+        };
+        Box::pin(async move {
+            let body = ControlSession {
+                scope: ControlSessionScope::FullSync {},
+            };
+            let _ = transport
+                .execute_session_call(MacCall::ControlSession(Envelope { target, body }))
+                .await;
+        })
     }
 
     fn recover_approval_endings(
@@ -384,114 +413,14 @@ where
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await
                 }
-                CentralCall::CloseSession(request) => self
-                    .apply::<CloseSessionRpc>(
-                        machine,
-                        request,
-                        |request, loan, machine, inputs, time| {
-                            Box::pin(async move {
-                                collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async {
-                                    let mut service = SessionService::in_transaction(loan);
-                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
-                                    let mut context = central_engine_model::Context { now: time, ids: &mut ids };
-                                    let result = service
-                                        .close_session(&machine, body, &mut context)
-                                        .await;
-                                    session_reply(result)
-                                })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from),
-                CentralCall::ReopenSession(request) => self
-                    .apply::<ReopenSessionRpc>(
-                        machine,
-                        request,
-                        |request, loan, machine, inputs, time| {
-                            Box::pin(async move {
-                                collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async {
-                                    let mut service = SessionService::in_transaction(loan);
-                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
-                                    let mut context = central_engine_model::Context { now: time, ids: &mut ids };
-                                    let result = service
-                                        .reopen_session(&machine, body, &mut context)
-                                        .await;
-                                    session_reply(result)
-                                })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from),
-                CentralCall::ListClosedMachineSessions(request) => self
-                    .apply::<ListClosedMachineSessionsRpc>(
-                        machine,
-                        request,
-                        |request, loan, machine, _inputs, _time| {
-                            Box::pin(async move {
-                                dispatch_fallible_central_call(request, |body| async {
-                                    let mut service = SessionService::in_transaction(loan);
-                                    let result = service
-                                        .list_closed_machine_sessions(&machine, body, ENDED_SESSIONS_PAGE_BYTES)
-                                        .await;
-                                    session_reply(result)
-                                })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from),
-                CentralCall::EndedSessionsSince(request) => self
-                    .apply::<EndedSessionsSinceRpc>(
-                        machine,
-                        request,
-                        |request, loan, machine, inputs, _time| {
-                            Box::pin(async move {
-                                dispatch_fallible_central_call(request, |body| async {
-                                    let mut service = SessionService::in_transaction(loan);
-                                    let result = service
-                                        .ended_sessions_since(&machine, body, ENDED_SESSIONS_PAGE_BYTES)
-                                        .await;
-                                    let (page, skipped) = session_reply(result)?;
-                                    if skipped.count() > 0 {
-                                        inputs.observer.observe(CentralObservation::UnreadableStoredRows {
-                                            list: StoredList::EndedSessionsSince,
-                                            skipped,
-                                        });
-                                    }
-                                    Ok(page)
-                                })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from),
-                CentralCall::UpdateSessionTitle(request) => self
-                    .apply::<UpdateSessionTitleRpc>(
-                        machine,
-                        request,
-                        |request, loan, machine, _inputs, time| {
-                            Box::pin(async move {
-                                dispatch_fallible_central_call(request, |body| async {
-                                    let mut service = SessionService::in_transaction(loan);
-                                    session_reply(service.update_title(&machine, body, time).await)
-                                })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from),
+                CentralCall::CloseSession(_) | CentralCall::ReopenSession(_) | CentralCall::ListClosedMachineSessions(_) | CentralCall::EndedSessionsSince(_) | CentralCall::UpdateSessionTitle(_) => self.dispatch_saved_session(machine,request).await,
+                CentralCall::ListWorkspaceSessions(request) => self.dispatch_list_workspace_sessions(machine,request).await,
+                CentralCall::ControlRemoteSession(request) => self.dispatch_control_remote_session(machine,request).await,
+                CentralCall::ReadMachineSessionControlState(request) => self.dispatch_read_machine_session_control_state(machine,request).await,
+                CentralCall::StageRemotePromptPart(request) => self.dispatch_stage_remote_prompt_part(machine,request).await,
+                CentralCall::PromptRemoteSession(request) => self.dispatch_prompt_remote_session(machine,request).await,
+                CentralCall::ReadRemotePromptPart(request) => self.dispatch_read_remote_prompt_part(machine,request).await,
+                CentralCall::ReportRemotePromptOutcome(request) => self.dispatch_report_remote_prompt_outcome(machine,request).await,
                 CentralCall::EndFleetSession(request) => {
                     self.approval_delivery().end_session(machine, request).await
                 }

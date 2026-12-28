@@ -128,6 +128,7 @@ async fn exercise_startup_save(save_fault: SaveFault) {
                 workspace_id: SESSION_WORKSPACE.parse().unwrap(),
             },
             &ProviderRegistrationLaunch {
+                central_grant_origin: false,
                 agent_program: StoredHarness::Claude,
                 session_kind: StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,
@@ -413,6 +414,7 @@ fn admitted_profile(
         serde_json::from_value(serde_json::json!({"humanId":"antigravity-operator"})).unwrap();
 
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id,
         endpoint: host.binding.endpoint.clone(),
         generation: None,

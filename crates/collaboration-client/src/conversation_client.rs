@@ -25,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConversationCreateInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<collaboration_protocol::RequestedSessionKind>,
     pub operation_id: OperationId,
     pub endpoint: EndpointRef,
     pub working_directory: PathBuf,

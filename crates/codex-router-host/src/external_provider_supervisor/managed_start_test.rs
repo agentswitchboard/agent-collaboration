@@ -110,6 +110,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
     };
     let working_directory = host_root.path().display().to_string().try_into().unwrap();
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: operation_id.clone(),
         endpoint: host.binding.endpoint.clone(),
         generation: None,

@@ -169,7 +169,7 @@ pub(super) fn require_verified_session_caller(
     }
 }
 
-fn token_required_error(
+pub(super) fn token_required_error(
     endpoint: McpEndpoint,
     authenticator: &dyn SessionMcpTokenAuthenticator,
     session_id: &SessionId,

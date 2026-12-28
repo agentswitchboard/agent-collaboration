@@ -19,7 +19,7 @@ const FIND_ADDRESS: &str = include_str!("../../src/queries/session_by_address.sq
 const FIND_ADDRESS_CLAIM: &str = include_str!("../../src/queries/session_by_claimed_address.sql");
 
 /// Seeds `count` sessions of one machine, registered at `registered_at`.
-const SEED_SESSIONS: &str = "WITH RECURSIVE fixture_seq(n) AS (SELECT ?1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?2) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?3,?4,printf('seeded-%d', n),?3,?4,printf('seeded-%d', n),1,?5,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?6,?7,?8 FROM fixture_seq";
+pub(super) const SEED_SESSIONS: &str = "WITH RECURSIVE fixture_seq(n) AS (SELECT ?1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?2) INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) SELECT printf('019bc1c0-0000-7000-8000-%012x', n),?3,?4,printf('seeded-%d', n),?3,?4,printf('seeded-%d', n),1,?5,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?6,?7,?8 FROM fixture_seq";
 
 struct BudgetSample {
     _directory: tempfile::TempDir,

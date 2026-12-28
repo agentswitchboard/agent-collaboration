@@ -49,7 +49,11 @@ where
         }
         let parent = match &proposal.authority {
             StartAuthority::RouterOperator {} => None,
-            StartAuthority::Session {
+            StartAuthority::SessionOrdinary {
+                session_id,
+                presented,
+            }
+            | StartAuthority::Session {
                 session_id,
                 presented,
             } => {
@@ -63,12 +67,18 @@ where
                     }
                     Err(_) => return unauthorized(),
                 };
-                if !self.creator_may_spawn_delegate(&live).await? {
+                let kind = if matches!(proposal.authority, StartAuthority::SessionOrdinary { .. }) {
+                    crate::GrantedSessionKind::Ordinary
+                } else {
+                    crate::GrantedSessionKind::Delegate
+                };
+                if !self.creator_may_start(&live, kind).await? {
                     return unauthorized();
                 }
                 Some(live.launch.workspace_id)
             }
             StartAuthority::OwnerGrant { grant, .. }
+            | StartAuthority::SessionOrdinaryGrant { grant, .. }
             | StartAuthority::ParentGrant { grant, .. } => {
                 let kind = match &proposal.authority {
                     StartAuthority::ParentGrant { parent, .. } => SessionKind::Delegate {
@@ -93,9 +103,21 @@ where
                         StartAuthority::OwnerGrant { person_id, .. },
                     ) if &owner == person_id => None,
                     (
-                        CreatorAdmission::Admitted(AdmittedCreator::CentralParentGrant(parent, _)),
+                        CreatorAdmission::Admitted(AdmittedCreator::CentralParentGrant(
+                            parent,
+                            _,
+                            crate::GrantedSessionKind::Delegate,
+                        )),
                         StartAuthority::ParentGrant { .. },
                     ) => Some(parent.launch.workspace_id),
+                    (
+                        CreatorAdmission::Admitted(AdmittedCreator::CentralParentGrant(
+                            parent,
+                            _,
+                            crate::GrantedSessionKind::Ordinary,
+                        )),
+                        StartAuthority::SessionOrdinaryGrant { creator, .. },
+                    ) if creator == &parent.launch.session_id => Some(parent.launch.workspace_id),
                     (
                         CreatorAdmission::Answer(RegisterFleetSessionReply::Refused { reason }),
                         _,

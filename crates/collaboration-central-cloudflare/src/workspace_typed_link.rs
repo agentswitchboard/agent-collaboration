@@ -221,7 +221,10 @@ impl CentralObject {
                 None,
             )
         };
-        let dispatched = if matches!(request, Some(CentralCall::CreateSession(_))) {
+        let dispatched = if request
+            .as_ref()
+            .is_some_and(|call| call.runs_off_socket_loop())
+        {
             let Some(tag) = socket_tag(&self.state, socket) else {
                 return Ok(());
             };
@@ -255,6 +258,7 @@ impl CentralObject {
                 }
             }
         };
+        let registered = dispatched.registered_run.is_some();
         if let Some(run) = dispatched.registered_run {
             if !socket_open(socket) {
                 return Ok(());
@@ -268,6 +272,16 @@ impl CentralObject {
         }
         drop(turn);
         self.send_central_call_result(socket, vocabulary, correlation_id, dispatched.result)?;
+        if registered
+            && let Ok(collaboration_central_core::MachineLinkRequestAuthority::Admitted(machine)) =
+                runtime
+                    .restore_machine_link_request(&current_authority)
+                    .await
+            && let Some(recovery) = runtime.recover_session_controls(machine)
+        {
+            self.pending_mac_calls
+                .run_socket_completion(&self.state, socket, recovery);
+        }
         if let Some(completion) = dispatched.completion {
             self.pending_mac_calls
                 .run_socket_completion(&self.state, socket, completion);
@@ -408,7 +422,9 @@ impl CentralObject {
         };
         Response::from_json(&match result {
             Ok(result) => MacCallAnswer::Replied { result },
-            Err(CallFailure::NeverReached) => MacCallAnswer::NeverReached,
+            Err(CallFailure::NeverReached | CallFailure::VocabularyTooOld) => {
+                MacCallAnswer::NeverReached
+            }
             Err(CallFailure::AnswerLost) => MacCallAnswer::AnswerLost,
         })
     }
@@ -543,57 +559,7 @@ fn bind_registered_run(
 }
 
 #[cfg(feature = "test-support")]
-pub(super) async fn probe(
-    env: &Env,
-    organization: OrganizationId,
-    mut request: Request,
-) -> worker::Result<Response> {
-    use central_link_protocol::test_calls::{MacProbe, ProbeRequest};
-    let request = request.json::<Envelope<MachineId, ProbeRequest>>().await?;
-    fixture_response(
-        call_machine::<MacProbe>(env, organization, request.target.clone(), request).await,
-    )
-}
-
+#[path = "workspace_call_probes.rs"]
+mod workspace_call_probes;
 #[cfg(feature = "test-support")]
-pub(super) async fn probe_ending(
-    env: &Env,
-    organization: OrganizationId,
-    mut request: Request,
-    path: &str,
-) -> worker::Result<Response> {
-    use central_link_protocol::approval_rpc::DeliverEndingRpc;
-    use fleet_rpc::Rpc;
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct EndingProbe {
-        machine_id: MachineId,
-        request: Envelope<<DeliverEndingRpc as Rpc>::Target, <DeliverEndingRpc as Rpc>::Request>,
-    }
-    let probe = request.json::<EndingProbe>().await?;
-    let target = probe.request.target.clone();
-    let call = DeliverEndingRpc::request(probe.request);
-    fixture_response(
-        invoke_mac_call(env, organization, probe.machine_id, call, path)
-            .await
-            .and_then(|answer| project_mac_call_answer::<DeliverEndingRpc>(&target, answer)),
-    )
-}
-
-#[cfg(feature = "test-support")]
-fn fixture_response<Reply: Serialize>(
-    answer: Result<TypedCallResult<Reply>, CallFailure>,
-) -> worker::Result<Response> {
-    match answer {
-        Ok(TypedCallResult::Answered { reply }) => Response::from_json(&reply),
-        Ok(TypedCallResult::Refused { reason }) => {
-            Response::from_json(&TypedCallResult::<()>::Refused { reason })
-        }
-        Err(CallFailure::NeverReached) => {
-            Ok(Response::from_json(&MacCallAnswer::NeverReached)?.with_status(409))
-        }
-        Err(CallFailure::AnswerLost) => {
-            Ok(Response::from_json(&MacCallAnswer::AnswerLost)?.with_status(503))
-        }
-    }
-}
+pub(super) use workspace_call_probes::{probe, probe_ending};

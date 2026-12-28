@@ -504,6 +504,7 @@ pub(super) async fn start_admitted_fixture(
         human_id: "fixture-owner".to_owned().try_into().unwrap(),
     };
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: operation_id.clone(),
         endpoint: host.binding.endpoint.clone(),
         generation: None,

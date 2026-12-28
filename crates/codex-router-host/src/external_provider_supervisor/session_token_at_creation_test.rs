@@ -109,6 +109,7 @@ impl CreatedSessionFixture {
         )
         .unwrap();
         let request = ConversationCreateRequest {
+            session_kind: None,
             operation_id: OperationId::generate(),
             endpoint,
             generation: None,

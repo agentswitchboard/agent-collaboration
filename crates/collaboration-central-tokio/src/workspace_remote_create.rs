@@ -28,6 +28,80 @@ impl NativeRemoteCreateTransport {
 }
 
 impl RemoteCreateMacTransport for NativeRemoteCreateTransport {
+    fn execute_session_call(
+        &self,
+        call: central_link_protocol::MacCall,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = Result<central_link_protocol::MacCallReply, CallFailure>>
+                + Send
+                + '_,
+        >,
+    > {
+        use central_link_protocol::{
+            MacCall, MacCallReply,
+            session_remote_ops_rpc::{ControlSessionReply, ControlSessionScope},
+        };
+        Box::pin(async move {
+            let address = MacCallAddress::from(&call);
+            let sender = self.registry.session_call_socket(
+                &address,
+                call.announceable_kind().ok_or(CallFailure::NeverReached)?,
+            )?;
+            let mut attempts = 1;
+            let mut single = None;
+            let mut full = None;
+            if let MacCall::ControlSession(control) = &call {
+                match control.body.scope {
+                    ControlSessionScope::Single { .. } => {
+                        single =
+                            Some(sender.with_delivery(|state| state.mark_control_sync_pending()));
+                        attempts += 2;
+                    }
+                    ControlSessionScope::FullSync {} => {
+                        full = Some(
+                            sender
+                                .with_delivery(|state| state.pending_control_sync_epoch())
+                                .ok_or(CallFailure::NeverReached)?,
+                        );
+                    }
+                }
+            }
+            loop {
+                attempts -= 1;
+                let deadline = self.clock.monotonic_now().after(REMOTE_CREATE_CALL_TIMEOUT);
+                let correlation = FreshCorrelationId::mint_at(self.clock.now().unix_millis());
+                let response =
+                    match sender.enqueue(correlation, deadline, call.clone(), address.clone()) {
+                        Ok(pending) => pending.wait(self.clock.as_ref()).await,
+                        Err(error) => Err(error),
+                    };
+                match response {
+                    Ok(TypedCallResult::Answered { reply }) => {
+                        if let MacCallReply::ControlSession(answer) = &reply {
+                            if matches!(answer.body, ControlSessionReply::Synced {}) {
+                                sender.with_delivery(|state| {
+                                    if let Some((epoch, clean)) = single {
+                                        state.mark_single_control_sync_clean_if_epoch(epoch, clean);
+                                    }
+                                    if let Some(epoch) = full {
+                                        state.mark_full_control_sync_clean_if_epoch(epoch);
+                                    }
+                                });
+                            } else if attempts > 0 {
+                                continue;
+                            }
+                        }
+                        return Ok(reply);
+                    }
+                    Ok(TypedCallResult::Refused { .. }) => return Err(CallFailure::NeverReached),
+                    Err(error) if attempts == 0 => return Err(error),
+                    Err(_) => {}
+                }
+            }
+        })
+    }
+
     fn target_enrollment_for_create<'call>(
         &'call self,
         organization_id: &'call OrganizationId,
@@ -60,6 +134,9 @@ impl RemoteCreateMacTransport for NativeRemoteCreateTransport {
                 deadline,
             ) {
                 Ok(pending) => pending,
+                Err(CallFailure::VocabularyTooOld) => {
+                    return Err(RemoteCreateTransportError::TargetRequiresUpdate);
+                }
                 Err(CallFailure::NeverReached) => {
                     return match self
                         .registry
@@ -79,6 +156,9 @@ impl RemoteCreateMacTransport for NativeRemoteCreateTransport {
                 .wait(self.clock.as_ref())
                 .await
                 .map_err(|error| match error {
+                    CallFailure::VocabularyTooOld => {
+                        RemoteCreateTransportError::TargetRequiresUpdate
+                    }
                     CallFailure::NeverReached => RemoteCreateTransportError::MachineOffline,
                     CallFailure::AnswerLost => RemoteCreateTransportError::CallFailed(
                         "createSession call failed: answer lost".to_owned(),
@@ -90,6 +170,9 @@ impl RemoteCreateMacTransport for NativeRemoteCreateTransport {
                     Err(RemoteCreateTransportError::CallFailed(format!(
                         "target Mac refused createSession: {reason:?}"
                     )))
+                }
+                Err(CallFailure::VocabularyTooOld) => {
+                    Err(RemoteCreateTransportError::TargetRequiresUpdate)
                 }
                 Err(CallFailure::NeverReached) => Err(RemoteCreateTransportError::MachineOffline),
                 Err(CallFailure::AnswerLost) => Err(RemoteCreateTransportError::CallFailed(

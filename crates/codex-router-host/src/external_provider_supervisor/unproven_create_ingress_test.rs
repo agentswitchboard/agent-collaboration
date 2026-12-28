@@ -267,6 +267,7 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
     let direct_err = collaboration_contracts::ProviderConversationBackend::create(
         supervisor.as_ref(),
         collaboration_protocol::ConversationCreateRequest {
+            session_kind: None,
             operation_id: "019c0000-0000-7000-8000-00000000d105"
                 .to_owned()
                 .try_into()

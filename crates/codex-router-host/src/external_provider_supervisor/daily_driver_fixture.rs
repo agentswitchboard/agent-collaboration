@@ -145,6 +145,7 @@ pub(super) async fn create_parent(
         OperationId::try_from("019c0000-0000-7000-8000-00000000b001".to_owned()).expect("op");
     std::fs::create_dir(root.join("additional")).unwrap();
     let parent_req = ConversationCreateRequest {
+        session_kind: None,
         operation_id: parent_op.clone(),
         endpoint,
         generation: None,

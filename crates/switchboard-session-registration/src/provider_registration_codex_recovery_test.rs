@@ -113,6 +113,7 @@ async fn startup_recovers_a_launched_codex_session_and_validates_existing_bindin
                 &codex_record(create_request(), launched.clone(), registrar.now_ms()),
                 &fixture.attachment,
                 &ProviderRegistrationLaunch {
+                    central_grant_origin: false,
                     agent_program: StoredHarness::Codex,
                     creator: ProviderRegistrationCreator::RouterOperator,
                     session_kind: StoredSessionKind::Ordinary {},

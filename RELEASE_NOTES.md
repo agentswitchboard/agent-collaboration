@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.1.280
+## 0.1.278
 
 **Prompts to open sessions**
 
