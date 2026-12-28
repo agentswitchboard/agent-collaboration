@@ -29,7 +29,8 @@ pub trait ManagedCodexBearerPort: Send + Sync {
         operation: OperationId,
     ) -> std::io::Result<(Self::Pending, PathBuf)>;
     fn settle_for_activation(&self, pending: Self::Pending, target: &SessionRef) -> bool;
-    fn ensure_bound_if_missing(&self, target: &SessionRef) -> std::io::Result<()>;
+    /// The file with the session's credential; `None` for a chat that its owner opened.
+    fn ensure_bound_if_missing(&self, target: &SessionRef) -> std::io::Result<Option<PathBuf>>;
     fn revoke_session(&self, target: &SessionRef);
 }
 
@@ -292,9 +293,9 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
     pub async fn ensure_bearer_if_registered(
         &self,
         session: &SessionRef,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<Option<PathBuf>, RegistrationFailure> {
         let Some(registrar) = self.registration.get() else {
-            return Ok(());
+            return Ok(None);
         };
         // Serialize the check and publication with local settlement of this record.
         let mut store = registrar.store.lock().await;
@@ -306,11 +307,12 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             Some(ProviderRegistrationState::Registered { .. })
         ) && !self.stop.is_cancelled()
         {
-            self.bearers
+            return self
+                .bearers
                 .ensure_bound_if_missing(session)
-                .map_err(|_| RegistrationFailure::Store)?;
+                .map_err(|_| RegistrationFailure::Store);
         }
-        Ok(())
+        Ok(None)
     }
 }
 

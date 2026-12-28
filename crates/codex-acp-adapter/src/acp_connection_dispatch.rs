@@ -237,6 +237,7 @@ pub(crate) async fn route_codex_sessions(
                         scratch_scopes: Arc::clone(&inputs.scratch_scopes),
                         generation_retirement: loading.as_ref().map_or_else(||inputs.retired.clone(), |lease|lease.claim.as_ref().clone()),
                         session_presence: inputs.holder.session_presence(),
+                        managed_access: inputs.holder.session_access(),
                     };
                     if create_new {
                         let holder=Arc::clone(&inputs.holder);

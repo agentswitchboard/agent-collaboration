@@ -1,13 +1,46 @@
-//! What a Codex thread is given besides its own servers when it is started.
+//! What a Codex thread of the Router is given each time Codex loads it, new or not.
+use acp_client_runtime::{McpHttpServer, McpStdioBridge};
+use codex_acp_adapter::RouterThreadServers;
 use serde_json::{Map, Value};
-use std::{io::ErrorKind, path::Path};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 use switchboard_harness_baseline::RouterTools;
+
+/// The Router's tools for its own threads on the shared Codex server.
+#[derive(Clone)]
+pub(crate) struct CodexThreadTools {
+    pub(crate) servers: Vec<McpHttpServer>,
+    /// Where the shared Codex server has its configuration.
+    pub(crate) codex_home: PathBuf,
+    pub(crate) bridge: Option<McpStdioBridge>,
+}
+
+impl CodexThreadTools {
+    /// The one place that works out a thread's servers, for a new thread and for one that is
+    /// loaded again. It reads Codex's configuration now. `None` without the bridge.
+    pub(crate) async fn servers_with(&self, token_file: &Path) -> Option<RouterThreadServers> {
+        let bridge = self.bridge.as_ref()?;
+        Some(RouterThreadServers {
+            servers: self
+                .servers
+                .iter()
+                .map(|server| server.codex_stdio(bridge, token_file))
+                .collect(),
+            settings: thread_server_settings(&self.codex_home, |name| {
+                self.servers.iter().any(|server| server.name == name)
+            })
+            .await,
+        })
+    }
+}
 
 /// What a thread with the session set needs besides it, on a server with its configuration in
 /// `codex_home`: the plain set of that configuration is off, and what the person set on it
 /// holds for the session set. `has` tells which servers the thread is given. Nothing for a
 /// configuration without the plain set, and for one that cannot be read: Codex says that itself.
-pub(crate) async fn thread_server_settings(
+async fn thread_server_settings(
     codex_home: &Path,
     has: impl Fn(&str) -> bool,
 ) -> Map<String, Value> {
