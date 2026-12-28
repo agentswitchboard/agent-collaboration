@@ -6,8 +6,9 @@ mod scripted;
 mod simulated;
 mod wire_fixture;
 mod wire_history;
+mod wire_limits;
 mod wire_recovery;
-use codex_app_server_harness::machines::{CodexReconnectMachine, LinkEvent, LinkState};
+use codex_app_server_harness::session_machines::{CodexReconnectMachine, LinkEvent, LinkState};
 use state_machine_core::StateMachine;
 #[test]
 fn loss_requires_a_child_check_before_reconnecting() {

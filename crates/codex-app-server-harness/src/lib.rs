@@ -6,22 +6,28 @@ mod server_requests;
 use reply_slots::NativeAnswerTable;
 pub use reply_slots::{CodexApprovalHarness, CodexScope};
 mod connection;
-mod history;
-mod items;
+mod item_projection;
 mod lifecycle;
 mod live_session;
-pub mod machines;
 mod server_lookup;
+pub mod session_machines;
+mod streaming_text;
+mod thread_history;
 mod turn_work;
-mod work;
+mod work_binding;
 mod work_frame;
 use connection::{Connection, Failure};
-use history::History;
 use provider_session_machines::harness_lifecycle::{
     SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort,
 };
 use serde_json::{Value, json};
-pub use server_lookup::*;
+#[cfg(unix)]
+pub use server_lookup::UnixConnector;
+pub use server_lookup::{
+    AppServerLiveness, ByteStream, CodexServer, CodexServerLookup, CodexServerRequest,
+    CodexServerUnavailable, ConnectFuture, ConnectionInputs, CreationClaim, EmptyClaim,
+    LookupFuture, SocketConnector, StdioBridge,
+};
 use session_event_model::{
     CapabilityReport, HarnessRequestPayloads, ProviderAuthStatus, SessionSettings,
 };
@@ -37,6 +43,7 @@ use switchboard_harness_contracts::{
     RequestPolicy, TransportRun,
 };
 use switchboard_harness_shared_mechanics::run_ledger::RunLedger;
+use thread_history::History;
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use work_frame::Work;
@@ -71,12 +78,23 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Route {
     ledger: RunLedger<Work>,
     session: Option<HarnessSessionId>,
-    opening: Option<OpenAttempt>,
+    opening: Option<(OpenAttempt, CancellationToken)>,
     held: Option<HeldThread>,
     active: Option<Active>,
     stopped: CancellationToken,
 }
+#[derive(Clone, Default)]
+struct ObservedLease(Arc<Mutex<Option<switchboard_harness_contracts::ExactTurn>>>);
+impl ObservedLease {
+    fn matches(&self, turn: switchboard_harness_contracts::ExactTurn) -> bool {
+        *lock(&self.0) == Some(turn)
+    }
+    fn clear(&self) {
+        *lock(&self.0) = None;
+    }
+}
 struct Active {
+    observed_lease: ObservedLease,
     run: TransportRun,
     sender: mpsc::Sender<Work>,
     cancel: CancellationToken,

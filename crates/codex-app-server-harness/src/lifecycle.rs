@@ -3,7 +3,7 @@ use super::{
     Active, Arc, BTreeMap, Binding, CapabilityReport, CodexServerRequest, Connection,
     ConnectionInputs, Failure, HarnessRequestPayloads, HeldThread, History,
     SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort, SessionSettings, Value,
-    Work, items, json, live_session, lock, mpsc,
+    item_projection, json, live_session, lock, mpsc,
 };
 use std::num::NonZeroUsize;
 use switchboard_harness_contracts::{
@@ -144,7 +144,7 @@ fn failure_fact(attempt: OpenAttempt, error: Failure, inputs: &ConnectionInputs)
         Failure::Refused(code, _) => {
             OpeningFailure::Refused(coded(ProviderWireFailureKind::Rejected, code))
         }
-        Failure::Invalid | Failure::Lost => OpeningFailure::OutcomeUnknown,
+        Failure::Migrated | Failure::Invalid | Failure::Lost => OpeningFailure::OutcomeUnknown,
     };
     match attempt {
         OpenAttempt::Create(attempt) => OpeningFact::CreateFailed {
@@ -184,15 +184,8 @@ async fn publish_opening(
                 RestoreVia::Load => {
                     let mut history = Vec::new();
                     for row in &held.history.items {
-                        let done = row.pointer("/item/status").unwrap_or(&Value::Null)
-                            != "inProgress"
-                            && (!row["completedAtMs"].is_null()
-                                || row.pointer("/item/type").unwrap_or(&Value::Null)
-                                    == "userMessage"
-                                || held.history.turns.iter().any(|t| {
-                                    t["id"] == row["turnId"] && t["status"] != "inProgress"
-                                }));
-                        let facts = items::project(&row["item"], done);
+                        let done = held.history.is_complete(row);
+                        let facts = item_projection::project(&row["item"], done);
                         if facts.is_empty() {
                             held.history.skipped += 1;
                         }
@@ -286,8 +279,9 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
             if state.session.is_some() && state.session != session {
                 return Err(LifecycleRefusal::AttemptMismatch);
             }
-            state.opening = Some(attempt);
-            state.stopped.clone()
+            let signal = state.stopped.child_token();
+            state.opening = Some((attempt, signal.clone()));
+            signal
         };
         self.tasks.spawn(async move {
             let open = async {
@@ -307,7 +301,8 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
                 result = open => Some(result),
             };
             let mut state = lock(&route);
-            if state.opening != Some(attempt) {
+            if stopped.is_cancelled() || state.opening.as_ref().map(|(id, _)| *id) != Some(attempt)
+            {
                 return;
             }
             state.opening = None;
@@ -362,15 +357,6 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         attempt: RunAttempt<CloseAttempt>,
         reply: LifecycleReply<CloseFact>,
     ) -> Result<(), LifecycleRefusal> {
-        let state = lock(&self.route);
-        if let Some(active) = state
-            .active
-            .as_ref()
-            .filter(|a| a.run.generation == attempt.generation)
-        {
-            let _sent = active.sender.try_send(Work::Unsubscribe);
-        }
-        drop(state);
         reply.send(CloseFact::NotOffered { run: attempt });
         Ok(())
     }
@@ -432,7 +418,9 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         let cancel = state.stopped.child_token();
         state.ledger.open_run(run, held.session.0.clone());
         state.ledger.activate_run(run);
+        let observed_lease = super::ObservedLease::default();
         state.active = Some(Active {
+            observed_lease: observed_lease.clone(),
             run,
             sender,
             cancel: cancel.clone(),
@@ -446,13 +434,15 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
         let approvals = self.approvals.clone();
         let policy = self.policy.clone();
         self.tasks.spawn(async move {
-            let mut reader = live_session::Reader::new(run, held, events, approvals, policy);
+            let mut reader =
+                live_session::Reader::new(run, held, events, approvals, policy, observed_lease);
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {},
                 () = retired => {},
                 () = reader.drive(receiver, owner) => {},
             }
+            reader.end_requests(false);
             reader.unsubscribe().await;
         });
         Ok(())
@@ -482,6 +472,17 @@ impl<P: HarnessRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<P::Co
             |h| matches!(h.attempt,OpenAttempt::Restore(r) if r.generation==generation),
         ) {
             state.held.take();
+        }
+        if state
+            .opening
+            .as_ref()
+            .is_some_and(|(attempt, _)| match attempt {
+                OpenAttempt::Restore(r) => r.generation == generation,
+                OpenAttempt::Create(_) => state.active.is_none(),
+            })
+            && let Some((_, signal)) = state.opening.take()
+        {
+            signal.cancel()
         }
         state.ledger.retire_run(run);
         let session = state.session.clone();

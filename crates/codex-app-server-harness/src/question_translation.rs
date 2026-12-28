@@ -342,3 +342,7 @@ fn table(
         })
     }))
 }
+
+#[cfg(test)]
+#[path = "question_translation_test.rs"]
+mod tests;

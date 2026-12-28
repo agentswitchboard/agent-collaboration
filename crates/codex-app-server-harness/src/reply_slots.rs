@@ -1,50 +1,29 @@
-//! The holder claims each reply once. Neither a revoked nor a withdrawn slot can grant.
-use crate::machines::RequestState;
+//! One record owns the native request, its responder, and any decision awaiting confirmation.
+use crate::session_machines::{PendingServerRequestMachine, RequestEvent, RequestState};
 use approval_request_protocol::{ApprovalOffer, HolderEnding, QuestionAnswer, QuestionOffer};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use state_machine_core::StateMachine;
 use std::{
-    collections::{HashMap, hash_map::Entry},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
 };
 use switchboard_approval_ports::{
-    ApprovalCustodyPort, ApprovalHarnessPort, ApprovalScope, ApprovalToolCallId, ApprovalTurnId,
-    HarnessApprovalValues, LocalSessionBindingId, MacWaitCause, ProviderAskEnding,
+    ApprovalAsk, ApprovalCustodyPort, ApprovalHarnessPort, ApprovalScope, ApprovalToolCallId,
+    ApprovalTurnId, HarnessApprovalValues, LocalSessionBindingId, MacWaitCause, ProviderAskEnding,
     ProviderAskOffer, ReplyHandoverKind, ReplyKind, ReplySubmissionKind, ReplySubmissionOutcome,
     StartedReplySubmission, UnstartedWaitRelease, WaitBindingRevocation, WaitReleaseKind,
     WaitReleaseOutcome, WaitingRequestId,
 };
 use switchboard_harness_approval_custody::{
-    ConnectionApprovalScopeHandle, approval_response_barrier::PermissionResponseGuard,
+    ConnectionApprovalScopeHandle,
+    approval_response_barrier::{PermissionResponseGuard, ResponseCommitDisposition},
 };
-use switchboard_harness_contracts::{ExactTurn, OwnerIncarnation, SessionGeneration, TurnId};
-use tokio::sync::mpsc;
+use switchboard_harness_contracts::{
+    ExactTurn, OwnerIncarnation, SessionGeneration, TransportRun, TurnId,
+};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-
-/// A reader retains the id and decision across socket changes for this thread.
-pub(crate) struct Pending {
-    pub(crate) state: RequestState,
-    pub(crate) wait: Option<WaitingRequestId>,
-    pub(crate) withdrawn: CancellationToken,
-    pub(crate) method: &'static str,
-    pub(crate) params: Value,
-}
-pub(crate) struct Requests {
-    pub(crate) entries: BTreeMap<String, Pending>,
-    pub(crate) sender: mpsc::UnboundedSender<NativeReply>,
-    pub answers: mpsc::UnboundedReceiver<NativeReply>,
-}
-impl Default for Requests {
-    fn default() -> Self {
-        let (sender, answers) = mpsc::unbounded_channel();
-        Self {
-            entries: BTreeMap::new(),
-            sender,
-            answers,
-        }
-    }
-}
-
+use uuid::Uuid;
 /// Only an answer matching this offer can produce a successful native response.
 pub struct NativeAnswerTable {
     pub(super) offer: ProviderAskOffer,
@@ -99,101 +78,198 @@ impl NativeAnswerTable {
     }
 }
 
-pub(crate) struct NativeReply {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RequestKey {
+    pub run: TransportRun,
+    pub epoch: Uuid,
     pub id: Value,
-    pub result: Option<Value>,
-    pub guard: PermissionResponseGuard,
 }
-struct ReplySlot {
-    session: String,
+pub(crate) struct NativeRequest {
+    pub key: RequestKey,
+    pub method: &'static str,
+    pub params: Value,
+    pub refusal: Value,
+}
+enum Phase {
+    Open(AnswerEncoder),
+    Decided { result: Value, sent: bool },
+}
+struct Record {
+    request: NativeRequest,
     turn: ExactTurn,
-    id: Value,
-    encode: AnswerEncoder,
-    sender: mpsc::UnboundedSender<NativeReply>,
+    phase: Phase,
     guard: PermissionResponseGuard,
-    revoked: bool,
+    withdrawn: CancellationToken,
+    wake: Arc<Notify>,
+    reoffered: bool,
+}
+impl Record {
+    fn session(&self) -> &str {
+        self.request
+            .params
+            .get("threadId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+    fn state(&self) -> RequestState {
+        match self.phase {
+            Phase::Open(_) => RequestState::Open,
+            Phase::Decided { .. } => RequestState::Decided,
+        }
+    }
+    fn close(self) {
+        let transition =
+            PendingServerRequestMachine::transition(&self.state(), RequestEvent::Close);
+        debug_assert!(matches!(transition, Ok((RequestState::Closed, _))));
+        self.withdrawn.cancel();
+        // Dropping the guard wakes cancel drainage before any external callback.
+    }
+}
+type Port = Arc<dyn ApprovalCustodyPort + Send + Sync>;
+enum Effect {
+    Admit(Box<ApprovalAsk>),
+    End(WaitingRequestId, Option<MacWaitCause>),
+}
+#[derive(Default)]
+struct Registry {
+    slots: HashMap<WaitingRequestId, Record>,
+    effects: VecDeque<(Port, Effect)>,
+    dispatching: bool,
 }
 pub struct CodexApprovalHarness {
-    // Custody can synchronously call back into slots while an admission is in progress.
-    admission_order: Mutex<()>,
     values: Arc<HarnessApprovalValues>,
-    slots: Mutex<HashMap<WaitingRequestId, ReplySlot>>,
+    registry: Mutex<Registry>,
 }
 impl CodexApprovalHarness {
     pub fn new(values: Arc<HarnessApprovalValues>) -> Self {
         Self {
-            admission_order: Mutex::new(()),
             values,
-            slots: Mutex::default(),
+            registry: Mutex::default(),
         }
     }
-    fn slots(&self) -> MutexGuard<'_, HashMap<WaitingRequestId, ReplySlot>> {
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    // Each caller queues under the mutation lock. One caller drains outside it, including
+    // any reentrant close that was published during admission.
+    fn publish(&self) {
+        let mut registry = crate::lock(&self.registry);
+        if registry.dispatching {
+            return;
+        }
+        registry.dispatching = true;
+        while let Some((port, event)) = registry.effects.pop_front() {
+            drop(registry);
+            match event {
+                Effect::Admit(ask) => port.admit_ask(*ask),
+                Effect::End(wait, Some(cause)) => {
+                    port.wait_ended(self.values.wait_ended(wait, cause))
+                }
+                Effect::End(wait, None) => {
+                    port.reply_handle_unavailable(self.values.reply_handle_unavailable(wait))
+                }
+            }
+            registry = crate::lock(&self.registry);
+        }
+        registry.dispatching = false;
+    }
+    fn release(&self, wait: &WaitingRequestId) -> bool {
+        // WriteFinished also revokes the one-use custody handle. A submitted
+        // decision has already consumed its encoder and still owes Codex delivery.
+        let mut registry = crate::lock(&self.registry);
+        if registry
+            .slots
+            .get(wait)
+            .is_some_and(|record| matches!(record.phase, Phase::Decided { .. }))
+        {
+            return false;
+        }
+        let removed = registry.slots.remove(wait);
+        drop(registry);
+        if let Some(record) = removed {
+            record.close();
+            true
+        } else {
+            false
+        }
     }
 }
 impl ApprovalHarnessPort for CodexApprovalHarness {
     fn submit_started_reply(&self, submission: StartedReplySubmission) -> ReplySubmissionOutcome {
         let (wait, reply) = submission.into_parts();
-        let mut slots = self.slots();
-        let slot = match slots.entry(wait) {
-            Entry::Occupied(entry) if !entry.get().revoked => entry.remove(),
-            _ => {
-                return self
-                    .values
-                    .reply_submission_outcome(ReplySubmissionKind::SlotGoneBeforeSubmission);
+        let mut registry = crate::lock(&self.registry);
+        let gone = || {
+            self.values
+                .reply_submission_outcome(ReplySubmissionKind::SlotGoneBeforeSubmission)
+        };
+        let Some(record) = registry.slots.get_mut(&wait) else {
+            return gone();
+        };
+        if PendingServerRequestMachine::transition(&record.state(), RequestEvent::Decide).is_err()
+            || !record.guard.scope_is_active()
+        {
+            return gone();
+        }
+        let accepted = record.guard.commit(|disposition| {
+            if disposition != ResponseCommitDisposition::Open {
+                return false;
             }
-        };
-        let result = (slot.encode)(reply.into_kind());
-        let sent = slot.sender.send(NativeReply {
-            id: slot.id,
-            result,
-            guard: slot.guard,
+            let phase = std::mem::replace(
+                &mut record.phase,
+                Phase::Decided {
+                    result: record.request.refusal.clone(),
+                    sent: false,
+                },
+            );
+            let Phase::Open(encode) = phase else {
+                return false;
+            };
+            if let Some(result) = encode(reply.into_kind()) {
+                record.phase = Phase::Decided {
+                    result,
+                    sent: false,
+                };
+            }
+            record.wake.notify_one();
+            true
         });
-        let handover = if sent.is_ok() {
-            ReplyHandoverKind::HandedToConnection
-        } else {
-            ReplyHandoverKind::NotHandedOver
-        };
+        if !accepted {
+            return gone();
+        }
         self.values
-            .reply_submission_outcome(ReplySubmissionKind::Handover(handover))
+            .reply_submission_outcome(ReplySubmissionKind::Handover(
+                ReplyHandoverKind::HandedToConnection,
+            ))
     }
     fn revoke_wait_binding(&self, revocation: WaitBindingRevocation) {
-        if let Some(slot) = self.slots().get_mut(revocation.waiting_request()) {
-            slot.revoked = true;
-        }
+        self.release(revocation.waiting_request());
     }
-
     fn release_unstarted_wait(&self, release: UnstartedWaitRelease) -> WaitReleaseOutcome {
-        let outcome = if self.slots().remove(release.waiting_request()).is_some() {
-            WaitReleaseKind::ReleasedWithoutReply
-        } else {
-            WaitReleaseKind::AlreadyGone
-        };
-        self.values.wait_release_outcome(outcome)
+        self.values
+            .wait_release_outcome(if self.release(release.waiting_request()) {
+                WaitReleaseKind::ReleasedWithoutReply
+            } else {
+                WaitReleaseKind::AlreadyGone
+            })
     }
 }
 
 #[derive(Clone)]
 pub struct CodexScope {
     pub harness: Arc<CodexApprovalHarness>,
-    pub custody: Arc<dyn ApprovalCustodyPort + Send + Sync>,
+    pub custody: Port,
     pub binding: LocalSessionBindingId,
     pub owner: OwnerIncarnation,
 }
 pub(crate) struct Admission {
-    pub session: String,
     pub turn: ExactTurn,
-    pub id: Value,
     pub nonce: workspace_ids::RequestId,
     pub table: NativeAnswerTable,
     pub tool: Option<ApprovalToolCallId>,
     pub guard: PermissionResponseGuard,
-    pub sender: mpsc::UnboundedSender<NativeReply>,
+    pub withdrawn: CancellationToken,
+    pub wake: Arc<Notify>,
 }
 impl CodexScope {
-    pub(crate) fn admit(&self, ask: Admission) -> Option<WaitingRequestId> {
-        let _ordered = crate::lock(&self.harness.admission_order);
-        if self.owner != ask.turn.run.incarnation || !ask.guard.scope_is_active() {
+    pub(crate) fn admit(&self, request: NativeRequest, ask: Admission) -> Option<()> {
+        if self.owner != ask.turn.run.incarnation || request.key.run != ask.turn.run {
             return None;
         }
         let scope = ApprovalScope::from_admitted_turn(
@@ -207,58 +283,140 @@ impl CodexScope {
             None => values.admitted_ask(scope, ask.nonce, ask.table.offer),
         };
         let wait = message.waiting_request().clone();
-        let mut slots = self.harness.slots();
-        if slots.contains_key(&wait) || !ask.guard.scope_is_active() {
+        let mut registry = crate::lock(&self.harness.registry);
+        if registry.slots.len() >= 512
+            || registry.effects.len() >= 512
+            || registry.slots.contains_key(&wait)
+            || !ask.guard.scope_is_active()
+        {
             return None;
         }
-        slots.insert(
-            wait.clone(),
-            ReplySlot {
-                session: ask.session,
+        registry.slots.insert(
+            wait,
+            Record {
+                request,
                 turn: ask.turn,
-                id: ask.id,
-                encode: ask.table.encode,
-                sender: ask.sender,
+                phase: Phase::Open(ask.table.encode),
                 guard: ask.guard,
-                revoked: false,
+                withdrawn: ask.withdrawn,
+                wake: ask.wake,
+                reoffered: true,
             },
         );
-        drop(slots);
-        self.custody.admit_ask(message);
-        Some(wait)
+        registry
+            .effects
+            .push_back((self.custody.clone(), Effect::Admit(Box::new(message))));
+        drop(registry);
+        self.harness.publish();
+        Some(())
     }
-    pub(crate) fn resolved(&self, wait: WaitingRequestId) {
-        let _ordered = crate::lock(&self.harness.admission_order);
-        if self.harness.slots().remove(&wait).is_some() {
-            self.custody.wait_ended(
-                self.harness
-                    .values
-                    .wait_ended(wait, MacWaitCause::AgentAskWithdrawn),
-            )
+    pub(crate) fn begin_repair(&self, run: TransportRun) {
+        for record in crate::lock(&self.harness.registry)
+            .slots
+            .values_mut()
+            .filter(|s| s.turn.run == run)
+        {
+            record.reoffered = false;
         }
     }
-    fn end(&self, filter: impl Fn(&ReplySlot) -> bool, cause: Option<MacWaitCause>) {
-        let _ordered = crate::lock(&self.harness.admission_order);
-        let waits: Vec<_> = self
-            .harness
-            .slots()
-            .iter_mut()
-            .filter(|(_, s)| s.turn.run.incarnation == self.owner && filter(s))
-            .map(|(id, s)| {
-                s.revoked = true;
-                id.clone()
-            })
-            .collect();
-        for wait in waits {
-            match cause {
-                Some(reason) => self
-                    .custody
-                    .wait_ended(self.harness.values.wait_ended(wait, reason)),
-                None => self
-                    .custody
-                    .reply_handle_unavailable(self.harness.values.reply_handle_unavailable(wait)),
+    pub(crate) fn reoffer(&self, request: &NativeRequest) -> bool {
+        let mut registry = crate::lock(&self.harness.registry);
+        let Some(slot) = registry
+            .slots
+            .values_mut()
+            .find(|r| r.request.key == request.key)
+        else {
+            return false;
+        };
+        if slot.request.method != request.method || slot.request.params != request.params {
+            drop(registry);
+            self.end(
+                |s| s.request.key == request.key,
+                Some(MacWaitCause::AgentConnectionLost),
+            );
+            return false;
+        }
+        if !slot.reoffered {
+            slot.reoffered = true;
+            if let Phase::Decided { sent, .. } = &mut slot.phase {
+                *sent = false;
+                slot.wake.notify_one();
             }
         }
+        true
+    }
+    pub(crate) fn next_answer(&self, run: TransportRun, native: Option<&str>) -> Option<Value> {
+        let mut registry = crate::lock(&self.harness.registry);
+        for record in registry.slots.values_mut() {
+            if record.turn.run != run || !record.reoffered {
+                continue;
+            }
+            let Phase::Decided { result, sent } = &mut record.phase else {
+                continue;
+            };
+            if *sent {
+                continue;
+            }
+            *sent = true;
+            let active = native.is_some()
+                && native == record.request.params.get("turnId").and_then(Value::as_str)
+                && record.guard.scope_is_active();
+            return record.guard.commit(|disposition| {
+                let payload = if active && disposition == ResponseCommitDisposition::Open {
+                    &*result
+                } else {
+                    &record.request.refusal
+                };
+                Some(serde_json::json!({"id":record.request.key.id,"result":payload}))
+            });
+        }
+        None
+    }
+    pub(crate) fn resolved(&self, key: &RequestKey) {
+        self.end(
+            |s| s.request.key == *key,
+            Some(MacWaitCause::AgentAskWithdrawn),
+        )
+    }
+    pub(crate) fn reconcile(&self, run: TransportRun) {
+        self.end(
+            |s| s.turn.run == run && !s.reoffered,
+            Some(MacWaitCause::AgentAskWithdrawn),
+        )
+    }
+    pub(crate) fn turn_ended(&self, run: TransportRun, id: &str) {
+        self.end(
+            |s| {
+                s.turn.run == run
+                    && s.request.params.get("turnId").and_then(Value::as_str) == Some(id)
+            },
+            Some(MacWaitCause::AgentAskWithdrawn),
+        )
+    }
+    pub(crate) fn run_ended(&self, run: TransportRun, gone: bool) {
+        self.end(
+            |s| s.turn.run == run,
+            gone.then_some(MacWaitCause::AgentConnectionLost),
+        )
+    }
+    fn end(&self, filter: impl Fn(&Record) -> bool, cause: Option<MacWaitCause>) {
+        let mut registry = crate::lock(&self.harness.registry);
+        let waits = registry
+            .slots
+            .iter()
+            .filter(|(_, s)| s.turn.run.incarnation == self.owner && filter(s))
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for wait in waits {
+            if let Some(slot) = registry.slots.remove(&wait) {
+                slot.close();
+                registry
+                    .effects
+                    .push_back((self.custody.clone(), Effect::End(wait, cause)));
+            }
+        }
+        drop(registry);
+        self.harness.publish();
     }
 }
 impl ConnectionApprovalScopeHandle for CodexScope {
@@ -270,7 +428,7 @@ impl ConnectionApprovalScopeHandle for CodexScope {
     ) {
         self.end(
             |s| {
-                s.session == session
+                s.session() == session
                     && inc.is_none_or(|i| i == s.turn.run.incarnation)
                     && generation.is_none_or(|g| g == s.turn.run.generation)
             },
@@ -288,7 +446,7 @@ impl ConnectionApprovalScopeHandle for CodexScope {
     ) {
         self.end(
             |s| {
-                s.session == session
+                s.session() == session
                     && s.turn.run.incarnation == inc
                     && s.turn.run.generation == generation
             },
@@ -304,7 +462,7 @@ impl ConnectionApprovalScopeHandle for CodexScope {
     ) {
         self.end(
             |s| {
-                s.session == session
+                s.session() == session
                     && s.turn.run.incarnation == inc
                     && s.turn.run.generation == generation
                     && s.turn.turn == turn

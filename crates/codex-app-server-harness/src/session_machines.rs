@@ -55,7 +55,7 @@ impl EventTag for LinkEvent {
 }
 
 #[cfg(test)]
-#[path = "machines_test.rs"]
+#[path = "session_machines_test.rs"]
 mod tests;
 pub struct CodexReconnectMachine;
 impl StateMachine for CodexReconnectMachine {
@@ -243,46 +243,32 @@ impl LinkState {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestState {
-    Pending,
-    Answered,
-    RefusalDispatched,
-    ResolvedElsewhere,
-    Unattributable,
+    Open,
+    Decided,
+    Closed,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestEvent {
-    Answer,
-    Refuse,
-    Other,
-    Mismatch,
+    Decide,
+    Close,
 }
 impl StateTag for RequestState {
     fn state_tag(&self) -> &'static str {
         match self {
-            Self::Pending => "Pending",
-            Self::Answered => "Answered",
-            Self::RefusalDispatched => "RefusalDispatched",
-            Self::ResolvedElsewhere => "ResolvedElsewhere",
-            Self::Unattributable => "Unattributable",
+            Self::Open => "open",
+            Self::Decided => "decided",
+            Self::Closed => "closed",
         }
     }
     fn is_terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::Answered
-                | Self::RefusalDispatched
-                | Self::ResolvedElsewhere
-                | Self::Unattributable
-        )
+        *self == Self::Closed
     }
 }
 impl EventTag for RequestEvent {
     fn event_tag(&self) -> &'static str {
         match self {
-            Self::Answer => "Answer",
-            Self::Refuse => "Refuse",
-            Self::Other => "Other",
-            Self::Mismatch => "Mismatch",
+            Self::Decide => "decide",
+            Self::Close => "close",
         }
     }
 }
@@ -292,127 +278,41 @@ impl StateMachine for PendingServerRequestMachine {
     type Event = RequestEvent;
     type Effect = ();
     type Error = InvalidMove;
-    fn transition(state: &RequestState, event: RequestEvent) -> StateMachineResult<Self> {
+    fn transition(state: &Self::State, event: Self::Event) -> StateMachineResult<Self> {
         use RequestEvent as E;
         use RequestState as S;
-        match (*state, event) {
-            (S::Pending, e) => match e {
-                E::Answer => Ok((S::Answered, vec![])),
-                E::Refuse => Ok((S::RefusalDispatched, vec![])),
-                E::Other => Ok((S::ResolvedElsewhere, vec![])),
-                E::Mismatch => Ok((S::Unattributable, vec![])),
-            },
-            (S::Answered, e) => match e {
-                E::Answer => Err(TransitionError::NotAllowed {
+        match (state, event) {
+            (S::Open, E::Decide) => Ok((S::Decided, vec![])),
+            (S::Open | S::Decided, E::Close) => Ok((S::Closed, vec![])),
+            (S::Decided, E::Decide) | (S::Closed, E::Decide | E::Close) => {
+                Err(TransitionError::NotAllowed {
                     state: state.state_tag(),
                     event: event.event_tag(),
-                }),
-                E::Refuse => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Other => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Mismatch => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-            },
-            (S::RefusalDispatched, e) => match e {
-                E::Answer => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Refuse => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Other => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Mismatch => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-            },
-            (S::ResolvedElsewhere, e) => match e {
-                E::Answer => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Refuse => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Other => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Mismatch => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-            },
-            (S::Unattributable, e) => match e {
-                E::Answer => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Refuse => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Other => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-                E::Mismatch => Err(TransitionError::NotAllowed {
-                    state: state.state_tag(),
-                    event: event.event_tag(),
-                }),
-            },
+                })
+            }
         }
     }
     fn transitions() -> &'static [Transition] {
         &[
             Transition {
-                from: "Pending",
-                event: "Answer",
-                to: "Answered",
+                from: "open",
+                event: "decide",
+                to: "decided",
+                terminal: false,
+            },
+            Transition {
+                from: "open",
+                event: "close",
+                to: "closed",
                 terminal: true,
             },
             Transition {
-                from: "Pending",
-                event: "Refuse",
-                to: "RefusalDispatched",
-                terminal: true,
-            },
-            Transition {
-                from: "Pending",
-                event: "Other",
-                to: "ResolvedElsewhere",
-                terminal: true,
-            },
-            Transition {
-                from: "Pending",
-                event: "Mismatch",
-                to: "Unattributable",
+                from: "decided",
+                event: "close",
+                to: "closed",
                 terminal: true,
             },
         ]
-    }
-}
-impl RequestState {
-    pub(crate) fn advance(&mut self, event: RequestEvent) -> bool {
-        if let Ok((next, _)) = PendingServerRequestMachine::transition(self, event) {
-            *self = next;
-            true
-        } else {
-            false
-        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

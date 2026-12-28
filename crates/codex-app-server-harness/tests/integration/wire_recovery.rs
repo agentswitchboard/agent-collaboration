@@ -1,6 +1,7 @@
 use super::wire_fixture::*;
 use serde_json::{Value, json};
 use session_event_model::TypedItemFact;
+use std::time::Duration;
 use switchboard_approval_ports::MacWaitCause;
 use switchboard_harness_contracts::{
     ActivationSetup, DispatchResult, LifecycleFact, ObservedRunActivity, OpeningFact,
@@ -118,41 +119,49 @@ async fn stale_and_standalone_requests_cannot_borrow_the_active_turn() {
 }
 
 #[tokio::test]
-async fn a_steer_joins_one_final_result_only_for_the_same_turn() {
+async fn consecutive_steers_settle_before_the_prompt_and_a_lost_answer_is_unknown() {
     let mut rig = Rig::new();
     let mut peer = rig.create().await;
-    let primary = rig.offer(1, false);
+    let mut primary = rig.offer(1, false);
     peer.answer("turn/start", json!({"turn":active()})).await;
-    let steer = rig.offer(2, true);
-    let request = peer.answer("turn/steer", json!({"turnId":native()})).await;
-    assert_eq!(request["expectedTurnId"], native());
-    peer.send(completion()).await;
-    let WorkReply::Dispatch(DispatchResult::InputsFinished {
-        primary,
-        credited,
-        outcome: WireOutcome::Confirmed(_),
-    }) = primary.await.unwrap()
-    else {
-        panic!("no combined receipt")
-    };
-    assert_eq!(
-        primary,
-        auth(
-            1,
-            switchboard_harness_contracts::AuthorizationTarget::NewTurn
-        )
-    );
-    assert_eq!(
-        credited,
-        vec![(
-            auth(
-                2,
-                switchboard_harness_contracts::AuthorizationTarget::ExistingTurn { turn: turn() }
-            ),
-            WireOutcome::Confirmed(())
-        )]
-    );
-    assert!(steer.await.is_err());
+    for seq in [2, 3] {
+        let steer = rig.offer(seq, true);
+        let request = peer.answer("turn/steer", json!({"turnId":native()})).await;
+        assert_eq!(request["expectedTurnId"], native());
+        assert_eq!(
+            steer.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::SteerFinished {
+                authorization: auth(
+                    seq,
+                    switchboard_harness_contracts::AuthorizationTarget::ExistingTurn {
+                        turn: turn()
+                    }
+                ),
+                outcome: WireOutcome::Confirmed(())
+            })
+        );
+        assert!(primary.try_recv().is_err());
+    }
+    let lost = rig.offer(4, true);
+    peer.read("turn/steer").await;
+    drop(peer);
+    assert!(matches!(
+        lost.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::SteerFinished {
+            outcome: WireOutcome::Unknown,
+            ..
+        })
+    ));
+    let mut next = rig.reconnect().await;
+    next.history(vec![active()], vec![]).await;
+    next.send(completion()).await;
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
     rig.finish().await;
 }
 fn user(client: &Value) -> Value {
@@ -197,6 +206,116 @@ async fn lost_start_reply_is_correlated_by_client_id_without_retry() {
     }
 }
 #[tokio::test]
+async fn delayed_reoffer_reuses_the_decision_only_before_the_two_second_deadline() {
+    for repeated_in_time in [true, false] {
+        let mut rig = Rig::new();
+        let mut peer = rig.create().await;
+        let primary = rig.offer(1, false);
+        peer.answer("turn/start", json!({"turn":active()})).await;
+        peer.send(command()).await;
+        let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
+        rig.approve(original.clone());
+        let answer = json!({"id":0,"result":{"decision":"accept"}});
+        assert_eq!(peer.receive().await, answer);
+        drop(peer);
+        let mut next = rig.reconnect().await;
+        next.history(vec![active()], vec![]).await;
+        next.fence().await;
+        rig.clock.advance(Duration::from_millis(1999)).unwrap();
+        next.fence().await;
+        assert!(rig.ended.try_recv().is_err(), "closed before the deadline");
+        let current = if repeated_in_time {
+            next.send(command()).await;
+            assert_eq!(next.receive().await, answer);
+            next.send(command()).await;
+            next.fence().await;
+            rig.clock.advance(Duration::from_millis(1)).unwrap();
+            original
+        } else {
+            rig.clock.advance(Duration::from_millis(1)).unwrap();
+            assert_eq!(
+                rig.ended.recv().await.unwrap().into_parts(),
+                (original.clone(), MacWaitCause::AgentAskWithdrawn)
+            );
+            rig.assert_fenced(original.clone());
+            next.send(command()).await;
+            next.fence().await;
+            let fresh = rig.admitted.try_recv().unwrap().waiting_request().clone();
+            assert_ne!(original, fresh);
+            fresh
+        };
+        next.fence().await;
+        assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
+        next.send(completion()).await;
+        assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, current);
+        assert!(matches!(
+            primary.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::PromptFinished {
+                outcome: WireOutcome::Confirmed(_),
+                ..
+            })
+        ));
+        next.fence().await;
+        assert!(rig.ended.try_recv().is_err());
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn reoffer_received_during_a_steer_counts_even_if_the_rpc_finishes_late() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    peer.send(command()).await;
+    let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    drop(peer);
+    let mut next = rig.reconnect().await;
+    next.history(vec![active()], vec![]).await;
+    next.fence().await;
+    let steer = rig.offer(2, true);
+    let request = next.read("turn/steer").await;
+    rig.clock.advance(Duration::from_millis(1999)).unwrap();
+    next.send(command()).await;
+    // Draining more than one pipe capacity proves the preceding request was read.
+    next.send(json!({"method":"thread/status/changed","params":{"padding":"x".repeat(2048)}}))
+        .await;
+    rig.clock.advance(Duration::from_millis(2)).unwrap();
+    next.send(json!({"id":request["id"],"result":{"turnId":native()}}))
+        .await;
+    assert!(matches!(
+        steer.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::SteerFinished {
+            outcome: WireOutcome::Confirmed(()),
+            ..
+        })
+    ));
+    next.fence().await;
+    assert!(
+        rig.ended.try_recv().is_err(),
+        "timely buffered request lost"
+    );
+    assert!(rig.admitted.try_recv().is_err());
+    rig.approve(original.clone());
+    assert_eq!(
+        next.receive().await,
+        json!({"id":0,"result":{"decision":"accept"}})
+    );
+    next.send(completion()).await;
+    assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, original);
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    next.fence().await;
+    assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn approval_survives_a_cut_and_resolution_either_side_of_the_ending() {
     for ended_offline in [false, true] {
         let mut rig = Rig::new();
@@ -212,18 +331,22 @@ async fn approval_survives_a_cut_and_resolution_either_side_of_the_ending() {
         } else {
             active()
         };
-        next.history(vec![header], vec![user(&start["clientUserMessageId"])])
-            .await;
         if !ended_offline {
             next.send(command()).await
         }
+        next.history(vec![header], vec![user(&start["clientUserMessageId"])])
+            .await;
         next.fence().await;
         assert!(rig.admitted.try_recv().is_err());
-        next.send(
-            json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":0}}),
-        )
-        .await;
-        let (wait, cause) = rig.ended.recv().await.unwrap().into_parts();
+        if !ended_offline {
+            next.send(json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":0}})).await;
+        }
+        next.fence().await;
+        let (wait, cause) = rig
+            .ended
+            .try_recv()
+            .expect("end must not require clock advancement")
+            .into_parts();
         assert_eq!(ask.waiting_request(), &wait);
         assert_eq!(cause, MacWaitCause::AgentAskWithdrawn);
         if !ended_offline {

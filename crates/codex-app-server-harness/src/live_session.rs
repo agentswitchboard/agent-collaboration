@@ -1,10 +1,10 @@
 //! One task owns a connection until the generation retires.
 use super::{
-    Arc, CodexScope, CodexServerRequest, Connection, Failure, HarnessRequestPayloads, HeldThread,
-    History, OwnerApprovalBindings, ProviderAuthStatus, SessionLifecyclePort, Value, Work, items,
-    json, mpsc,
+    Arc, CodexScope, Failure, HarnessRequestPayloads, HeldThread, History, OwnerApprovalBindings,
+    ProviderAuthStatus, SessionLifecyclePort, Value, Work, item_projection, json, mpsc,
 };
-use crate::machines::{LinkEvent, LinkState, TurnEvent, TurnState};
+use crate::session_machines::{LinkEvent, LinkState, TurnEvent, TurnState};
+use router_clock::ClockInstant;
 use std::{collections::HashSet, time::Duration};
 use switchboard_harness_contracts::{
     HarnessOwnerEvents, LifecycleFact, ObservedRunActivity, RequestPolicy, SessionObservation,
@@ -12,10 +12,16 @@ use switchboard_harness_contracts::{
 };
 use vendor_protocol::codex::ThreadUnsubscribeParams;
 
+// Codex can repeat an outstanding request after the resumed snapshot and an idle read.
+// Bound the wait for that repeat without extending it for unrelated traffic.
+const REQUEST_REOFFER_GRACE: Duration = Duration::from_secs(2);
+
 pub(crate) struct Reader<P: HarnessRequestPayloads> {
-    pub(crate) requests: crate::reply_slots::Requests,
+    pub(crate) answers: Arc<tokio::sync::Notify>,
+    pub(crate) observed_lease: super::ObservedLease,
+    reoffer_deadline: Option<ClockInstant>,
     initialized: bool,
-    pub(crate) items: items::ItemStream,
+    pub(crate) items: item_projection::ItemStream,
     pub(crate) prompt: Option<crate::turn_work::PendingPrompt>,
     pub(crate) run: TransportRun,
     pub(crate) held: HeldThread,
@@ -35,12 +41,15 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         events: SessionLifecyclePort,
         approvals: OwnerApprovalBindings<P, CodexScope>,
         policy: Arc<dyn RequestPolicy<P>>,
+        observed_lease: super::ObservedLease,
     ) -> Self {
         let materialized = !held.history.turns.is_empty();
         Self {
-            requests: crate::reply_slots::Requests::default(),
+            answers: Arc::default(),
+            observed_lease,
+            reoffer_deadline: None,
             initialized: false,
-            items: items::ItemStream::default(),
+            items: item_projection::ItemStream::default(),
             prompt: None,
             run,
             held,
@@ -62,16 +71,30 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             "method":<ThreadUnsubscribeParams as vendor_protocol::codex::CodexRequest>::METHOD,
             "params":{"threadId":id}
         });
-        let _sent = link.send(unsubscribe).await;
+        let clock = link.inputs.clock.clone();
+        let _sent = router_clock::timeout(
+            clock.as_ref(),
+            Duration::from_secs(2),
+            link.send(unsubscribe),
+        )
+        .await;
+    }
+    pub fn end_requests(&self, gone: bool) {
+        if let Some(scope) = self.approvals.approval_custody() {
+            scope.run_ended(self.run, gone)
+        }
     }
     async fn repair(&mut self) -> Result<History, Failure> {
+        if let Some(scope) = self.approvals.approval_custody() {
+            scope.begin_repair(self.run)
+        }
         self.link.advance(LinkEvent::Cut);
         let inputs = self.held.connection.inputs.clone();
         let clock = inputs.clock.clone();
         let mut delay = Duration::from_millis(100);
         let deadline = clock.monotonic_now().after(Duration::from_secs(10));
         loop {
-            if !self.materialized {
+            if !self.materialized && self.prompt.is_none() {
                 return Err(Failure::NotFound);
             }
             if !self.held.connection.server.liveness.is_alive() {
@@ -81,15 +104,13 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             self.link.advance(LinkEvent::Alive);
             let attempt = async {
                 clock.sleep_for(delay).await;
-                let mut next = Connection::open(
-                    inputs.clone(),
-                    CodexServerRequest::Existing(self.held.session.clone()),
-                )
-                .await?;
-                if !self.held.connection.server.liveness.is_alive()
-                    || self.held.connection.server.socket_path != next.server.socket_path
-                {
-                    return Err(Failure::Lost);
+                let mut next = self
+                    .held
+                    .connection
+                    .repair_socket(self.held.session.clone())
+                    .await?;
+                if !self.held.connection.server.liveness.is_alive() {
+                    return Err(Failure::Migrated);
                 }
                 self.link.advance(LinkEvent::Opened);
                 next.resume(&self.held.session, self.held.params.clone())
@@ -103,7 +124,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     self.link.advance(LinkEvent::Loaded);
                     return Ok(history);
                 }
-                Ok(Err(error @ (Failure::NotFound | Failure::LiveElsewhere))) => return Err(error),
+                Ok(Err(
+                    error @ (Failure::NotFound | Failure::LiveElsewhere | Failure::Migrated),
+                )) => return Err(error),
                 Err(_) => {
                     self.link.advance(LinkEvent::Gone);
                     return Err(Failure::Lost);
@@ -124,7 +147,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             .await
             .map_err(|_| Failure::Lost)
     }
-    async fn flush(
+    pub(crate) async fn flush(
         &mut self,
         turn_id: Option<&str>,
         facts: Vec<session_event_model::TypedItemFact>,
@@ -145,6 +168,16 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             })
             .await
             .map_err(|_| Failure::Lost)
+    }
+    fn expire_missing_requests(&mut self, at: ClockInstant) {
+        if let Some(deadline) = self.reoffer_deadline
+            && at >= deadline
+        {
+            self.reoffer_deadline = None;
+            if let Some(scope) = self.approvals.approval_custody() {
+                scope.reconcile(self.run);
+            }
+        }
     }
     async fn observe(&mut self, frame: Value) -> Result<(), Failure> {
         if frame.get("id").is_some() && frame.get("method").is_some() {
@@ -178,6 +211,13 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     .as_str()
                     .ok_or(Failure::Invalid)?;
                 if self.native.as_deref() == Some(id) && self.turn.advance(TurnEvent::End) {
+                    if let Some(scope) = self.approvals.approval_custody() {
+                        scope.turn_ended(self.run, id)
+                    }
+                    let usage = self.items.finish_turn(id);
+                    self.flush(Some(id), usage).await?;
+                    self.observed_lease.clear();
+                    self.finished.clear();
                     self.finished.insert(id.into());
                     self.native = None;
                     if self.prompt.is_some() {
@@ -188,6 +228,11 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 }
             }
             Some(method) => {
+                if params["turnId"].as_str().is_some_and(|id| {
+                    self.finished.contains(id) || self.native.as_deref() != Some(id)
+                }) {
+                    return Ok(());
+                }
                 if method == "item/completed"
                     && params.pointer("/item/type").unwrap_or(&Value::Null) == "agentMessage"
                     && params["turnId"].as_str() == self.native.as_deref()
@@ -208,21 +253,24 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         Ok(())
     }
     async fn reconcile(&mut self, history: History) -> Result<(), Failure> {
+        self.recover_prompt(&history);
         if let Some(native) = self.native.as_deref()
             && !history.turns.iter().any(|row| row["id"] == native)
         {
             // A partial snapshot cannot prove a still-running or completed turn.
             return Err(Failure::Invalid);
         }
-        self.recover_prompt(&history);
+        self.finished.clone_from(&history.finished);
         for row in &history.items {
-            let done = row.pointer("/item/status").unwrap_or(&Value::Null) != "inProgress"
-                && (!row["completedAtMs"].is_null()
-                    || row.pointer("/item/type").unwrap_or(&Value::Null) == "userMessage"
-                    || history
-                        .turns
-                        .iter()
-                        .any(|t| t["id"] == row["turnId"] && t["status"] != "inProgress"));
+            if self.initialized
+                && row["turnId"].as_str() != self.native.as_deref()
+                && row["turnId"]
+                    .as_str()
+                    .is_some_and(|id| history.finished.contains(id))
+            {
+                continue;
+            }
+            let done = history.is_complete(row);
             let facts = self.items.update(&row["item"], done);
             if self.link == LinkState::Connected && self.initialized {
                 if row.pointer("/item/type").unwrap_or(&Value::Null) == "agentMessage"
@@ -251,7 +299,6 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             } else if self.native.as_deref() == Some(id) {
                 "turn/completed"
             } else {
-                self.finished.insert(id.into());
                 continue;
             };
             self.observe(
@@ -278,32 +325,56 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         }
         let initial = std::mem::take(&mut self.held.history);
         if self.reconcile(initial).await.is_err() {
+            self.end_requests(false);
             return;
         }
+        let clock = self.held.connection.inputs.clock.clone();
         loop {
-            let step = tokio::select! {
-                frame = self.held.connection.receive() => match frame {
-                    Ok(value) if value.get("method").unwrap_or(&Value::Null)=="account/updated" => {
-                       let _admission=owner.report_connection_auth(auth_status(value.pointer("/params/authMode").unwrap_or(&Value::Null)));
-                       Ok(())
+            // Drain RPC-interleaved frames before dispatching new work.
+            let step = if let Some((received_at, frame)) = self.held.connection.pop_buffered() {
+                self.expire_missing_requests(received_at);
+                self.observe(frame).await
+            } else {
+                self.expire_missing_requests(clock.monotonic_now());
+                let deadline = self.reoffer_deadline;
+                tokio::select! {
+                    () = async {
+                        if let Some(at) = deadline {
+                            clock.sleep_until(at).await;
+                        }
+                    }, if deadline.is_some() => continue,
+                    frame = self.held.connection.read() => match frame {
+                        Ok(value) if value.get("method").unwrap_or(&Value::Null)=="account/updated" => {
+                           let _admission=owner.report_connection_auth(auth_status(value.pointer("/params/authMode").unwrap_or(&Value::Null)));
+                           Ok(())
+                        }
+                        Ok(value) => {
+                            // The timer and a new request can become ready in the same poll.
+                            self.expire_missing_requests(clock.monotonic_now());
+                            self.observe(value).await
+                        },
+                        Err(error) => Err(error),
+                    },
+                    () = self.answers.notified() => self.send_decisions().await,
+                    work = receiver.recv() => match work {
+                        Some(frame) => self.dispatch(frame).await,
+                        None => return,
                     }
-                    Ok(value) => self.observe(value).await,
-                    Err(error) => Err(error),
-                },
-                Some(answer) = self.requests.answers.recv() => self.reply(answer).await,
-                work = receiver.recv() => match work {
-                    Some(frame) => self.dispatch(frame).await,
-                    None => return,
                 }
             };
             if step.is_err() {
                 match self.repair().await {
                     Ok(history) => {
                         if self.reconcile(history).await.is_ok() {
+                            self.reoffer_deadline = self
+                                .native
+                                .as_ref()
+                                .map(|_| clock.monotonic_now().after(REQUEST_REOFFER_GRACE));
                             continue;
                         }
                     }
-                    Err(Failure::NotFound) if !self.materialized => {
+                    Err(Failure::Migrated) => self.end_requests(true),
+                    Err(Failure::NotFound) if !self.materialized && self.prompt.is_none() => {
                         let notice=session_event_model::TypedItemFact::Drafted{
                             correlation:session_event_model::ItemCorrelation{
                                 family:session_event_model::ItemFamily::SessionNote,
@@ -317,6 +388,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     }
                     Err(_) => {}
                 }
+                self.end_requests(self.link == LinkState::HarnessGone);
                 self.settle_unknown();
                 if self.link == LinkState::HarnessGone {
                     self.approvals

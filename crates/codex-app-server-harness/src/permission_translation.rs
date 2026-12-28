@@ -321,3 +321,7 @@ fn tool(params: &Value) -> Translation {
         choices,
     )
 }
+
+#[cfg(test)]
+#[path = "permission_translation_test.rs"]
+mod tests;

@@ -1,6 +1,7 @@
 //! One bounded WebSocket. Notifications interleaved with an RPC keep their wire order.
 use crate::server_lookup::{ByteStream, CodexServer, CodexServerRequest, ConnectionInputs};
 use futures_util::{SinkExt, StreamExt};
+use router_clock::ClockInstant;
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
@@ -21,6 +22,8 @@ use vendor_protocol::codex::{self, CodexRequest};
 pub(crate) enum Failure {
     #[error("connection lost")]
     Lost,
+    #[error("Codex server changed")]
+    Migrated,
     #[error("invalid Codex response")]
     Invalid,
     #[error("Codex refused the request")]
@@ -35,13 +38,30 @@ pub(crate) struct Connection {
     pub inputs: Arc<ConnectionInputs>,
     pub server: CodexServer,
     socket: WebSocketStream<Box<dyn ByteStream>>,
-    pending: VecDeque<Value>,
+    pending: VecDeque<(usize, ClockInstant, Value)>,
+    pending_bytes: usize,
+    pub skipped_notifications: usize,
 }
 const LIMIT: usize = 8 * 1024 * 1024;
 impl Connection {
     pub async fn open(
         inputs: Arc<ConnectionInputs>,
         request: CodexServerRequest,
+    ) -> Result<Self, Failure> {
+        Self::connect(inputs, request, None).await
+    }
+    pub async fn repair_socket(&self, session: HarnessSessionId) -> Result<Self, Failure> {
+        Self::connect(
+            self.inputs.clone(),
+            CodexServerRequest::Existing(session),
+            Some(&self.server),
+        )
+        .await
+    }
+    async fn connect(
+        inputs: Arc<ConnectionInputs>,
+        request: CodexServerRequest,
+        prior: Option<&CodexServer>,
     ) -> Result<Self, Failure> {
         let fresh = !matches!(&request, CodexServerRequest::Existing(_));
         let server = inputs
@@ -51,6 +71,13 @@ impl Connection {
             .map_err(|_| Failure::Lost)?;
         if !server.liveness.is_alive() || server.claim.is_some() != fresh {
             return Err(Failure::Lost);
+        }
+        if prior.is_some_and(|old| {
+            old.socket_path != server.socket_path
+                || old.epoch != server.epoch
+                || !old.liveness.is_alive()
+        }) {
+            return Err(Failure::Migrated);
         }
         let stream = inputs
             .connector
@@ -68,6 +95,8 @@ impl Connection {
             server,
             socket,
             pending: VecDeque::new(),
+            pending_bytes: 0,
+            skipped_notifications: 0,
         };
         let initialize = json!({
             "clientInfo":{"name":"codex_router","version":env!("CARGO_PKG_VERSION")},
@@ -91,7 +120,7 @@ impl Connection {
         .map_err(|_| Failure::Lost)?
         .map_err(|_| Failure::Lost)
     }
-    async fn read(&mut self) -> Result<Value, Failure> {
+    pub async fn read(&mut self) -> Result<Value, Failure> {
         loop {
             match self.socket.next().await {
                 Some(Ok(Message::Text(data))) => {
@@ -102,11 +131,72 @@ impl Connection {
             }
         }
     }
-    pub async fn receive(&mut self) -> Result<Value, Failure> {
-        if let Some(frame) = self.pending.pop_front() {
-            return Ok(frame);
+    pub fn pop_buffered(&mut self) -> Option<(ClockInstant, Value)> {
+        let (size, received_at, frame) = self.pending.pop_front()?;
+        self.pending_bytes -= size;
+        Some((received_at, frame))
+    }
+    // Progress can be recovered from a snapshot or final item. Never displace a turn
+    // boundary or callback with a delta, even when the peer streams during a page RPC.
+    async fn buffer(&mut self, msg: Value) -> Result<(), Failure> {
+        fn critical(frame: &Value) -> bool {
+            frame.get("id").is_some()
+                || matches!(
+                    frame["method"].as_str(),
+                    Some("turn/started" | "turn/completed" | "serverRequest/resolved")
+                )
         }
-        self.read().await
+        // A steer RPC can outlast the re-offer window even when the request arrived in time.
+        let received_at = self.inputs.clock.monotonic_now();
+        let size = msg.to_string().len();
+        while self.pending.len() >= 512 || self.pending_bytes.saturating_add(size) > LIMIT {
+            if let Some(index) = self.pending.iter().position(|(_, _, item)| !critical(item)) {
+                if let Some((bytes, _, _)) = self.pending.remove(index) {
+                    self.pending_bytes -= bytes;
+                }
+                self.skipped_notifications += 1;
+            } else if !critical(&msg) {
+                self.skipped_notifications += 1;
+                return Ok(());
+            } else {
+                // Control-only saturation: refuse excess callbacks explicitly.
+                // A terminal notification displaces a request, never the reverse.
+                let refused = if msg.get("id").is_some() {
+                    Some(msg.clone())
+                } else if let Some(position) = self
+                    .pending
+                    .iter()
+                    .position(|(_, _, v)| v.get("id").is_some())
+                {
+                    self.pending.remove(position).map(|(bytes, _, request)| {
+                        self.pending_bytes -= bytes;
+                        request
+                    })
+                } else {
+                    None
+                };
+                if let Some(request) = refused {
+                    let id = request.get("id").ok_or(Failure::Invalid)?;
+                    self.send(json!({"id":id,"error":{"code":-32000,"message":"Codex callback buffer full"}})).await?;
+                    self.skipped_notifications += 1;
+                    if msg.get("id").is_some() {
+                        return Ok(());
+                    }
+                } else {
+                    // Only lifecycle notifications remain. Keep the most recent
+                    // window, which includes the current turn's ending.
+                    if let Some((bytes, _, _)) = self.pending.pop_front() {
+                        self.pending_bytes -= bytes;
+                        self.skipped_notifications += 1;
+                    } else {
+                        return Err(Failure::Invalid);
+                    }
+                }
+            }
+        }
+        self.pending_bytes += size;
+        self.pending.push_back((size, received_at, msg));
+        Ok(())
     }
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
         let id = (self.inputs.next_id)().to_string();
@@ -117,10 +207,7 @@ impl Connection {
             loop {
                 let msg = self.read().await?;
                 if msg.get("method").is_some() {
-                    if self.pending.len() >= 512 {
-                        return Err(Failure::Invalid);
-                    }
-                    self.pending.push_back(msg);
+                    self.buffer(msg).await?;
                     continue;
                 }
                 if msg.get("id").and_then(Value::as_str) != Some(id.as_str()) {
@@ -194,16 +281,24 @@ impl Connection {
         let mut selected = None;
         let mut cursor = Value::Null;
         let mut seen = HashSet::new();
+        let mut bytes = 0usize;
         loop {
             let page = self
                 .request::<codex::ModelListParams>(json!({"limit":50,"cursor":cursor}))
                 .await?;
+            bytes = bytes.saturating_add(page.to_string().len());
+            if bytes > LIMIT || seen.len() >= 64 {
+                return Err(Failure::Invalid);
+            }
             for model in page
                 .get("data")
                 .unwrap_or(&Value::Null)
                 .as_array()
                 .ok_or(Failure::Invalid)?
             {
+                if choices.len() >= 3200 {
+                    return Err(Failure::Invalid);
+                }
                 let value = model["id"].as_str().ok_or(Failure::Invalid)?.to_owned();
                 if model["isDefault"] == true {
                     selected = Some(value.clone())
@@ -217,7 +312,9 @@ impl Connection {
             if cursor.is_null() {
                 break;
             }
-            if !cursor.is_string() || !seen.insert(cursor.clone()) {
+            if cursor.as_str().is_none_or(|token| token.len() > 4096)
+                || !seen.insert(cursor.clone())
+            {
                 return Err(Failure::Invalid);
             }
         }

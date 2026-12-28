@@ -261,7 +261,7 @@ pub(crate) fn project(item: &Value, done: bool) -> Vec<TypedItemFact> {
             );
         }
         _ => (
-            ItemFamily::SessionNote,
+            ItemFamily::AgentMessage,
             AssistantBody::Other {
                 source_kind: kind.to_owned(),
                 text: Some(format!("Unknown Codex item ({kind})")),
@@ -270,62 +270,106 @@ pub(crate) fn project(item: &Value, done: bool) -> Vec<TypedItemFact> {
     };
     facts(id, family, DraftItemBody::Assistant(body), done)
 }
-fn usage(params: &Value) -> Vec<TypedItemFact> {
-    let Some(turn) = params["turnId"].as_str() else {
-        return vec![];
-    };
-    let total = params.pointer("/tokenUsage/total").unwrap_or(&Value::Null);
-    [
-        ("inputTokens", UsageMetric::InputTokens),
-        ("outputTokens", UsageMetric::OutputTokens),
-        ("reasoningOutputTokens", UsageMetric::ReasoningTokens),
-        ("cachedInputTokens", UsageMetric::CacheReadTokens),
-        ("cacheWriteInputTokens", UsageMetric::CacheWriteTokens),
-    ]
-    .into_iter()
-    .flat_map(|(key, metric)| {
-        let Some(value) = total[key].as_u64() else {
-            return vec![];
-        };
-        facts(
-            &format!("{turn}/{key}"),
-            ItemFamily::SessionNote,
-            DraftItemBody::Session(SessionBody::Usage {
-                reading: UsageReading {
-                    metric,
-                    scope: UsageScope::Session,
-                    amount: UsageAmount::Count {
-                        value: value.into(),
-                        capacity: None,
-                    },
-                },
-            }),
-            false,
-        )
-    })
-    .collect()
+
+// Only the active turn needs mutable item state. A stable final id suppresses
+// duplicate snapshot/live completions until that turn is sealed.
+const MAX_ITEMS: usize = 4096;
+const MAX_OPEN: usize = 64;
+const MAX_OPEN_BYTES: usize = 8 * 1024 * 1024;
+struct RunningItem {
+    initial: Value,
+    bytes: usize,
+    text: crate::streaming_text::StreamingText,
 }
 #[derive(Default)]
 pub(crate) struct ItemStream {
     completed: std::collections::HashSet<String>,
-    open: HashMap<String, Value>,
+    open: HashMap<String, RunningItem>,
+    open_bytes: usize,
+    usage: Option<(String, u64, Option<u64>)>,
 }
 impl ItemStream {
     pub fn file_changes(&self, id: &str) -> Option<&Value> {
-        self.open.get(id)?.get("changes")
+        self.open.get(id)?.initial.get("changes")
+    }
+    pub fn finish_turn(&mut self, turn: &str) -> Vec<TypedItemFact> {
+        self.open.clear();
+        self.completed.clear();
+        self.open_bytes = 0;
+        let Some((id, value, capacity)) = self.usage.take().filter(|(id, _, _)| id == turn) else {
+            return vec![];
+        };
+        let reading = UsageReading {
+            metric: UsageMetric::ContextUsed,
+            scope: UsageScope::Turn,
+            amount: UsageAmount::Count {
+                value: value.into(),
+                capacity: capacity.map(Into::into),
+            },
+        };
+        facts(
+            &format!("{id}/usage"),
+            ItemFamily::SessionNote,
+            DraftItemBody::Session(SessionBody::Usage { reading }),
+            true,
+        )
     }
     pub fn update(&mut self, item: &Value, done: bool) -> Vec<TypedItemFact> {
-        let Some(id) = item["id"].as_str() else {
+        let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
             return vec![];
         };
         if self.completed.contains(id) {
             return vec![];
         }
-        if done {
-            self.completed.insert(id.into());
-            self.open.remove(id);
-        } else if self.open.insert(id.into(), item.clone()).as_ref() == Some(item) {
+        // Do not keep a second copy of an unbounded native text alongside the accumulator.
+        let mut metadata = if done { Value::Null } else { item.clone() };
+        let mut text = crate::streaming_text::StreamingText::default();
+        if let Some(fields) = metadata.as_object_mut() {
+            for field in ["text", "aggregatedOutput", "summary", "content"] {
+                if let Some(value) = fields.remove(field) {
+                    if let Some(piece) = value.as_str() {
+                        text.append(piece, field == "aggregatedOutput");
+                    }
+                    for piece in value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        text.append(piece, false)
+                    }
+                }
+            }
+        }
+        if !done
+            && self
+                .open
+                .get(id)
+                .is_some_and(|old| old.initial == metadata && old.text == text)
+        {
             return vec![];
+        }
+        if let Some(old) = self.open.remove(id) {
+            self.open_bytes -= old.bytes
+        }
+        if done {
+            if self.completed.len() < MAX_ITEMS && id.len() <= 1024 {
+                self.completed.insert(id.into());
+            }
+        } else {
+            let bytes = metadata.to_string().len();
+            if self.open.len() < MAX_OPEN && self.open_bytes.saturating_add(bytes) <= MAX_OPEN_BYTES
+            {
+                self.open_bytes += bytes;
+                self.open.insert(
+                    id.into(),
+                    RunningItem {
+                        initial: metadata,
+                        bytes,
+                        text,
+                    },
+                );
+            }
         }
         project(item, done)
     }
@@ -334,33 +378,83 @@ impl ItemStream {
             "item/started" | "item/completed" => {
                 self.update(&params["item"], method == "item/completed")
             }
-            "thread/tokenUsage/updated" => usage(params),
+            "thread/tokenUsage/updated" => {
+                if let (Some(turn), Some(used)) = (
+                    params["turnId"].as_str(),
+                    params
+                        .pointer("/tokenUsage/last/totalTokens")
+                        .and_then(Value::as_u64),
+                ) {
+                    self.usage = Some((
+                        turn.into(),
+                        used,
+                        params
+                            .pointer("/tokenUsage/modelContextWindow")
+                            .and_then(Value::as_u64),
+                    ));
+                }
+                vec![]
+            }
             "turn/plan/updated" => self.update(
                 &json!({"type":"plan","id":params["turnId"],"plan":params["plan"]}),
                 false,
             ),
-            "item/commandExecution/outputDelta" | "item/agentMessage/delta" => {
-                let Some(entry) = params["itemId"]
-                    .as_str()
-                    .and_then(|id| self.open.get_mut(id))
-                else {
-                    return vec![];
-                };
-                let key = if method == "item/agentMessage/delta" {
-                    "text"
-                } else {
-                    "aggregatedOutput"
-                };
-                let mut text = entry[key].take().as_str().unwrap_or_default().to_owned();
-                text.push_str(params["delta"].as_str().unwrap_or_default());
-                entry[key] = Value::String(text);
-                project(entry, false)
-            }
+            "item/commandExecution/outputDelta"
+            | "item/fileChange/outputDelta"
+            | "item/agentMessage/delta"
+            | "item/plan/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/reasoning/textDelta" => self.delta(method, params),
             _ => vec![],
         }
     }
+    fn delta(&mut self, method: &str, params: &Value) -> Vec<TypedItemFact> {
+        let (Some(id), Some(piece)) = (params["itemId"].as_str(), params["delta"].as_str()) else {
+            return vec![];
+        };
+        let Some(item) = self.open.get_mut(id) else {
+            return vec![];
+        };
+        let output = method.ends_with("/outputDelta");
+        item.text.append(piece, output);
+        let Some(text) = item.text.snapshot() else {
+            return vec![];
+        };
+        let (family, body) = match method {
+            "item/agentMessage/delta" => {
+                (ItemFamily::AgentMessage, AssistantBody::Message { text })
+            }
+            "item/plan/delta" => (
+                ItemFamily::Plan,
+                AssistantBody::Plan {
+                    entries: vec![PlanEntry {
+                        text: text.text().to_owned(),
+                        state: PlanEntryState::InProgress,
+                        priority: None,
+                    }],
+                },
+            ),
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                (ItemFamily::AgentThought, AssistantBody::Thinking { text })
+            }
+            _ => {
+                let kind = item
+                    .initial
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let AssistantBody::ToolCall { mut call } = tool(kind, &item.initial, false) else {
+                    return vec![];
+                };
+                call.state = ToolState::Running {
+                    output_so_far: Some(text),
+                };
+                (ItemFamily::ToolCall, AssistantBody::ToolCall { call })
+            }
+        };
+        facts(id, family, DraftItemBody::Assistant(body), false)
+    }
 }
-
 #[cfg(test)]
-#[path = "items_test.rs"]
+#[path = "item_projection_test.rs"]
 mod tests;

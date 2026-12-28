@@ -29,15 +29,9 @@ fn declared_moves_equal_the_complete_reducer_tables() {
     )
     .unwrap();
     check_state_machine_transitions::<PendingServerRequestMachine>(
-        [
-            R::Pending,
-            R::Answered,
-            R::RefusalDispatched,
-            R::ResolvedElsewhere,
-            R::Unattributable,
-        ]
-        .into_iter()
-        .flat_map(|s| [Q::Answer, Q::Refuse, Q::Other, Q::Mismatch].map(|e| (s, e))),
+        [R::Open, R::Decided, R::Closed]
+            .into_iter()
+            .flat_map(|s| [Q::Decide, Q::Close].map(|e| (s, e))),
     )
     .unwrap();
     check_state_machine_transitions::<PairedClientTurnMachine>(
@@ -95,11 +89,41 @@ impl Model {
         }
     }
 }
+fn advance_request(slot: &mut RequestState, event: RequestEvent) -> bool {
+    if let Ok((next, _)) = PendingServerRequestMachine::transition(slot, event) {
+        *slot = next;
+        true
+    } else {
+        false
+    }
+}
 fn id(n: u64) -> Uuid {
     Uuid::from_u128(0x01900000000070008000000000000000 | u128::from(n))
 }
-#[hegel::test(test_cases = 300)]
-fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
+#[derive(Debug, Default)]
+struct ReducerReach {
+    histories: usize,
+    steps: usize,
+    opens: usize,
+    prompts: usize,
+    steers: usize,
+    stops: usize,
+    new_requests: usize,
+    decisions: usize,
+    resolutions: usize,
+    reconnects: usize,
+}
+
+#[test]
+fn ledger_and_reducers_match_model_under_repeated_moves() {
+    let mut reach = ReducerReach::default();
+    hegel::Hegel::new(|case| exercise_reducers(&case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(300))
+        .run();
+    eprintln!("Reducer transitions {reach:?}");
+}
+
+fn exercise_reducers(case: &hegel::TestCase, reach: &mut ReducerReach) {
     let mut model = Model::default();
     let mut ledger = RunLedger::<u64>::default();
     let run = TransportRun {
@@ -127,6 +151,7 @@ fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
             Action::Open if ledger.session_of(run).is_none() => {
                 ledger.open_run(run, "fixture".into());
                 assert!(ledger.activate_run(run));
+                reach.opens += 1;
             }
             Action::Prompt | Action::Steer => {
                 let fresh = matches!(action, Action::Prompt);
@@ -160,7 +185,10 @@ fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
                 {
                     sent.push(frame);
                     if fresh {
-                        assert!(turn.advance(TurnEvent::Ours))
+                        assert!(turn.advance(TurnEvent::Ours));
+                        reach.prompts += 1;
+                    } else {
+                        reach.steers += 1;
                     }
                     assert!(matches!(
                         ledger.check_hand_over(&auth),
@@ -177,23 +205,37 @@ fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
                             turn: current,
                         },
                     );
-                    turn.advance(TurnEvent::End);
+                    assert!(turn.advance(TurnEvent::End));
+                    reach.stops += 1;
                 }
                 for slot in requests.values_mut() {
                     let slot: &mut RequestState = slot;
-                    slot.advance(RequestEvent::Refuse);
+                    let _closed = advance_request(slot, RequestEvent::Close);
                 }
             }
             Action::Request(id) if turn == TurnState::RouterTurn => {
-                requests.entry(id).or_insert(RequestState::Pending);
+                requests.entry(id).or_insert_with(|| {
+                    reach.new_requests += 1;
+                    RequestState::Open
+                });
             }
             Action::Answer(id) | Action::Resolve(id) => {
                 if let Some(slot) = requests.get_mut(&id) {
-                    slot.advance(if matches!(action, Action::Answer(_)) {
-                        RequestEvent::Answer
-                    } else {
-                        RequestEvent::Other
-                    });
+                    let changed = advance_request(
+                        slot,
+                        if matches!(action, Action::Answer(_)) {
+                            RequestEvent::Decide
+                        } else {
+                            RequestEvent::Close
+                        },
+                    );
+                    if changed {
+                        if matches!(action, Action::Answer(_)) {
+                            reach.decisions += 1;
+                        } else {
+                            reach.resolutions += 1;
+                        }
+                    }
                 }
             }
             Action::Reconnect if ledger.session_of(run).is_some() => {
@@ -205,6 +247,7 @@ fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
                 ] {
                     assert!(link.advance(event))
                 }
+                reach.reconnects += 1;
             }
             Action::Open | Action::Request(_) | Action::Reconnect => {}
         }
@@ -216,9 +259,11 @@ fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
         assert_eq!(
             requests
                 .iter()
-                .filter_map(|(id, state)| (*state == RequestState::Pending).then_some(*id))
+                .filter_map(|(id, state)| (*state == RequestState::Open).then_some(*id))
                 .collect::<std::collections::BTreeSet<_>>(),
             model.pending
         );
+        reach.steps += 1;
     }
+    reach.histories += 1;
 }

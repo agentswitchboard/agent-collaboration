@@ -92,6 +92,10 @@ impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> OwnerApprovalB
         *slot = Some(scope);
     }
 
+    pub fn active_context(&self, session: &str) -> Option<ActiveApprovalContext<P>> {
+        self.active.lock().ok()?.get(session).cloned()
+    }
+
     pub fn approval_custody(&self) -> Option<S> {
         self.approval_custody
             .lock()

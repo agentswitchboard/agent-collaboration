@@ -2,7 +2,7 @@
 use super::{Failure, HarnessRequestPayloads, History, Value, Work, json};
 use crate::{
     live_session::Reader,
-    machines::{TurnEvent, TurnState},
+    session_machines::{TurnEvent, TurnState},
     work_frame::InputKind,
 };
 use switchboard_harness_contracts::{
@@ -16,30 +16,16 @@ pub(crate) struct PendingPrompt {
     client_id: String,
     auth: DispatchAuthorization,
     reply: ReservedWorkReply,
-    steer: Option<(DispatchAuthorization, ReservedWorkReply)>,
     pub response: String,
 }
 
 impl PendingPrompt {
     fn settle(self, outcome: WireOutcome<PromptCompletion>) {
-        let result = if let Some((auth, _reserved)) = self.steer {
-            let credit = if matches!(outcome, WireOutcome::Confirmed(_)) {
-                WireOutcome::Confirmed(())
-            } else {
-                WireOutcome::Unknown
-            };
-            DispatchResult::InputsFinished {
-                primary: self.auth,
-                outcome,
-                credited: vec![(auth, credit)],
-            }
-        } else {
-            DispatchResult::PromptFinished {
+        self.reply
+            .send(WorkReply::Dispatch(DispatchResult::PromptFinished {
                 authorization: self.auth,
                 outcome,
-            }
-        };
-        self.reply.send(WorkReply::Dispatch(result))
+            }))
     }
 }
 
@@ -64,6 +50,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             })
             .and_then(|row| row["turnId"].as_str());
         if let Some(id) = id {
+            self.materialized = true;
             self.native = Some(id.to_owned());
             self.turn.advance(TurnEvent::Ours);
         } else {
@@ -105,9 +92,15 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         let thread = self.held.session.0.clone();
         let link = &mut self.held.connection;
         match work {
-            Work::Unsubscribe => self.unsubscribe().await,
             Work::Interrupt(turn) => {
-                if self.prompt.as_ref().is_some_and(|p| p.turn == turn)
+                if (self.prompt.as_ref().is_some_and(|p| p.turn == turn)
+                    || (self.turn == TurnState::PairedClientTurn
+                        && self
+                            .observed_lease
+                            .matches(switchboard_harness_contracts::ExactTurn {
+                                run: self.run,
+                                turn,
+                            })))
                     && let Some(id) = &self.native
                 {
                     match link
@@ -139,10 +132,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     auth,
                     client_id: client_id.clone(),
                     reply,
-                    steer: None,
                     response: String::new(),
                 });
-                self.materialized = true;
                 match link
                     .request::<TurnStartParams>(
                         json!({"threadId":thread,"input":input,"clientUserMessageId":client_id}),
@@ -156,6 +147,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                             .as_str()
                             .filter(|id| !id.is_empty())
                             .ok_or(Failure::Invalid)?;
+                        self.materialized = true;
                         self.native = Some(native.into());
                         self.turn.advance(TurnEvent::Ours);
                     }
@@ -185,11 +177,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     reply.send(WorkReply::Dispatch(result));
                     return Ok(());
                 };
-                let Some(primary) = self
-                    .prompt
-                    .as_mut()
-                    .filter(|p| p.turn == turn && p.steer.is_none())
-                else {
+                if self.prompt.as_ref().is_none_or(|p| p.turn != turn) {
                     reply.send(WorkReply::Dispatch(DispatchResult::SteerFinished {
                         authorization: auth,
                         outcome: WireOutcome::Refused,
@@ -206,7 +194,10 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     Ok(value)
                         if value.get("turnId").and_then(Value::as_str) == Some(target.as_str()) =>
                     {
-                        primary.steer = Some((auth, reply))
+                        reply.send(WorkReply::Dispatch(DispatchResult::SteerFinished {
+                            authorization: auth,
+                            outcome: WireOutcome::Confirmed(()),
+                        }))
                     }
                     Err(Failure::Refused(-32600, _)) => {
                         reply.send(WorkReply::Dispatch(DispatchResult::SteerFinished {

@@ -27,6 +27,8 @@ impl CreationClaim for EmptyClaim {
     fn settle(self: Box<Self>, _: &HarnessSessionId) {}
 }
 pub struct CodexServer {
+    /// Stable for the lifetime of one child, including every replacement socket.
+    pub epoch: Uuid,
     pub socket_path: PathBuf,
     pub liveness: Arc<dyn AppServerLiveness>,
     pub claim: Option<Box<dyn CreationClaim>>,

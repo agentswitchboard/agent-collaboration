@@ -1,7 +1,8 @@
 //! A socket per connection. Each scenario drives both ends by messages and clock registrations.
-use super::fixture::{Events, id, receipt, scoped_provider};
+use super::fixture::{Events, id, receipt, routed_provider};
 use codex_app_server_harness::{
-    ByteStream, CodexApprovalHarness, CodexScope, ConnectFuture, SocketConnector,
+    ByteStream, CodexApprovalHarness, CodexScope, CodexServer, CodexServerLookup,
+    CodexServerRequest, ConnectFuture, CreationClaim, EmptyClaim, LookupFuture, SocketConnector,
 };
 use futures_util::{SinkExt, StreamExt};
 use provider_session_machines::harness_lifecycle::{SessionHarnessPayloads, SessionLifecycleFact};
@@ -21,6 +22,30 @@ use tokio::{
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::task::TaskTracker;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+#[derive(Default)]
+struct ServerRoute {
+    epoch: AtomicU64,
+    address: AtomicU64,
+}
+impl CodexServerLookup for ServerRoute {
+    fn server_for(&self, request: CodexServerRequest) -> LookupFuture<'_> {
+        Box::pin(async move {
+            let claim: Option<Box<dyn CreationClaim>> = match request {
+                CodexServerRequest::Existing(_) => None,
+                CodexServerRequest::New { .. } | CodexServerRequest::Fork { .. } => {
+                    Some(Box::new(EmptyClaim))
+                }
+            };
+            Ok(CodexServer {
+                epoch: id(500 + self.epoch.load(Ordering::Acquire)),
+                socket_path: self.address.load(Ordering::Acquire).to_string().into(),
+                claim,
+                liveness: Arc::new(Events),
+            })
+        })
+    }
+}
 struct Sockets(mpsc::UnboundedSender<DuplexStream>);
 impl SocketConnector for Sockets {
     fn connect<'a>(&'a self, _: &'a Path) -> ConnectFuture<'a> {
@@ -42,6 +67,7 @@ impl EventPort<SessionLifecycleFact> for Observations {
     }
 }
 struct Custody {
+    harness: std::sync::Weak<CodexApprovalHarness>,
     admitted: mpsc::UnboundedSender<ApprovalAsk>,
     ended: mpsc::UnboundedSender<MacWaitEnded>,
 }
@@ -50,11 +76,26 @@ impl ApprovalCustodyPort for Custody {
         self.admitted.send(ask).unwrap()
     }
     fn wait_ended(&self, end: MacWaitEnded) {
-        let _sent = self.ended.send(end);
+        let (wait, cause) = end.into_parts();
+        if let Some(harness) = self.harness.upgrade() {
+            let (_, builder, _) = approval_value_builders();
+            harness.revoke_wait_binding(builder.revoke_wait_binding(wait.clone()));
+        }
+        let _sent = self
+            .ended
+            .send(approval_value_builders().0.wait_ended(wait, cause));
     }
-    fn reply_handle_unavailable(&self, _: ReplyHandleUnavailable) {}
+    fn reply_handle_unavailable(&self, unavailable: ReplyHandleUnavailable) {
+        if let Some(harness) = self.harness.upgrade() {
+            let (_, builder, _) = approval_value_builders();
+            harness.revoke_wait_binding(
+                builder.revoke_wait_binding(unavailable.into_waiting_request()),
+            );
+        }
+    }
 }
 pub struct Rig {
+    route: Arc<ServerRoute>,
     pub binding: Box<dyn OwnerHarnessBinding<SessionHarnessPayloads<()>>>,
     pub clock: Arc<ManualClock>,
     links: mpsc::UnboundedReceiver<DuplexStream>,
@@ -111,6 +152,12 @@ pub fn turn() -> TurnId {
 }
 pub struct Peer(WebSocketStream<DuplexStream>);
 impl Peer {
+    pub async fn cut_during_reply(mut self) {
+        use tokio::io::AsyncReadExt;
+        let first = self.0.get_mut().read_u8().await.unwrap();
+        assert_eq!(first, 0x81, "text frame started");
+        // Discard the rest before the 512-byte transport can flush the response.
+    }
     pub async fn send(&mut self, frame: Value) {
         self.0
             .send(Message::Text(frame.to_string().into()))
@@ -157,6 +204,9 @@ impl Peer {
 }
 impl Rig {
     pub fn new() -> Self {
+        Self::with_connector(None)
+    }
+    pub fn with_connector(transport: Option<Arc<dyn SocketConnector>>) -> Self {
         let (tx, links) = mpsc::unbounded_channel();
         let (admit, admitted) = mpsc::unbounded_channel();
         let (end, ended) = mpsc::unbounded_channel();
@@ -166,6 +216,7 @@ impl Rig {
             owner: owner().incarnation,
             harness: harness.clone(),
             custody: Arc::new(Custody {
+                harness: Arc::downgrade(&harness),
                 admitted: admit,
                 ended: end,
             }),
@@ -173,9 +224,10 @@ impl Rig {
         };
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let tasks = TaskTracker::new();
-        let provider = scoped_provider(
-            Arc::new(Sockets(tx)),
-            Default::default(),
+        let route = Arc::new(ServerRoute::default());
+        let provider = routed_provider(
+            transport.unwrap_or_else(|| Arc::new(Sockets(tx))),
+            route.clone(),
             clock.clone(),
             tasks.clone(),
             Some(scope),
@@ -184,6 +236,7 @@ impl Rig {
         let (_, observations) = mpsc::unbounded_channel();
         Self {
             binding,
+            route,
             clock,
             links,
             observations,
@@ -235,17 +288,30 @@ impl Rig {
         peer.read("initialized").await;
         peer
     }
+    pub fn restart(&self) {
+        self.route.epoch.fetch_add(1, Ordering::Release);
+    }
+    pub fn migrate(&self) {
+        self.route.address.fetch_add(1, Ordering::Release);
+    }
     pub async fn reconnect(&mut self) -> Peer {
+        self.advance_reconnect().await;
+        let mut peer = self.accept().await;
+        peer.resume().await;
+        peer
+    }
+    pub async fn advance_reconnect(&self) {
         let step = Duration::from_millis(100);
         self.clock
             .not_due_check_now(self.clock.monotonic_now().after(step))
             .await;
         self.clock.advance(step).unwrap();
-        let mut peer = self.accept().await;
-        peer.resume().await;
-        peer
     }
     pub async fn activate(&mut self, peer: &mut Peer, setup: ActivationSetup) {
+        self.activate_binding(setup);
+        peer.answer("account/read", json!({"account":null})).await;
+    }
+    pub fn activate_binding(&mut self, setup: ActivationSetup) {
         let events = self.events();
         self.binding
             .activate(
@@ -258,7 +324,46 @@ impl Rig {
                 Box::pin(std::future::pending()),
             )
             .unwrap();
-        peer.answer("account/read", json!({"account":null})).await;
+    }
+    pub fn observe_turn(&mut self) {
+        self.binding.set_scope(TurnMembership::ObservedEligible {
+            run: generation(),
+            turn: turn(),
+        });
+        self.lease = Some(
+            self.binding
+                .install_approval_lease_for_observed_turn(
+                    ExactTurn {
+                        run: TransportRun {
+                            incarnation: owner().incarnation,
+                            generation: generation(),
+                        },
+                        turn: turn(),
+                    },
+                    (),
+                )
+                .unwrap(),
+        );
+    }
+    pub async fn load_running(&mut self) -> Peer {
+        let opened = self.open(true);
+        let mut peer = self.accept().await;
+        peer.resume().await;
+        peer.history(vec![active()], vec![]).await;
+        let OpeningFact::Restored { run, .. } = opened.await.unwrap() else {
+            panic!("no restore")
+        };
+        self.activate(&mut peer, ActivationSetup::Restored(run))
+            .await;
+        assert!(matches!(
+            self.observations.recv().await,
+            Some(LifecycleFact::ObservedActivity {
+                activity: ObservedRunActivity::Running,
+                ..
+            })
+        ));
+        self.observe_turn();
+        peer
     }
     pub async fn create(&mut self) -> Peer {
         let opened = self.open(false);
@@ -330,6 +435,18 @@ impl Rig {
         );
         received
     }
+    pub fn assert_fenced(&self, wait: WaitingRequestId) {
+        let (_, builder, _) = approval_value_builders();
+        let reply =
+            ReplyKind::LocalRefusal(switchboard_approval_ports::LocalApprovalRefusal::NoRoom);
+        let outcome = self
+            .harness
+            .submit_started_reply(builder.started_reply_submission(wait, reply));
+        assert_eq!(
+            outcome.kind(),
+            ReplySubmissionKind::SlotGoneBeforeSubmission
+        );
+    }
     pub fn approve(&self, wait: WaitingRequestId) {
         use approval_request_protocol::{DecidedBy, HolderEnding, OfferedOptionId};
         let (_, builder, _) = approval_value_builders();
@@ -343,7 +460,10 @@ impl Rig {
         });
         let result = self
             .harness
-            .submit_started_reply(builder.started_reply_submission(wait, kind));
+            .submit_started_reply(builder.started_reply_submission(wait.clone(), kind));
+        // WriteFinished releases the responder even on successful handover.
+        self.harness
+            .revoke_wait_binding(builder.revoke_wait_binding(wait));
         assert_eq!(
             result.kind(),
             ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)

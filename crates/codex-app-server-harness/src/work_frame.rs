@@ -5,7 +5,6 @@ use switchboard_harness_contracts::{
 };
 
 pub(crate) enum Work {
-    Unsubscribe,
     Input {
         auth: DispatchAuthorization,
         turn: TurnId,

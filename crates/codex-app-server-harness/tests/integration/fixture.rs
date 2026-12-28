@@ -113,6 +113,7 @@ impl CodexServerLookup for Endpoint {
         };
         Box::pin(async move {
             Ok(CodexServer {
+                epoch: id(11),
                 socket_path: self.0.clone(),
                 liveness: Arc::new(Events),
                 claim,
@@ -147,10 +148,19 @@ pub fn scoped_provider(
     tasks: TaskTracker,
     scope: Option<codex_app_server_harness::CodexScope>,
 ) -> Provider {
+    routed_provider(connector, Arc::new(Endpoint(socket)), clock, tasks, scope)
+}
+pub fn routed_provider(
+    connector: Arc<dyn SocketConnector>,
+    lookup: Arc<dyn CodexServerLookup>,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+    tasks: TaskTracker,
+    scope: Option<codex_app_server_harness::CodexScope>,
+) -> Provider {
     let next = AtomicU64::new(20);
     Provider::new(
         ConnectionInputs {
-            lookup: Arc::new(Endpoint(socket)),
+            lookup,
             connector,
             clock,
             next_id: Arc::new(move || id(next.fetch_add(1, Ordering::Relaxed))),
