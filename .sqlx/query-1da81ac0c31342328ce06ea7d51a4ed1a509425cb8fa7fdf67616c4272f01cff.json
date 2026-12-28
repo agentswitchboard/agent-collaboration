@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM rex_pane_bindings\nWHERE binding_id IN (\n    SELECT binding_id\n    FROM rex_pane_bindings\n    WHERE binding_id != ?\n    ORDER BY updated_at DESC, binding_id DESC\n    LIMIT -1 OFFSET ?\n)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1da81ac0c31342328ce06ea7d51a4ed1a509425cb8fa7fdf67616c4272f01cff"
+}

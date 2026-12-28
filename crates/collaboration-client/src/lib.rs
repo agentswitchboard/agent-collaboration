@@ -20,11 +20,13 @@ pub mod interactive_session_token;
 pub mod mcp_stdio_bridge;
 mod provider_conversations;
 pub mod re2_schema_patterns;
+mod rex_pane_announcement;
 pub use acp_conversation::{codex_session_new_params, prepare_codex_session_new};
 pub use collaboration_access::{
     CollaborationAccess, LocalCodexCreateFuture, LocalCollaboration, LocalFuture,
 };
 pub use provider_conversations::ProviderConversations;
+pub use rex_pane_announcement::RexPaneOfChat;
 mod operation_error;
 pub use collaboration_client::{ClientError, CollaborationClient, RouterIdentity};
 pub use collaboration_protocol::EndpointInventory;

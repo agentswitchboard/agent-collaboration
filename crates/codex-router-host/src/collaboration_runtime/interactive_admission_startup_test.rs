@@ -323,7 +323,7 @@ async fn header_free_wake_list(runtime: &CollaborationRuntime, caller: &str) -> 
 
 /// Moves the one clock to each later flush mark until Central answers the direct message
 /// `request_id`, as custody's outbox flush does. Only the injected clock moves.
-async fn until_central_answers(
+pub(super) async fn until_central_answers(
     client: &CollaborationClient,
     clock: &ManualClock,
     caller: &str,

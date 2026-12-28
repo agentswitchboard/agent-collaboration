@@ -57,6 +57,9 @@ pub enum OperatorRequest {
         rex_server: String,
         rex_block: String,
     },
+    /// List the chats that run in Rex, whether a waiting message can reach each, and how the last
+    /// try ended. Not a lifecycle mutation.
+    RexPanes,
     /// Admit a directly opened interactive chat. A new chat first requests the Mac
     /// owner's approval. With the approved id it registers with Central and receives
     /// a persistent Hop 1 bearer token.
@@ -196,6 +199,46 @@ pub struct HostTerminalResponse {
     /// The proof, on a successful `IssueLocalOwnerProof` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_owner_proof: Option<Box<IssuedLocalOwnerProof>>,
+    /// The chats in Rex, on a successful `RexPanes` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rex_panes: Option<Box<RexPanesReport>>,
+}
+
+/// What this Router run knows of the chats in Rex.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct RexPanesReport {
+    /// `rex_fallback.enabled` in settings.jsonc. While it is off, no line is sent.
+    pub enabled: bool,
+    pub chats: Vec<RexChatReport>,
+    /// Chats beyond the most that one answer holds.
+    #[serde(default)]
+    pub omitted: usize,
+}
+
+/// One chat in Rex.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct RexChatReport {
+    pub session_id: String,
+    pub pane: RexPaneReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_try: Option<RexTryReport>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RexPaneReport {
+    Bound,
+    NotBound { reason: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct RexTryReport {
+    /// RFC 3339, UTC.
+    pub at: String,
+    pub outcome: String,
 }
 
 impl HostTerminalResponse {
@@ -228,7 +271,21 @@ impl HostTerminalResponse {
             pending_session_admission: None,
             session_approval: None,
             local_owner_proof: None,
+            rex_panes: None,
         }
+    }
+
+    /// Attaches the chats in Rex that a `RexPanes` listed.
+    #[must_use]
+    pub fn with_rex_panes(mut self, panes: RexPanesReport) -> Self {
+        self.rex_panes = Some(Box::new(panes));
+        self
+    }
+
+    /// The chats in Rex that a `RexPanes` listed.
+    #[must_use]
+    pub fn rex_panes(&self) -> Option<&RexPanesReport> {
+        self.rex_panes.as_deref()
     }
 
     /// Attaches the proof a successful `IssueLocalOwnerProof` issued.
@@ -343,6 +400,7 @@ impl OperatorFrame {
             pending_session_admission: None,
             session_approval: None,
             local_owner_proof: None,
+            rex_panes: None,
         })
     }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM rex_pane_bindings\nWHERE agent_session_id = (\n    SELECT agent_session_id FROM session_credentials WHERE central_session_id = ?\n)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "86c50654cb3bbe8f1e682c42d7bc9ca395576e968fd1d4b042ec17994c9137e2"
+}

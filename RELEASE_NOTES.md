@@ -1,5 +1,21 @@
 # Release Notes
 
+## 0.1.274
+
+**Before you install**
+
+- **Keep a copy of `credentials.sqlite`** from the Router's folder. This version adds a table to it, and an older Router does not open the file any more. Going back needs that copy; chats that you admit after it was made are not in it.
+- **If your settings already have `rex_fallback.enabled`,** the Router starts to use it now. Until this version it had no effect.
+
+**Messages in chats that run in Rex**
+
+- When a message or an approval waits for a chat in a Rex terminal and no other way reaches it, the Router types one line into the chat's pane, and the chat reads its inbox. It works for Claude, Codex, Antigravity and Cursor, also in a pane that you do not look at. It is off unless you switch it on.
+- **Only into a chat that rests.** While a program works, nothing is typed; the message is told when the turn has ended. After `/clear` or `/resume` in Claude, a line for the earlier chat is not typed into the new one.
+- **What you have half written is never touched.** The Router looks at the input line in every pane right before. Text of yours, an open question, a menu, a shell or a screen that it does not know: then it types nothing. In the last tenth of a second a key can still slip in between; Rex cannot prevent that.
+- The Router remembers a chat's pane over its own restart and over an update of the program. The pane comes back by itself when the chat runs an `agent-collaboration` command.
+- `codex-router session admit` says whether the chat's pane is known, and why not. `codex-router doctor` lists the chats in Rex with the last try.
+- It needs Rex 1.0.2 or later.
+
 ## 0.1.273
 
 **For the terminal client**

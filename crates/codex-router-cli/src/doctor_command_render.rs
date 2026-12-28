@@ -4,8 +4,9 @@ use std::io::Write;
 
 use super::{
     AgentSkillDoctorReport, EnrollmentDoctorReport, HostDoctorReport, LocalDoctorReport,
-    ProviderBinaryReport, ProviderVersionStatus, SettingsStatus,
+    ProviderBinaryReport, ProviderVersionStatus, RexDoctorReport, SettingsStatus,
 };
+use codex_router_host::RexPaneReport;
 use switchboard_agent_skill::SkillState;
 
 pub(super) fn write_text_report(
@@ -127,7 +128,44 @@ pub(super) fn write_text_report(
         }
         write_provider_version(stdout, provider)?;
     }
+    write_rex_chats(stdout, &report.rex)?;
     write_agent_skills(stdout, &report.agent_skills)
+}
+
+/// Every chat in Rex: whether a waiting message can reach it, and how the last try ended.
+fn write_rex_chats(stdout: &mut impl Write, rex: &RexDoctorReport) -> std::io::Result<()> {
+    let panes = match rex {
+        RexDoctorReport::Listed(panes) => panes,
+        RexDoctorReport::Unknown { message } => {
+            return writeln!(stdout, "rex: unknown ({message})");
+        }
+    };
+    let setting = "rex_fallback.enabled in settings.jsonc";
+    match (panes.enabled, panes.chats.is_empty()) {
+        (true, true) => return writeln!(stdout, "rex: messages on, no chats seen"),
+        (false, true) => return writeln!(stdout, "rex: messages off ({setting}), no chats seen"),
+        (true, false) => writeln!(stdout, "rex: messages on")?,
+        (false, false) => writeln!(
+            stdout,
+            "rex: messages off ({setting}), so no message reaches these chats"
+        )?,
+    }
+    for chat in &panes.chats {
+        match &chat.pane {
+            RexPaneReport::Bound => write!(stdout, "  {}: bound", chat.session_id)?,
+            RexPaneReport::NotBound { reason } => {
+                write!(stdout, "  {}: not bound, {reason}", chat.session_id)?;
+            }
+        }
+        match &chat.last_try {
+            Some(tried) => writeln!(stdout, "; last try {}: {}", tried.at, tried.outcome)?,
+            None => writeln!(stdout, "; no message waited yet")?,
+        }
+    }
+    if panes.omitted > 0 {
+        writeln!(stdout, "  and {} more", panes.omitted)?;
+    }
+    Ok(())
 }
 
 fn write_agent_skills(

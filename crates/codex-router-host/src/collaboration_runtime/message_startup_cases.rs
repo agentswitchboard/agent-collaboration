@@ -42,6 +42,10 @@ mod admitted_chat_mcp_startup;
 #[path = "interactive_admission_cli_startup_test.rs"]
 mod interactive_admission_cli_startup;
 
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "rex_pane_journey_test.rs"]
+mod rex_pane_journey;
+
 fn private_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("isolated Host root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))

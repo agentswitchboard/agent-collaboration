@@ -1,0 +1,4 @@
+{
+ "content": "  word28 word29\r\n  word30 word31\r\n  word32 word33\r\n  word34 word35\r\n  word36 word37\r\n  word38 word39\r\n\r\n\u001b[0m\u001b[38;5;8m─────────────────────\u001b[0m\r\n\u001b[0m\u001b[1m\u001b[38;5;4m> : Switchboard inbox\u001b[0m\r\n\u001b[0m\u001b[1m\u001b[38;5;4m  updated - run\u001b[0m\r\n\u001b[0m\u001b[1m\u001b[38;5;4m  agent-collaboration\u001b[0m\r\n\u001b[0m\u001b[1m\u001b[38;5;4m  message inbox --json\u001b[0m\r\n\r\n  word0\r\n\r\n\u001b[0m\u001b[38;5;8m────────────────────────\u001b[0m\r\n\u001b[0m\u001b[38;5;12m>\u001b[1C\u001b[0ma\u001b[1Cdraft that is long\r\n  enough to wrap here\r\n\u001b[0m\u001b[38;5;8m────────────────────────\u001b[0m\r\n\u001b[4C\u001b[0m\u001b[2mGemini 4 Neon · high\u001b[0m\u001b[18;22H\u001b[0m",
+ "eof": true
+}
