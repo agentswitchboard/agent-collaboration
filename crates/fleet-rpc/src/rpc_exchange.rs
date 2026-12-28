@@ -74,6 +74,8 @@ impl<'de, Target: Deserialize<'de>, Body: Deserialize<'de>> Deserialize<'de>
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallFailure {
+    /// The current socket cannot decode this request. Nothing was sent.
+    VocabularyTooOld,
     /// The transport can establish that dispatch did not happen.
     NeverReached,
     /// Dispatch was attempted, but the caller does not have a valid reply.

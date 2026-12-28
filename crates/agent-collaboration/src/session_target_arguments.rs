@@ -81,3 +81,28 @@ impl ParsedSessionTarget {
 fn guidance() -> String {
     "--to must be compact SessionRef JSON with endpoint.serviceId, endpoint.endpointId, and sessionId; for example --to '{\"endpoint\":{\"serviceId\":\"00000000-0000-4000-8000-000000000001\",\"endpointId\":\"codex-local\"},\"sessionId\":\"target-session\"}'. nativeThreadId is a lifecycle address, not a SessionRef. Copy .target from sessions list --json.".into()
 }
+
+pub(crate) fn remote_address(
+    machine_id: collaboration_client::protocol::remote_sessions::MachineId,
+    value: &str,
+) -> Result<collaboration_client::protocol::remote_sessions::SessionRef, &'static str> {
+    use collaboration_client::protocol::remote_sessions::SessionRef as Address;
+    let raw = if value.trim_start().starts_with('{') {
+        if let Ok(address) = serde_json::from_str::<Address>(value) {
+            if address.machine_id != machine_id {
+                return Err("target machineId conflicts with --target-machine-id");
+            }
+            return Ok(address);
+        }
+        let nested: SessionRef = serde_json::from_str(value)
+            .map_err(|_| "expected a session ID or compact SessionRef JSON")?;
+        String::from(nested.session_id)
+    } else {
+        value.to_owned()
+    };
+    let session_id = raw.parse().map_err(|_| "invalid remote session ID")?;
+    Ok(Address {
+        machine_id,
+        session_id,
+    })
+}

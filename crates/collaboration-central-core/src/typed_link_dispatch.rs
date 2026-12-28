@@ -227,6 +227,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         Ok(result)
     }
 
+    pub fn recover_session_controls(
+        &self,
+        machine: crate::ValidatedMachineConnection,
+    ) -> Option<LinkCallCompletion> {
+        Some(
+            self.link_call_dispatcher
+                .as_ref()?
+                .recover_session_controls(machine),
+        )
+    }
+
     pub fn recover_approval_endings(
         &self,
         connection: crate::ValidatedMachineConnection,
@@ -415,6 +426,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::RegisterFleetSession(_)
                 | CentralCall::CloseSession(_)
                 | CentralCall::ReopenSession(_)
+                | CentralCall::ControlRemoteSession(_)
                 | CentralCall::ListClosedMachineSessions(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
@@ -565,32 +577,9 @@ pub fn finish_mac_call<R: MacLinkRpc>(
     }
 }
 
-fn person_only_refusal(request: Option<&CentralCall>) -> Option<TypedCentralCallDispatch> {
-    if matches!(
-        request,
-        Some(
-            CentralCall::OrganizationTicketSigningKeys(_)
-                | CentralCall::WorkspaceCollaboration(_)
-                | CentralCall::WorkspaceBot(_)
-                | CentralCall::WorkspaceMembership(_)
-                | CentralCall::WorkspaceJoinRequest(_)
-                | CentralCall::UpdateOrgWorkspaceSettings(_)
-                | CentralCall::PersonSessionApproval(_)
-                | CentralCall::RecordOwnerDecision(_)
-                | CentralCall::AuthorizeSessionReattachment(_)
-                | CentralCall::ListWorkspaceThreads(_)
-                | CentralCall::ListThreadPosts(_)
-                | CentralCall::PostToThread(_)
-                | CentralCall::FetchPersonInbox(_)
-                | CentralCall::SendPersonDirectNudge(_)
-        )
-    ) {
-        return Some(TypedCentralCallDispatch::Reply(
-            DispatchedCentralCall::refused(LinkCallRefusal::NotPermitted),
-        ));
-    }
-    None
-}
+#[path = "person_call_boundary.rs"]
+mod person_call_boundary;
+use person_call_boundary::person_only_refusal;
 #[cfg(test)]
 #[path = "typed_link_dispatch_test.rs"]
 mod tests;

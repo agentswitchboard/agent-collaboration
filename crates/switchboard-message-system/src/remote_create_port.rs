@@ -15,6 +15,12 @@ use tokio::sync::watch;
 /// Host-implemented executor that starts an admitted local ACP session for one
 /// Central-authorized `CallMac(CreateSession)`.
 pub trait RemoteCreateExecutionPort: Send + Sync {
+    fn session_operations(
+        &self,
+    ) -> Option<Arc<dyn crate::remote_session_ops_port::RemoteSessionOpsPort>> {
+        None
+    }
+
     fn execute_create_session(
         &self,
         target: CreateSessionTarget,
@@ -60,7 +66,21 @@ fn dispatch_one_create_call(
     executor: Arc<dyn RemoteCreateExecutionPort>,
 ) {
     let MacCall::CreateSession(envelope) = *call.request else {
-        let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
+        let Some(operations) = executor.session_operations() else {
+            let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
+            return;
+        };
+        let answer = call.answer;
+        tasks.spawn(async move {
+            match operations.execute(*call.request).await {
+                Ok(reply) => {
+                    let _ = answer.answer(reply);
+                }
+                Err(reason) => {
+                    let _ = answer.refuse(reason);
+                }
+            }
+        });
         return;
     };
     let target = envelope.target;

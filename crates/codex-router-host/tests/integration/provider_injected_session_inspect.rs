@@ -298,6 +298,7 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     submit_provider_create(
         &client,
         ConversationCreateRequest {
+            session_kind: None,
             endpoint: endpoint("claude-local"),
             generation: None,
             operation_id: operation_id.clone(),

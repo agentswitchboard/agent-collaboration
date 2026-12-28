@@ -61,6 +61,7 @@ pub(crate) async fn create_provider_conversation(
         (settings.model, settings.mode, settings.effort)
     });
     let input = ConversationCreateInput {
+        session_kind: None,
         work_roots: request
             .work_roots
             .iter()

@@ -38,6 +38,84 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
+    /// The caller has a live proof on its own link. Only its own starts can be controlled.
+    pub async fn control_remote_session(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        caller_id: &CentralSessionId,
+        presented: &fleet_identity_protocol::PresentedSessionSecret,
+        target: &workspace_ids::SessionRef,
+        action: crate::RemoteControlAction,
+        context: &mut Context<'_>,
+    ) -> Result<crate::RemoteControlDecision, SessionServiceError> {
+        use crate::{RemoteControlAction, RemoteControlDecision as Decision};
+        let Ok(live) = self
+            .checked_session(connection, caller_id, presented, None)
+            .await?
+        else {
+            return Ok(Decision::NotAuthorized);
+        };
+        let prior = self
+            .repository
+            .by_address(&target.machine_id, &target.session_id)
+            .await?;
+        let enrollment_end = self.enrollment_end_of(&prior).await?;
+        let effective = prior.read_at(enrollment_end);
+        let Some(session) = effective.session() else {
+            return Ok(Decision::NotFound);
+        };
+        if session.launch.workspace_id != live.launch.workspace_id {
+            return Ok(Decision::CrossWorkspaceDenied);
+        }
+        let authority = SessionCloseAuthority::Session {
+            actor_id: caller_id.clone(),
+        };
+        if !authority.permits(&session.launch.creator) || !self.may_use_workspace(session).await? {
+            return Ok(Decision::NotAuthorized);
+        }
+        if matches!(effective, SessionState::Detached { .. }) {
+            return Ok(Decision::NotFound);
+        }
+        if matches!(effective, SessionState::Ended { .. }) {
+            return Ok(Decision::SessionEnded);
+        }
+        let enrollment_id = session.attachment.enrollment_id.clone();
+        self.confirm_secret(live, context).await?;
+        let event = match action {
+            RemoteControlAction::Close => SessionEvent::Close,
+            RemoteControlAction::Reopen => SessionEvent::Reopen,
+        };
+        let (session_id, closed_at) =
+            match self.apply(prior, event, enrollment_end, context).await? {
+                SessionReceipt::Close(
+                    CloseFleetSessionReply::Closed {
+                        central_session_id,
+                        closed_at,
+                        ..
+                    }
+                    | CloseFleetSessionReply::AlreadyClosed {
+                        central_session_id,
+                        closed_at,
+                        ..
+                    },
+                ) => (central_session_id, Some(closed_at)),
+                SessionReceipt::Reopen(
+                    ReopenFleetSessionReply::Reopened {
+                        central_session_id, ..
+                    }
+                    | ReopenFleetSessionReply::AlreadyOpen {
+                        central_session_id, ..
+                    },
+                ) => (central_session_id, None),
+                _ => return Err(corrupt("actor_machine_sessions.control_receipt").into()),
+            };
+        Ok(Decision::Saved {
+            session_id,
+            enrollment_id,
+            closed_at,
+        })
+    }
+
     async fn control_target(
         &mut self,
         connection: &ValidatedMachineConnection,

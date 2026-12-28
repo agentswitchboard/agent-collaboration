@@ -63,6 +63,7 @@ pub(super) async fn assert_no_wake_proof_or_command(
     {
         let mut store = runtime.provider_store.as_ref().unwrap().lock().await;
         let facts = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Cursor,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

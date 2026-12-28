@@ -519,6 +519,7 @@ impl CacheWarmHistory {
 
     pub fn create_request(&self) -> ConversationCreateRequest {
         ConversationCreateRequest {
+            session_kind: None,
             operation_id: OperationId::generate(),
             endpoint: self.endpoint.clone(),
             generation: None,

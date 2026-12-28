@@ -12,14 +12,13 @@ use collaboration_client::{
     ConversationOperationResult, OperationEffect, operation_failure_from_client_error,
 };
 use collaboration_protocol::{
-    ConversationCloseRequest, ConversationCreateOutcome, ConversationOperationSubmission,
-    ConversationResumeRequest, EndpointInventory, InstallationIdentity, McpEndpoint,
-    NativeInspectParams, NativeInspectResult, NativeInterruptParams, NativeInterruptResult,
-    NativeRenameParams, NativeRenameResult, NativeSessionListParams, NativeSessionListResult,
-    OperationId, ProviderInspectFailure, ProviderSessionInspectRequest,
-    ProviderSessionInspectResult, ProviderSessionListParams, ProviderSessionListResult,
-    ProviderSettingsAcceptRequest, ProviderSettingsFailure, ProviderSettingsResult,
-    ProviderSettingsSetRequest, router_build_warning,
+    ConversationCreateOutcome, ConversationOperationSubmission, ConversationResumeRequest,
+    EndpointInventory, InstallationIdentity, McpEndpoint, NativeInspectParams, NativeInspectResult,
+    NativeInterruptParams, NativeInterruptResult, NativeRenameParams, NativeRenameResult,
+    NativeSessionListParams, NativeSessionListResult, OperationId, ProviderInspectFailure,
+    ProviderSessionInspectRequest, ProviderSessionInspectResult, ProviderSessionListParams,
+    ProviderSessionListResult, ProviderSettingsAcceptRequest, ProviderSettingsFailure,
+    ProviderSettingsResult, ProviderSettingsSetRequest, router_build_warning,
 };
 use collaboration_service::CollaborationApplication;
 use collaboration_service::collaboration_application::API_RESULT_BUDGET;
@@ -57,6 +56,8 @@ mod notice_tools;
 #[path = "mcp_server/provider_observation_schema_test.rs"]
 mod provider_observation_schema_test;
 mod read_connection_pool;
+mod remote_create_tool;
+mod remote_session_tools;
 mod result_converters;
 mod schema_binding;
 mod session_command_tools;

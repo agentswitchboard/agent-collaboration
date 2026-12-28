@@ -321,6 +321,7 @@ pub(super) async fn start_managed_claude(
             .map_err(|err| format!("{err:?}"))?,
     });
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: op_id.clone(),
         endpoint,
         generation: None,

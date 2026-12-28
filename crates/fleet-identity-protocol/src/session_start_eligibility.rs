@@ -8,6 +8,8 @@ named_wire_record! {
     [tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields] {
         RouterOperator {},
         Session { session_id: CentralSessionId, presented: PresentedSessionSecret },
+        SessionOrdinary { session_id: CentralSessionId, presented: PresentedSessionSecret },
+        SessionOrdinaryGrant { grant: SessionCreateGrant, creator: CentralSessionId },
         OwnerGrant { grant: SessionCreateGrant, person_id: PersonId },
         ParentGrant { grant: SessionCreateGrant, parent: CentralSessionId },
     }

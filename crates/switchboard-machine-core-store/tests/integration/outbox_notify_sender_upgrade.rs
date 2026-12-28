@@ -1,4 +1,4 @@
-//! Outbox rows written before `20261227000000_outbox_notify_sender.sql` upgrade cleanly
+//! Outbox rows written before `20261228000000_outbox_notify_sender.sql` upgrade cleanly
 //! with `notify_sender = 1` when read back through the real reader, and new `notify_sender = 0`
 //! rows survive reopen across claiming and expiry.
 #![expect(
@@ -18,7 +18,7 @@ use workspace_model::{
     central_mail::{MessageDelivery, SendMessageRequest},
 };
 
-/// The newest migration shipped before `20261227000000_outbox_notify_sender.sql`.
+/// The newest migration shipped before `20261228000000_outbox_notify_sender.sql`.
 const LAST_RELEASED_MIGRATION: i64 = 20_261_226_000_000;
 const CREATED_AT: i64 = 1_763_380_740_000;
 const FLUSH_AT: i64 = 1_763_380_800_000;

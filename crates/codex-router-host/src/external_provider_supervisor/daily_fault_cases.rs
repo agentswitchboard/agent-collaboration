@@ -411,6 +411,7 @@ pub(super) async fn pinned_parent(
     let saved = record.clone();
     let target = record.target.clone();
     let start = ConversationCreateRequest {
+        session_kind: None,
         operation_id: OperationId::generate(),
         endpoint: target.endpoint.clone(),
         generation: None,

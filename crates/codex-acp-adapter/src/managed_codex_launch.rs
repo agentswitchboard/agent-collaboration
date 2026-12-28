@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 mod tests;
 
 pub struct ManagedCodexLaunch {
+    pub actor_policy: crate::CreateActorPolicy,
     pub backend_path: PathBuf,
     pub generation: CodexGeneration,
     pub retirement: CancellationToken,
@@ -45,8 +46,12 @@ impl ManagedCodexLaunch {
         } else {
             "new"
         };
-        crate::session_creation::validate_create_actors(&params, Some(&self.endpoint.service_id))
-            .map_err(|error| setup_failure(stage, error))?;
+        crate::session_creation::validate_create_actors(
+            &params,
+            Some(&self.endpoint.service_id),
+            self.actor_policy,
+        )
+        .map_err(|error| setup_failure(stage, error))?;
         self.recorder
             .admit_create(&self.operation, &self.generation)
             .await
@@ -83,6 +88,7 @@ impl ManagedCodexLaunch {
         let binding = AcpSessionBinding::create_with_server_settings(
             &mut catalog,
             SessionSetupInputs {
+                actor_policy: self.actor_policy,
                 connection,
                 schemas: self.schemas.clone(),
                 generation: self.generation.clone(),

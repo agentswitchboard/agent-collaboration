@@ -9,6 +9,7 @@ mod assistant_text_projection;
 mod connection_negotiation;
 mod conversation_operation_recorder;
 mod final_reply_selection;
+pub use final_reply_selection::FinalReplySelection;
 mod history_projection;
 mod lazy_codex_session_route;
 mod managed_codex_launch;
@@ -73,7 +74,9 @@ pub use prompt_settlement::{NativeInterruptionState, NativePromptTerminal, Promp
 pub use prompt_turn_observer::{
     CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome,
 };
-pub use session_creation::{AcpSessionBinding, SessionSetupError, SessionSetupInputs};
+pub use session_creation::{
+    AcpSessionBinding, CreateActorPolicy, SessionSetupError, SessionSetupInputs,
+};
 mod session_presence;
 pub use session_presence::CodexSessionPresence;
 pub use tool_progress_projection::{ToolProjectionError, project_tool_progress};

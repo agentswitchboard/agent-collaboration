@@ -111,6 +111,7 @@ impl LocalCollaboration for ApplicationCollaboration {
                 ))?;
             let approver = request.approver.unwrap_or_else(|| created_by.clone());
             let request = ConversationCreateRequest {
+                session_kind: request.session_kind,
                 operation_id: request.operation_id,
                 endpoint: request.endpoint,
                 generation: None,

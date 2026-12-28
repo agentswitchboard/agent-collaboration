@@ -44,6 +44,7 @@ impl MessageUnitPort for MessageFront {
                 } => {
                     if machine_id.is_some_and(|machine| machine != caller.address().machine_id) {
                         return Ok(MessageInboxPage {
+                            resolved_senders: Default::default(),
                             messages: Vec::new(),
                         });
                     }
@@ -51,12 +52,15 @@ impl MessageUnitPort for MessageFront {
                 }
             };
             let handle = self.outbox_and_inbox()?;
-            let messages = handle
+            let (messages, resolved_senders) = handle
                 .read_inbox_selection(caller.clone(), selection)
                 .await
                 .map_err(|error| self.inbox_error(error))?
-                .into_messages();
-            Ok(MessageInboxPage { messages })
+                .into_parts();
+            Ok(MessageInboxPage {
+                messages,
+                resolved_senders,
+            })
         })
     }
 

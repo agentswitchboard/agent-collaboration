@@ -245,6 +245,7 @@ async fn register_and_persist_cursor(
         .await
         .unwrap();
     let launch = ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Cursor,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,

@@ -103,6 +103,7 @@ async fn measure_provider_work(count: i64) -> [usize; 12] {
         workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap(),
     };
     let launch = ProviderRegistrationLaunch {
+        central_grant_origin: false,
         agent_program: StoredHarness::Claude,
         session_kind: StoredSessionKind::Ordinary {},
         creator: ProviderRegistrationCreator::RouterOperator,

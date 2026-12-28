@@ -172,7 +172,7 @@ pub(crate) async fn route_codex_sessions(
                         }
                     } else {None};
                     if create_new && let Some(service) = &local_service
-                        && let Err(failure) = crate::session_creation::validate_create_actors(&params, Some(service)) {
+                        && let Err(failure) = crate::session_creation::validate_create_actors(&params, Some(service), crate::CreateActorPolicy::LocalSessions) {
                         router.output.send(setup_error(id, &failure)).await?;
                         continue;
                     }

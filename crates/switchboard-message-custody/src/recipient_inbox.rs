@@ -1,6 +1,5 @@
 //! The Mac's admission of messages that central offered to a local session.
 
-use central_link_protocol::{DeliveryMessage, DirectOfferBody, DirectOfferMessage, TimeLeft};
 use router_clock::RuntimeClock;
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use switchboard_machine_core_store::{
@@ -23,20 +22,9 @@ use crate::{
 
 pub use crate::inbox_error::InboxCustodyError;
 
-/// A custody offer assembled from a checked central Deliver frame and the local arrival time.
-pub(crate) enum InboxOffer {
-    Direct {
-        message: Box<DirectOfferMessage>,
-        time_left: TimeLeft,
-        arrived_at: Timestamp,
-        target_generation: Option<u64>,
-    },
-    System {
-        message: Box<MessageRecord>,
-        arrived_at: Timestamp,
-        target_generation: Option<u64>,
-    },
-}
+#[path = "inbox_offer.rs"]
+mod inbox_offer;
+use inbox_offer::InboxOffer;
 
 struct OfferLookup {
     directory: Arc<dyn RecipientSessionDirectory>,
@@ -67,113 +55,6 @@ impl OfferLookup {
         self.directory
             .query_until(&self.session.session_id, self.clock.as_ref(), deadline)
             .await
-    }
-}
-
-impl InboxOffer {
-    /// Checks the message and duration pairing on the link boundary.
-    fn from_delivery(
-        delivery: DeliveryMessage,
-        time_left: Option<TimeLeft>,
-        arrived_at: Timestamp,
-        target_generation: Option<u64>,
-    ) -> Result<Self, InboxCustodyError> {
-        match (delivery, time_left) {
-            (DeliveryMessage::Direct(message), Some(time_left)) => Ok(Self::Direct {
-                message: Box::new(message),
-                time_left,
-                arrived_at,
-                target_generation,
-            }),
-            // A board notice carries at least one change, as Central requires of the notices
-            // it writes; an empty one is refused, never kept and told as activity.
-            (DeliveryMessage::System(message), None)
-                if matches!(
-                    &message.body,
-                    MessageBody::Notice { items } if !items.is_empty()
-                ) || matches!(
-                    message.body,
-                    MessageBody::DeliveryOutcome { .. } | MessageBody::Wake { .. }
-                ) =>
-            {
-                Ok(Self::System {
-                    message: Box::new(message),
-                    arrived_at,
-                    target_generation,
-                })
-            }
-            (DeliveryMessage::Direct(_), None) | (DeliveryMessage::System(_), _) => {
-                Err(InboxCustodyError::InvalidOffer)
-            }
-        }
-    }
-
-    fn target_generation(&self) -> Option<u64> {
-        match self {
-            Self::Direct {
-                target_generation, ..
-            }
-            | Self::System {
-                target_generation, ..
-            } => *target_generation,
-        }
-    }
-
-    fn message_id(&self) -> &MessageId {
-        match self {
-            Self::Direct { message, .. } => &message.message_id,
-            Self::System { message, .. } => &message.message_id,
-        }
-    }
-
-    fn target_session(&self) -> &SessionRef {
-        match self {
-            Self::Direct { message, .. } => &message.target,
-            Self::System { message, .. } => &message.target,
-        }
-    }
-
-    fn arrived_at(&self) -> Timestamp {
-        match self {
-            Self::Direct { arrived_at, .. } | Self::System { arrived_at, .. } => *arrived_at,
-        }
-    }
-
-    fn record_to_keep(&self) -> (MessageRecord, Option<TimeLeft>) {
-        match self {
-            Self::Direct {
-                message,
-                time_left,
-                arrived_at,
-                ..
-            } => {
-                let DirectOfferBody::Direct {
-                    body,
-                    delivery,
-                    reply_to,
-                } = &message.body;
-                // The direct wire record has no central timestamps. Its local
-                // inbox record starts at the injected arrival time.
-                (
-                    MessageRecord {
-                        message_id: message.message_id.clone(),
-                        sender: message.sender.clone(),
-                        target: message.target.clone(),
-                        body: MessageBody::Direct {
-                            body: body.clone(),
-                            delivery: *delivery,
-                            reply_to: reply_to.clone(),
-                        },
-                        state: message.state.clone(),
-                        source: message.source.clone(),
-                        created_at: *arrived_at,
-                        updated_at: *arrived_at,
-                    },
-                    Some(*time_left),
-                )
-            }
-            Self::System { message, .. } => ((**message).clone(), None),
-        }
     }
 }
 
@@ -237,12 +118,22 @@ impl RecipientInbox {
         incoming: central_link_client::ValidatedDeliveryOffer,
         arrived_at: Timestamp,
     ) -> Result<InboxOffer, InboxCustodyError> {
+        self.start_delivery(incoming, arrived_at, None)
+    }
+
+    pub(crate) fn start_delivery(
+        &mut self,
+        incoming: central_link_client::ValidatedDeliveryOffer,
+        arrived_at: Timestamp,
+        sender: Option<workspace_model::ResolvedSender>,
+    ) -> Result<InboxOffer, InboxCustodyError> {
         let (message, time_left, target_generation) = incoming.into_parts_with_generation();
         let offer = InboxOffer::from_delivery(
             *message,
             time_left,
             arrived_at,
             target_generation.map(central_link_protocol::AttachmentGeneration::get),
+            sender,
         )?;
         let target = offer.target_session();
         if target.machine_id != self.machine_id {
@@ -532,12 +423,13 @@ impl RecipientInbox {
         };
         match self
             .store
-            .record_delivery_with_generation(
+            .record_delivery_with_sender(
                 &message,
                 decision,
                 arrival_ms,
                 expiry,
                 offer.target_generation(),
+                offer.resolved_sender(),
             )
             .await?
         {

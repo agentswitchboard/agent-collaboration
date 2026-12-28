@@ -317,6 +317,7 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
             cursor_token,
         ),
         collaboration_client::ConversationCreateInput {
+            session_kind: None,
             operation_id: OperationId::try_from("019a0000-0000-7000-8000-000000003202".to_owned())
                 .unwrap(),
             endpoint: EndpointRef {

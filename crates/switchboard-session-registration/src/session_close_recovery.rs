@@ -1,5 +1,5 @@
-//! Reconcile both mirrors on link attachment. An absent row is only
-//! evidence of a Reopen after both the closed and ended walks finish.
+//! Reconcile both mirrors on link attachment. A missing row remains closed
+//! until Central confirms its current attachment and open state.
 use crate::{
     CALL_BUDGET, ProviderSessionRegistration, attachment_uses_link,
     interactive_session_credentials::{credential_uses_enrollment, stored_session_ref},
@@ -168,28 +168,17 @@ impl ProviderSessionRegistration {
     pub(super) async fn apply_confirmed_reopens<Reopen: Future<Output = ()>>(
         &self,
         link: &RegisteredWorkLink,
-        pending: PendingReopens,
+        walk: &crate::session_control_lanes::ClosedWalk,
+        confirmed: Vec<crate::session_control_contract::SessionControlTarget>,
         reopen: &impl Fn(SessionRef) -> Reopen,
     ) -> Result<(), Failure> {
-        for (central_id, target) in pending.targets {
-            let Some(_lease) = self.session_controls.recovery(&pending.walk, &target).await else {
+        for binding in confirmed {
+            let Some(_lease) = self.session_controls.recovery(walk, &binding.session).await else {
                 continue;
             };
-            let credential = self
-                .credentials
-                .lock()
-                .await
-                .lookup_session_credential_by_central_id(&central_id)
-                .await
-                .map_err(|_| Failure::Unavailable)?
-                .ok_or(Failure::Unavailable)?;
-            let binding = self.control_target(link, credential).await?;
-            if binding.session != target {
-                return Err(Failure::OutcomeUnknown);
-            }
             self.mirror_session_state(link, &binding, SessionDesiredState::Open)
                 .await?;
-            reopen(target).await;
+            reopen(binding.session).await;
         }
         Ok(())
     }
