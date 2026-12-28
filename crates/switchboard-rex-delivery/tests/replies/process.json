@@ -1,24 +1,24 @@
 {
   "last_exit": null,
   "child": {
-    "pid": 50221,
+    "pid": 4242,
     "user_id": 501,
     "user": "tester",
     "name": "2.1.358",
-    "path": "/Users/tester/.local/share/claude/versions/2.1.358",
-    "invoked_path": "/Users/tester/.local/bin/claude",
+    "path": "/tmp/work/.local/share/claude/versions/2.1.358",
+    "invoked_path": "/tmp/work/.local/bin/claude",
     "argv0": "claude",
-    "cwd": "/work/h-claude/work"
+    "cwd": "/tmp/work"
   },
   "foreground": {
-    "pid": 50221,
+    "pid": 4242,
     "user_id": 501,
     "user": "tester",
     "name": "2.1.358",
-    "path": "/Users/tester/.local/share/claude/versions/2.1.358",
-    "invoked_path": "/Users/tester/.local/bin/claude",
+    "path": "/tmp/work/.local/share/claude/versions/2.1.358",
+    "invoked_path": "/tmp/work/.local/bin/claude",
     "argv0": "claude",
-    "cwd": "/work/h-claude/work"
+    "cwd": "/tmp/work"
   },
-  "home": "/work/home"
+  "home": "/tmp/work"
 }

@@ -24,7 +24,8 @@ use workspace_ids::{ApprovalRequestId, MessageId, SessionRef};
 mod safety_gate;
 
 const RETRY: Duration = Duration::from_secs(60);
-const TTL: Duration = Duration::from_secs(900);
+/// As long as an approval waits for its answer. A chat can work for most of that time.
+const TTL: Duration = Duration::from_secs(3600);
 const CAPACITY: usize = 256;
 enum Hint {
     Waiting(WaitingFallbackPayload),
@@ -327,10 +328,14 @@ impl RexFallbackNudgeWorker {
             | Outcome::Unavailable(_)
             | Outcome::SkippedCoalesced(_) => {
                 state.clear_timer();
-                // Waiting mail is re-offered by custody. Only one-shot notices need a retry.
+                // Custody offers waiting mail again at every minute, also after the chat's turn has
+                // ended. Only one-shot notices need a retry.
                 state.inbox.clear();
                 if !state.pending_approvals.is_empty() {
                     state.deadline = Some(now + RETRY);
+                }
+                if outcome == Skip::OtherChatOpen.into() {
+                    self.services.hand_over(session, &binding).await;
                 }
             }
         }
@@ -357,17 +362,11 @@ impl RexSessionNudgeState {
         config: &RexFallbackConfig,
         kind: RexNudgeKind,
     ) -> Outcome {
-        match self.guard(services, session, binding, config).await {
-            Ok(line) => match services
-                .delivery
-                .submit_nudge(&binding.target, binding.harness, line, kind)
-                .await
-            {
-                Ok(submitted) => Outcome::Nudged(submitted),
-                Err(error) => error.into(),
-            },
-            Err(outcome) => outcome,
-        }
+        let submitted = match self.guard(services, session, binding, config).await {
+            Ok(line) => safety_gate::submit(services, session, binding, config, line, kind).await,
+            Err(outcome) => Err(outcome),
+        };
+        submitted.map_or_else(|outcome| outcome, Outcome::Nudged)
     }
 }
 

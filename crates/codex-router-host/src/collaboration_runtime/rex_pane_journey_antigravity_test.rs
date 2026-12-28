@@ -1,6 +1,6 @@
 //! The installed Antigravity in a pane of a real Rex hears of each message and reads it: while its
-//! owner looks at the pane, while they look at another one, after a restart of the Host, and after
-//! an update renamed the file it runs from.
+//! owner looks at the pane, while they look at another one, after a turn that it was working on,
+//! after a restart of the Host, and after an update renamed the file it runs from.
 //!
 //! Real and stood in for as in the journey of Claude Code. The program is a copy of the installed
 //! file. One more stand-in: no Rex app runs here, so the test introduces itself to its own Rex
@@ -9,12 +9,11 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use collaboration_central_tokio::test_support::start_session_link_fixture;
 use futures_util::{SinkExt as _, StreamExt as _};
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::ManualClock;
 use serde_json::{Value, json};
 use switchboard_central_link::DialAddress;
 use switchboard_rex_delivery::{binding_registry::RexChatState, domain::REX_INBOX_NUDGE_TEXT};
@@ -23,7 +22,10 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
 use super::super::interactive_admission_startup::{
     CURSOR_CHAT, admit_with_owner_approval, enroll, start_runtime,
 };
-use super::{ChatInRex, Writer, built, serve_operator};
+use super::{
+    ChatInRex, LONG_TASK, Writer, built, serve_operator, stop_host, until_connected,
+    within_the_limit,
+};
 
 const READY: &str = "? for shortcuts";
 const WHICH_CHAT: &str = "Which conversation is this?";
@@ -43,16 +45,17 @@ struct Model {
 }
 impl Model {
     /// Runs the command that belongs to a prompt, and answers its result with one word.
-    async fn start(orders: Orders) -> Self {
+    async fn start(orders: Orders, finish: Arc<tokio::sync::Notify>) -> Self {
         let (heard, course) = (Kept::default(), Kept::default());
         let kept = (heard.clone(), course.clone());
         let orders = Arc::new(orders);
         let answer = move |uri: axum::http::Uri, body: String| {
             let (heard, course) = kept.clone();
-            let orders = orders.clone();
+            let (orders, finish) = (orders.clone(), finish.clone());
             async move {
                 let request: Value = serde_json::from_str(&body).unwrap_or_default();
                 let mut part = json!({"text": "ok"});
+                let mut slow = false;
                 if request["tools"].is_array() {
                     let new = request["contents"]
                         .as_array()
@@ -65,6 +68,7 @@ impl Model {
                         .iter()
                         .filter_map(|part| part["text"].as_str())
                         .collect();
+                    slow = said.contains(LONG_TASK);
                     let order = orders.iter().find(|(words, _)| said.contains(words));
                     let mut course = course.lock().unwrap();
                     if let Some(result) = result {
@@ -82,6 +86,9 @@ impl Model {
                         }}});
                     }
                     heard.lock().unwrap().push(body);
+                }
+                if slow {
+                    finish.notified().await;
                 }
                 let answer = json!({
                     "candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP", "index": 0}],
@@ -220,7 +227,10 @@ async fn say(chat: &ChatInRex, prompt: &str) {
     until_ready(chat).await;
     chat.call("input", json!({"parts": [{"text": prompt}]}))
         .await;
-    chat.clock.sleep_for(Duration::from_millis(400)).await;
+    chat.until("the prompt stands in the input line", async |chat| {
+        chat.screen().await.contains(prompt)
+    })
+    .await;
     chat.call("input", json!({"parts": [{"key": "enter"}]}))
         .await;
 }
@@ -268,6 +278,9 @@ async fn note(record: &mut Vec<String>, title: &str, chat: &ChatInRex, model: &M
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Rex 1.0.2, Antigravity, and AGENT_COLLABORATION_BINARY naming the built program, signed with scripts/cargo_debug_signing_runner.sh --sign-only"]
 async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
+    within_the_limit(antigravity_journey()).await;
+}
+async fn antigravity_journey() {
     let collaboration = built("AGENT_COLLABORATION_BINARY");
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
     let central = start_session_link_fixture(clock.clone()).await.unwrap();
@@ -288,6 +301,7 @@ async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
     )
     .unwrap();
     let runtime = start_runtime(&root, &enrolled, &link, clock.clone()).await;
+    until_connected(&runtime, &clock).await;
     let writer = admit_with_owner_approval(&central, &root, &runtime, CURSOR_CHAT, "cursor").await;
 
     let mut chat = ChatInRex::start_server().await;
@@ -312,7 +326,8 @@ async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
         ),
     ];
     let antigravity = prepare_home(&home, &orders);
-    let model = Model::start(orders).await;
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let model = Model::start(orders, finish.clone()).await;
     let environment = [
         ("GEMINI_API_KEY", "made-up"),
         ("GOOGLE_GEMINI_BASE_URL", model.address.as_str()),
@@ -354,16 +369,19 @@ async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
     };
     let mut record =
         vec!["# A chat of the installed Antigravity in a pane of a real Rex\n".to_owned()];
-    let deliver = async |body: &str, runtime: &super::CollaborationRuntime| {
-        until_ready(&chat).await;
-        writer
-            .write_and_wait(body, runtime, &chat, &model.heard)
-            .await;
+    let read = async |body: &str| {
         chat.until("the chat has read the message", async |_| {
             model.has_read(body)
         })
         .await;
         until_ready(&chat).await;
+    };
+    let deliver = async |body: &str, runtime: &super::CollaborationRuntime| {
+        until_ready(&chat).await;
+        writer
+            .write_and_wait(body, runtime, &chat, &model.heard)
+            .await;
+        read(body).await;
     };
     note(
         &mut record,
@@ -375,11 +393,25 @@ async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
     .await;
 
     let mut app = RexApp::look_at(&chat).await;
-    deliver("written while the owner looks at the chat", &runtime).await;
+    until_ready(&chat).await;
+    let body = "written while the owner looks at the chat";
+    writer
+        .write_to_a_watched_chat(body, &runtime, &chat, &model.heard)
+        .await;
+    read(body).await;
     note(&mut record, "(a) the pane in focus", &chat, &model, &root).await;
 
-    let window = json!({"layout": {"block": {"flavor": "com.superlogical.terminal.shell"}}});
-    app.ask("session.new_window", window).await;
+    let other = [
+        "window",
+        "new",
+        "-s",
+        &chat.session,
+        "--shell=none",
+        "--json",
+        "--",
+        "/bin/cat",
+    ];
+    chat.rex(&other).await.unwrap();
     deliver("written while the owner looks at another pane", &runtime).await;
     note(
         &mut record,
@@ -390,11 +422,27 @@ async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
     )
     .await;
 
+    say(&chat, LONG_TASK).await;
+    let body = "written while the chat works on something";
+    writer
+        .write_to_a_working_chat(body, &runtime, &chat, &model.heard, &finish)
+        .await;
+    read(body).await;
+    note(
+        &mut record,
+        "(e) written during a turn, told after it",
+        &chat,
+        &model,
+        &root,
+    )
+    .await;
+
     // Another run of the Host. The chat does nothing.
     operator.abort();
     let _aborted = operator.await;
-    runtime.shutdown().await.unwrap();
+    stop_host(runtime, &clock).await;
     let runtime = start_runtime(&root, &enrolled, &link, clock.clone()).await;
+    until_connected(&runtime, &clock).await;
     deliver("written after a restart of the Host", &runtime).await;
     note(
         &mut record,
@@ -424,6 +472,6 @@ async fn an_antigravity_chat_in_rex_hears_of_each_message_and_reads_it() {
     if let Some(file) = std::env::var_os("REX_TEST_RECORD") {
         std::fs::write(file, record.join("\n")).unwrap();
     }
-    runtime.shutdown().await.unwrap();
+    stop_host(runtime, &clock).await;
     central.close().await.unwrap();
 }

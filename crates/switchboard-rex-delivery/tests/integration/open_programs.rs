@@ -66,6 +66,7 @@ async fn tell_the_chats_in_prepared_panes() {
             }
             Err(reason) => format!("not bound: {reason}"),
         };
+        // Only time can show that nothing more comes. The program is not ours, so it cannot tell.
         clock.sleep_for(Duration::from_millis(1500)).await;
         let after = screen().await;
         let changed = if before == after {
@@ -82,8 +83,12 @@ async fn tell_the_chats_in_prepared_panes() {
         if let Ok(rename) = std::env::var("REX_TEST_RENAME") {
             let (from, to) = rename.split_once('=').unwrap();
             std::fs::rename(from, to).unwrap();
-            clock.sleep_for(Duration::from_millis(1500)).await;
-            let process = ask("process", "{}").await;
+            let renamed = std::path::Path::new(to).file_name().unwrap().to_str();
+            let mut process = ask("process", "{}").await;
+            while process["foreground"]["name"].as_str() != renamed {
+                clock.sleep_for(Duration::from_millis(50)).await;
+                process = ask("process", "{}").await;
+            }
             let outcome = router.tell_with(&clock, chat, direct(100 + chat)).await;
             clock.sleep_for(Duration::from_millis(1500)).await;
             write!(

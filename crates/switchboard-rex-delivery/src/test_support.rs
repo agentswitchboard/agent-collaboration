@@ -1,21 +1,26 @@
 //! Deterministic ports with typed screen outcomes only.
 use crate::{
     domain::{
-        ComposerState, Foreground, ReadyInputLine, RexInstanceId, RexInteractiveHarness,
+        ComposerState, Foreground, OpenChat, RexInstanceId, RexInteractiveHarness, RexKeys,
         RexNudgeKind, RexSessionId, RexUnavailableReason, SavedRexPane, VerifiedRexTarget,
     },
     ports::{
-        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, ProcessIncarnationPort,
-        RexBindingStoreError, RexBindingStorePort, RexDeliveryPort, RexResult, RexSessionClient,
-        TerminalState,
+        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, OpenChatPort,
+        ProcessIncarnationPort, ProcessStart, RexBindingStoreError, RexBindingStorePort,
+        RexDeliveryPort, RexResult, RexSessionClient, TerminalState,
     },
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use workspace_ids::SessionRef;
 
+const BOUND_PID: i32 = 40;
 pub struct Surface {
     pub input_delay: Option<(Arc<dyn router_clock::RuntimeClock>, std::time::Duration)>,
     pub admitted: bool,
+    /// While set, no other chat is admitted.
+    pub admitted_only: Option<SessionRef>,
+    /// Runs once, right after a line was typed without its Enter.
+    pub after_line: Option<Box<dyn FnOnce() + Send>>,
     pub descendant: bool,
     pub pid: i32,
     pub started: Option<i64>,
@@ -26,7 +31,10 @@ pub struct Surface {
     pub focused: bool,
     pub client: Option<String>,
     pub lost: bool,
+    /// What the program in the pane, process 40, says to Rex. Nothing when empty.
     pub status: String,
+    /// The chat that each run says it has open.
+    pub open_chat: OpenChat,
     pub composer: ComposerState,
     pub password: bool,
     pub cooked: bool,
@@ -36,16 +44,18 @@ pub struct Surface {
     pub sent: Vec<(String, RexNudgeKind)>,
     /// What a Router restart keeps.
     pub saved: Vec<(SessionRef, SavedRexPane)>,
-    /// What stood in the input line each time a line was submitted.
-    pub submitted_over: Vec<ComposerState>,
+    /// What stood in the input line each time something was typed.
+    pub typed_over: Vec<(RexKeys, ComposerState)>,
 }
 impl Default for Surface {
     fn default() -> Self {
         Self {
             input_delay: None,
             admitted: true,
+            admitted_only: None,
+            after_line: None,
             descendant: true,
-            pid: 40,
+            pid: BOUND_PID,
             started: Some(1234),
             uid: 501,
             name: "codex".into(),
@@ -54,7 +64,8 @@ impl Default for Surface {
             focused: true,
             client: Some("app".into()),
             lost: false,
-            status: "working".into(),
+            status: "idle".into(),
+            open_chat: OpenChat::NeverTold,
             composer: ComposerState::Empty,
             password: false,
             cooked: false,
@@ -63,7 +74,7 @@ impl Default for Surface {
             calls: Vec::new(),
             sent: Vec::new(),
             saved: Vec::new(),
-            submitted_over: Vec::new(),
+            typed_over: Vec::new(),
         }
     }
 }
@@ -90,20 +101,26 @@ impl FakeRex {
 impl AdmittedSessionLookupPort for FakeRex {
     fn is_admitted_interactive_session<'a>(
         &'a self,
-        _: &'a SessionRef,
+        session: &'a SessionRef,
         _: RexInteractiveHarness,
     ) -> BoxFuture<'a, Result<bool, AdmittedSessionLookupError>> {
-        Box::pin(std::future::ready(Ok(self.state().admitted)))
+        let state = self.state();
+        let admitted = state.admitted && state.admitted_only.as_ref().is_none_or(|s| s == session);
+        Box::pin(std::future::ready(Ok(admitted)))
     }
 }
 impl ProcessIncarnationPort for FakeRex {
     fn owner_uid(&self) -> u32 {
         501
     }
-    fn started_at_ms(&self, _: i32) -> BoxFuture<'_, Option<i64>> {
+    fn started_at(&self, _: i32) -> BoxFuture<'_, ProcessStart> {
         let mut state = self.state();
         state.calls.push("ps");
-        Box::pin(std::future::ready(state.started))
+        Box::pin(std::future::ready(if state.failure == Some("ps") {
+            ProcessStart::NoAnswer
+        } else {
+            state.started.map_or(ProcessStart::Gone, ProcessStart::AtMs)
+        }))
     }
     fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
         let state = self.state();
@@ -112,6 +129,11 @@ impl ProcessIncarnationPort for FakeRex {
         } else {
             vec![caller]
         }))
+    }
+}
+impl OpenChatPort for FakeRex {
+    fn open_chat(&self, _: RexInteractiveHarness, _: i32, _: i64) -> BoxFuture<'_, OpenChat> {
+        Box::pin(std::future::ready(self.state().open_chat.clone()))
     }
 }
 impl RexBindingStorePort for FakeRex {
@@ -124,9 +146,19 @@ impl RexBindingStorePort for FakeRex {
         pane: SavedRexPane,
     ) -> BoxFuture<'a, Result<(), RexBindingStoreError>> {
         let mut state = self.state();
-        state.saved.retain(|(saved, _)| saved != session);
+        state
+            .saved
+            .retain(|(saved, earlier)| saved != session && earlier.block != pane.block);
         state.saved.push((session.clone(), pane));
         Box::pin(std::future::ready(Ok(())))
+    }
+    fn is_saved(&self, binding: uuid::Uuid) -> BoxFuture<'_, Result<bool, RexBindingStoreError>> {
+        let state = self.state();
+        let saved = state
+            .saved
+            .iter()
+            .any(|(_, pane)| pane.binding_id == binding);
+        Box::pin(std::future::ready(Ok(saved)))
     }
     fn remove<'a>(
         &'a self,
@@ -158,7 +190,10 @@ impl RexDeliveryPort for FakeRex {
             echo: s.cooked,
             signals: s.cooked,
             keyboard_disabled: s.disabled,
-            statuses: vec![(None, s.status.clone())],
+            statuses: (!s.status.is_empty())
+                .then(|| (Some(BOUND_PID), s.status.clone()))
+                .into_iter()
+                .collect(),
         })
     }
     fn focused<'a>(&'a self, t: &'a VerifiedRexTarget, _: &'a RexSessionId) -> RexResult<'a, bool> {
@@ -194,13 +229,7 @@ impl RexDeliveryPort for FakeRex {
             })
         })
     }
-    fn submit_nudge<'a>(
-        &'a self,
-        t: &'a VerifiedRexTarget,
-        _: RexInteractiveHarness,
-        line: ReadyInputLine,
-        kind: RexNudgeKind,
-    ) -> RexResult<'a, RexNudgeKind> {
+    fn type_keys<'a>(&'a self, t: &'a VerifiedRexTarget, keys: RexKeys) -> RexResult<'a, ()> {
         Box::pin(async move {
             let delay = self.state().input_delay.clone();
             if let Some((clock, duration)) = delay {
@@ -208,15 +237,27 @@ impl RexDeliveryPort for FakeRex {
             }
             let mut surface = self.state();
             surface.calls.push("input");
-            let submitted = match line {
-                ReadyInputLine::Empty => kind,
-                ReadyInputLine::HoldsOurLine(typed) => typed,
-            };
             let found = surface.composer;
-            surface.submitted_over.push(found);
-            surface.sent.push((t.block().as_str().into(), submitted));
-            surface.composer = ComposerState::Empty;
-            Ok(submitted)
+            surface.typed_over.push((keys, found));
+            let submitted = match (keys, found) {
+                (RexKeys::LineAndEnter(kind), _) => Some(kind),
+                (RexKeys::Line(kind), ComposerState::Empty) => {
+                    surface.composer = ComposerState::HoldsOurLine(kind);
+                    None
+                }
+                (RexKeys::Enter, ComposerState::HoldsOurLine(kind)) => Some(kind),
+                (RexKeys::Line(_) | RexKeys::Enter, _) => None,
+            };
+            if let Some(kind) = submitted {
+                surface.sent.push((t.block().as_str().into(), kind));
+                surface.composer = ComposerState::Empty;
+            }
+            let after_line = matches!(keys, RexKeys::Line(_)).then(|| surface.after_line.take());
+            drop(surface);
+            if let Some(change) = after_line.flatten() {
+                change();
+            }
+            Ok(())
         })
     }
 }

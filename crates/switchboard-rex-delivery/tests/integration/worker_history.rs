@@ -94,7 +94,7 @@ impl ApprovalHistory {
         else {
             return false;
         };
-        entry.insert(now + Duration::from_secs(900));
+        entry.insert(now + Duration::from_secs(3600));
         true
     }
     pub(super) fn observe(&mut self, id: ApprovalRequestId) {

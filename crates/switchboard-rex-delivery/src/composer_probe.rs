@@ -6,14 +6,19 @@ use crate::{
     styled_screen::{Cell, Colour, Position, StyledScreen},
 };
 
+const CLAUDE_PROMPT: char = '❯';
 const RULE: char = '─';
 const SHORTEST_RULE: usize = 8;
 /// Prompt character and the blank after it.
 const PROMPT_WIDTH: usize = 2;
 /// Claude shows this hint when the line speaks to one of its helpers instead of the chat.
 const CLAUDE_HELPER_HINT: &str = "Message @";
-/// Cursor shows this in its input line for as long as it works. It reports no status to Rex.
+/// Cursor reports no status to Rex. While it works it shows this in its empty input line, and
+/// above the line a turning sign of two braille characters, also when something is typed.
 const CURSOR_WORKING_HINT: &str = "ctrl+c";
+const BRAILLE: std::ops::RangeInclusive<char> = '\u{2800}'..='\u{28ff}';
+/// After Cursor's edge, pad, arrow and gap.
+const CURSOR_TEXT_COLUMN: usize = 4;
 /// Cursor prints its mode, model and folder below the input line, wrapped in a narrow pane.
 const CURSOR_LONGEST_FOOTER: usize = 5;
 
@@ -22,7 +27,7 @@ pub(crate) fn probe_composer(harness: RexInteractiveHarness, screen: &str) -> Co
         return ComposerState::Unrecognized;
     };
     match harness {
-        RexInteractiveHarness::Claude => probe_at_cursor(&screen, '❯'),
+        RexInteractiveHarness::Claude => probe_at_cursor(&screen, CLAUDE_PROMPT),
         RexInteractiveHarness::Codex => probe_at_cursor(&screen, '›'),
         RexInteractiveHarness::Antigravity => probe_at_cursor(&screen, '>'),
         RexInteractiveHarness::Cursor => probe_painted_line(&screen),
@@ -46,13 +51,16 @@ fn probe_at_cursor(screen: &StyledScreen, prompt: char) -> Option<ComposerState>
     if screen.cursor != home {
         return Some(ComposerState::NonEmpty);
     }
-    Some(match read_line(typed.get(1..).unwrap_or_default(), more) {
+    // Only Claude paints the cursor over the first letter of a suggestion.
+    let paints_cursor = prompt == CLAUDE_PROMPT;
+    let first = typed.get(1..).unwrap_or_default();
+    Some(match read_line(first, more, paints_cursor) {
         InputText::Blank => ComposerState::Empty,
         InputText::Suggestion(hint) if hint.starts_with(CLAUDE_HELPER_HINT) => {
             ComposerState::Unrecognized
         }
         InputText::Suggestion(_) => ComposerState::Empty,
-        InputText::Draft(_) => ComposerState::NonEmpty,
+        InputText::Draft => ComposerState::NonEmpty,
     })
 }
 
@@ -71,25 +79,65 @@ fn probe_painted_line(screen: &StyledScreen) -> Option<ComposerState> {
     if band.start + 1 != prompt || !footer_follows(screen, band.end) {
         return None;
     }
+    if turns_above(screen, band.start) {
+        return Some(ComposerState::ProgramWorking);
+    }
+    // The arrow is dim only while nothing is typed.
     let arrow = screen.rows.get(prompt)?.get(2)?;
-    let first = screen.rows.get(prompt)?.get(4..).unwrap_or_default();
+    let first = screen
+        .rows
+        .get(prompt)?
+        .get(CURSOR_TEXT_COLUMN..)
+        .unwrap_or_default();
     let more: Vec<_> = (prompt + 1..band.end - 1)
         .filter_map(|row| input_row(screen, row))
         .collect();
-    Some(match (arrow.dim, read_line(first, &more)) {
+    Some(match (arrow.dim, read_line(first, &more, true)) {
         (true, InputText::Suggestion(hint)) if hint.contains(CURSOR_WORKING_HINT) => {
             ComposerState::ProgramWorking
         }
         (true, InputText::Suggestion(_)) => ComposerState::Empty,
-        (false, InputText::Draft(draft)) => RexNudgeKind::ALL
-            .into_iter()
-            .find(|kind| without_blanks(kind.text()) == without_blanks(&draft))
-            .map_or(ComposerState::NonEmpty, ComposerState::HoldsOurLine),
-        (true, InputText::Draft(_)) => ComposerState::NonEmpty,
+        (false, InputText::Draft) => {
+            let more = more
+                .iter()
+                .map(|row| row.cells.get(CURSOR_TEXT_COLUMN..).unwrap_or_default());
+            let rows: Vec<String> = std::iter::once(first).chain(more).map(text_of).collect();
+            RexNudgeKind::ALL
+                .into_iter()
+                .find(|kind| is_wrapped(kind.text(), &rows))
+                .map_or(ComposerState::NonEmpty, ComposerState::HoldsOurLine)
+        }
+        (true, InputText::Draft) => ComposerState::NonEmpty,
         (true, InputText::Blank) | (false, InputText::Blank | InputText::Suggestion(_)) => {
             ComposerState::Unrecognized
         }
     })
+}
+
+fn turns_above(screen: &StyledScreen, band: usize) -> bool {
+    screen
+        .rows
+        .iter()
+        .take(band)
+        .any(|row| matches!(row.get(1..3), Some([a, b]) if [a, b].iter().all(|cell| BRAILLE.contains(&cell.glyph))))
+}
+
+/// Whether the rows hold `line` and nothing else. A row ends inside a word or between two words;
+/// only the one blank between them may be missing there.
+fn is_wrapped(line: &str, rows: &[String]) -> bool {
+    let mut rest = line;
+    for row in rows {
+        let Some(after) = rest.strip_prefix(row.as_str()).filter(|_| !row.is_empty()) else {
+            return false;
+        };
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+    rest.is_empty()
+}
+
+fn text_of(cells: &[Cell]) -> String {
+    let text: String = cells.iter().map(|cell| cell.glyph).collect();
+    text.trim_end().to_owned()
 }
 
 struct InputRow<'a> {
@@ -195,12 +243,13 @@ fn footer_follows(screen: &StyledScreen, below_band: usize) -> bool {
 enum InputText {
     Blank,
     Suggestion(String),
-    Draft(String),
+    Draft,
 }
 
-/// Text counts as a suggestion only when all of it is dim. The cursor's own cell is painted
-/// inverse and loses its dimness; it is excused only where dim text goes on after it.
-fn read_line(first: &[Cell], more: &[InputRow<'_>]) -> InputText {
+/// Text counts as a suggestion only when all of it is dim. A program that paints its own cursor
+/// draws the letter below it inverse and no longer dim; that letter is excused only where dim text
+/// goes on after it.
+fn read_line(first: &[Cell], more: &[InputRow<'_>], paints_cursor: bool) -> InputText {
     let written = |cell: &&Cell| !cell.is_blank();
     let is_dim_text = |cell: &Cell| !cell.is_blank() && cell.dim;
     let text: String = first
@@ -212,9 +261,10 @@ fn read_line(first: &[Cell], more: &[InputRow<'_>]) -> InputText {
         )
         .collect();
     let text = text.trim().to_owned();
-    let under_cursor = first
-        .first()
-        .is_some_and(|cell| cell.inverse && !cell.dim && !cell.is_blank());
+    let under_cursor = paints_cursor
+        && first
+            .first()
+            .is_some_and(|cell| cell.inverse && !cell.dim && !cell.is_blank());
     let after_cursor = first.get(usize::from(under_cursor)..).unwrap_or_default();
     let every_row_continues = more.iter().all(|row| row.cells.iter().any(is_dim_text));
     let all_dim = after_cursor
@@ -227,13 +277,8 @@ fn read_line(first: &[Cell], more: &[InputRow<'_>]) -> InputText {
     } else if all_dim && every_row_continues && after_cursor.iter().any(is_dim_text) {
         InputText::Suggestion(text)
     } else {
-        InputText::Draft(text)
+        InputText::Draft
     }
-}
-
-/// A narrow pane breaks a line anywhere, so only the written characters are compared.
-fn without_blanks(text: &str) -> String {
-    text.split_whitespace().collect()
 }
 
 #[cfg(test)]

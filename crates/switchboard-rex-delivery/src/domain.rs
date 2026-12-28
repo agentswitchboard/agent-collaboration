@@ -171,7 +171,7 @@ impl RexBlockId {
 pub struct RexSessionId(pub String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RexInstanceId(pub Uuid);
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedRexTarget {
     pub(crate) server: RexServerUri,
     pub(crate) rex_block_id: RexBlockId,
@@ -289,7 +289,7 @@ pub enum ComposerState {
     NonEmpty,
     /// Exactly one of our lines and nothing else, left there without its Enter.
     HoldsOurLine(RexNudgeKind),
-    /// Empty, but the program works and would drop its work for a new line.
+    /// The program works, whatever stands in its input line.
     ProgramWorking,
     /// No recorded shape: a menu, a question, another view, or a new version of the program.
     Unrecognized,
@@ -300,6 +300,24 @@ pub enum ReadyInputLine {
     Empty,
     /// Only Enter is missing.
     HoldsOurLine(RexNudgeKind),
+}
+/// All that the Router ever types into a pane. Rex writes one of these in one step, so no key of
+/// the owner can land inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RexKeys {
+    LineAndEnter(RexNudgeKind),
+    Line(RexNudgeKind),
+    Enter,
+}
+/// The chat that a run of a program shows at this moment. The owner can change it inside the run,
+/// with `/clear` or `/resume`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenChat {
+    Is(workspace_ids::SessionId),
+    /// This program tells nobody.
+    NeverTold,
+    /// This program tells it, but there was no answer for this run.
+    NoAnswer,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RexNudgeOutcome {
@@ -331,6 +349,9 @@ pub enum RexSkipReason {
     ComposerNonEmpty,
     ComposerUnrecognized,
     ProgramWorking,
+    StoppedWithError,
+    OtherChatOpen,
+    OpenChatUnknown,
     QuietWindowPending,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +378,13 @@ pub enum RexUnavailableReason {
     InvalidPeer,
     OtherProgramInPane,
     ChatNotInPane,
+    /// The program shows another chat than the one that asks.
+    OtherChatOpen,
+    OpenChatUnknown,
+    /// The chat is bound to another pane, whose program still runs.
+    OpenInAnotherPane,
+    /// The system did not say in time whether the chat's program still runs.
+    ProcessUnknown,
 }
 impl From<RexUnavailableReason> for RexNudgeOutcome {
     fn from(reason: RexUnavailableReason) -> Self {

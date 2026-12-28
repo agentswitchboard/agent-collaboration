@@ -22,6 +22,7 @@ async fn after_a_router_restart_a_saved_pane_is_used_only_while_it_exists() {
         (true, Some("reused")),
         // Rex may answer later. Until then the pane stays saved, and no line is sent.
         (false, Some("silent")),
+        (false, Some("busy")),
     ] {
         let first = Rig::configured(config.clone()).await;
         {
@@ -33,6 +34,7 @@ async fn after_a_router_restart_a_saved_pane_is_used_only_while_it_exists() {
                 Some("ended") => rex.started = None,
                 Some("reused") => rex.started = Some(99_999),
                 Some("silent") => rex.failure = Some("status"),
+                Some("busy") => rex.failure = Some("ps"),
                 _ => {}
             }
         }
@@ -46,7 +48,7 @@ async fn after_a_router_restart_a_saved_pane_is_used_only_while_it_exists() {
             usize::from(change.is_none()),
             "{change:?}"
         );
-        if change == Some("silent") {
+        if matches!(change, Some("silent" | "busy")) {
             second.fake.state().failure = None;
             second.enqueue(1, direct(1));
             second.drive(0).await;
@@ -71,6 +73,14 @@ async fn a_chat_that_asks_again_keeps_a_binding_that_holds_and_replaces_one_that
     assert_eq!(bound(), first);
     // The program was found again without a question to Rex.
     assert_eq!(rig.fake.state().calls, ["ps"]);
+    // A full store let its row go. The next command brings it back, with the same binding.
+    let kept = std::mem::take(&mut rig.fake.state().saved);
+    assert!(rig.bind(1).await);
+    assert_eq!(rig.fake.state().saved, kept);
+    // A chat that is not admitted any more gets no word that it is bound.
+    rig.fake.state().admitted = false;
+    assert!(!rig.bind(1).await);
+    rig.fake.state().admitted = true;
     rig.fake.state().started = Some(99_999);
     assert!(rig.bind(1).await);
     assert_ne!(bound(), first);

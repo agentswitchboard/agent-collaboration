@@ -1,5 +1,6 @@
--- The Rex pane in which an admitted chat runs, one for each chat. It goes with the chat's
--- credential. A row is a claim: the Router checks pane and program again before each use.
+-- The Rex pane in which an admitted chat runs: one for each chat, and one chat for each pane. It
+-- goes with the chat's credential, and when the chat is closed or archived. Saving keeps at most
+-- 500 rows. A row is a claim: the Router checks pane and program again before each use.
 CREATE TABLE rex_pane_bindings (
     binding_id TEXT PRIMARY KEY NOT NULL,
     agent_session_id TEXT NOT NULL
@@ -19,3 +20,9 @@ CREATE TABLE rex_pane_bindings (
 
 CREATE UNIQUE INDEX rex_pane_bindings_session_idx
     ON rex_pane_bindings (agent_session_id);
+
+CREATE UNIQUE INDEX rex_pane_bindings_pane_idx
+    ON rex_pane_bindings (rex_server, rex_block_id);
+
+CREATE INDEX rex_pane_bindings_age_idx
+    ON rex_pane_bindings (updated_at, binding_id);

@@ -1,9 +1,9 @@
 use super::{
-    Arc, CliRexDeliveryAdapter, ComposerState, Error, Path, ReadyInputLine, RexDeliveryPort,
-    RexInteractiveHarness as Harness, RexNudgeKind, RexServerUri, VerifiedRexTarget,
-    allowed_directory, geteuid, private_socket, trusted_binary,
+    Arc, CliRexDeliveryAdapter, ComposerState, Error, Path, RexDeliveryPort,
+    RexInteractiveHarness as Harness, RexKeys, RexServerUri, VerifiedRexTarget, allowed_directory,
+    geteuid, private_socket, trusted_binary,
 };
-use crate::domain::RexBlockId;
+use crate::domain::{RexBlockId, RexNudgeKind};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -21,7 +21,7 @@ fn applications_is_the_only_group_writable_bundle_exception() {
         ("/Applications", 0o775, 0, false, false),
         ("/tmp", 0o777, 0, true, false),
         ("/Applications/other", 0o775, 0, true, false),
-        ("/Users/test", 0o755, 501, false, true),
+        ("/tmp/work", 0o755, 501, false, true),
     ] {
         assert_eq!(
             allowed_directory(Path::new(path), mode, uid, bundle),
@@ -159,12 +159,7 @@ async fn only_a_private_socket_and_an_absolute_trusted_program_are_used() {
     chmod(&socket, 0o644);
     assert_eq!(
         rex.adapter
-            .submit_nudge(
-                &rex.target,
-                Harness::Claude,
-                ReadyInputLine::Empty,
-                RexNudgeKind::Inbox
-            )
+            .type_keys(&rex.target, RexKeys::LineAndEnter(RexNudgeKind::Inbox))
             .await,
         Err(Error::InvalidSocketPermissions)
     );
@@ -184,7 +179,7 @@ async fn every_recorded_reply_of_the_real_rex_is_understood() {
     assert_eq!(caller, uid);
     assert_eq!(
         instance.0.to_string(),
-        "eab43686-ae38-4ff7-8d2b-4e761c024b57"
+        "019f0000-0000-7000-8000-000000000107"
     );
     let session = adapter.inspect(target).await.unwrap();
     assert!(session.0.starts_with("session:"));
@@ -199,9 +194,9 @@ async fn every_recorded_reply_of_the_real_rex_is_understood() {
     assert_eq!(client.connection_state.as_deref(), Some("connected"));
     let terminal = adapter.terminal_state(target).await.unwrap();
     assert!(!terminal.keyboard_disabled && !terminal.canonical && !terminal.echo);
-    assert_eq!(terminal.statuses, [(Some(50221), "idle".to_owned())]);
+    assert_eq!(terminal.statuses, [(Some(4242), "idle".to_owned())]);
     let running = adapter.process(target).await.unwrap().unwrap();
-    assert_eq!((running.pid, running.name.as_str()), (50221, "2.1.358"));
+    assert_eq!((running.pid, running.name.as_str()), (4242, "2.1.358"));
     assert!(Harness::Claude.accepts(&running));
     assert!(!Harness::Cursor.accepts(&running));
 }
@@ -317,52 +312,16 @@ async fn the_input_line_is_read_from_the_styled_live_screen() {
 }
 
 #[tokio::test]
-async fn one_write_submits_everywhere_but_in_cursor() {
+async fn everything_that_is_typed_goes_in_one_write() {
     let kind = RexNudgeKind::Combined;
-    for harness in [Harness::Claude, Harness::Codex, Harness::Antigravity] {
+    let (paste, enter) = (json!({"paste":kind.text()}), json!({"key":"enter"}));
+    for (keys, parts) in [
+        (RexKeys::LineAndEnter(kind), json!([paste, enter])),
+        (RexKeys::Line(kind), json!([paste])),
+        (RexKeys::Enter, json!([enter])),
+    ] {
         let rex = RecordedRex::new();
-        let sent = rex
-            .adapter
-            .submit_nudge(&rex.target, harness, ReadyInputLine::Empty, kind)
-            .await;
-        assert_eq!(sent, Ok(kind));
-        assert_eq!(
-            rex.calls("input"),
-            [json!({"parts":[{"paste":kind.text()},{"key":"enter"}]})]
-        );
+        assert_eq!(rex.adapter.type_keys(&rex.target, keys).await, Ok(()));
+        assert_eq!(rex.calls("input"), [json!({"parts": parts})]);
     }
-}
-
-#[tokio::test]
-async fn cursor_gets_its_enter_only_while_the_line_holds_exactly_ours() {
-    let paste = json!({"parts":[{"paste":RexNudgeKind::Inbox.text()}]});
-    let enter = json!({"parts":[{"key":"enter"}]});
-    let submit = async |rex: &RecordedRex, line| {
-        rex.adapter
-            .submit_nudge(&rex.target, Harness::Cursor, line, RexNudgeKind::Inbox)
-            .await
-    };
-    let rex = RecordedRex::new();
-    rex.screen("format.json", "cursor", "our-line");
-    assert_eq!(
-        submit(&rex, ReadyInputLine::Empty).await,
-        Ok(RexNudgeKind::Inbox)
-    );
-    assert_eq!(rex.calls("input"), [paste.clone(), enter.clone()]);
-    // The owner typed between our paste and our look, or opened something else.
-    for state in ["draft", "model-picker", "command-menu", "working"] {
-        let rex = RecordedRex::new();
-        rex.screen("format.json", "cursor", state);
-        assert_eq!(
-            submit(&rex, ReadyInputLine::Empty).await,
-            Err(Error::LineLeftUnsent),
-            "{state}"
-        );
-        assert_eq!(rex.calls("input"), std::slice::from_ref(&paste), "{state}");
-    }
-    // A line that stayed behind needs only its Enter.
-    let rex = RecordedRex::new();
-    let left = ReadyInputLine::HoldsOurLine(RexNudgeKind::Approval);
-    assert_eq!(submit(&rex, left).await, Ok(RexNudgeKind::Approval));
-    assert_eq!(rex.calls("input"), [enter]);
 }

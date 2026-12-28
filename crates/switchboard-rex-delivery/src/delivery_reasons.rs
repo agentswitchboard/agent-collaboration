@@ -5,6 +5,9 @@ use crate::domain::{
 };
 use std::fmt::{Display, Formatter, Result};
 
+const OTHER_CHAT_OPEN: &str = "another chat is open in this pane";
+const OPEN_CHAT_UNKNOWN: &str = "the program does not say which chat is open in this pane";
+
 impl Display for Outcome {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
         match self {
@@ -43,6 +46,9 @@ impl Display for Skip {
                 "the chat shows a menu, a question or a screen that this Router does not know"
             }
             Self::ProgramWorking => "the chat works and takes no new line until it is done",
+            Self::StoppedWithError => "the chat's last turn ended with an error",
+            Self::OtherChatOpen => OTHER_CHAT_OPEN,
+            Self::OpenChatUnknown => OPEN_CHAT_UNKNOWN,
             Self::QuietWindowPending => "somebody looks at the pane, so the Router waits a moment",
         })
     }
@@ -82,6 +88,12 @@ impl Display for Failure {
             Self::InvalidPeer => "the request does not come from this Mac's owner",
             Self::OtherProgramInPane => "the pane runs another program than the chat's",
             Self::ChatNotInPane => "the chat does not run in the pane it names",
+            Self::OtherChatOpen => OTHER_CHAT_OPEN,
+            Self::OpenChatUnknown => OPEN_CHAT_UNKNOWN,
+            Self::ProcessUnknown => {
+                "this Mac did not say in time whether the chat's program still runs"
+            }
+            Self::OpenInAnotherPane => "the chat is open in another pane, which still runs",
         })
     }
 }

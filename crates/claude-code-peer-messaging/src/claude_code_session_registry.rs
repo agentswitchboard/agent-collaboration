@@ -1,4 +1,5 @@
 //! Read Claude Code's owner-local live-session registry by exact session identity.
+use crate::registry_process_start::parse_ps_start;
 use agent_automation::PeerProcessId;
 use collaboration_protocol::SessionId;
 use rustix::{io::Errno, process::Pid};
@@ -281,6 +282,32 @@ impl ClaudeCodeSessionRegistry {
             candidates,
             has_unreadable_live_record,
         })
+    }
+
+    /// The session that one run of Claude Code has open now. Claude keeps its record up to date
+    /// when the session changes inside the run. `None` when the record is missing or unreadable,
+    /// or when an earlier process with the same number left it behind.
+    #[must_use]
+    pub fn open_session_of_run(
+        &self,
+        process_id: u32,
+        process_started_at_ms: i64,
+    ) -> Option<SessionId> {
+        let record = read_peer_envelope(&self.directory.join(format!("{process_id}.json")))?;
+        if record.get("pid")?.as_u64()? != u64::from(process_id) {
+            return None;
+        }
+        // The system tells the start of a process in whole seconds.
+        let start = record.get("procStart").and_then(Value::as_str);
+        let same_run = match start.and_then(parse_ps_start) {
+            Some(start) => start.abs_diff(process_started_at_ms) <= 1000,
+            // Claude leaves it out where it may not run `ps`.
+            None => record.get("startedAt")?.as_i64()? >= process_started_at_ms - 1000,
+        };
+        let session = record.get("sessionId")?.as_str()?.to_owned();
+        same_run
+            .then(|| SessionId::try_from(session).ok())
+            .flatten()
     }
 
     #[must_use]
@@ -652,5 +679,44 @@ mod tests {
             })
             .expect("unrelated probe error is isolated");
         assert!(matches!(lookup, PeerSessionLookup::Writable(_)));
+    }
+
+    #[test]
+    fn the_open_session_of_a_run_is_told_only_by_the_record_of_that_run() {
+        // 1 January 1970, 00:00:59, as the operating system tells a process's start.
+        const START: i64 = 59_000;
+        let shown = "Thu Jan  1 00:00:59 1970";
+        for (record, told) in [
+            (
+                serde_json::json!({"pid":40,"sessionId":"now","procStart":shown,"startedAt":0}),
+                true,
+            ),
+            (
+                serde_json::json!({"pid":40,"sessionId":"now","procStart":null,"startedAt":59_400}),
+                true,
+            ),
+            // Left behind by an earlier process with this number.
+            (
+                serde_json::json!({"pid":40,"sessionId":"now","procStart":"Thu Jan  1 00:00:09 1970","startedAt":59_400}),
+                false,
+            ),
+            (
+                serde_json::json!({"pid":40,"sessionId":"now","startedAt":20_000}),
+                false,
+            ),
+            (
+                serde_json::json!({"pid":41,"sessionId":"now","startedAt":59_400}),
+                false,
+            ),
+            (serde_json::json!({"pid":40,"startedAt":59_400}), false),
+            (serde_json::json!({"pid":40,"sessionId":"now"}), false),
+        ] {
+            let root = tempfile::tempdir().expect("registry folder");
+            let registry = ClaudeCodeSessionRegistry::new(root.path().to_owned());
+            assert_eq!(registry.open_session_of_run(40, START), None);
+            std::fs::write(root.path().join("40.json"), record.to_string()).expect("record");
+            let open = registry.open_session_of_run(40, START).map(String::from);
+            assert_eq!(open.as_deref(), told.then_some("now"), "{record}");
+        }
     }
 }

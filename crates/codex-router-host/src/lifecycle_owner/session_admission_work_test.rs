@@ -84,6 +84,7 @@ async fn rex_bind_names_the_reason_and_the_listing_shows_the_chat() {
         delivery: fake.clone(),
         process: fake.clone(),
         admission: fake.clone(),
+        open_chat: fake.clone(),
         clock: crate::push_delivery_test_support::manual_clock(),
     };
     let (fallback, _worker) = RexFallbackNudgeWorker::new(

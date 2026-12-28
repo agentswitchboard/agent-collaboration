@@ -140,13 +140,15 @@ async fn rex_local_admission_maps_harnesses_and_holds_the_session_service_weakly
             server: "unix:///private/rex.sock".into(),
             block: "block:019f0000-0000-7000-8000-000000000001".into(),
             rex_session_id: "session:019f0000-0000-7000-8000-000000000002".into(),
-            rex_instance_id: "eab43686-ae38-4ff7-8d2b-4e761c024b57".parse().unwrap(),
+            rex_instance_id: "019f0000-0000-4000-8000-000000000102".parse().unwrap(),
             harness_pid: 41,
             harness_started_at_ms: 1_234,
             program_name: "agy.123.old".into(),
             bound_at_ms: 5_678,
         };
+        assert!(!saved.is_saved(pane.binding_id).await.unwrap());
         saved.save(&target, pane.clone()).await.unwrap();
+        assert!(saved.is_saved(pane.binding_id).await.unwrap());
         assert_eq!(
             saved.load().await.unwrap(),
             [(target.clone(), pane.clone())]

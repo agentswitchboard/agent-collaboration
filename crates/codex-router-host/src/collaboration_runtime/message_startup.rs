@@ -254,6 +254,7 @@ pub(super) async fn start_message_services(
         enrolled_machine.as_ref(),
         Arc::downgrade(&interactive_sessions),
         &credentials_store,
+        claude_sessions_for_push.clone(),
         clock.clone(),
         inventories.shutdown.clone(),
     )?;

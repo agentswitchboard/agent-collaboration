@@ -5,7 +5,8 @@
 //! lifecycle owner's answers on `host.sock`, both compiled command line programs, Rex and Claude.
 //! Stand-ins: the owner who approves the chat, the chat that writes the message, and Claude's
 //! model. Rex runs as a server of this test, and Claude in an empty home behind a sandbox
-//! without the keychain, the network and the Router's own ports.
+//! without the keychain, the network and the Router's own ports. It also may not open its own
+//! socket for messages: the Router uses Rex only for a chat without a better way in.
 //!
 //! Ignored by default: it needs Rex 1.0.2 or later, Claude Code and the built, signed programs.
 
@@ -22,12 +23,17 @@ use collaboration_client::CollaborationClient;
 use router_clock::{ManualClock, RuntimeClock, SystemRuntimeClock, timeout};
 use serde_json::{Value, json};
 use switchboard_central_link::DialAddress;
-use switchboard_coordination_ports::message_tools::{MessageSendOutcome, MessageToolResult};
-use switchboard_rex_delivery::{binding_registry::RexChatState, domain::REX_INBOX_NUDGE_TEXT};
+use switchboard_coordination_ports::message_tools::{
+    MessageSendOutcome, MessageStatusArguments, MessageToolResult, MessageWriteStatus,
+};
+use switchboard_rex_delivery::{
+    binding_registry::RexChatState,
+    domain::{REX_INBOX_NUDGE_TEXT, RexSkipReason},
+};
 
 use super::super::CollaborationRuntime;
 use super::interactive_admission_startup::{
-    CURSOR_CHAT, admit_with_owner_approval, enroll, message, start_runtime, until_central_answers,
+    CURSOR_CHAT, admit_with_owner_approval, enroll, message, start_runtime,
 };
 use crate::{HostCoordinationPaths, HostInstance, RexPaneReport};
 
@@ -35,7 +41,10 @@ use crate::{HostCoordinationPaths, HostInstance, RexPaneReport};
 mod antigravity;
 
 const CHAT: &str = "7b1f0c52-3c39-4c0e-9d0c-6f3f0f4b7a10";
+/// The model's answer to a prompt with these words waits until the test lets it go.
+pub(super) const LONG_TASK: &str = "Take your time.";
 pub(super) const PATIENCE: Duration = Duration::from_secs(45);
+const WHOLE_JOURNEY: Duration = Duration::from_secs(240);
 const REX: &str = "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
 
 pub(super) fn built(variable: &str) -> PathBuf {
@@ -45,18 +54,23 @@ pub(super) fn built(variable: &str) -> PathBuf {
 }
 
 /// Answers every prompt with one word and keeps what the chat was told.
-async fn start_model() -> (String, Arc<Mutex<Vec<String>>>) {
+async fn start_model(finish: Arc<tokio::sync::Notify>) -> (String, Arc<Mutex<Vec<String>>>) {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let kept = heard.clone();
     let answer = move |body: String| {
-        let kept = kept.clone();
+        let (kept, finish) = (kept.clone(), finish.clone());
         async move {
             let request: Value = serde_json::from_str(&body).unwrap_or_default();
             if request["tools"]
                 .as_array()
                 .is_some_and(|tools| tools.len() > 3)
             {
+                let asked = request["messages"].as_array().and_then(|all| all.last());
+                let slow = asked.is_some_and(|asked| asked.to_string().contains(LONG_TASK));
                 kept.lock().unwrap().push(body);
+                if slow {
+                    finish.notified().await;
+                }
             }
             let events = [
                 json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"stand-in","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}),
@@ -194,6 +208,12 @@ impl ChatInRex {
         ];
         let claude = [claude.to_str().unwrap(), "--session-id", CHAT];
         chat.open(router_root, &environment, &claude).await;
+        // Here the Host looks for Claude's own session files.
+        std::os::unix::fs::symlink(
+            chat.folder.path().join(".claude/sessions"),
+            router_root.join("peers"),
+        )
+        .unwrap();
         chat.until("Claude shows its input line", async |chat| {
             chat.screen().await.contains('❯')
         })
@@ -219,6 +239,7 @@ impl ChatInRex {
             .then(|| serde_json::from_slice(&output.stdout).unwrap_or(Value::Null))
     }
     pub(super) async fn until(&self, what: &str, mut done: impl AsyncFnMut(&Self) -> bool) {
+        now_waiting(what);
         let waited = timeout(&self.clock, PATIENCE, async {
             while !done(self).await {
                 self.clock.sleep_for(Duration::from_millis(100)).await;
@@ -240,6 +261,12 @@ impl ChatInRex {
             .await;
         text["content"].as_str().unwrap().to_owned()
     }
+    /// What the program itself says to Rex.
+    pub(super) async fn status(&self) -> String {
+        let status = self.call("program_status", json!({})).await;
+        let state = status["records"][0]["state"].as_str();
+        state.unwrap_or_default().to_owned()
+    }
     /// The chat runs one command itself, as its owner does with `!`.
     async fn run(&self, command: &str) -> String {
         let answer = self.folder.path().join("answer");
@@ -249,7 +276,10 @@ impl ChatInRex {
             answer.display()
         );
         self.call("input", json!({"parts": [{"text": "!"}]})).await;
-        self.clock.sleep_for(Duration::from_millis(300)).await;
+        self.until("Claude expects a command", async |chat| {
+            chat.screen().await.contains("! for shell mode")
+        })
+        .await;
         self.call(
             "input",
             json!({"parts": [{"paste": line}, {"key": "enter"}]}),
@@ -269,6 +299,7 @@ fn sandbox(owner: &Path) -> String {
 (deny mach-lookup (global-name "com.apple.SecurityServer"))
 (deny file-read* file-write* (subpath "{owner}/Library/Keychains") (subpath "{owner}/.claude") (subpath "{owner}/.codex") (subpath "{owner}/.codex-router") (subpath "{owner}/.gemini") (subpath "{owner}/.config"))
 (deny file-write* (subpath "{owner}"))
+(deny file-write* (subpath "/private/tmp/cc-socks"))
 (deny network-outbound (remote ip))
 (allow network-outbound (remote ip "localhost:*"))
 (deny network-outbound (subpath "{owner}/Library/Application Support/rex"))
@@ -280,6 +311,60 @@ fn sandbox(owner: &Path) -> String {
         ));
     }
     rules
+}
+
+static WAITS_FOR: Mutex<String> = Mutex::new(String::new());
+/// Said when the whole test takes too long.
+pub(super) fn now_waiting(what: &str) {
+    what.clone_into(&mut WAITS_FOR.lock().unwrap());
+}
+/// No journey may hang: every wait in it lies within this limit.
+pub(super) async fn within_the_limit(journey: impl Future<Output = ()>) {
+    if timeout(&SystemRuntimeClock::new(), WHOLE_JOURNEY, journey)
+        .await
+        .is_err()
+    {
+        let what = WAITS_FOR.lock().unwrap();
+        panic!("not done within {WHOLE_JOURNEY:?}; it waited until {what}");
+    }
+}
+/// After a start the Host first has to reach Central. Its pauses run on its own clock; a try to
+/// connect gets real time.
+pub(super) async fn until_connected(runtime: &CollaborationRuntime, clock: &ManualClock) {
+    now_waiting("the Host has reached Central");
+    let real = SystemRuntimeClock::new();
+    let connected = || {
+        let status = runtime.message_status().map(|seen| seen.status);
+        status == Some(switchboard_message_system::MessageSystemStatus::Connected)
+    };
+    loop {
+        for _ in 0..50 {
+            if connected() {
+                return;
+            }
+            real.sleep_for(Duration::from_millis(100)).await;
+        }
+        clock.advance(Duration::from_secs(5)).unwrap();
+    }
+}
+/// Ends one run of the Host. Its parts get their time to stop from the Host's own clock, so that
+/// clock goes on meanwhile.
+pub(super) async fn stop_host(runtime: CollaborationRuntime, clock: &ManualClock) {
+    now_waiting("the Host has stopped");
+    let real = SystemRuntimeClock::new();
+    let mut stopping = std::pin::pin!(runtime.shutdown());
+    let mut seconds = 0;
+    loop {
+        tokio::select! {
+            biased;
+            stopped = &mut stopping => break stopped.unwrap(),
+            () = real.sleep_for(Duration::from_millis(500)) => {
+                clock.advance(Duration::from_secs(1)).unwrap();
+                seconds += 1;
+            }
+        }
+    }
+    eprintln!("the Host stopped after {seconds} s of its own time");
 }
 
 /// Answers `host.sock` for as long as it lives, as the running Host does.
@@ -322,6 +407,14 @@ async fn list_panes(root: &Path) -> crate::RexPanesReport {
     answer.rex_panes().unwrap().clone()
 }
 
+/// How often our line stands in the last request to the model.
+fn times_told(heard: &Mutex<Vec<String>>) -> usize {
+    let heard = heard.lock().unwrap();
+    heard
+        .last()
+        .map_or(0, |body| body.matches(REX_INBOX_NUDGE_TEXT).count())
+}
+
 /// The other chat, which writes to the one in the pane.
 pub(super) struct Writer<'a> {
     pub(super) root: &'a Path,
@@ -339,13 +432,84 @@ impl Writer<'_> {
         chat: &ChatInRex,
         heard: &Mutex<Vec<String>>,
     ) {
-        let told = || {
-            let heard = heard.lock().unwrap();
-            heard
-                .last()
-                .map_or(0, |body| body.matches(REX_INBOX_NUDGE_TEXT).count())
+        let before = times_told(heard);
+        now_waiting("our line stands in the pane");
+        self.write(body).await;
+        self.until_told(before, runtime, chat, heard).await;
+    }
+    /// The chat works on a long task. Nothing is typed before its turn has ended.
+    pub(super) async fn write_to_a_working_chat(
+        &self,
+        body: &str,
+        runtime: &CollaborationRuntime,
+        chat: &ChatInRex,
+        heard: &Mutex<Vec<String>>,
+        finish: &tokio::sync::Notify,
+    ) {
+        let before = times_told(heard);
+        chat.until("the chat works", async |chat| {
+            chat.status().await == "working"
+        })
+        .await;
+        self.write(body).await;
+        let last_outcome = || {
+            let rex = runtime.rex_binding.as_ref().unwrap();
+            let chats = rex.registrar.services.registry.report();
+            chats[0].1.last_try.map(|last| last.outcome)
         };
-        let (before, clock) = (told(), self.clock);
+        // Each step is a minute of the Host, and gives Rex and `ps` a moment of real time.
+        chat.until("the Router has looked at the working chat", async |chat| {
+            self.clock.advance(Duration::from_secs(60)).unwrap();
+            chat.clock.sleep_for(Duration::from_secs(2)).await;
+            last_outcome() == Some(RexSkipReason::ProgramWorking.into())
+        })
+        .await;
+        assert_eq!(times_told(heard), before);
+        assert_eq!(chat.status().await, "working");
+        finish.notify_one();
+        chat.until("the turn has ended", async |chat| {
+            chat.status().await == "done"
+        })
+        .await;
+        self.until_told(before, runtime, chat, heard).await;
+    }
+    /// The owner looks at the pane: the line comes when it has rested for five seconds of the
+    /// Host's time, and not before.
+    pub(super) async fn write_to_a_watched_chat(
+        &self,
+        body: &str,
+        runtime: &CollaborationRuntime,
+        chat: &ChatInRex,
+        heard: &Mutex<Vec<String>>,
+    ) {
+        let before = times_told(heard);
+        self.write(body).await;
+        // Mail is offered at a minute of the Host. Rex and the system then need real time.
+        chat.until("the Router waits for a quiet moment", async |chat| {
+            self.clock.advance(Duration::from_secs(60)).unwrap();
+            let quiet = self.clock.monotonic_now().after(Duration::from_secs(5));
+            for _ in 0..30 {
+                chat.clock.sleep_for(Duration::from_millis(100)).await;
+                if self.clock.has_not_due_check_now(quiet) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        self.clock.advance(Duration::from_secs(4)).unwrap();
+        // Only time can show that nothing comes. A line reaches the model within half of it.
+        chat.clock.sleep_for(Duration::from_secs(3)).await;
+        assert_eq!(times_told(heard), before, "typed before the pane was quiet");
+        self.clock.advance(Duration::from_secs(1)).unwrap();
+        self.until_told(before, runtime, chat, heard).await;
+    }
+    /// Writes until Central has the message. The Host's clock moves only between two calls, because
+    /// their limits run on it, and each call gets real time: after a start the Host first has to
+    /// reach Central.
+    async fn write(&self, body: &str) {
+        now_waiting("Central has the message");
+        let (clock, real) = (self.clock, SystemRuntimeClock::new());
         let writer = CollaborationClient::connect_fixture(self.root, "writing-chat", clock.clone())
             .await
             .unwrap()
@@ -360,19 +524,48 @@ impl Writer<'_> {
         else {
             panic!("{sent:?}");
         };
-        until_central_answers(&writer, clock, CURSOR_CHAT, request_id, flush_at).await;
+        let wait = flush_at.signed_duration_since(clock.utc_now());
+        clock.advance(wait.to_std().unwrap_or_default()).unwrap();
+        // The Host sends within three seconds before or after a minute (`flush_marks.rs`), at a
+        // moment that differs for each machine and minute. The clock must stand still at the end
+        // of that window, not only on the minute, or it jumps over the moment.
+        for step in [2_999, 57_001].into_iter().cycle() {
+            for _ in 0..30 {
+                let status = MessageStatusArguments {
+                    caller_session_id: Some(CURSOR_CHAT.parse().unwrap()),
+                    request_id: request_id.clone(),
+                };
+                match writer.message_status(status).await.unwrap() {
+                    MessageToolResult::Returned(MessageWriteStatus::Answered { .. }) => return,
+                    MessageToolResult::Returned(
+                        MessageWriteStatus::InOutbox { .. } | MessageWriteStatus::InFlight,
+                    ) => real.sleep_for(Duration::from_millis(50)).await,
+                    other => panic!("{other:?}"),
+                }
+            }
+            clock.advance(Duration::from_millis(step)).unwrap();
+        }
+    }
+    async fn until_told(
+        &self,
+        before: usize,
+        runtime: &CollaborationRuntime,
+        chat: &ChatInRex,
+        heard: &Mutex<Vec<String>>,
+    ) {
         // Mail is offered at each minute of the Host's time. Rex, the chat and the processes
         // between them need real time; the Host's time stands still meanwhile, or the limit of a
         // running call to Rex would pass.
         for _ in 0..5 {
             for _ in 0..50 {
                 chat.clock.sleep_for(Duration::from_millis(100)).await;
-                if told() > before {
-                    assert_eq!(told(), before + 1);
+                let told = times_told(heard);
+                if told > before {
+                    assert_eq!(told, before + 1);
                     return;
                 }
             }
-            clock.advance(Duration::from_secs(60)).unwrap();
+            self.clock.advance(Duration::from_secs(60)).unwrap();
         }
         let rex = runtime.rex_binding.as_ref().unwrap();
         panic!(
@@ -386,6 +579,9 @@ impl Writer<'_> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Rex 1.0.2, Claude Code, and CODEX_ROUTER_BINARY and AGENT_COLLABORATION_BINARY naming the built programs, signed with scripts/cargo_debug_signing_runner.sh --sign-only"]
 async fn a_chat_in_rex_hears_of_a_message_before_and_after_a_host_restart() {
+    within_the_limit(claude_journey()).await;
+}
+async fn claude_journey() {
     let router = built("CODEX_ROUTER_BINARY");
     let collaboration = built("AGENT_COLLABORATION_BINARY");
     let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
@@ -407,9 +603,11 @@ async fn a_chat_in_rex_hears_of_a_message_before_and_after_a_host_restart() {
     )
     .unwrap();
     let runtime = start_runtime(&root, &enrolled, &link, clock.clone()).await;
+    until_connected(&runtime, &clock).await;
     admit_with_owner_approval(&central, &root, &runtime, CHAT, "claude").await;
     let writer = admit_with_owner_approval(&central, &root, &runtime, CURSOR_CHAT, "cursor").await;
-    let (model, heard) = start_model().await;
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let (model, heard) = start_model(finish.clone()).await;
     let chat = ChatInRex::open_claude(&model, &root).await;
     let writer = Writer {
         root: &root,
@@ -446,11 +644,24 @@ async fn a_chat_in_rex_hears_of_a_message_before_and_after_a_host_restart() {
 
     record.push(shown("after the first message").await);
 
+    chat.call(
+        "input",
+        json!({"parts": [{"paste": LONG_TASK}, {"key": "enter"}]}),
+    )
+    .await;
+    writer
+        .write_to_a_working_chat("while it works", &runtime, &chat, &heard, &finish)
+        .await;
+    record.push(shown("after a message that waited for the end of a turn").await);
+    chat.until("the chat rests", async |chat| chat.status().await == "done")
+        .await;
+
     // Another run of the Host. The chat does nothing.
     operator.abort();
     let _aborted = operator.await;
-    runtime.shutdown().await.unwrap();
+    stop_host(runtime, &clock).await;
     let runtime = start_runtime(&root, &enrolled, &link, clock.clone()).await;
+    until_connected(&runtime, &clock).await;
     writer
         .write_and_wait("the second message", &runtime, &chat, &heard)
         .await;
@@ -494,6 +705,6 @@ async fn a_chat_in_rex_hears_of_a_message_before_and_after_a_host_restart() {
     }
     operator.abort();
     let _aborted = operator.await;
-    runtime.shutdown().await.unwrap();
+    stop_host(runtime, &clock).await;
     central.close().await.unwrap();
 }

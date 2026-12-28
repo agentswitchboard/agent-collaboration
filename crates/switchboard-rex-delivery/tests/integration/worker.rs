@@ -6,7 +6,10 @@ use switchboard_message_custody::fallback_nudge::{
 };
 use switchboard_rex_delivery::{
     binding_registry::RexBindingRegistry,
-    domain::{ComposerState, RexFallbackConfig, RexInteractiveHarness, RexNudgeKind},
+    domain::{
+        ComposerState, OpenChat, RexFallbackConfig, RexInteractiveHarness, RexNudgeKind,
+        RexUnavailableReason,
+    },
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
     worker::{RexFallbackNudgeHandle, RexFallbackNudgeWorker},
@@ -17,6 +20,8 @@ use workspace_ids::{ApprovalRequestId, MessageId, SessionRef};
 mod history;
 #[path = "saved_panes.rs"]
 mod saved_panes;
+#[path = "working_chats.rs"]
+mod working_chats;
 use history::{ApprovalHistory, CampaignReach, draw_config};
 
 fn id(n: u16) -> String {
@@ -82,6 +87,7 @@ impl Rig {
             delivery: fake.clone(),
             process: fake.clone(),
             admission: fake.clone(),
+            open_chat: fake.clone(),
             clock: clock.clone(),
         };
         let registrar = RexBindingRegistrar {
@@ -100,17 +106,26 @@ impl Rig {
         }
     }
     async fn bind(&self, n: u16) -> bool {
+        self.bind_in(n, n, RexInteractiveHarness::Codex)
+            .await
+            .is_ok()
+    }
+    async fn bind_in(
+        &self,
+        chat: u16,
+        pane: u16,
+        harness: RexInteractiveHarness,
+    ) -> Result<(), RexUnavailableReason> {
         self.registrar
             .bind(RexBindRequest {
-                session: session(n),
-                harness: RexInteractiveHarness::Codex,
+                session: session(chat),
+                harness,
                 server: "unix:///private/test.sock",
-                block: &format!("block:{}", id(n)),
+                block: &format!("block:{}", id(pane)),
                 peer_uid: 501,
                 peer_pid: 41,
             })
             .await
-            .is_ok()
     }
     fn enqueue(&self, n: u16, payload: Payload) {
         self.port.enqueue_waiting(WaitingFallbackBatch {
@@ -153,7 +168,7 @@ async fn quiet_probe_does_not_delay_another_session_or_submit_a_draft() {
         r.fake
             .state()
             .calls
-            .ends_with(&["ps", "process", "view", "clients", "format", "input"])
+            .ends_with(&["ps", "process", "terminal", "format", "input"])
     );
     r.stop.cancel();
     r.worker.await;
@@ -193,7 +208,7 @@ async fn registration_and_each_pre_send_refusal_are_fail_closed() {
     r.fake.state().descendant = true;
     r.fake.state().admitted = false;
     assert!(!r.bind(2).await);
-    for reason in 0..19 {
+    for reason in 0..26 {
         let mut r = Rig::new(false).await;
         {
             let mut s = r.fake.state();
@@ -218,6 +233,15 @@ async fn registration_and_each_pre_send_refusal_are_fail_closed() {
                 15 => s.composer = ComposerState::NonEmpty,
                 16 => s.composer = ComposerState::Unrecognized,
                 17 => s.composer = ComposerState::ProgramWorking,
+                18 => s.status = "working".into(),
+                19 => s.status = "error".into(),
+                // No sign that it rests.
+                20 => s.status = String::new(),
+                21 => s.open_chat = OpenChat::NoAnswer,
+                22 => s.open_chat = OpenChat::Is("chat-9".parse().unwrap()),
+                23 => s.failure = Some("terminal"),
+                // No answer about the process is no end of it.
+                24 => s.failure = Some("ps"),
                 _ => s.failure = Some("format"),
             }
         }
@@ -226,7 +250,8 @@ async fn registration_and_each_pre_send_refusal_are_fail_closed() {
         assert!(r.sent().is_empty(), "{reason}");
         assert_eq!(
             r.registrar.services.registry.get(&session(1)).is_none(),
-            (10..14).contains(&reason)
+            // In the last case the pane went to the admitted chat that it shows.
+            (10..14).contains(&reason) || reason == 22
         );
     }
 }
@@ -320,7 +345,7 @@ fn approval_retry(case: hegel::TestCase) -> usize {
                     .port
                     .notify_approvals_observed(&session(1), &[approval(1)]),
                 1 => r.port.notify_approvals_observed(&session(1), &[]),
-                2 => r.drive(900).await,
+                2 => r.drive(3600).await,
                 3 => r.enqueue(
                     1,
                     Payload::Wake {
@@ -418,8 +443,14 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                         }
                     }
                     6 => {
-                        r.fake.state().status =
-                            if n % 2 == 0 { "working" } else { "blocked" }.into()
+                        r.fake.state().status = match n {
+                            1 => "blocked",
+                            2 | 3 => "working",
+                            4 => "",
+                            5 | 6 => "done",
+                            _ => "idle",
+                        }
+                        .into()
                     }
                     7 => {
                         known.insert(n);
@@ -501,12 +532,13 @@ fn run_history(case: hegel::TestCase, reach: &CampaignReach) {
                 let sampled = state.calls.contains(&"format");
                 if state.sent.len() > count {
                     assert_eq!(state.sent.len(), count + 1);
-                    assert!(valid && !state.closed && state.status == "working" && state.pid == 40);
+                    assert!(valid && !state.closed && state.pid == 40);
+                    assert!(matches!(state.status.as_str(), "idle" | "done"));
                     // Watched or not, the input line is asked for last and was surely ours.
                     assert!(
                         state
                             .calls
-                            .ends_with(&["process", "view", "clients", "format", "input"])
+                            .ends_with(&["ps", "process", "terminal", "format", "input"])
                     );
                     let kind = state.sent.last().unwrap().1;
                     let left_over = composer == ComposerState::HoldsOurLine(kind);

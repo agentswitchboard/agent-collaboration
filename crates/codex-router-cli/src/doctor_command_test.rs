@@ -646,6 +646,7 @@ rex: messages off (rex_fallback.enabled in settings.jsonc), so no message reache
   chat-1: bound; last try 1970-01-01T00:00:01+00:00: the line was sent
   chat-2: not bound, Rex was restarted; no message waited yet
   and 3 more
+agent skills: cannot look: HOME is not set
 ";
     assert!(text.ends_with(expected), "{text}");
     assert_eq!(report.settings.status, SettingsStatus::Valid);

@@ -5,7 +5,7 @@ INSERT INTO rex_pane_bindings (
 )
 SELECT ?, agent_session_id, machine_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 FROM session_credentials
-WHERE agent_session_id = ? AND machine_id = ?
+WHERE agent_session_id = ? AND machine_id = ? AND desired_state = 'open'
 ON CONFLICT (agent_session_id) DO UPDATE SET
     binding_id = excluded.binding_id,
     machine_id = excluded.machine_id,

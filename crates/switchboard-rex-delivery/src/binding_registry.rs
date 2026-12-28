@@ -1,7 +1,9 @@
 //! What the Router knows of each chat that runs in Rex. The store keeps the bindings over a
 //! Router restart; why a chat is not bound and how the last try ended live only here.
 use crate::{
-    domain::{RexNudgeOutcome, RexUnavailableReason, SavedRexPane, VerifiedRexBinding},
+    domain::{
+        RexNudgeOutcome, RexSkipReason, RexUnavailableReason, SavedRexPane, VerifiedRexBinding,
+    },
     ports::RexBindingStorePort,
 };
 use std::{
@@ -84,16 +86,16 @@ impl RexBindingRegistry {
         }
         loaded
     }
+    /// The chat takes the place of an earlier one in its pane, here and in the store.
     pub(crate) async fn bind(&self, session: SessionRef, binding: VerifiedRexBinding) {
-        // A chat that cannot be saved is still reachable until the Router restarts.
-        if let Err(error) = self
-            .store
-            .save(&session, SavedRexPane::from(&binding))
-            .await
-        {
-            tracing::warn!(session = %session.session_id, %error, "a Rex pane could not be saved");
-        }
+        self.save(&session, &binding).await;
         let mut chats = self.chats();
+        for chat in chats.values_mut() {
+            if matches!(&chat.state, RexChatState::Bound(earlier) if earlier.target.rex_block_id == binding.target.rex_block_id)
+            {
+                chat.state = RexChatState::NotBound(RexSkipReason::OtherChatOpen.into());
+            }
+        }
         let last_try = chats.get(&session).and_then(|chat| chat.last_try);
         chats.insert(
             session,
@@ -102,6 +104,18 @@ impl RexBindingRegistry {
                 last_try,
             },
         );
+    }
+    async fn save(&self, session: &SessionRef, binding: &VerifiedRexBinding) {
+        // A chat that cannot be saved is still reachable until the Router restarts.
+        if let Err(error) = self.store.save(session, SavedRexPane::from(binding)).await {
+            tracing::warn!(session = %session.session_id, %error, "a Rex pane could not be saved");
+        }
+    }
+    /// Saves a binding again that lost its row meanwhile.
+    pub(crate) async fn keep_saved(&self, session: &SessionRef, binding: &VerifiedRexBinding) {
+        if matches!(self.store.is_saved(binding.binding_id).await, Ok(false)) {
+            self.save(session, binding).await;
+        }
     }
     /// Remembers why a chat in Rex has no pane. An earlier binding stays: it is judged by its own
     /// checks, not by a later request.

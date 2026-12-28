@@ -2,8 +2,8 @@
 use crate::{
     composer_probe::probe_composer,
     domain::{
-        ComposerState, Foreground, ReadyInputLine, RexInstanceId, RexInteractiveHarness,
-        RexNudgeKind, RexServerUri, RexSessionId, RexUnavailableReason as Error, VerifiedRexTarget,
+        ComposerState, Foreground, RexInstanceId, RexInteractiveHarness, RexKeys, RexServerUri,
+        RexSessionId, RexUnavailableReason as Error, VerifiedRexTarget,
     },
     ports::{RexDeliveryPort, RexResult, RexSessionClient, TerminalState},
     styled_screen::MAX_SCREEN_BYTES,
@@ -25,9 +25,6 @@ const USER_APP: &str = "Library/Application Support/com.superlogical.rex/RexServ
 const OLDEST_API_REVISION: u64 = 41;
 /// How the Rex program ends when the pane or the session it was asked for does not exist.
 const NOT_FOUND_EXIT: i32 = 3;
-/// Cursor draws a paste within a few of these looks.
-const LOOKS_FOR_TYPED_LINE: u32 = 20;
-const LOOK_INTERVAL: Duration = Duration::from_millis(50);
 fn allowed_directory(path: &Path, mode: u32, uid: u32, bundle: bool) -> bool {
     mode & 0o002 == 0
         && (mode & 0o020 == 0 || (bundle && uid == 0 && path == Path::new("/Applications")))
@@ -339,38 +336,21 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
             }))
         })
     }
-    fn submit_nudge<'a>(
-        &'a self,
-        t: &'a VerifiedRexTarget,
-        harness: RexInteractiveHarness,
-        line: ReadyInputLine,
-        kind: RexNudgeKind,
-    ) -> RexResult<'a, RexNudgeKind> {
+    fn type_keys<'a>(&'a self, t: &'a VerifiedRexTarget, keys: RexKeys) -> RexResult<'a, ()> {
         Box::pin(async move {
-            if let ReadyInputLine::HoldsOurLine(typed) = line {
-                self.input(t, json!([{"key":"enter"}])).await?;
-                return Ok(typed);
-            }
-            match harness {
-                // Rex writes all parts at once, so no key can land between them.
-                RexInteractiveHarness::Antigravity
-                | RexInteractiveHarness::Claude
-                | RexInteractiveHarness::Codex => {
-                    self.input(t, json!([{"paste":kind.text()},{"key":"enter"}]))
-                        .await?;
-                }
-                RexInteractiveHarness::Cursor => self.submit_in_two_steps(t, kind).await?,
-            }
-            Ok(kind)
+            let enter = json!({"key":"enter"});
+            let parts = match keys {
+                RexKeys::LineAndEnter(kind) => json!([{"paste":kind.text()}, enter]),
+                RexKeys::Line(kind) => json!([{"paste":kind.text()}]),
+                RexKeys::Enter => json!([enter]),
+            };
+            let reply = self.call(t, "input", json!({"parts":parts})).await?;
+            number::<u64>(&reply, "bytes_written").map(|_| ())
         })
     }
 }
 
 impl CliRexDeliveryAdapter {
-    async fn input(&self, t: &VerifiedRexTarget, parts: Value) -> Result<(), Error> {
-        let reply = self.call(t, "input", json!({"parts":parts})).await?;
-        number::<u64>(&reply, "bytes_written").map(|_| ())
-    }
     async fn styled_screen(&self, t: &VerifiedRexTarget) -> Result<String, Error> {
         let params = json!({
             "format":"vt",
@@ -389,35 +369,6 @@ impl CliRexDeliveryAdapter {
             .as_str()
             .map(str::to_owned)
             .ok_or(Error::ProtocolError("content"))
-    }
-    /// Cursor takes an Enter in the same write as a paste for a line break. So Enter comes in a
-    /// write of its own, directly after a look that found exactly our line and nothing else.
-    /// Otherwise the line stays: a key that removes it could as well remove the owner's text.
-    async fn submit_in_two_steps(
-        &self,
-        t: &VerifiedRexTarget,
-        kind: RexNudgeKind,
-    ) -> Result<(), Error> {
-        let cursor = RexInteractiveHarness::Cursor;
-        self.input(t, json!([{"paste":kind.text()}])).await?;
-        for _ in 0..LOOKS_FOR_TYPED_LINE {
-            match probe_composer(cursor, &self.styled_screen(t).await?) {
-                ComposerState::HoldsOurLine(typed) if typed == kind => {
-                    return self.input(t, json!([{"key":"enter"}])).await;
-                }
-                // Not drawn yet.
-                ComposerState::Empty => self.clock.sleep_for(LOOK_INTERVAL).await,
-                ComposerState::HoldsOurLine(_)
-                | ComposerState::NonEmpty
-                | ComposerState::ProgramWorking
-                | ComposerState::Unrecognized => break,
-            }
-        }
-        tracing::warn!(
-            block = t.block().as_str(),
-            "our line stays unsent in a Cursor pane"
-        );
-        Err(Error::LineLeftUnsent)
     }
 }
 

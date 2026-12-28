@@ -3,7 +3,7 @@ use router_clock::{ManualClock, RuntimeClock};
 use std::{ffi::OsString, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const BLOCK: &str = "block:01a2b873-33ac-7122-9737-39f67023b18a";
+const BLOCK: &str = "block:019f0000-0000-7000-8000-000000000001";
 
 fn read_from(set: &[(&str, &str)]) -> Option<RexPaneOfChat> {
     RexPaneOfChat::from_environment(|name| {

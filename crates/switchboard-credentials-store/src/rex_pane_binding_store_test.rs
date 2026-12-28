@@ -8,7 +8,7 @@ use uuid::Uuid;
 /// The last migration that the released 0.1.257 brought.
 const RELEASED: i64 = 20_261_225_000_001;
 
-fn chat(number: u8) -> SessionCredentialWrite {
+pub(super) fn chat(number: u8) -> SessionCredentialWrite {
     SessionCredentialWrite::new(
         format!("019abcde-f001-7a23-8b45-6789abcdef{number:02x}")
             .parse()
@@ -25,7 +25,7 @@ fn chat(number: u8) -> SessionCredentialWrite {
     )
     .unwrap()
 }
-fn pane(number: u8, binding: u8, bound_at_ms: i64) -> StoredRexPane {
+pub(super) fn pane(number: u8, binding: u8, bound_at_ms: i64) -> StoredRexPane {
     let chat = chat(number);
     StoredRexPane {
         binding_id: Uuid::parse_str(&format!("019abcde-f001-7a23-8b46-6789abcdef{binding:02x}"))
@@ -35,12 +35,12 @@ fn pane(number: u8, binding: u8, bound_at_ms: i64) -> StoredRexPane {
             session_id: chat.agent_session_id().clone(),
         },
         agent_program: StoredCredentialHarness::Claude,
-        rex_server: "unix:///Users/tester/Library/Application%20Support/rex/server.sock".into(),
-        rex_block_id: "block:01a2b873-33ac-7122-9737-39f67023b18a".into(),
-        rex_session_id: "session:01a2b873-33ab-7a93-b0de-6888ef70508d".into(),
-        rex_instance_id: Uuid::parse_str("eab43686-ae38-4ff7-8d2b-4e761c024b57").unwrap(),
-        program_pid: 50_221,
-        program_started_at_ms: 1_798_391_000_000,
+        rex_server: "unix:///tmp/work/a%20folder/server.sock".into(),
+        rex_block_id: format!("block:019f0000-0000-7000-8000-0000000000{number:02x}"),
+        rex_session_id: "session:019f0000-0000-7000-8000-000000000101".into(),
+        rex_instance_id: Uuid::parse_str("019f0000-0000-4000-8000-000000000102").unwrap(),
+        program_pid: 4_242,
+        program_started_at_ms: 1_800_000_000_000,
         program_name: "2.1.358".into(),
         bound_at_ms,
     }
@@ -91,6 +91,16 @@ async fn a_store_filled_by_the_last_release_keeps_its_chats_and_takes_panes() {
         .await
         .unwrap();
     }
+    sqlx::query(
+        "INSERT INTO machine_identity
+            (machine_id, enrollment_generation, enrollment_json, enrollment_sealed,
+             created_at, updated_at)
+         VALUES (?, 7, '{}', x'0102', 10, 20)",
+    )
+    .bind(chat(1).machine_id().as_str())
+    .execute(&mut released)
+    .await
+    .unwrap();
     released.close().await.unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
 
@@ -116,8 +126,23 @@ async fn a_store_filled_by_the_last_release_keeps_its_chats_and_takes_panes() {
             (2, 3, 10)
         );
     }
+    let machine: (String, i64, String, Vec<u8>, i64, i64) = sqlx::query_as(
+        "SELECT machine_id, enrollment_generation, enrollment_json, enrollment_sealed,
+             created_at, updated_at FROM machine_identity",
+    )
+    .fetch_one(&mut store.connection)
+    .await
+    .unwrap();
+    let id = chat(1).machine_id().as_str().to_owned();
+    assert_eq!(machine, (id, 7, "{}".into(), vec![1, 2], 10, 20));
     assert!(store.rex_panes().await.unwrap().panes.is_empty());
     store.save_rex_pane(&pane(1, 1, 100)).await.unwrap();
+    for number in [2, 3] {
+        assert!(matches!(
+            store.save_rex_pane(&pane(number, number, 100)).await,
+            Err(SessionCredentialStoreError::NotFound)
+        ));
+    }
     store.close().await.unwrap();
     let mut store = CredentialsStore::open(&path).await.unwrap();
     assert_eq!(store.rex_panes().await.unwrap().panes, [pane(1, 1, 100)]);
@@ -157,6 +182,46 @@ async fn one_pane_for_each_chat_follows_the_newest_binding_and_the_chat() {
     assert_eq!(store.rex_panes().await.unwrap().panes, [pane(1, 9, 200)]);
     let removed = store.remove_rex_pane(pane(1, 9, 200).binding_id).await;
     assert!(removed.unwrap());
+    assert!(store.rex_panes().await.unwrap().panes.is_empty());
+}
+
+#[tokio::test]
+async fn one_chat_for_each_pane_and_none_for_a_chat_that_is_not_open() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = CredentialsStore::open(&root.path().join(CREDENTIALS_DATABASE))
+        .await
+        .unwrap();
+    for number in [1, 2] {
+        store
+            .save_session_credential(&chat(number), 10)
+            .await
+            .unwrap();
+    }
+    store.save_rex_pane(&pane(1, 1, 100)).await.unwrap();
+    let mut same_pane = pane(2, 2, 200);
+    same_pane.rex_block_id = pane(1, 1, 100).rex_block_id;
+    store.save_rex_pane(&same_pane).await.unwrap();
+    assert_eq!(store.rex_panes().await.unwrap().panes, [same_pane.clone()]);
+    // A chat that cannot be saved takes nobody's place.
+    let mut unknown = pane(3, 3, 300);
+    unknown.rex_block_id = same_pane.rex_block_id.clone();
+    assert!(store.save_rex_pane(&unknown).await.is_err());
+    assert_eq!(store.rex_panes().await.unwrap().panes, [same_pane.clone()]);
+
+    let mut generation_change = async |state, at| {
+        let changed = store
+            .set_session_desired_state(chat(2).central_session_id(), 1, state, at)
+            .await;
+        assert!(changed.unwrap());
+        let saved = store.is_rex_pane_saved(same_pane.binding_id).await.unwrap();
+        (saved, store.save_rex_pane(&same_pane).await.is_ok())
+    };
+    let closed = StoredCredentialState::Closed { closed_at_ms: 20 };
+    assert_eq!(generation_change(closed, 20).await, (false, false));
+    let open = StoredCredentialState::Open;
+    assert_eq!(generation_change(open, 30).await, (false, true));
+    let archived = StoredCredentialState::Archived;
+    assert_eq!(generation_change(archived, 40).await, (false, false));
     assert!(store.rex_panes().await.unwrap().panes.is_empty());
 }
 

@@ -106,7 +106,7 @@ fn screens(harness: Harness) -> (&'static str, Vec<(&'static str, ComposerState)
                 ("wide", EMPTY),
                 ("working", WORKS),
                 ("our-line", OURS),
-                ("working-with-our-line", OURS),
+                ("working-with-our-line", WORKS),
                 ("draft", TYPED),
                 ("draft-cursor-at-start", TYPED),
                 ("one-letter-cursor-at-start", TYPED),
@@ -214,6 +214,36 @@ fn draw_draft(harness: Harness, draft: &[String], row: usize, column: usize, ban
     format!("{}\u{1b}[{};{}H", rows.join("\r\n"), cursor.0, cursor.1)
 }
 
+/// Cursor wraps our line; only the blank at the end of a row may be missing.
+#[hegel::test(test_cases = 200)]
+fn our_line_is_ours_only_as_cursor_wraps_it(case: hegel::TestCase) {
+    let kind = RexNudgeKind::ALL[case.draw(gs::integers::<usize>().max_value(2))];
+    let words: Vec<&str> = kind.text().split(' ').collect();
+    let mut rows = vec![String::new()];
+    for word in &words {
+        let row = rows.last_mut().unwrap();
+        if row.is_empty() {
+            row.push_str(word);
+        } else if case.draw(gs::booleans()) {
+            row.push(' ');
+            row.push_str(word);
+        } else {
+            rows.push((*word).to_owned());
+        }
+    }
+    let judge = |rows: &[String]| {
+        let end = rows.last().unwrap().chars().count();
+        let screen = draw_draft(Harness::Cursor, rows, rows.len() - 1, end, false);
+        probe_composer(Harness::Cursor, &screen)
+    };
+    assert_eq!(judge(&rows), ComposerState::HoldsOurLine(kind), "{rows:?}");
+    // One more blank between two characters is somebody else's.
+    let row = case.draw(gs::integers::<usize>().max_value(rows.len() - 1));
+    let at = case.draw(gs::integers::<usize>().max_value(rows[row].len() - 1));
+    rows[row].insert(at, ' ');
+    assert_eq!(judge(&rows), TYPED, "{rows:?}");
+}
+
 #[hegel::test(test_cases = 400)]
 fn no_draft_is_ever_taken_for_an_empty_line(case: hegel::TestCase) {
     let harness = [
@@ -235,7 +265,13 @@ fn no_draft_is_ever_taken_for_an_empty_line(case: hegel::TestCase) {
     let row = case.draw(gs::integers::<usize>().max_value(lines - 1));
     let column = case.draw(gs::integers::<usize>().max_value(draft[row].chars().count()));
     let band = harness == Harness::Codex && case.draw(gs::booleans());
-    let found = probe_composer(harness, &draw_draft(harness, &draft, row, column, band));
+    // A program that completes what is typed could show the rest dim behind it.
+    let completed = !matches!(harness, Harness::Claude) && case.draw(gs::booleans());
+    let mut screen = draw_draft(harness, &draft, row, column, band);
+    if completed {
+        screen = screen.replacen("\u{1b}[27m", "\u{1b}[27m\u{1b}[2mrest\u{1b}[22m", 1);
+    }
+    let found = probe_composer(harness, &screen);
     let nothing_typed = lines == 1 && draft[0].trim().is_empty();
     if nothing_typed && column == 0 {
         // Blanks after the cursor cannot be seen, and do no harm behind our line.

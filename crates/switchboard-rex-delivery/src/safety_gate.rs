@@ -1,20 +1,27 @@
+//! What must hold before the Router types into a pane, and the typing itself.
 use super::{QuietProbe, RexSessionNudgeState};
 use crate::{
     domain::{
-        ComposerState, ReadyInputLine, RexFallbackConfig, RexNudgeOutcome as Outcome,
-        RexSkipReason as Skip, RexUnavailableReason as Failure, VerifiedRexBinding,
+        ComposerState, OpenChat, ReadyInputLine, RexFallbackConfig, RexInteractiveHarness, RexKeys,
+        RexNudgeKind, RexNudgeOutcome as Outcome, RexSkipReason as Skip,
+        RexUnavailableReason as Failure, VerifiedRexBinding,
     },
-    registrar::RexServices,
+    ports::TerminalState,
+    registrar::{BoundRun, RexServices},
 };
 use std::time::Duration;
 use workspace_ids::SessionRef;
+
+/// Cursor draws a paste within a few of these looks.
+const LOOKS_FOR_TYPED_LINE: u32 = 20;
+const LOOK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Why the pane or the program of a saved binding no longer exists, or `None` while it may.
 pub(super) async fn pane_is_gone(
     services: &RexServices,
     binding: &VerifiedRexBinding,
 ) -> Option<Outcome> {
-    if !program_still_runs(services, binding).await {
+    if services.run_of(binding).await == BoundRun::Ended {
         return Some(Skip::HarnessExitedOrReused.into());
     }
     match services.delivery.server_status(&binding.target).await {
@@ -31,13 +38,118 @@ pub(super) async fn pane_is_gone(
     }
 }
 
-/// The same run of the program: the operating system reuses process numbers.
-async fn program_still_runs(services: &RexServices, binding: &VerifiedRexBinding) -> bool {
-    services
-        .process
-        .started_at_ms(binding.harness_pid)
+/// The program rests only when it says so itself: `idle` or `done`. Claude, Codex and Antigravity
+/// say it to Rex. Cursor says nothing, and shows it in its input line instead.
+fn rests(terminal: &TerminalState, binding: &VerifiedRexBinding) -> Result<(), Skip> {
+    let mut told = binding.harness == RexInteractiveHarness::Cursor;
+    for (owner, status) in &terminal.statuses {
+        if owner.is_some_and(|pid| pid != binding.harness_pid) {
+            continue;
+        }
+        match status.as_str() {
+            "blocked" => return Err(Skip::BlockedOnUserPrompt),
+            "working" => return Err(Skip::ProgramWorking),
+            "error" => return Err(Skip::StoppedWithError),
+            "idle" | "done" => told |= owner.is_some(),
+            _ => return Err(Skip::UnknownProgramStatus),
+        }
+    }
+    if told {
+        Ok(())
+    } else {
+        Err(Skip::ProgramWorking)
+    }
+}
+
+/// One look at everything, from what changes least to what can change at any moment. The input
+/// line comes last: what stands in it would be sent together with our line, and each later
+/// question is time in which a key can arrive.
+struct Look {
+    watched: bool,
+    composer: ComposerState,
+}
+async fn look(
+    services: &RexServices,
+    session: &SessionRef,
+    binding: &VerifiedRexBinding,
+    config: &RexFallbackConfig,
+) -> Result<Look, Outcome> {
+    if !services
+        .admission
+        .is_admitted_interactive_session(session, binding.harness)
         .await
-        .is_some_and(|start| start.abs_diff(binding.harness_started_at_ms) <= 1000)
+        .map_err(|_| Failure::AdmissionUnknown)?
+    {
+        return Err(Failure::NotAdmitted.into());
+    }
+    let target = &binding.target;
+    let (instance, uid) = services.delivery.server_status(target).await?;
+    if instance != binding.rex_instance_id {
+        return Err(Failure::ServerRestarted.into());
+    }
+    if uid != binding.owner_uid || uid != services.process.owner_uid() {
+        return Err(Failure::InvalidPeer.into());
+    }
+    let sid = services.delivery.inspect(target).await?;
+    if sid != binding.rex_session_id {
+        return Err(Failure::BlockClosed.into());
+    }
+    let focused = services.delivery.focused(target, &sid).await?;
+    let clients = services.delivery.clients(target, &sid).await?;
+    let watched = focused
+        && clients.iter().any(|client| {
+            client.connection_state.as_deref() != Some("lost")
+                && !matches!(client.kind.as_deref(), Some("agent" | "cli"))
+        });
+    if watched && config.skip_when_focused {
+        return Err(Skip::FocusedByClient.into());
+    }
+    match services.run_of(binding).await {
+        BoundRun::StillRuns => {}
+        BoundRun::Ended => return Err(Skip::HarnessExitedOrReused.into()),
+        BoundRun::Unknown => return Err(Failure::ProcessUnknown.into()),
+    }
+    let fg = services
+        .delivery
+        .process(target)
+        .await?
+        .ok_or(Skip::PaneExited)?;
+    if fg.pid != binding.harness_pid {
+        return Err(Skip::ForegroundPidMismatch.into());
+    }
+    if fg.user_id != uid {
+        return Err(Skip::ForegroundUidMismatch.into());
+    }
+    if RexInteractiveHarness::is_shell(&fg.name) {
+        return Err(Skip::ShellInForeground.into());
+    }
+    if !binding.still_runs(&fg) {
+        return Err(Skip::HarnessNameMismatch.into());
+    }
+    let terminal = services.delivery.terminal_state(target).await?;
+    if terminal.canonical {
+        return Err(if terminal.echo {
+            Skip::CookedShellMode.into()
+        } else {
+            Skip::PasswordPrompt.into()
+        });
+    }
+    if terminal.keyboard_disabled {
+        return Err(Skip::KeyboardDisabled.into());
+    }
+    rests(&terminal, binding)?;
+    match services.open_chat_of(binding).await {
+        OpenChat::Is(open) if open != session.session_id => {
+            return Err(Skip::OtherChatOpen.into());
+        }
+        OpenChat::Is(_) | OpenChat::NeverTold => {}
+        OpenChat::NoAnswer => return Err(Skip::OpenChatUnknown.into()),
+    }
+    let composer = services
+        .delivery
+        .probe_composer(target, binding.harness)
+        .await?;
+    Ok(Look { watched, composer })
 }
 
 impl RexSessionNudgeState {
@@ -48,83 +160,8 @@ impl RexSessionNudgeState {
         binding: &VerifiedRexBinding,
         config: &RexFallbackConfig,
     ) -> Result<ReadyInputLine, Outcome> {
-        if !services
-            .admission
-            .is_admitted_interactive_session(session, binding.harness)
-            .await
-            .map_err(|_| Failure::AdmissionUnknown)?
-        {
-            return Err(Failure::NotAdmitted.into());
-        }
-        let target = &binding.target;
-        let (instance, uid) = services.delivery.server_status(target).await?;
-        if instance != binding.rex_instance_id {
-            return Err(Failure::ServerRestarted.into());
-        }
-        if uid != binding.owner_uid || uid != services.process.owner_uid() {
-            return Err(Failure::InvalidPeer.into());
-        }
-        let sid = services.delivery.inspect(target).await?;
-        if sid != binding.rex_session_id {
-            return Err(Failure::BlockClosed.into());
-        }
-        let terminal = services.delivery.terminal_state(target).await?;
-        if terminal.canonical && !terminal.echo {
-            return Err(Skip::PasswordPrompt.into());
-        }
-        if terminal.canonical && terminal.echo && terminal.signals {
-            return Err(Skip::CookedShellMode.into());
-        }
-        if terminal.keyboard_disabled {
-            return Err(Skip::KeyboardDisabled.into());
-        }
-        for (owner, status) in terminal.statuses {
-            if owner.is_some_and(|pid| pid != binding.harness_pid) {
-                continue;
-            }
-            match status.as_str() {
-                "blocked" => return Err(Skip::BlockedOnUserPrompt.into()),
-                "idle" | "working" | "done" | "error" => {}
-                _ => return Err(Skip::UnknownProgramStatus.into()),
-            }
-        }
-        if !program_still_runs(services, binding).await {
-            return Err(Skip::HarnessExitedOrReused.into());
-        }
-        let fg = services
-            .delivery
-            .process(target)
-            .await?
-            .ok_or(Skip::PaneExited)?;
-        if fg.pid != binding.harness_pid {
-            return Err(Skip::ForegroundPidMismatch.into());
-        }
-        if fg.user_id != uid {
-            return Err(Skip::ForegroundUidMismatch.into());
-        }
-        if crate::domain::RexInteractiveHarness::is_shell(&fg.name) {
-            return Err(Skip::ShellInForeground.into());
-        }
-        if !binding.still_runs(&fg) {
-            return Err(Skip::HarnessNameMismatch.into());
-        }
-        let focused = services.delivery.focused(target, &sid).await?;
-        let clients = services.delivery.clients(target, &sid).await?;
-        let watched = focused
-            && clients.iter().any(|client| {
-                client.connection_state.as_deref() != Some("lost")
-                    && !matches!(client.kind.as_deref(), Some("agent" | "cli"))
-            });
-        if watched && config.skip_when_focused {
-            return Err(Skip::FocusedByClient.into());
-        }
-        // Asked in every pane, looked at or not, and last: what stands in the input line would be
-        // sent together with our line, and each later question is time in which a key can arrive.
-        let line = match services
-            .delivery
-            .probe_composer(target, binding.harness)
-            .await?
-        {
+        let Look { watched, composer } = look(services, session, binding, config).await?;
+        let line = match composer {
             ComposerState::Empty => ReadyInputLine::Empty,
             ComposerState::HoldsOurLine(kind) => ReadyInputLine::HoldsOurLine(kind),
             ComposerState::NonEmpty => return Err(Skip::ComposerNonEmpty.into()),
@@ -152,4 +189,72 @@ impl RexSessionNudgeState {
         }
         Ok(line)
     }
+}
+
+/// Types our line and answers which one was submitted: an earlier one that still stands there
+/// needs only its Enter.
+pub(super) async fn submit(
+    services: &RexServices,
+    session: &SessionRef,
+    binding: &VerifiedRexBinding,
+    config: &RexFallbackConfig,
+    line: ReadyInputLine,
+    kind: RexNudgeKind,
+) -> Result<RexNudgeKind, Outcome> {
+    let (rex, target) = (&services.delivery, &binding.target);
+    match (line, binding.harness) {
+        (ReadyInputLine::HoldsOurLine(typed), _) => {
+            rex.type_keys(target, RexKeys::Enter).await?;
+            Ok(typed)
+        }
+        (
+            ReadyInputLine::Empty,
+            RexInteractiveHarness::Antigravity
+            | RexInteractiveHarness::Claude
+            | RexInteractiveHarness::Codex,
+        ) => {
+            rex.type_keys(target, RexKeys::LineAndEnter(kind)).await?;
+            Ok(kind)
+        }
+        // Cursor takes an Enter in the same write as a paste for a line break. So Enter comes in
+        // a write of its own, after another look at everything that found our line alone.
+        // Otherwise the line stays: a key that removes it could as well remove the owner's text.
+        (ReadyInputLine::Empty, RexInteractiveHarness::Cursor) => {
+            rex.type_keys(target, RexKeys::Line(kind)).await?;
+            if !stands_alone(services, session, binding, config, kind).await {
+                tracing::warn!(
+                    block = target.block().as_str(),
+                    "our line stays unsent in a Cursor pane"
+                );
+                return Err(Failure::LineLeftUnsent.into());
+            }
+            rex.type_keys(target, RexKeys::Enter).await?;
+            Ok(kind)
+        }
+    }
+}
+
+async fn stands_alone(
+    services: &RexServices,
+    session: &SessionRef,
+    binding: &VerifiedRexBinding,
+    config: &RexFallbackConfig,
+    kind: RexNudgeKind,
+) -> bool {
+    let ours = ComposerState::HoldsOurLine(kind);
+    for _ in 0..LOOKS_FOR_TYPED_LINE {
+        let drawn = services
+            .delivery
+            .probe_composer(&binding.target, binding.harness);
+        match drawn.await {
+            Ok(composer) if composer == ours => {
+                let again = look(services, session, binding, config).await;
+                return again.is_ok_and(|look| look.composer == ours);
+            }
+            // Not drawn yet.
+            Ok(ComposerState::Empty) => services.clock.sleep_for(LOOK_INTERVAL).await,
+            Ok(_) | Err(_) => return false,
+        }
+    }
+    false
 }

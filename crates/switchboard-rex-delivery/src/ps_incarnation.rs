@@ -1,11 +1,12 @@
 //! OS evidence is sampled in UTC, independently of Rex's process description.
-use crate::ports::{BoxFuture, ProcessIncarnationPort};
+use crate::ports::{BoxFuture, ProcessIncarnationPort, ProcessStart};
 use router_clock::{RuntimeClock, timeout};
 use rustix::process::{Pid, geteuid, test_kill_process};
 use std::{process::Stdio, sync::Arc, time::Duration};
 
 pub struct PsProcessIncarnationAdapter(pub Arc<dyn RuntimeClock>);
 impl PsProcessIncarnationAdapter {
+    /// Nothing when `ps` could not be asked. It answers with nothing when it finds no process.
     async fn ps(&self, arguments: &[&str]) -> Option<String> {
         let output = timeout(
             self.0.as_ref(),
@@ -22,9 +23,6 @@ impl PsProcessIncarnationAdapter {
         .await
         .ok()?
         .ok()?;
-        if !output.status.success() {
-            return None;
-        }
         String::from_utf8(output.stdout).ok()
     }
 }
@@ -32,11 +30,13 @@ impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
     fn owner_uid(&self) -> u32 {
         geteuid().as_raw()
     }
-    fn started_at_ms(&self, pid: i32) -> BoxFuture<'_, Option<i64>> {
+    fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart> {
         Box::pin(async move {
-            test_kill_process(Pid::from_raw(pid)?).ok()?;
-            let field = self.ps(&["-p", &pid.to_string(), "-o", "lstart="]).await?;
-            parse_start_ms(&field)
+            if Pid::from_raw(pid).is_none_or(|pid| test_kill_process(pid).is_err()) {
+                return ProcessStart::Gone;
+            }
+            let answer = self.ps(&["-p", &pid.to_string(), "-o", "lstart="]).await;
+            answer.map_or(ProcessStart::NoAnswer, |field| process_start(&field))
         })
     }
     fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
@@ -45,6 +45,13 @@ impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
             ancestry(caller, table.as_deref().unwrap_or_default())
         })
     }
+}
+
+fn process_start(field: &str) -> ProcessStart {
+    if field.trim().is_empty() {
+        return ProcessStart::Gone;
+    }
+    parse_start_ms(field).map_or(ProcessStart::NoAnswer, ProcessStart::AtMs)
 }
 
 fn parse_start_ms(field: &str) -> Option<i64> {

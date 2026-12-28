@@ -4,9 +4,9 @@
       "state": "idle",
       "app": "claude-code",
       "effective_app": "claude-code",
-      "updated_at": "2026-12-27T12:12:00.120971-05:00",
+      "updated_at": "2030-01-01T00:00:00Z",
       "owner": {
-        "pid": 50221,
+        "pid": 4242,
         "name": "2.1.358"
       }
     }

@@ -1,4 +1,5 @@
 //! Bind the local operator and delivery worker to the same enrollment and shutdown.
+use claude_code_peer_messaging::ClaudeCodeSessionRegistry;
 use std::{
     io,
     path::Path,
@@ -11,10 +12,10 @@ use switchboard_message_custody::fallback_nudge::FallbackNudgePort;
 use switchboard_rex_delivery::{
     binding_registry::RexBindingRegistry,
     cli_adapter::CliRexDeliveryAdapter,
-    domain::{RexFallbackConfig, RexInteractiveHarness, SavedRexPane},
+    domain::{OpenChat, RexFallbackConfig, RexInteractiveHarness, SavedRexPane},
     ports::{
-        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, RexBindingStoreError,
-        RexBindingStorePort,
+        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, OpenChatPort,
+        RexBindingStoreError, RexBindingStorePort,
     },
     ps_incarnation::PsProcessIncarnationAdapter,
     registrar::{RexBindingRegistrar, RexServices},
@@ -48,6 +49,31 @@ impl AdmittedSessionLookupPort for LocalAdmission {
                 .await
                 .map_err(|_| AdmittedSessionLookupError)
         })
+    }
+}
+
+/// Claude writes the chat of each of its runs to its own session file, also after `/clear` and
+/// `/resume`. The other programs tell nobody.
+struct ProgramsOwnRecords {
+    claude: Arc<ClaudeCodeSessionRegistry>,
+}
+impl OpenChatPort for ProgramsOwnRecords {
+    fn open_chat(
+        &self,
+        harness: RexInteractiveHarness,
+        pid: i32,
+        started_at_ms: i64,
+    ) -> BoxFuture<'_, OpenChat> {
+        Box::pin(std::future::ready(match harness {
+            RexInteractiveHarness::Claude => u32::try_from(pid)
+                .ok()
+                .and_then(|pid| self.claude.open_session_of_run(pid, started_at_ms))
+                .and_then(|session| String::from(session).parse().ok())
+                .map_or(OpenChat::NoAnswer, OpenChat::Is),
+            RexInteractiveHarness::Antigravity
+            | RexInteractiveHarness::Codex
+            | RexInteractiveHarness::Cursor => OpenChat::NeverTold,
+        }))
     }
 }
 
@@ -135,6 +161,13 @@ impl RexBindingStorePort for SavedPanes {
             store.save_rex_pane(&stored).await.map_err(unsaved)
         })
     }
+    fn is_saved(&self, binding: uuid::Uuid) -> BoxFuture<'_, Result<bool, RexBindingStoreError>> {
+        Box::pin(async move {
+            let store = self.store()?;
+            let mut store = store.lock().await;
+            store.is_rex_pane_saved(binding).await.map_err(unsaved)
+        })
+    }
     fn remove<'a>(
         &'a self,
         _: &'a SessionRef,
@@ -163,6 +196,7 @@ pub(crate) fn compose_rex(
     machine: Option<&MachineId>,
     sessions: Weak<OnceLock<InteractiveSessionCredentials>>,
     credentials: &Arc<Mutex<CredentialsStore>>,
+    claude: Arc<ClaudeCodeSessionRegistry>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> io::Result<Option<RexHostBinding>> {
@@ -188,6 +222,7 @@ pub(crate) fn compose_rex(
         )),
         process: Arc::new(PsProcessIncarnationAdapter(clock.clone())),
         admission: Arc::new(LocalAdmission { sessions }),
+        open_chat: Arc::new(ProgramsOwnRecords { claude }),
         clock,
     };
     let fallback = enabled.then(|| -> Arc<dyn FallbackNudgePort> {

@@ -23,8 +23,8 @@ use switchboard_rex_delivery::{
     binding_registry::{RexBindingRegistry, RexChat, RexChatState},
     cli_adapter::CliRexDeliveryAdapter,
     domain::{
-        REX_APPROVAL_NUDGE_TEXT, REX_INBOX_NUDGE_TEXT, ReadyInputLine, RexFallbackConfig,
-        RexInteractiveHarness as Harness, RexNudgeKind, RexNudgeOutcome as Outcome,
+        REX_APPROVAL_NUDGE_TEXT, REX_INBOX_NUDGE_TEXT, RexFallbackConfig,
+        RexInteractiveHarness as Harness, RexKeys, RexNudgeKind, RexNudgeOutcome as Outcome,
         RexSkipReason as Skip, RexUnavailableReason as Failure,
     },
     ps_incarnation::PsProcessIncarnationAdapter,
@@ -36,6 +36,9 @@ use tokio_util::sync::CancellationToken;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 pub(super) const INSTALLED: &str = "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+/// A terminal answers this only after it has read all that was written before it.
+const ASK_WHETHER_SEEN: &str = "\u{1b}[5n";
+const SEEN: &[u8] = b"\x1b[0n";
 const STAND_IN_FOLDER: &str = "REX_TEST_STAND_IN_FOLDER";
 
 /// A Rex server that only this test knows.
@@ -231,13 +234,25 @@ fn stand_in_program() {
     draw("\u{1b}[?2004h");
     let received = folder.join("received");
     let acts_as_cursor = folder.join("cursor").exists();
+    if !acts_as_cursor {
+        draw("\u{1b}]7501;state=idle\u{1b}\\");
+    }
+    let (seen, drawn) = std::sync::mpsc::channel();
     let owner_types = folder.join("owner-types");
     std::thread::spawn(move || {
         let mut all = Vec::new();
         let mut buffer = [0_u8; 4096];
         while let Ok(count @ 1..) = std::io::stdin().read(&mut buffer) {
+            let before = all.len();
             all.extend_from_slice(buffer.get(..count).unwrap());
-            fs::write(&received, &all).unwrap();
+            while let Some(at) = all.windows(SEEN.len()).position(|part| part == SEEN) {
+                all.drain(at..at + SEEN.len());
+                seen.send(()).unwrap();
+            }
+            // The terminal's own answer is no key: it must not draw anything over what a test shows.
+            if all.len() == before {
+                continue;
+            }
             if acts_as_cursor && all.ends_with(b"\x1b[201~") {
                 draw(&recorded(if owner_types.exists() {
                     "cursor/draft"
@@ -247,6 +262,8 @@ fn stand_in_program() {
             } else if acts_as_cursor && all.ends_with(b"\r") {
                 draw(&recorded("cursor/empty"));
             }
+            // Written last: who reads it knows that the answer is drawn.
+            fs::write(&received, &all).unwrap();
         }
     });
     let control = UnixListener::bind(folder.join("control")).unwrap();
@@ -255,8 +272,16 @@ fn stand_in_program() {
         let mut request = String::new();
         stream.read_to_string(&mut request).unwrap();
         match request.split_once(' ').unwrap() {
-            ("show", screen) => draw(&recorded(screen)),
-            ("write", text) => draw(text),
+            ("show", screen) => {
+                draw(&recorded(screen));
+                draw(ASK_WHETHER_SEEN);
+                drawn.recv().unwrap();
+            }
+            ("write", text) => {
+                draw(text);
+                draw(ASK_WHETHER_SEEN);
+                drawn.recv().unwrap();
+            }
             ("stty", modes) => stty(modes),
             ("exit", _) => std::process::exit(0),
             (other, _) => panic!("unknown request {other}"),
@@ -297,6 +322,7 @@ impl Router {
             )),
             process: Arc::new(PsProcessIncarnationAdapter(clock.clone())),
             admission: fake.clone(),
+            open_chat: fake.clone(),
             clock,
         };
         let (port, worker) = RexFallbackNudgeWorker::new(services.clone(), config);
@@ -358,7 +384,10 @@ impl Router {
         payload: WaitingFallbackPayload,
     ) -> Outcome {
         let before = self.chat(chat).last_try.map(|tried| tried.at_ms);
-        clock.sleep_for(Duration::from_millis(2)).await;
+        // Two tries within one millisecond could not be told apart.
+        while before == Some(clock.utc_now().timestamp_millis()) {
+            clock.sleep_for(Duration::from_millis(1)).await;
+        }
         self.port.enqueue_waiting(WaitingFallbackBatch {
             target: session(chat),
             payload,
@@ -392,7 +421,23 @@ async fn a_waiting_message_becomes_one_submitted_line_and_every_refusal_sends_no
     assert_eq!(pane.received(), expected);
 
     // Nobody looks at this pane. Each state is the only thing that changed.
-    let refusals: [(&str, &str, Skip); 7] = [
+    let refusals: [(&str, &str, Skip); 10] = [
+        (
+            "write \u{1b}]7501;state=working\u{1b}\\",
+            "write \u{1b}]7501;state=done\u{1b}\\",
+            Skip::ProgramWorking,
+        ),
+        (
+            "write \u{1b}]7501;state=error\u{1b}\\",
+            "write \u{1b}]7501;state=idle\u{1b}\\",
+            Skip::StoppedWithError,
+        ),
+        // Line by line with an echo, but without signals: also not a program's own input line.
+        (
+            "stty icanon -isig echo",
+            "stty raw -echo",
+            Skip::CookedShellMode,
+        ),
         (
             "show claude/draft",
             "show claude/empty",
@@ -423,7 +468,6 @@ async fn a_waiting_message_becomes_one_submitted_line_and_every_refusal_sends_no
     ];
     for (number, (change, undo, reason)) in (10..).zip(refusals) {
         pane.ask(change.as_bytes());
-        rex.clock.sleep_for(Duration::from_millis(100)).await;
         assert_eq!(
             router.tell(&rex, 1, direct(number)).await,
             Outcome::SkippedForegroundMismatch(reason),
@@ -431,7 +475,6 @@ async fn a_waiting_message_becomes_one_submitted_line_and_every_refusal_sends_no
         );
         assert_eq!(pane.received(), expected, "{change}");
         pane.ask(undo.as_bytes());
-        rex.clock.sleep_for(Duration::from_millis(100)).await;
     }
     assert_eq!(
         router.tell(&rex, 1, notice(30)).await,
@@ -486,12 +529,17 @@ async fn cursor_gets_enter_only_when_the_line_stood_alone() {
         Outcome::Nudged(RexNudgeKind::Inbox)
     );
     let mut expected = submitted(REX_INBOX_NUDGE_TEXT);
-    assert_eq!(pane.received(), expected);
-    pane.show("cursor", "working");
-    assert_eq!(
-        router.tell(&rex, 1, direct(2)).await,
-        Skip::ProgramWorking.into()
-    );
+    rex.wait_until("Cursor took the line", async || pane.received() == expected)
+        .await;
+    // Also while our own line stands there, left behind by an earlier try.
+    for state in ["working", "working-with-our-line"] {
+        pane.show("cursor", state);
+        assert_eq!(
+            router.tell(&rex, 1, direct(2)).await,
+            Skip::ProgramWorking.into(),
+            "{state}"
+        );
+    }
     // The owner types while our line arrives.
     pane.show("cursor", "empty");
     fs::write(pane.folder.join("owner-types"), "").unwrap();
@@ -538,12 +586,7 @@ async fn no_key_lands_between_our_line_and_its_enter() {
             .registrar
             .services
             .delivery
-            .submit_nudge(
-                &binding.target,
-                Harness::Claude,
-                ReadyInputLine::Empty,
-                RexNudgeKind::Inbox,
-            )
+            .type_keys(&binding.target, RexKeys::LineAndEnter(RexNudgeKind::Inbox))
             .await
             .unwrap();
     }
@@ -551,10 +594,13 @@ async fn no_key_lands_between_our_line_and_its_enter() {
     for owner in owners {
         owner.await.unwrap();
     }
-    rex.clock.sleep_for(Duration::from_millis(200)).await;
-    let received = String::from_utf8(pane.received()).unwrap();
     let line = String::from_utf8(submitted(REX_INBOX_NUDGE_TEXT)).unwrap();
-    assert_eq!(received.matches(&line).count(), LINES);
+    let received = || String::from_utf8(pane.received()).unwrap();
+    rex.wait_until("all lines arrived whole", async || {
+        received().matches(&line).count() == LINES
+    })
+    .await;
+    let received = received();
     let others = received.replace(&line, "");
     assert!(others.len() > LINES && others.chars().all(|key| key == 'x'));
 }
@@ -602,7 +648,6 @@ async fn half_written_text_stays_untouched_in_each_program() {
             "narrow-draft",
         ] {
             pane.show(screens, state);
-            rex.clock.sleep_for(Duration::from_millis(100)).await;
             assert_eq!(
                 router.tell(&rex, chat, direct(1)).await,
                 Skip::ComposerNonEmpty.into(),
@@ -611,7 +656,6 @@ async fn half_written_text_stays_untouched_in_each_program() {
             assert!(pane.received().is_empty(), "{name} {state}");
         }
         pane.show(screens, "empty");
-        rex.clock.sleep_for(Duration::from_millis(100)).await;
         assert_eq!(
             router.tell(&rex, chat, direct(1)).await,
             Outcome::Nudged(RexNudgeKind::Inbox),
@@ -635,18 +679,27 @@ async fn a_program_that_updates_itself_keeps_its_binding() {
         let binding = router.registrar.services.registry.get(&session(1));
         binding.map(|binding| binding.binding_id)
     };
-    let binding = bound(&router);
+    let first = bound(&router);
     let sent = Outcome::Nudged(RexNudgeKind::Inbox);
     assert_eq!(router.tell(&rex, 1, direct(1)).await, sent);
     let running = pane.folder.join("agy");
     let replaced = pane.folder.join("agy.123.old");
     fs::rename(&running, &replaced).unwrap();
     assert_eq!(router.tell(&rex, 1, direct(2)).await, sent);
-    // A chat that asks for the first time now is known as well.
-    router
-        .bind(&rex, 2, Harness::Antigravity, &pane)
-        .await
-        .unwrap();
+    assert_eq!(bound(&router), first);
+    // A chat that asks for the first time now is known as well, and takes the pane.
+    for chat in [2, 1] {
+        router
+            .bind(&rex, chat, Harness::Antigravity, &pane)
+            .await
+            .unwrap();
+        assert!(matches!(router.chat(chat).state, RexChatState::Bound(_)));
+        assert!(matches!(
+            router.chat(3 - chat).state,
+            RexChatState::NotBound(_)
+        ));
+    }
+    let binding = bound(&router);
     fs::remove_file(&replaced).unwrap();
     assert_eq!(router.tell(&rex, 1, direct(3)).await, sent);
     // Another run of the Router has only the saved pane.
