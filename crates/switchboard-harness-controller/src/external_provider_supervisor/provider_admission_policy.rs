@@ -2,7 +2,7 @@
 
 use collaboration_protocol::{OperationId, ProviderOperationKind, SessionRef};
 use provider_session_machines::session_owner::{
-    earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
+    BEING_CLOSED, earlier_outcome_unknown_answer, earlier_send_in_flight_answer,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,8 +149,8 @@ pub struct AdmissionBlockers {
 }
 
 impl AdmissionBlockers {
-    /// What the caller can do. `kind_of` names each unknown operation's kind where it is
-    /// known: only a prompt's outcome is settled by a reconcile.
+    /// What the caller can do. `kind_of` names an operation's kind where it is known: only a
+    /// prompt's outcome is settled by a reconcile, and a close in flight is no earlier send.
     pub fn answer(
         &self,
         kind_of: impl Fn(&OperationId) -> Option<ProviderOperationKind>,
@@ -198,8 +198,16 @@ impl AdmissionBlockers {
                 ids(&others)
             ));
         }
-        if !self.in_flight.is_empty() {
-            clauses.push(earlier_send_in_flight_answer(ids(&self.in_flight)));
+        let (closes, sends): (Vec<_>, Vec<_>) = self
+            .in_flight
+            .iter()
+            .cloned()
+            .partition(|operation| kind_of(operation) == Some(Kind::ConversationClose));
+        if !closes.is_empty() {
+            clauses.push(BEING_CLOSED.to_owned());
+        }
+        if !sends.is_empty() {
+            clauses.push(earlier_send_in_flight_answer(ids(&sends)));
         }
         (!clauses.is_empty()).then(|| clauses.join("; "))
     }

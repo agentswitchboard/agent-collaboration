@@ -28,9 +28,9 @@ pub enum ClaudePoolError {
     NotLoaded,
     #[error("this Claude session is already being loaded")]
     LoadInProgress,
-    #[error("the Claude account's worker exited; load the session again")]
+    #[error("the Claude account's worker exited; send the session a prompt to load it again")]
     WorkerExited,
-    #[error("this load of the Claude session was abandoned; load the session again")]
+    #[error("this load of the Claude session was abandoned; send it a prompt to load it again")]
     LoadAbandoned,
     #[error("the Claude endpoint is shutting down")]
     ShuttingDown,

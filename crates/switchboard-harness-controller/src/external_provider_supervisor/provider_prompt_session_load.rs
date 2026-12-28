@@ -7,6 +7,7 @@ use super::{
     ConversationOperationSubmission, ExternalProviderSupervisor, LiveOperation, OperationId,
     PreparedOperation, ProviderOperationCompletion, ProviderOperationEffect, ProviderOperationKind,
     RuntimeBinding, SessionRef, admitted_submission, existing_submission, failure,
+    prompts_before_load::{NotSent, PlaceInLine, WaitingPrompt, load_then_hand_over},
     provider_admission_policy::{AdmissionClass, AdmissionMode},
     provider_owner_prompt::OwnerPromptPlacement,
     provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest},
@@ -16,14 +17,11 @@ use crate::session_store_lane::STORE_WAIT;
 use collaboration_protocol::{ConversationOperationQueueState, MessageDelivery};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
-    session_lifecycle_machine::SessionLifecycle, session_owner::RevokeReason,
+    prompt_before_load_machine::PromptNotHandedOver, session_lifecycle_machine::SessionLifecycle,
+    session_owner::RevokeReason,
 };
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
-};
+use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
 
 /// Why the session of a prompt could not be loaded. The prompt was not sent.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,79 +33,6 @@ pub struct PromptSessionLoadFailure {
 /// Loads a saved session for a prompt, with the session's own folder and setup.
 pub trait PromptSessionLoader: Send + Sync + 'static {
     fn load(&self, target: SessionRef) -> BoxFuture<'static, Result<(), PromptSessionLoadFailure>>;
-}
-
-/// Per session, the prompts that wait for its load, first come first served.
-#[derive(Clone, Default)]
-pub(crate) struct PromptsBeforeLoad {
-    lines: Arc<StdMutex<HashMap<SessionRef, LastPlace>>>,
-}
-
-struct LastPlace {
-    ticket: u64,
-    done: oneshot::Receiver<()>,
-}
-
-pub(crate) struct PlaceInLine {
-    line: PromptsBeforeLoad,
-    target: SessionRef,
-    ticket: u64,
-    ahead: Option<oneshot::Receiver<()>>,
-    /// Dropped with the place: the next prompt's turn.
-    _done: oneshot::Sender<()>,
-}
-
-impl PromptsBeforeLoad {
-    fn lines(&self) -> MutexGuard<'_, HashMap<SessionRef, LastPlace>> {
-        self.lines.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(crate) fn someone_waits(&self, target: &SessionRef) -> bool {
-        self.lines().contains_key(target)
-    }
-
-    pub(crate) fn join(&self, target: &SessionRef) -> PlaceInLine {
-        let (tell, done) = oneshot::channel();
-        let mut lines = self.lines();
-        let (ticket, ahead) = match lines.entry(target.clone()) {
-            Entry::Occupied(mut last) => {
-                let ticket = last.get().ticket.wrapping_add(1);
-                (ticket, Some(last.insert(LastPlace { ticket, done }).done))
-            }
-            Entry::Vacant(first) => {
-                first.insert(LastPlace { ticket: 0, done });
-                (0, None)
-            }
-        };
-        PlaceInLine {
-            line: self.clone(),
-            target: target.clone(),
-            ticket,
-            ahead,
-            _done: tell,
-        }
-    }
-}
-
-impl PlaceInLine {
-    pub(crate) async fn turn(&mut self) {
-        if let Some(ahead) = self.ahead.as_mut() {
-            let _the_one_ahead_left = ahead.await;
-            self.ahead = None;
-        }
-    }
-}
-
-impl Drop for PlaceInLine {
-    fn drop(&mut self) {
-        let mut lines = self.line.lines();
-        if lines
-            .get(&self.target)
-            .is_some_and(|last| last.ticket == self.ticket)
-        {
-            lines.remove(&self.target);
-        }
-    }
 }
 
 impl ExternalProviderSupervisor {
@@ -189,6 +114,11 @@ impl ExternalProviderSupervisor {
             .endpoint_identity(&target.endpoint, &operation)?
             .identity
             .clone();
+        let place = self.inner.prompts_before_load.join(
+            &target,
+            operation.clone(),
+            request.input_id.clone(),
+        );
         let prepared = self
             .admit_operation(
                 self.admission_deadline(),
@@ -211,15 +141,13 @@ impl ExternalProviderSupervisor {
             }
             PreparedOperation::Admitted { snapshot, live } => (snapshot, live),
         };
-        let cancelled = live.wait_for_session_load();
-        let place = self.inner.prompts_before_load.join(&target);
         snapshot.queue_state = Some(ConversationOperationQueueState::RouterQueued);
         snapshot.input_id = Some(request.input_id.clone());
         let backend = self.clone();
         let waiting = Arc::clone(&live);
         self.spawn_operation(operation.clone(), live, async move {
             match backend
-                .load_then_start(request, loader, &waiting, place, cancelled)
+                .load_then_start(request, loader, &waiting, place)
                 .await
             {
                 Ok((runtime, receipt)) => {
@@ -248,8 +176,7 @@ impl ExternalProviderSupervisor {
         request: ProviderPromptContentsRequest,
         loader: Arc<dyn PromptSessionLoader>,
         live: &LiveOperation,
-        mut place: PlaceInLine,
-        cancelled: CancellationToken,
+        place: PlaceInLine,
     ) -> Result<
         (
             Arc<RuntimeBinding>,
@@ -259,39 +186,44 @@ impl ExternalProviderSupervisor {
     > {
         let operation = request.operation_id.clone();
         let target = request.target.clone();
-        let loaded = tokio::select! {
-            biased;
-            () = cancelled.cancelled() => Ok(()),
-            loaded = async {
-                place.turn().await;
-                self.load_open_session(&operation, &target, loader).await
-            } => loaded,
+        let load = |place| self.load_open_session(&operation, &target, loader, place);
+        let hand_over = |prompt: Arc<WaitingPrompt>| async move {
+            let (operation, target) = (request.operation_id.clone(), request.target.clone());
+            let lease = self.fence_prompt(&target, &operation).await?;
+            *live.lease.lock().unwrap_or_else(PoisonError::into_inner) = lease;
+            let (binding, runtime) =
+                self.runtime_binding(&target.endpoint, &operation, Some(target.clone()))?;
+            // Reads again that the session is open: a close can come during the load.
+            let receipt = self
+                .start_admitted_prompt(request, &binding, &runtime, None, Some(prompt.as_ref()))
+                .await?;
+            Ok((runtime, receipt))
         };
-        if !live.end_session_load() {
-            // Those behind it still wait for the ones ahead of it.
-            self.inner
-                .operation_tasks
-                .spawn(async move { place.turn().await });
-            return Err(failure(
-                ConversationOperationFailureKind::Unavailable,
-                ConversationOperationFailureStage::Dispatch,
-                ProviderOperationEffect::None,
-                RevokeReason::Cancelled.human_phrase(),
-                operation,
-                Some(target),
-            ));
-        }
-        loaded?;
-        let lease = self.fence_prompt(&target, &operation).await?;
-        *live.lease.lock().unwrap_or_else(PoisonError::into_inner) = lease;
-        let (binding, runtime) =
-            self.runtime_binding(&target.endpoint, &operation, Some(target.clone()))?;
-        // Reads again that the session is open: a close can come during the load.
-        let receipt = self
-            .start_admitted_prompt(request, &binding, &runtime, None)
-            .await?;
-        drop(place);
-        Ok((runtime, receipt))
+        load_then_hand_over(place, load, hand_over)
+            .await
+            .map_err(|not_sent| {
+                let (kind, reason) = match not_sent {
+                    NotSent::Failed(failure) => return failure,
+                    NotSent::Ended(PromptNotHandedOver::SessionClosed) => (
+                        ConversationOperationFailureKind::SessionClosed,
+                        RevokeReason::QueueClosed,
+                    ),
+                    NotSent::Ended(
+                        PromptNotHandedOver::Cancelled | PromptNotHandedOver::Refused,
+                    ) => (
+                        ConversationOperationFailureKind::Unavailable,
+                        RevokeReason::Cancelled,
+                    ),
+                };
+                failure(
+                    kind,
+                    ConversationOperationFailureStage::Dispatch,
+                    ProviderOperationEffect::None,
+                    reason.human_phrase(),
+                    operation.clone(),
+                    Some(target.clone()),
+                )
+            })
     }
 
     #[expect(
@@ -303,6 +235,7 @@ impl ExternalProviderSupervisor {
         operation: &OperationId,
         target: &SessionRef,
         loader: Arc<dyn PromptSessionLoader>,
+        place: Arc<PlaceInLine>,
     ) -> Result<(), ConversationOperationFailure> {
         if self.session_is_live(target) {
             return Ok(());
@@ -316,11 +249,13 @@ impl ExternalProviderSupervisor {
             )
         };
         require_open().await?;
-        // A load is never dropped half way: its program and its account hold it.
+        // A load is never dropped half way: its program and its account hold it. Until it has
+        // ended nobody behind this prompt starts another one.
         let (tell, loaded) = oneshot::channel();
         let load = loader.load(target.clone());
         self.inner.operation_tasks.spawn(async move {
-            let _prompt_cancelled = tell.send(load.await);
+            let _prompt_ended = tell.send(load.await);
+            drop(place);
         });
         let Err(refused) = loaded.await.unwrap_or_else(|_| {
             Err(PromptSessionLoadFailure {
@@ -343,38 +278,22 @@ impl ExternalProviderSupervisor {
         ))
     }
 
-    pub(super) fn waits_for_session_load(&self, operation: &OperationId) -> bool {
-        self.inner
-            .live_operations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .operations
-            .get(operation)
-            .is_some_and(|live| live.waits_for_session_load())
-    }
-
-    /// The target prompt of a cancel, while it waits for its session's load.
+    /// The target prompt of a cancel, while its session's owner does not have it.
     pub(super) fn prompt_before_load(
         &self,
         request: &ConversationCancelRequest,
-    ) -> Option<Arc<LiveOperation>> {
+    ) -> Option<Arc<WaitingPrompt>> {
         let identity = &self.inner.endpoints.get(&request.target.endpoint)?.identity;
+        if request.generation.as_ref() != Some(&identity.generation) {
+            return None;
+        }
         self.inner
-            .live_operations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .operations
-            .get(&request.target_operation_id)
-            .filter(|live| {
-                live.waits_for_session_load()
-                    && live.target().as_ref() == Some(&request.target)
-                    && request.generation.as_ref() == Some(&identity.generation)
-            })
-            .cloned()
+            .prompts_before_load
+            .before_owner(&request.target, &request.target_operation_id)
     }
 
-    /// Cancels a prompt that waits for its load. When the load ended first the prompt is the
-    /// session's, and so is the cancel.
+    /// Cancels a prompt that its session's owner does not have yet. When the owner has it by
+    /// then, the cancel goes to the owner.
     #[expect(
         clippy::result_large_err,
         reason = "Keeps the operation's typed refusal."
@@ -382,7 +301,7 @@ impl ExternalProviderSupervisor {
     pub(super) async fn cancel_prompt_before_load(
         &self,
         request: ConversationCancelRequest,
-        prompt: Arc<LiveOperation>,
+        prompt: Arc<WaitingPrompt>,
     ) -> Result<ConversationOperationSubmission, ConversationOperationFailure> {
         let binding = self
             .endpoint_identity(&request.target.endpoint, &request.operation_id)?
@@ -405,7 +324,7 @@ impl ExternalProviderSupervisor {
         let backend = self.clone();
         let operation = request.operation_id;
         self.spawn_operation_for_handoff(operation.clone(), live, async move {
-            if !prompt.cancel_session_load() {
+            if !prompt.cancel().await {
                 return super::provider_owner_operations::cancel(
                     &backend,
                     operation,
@@ -426,7 +345,3 @@ impl ExternalProviderSupervisor {
         Ok(admitted_submission(snapshot))
     }
 }
-
-#[cfg(test)]
-#[path = "provider_prompt_session_load_test.rs"]
-mod tests;

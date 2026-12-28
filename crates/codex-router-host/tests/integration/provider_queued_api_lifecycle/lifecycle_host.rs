@@ -577,12 +577,15 @@ async fn next_response(
     }
 }
 
-/// Every ACP request the fixture recorded.
+/// Every ACP request the fixture recorded. No receipt is a program that was asked nothing; one
+/// that cannot be read says nothing, so it fails the test.
 fn recorded_requests(receipt: &Path) -> Vec<Value> {
-    std::fs::read(receipt)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
-        .unwrap_or_default()
+    let bytes = match std::fs::read(receipt) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("the receipt cannot be read: {error}"),
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("half a receipt: {error}"))
 }
 
 /// How many requests with `method` the fixture recorded.

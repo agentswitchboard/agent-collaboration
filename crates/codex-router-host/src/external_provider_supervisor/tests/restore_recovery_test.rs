@@ -15,6 +15,9 @@ mod terminal_blocker_tests;
 #[path = "restore_recovery/prompt_custody_test.rs"]
 mod prompt_custody_tests;
 
+#[path = "restore_recovery/prompt_handover_test.rs"]
+mod prompt_handover_tests;
+
 #[path = "restore_recovery/shutdown_drain_test.rs"]
 mod shutdown_drain_tests;
 

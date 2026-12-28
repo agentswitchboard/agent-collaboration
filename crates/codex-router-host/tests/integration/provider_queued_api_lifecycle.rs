@@ -8,7 +8,6 @@ mod conversation_cancel_door;
 mod installed_program_loads;
 mod lifecycle_host;
 mod permission_refusal;
-mod prompt_load_histories;
 mod prompt_loads_session;
 mod restart_stages;
 mod router_side_close;
@@ -99,9 +98,12 @@ async fn queue_full_is_refused() {
     let overflow_shown = host.show(&overflow).await;
     let prompts_while_held = recorded(&receipt, "session/prompt");
     release(&receipt);
-    let mut settled = Vec::with_capacity(queued.len());
-    for operation_id in &queued {
-        settled.push(completed(&host.wait(operation_id).await));
+    let mut unfinished = Vec::new();
+    for (text, operation_id) in queued_texts.iter().zip(&queued) {
+        let end = host.wait(operation_id).await;
+        if completed(&end) != Some(ProviderPromptStopReason::EndTurn) {
+            unfinished.push((text.clone(), end, host.show(operation_id).await));
+        }
     }
     let received = prompt_texts(&receipt);
     let (_root, stopped) = host.stop().await;
@@ -117,10 +119,8 @@ async fn queue_full_is_refused() {
     assert_eq!(overflow_shown.effect, ProviderOperationEffect::None);
     assert_eq!(prompts_while_held, 1, "nothing is sent while the turn runs");
     assert!(
-        settled
-            .iter()
-            .all(|stop| stop == &Some(ProviderPromptStopReason::EndTurn)),
-        "every queued prompt ran to its end: {settled:?}"
+        unfinished.is_empty(),
+        "every queued prompt ran to its end: {unfinished:?}"
     );
     let mut expected = vec!["first".to_owned()];
     expected.extend(queued_texts);

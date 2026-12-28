@@ -52,7 +52,7 @@ fn only_a_loaded_session_lets_the_prompt_go_on_and_every_other_end_says_why() {
                     correlation_id,
                 },
             },
-            Kind::Unavailable,
+            Kind::ProviderSessionNotFound,
             "the provider no longer knows this session, so start a new session with the same setup (provider code -32002; reference reference-1)",
         ),
     ] {

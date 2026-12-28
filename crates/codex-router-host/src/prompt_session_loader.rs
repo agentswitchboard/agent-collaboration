@@ -2,7 +2,8 @@
 use crate::{
     ExternalProviderSupervisor, LiveSessionOwnershipCheck,
     provider_acp_session_loading::{
-        ProviderSessionLoadOutcome, closed_restore_reason, ensure_provider_session_loaded,
+        ProviderSessionLoadOutcome, ProviderSessionLoadRejection, closed_restore_reason,
+        ensure_provider_session_loaded,
     },
 };
 use collaboration_contracts::LoadPolicy;
@@ -81,9 +82,15 @@ fn load_result(outcome: ProviderSessionLoadOutcome) -> Result<(), PromptSessionL
         ProviderSessionLoadOutcome::LiveElsewhere => {
             failure(Kind::Unavailable, "session is live elsewhere")
         }
-        ProviderSessionLoadOutcome::Rejected { reason, .. } => {
-            failure(Kind::Unavailable, reason.safe_detail())
-        }
+        ProviderSessionLoadOutcome::Rejected { reason, .. } => failure(
+            match reason {
+                ProviderSessionLoadRejection::SessionNotFound { .. } => {
+                    Kind::ProviderSessionNotFound
+                }
+                ProviderSessionLoadRejection::ProviderRejected { .. } => Kind::Unavailable,
+            },
+            reason.safe_detail(),
+        ),
         ProviderSessionLoadOutcome::Unavailable { reason, .. } => {
             failure(Kind::Unavailable, reason)
         }

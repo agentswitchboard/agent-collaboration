@@ -300,6 +300,17 @@ async fn a_closed_profile_serves_its_pinned_session_neither_live_nor_after_a_res
 /// cancelled then; the others are sent in order, on one load.
 #[tokio::test]
 async fn prompts_wait_for_one_load_of_a_managed_session_and_a_cancel_is_answered_truly() {
+    one_of_three_waiting_prompts_is_cancelled(1).await;
+}
+
+/// The one that asked for the load. The worker still takes nothing before that load is
+/// confirmed, so the next prompt waits for all of it.
+#[tokio::test]
+async fn a_cancel_of_the_first_prompt_leaves_the_load_of_a_managed_session_to_the_next() {
+    one_of_three_waiting_prompts_is_cancelled(0).await;
+}
+
+async fn one_of_three_waiting_prompts_is_cancelled(cancelled_one: usize) {
     let profile = claude_profile(3, owner());
     let profiles = std::slice::from_ref(&profile);
     let first_run = boot(true, profiles, Some(owner()), Agent::HoldsLoads).await;
@@ -336,7 +347,8 @@ async fn prompts_wait_for_one_load_of_a_managed_session_and_a_cancel_is_answered
             .await
     };
     let mut waiting = Vec::new();
-    for text in ["first", "second", "third"] {
+    let texts = ["first", "second", "third"];
+    for text in texts {
         let operation = prompt(text);
         wait_for_account_state("the prompt to be on record", async || {
             show(&operation).await.is_ok()
@@ -357,12 +369,13 @@ async fn prompts_wait_for_one_load_of_a_managed_session_and_a_cancel_is_answered
         );
     }
 
+    let revoked = waiting.remove(cancelled_one);
     let cancel = OperationId::generate();
     crate::provider_conversation_submission::submit_provider_cancel(
         &boot.client,
         ConversationCancelRequest {
             operation_id: cancel.clone(),
-            target_operation_id: waiting[1].clone(),
+            target_operation_id: revoked.clone(),
             target: target.clone(),
             generation: None,
             requested_by: human(),
@@ -382,21 +395,23 @@ async fn prompts_wait_for_one_load_of_a_managed_session_and_a_cancel_is_answered
     };
     let cancelled = end(&cancel).await.unwrap();
     assert_eq!(cancelled.operation.effect, ProviderOperationEffect::Applied);
-    let refused = end(&waiting[1]).await.unwrap_err();
+    let refused = end(&revoked).await.unwrap_err();
     let refused = refused.conversation_failure().unwrap();
     assert_eq!(refused.effect, ProviderOperationEffect::None);
     assert_eq!(String::from(refused.message), "cancelled before sending");
     assert!(turns_under(&boot, &profile).is_empty());
 
     node_test_fixture::release_fixture(&loads, ".release").unwrap();
-    for operation in [&waiting[0], &waiting[2]] {
+    for operation in &waiting {
         let sent = end(operation).await.unwrap();
         assert_eq!(sent.operation.stage, ProviderOperationStage::Terminal);
         assert_eq!(sent.operation.effect, ProviderOperationEffect::Applied);
     }
     assert_eq!(std::fs::read_to_string(&loads).unwrap(), "load\n");
     let told: Vec<String> = prompts_under(&boot, &profile);
-    assert_eq!(told, ["first", "third"]);
+    let mut expected = texts.to_vec();
+    expected.remove(cancelled_one);
+    assert_eq!(told, expected);
     boot.runtime.shutdown().await.unwrap();
 }
 

@@ -51,6 +51,7 @@ pub mod provider_prompt_contents;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
+mod prompts_before_load;
 mod provider_prompt_session_load;
 pub use provider_prompt_session_load::{PromptSessionLoadFailure, PromptSessionLoader};
 mod provider_conversation_backend;
@@ -64,6 +65,8 @@ pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;
 mod provider_session_inspection;
+mod session_load_turns;
+pub use session_load_turns::SessionLoadTurn;
 mod provider_session_lifecycle;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_session_scratch;
@@ -155,7 +158,8 @@ test_visible! {
         pub(crate) queued_operations: ProviderQueueOperationRegistry,
         pub(crate) prompt_session_loader:
             std::sync::OnceLock<Arc<dyn provider_prompt_session_load::PromptSessionLoader>>,
-        pub(crate) prompts_before_load: provider_prompt_session_load::PromptsBeforeLoad,
+        pub(crate) prompts_before_load: prompts_before_load::PromptsBeforeLoad,
+        pub(crate) session_load_turns: session_load_turns::SessionLoadTurns,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
         pub settings_catalogs:
             Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,

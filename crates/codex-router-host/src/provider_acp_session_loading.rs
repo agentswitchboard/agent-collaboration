@@ -132,6 +132,14 @@ pub(crate) async fn ensure_provider_session_loaded(
         session_lifecycle_machine::SessionLifecycle,
         session_owner::{RunAttempt, SessionOwnerReply},
     };
+    let is_live = supervisor
+        .owner_session_snapshot(target)
+        .is_some_and(|session| matches!(session.lifecycle, SessionLifecycle::Live { .. }));
+    let _until_the_load_ends = if load_policy == LoadPolicy::MayLoad && !is_live {
+        Some(supervisor.session_load_turn(target).await)
+    } else {
+        None
+    };
     if let Some(snapshot) = supervisor.owner_session_snapshot(target) {
         match snapshot.lifecycle {
             SessionLifecycle::Live { .. } => {

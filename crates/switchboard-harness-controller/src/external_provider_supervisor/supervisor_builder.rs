@@ -509,6 +509,7 @@ impl ExternalProviderSupervisorBuilder {
                 queued_operations,
                 prompt_session_loader: std::sync::OnceLock::new(),
                 prompts_before_load: Default::default(),
+                session_load_turns: Default::default(),
                 prepare_scratch,
                 settings_catalogs,
                 started_at_ms,

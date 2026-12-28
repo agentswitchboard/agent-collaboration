@@ -37,6 +37,7 @@ pub(crate) fn resume(
         {
             return Ok(existing);
         }
+        let turn = backend.free_session_load_turn(&target);
         let (lease, load_ticket) = backend.fence_load(&target, &request.operation_id).await?;
         let deadline = backend.admission_deadline();
         let (binding, runtime) = backend.runtime_binding(
@@ -93,6 +94,7 @@ pub(crate) fn resume(
                 ));
                 let completion_backend = backend.clone();
                 backend.spawn_operation_for_handoff(operation_id.clone(), live, async move {
+                    let _until_the_load_ends = turn;
                     super::provider_owner_operations::restore(
                         &completion_backend,
                         operation_id,
@@ -324,6 +326,9 @@ impl ExternalProviderSupervisor {
                         if let Err(refusal) = save.await {
                             return ProviderOperationCompletion::Failure(refusal);
                         }
+                        if matches!(change, SavedChange::Close) {
+                            owner.inner.prompts_before_load.end_for_close(&target);
+                        }
                         owner.confirm_saved_change(&target);
                         match change {
                             SavedChange::Close => {
@@ -440,6 +445,7 @@ impl ExternalProviderSupervisor {
                     return;
                 };
                 let backend = ExternalProviderSupervisor { inner };
+                backend.inner.prompts_before_load.end_for_close(&target);
                 backend.confirm_saved_change(&target);
                 if backend.sleeping(&target) {
                     backend.publish_mirror(&target, SessionState::Closed).await;

@@ -252,3 +252,35 @@ fn a_blocked_admission_advises_a_reconcile_only_where_it_helps() {
         assert!(answer.contains(blockers.unknown[0].as_str()), "{answer}");
     }
 }
+
+/// A close in flight is no earlier send, and waiting for it does not help.
+#[test]
+fn an_admission_blocked_by_a_close_says_that_the_session_is_being_closed() {
+    let (close, send) = (OperationId::generate(), OperationId::generate());
+    let kind_of = |operation: &OperationId| {
+        Some(if operation == &close {
+            ProviderOperationKind::ConversationClose
+        } else {
+            ProviderOperationKind::ConversationPrompt
+        })
+    };
+    let blocked_by = |in_flight: &[&OperationId]| {
+        AdmissionBlockers {
+            unknown: Vec::new(),
+            in_flight: in_flight.iter().copied().cloned().collect(),
+        }
+        .answer(kind_of)
+    };
+
+    assert_eq!(
+        blocked_by(&[&close]).as_deref(),
+        Some("not sent: the session is being closed")
+    );
+    assert_eq!(
+        blocked_by(&[&close, &send]),
+        Some(format!(
+            "not sent: the session is being closed; an earlier send is still in flight; wait for {}",
+            send.as_str()
+        ))
+    );
+}

@@ -238,6 +238,7 @@ fn taken_notice_outcome<Failure>(
                     | Some(
                         RevokeReason::EarlierOutcomeUnknown { .. }
                         | RevokeReason::EarlierSendInFlight { .. }
+                        | RevokeReason::BeingClosed
                         | RevokeReason::RestoreDidNotActivate
                         | RevokeReason::NotLoaded
                         | RevokeReason::QueueCancelled

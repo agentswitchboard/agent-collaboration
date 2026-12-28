@@ -453,15 +453,31 @@ impl ExternalProviderSupervisor {
             Ok(reservation) => return Ok(reservation),
             Err(blocking) => blocking,
         };
+        let blockers = [blocking.unknown.as_slice(), &blocking.in_flight].concat();
         let kinds = self
             .within_admission(
                 deadline,
                 request.operation,
                 request.target,
-                self.stored_kinds(&blocking.unknown),
+                self.stored_kinds(&blockers),
             )
             .await?;
-        let Some(answer) = blocking.answer(|operation| kinds.get(operation).copied()) else {
+        // An operation that is only being recorded has no row yet, but it is live.
+        let live_kind = |operation: &OperationId| {
+            self.inner
+                .live_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .operations
+                .get(operation)
+                .and_then(|live| live.kind())
+        };
+        let Some(answer) = blocking.answer(|operation| {
+            kinds
+                .get(operation)
+                .copied()
+                .or_else(|| live_kind(operation))
+        }) else {
             return Err(unavailable_failure(
                 request.operation.clone(),
                 request.target.cloned(),

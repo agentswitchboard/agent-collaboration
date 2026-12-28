@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
-import { AcpStdio, requestParameters, requireArgument, wireJson } from "./acp-stdio.ts";
+import { existsSync } from "node:fs";
+import { AcpStdio, requestParameters, requireArgument, writeReceipt } from "./acp-stdio.ts";
 import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 
 interface ConfigOption {
@@ -770,7 +770,7 @@ export async function main(): Promise<void> {
     const request = await io.readRequest();
     if (request !== undefined) {
       requests.push(request);
-      writeFileSync(receiptPath, wireJson(requests));
+      writeReceipt(receiptPath, requests);
     }
     return request;
   }

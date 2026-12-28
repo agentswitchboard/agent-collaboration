@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
 import { field } from "../exact-json.ts";
-import { requestParameters, requireArgument, wireJson } from "./acp-stdio.ts";
+import { requestParameters, requireArgument, writeReceipt } from "./acp-stdio.ts";
 import { AcpExchange } from "./acp-exchange.ts";
 import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 
@@ -165,7 +164,7 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
   const frames: Record<string, unknown>[] = [];
   const agent = new AcpExchange((frame): void => {
     frames.push(frame);
-    writeFileSync(receiptPath, wireJson(frames));
+    writeReceipt(receiptPath, frames);
   });
   await initializeSendRace(agent, behaviours);
   const offersEffort =
