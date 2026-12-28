@@ -1,5 +1,14 @@
 # Release Notes
 
+## 0.1.275
+
+**Codex sessions that the Router starts**
+
+- **They keep the Router's tools.** Codex drops a session a minute after nobody is connected to it. Until now the next prompt loaded it without the Router's tools, so a helper on Codex could no longer send messages, use the board or read sessions after its first answer.
+- They have the tools from the first prompt on, also when they take a moment to start. If the tools cannot start, the session is refused with the reason instead of going on without them.
+- Looking at a session no longer loads it without its tools.
+- Your own Codex chats are not changed.
+
 ## 0.1.274
 
 **Before you install**
