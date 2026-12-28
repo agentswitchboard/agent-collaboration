@@ -179,7 +179,12 @@ impl CodexAppServerNoticeAdapter {
         };
         match self.route.presence(&target).await {
             Ok(RoutePresence::Running) => {}
-            Ok(RoutePresence::NotMine | RoutePresence::NotRunning | RoutePresence::Wakeable) => {
+            Ok(
+                RoutePresence::NotMine
+                | RoutePresence::NotFound { .. }
+                | RoutePresence::NotRunning
+                | RoutePresence::Wakeable,
+            ) => {
                 return Answer::NotHere;
             }
             Ok(RoutePresence::LiveElsewhere { .. } | RoutePresence::Unreachable { .. })
@@ -199,9 +204,8 @@ impl CodexAppServerNoticeAdapter {
             .await;
         match codex_write_verdict(&result) {
             CodexWriteVerdict::Accepted => Answer::Received,
-            CodexWriteVerdict::SteerRefused
-            | CodexWriteVerdict::NotSubmitted
-            | CodexWriteVerdict::Unknown => Answer::Failed,
+            CodexWriteVerdict::SteerRefused | CodexWriteVerdict::NotSubmitted => Answer::Failed,
+            CodexWriteVerdict::Unknown => Answer::NotKnown,
         }
     }
 

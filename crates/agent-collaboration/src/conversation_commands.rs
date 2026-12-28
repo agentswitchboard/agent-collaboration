@@ -53,8 +53,10 @@ enum ConversationCommand {
     Load(LoadArguments),
     /// Resume an advertised provider Session without replaying history.
     Resume(LoadArguments),
-    /// Close an advertised provider Session after its running Turn settles.
+    /// Close a session until it is explicitly reopened.
     Close(CloseArguments),
+    /// Reopen a closed session without loading its harness.
+    Reopen(CloseArguments),
     /// Cancel one exact active provider operation.
     Cancel(CancelArguments),
     /// Set or accept the effective settings of a provider Session.
@@ -275,6 +277,7 @@ pub fn run_conversation_command(arguments: Vec<OsString>) -> i32 {
         ConversationCommand::Load(args) => client_commands::run_load(args),
         ConversationCommand::Resume(args) => client_commands::run_resume(args),
         ConversationCommand::Close(args) => client_commands::run_close(args),
+        ConversationCommand::Reopen(args) => client_commands::run_reopen(args),
         ConversationCommand::Cancel(args) => client_commands::run_cancel(args),
         ConversationCommand::Settings(args) => crate::conversation_settings_commands::run(args),
         ConversationCommand::Operation { command } => {
@@ -494,15 +497,13 @@ fn emit_record(event: ConversationEvent, machine: bool) -> Result<(), ClientErro
             end,
             result,
         } => {
-            let stop_reason = result.get("stopReason").and_then(serde_json::Value::as_str);
-            if end != ConversationEnd::Completed || matches!(stop_reason, Some("cancelled")) {
-                let terminal_reason = match end {
-                    ConversationEnd::TimedOut => ConversationTerminalReason::TimedOut,
-                    ConversationEnd::Cancelled | ConversationEnd::Completed => {
-                        ConversationTerminalReason::Cancelled
-                    }
-                    ConversationEnd::Detached => return Ok(()),
-                };
+            let terminal_reason = match end {
+                ConversationEnd::Completed => None,
+                ConversationEnd::TimedOut => Some(ConversationTerminalReason::TimedOut),
+                ConversationEnd::Cancelled => Some(ConversationTerminalReason::Cancelled),
+                ConversationEnd::Detached => return Ok(()),
+            };
+            if let Some(terminal_reason) = terminal_reason {
                 let record = settlement_record(target, terminal_reason, result);
                 if machine {
                     writeln!(

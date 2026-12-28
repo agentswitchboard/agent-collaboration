@@ -27,7 +27,6 @@ use provider_session_machines::{
 use session_event_model::{InputId, PreparedPrompt};
 use std::{
     collections::HashMap,
-    num::NonZeroUsize,
     ops::Deref,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -132,13 +131,7 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
             ),
             Entry::Occupied(entry) => Ok(entry.get().clone()),
             Entry::Vacant(entry) => {
-                let capacity = NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN);
-                let (task, owner) = SessionOwnerTask::new(
-                    address,
-                    self.connection.runtime_clock(),
-                    capacity,
-                    capacity,
-                );
+                let (task, owner) = SessionOwnerTask::new(address, self.connection.runtime_clock());
                 let stop = CancellationToken::new();
                 let session = Arc::new(FixtureSession {
                     address,

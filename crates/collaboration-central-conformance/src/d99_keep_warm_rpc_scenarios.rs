@@ -162,7 +162,7 @@ pub async fn keep_warm_precedence_and_clear_reversion(
     );
 
     // Determine the registered session's harness from its compiled default
-    // (Codex/Cursor -> Disabled, Claude -> Enabled(55, 4)).
+    // (Codex/Cursor -> Disabled, Claude -> Enabled(55, 3)).
     let registered_harness = match session_default.policy {
         KeepWarmPolicyWire::Enabled { .. } => HarnessKind::Claude,
         KeepWarmPolicyWire::Disabled {} => HarnessKind::Codex,

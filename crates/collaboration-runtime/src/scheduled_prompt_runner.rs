@@ -16,6 +16,7 @@ use provider_session_machines::{
 };
 use router_clock::RuntimeClock;
 use session_event_model::{InputId, PromptContent, ProviderSubmission, StopReason, TurnOutcome};
+use switchboard_session_store_contracts::{SavedSessionCommand, SessionDesiredState};
 use workspace_model::s4b_schedule_wire::{ScheduleRunOutcome, StartFailureReason};
 
 use crate::turn_observation::TurnObservation;
@@ -54,6 +55,10 @@ pub struct ScheduledPrompt {
 pub struct ScheduledSessionReadFailed;
 
 pub trait ScheduledSessionBackend: Send + Sync {
+    fn saved_state<'call>(
+        &'call self,
+        session_id: &'call str,
+    ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>>;
     fn candidates(&self, session: &SessionId) -> Vec<SessionRef>;
     fn snapshot(&self, target: &SessionRef) -> Option<SessionSnapshot>;
     fn recorded<'call>(
@@ -149,6 +154,16 @@ impl ScheduledPromptRunner {
             }
         };
         let input = prompt.input_id.clone();
+        // A live turn or hub attachment can outlast an explicit close.
+        if let Err(reason) = self
+            .require_schedulable(&String::from(target.session_id.clone()))
+            .await
+        {
+            reporter
+                .report(ScheduleRunOutcome::StartFailed { reason })
+                .await;
+            return;
+        }
         let mark_handoff = || reporter.mark_submission_started();
         let started =
             match submission_evidence(self.backend.submit(&target, prompt, &mark_handoff).await) {
@@ -208,8 +223,25 @@ impl ScheduledPromptRunner {
         }
     }
 
+    async fn require_schedulable(&self, session_id: &str) -> Result<(), StartFailureReason> {
+        if let Some(state) = self
+            .backend
+            .saved_state(session_id)
+            .await
+            .map_err(|_| StartFailureReason::SessionBusy)?
+        {
+            state
+                .authorize(SavedSessionCommand::Schedule)
+                .map_err(|_| StartFailureReason::SessionBlocked)?;
+        }
+        Ok(())
+    }
+
     async fn resolve(&self, session_id: &str) -> Result<SessionRef, ResolveError> {
         let id = SessionId::try_from(session_id.to_owned()).map_err(|_| ResolveError::NotOwned)?;
+        self.require_schedulable(session_id)
+            .await
+            .map_err(ResolveError::Refused)?;
         let mut found = None;
         for candidate in self.backend.candidates(&id) {
             let live = self.backend.snapshot(&candidate).is_some_and(|snapshot| {
@@ -234,6 +266,8 @@ impl ScheduledPromptRunner {
         target: SessionRef,
         instruction: &str,
     ) -> Result<(SessionRef, ScheduledPrompt, TurnObservation<'_>), StartFailureReason> {
+        self.require_schedulable(&String::from(target.session_id.clone()))
+            .await?;
         match self.backend.load(&target).await {
             ScheduledLoad::Ready => {}
             ScheduledLoad::Missing

@@ -20,7 +20,7 @@ pub(super) async fn control(
                 crate::store_wire::OwnedAlarmUpdate::Engine(_) => AlarmPolicy::Engine(
                     object.state.storage(),
                     object.clock.clone(),
-                    fleet_runtime::engine_alarm_decider(object.due_batches.clone()),
+                    fleet_runtime::engine_alarm_decider(),
                 ),
                 crate::store_wire::OwnedAlarmUpdate::Unchanged
                 | crate::store_wire::OwnedAlarmUpdate::SetFromQuery(_) => AlarmPolicy::Ignore,
@@ -77,6 +77,17 @@ pub(super) async fn control(
             let store: Store = request.json().await?;
             Response::from_json(
                 &crate::cloudflare_transport::call_failing_workspace_store(
+                    &object.env,
+                    store.workspace,
+                    store.call,
+                )
+                .await,
+            )
+        }
+        "/test/store-refused" => {
+            let store: Store = request.json().await?;
+            Response::from_json(
+                &crate::cloudflare_transport::call_refused_workspace_store(
                     &object.env,
                     store.workspace,
                     store.call,

@@ -2,6 +2,7 @@
 //! named HTTP servers those become in its session requests.
 use acp_client_runtime::McpHttpServer;
 use collaboration_protocol::{McpEndpoint, McpEndpointSelectors};
+use switchboard_harness_baseline::RouterTools;
 
 /// The endpoints a harness is configured with, in order and each once. Every harness gets all
 /// three: per-client narrowing waits for session auth (R17 "enforced once session auth
@@ -47,9 +48,9 @@ impl HarnessMcpEndpoints {
 /// The name a harness shows for one endpoint's MCP server; its tools appear under it.
 pub(crate) const fn harness_server_name(endpoint: McpEndpoint) -> &'static str {
     match endpoint {
-        McpEndpoint::Session => "router-session",
-        McpEndpoint::Coordination => "router-coordination",
-        McpEndpoint::Workspace => "router-workspace",
+        McpEndpoint::Session => RouterTools::Session.session_server(),
+        McpEndpoint::Coordination => RouterTools::Coordination.session_server(),
+        McpEndpoint::Workspace => RouterTools::Workspace.session_server(),
     }
 }
 

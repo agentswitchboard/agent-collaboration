@@ -74,7 +74,7 @@ impl CollaborationMcpServer {
             && creator.is_none()
             && is_managed_create_endpoint(&endpoint)
         {
-            return unproven_managed_create_error(operation_id);
+            return self.unproven_managed_create_error(&request.create.created_by, &operation_id);
         }
         let access =
             self.create_carrier_access(creator.map(|creator| (creator, request.workspace_id)));
@@ -113,6 +113,19 @@ impl CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
         let operation_id = request.load.operation_id.clone();
+        if let Err(kind) = self
+            .application
+            .conversations()
+            .guard_session_work(
+                &request.load.target,
+                None,
+                operation_id.as_ref(),
+                collaboration_protocol::ProviderOperationKind::ConversationLoad,
+            )
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(kind, operation_id.as_ref());
+        }
         let endpoint = request.load.target.endpoint.clone();
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));
@@ -154,6 +167,24 @@ impl CollaborationMcpServer {
         context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
         let operation_id = request.prompt.operation_id.clone();
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        let caller = match &authenticated {
+            collaboration_contracts::McpAuthenticatedCaller::Session(bound) => Some(bound),
+            collaboration_contracts::McpAuthenticatedCaller::Unproven => None,
+        };
+        if let Err(kind) = self
+            .application
+            .conversations()
+            .guard_session_work(
+                &request.prompt.target,
+                caller,
+                operation_id.as_ref(),
+                collaboration_protocol::ProviderOperationKind::ConversationPrompt,
+            )
+            .await
+        {
+            return super::caller_auth::saved_state_refusal(kind, operation_id.as_ref());
+        }
         let endpoint = request.prompt.target.endpoint.clone();
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));
@@ -248,7 +279,8 @@ impl CollaborationMcpServer {
             && creator.is_none()
             && is_managed_create_endpoint(&request.input.create.endpoint)
         {
-            return unproven_managed_create_error(operation_id);
+            return self
+                .unproven_managed_create_error(&request.input.create.created_by, &operation_id);
         }
         let access =
             self.create_carrier_access(creator.map(|creator| (creator, request.workspace_id)));
@@ -334,6 +366,19 @@ where
 }
 
 impl CollaborationMcpServer {
+    fn unproven_managed_create_error(
+        &self,
+        created_by: &collaboration_client::ConversationActor,
+        operation_id: &collaboration_protocol::OperationId,
+    ) -> CallToolResult {
+        super::caller_auth::unproven_create_error(
+            self.mcp_token_authenticator.as_deref(),
+            created_by,
+            operation_id,
+            "managed provider conversation creation requires Hop 1 MCP session authentication",
+        )
+    }
+
     async fn conversation_create_remote(
         &self,
         request: ConversationCreateToolRequest,
@@ -349,13 +394,12 @@ impl CollaborationMcpServer {
 
         let operation_id = request.create.operation_id.clone();
         let Some(creator) = creator else {
-            return super::structured_tool_error(serde_json::json!({
-                "kind": "authenticationRequired",
-                "stage": "validation",
-                "effect": "none",
-                "message": "cross-Mac conversation creation requires an authenticated Hop 1 MCP session",
-                "operationId": operation_id,
-            }));
+            return super::caller_auth::unproven_create_error(
+                self.mcp_token_authenticator.as_deref(),
+                &request.create.created_by,
+                &operation_id,
+                "cross-Mac conversation creation requires an authenticated Hop 1 MCP session",
+            );
         };
         if request.create.fork.is_some() || request.create.root_message_id.is_some() {
             return conversation_create_tool_result(
@@ -494,18 +538,6 @@ fn is_managed_create_endpoint(endpoint: &collaboration_protocol::EndpointRef) ->
     let endpoint_id = String::from(endpoint.endpoint_id.clone());
     endpoint_id == "codex-local"
         || collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_some()
-}
-
-fn unproven_managed_create_error(
-    operation_id: collaboration_protocol::OperationId,
-) -> CallToolResult {
-    super::structured_tool_error(serde_json::json!({
-        "kind": "authenticationRequired",
-        "stage": "validation",
-        "effect": "none",
-        "message": "managed provider conversation creation requires Hop 1 MCP session authentication",
-        "operationId": operation_id,
-    }))
 }
 
 async fn notify_observed_event(

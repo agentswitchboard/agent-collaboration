@@ -151,3 +151,37 @@ fn cli_mint_response_requires_exact_fields_and_a_credential_free_wss_url() {
         Err(PersonLinkError::InvalidMintResponse)
     ));
 }
+
+#[test]
+fn person_token_must_match_target_organization_and_proof_key() {
+    let target = FleetTarget::from_json(
+        br#"{
+        "issuer":"https://signin.example.invalid",
+        "organizationId":"019f0000-0000-7000-8000-00000000b201",
+        "centralAdminAudience":"https://central.example.invalid/admin",
+        "centralPublicOrigin":"https://central.example.invalid",
+        "ownerFleetCliClientId":"owner"
+    }"#,
+    )
+    .unwrap();
+    let mut claims = json!({
+        "aud":"https://central.example.invalid/admin", "client_id":"owner",
+        "token_profile":"person-fleet", "cnf":{"jkt":"expected"}, "exp":1900000300,
+    });
+    let verify = |claims: &serde_json::Value, key| {
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
+        verify_binding(&format!("header.{encoded}.signature"), &target, key)
+    };
+    assert_eq!(
+        verify(&claims, "expected"),
+        Err(TokenExchangeError::Binding)
+    );
+    claims["organization_id"] = json!("019f0000-0000-7000-8000-00000000b202");
+    assert_eq!(
+        verify(&claims, "expected"),
+        Err(TokenExchangeError::Binding)
+    );
+    claims["organization_id"] = json!("019f0000-0000-7000-8000-00000000b201");
+    assert_eq!(verify(&claims, "other"), Err(TokenExchangeError::Binding));
+    assert_eq!(verify(&claims, "expected"), Ok(1900000300));
+}

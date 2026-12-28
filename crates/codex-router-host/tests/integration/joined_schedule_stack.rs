@@ -18,6 +18,9 @@ use stack_fixture::{JoinedScheduleStack, RunOffer};
 #[path = "joined_schedule_stack/failure_cases.rs"]
 mod failure_cases;
 
+#[path = "joined_schedule_stack/stop_cases.rs"]
+mod stop_cases;
+
 const INITIAL_INSTRUCTION: &str = "Check the build results.";
 const UPDATED_INSTRUCTION: &str = "Check the build results and summarize the changes.";
 const PERIOD: Duration = Duration::from_secs(300);
@@ -34,7 +37,7 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
         .report_until_applying(offered, ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
     let (running, _) =
-        await_run_state(stack, &offered.start.run_id, ScheduleRunStateKind::Running).await;
+        run_in_state(stack, &offered.start.run_id, ScheduleRunStateKind::Running).await;
     assert_eq!(running.state(), ScheduleRunStateKind::Running);
     assert_eq!(running.started_at(), Some(accepted_at));
     assert_eq!(running.finished_at(), None);
@@ -45,7 +48,7 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
         .report_until_applying(offered, ScheduleRunOutcome::TurnFinished {})
         .await;
     let (finished, frozen) =
-        await_run_state(stack, &offered.start.run_id, ScheduleRunStateKind::Finished).await;
+        run_in_state(stack, &offered.start.run_id, ScheduleRunStateKind::Finished).await;
     assert_eq!(frozen, offered.start.frozen_instruction.as_str());
     assert_eq!(finished.state(), ScheduleRunStateKind::Finished);
     assert_eq!(finished.due_at(), due);
@@ -55,27 +58,18 @@ async fn finish(stack: &JoinedScheduleStack, offered: &RunOffer) -> ScheduleRunS
     finished
 }
 
-#[expect(
-    clippy::panic,
-    reason = "A joined fixture must fail if Central never records the report."
-)]
-async fn await_run_state(
+async fn run_in_state(
     stack: &JoinedScheduleStack,
     id: &ScheduleRunId,
     expected: ScheduleRunStateKind,
 ) -> (ScheduleRunSummaryView, String) {
-    // The executor's callback enqueues the report locally. Keep the clock fixed
-    // until the real Central read witnesses the independently delivered report.
-    for _ in 0..64 {
-        let seen = stack.run(id).await;
-        if seen.0.state() == expected {
-            return seen;
-        }
-    }
-    panic!(
+    let seen = stack.run(id).await;
+    assert!(
+        seen.0.state() == expected,
         "Central did not reach {expected:?}: {:?}",
-        stack.run(id).await.0.state()
+        seen.0.state()
     );
+    seen
 }
 
 #[expect(

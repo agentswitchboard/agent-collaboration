@@ -338,6 +338,14 @@ impl ResponseKind {
             }
             Self::ConcurrentSteer { ticket } => {
                 let end = match reply {
+                    Some(Err(error))
+                        if behavior.steer_error_means_waiting_for_answer(
+                            error.code.into(),
+                            &error.message,
+                        ) =>
+                    {
+                        SteerRpcEnd::WaitsForAnswer
+                    }
                     Some(reply) => SteerRpcEnd::Replied(reply),
                     None => SteerRpcEnd::ConnectionLost,
                 };

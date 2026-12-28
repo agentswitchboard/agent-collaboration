@@ -147,12 +147,17 @@ impl ParentSetup {
         if matches!(chain, Chain::KeptOption)
             && let Raise::ProviderApproval { offer, .. } = &mut approval
         {
-            let mut options = offer.options.as_slice().to_vec();
+            let mut options = offer.options().as_slice().to_vec();
             let offered = options
                 .first_mut()
                 .ok_or("provider approval had no options")?;
             offered.lasts = approval_request_protocol::OptionLifetime::NotVerified {};
-            offer.options = approval_request_protocol::OfferedOptions::new(options)?;
+            *offer = approval_request_protocol::ApprovalOffer::new(
+                offer.title().clone(),
+                offer.description().cloned(),
+                offer.subject().cloned(),
+                approval_request_protocol::OfferedOptions::new(options)?,
+            )?;
         }
         require_receipt(raise(&mut socket, organization, approval.clone()).await?)?;
         acknowledge_notice(
@@ -163,6 +168,7 @@ impl ParentSetup {
             ApprovalNoticeReply::Received {},
         )
         .await?;
+        heartbeat(&mut socket).await?;
         Ok(Self {
             target,
             socket,
@@ -380,6 +386,8 @@ async fn seed_delegate_edge(
 
 #[path = "mac_call_ledger_scenarios.rs"]
 mod mac_call_ledger_scenarios;
+#[path = "missed_ending_offer_scenarios.rs"]
+pub mod missed_ending_offer_scenarios;
 pub use mac_call_ledger_scenarios::{
     LedgerFixture, MacDeliveryEvent, both_live_and_recovered_items_have_one_attempt,
     full_mac_call_ledger_recovers_on_committed_read, unsupported_mac_call_registers_no_wait,

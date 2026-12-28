@@ -19,6 +19,10 @@ use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 
 pub(super) struct CollaborationApplicationInputs {
+    pub managed: bool,
+    pub registration: super::managed_codex_composition::RegistrationSlot,
+    pub holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    pub codex_acp_path: collaboration_protocol::NonEmptyText,
     pub identity: RouterIdentity,
     pub endpoint_directory: EndpointDirectory,
     pub native_backend: NativeControlBackend,
@@ -34,6 +38,18 @@ pub(super) struct CollaborationApplicationInputs {
 pub(super) fn compose_collaboration_application(
     inputs: CollaborationApplicationInputs,
 ) -> CollaborationApplication {
+    use codex_acp_adapter::UnmaterializedBindingStore as _;
+    let control = collaboration_service::collaboration_application::SavedSessionControl {
+        tasks: inputs.holder.host_tasks(),
+        clock: inputs.clock.clone(),
+        port: Arc::new(SessionControlAdapter {
+            registration: inputs.registration,
+            holder: inputs.holder,
+            codex_acp_path: inputs.codex_acp_path,
+            codex: inputs.native_backend.clone(),
+        }),
+        hub: inputs.provider_session_hub.clone(),
+    };
     let native_control = NativeSessionControl::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
@@ -83,6 +99,11 @@ pub(super) fn compose_collaboration_application(
         inputs.codex_recorder,
         inputs.endpoint_directory.clone(),
     );
+    let conversations = if inputs.managed {
+        conversations.with_saved_session_control(control)
+    } else {
+        conversations
+    };
     let observation = ObservationOperations::new(
         inputs.identity.clone(),
         events,
@@ -90,4 +111,71 @@ pub(super) fn compose_collaboration_application(
         inputs.clock,
     );
     CollaborationApplication::new(inputs.identity, conversations, observation, sessions)
+}
+
+use collaboration_protocol::{
+    CodexGeneration, NonEmptyText, OperationId, ProviderIdentity, SessionRef,
+};
+use collaboration_service::collaboration_application::{
+    SavedSessionChange, SavedSessionControlPort,
+};
+struct SessionControlAdapter {
+    registration: super::managed_codex_composition::RegistrationSlot,
+    holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    codex_acp_path: NonEmptyText,
+    codex: NativeControlBackend,
+}
+
+impl SavedSessionControlPort for SessionControlAdapter {
+    fn require_open<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), collaboration_protocol::ConversationOperationFailureKind>,
+    > {
+        Box::pin(async move {
+            use switchboard_session_registration::SessionCloseReopenError as Error;
+            let Some(registrar) = self.registration.get() else {
+                return Err(collaboration_protocol::ConversationOperationFailureKind::Unavailable);
+            };
+            registrar
+                .require_open_session(target)
+                .await
+                .map_err(Error::operation_kind)
+        })
+    }
+
+    fn codex_binding(&self, target: &SessionRef) -> Option<(CodexGeneration, NonEmptyText)> {
+        if target.endpoint != self.codex.endpoint
+            || !self.holder.session_presence().contains(&target.session_id)
+        {
+            return None;
+        }
+        Some((
+            self.codex.gate.acquire().ok()?.generation().clone(),
+            self.codex_acp_path.clone(),
+        ))
+    }
+    fn release(&self, target: &SessionRef) {
+        super::managed_codex_composition::codex_release(&self.holder)(target);
+    }
+    fn change(
+        &self,
+        change: SavedSessionChange,
+        operation: OperationId,
+        target: SessionRef,
+        actor: ProviderIdentity,
+    ) -> collaboration_contracts::ProviderConversationFuture<'_, ()> {
+        Box::pin(async move {
+            use crate::external_provider_supervisor::unavailable_failure;
+            let registrar = self
+                .registration
+                .get()
+                .ok_or_else(|| unavailable_failure(operation.clone(), Some(target.clone())))?;
+            registrar
+                .save_session_control(operation, &target, &actor, change.kind())
+                .await
+        })
+    }
 }

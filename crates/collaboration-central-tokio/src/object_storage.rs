@@ -191,6 +191,10 @@ impl ObjectStorage {
         let _order = self.lock_batch_order().await;
         let publishes = !matches!(batch.alarm, central_storage::AlarmUpdate::Unchanged);
         let result = self.run_ordered_batch(batch).await;
+        #[cfg(feature = "test-support")]
+        if let Ok(outcome) = &result {
+            self.faults.record_batch(outcome);
+        }
         self.record_publication_status(publishes, &result);
         result
     }
@@ -299,8 +303,7 @@ impl ObjectStorage {
             }
             AlarmChange::Engine {
                 earliest_on_grid_due,
-                earliest_legacy_due,
-            } => self.publish_engine_alarm(earliest_on_grid_due, earliest_legacy_due),
+            } => self.publish_engine_alarm(earliest_on_grid_due),
         };
         if let BatchOutcome::Applied {
             publication: receipt,
@@ -329,7 +332,7 @@ impl ObjectStorage {
         Ok(outcome)
     }
 
-    fn publish_engine_alarm(&self, grid: Option<i64>, legacy: Option<i64>) -> AlarmPublication {
+    fn publish_engine_alarm(&self, grid: Option<i64>) -> AlarmPublication {
         let decide = || -> Result<Option<i64>, AlarmPublicationFailure> {
             #[cfg(feature = "test-support")]
             if let Some(failure) = self.faults.take_alarm_publication_failure() {
@@ -346,7 +349,6 @@ impl ObjectStorage {
             (publication.decide)(
                 EngineAlarmTimes {
                     earliest_on_grid_due_unix_millis: grid,
-                    earliest_legacy_due_unix_millis: legacy,
                 },
                 publication.clock.now().unix_millis(),
                 &mut write,
@@ -367,6 +369,8 @@ impl ObjectStorage {
         #[cfg(feature = "test-support")]
         let observe = fleet_engine::is_retired_attempt_page_sql(statement.sql);
         let outcome = self.opened().await?.read(statement).await?;
+        #[cfg(feature = "test-support")]
+        self.faults.record_read(outcome.rows.len());
         #[cfg(feature = "test-support")]
         if observe
             && let Some(armed) = self
@@ -404,7 +408,12 @@ impl ObjectStorage {
             .acquire()
             .await
             .map_err(|_| StoreFailure::Unavailable)?;
-        fleet_engine::read_timed_due_entries(&mut NativeTransaction(&mut connection), query).await
+        let rows =
+            fleet_engine::read_timed_due_entries(&mut NativeTransaction(&mut connection), query)
+                .await?;
+        #[cfg(feature = "test-support")]
+        self.faults.record_read(rows.len());
+        Ok(rows)
     }
 
     async fn read_engine_inputs(
@@ -449,6 +458,15 @@ impl ObjectStorage {
                 })
             })
             .transpose()
+    }
+
+    /// After a failed write the alarm driver sleeps until the next five-minute
+    /// mark, past an earlier published alarm (`AlarmSchedule::deadline`).
+    pub(crate) fn alarm_waits_for_publication(&self) -> bool {
+        matches!(
+            *self.publication_status.borrow(),
+            AlarmPublicationStatus::Failed { .. }
+        )
     }
 
     pub(crate) fn subscribe_publication_status(&self) -> watch::Receiver<AlarmPublicationStatus> {
@@ -512,6 +530,11 @@ impl ObjectStorage {
         self.faults.arm_alarm_publication(failure);
     }
     #[cfg(feature = "test-support")]
+    pub fn batch_counts(&self) -> (usize, usize) {
+        self.faults.batch_counts()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn alarm_batch_fault_pending(&self) -> bool {
         self.faults.alarm_batch_pending()
     }
@@ -528,6 +551,10 @@ impl ObjectStorage {
     #[cfg(feature = "test-support")]
     pub fn engine_commit_fault_pending(&self) -> bool {
         self.faults.commit_pending()
+    }
+    #[cfg(feature = "test-support")]
+    pub fn storage_observations(&self) -> &fleet_runtime::TestFaults {
+        &self.faults
     }
     #[cfg(feature = "test-support")]
     pub fn inject_engine_read_fault(&self, fault: fleet_runtime::EngineReadFault) {

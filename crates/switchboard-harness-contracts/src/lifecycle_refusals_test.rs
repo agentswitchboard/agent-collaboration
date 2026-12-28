@@ -70,13 +70,10 @@ fn immediate_refusals_name_only_the_moves_available_from_their_state() {
             "restore setter must retain the harness's exact guidance for {refusal:?}"
         );
     }
-    for writer in [WriterState::Full, WriterState::Stopped] {
-        let refusal = RestoreSettingRefusal::ReplyReservation(writer);
-        let moves: &[LifecycleMove] = match writer {
-            WriterState::Full | WriterState::Stopped => &[StopOwner],
-        };
-        assert_eq!(refusal.valid_moves(), moves, "reply reservation {writer:?}");
-    }
+    assert_eq!(
+        RestoreSettingRefusal::ReplyReservation.valid_moves(),
+        &[StopOwner]
+    );
 }
 
 #[test]

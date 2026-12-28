@@ -68,7 +68,8 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         // A recovery may have reached the Mac on an earlier send. Only a proved
         // non-send of the first offer authorizes retrying across a move, while a
         // Mac-originated CapacityFull reply must pass the current-attachment
-        // check inside the settlement transaction.
+        // check inside the settlement transaction. Only Macs up to 0.1.256 still send it, and
+        // "busy" is the nearest reason such a Mac can read back.
         let rejection = match send {
             Ok(StartScheduleRunAdmission::CapacityFull) => {
                 dispatched_attachment.map(|replied_attachment| {

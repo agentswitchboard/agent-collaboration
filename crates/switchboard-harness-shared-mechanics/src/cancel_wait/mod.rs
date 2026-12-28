@@ -6,7 +6,7 @@ pub use cancel_wait_machine::{
 use std::{collections::BTreeMap, sync::Arc};
 use switchboard_harness_contracts::{
     CancelDrainReport, CancelDrainWait, CancelReservationRefusal, DispatchAuthorization,
-    PendingTurnResponse, ReplyAdmission, ReservedWorkReply, WorkReply, WriterState,
+    PendingTurnResponse, ReplyAdmission, ReservedWorkReply, WorkReply,
 };
 
 pub enum CancelWaitBegin<D> {
@@ -45,10 +45,7 @@ impl<D> CancelWaitTable<D> {
     ) -> CancelWaitBegin<D> {
         let completion = match reserve_reply() {
             ReplyAdmission::Reserved(reply) => reply,
-            ReplyAdmission::Refused(WriterState::Full) => {
-                return CancelWaitBegin::Refused(CancelReservationRefusal::Full);
-            }
-            ReplyAdmission::Refused(WriterState::Stopped) => {
+            ReplyAdmission::OwnerStopped => {
                 return CancelWaitBegin::Refused(CancelReservationRefusal::Stopped);
             }
         };

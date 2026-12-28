@@ -324,7 +324,14 @@ fn due_reached(wake: &TrackedWake, occurrence: EngineTime, context: &mut Context
     let mut effects = Vec::new();
     match next.delivery.as_mut() {
         Some(link) if link.view.is_open() => link.covered_through_at = covered_through_at,
-        Some(_) | None => {
+        prior_link => {
+            if let Some(link) = prior_link
+                && link.view == DeliveryView::Uncertain
+            {
+                effects.push(WakeEffect::StopDelivery {
+                    delivery_id: link.delivery_id.clone(),
+                });
+            }
             let occurrence_id: OccurrenceId = mint(context.ids).map_err(TransitionError::Domain)?;
             let delivery_id: DeliveryId = mint(context.ids).map_err(TransitionError::Domain)?;
             let message_id = mint(context.ids).map_err(TransitionError::Domain)?;

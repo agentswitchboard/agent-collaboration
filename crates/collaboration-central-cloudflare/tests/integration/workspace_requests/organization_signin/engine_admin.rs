@@ -167,24 +167,24 @@ async fn retry_wakes_an_idle_object_and_refuses_missing_and_failing_attempts() {
         text("retired")
     );
 
-    // Retried within 30 s of the last due batch's start: P4 places the alarm at
-    // its floor, last start + 30 s. (V13 as ruled: re-published by P4's rule.)
-    let last_start = engine.now();
     let answer = engine
-        .change(EngineAttemptAction::Retry, &operation, &attempt)
+        .observe_retry(
+            engine.change(EngineAttemptAction::Retry, &operation, &attempt),
+            async || {
+                assert!(
+                    engine.record("wake_timer", &wakes[0]).await.is_empty(),
+                    "record gone"
+                );
+                assert_eq!(
+                    engine.alarm_ms().await,
+                    Some(next_mark(engine.now()).timestamp_millis()),
+                    "fallback before the pass"
+                );
+                assert_eq!(engine.wake_messages(&wakes[0]).await, 0, "not worked yet");
+            },
+        )
         .await;
-
     assert_eq!(answer, json!({"result":"engineRetried"}));
-    assert!(
-        engine.record("wake_timer", &wakes[0]).await.is_empty(),
-        "record gone"
-    );
-    let floor = last_start + chrono::Duration::seconds(30);
-    assert_eq!(
-        engine.alarm_ms().await,
-        Some(floor.timestamp_millis()),
-        "alarm published"
-    );
     assert_eq!(
         engine
             .change(EngineAttemptAction::Retry, &operation, &attempt)
@@ -192,13 +192,11 @@ async fn retry_wakes_an_idle_object_and_refuses_missing_and_failing_attempts() {
         answer,
         "a replay with the same operation ID returns the stored answer"
     );
-    assert_eq!(engine.wake_messages(&wakes[0]).await, 0, "not worked yet");
-    engine.set(floor);
-    engine.after_event().await;
+
     assert_eq!(
         engine.wake_messages(&wakes[0]).await,
         1,
-        "worked at the published alarm"
+        "worked once after the accepted retry"
     );
     assert_eq!(
         engine
@@ -215,8 +213,7 @@ async fn retry_wakes_an_idle_object_and_refuses_missing_and_failing_attempts() {
         "second retry"
     );
 
-    // Retried more than 30 s after the last batch: P6's after_event on the
-    // admin entry starts a due batch, so the retry request itself works the wake.
+    // A later retry also releases one pass.
     let third = engine.attempt_id("wake_timer", &wakes[2]).await;
     engine
         .raw(

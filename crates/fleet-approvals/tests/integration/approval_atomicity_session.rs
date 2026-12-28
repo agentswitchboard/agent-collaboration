@@ -90,7 +90,14 @@ pub(super) async fn decide(
     admitted: &AuthenticatedSession,
     input: DecideApprovalAsSessionRequest,
 ) -> Result<PendingApprovalReply<DecideApprovalAsSessionReply>, ApprovalApplyFailure> {
-    let SessionDecisionApply::Reply(reply) = store.decide_as_session(admitted, input).await? else {
+    let SessionDecisionApply::Reply(reply) = store
+        .decide_as_session(
+            admitted,
+            input,
+            fleet_approvals::CallerOfferCompatibility::Full,
+        )
+        .await?
+    else {
         panic!("this answer must be eligible for an authenticated session");
     };
     Ok(reply)

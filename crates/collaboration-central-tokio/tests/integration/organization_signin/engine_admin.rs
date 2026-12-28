@@ -166,24 +166,24 @@ async fn retry_wakes_an_idle_object_and_refuses_missing_and_failing_attempts() {
         text("retired")
     );
 
-    // Retried within 30 s of the last due batch's start: P4 places the alarm at
-    // its floor, last start + 30 s. (V13 as ruled: re-published by P4's rule.)
-    let last_start = engine.now();
     let answer = engine
-        .change(EngineAttemptAction::Retry, &operation, &attempt)
+        .observe_retry(
+            engine.change(EngineAttemptAction::Retry, &operation, &attempt),
+            async || {
+                assert!(
+                    engine.record("wake_timer", &wakes[0]).await.is_empty(),
+                    "record gone"
+                );
+                assert_eq!(
+                    engine.alarm_ms().await,
+                    Some(next_mark(engine.now()).timestamp_millis()),
+                    "fallback before the pass"
+                );
+                assert_eq!(engine.wake_messages(&wakes[0]).await, 0, "not worked yet");
+            },
+        )
         .await;
-
     assert_eq!(answer, json!({"result":"engineRetried"}));
-    assert!(
-        engine.record("wake_timer", &wakes[0]).await.is_empty(),
-        "record gone"
-    );
-    let floor = last_start + chrono::Duration::seconds(30);
-    assert_eq!(
-        engine.alarm_ms().await,
-        Some(floor.timestamp_millis()),
-        "alarm published"
-    );
     assert_eq!(
         engine
             .change(EngineAttemptAction::Retry, &operation, &attempt)
@@ -191,13 +191,11 @@ async fn retry_wakes_an_idle_object_and_refuses_missing_and_failing_attempts() {
         answer,
         "a replay with the same operation ID returns the stored answer"
     );
-    assert_eq!(engine.wake_messages(&wakes[0]).await, 0, "not worked yet");
-    engine.set(floor).await;
-    engine.after_event().await;
+
     assert_eq!(
         engine.wake_messages(&wakes[0]).await,
         1,
-        "worked at the published alarm"
+        "worked once after the accepted retry"
     );
     assert_eq!(
         engine
@@ -214,8 +212,7 @@ async fn retry_wakes_an_idle_object_and_refuses_missing_and_failing_attempts() {
         "second retry"
     );
 
-    // Retried more than 30 s after the last batch: P6's after_event on the
-    // admin entry starts a due batch, so the retry request itself works the wake.
+    // A later retry also releases one pass.
     let third = engine.attempt_id("wake_timer", &wakes[2]).await;
     engine
         .raw(
@@ -549,30 +546,33 @@ async fn admin_retry_of_a_retired_wake_exposes_a_damaged_stored_base() {
         [[integer(original_ms + 1), central_storage::SqlValue::Null]],
     );
 
-    assert_eq!(
-        engine.retry(&attempt).await,
-        json!({"result":"engineRetried"})
-    );
-    assert!(engine.record("wake_timer", wake).await.is_empty());
-    let runtime = engine.runtime().await;
-    let store = runtime.runtime().statement_host();
-    let lookup = include_str!("../../../../fleet-wakes/src/queries/read_due_wakes.sql");
-    let reference = engine
-        .rows(
-            lookup,
-            vec![integer(engine.now().timestamp_millis()), integer(250)],
-        )
+    // Read between the answer and the work after it, which fires the wake.
+    let answer = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(engine.record("wake_timer", wake).await.is_empty());
+            let runtime = engine.runtime().await;
+            let store = runtime.runtime().statement_host();
+            let lookup = include_str!("../../../../fleet-wakes/src/queries/read_due_wakes.sql");
+            let reference = engine
+                .rows(
+                    lookup,
+                    vec![integer(engine.now().timestamp_millis()), integer(250)],
+                )
+                .await;
+            assert_eq!(
+                reference,
+                [[text(wake), integer(original_ms), integer(original_ms)]]
+            );
+            let projected =
+                fleet_engine::read_due_rows(store, DueListKind::Wakes, engine.now(), 250)
+                    .await
+                    .unwrap_or_else(|_| panic!("indexed wake query failed"));
+            assert_eq!(projected.len(), 1);
+            assert_eq!(projected[0].key.0, *wake);
+            assert_eq!(projected[0].occurrence_ms, original_ms);
+            assert_eq!(projected[0].effective_due_ms, original_ms + 1);
+        })
         .await;
-    assert_eq!(
-        reference,
-        [[text(wake), integer(original_ms), integer(original_ms)]]
-    );
-    let projected = fleet_engine::read_due_rows(store, DueListKind::Wakes, engine.now(), 250)
-        .await
-        .unwrap_or_else(|_| panic!("indexed wake query failed"));
-    assert_eq!(projected.len(), 1);
-    assert_eq!(projected[0].key.0, *wake);
-    assert_eq!(projected[0].occurrence_ms, original_ms);
-    assert_eq!(projected[0].effective_due_ms, original_ms + 1);
+    assert_eq!(answer, json!({"result":"engineRetried"}));
     engine.close().await;
 }

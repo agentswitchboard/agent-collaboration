@@ -4,6 +4,9 @@
 //! prompt kept by reference counts its whole body against the per-session waiting cap, and
 //! every session's waiting prompts together stay under the global waiting cap.
 
+#[path = "queue_durability.rs"]
+mod durability;
+
 use std::num::{NonZeroU32, NonZeroU64};
 
 use switchboard_session_calls::{
@@ -12,8 +15,10 @@ use switchboard_session_calls::{
     QueueChange, ReadContractVersion, SessionCallResponse, StageResponse, StagedVerb,
 };
 use switchboard_session_command_service::{CommandLimits, sha256_hex};
-use switchboard_session_log::{AdmittedPart, BodyBlobRead};
-use switchboard_session_payloads::{BodyBlobId, CommandRefusalCode};
+use switchboard_session_log::{AdmittedPart, BodyBlobRead, SessionLogEventPayload};
+use switchboard_session_payloads::{
+    BodyBlobId, BoundedText, CommandRefusalCode, ItemBody, UserBody,
+};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 use workspace_ids::RequestId;
 
@@ -29,12 +34,25 @@ fn two_kib_body(seed: u8) -> String {
         .collect()
 }
 
-/// Sends `body` in one piece as a staged `verb` prompt under a new request id and finalizes it.
+/// Queue a text body in one piece and finalize it under a new request id.
 async fn stage(
     rig: &Rig,
     principal: &VerifiedReadPrincipal,
     session: &TestSession,
     body: &str,
+) -> (RequestId, CommandEnding) {
+    let deadline = rig.now_ms() + 3_600_000;
+    stage_body(rig, principal, session, body, deadline, true).await
+}
+
+/// [`stage`] for a request that must arrive by `expires_at_ms`, as text or as a file.
+async fn stage_body(
+    rig: &Rig,
+    principal: &VerifiedReadPrincipal,
+    session: &TestSession,
+    body: &str,
+    expires_at_ms: u64,
+    is_text: bool,
 ) -> (RequestId, CommandEnding) {
     let request_id = rig.new_request_id();
     let begun = rig
@@ -47,15 +65,20 @@ async fn stage(
                 request_id: request_id.clone(),
                 display_alias: Some("row-staged".into()),
                 sender_sequence: None,
-                expires_at_ms: rig.now_ms() + 3_600_000,
+                expires_at_ms,
                 verb: StagedVerb::Queue,
                 settings: PromptSettings::unchanged(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("len"))
                     .expect("positive"),
                 sha256_hex: sha256_hex(body.as_bytes()),
-                media_type: "text/plain".into(),
-                name: "paste.txt".into(),
-                is_text: true,
+                media_type: if is_text {
+                    "text/plain"
+                } else {
+                    "application/pdf"
+                }
+                .into(),
+                name: if is_text { "paste.txt" } else { "report.pdf" }.into(),
+                is_text,
             },
         )
         .await;
@@ -159,6 +182,91 @@ fn refused_queue_full(ending: &CommandEnding) -> bool {
 }
 
 #[tokio::test]
+async fn historical_expiry_still_removes_the_entry_on_replay() {
+    use crate::support::command_rig::{queue, turn};
+    use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
+    use switchboard_session_payloads::CommandReceiptState;
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("historical", Some(&shared)).await;
+    let id = rig.new_request_id();
+    rig.agent.begin_turn(turn("busy"));
+    let queued = rig
+        .ending(
+            &driver(person(1), &shared),
+            rig.command(&session, &id, queue("old")),
+        )
+        .await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }));
+    let command: CommandEvent = serde_json::from_value(serde_json::json!({
+        "kind": "entryChanged", "targetRequestId": id, "change": "expired"
+    }))
+    .expect("historical expiry");
+    let event = rig
+        .writer
+        .new_command_event(id.as_str(), SessionLogEventPayload::Command { command });
+    rig.writer
+        .commit_events(session.key.clone(), None, vec![event])
+        .await
+        .expect("historical log");
+    let rig = rig.restart().await;
+    assert!(rig.waiting(&session).await.is_empty());
+    assert!(rig.rebuilt(&session).await.is_empty());
+    let receipt = rig
+        .writer
+        .receipt(&session.key, id.as_str())
+        .await
+        .expect("read")
+        .expect("receipt");
+    assert_eq!(receipt.state, CommandReceiptState::Expired);
+}
+
+#[tokio::test]
+async fn arrival_deadline_does_not_expire_accepted_inline_or_staged_prompts() {
+    use crate::support::command_rig::{queue, turn};
+    for staged in [false, true] {
+        let rig = Rig::open().await;
+        let shared = workspace(1);
+        let session = rig.add_session("late-turn", Some(&shared)).await;
+        let sender = driver(person(2), &shared);
+        rig.agent.begin_turn(turn("busy"));
+        let body = two_kib_body(3);
+        let deadline = rig.now_ms() + 60_000;
+        let (id, answer) = if staged {
+            stage_body(&rig, &sender, &session, &body, deadline, true).await
+        } else {
+            let id = rig.new_request_id();
+            let mut request = rig.command(&session, &id, queue(&body));
+            request.expires_at_ms = deadline;
+            (id, rig.ending(&sender, request).await)
+        };
+        assert!(matches!(answer, CommandEnding::Queued { .. }), "{answer:?}");
+        if staged {
+            waiting_body(&rig, &session).await;
+        }
+        rig.clock
+            .advance(std::time::Duration::from_secs(600))
+            .expect("advance");
+        let mut late = rig.command(&session, &rig.new_request_id(), queue("too late"));
+        late.expires_at_ms = deadline;
+        assert!(matches!(
+            rig.ending(&sender, late).await,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::RequestExpired,
+                ..
+            }
+        ));
+        assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+        rig.end_turn(&session).await;
+        assert_eq!(rig.agent.prompt_calls_for(&id), 1, "staged={staged}");
+        assert_eq!(rig.agent.prompt_for(&id).expect("delivered").text, body);
+        rig.end_turn(&session).await;
+        assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+        assert!(rig.waiting(&session).await.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn a_pulled_back_staged_prompt_returns_its_body_whole_and_a_repeat_after_restart_still_reads_it()
  {
     // Arrange: a turn runs, so a staged 2 KiB prompt waits in the queue.
@@ -222,6 +330,102 @@ async fn a_pulled_back_staged_prompt_returns_its_body_whole_and_a_repeat_after_r
         body_after_restart, whole,
         "the restart's sweep keeps a pulled-back body"
     );
+}
+
+#[tokio::test]
+async fn a_delivered_staged_preview_reports_the_whole_messages_size() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("preview-size", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    rig.agent.begin_turn("turn-running".parse().expect("turn"));
+    let body = two_kib_body(3);
+    let (id, queued) = stage(&rig, &sender, &session, &body).await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }));
+
+    rig.end_turn(&session).await;
+
+    let sent = rig.agent.prompt_for(&id).expect("staged prompt delivered");
+    assert_eq!(sent.text, body);
+    let preview = sent.user_message.text;
+    assert_eq!(preview.text(), body.get(..256).expect("ASCII prefix"));
+    assert_eq!(preview.full_bytes(), Some(2048_u64.into()));
+    assert_eq!(
+        sent.user_message
+            .body_ref
+            .expect("reference")
+            .full_bytes
+            .get(),
+        2048
+    );
+}
+
+#[tokio::test]
+async fn a_staged_text_that_fills_the_preview_exactly_is_whole() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("exact-preview", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    rig.agent.begin_turn("turn-running".parse().expect("turn"));
+    let body = "é".repeat(128);
+    let (id, queued) = stage(&rig, &sender, &session, &body).await;
+    assert!(matches!(queued, CommandEnding::Queued { .. }));
+
+    rig.end_turn(&session).await;
+
+    let sent = rig.agent.prompt_for(&id).expect("text delivered");
+    assert_eq!(sent.text, body);
+    assert_eq!(sent.user_message.text, BoundedText::whole(body));
+}
+
+#[tokio::test]
+async fn a_delivered_non_text_body_keeps_the_whole_file_name_and_size_on_the_reference() {
+    let rig = Rig::open().await;
+    let shared = workspace(1);
+    let session = rig.add_session("file-preview", Some(&shared)).await;
+    let sender = driver(person(2), &shared);
+    rig.agent.begin_turn("turn-running".parse().expect("turn"));
+    let body = format!("%PDF-1.7\n{}\n%%EOF", two_kib_body(4));
+    let (id, queued) = {
+        let deadline = rig.now_ms() + 3_600_000;
+        stage_body(&rig, &sender, &session, &body, deadline, false).await
+    };
+    assert!(matches!(queued, CommandEnding::Queued { .. }));
+
+    rig.end_turn(&session).await;
+
+    let sent = rig.agent.prompt_for(&id).expect("file delivered");
+    assert_eq!(sent.text, body);
+    assert_eq!(sent.user_message.text, BoundedText::whole("report.pdf"));
+    let item = rig
+        .writer
+        .request_events(&session.key, id.as_str())
+        .await
+        .expect("receipt")
+        .into_iter()
+        .find_map(|event| match event.record.payload {
+            SessionLogEventPayload::ItemFinished { item } => Some(item),
+            _ => None,
+        })
+        .expect("saved user item");
+    let ItemBody::User {
+        body:
+            UserBody::Message {
+                text,
+                body_ref: Some(reference),
+                ..
+            },
+    } = item.body
+    else {
+        panic!("expected a user message with a file reference");
+    };
+    assert_eq!(text, sent.user_message.text);
+    assert_eq!(reference.name, "report.pdf");
+    assert_eq!(
+        reference.full_bytes.get(),
+        u64::try_from(body.len()).expect("size")
+    );
+    assert_eq!(Some(reference), sent.user_message.body_ref);
 }
 
 #[tokio::test]

@@ -51,6 +51,12 @@ struct StoredLiveSessionRoute {
     enrollment_ended_at: Option<String>,
 }
 
+pub(crate) enum DispatchTarget {
+    Attached(DispatchedRunAttachment),
+    Closed,
+    Unavailable,
+}
+
 pub(crate) struct ScheduleRepository<'tx, T> {
     pub tx: &'tx mut T,
 }
@@ -162,6 +168,16 @@ where
         &mut self,
         central_session_id: &CentralSessionId,
     ) -> Result<Option<DispatchedRunAttachment>, StoreFailure> {
+        Ok(match self.dispatch_target(central_session_id).await? {
+            DispatchTarget::Attached(live) => Some(live),
+            DispatchTarget::Closed | DispatchTarget::Unavailable => None,
+        })
+    }
+
+    pub(crate) async fn dispatch_target(
+        &mut self,
+        central_session_id: &CentralSessionId,
+    ) -> Result<DispatchTarget, StoreFailure> {
         let Some(route) = query_as::<_, StoredLiveSessionRoute>(
             "SELECT s.central_session_id, s.current_machine_id, s.current_enrollment_id,
                     s.current_agent_session_id, s.attachment_generation,
@@ -175,18 +191,21 @@ where
         .await
         .map_err(read_failure)?
         else {
-            return Ok(None);
+            return Ok(DispatchTarget::Unavailable);
         };
+        if route.session_state == "closed" {
+            return Ok(DispatchTarget::Closed);
+        }
         if route.session_state != "active"
             || route.enrollment_state.as_deref() != Some("enrolled")
             || route.enrollment_ended_at.is_some()
         {
-            return Ok(None);
+            return Ok(DispatchTarget::Unavailable);
         }
         if route.current_enrollment_id.is_empty() || route.attachment_generation < 1 {
             return Err(corrupt("actor_machine_sessions.attachment_generation"));
         }
-        Ok(Some(DispatchedRunAttachment {
+        Ok(DispatchTarget::Attached(DispatchedRunAttachment {
             target: SessionRef {
                 machine_id: MachineId::try_from(route.current_machine_id)
                     .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?,

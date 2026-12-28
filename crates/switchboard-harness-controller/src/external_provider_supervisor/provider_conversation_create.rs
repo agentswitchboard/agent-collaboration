@@ -15,10 +15,10 @@ use provider_session_machines::{
 
 use super::{
     ExternalProviderSupervisor, OperationFailureCause, PreparedOperation,
-    ProviderConversationFuture, ProviderOperationCompletion, admitted_submission,
+    ProviderConversationFuture, ProviderOperationCompletion, admitted_submission, create_failure,
     effective_settings, existing_submission, failure, invalid_setting_failure,
     provider_applied_setting, provider_create_result::project_owner_create,
-    provider_failed_setting, provider_session_record, runtime_failure,
+    provider_failed_setting, provider_session_record,
 };
 use crate::session_owner_door::OwnerCreateFailure;
 
@@ -29,7 +29,6 @@ impl ExternalProviderSupervisor {
         registration: Option<Box<dyn super::controller_ports::PreparedStart>>,
     ) -> ProviderConversationFuture<'static, ConversationOperationSubmission> {
         let operation_id = request.operation_id.clone();
-        let deadline = self.admission_deadline();
         let backend = self.clone();
         self.retain_operation(operation_id, None, async move {
             let entry = backend.endpoint_identity(&request.endpoint, &request.operation_id)?;
@@ -85,16 +84,11 @@ impl ExternalProviderSupervisor {
             }
             let model = request.settings.as_ref().and_then(|settings| settings.model.clone());
             let (runtime, reserved, seat) = if let Some(pool) = entry.pool() {
-                let selection = backend.within_admission(
-                    deadline,
+                let selection = pool.select(
+                    backend.inner.door_builder(entry),
+                    model.as_deref(),
                     &request.operation_id,
-                    None,
-                    pool.select(
-                        backend.inner.door_builder(entry),
-                        model.as_deref(),
-                        &request.operation_id,
-                    ),
-                ).await??;
+                ).await?;
                 match selection {
                     super::account_doors::CreateSeat::Reserved { reservation, start } => {
                         (start.await?, Some(reservation), None)
@@ -107,6 +101,7 @@ impl ExternalProviderSupervisor {
                 })?;
                 (door, None, None)
             };
+            let deadline = backend.admission_deadline();
             let reservation = reserved.as_ref().map(Arc::downgrade);
             let account = reserved.as_ref().map(|held| held.id());
             let prepared = backend
@@ -400,9 +395,8 @@ impl ExternalProviderSupervisor {
                                         _ => ProviderOperationCompletion::Failure(failure),
                                     }
                                 }
-                                Err(error) => ProviderOperationCompletion::Failure(runtime_failure(
+                                Err(error) => ProviderOperationCompletion::Failure(create_failure(
                                     operation_id,
-                                    None,
                                     error,
                                 )),
                             }

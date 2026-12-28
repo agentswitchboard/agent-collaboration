@@ -237,6 +237,7 @@ pub async fn decide_against<F: std::future::Future<Output = Result<()>>>(
         ApprovalNoticeReply::Received {},
     )
     .await?;
+    heartbeat(&mut parent_socket).await?;
     if let Some(next) = &next {
         let pass = answered(
             super::call::<PassOnApprovalForSessionRpc>(

@@ -95,7 +95,7 @@ where
         &self,
         key: &InstanceKey,
         effect: &automation::Effect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         Ok(match effect {
             automation::Effect::QueueMessage(message) => vec![(self.plan_queued)(message)?],
             automation::Effect::ScheduleAt(due) => vec![GuardedStatement {
@@ -117,7 +117,8 @@ where
                 ),
                 expect: RowExpectation::Exactly(1),
             }],
-        })
+        }
+        .into())
     }
     fn attempt_failure_writer(&self) -> SubjectAttemptWriter<Self::Version> {
         plan_schedule_attempt

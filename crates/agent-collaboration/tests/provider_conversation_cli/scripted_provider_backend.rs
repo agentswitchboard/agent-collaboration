@@ -223,6 +223,13 @@ impl ProviderConversationBackend for ScriptedProviderBackend {
         self.answer("close", request)
     }
 
+    fn reopen(
+        &self,
+        request: collaboration_protocol::ConversationReopenRequest,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
+        self.answer("reopen", request)
+    }
+
     fn prompt(
         &self,
         request: ConversationPromptRequest,

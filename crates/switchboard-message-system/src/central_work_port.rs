@@ -136,6 +136,7 @@ pub(crate) struct WorkCallContext {
 /// Submits one of the nine Mac work RPCs through the current registered link.
 #[derive(Clone)]
 pub struct CentralWorkPort {
+    inbox: Option<crate::MessageFront>,
     context: watch::Receiver<WorkCallContext>,
     link: watch::Receiver<LinkStatus>,
     #[cfg(feature = "call-lane-test-support")]
@@ -179,6 +180,33 @@ impl RegisteredLinkWatcher {
 }
 
 impl CentralWorkPort {
+    pub(crate) fn with_inbox(mut self, inbox: crate::MessageFront) -> Self {
+        self.inbox = Some(inbox);
+        self
+    }
+
+    /// Stop pending notice attempts after the Mac mirrors Central's close.
+    pub async fn stop_waiting_notices_for_closed_session(
+        &self,
+        target: &workspace_ids::SessionRef,
+    ) -> Result<(), switchboard_message_custody::custody_link::CustodyLinkError> {
+        use switchboard_message_custody::custody_link::CustodyLinkError;
+        #[cfg(feature = "call-lane-test-support")]
+        if self.fixture_senders.is_some() {
+            // A standalone call lane has no inbox or delivery worker.
+            return Ok(());
+        }
+        let custody = self
+            .inbox
+            .as_ref()
+            .ok_or(CustodyLinkError::TaskClosed)?
+            .custody()
+            .map_err(|_| CustodyLinkError::TaskClosed)?;
+        custody
+            .stop_waiting_notices_for_closed_session(target.clone())
+            .await
+    }
+
     /// Drive the real submission and reply checks with a fixture-owned call lane.
     #[cfg(feature = "call-lane-test-support")]
     #[must_use]
@@ -244,6 +272,7 @@ impl CentralWorkPort {
         link: watch::Receiver<LinkStatus>,
     ) -> Self {
         Self {
+            inbox: None,
             context,
             link,
             #[cfg(feature = "call-lane-test-support")]
@@ -394,20 +423,48 @@ impl CentralWorkPort {
                 }
             }
         };
-        match receipt.resolve().await {
-            CallSettlement::Answered(reply) => match Rpc::take_work_reply(*reply) {
-                Some(reply) => CentralWorkOutcome::Answered(reply),
-                None => {
-                    tracing::error!("verified Central work reply did not match its submitted RPC");
-                    CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame)
-                }
-            },
-            CallSettlement::RefusedByCentral(reason) => {
-                CentralWorkOutcome::RefusedByCentral(reason)
-            }
-            CallSettlement::NotReached(reason) => CentralWorkOutcome::NotReached(reason),
-            CallSettlement::AnswerLost(cause) => CentralWorkOutcome::AnswerLost(cause),
+        settled::<Rpc>(receipt.resolve().await)
+    }
+}
+
+/// One typed call on a link unit's own lane, for the work inside that unit. `CentralWorkPort`
+/// refuses every call from the moment the unit begins to stop; this lane works until its link ends.
+pub(crate) async fn call_on_own_lane<Rpc: MacWorkRpc>(
+    lane: &CentralCallHandle,
+    target: Rpc::Target,
+    request: Rpc::Request,
+    deadline: ClockInstant,
+) -> CentralWorkOutcome<Rpc::Reply> {
+    match lane.submit(Rpc::work_request(target, request), deadline) {
+        CentralCallSubmission::Accepted(receipt) => settled::<Rpc>(receipt.resolve().await),
+        CentralCallSubmission::NotReached(reason) => CentralWorkOutcome::NotReached(reason),
+        CentralCallSubmission::RefusedByLink(gate) => {
+            CentralWorkOutcome::RefusedByLink(match gate {
+                CallAdmissionRefusal::Unavailable => CentralWorkRefusal {
+                    status: CentralWorkRefusalStatus::Connecting,
+                    reason: MessageSystemReason::NoReason,
+                },
+                CallAdmissionRefusal::EnrollmentEnded => CentralWorkRefusal {
+                    status: CentralWorkRefusalStatus::EnrollmentEnded,
+                    reason: MessageSystemReason::EnrollmentEndingPending,
+                },
+            })
         }
+    }
+}
+
+fn settled<Rpc: MacWorkRpc>(settlement: CallSettlement) -> CentralWorkOutcome<Rpc::Reply> {
+    match settlement {
+        CallSettlement::Answered(reply) => match Rpc::take_work_reply(*reply) {
+            Some(reply) => CentralWorkOutcome::Answered(reply),
+            None => {
+                tracing::error!("verified Central work reply did not match its submitted RPC");
+                CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame)
+            }
+        },
+        CallSettlement::RefusedByCentral(reason) => CentralWorkOutcome::RefusedByCentral(reason),
+        CallSettlement::NotReached(reason) => CentralWorkOutcome::NotReached(reason),
+        CallSettlement::AnswerLost(cause) => CentralWorkOutcome::AnswerLost(cause),
     }
 }
 

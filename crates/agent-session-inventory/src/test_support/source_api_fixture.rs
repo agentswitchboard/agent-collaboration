@@ -147,6 +147,7 @@ impl SourceApiFixture {
                 .lock()
                 .await
                 .record_session(&ProviderSessionRecord {
+                    desired_state: Default::default(),
                     antigravity_account_id: None,
                     target: target.clone(),
                     working_directory: "/source/provider".to_owned().try_into().unwrap(),
@@ -217,7 +218,6 @@ impl SourceApiFixture {
             collaboration_mcp::CollaborationApiListener::LoopbackTcp {
                 allow_switchboard_ticket: true,
                 address,
-                proxy_authority: None,
             },
         );
         let task = tokio::spawn(collaboration_mcp::serve_collaboration_api(

@@ -317,3 +317,100 @@ async fn busy_prompt_reports_unknown_when_pending_action_rebase_becomes_idle() {
     .await;
     assert_unreadable(&reply);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn saved_close_preserves_the_retiring_prompt_result_for_live_and_lagged_readers() {
+    for capacity in [256, 1] {
+        assert_cancelled_after_saved_close(capacity).await;
+    }
+}
+
+async fn assert_cancelled_after_saved_close(capacity: usize) {
+    use switchboard_session_events::{DurablePublicationOutcome, DurablePublisher};
+
+    let root = tempfile::tempdir().expect("private root");
+    let store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .expect("store");
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (hub, joined) = collaboration_service::provider_hub_fixture(
+        Arc::new(tokio::sync::Mutex::new(store)),
+        clock.clone(),
+        capacity,
+    );
+    let session: SessionRef = serde_json::from_value(json!({
+        "endpoint": {"serviceId": Uuid::now_v7(), "endpointId": "cursor-local"},
+        "sessionId": Uuid::now_v7(),
+    }))
+    .expect("session");
+    let target = serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
+    let incarnation = Uuid::now_v7();
+    let stop = CancellationToken::new();
+    let (inbox, worker) = hub.owner_inbox(session.clone(), NonZeroUsize::MIN);
+    inbox.install_incarnation(None, incarnation).expect("owner");
+    let worker = tokio::spawn(worker.expect("inbox").run(stop.clone()));
+    apply(&inbox, rebase(incarnation, 1, SessionState::Idle)).await;
+    apply(
+        &inbox,
+        commit(
+            incarnation,
+            2,
+            SessionEvent::TurnStarted {
+                turn_id: TURN.into(),
+                input_id: session_event_model::InputId::generate(),
+            },
+        ),
+    )
+    .await;
+
+    let (output, mut replies) = bounded_acp_output(stop.clone());
+    let mut observers = ProviderSessionObservers::new(joined.clone(), output.clone(), false);
+    observers
+        .attach(session.clone(), false, false)
+        .await
+        .expect("observer");
+    let mut waiter = std::pin::pin!(stream_prompt(PromptEventStream {
+        output,
+        id: json!(3),
+        turn_id: TURN.into(),
+        events: joined.as_ref(),
+        clock: clock.as_ref(),
+        session: session.clone(),
+        attachment: joined
+            .attach(session.clone())
+            .await
+            .expect("prompt subscription"),
+        observed: observers.observed_events[&session].clone(),
+    }));
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+
+    // The owner has submitted its real terminal batch, but the delivery task
+    // has not run when the caller receives CloseFinished.
+    let publisher = DurablePublisher::for_hub_session(&hub, &session, inbox);
+    let terminal = publisher.publish_commit(
+        HubPublicationStamp {
+            incarnation,
+            sequence: 3,
+        },
+        vec![HubPublicationFact::Event(ended(
+            TURN,
+            StopReason::Cancelled,
+        ))],
+        0,
+    );
+    let (closed, delivered) = tokio::join!(biased;
+        hub.publish_saved_state(&target, SessionState::Closed),
+        terminal,
+    );
+    closed.expect("saved close");
+    assert_eq!(delivered, DurablePublicationOutcome::Shown);
+    // Do not poll the waiter until close has crossed the replay boundary.
+    waiter.await;
+    let reply = replies.recv().await.expect("ACP response");
+    assert_eq!(reply["id"], 3);
+    assert_eq!(reply["result"]["stopReason"], "cancelled", "{}", *reply);
+    assert!(replies.try_recv().is_err(), "one response");
+    assert_eq!(hub.live_state(&session).await, Some(SessionState::Closed));
+    stop.cancel();
+    worker.await.expect("inbox shutdown");
+}

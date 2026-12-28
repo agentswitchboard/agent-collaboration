@@ -23,6 +23,7 @@ pub enum MessageFrontRefusal {
 #[serde(rename_all = "camelCase")]
 pub enum MessageCallerRefusal {
     CallerRequired,
+    SessionClosed,
     UnknownSession,
     AmbiguousSession,
     CouldNotTell,

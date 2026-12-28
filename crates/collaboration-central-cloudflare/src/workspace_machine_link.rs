@@ -4,8 +4,8 @@ use super::workspace_pending_mac_calls::PendingMacCalls;
 use super::workspace_socket_attachment::{SOCKET_TAG_PREFIX, SocketAttachment, socket_open};
 use super::{CentralObject, OrgRuntime, OrganizationId};
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, LinkRequest,
-    LinkRequestBatch, ProtocolError, ReceiptBatch, ReplyPayload, RequestStatusQuery,
+    CentralCall, CorrelationId, DataFrame, EgressReader, FrameDirection, LinkFrame, LinkRequest,
+    LinkRequestBatch, MacVocabulary, ProtocolError, ReceiptBatch, ReplyPayload, RequestStatusQuery,
     SessionRequestProof,
 };
 use collaboration_central_core::{
@@ -51,8 +51,11 @@ enum IncomingRequests {
 }
 enum MachineRequestResult {
     // Boxed: a reply is far larger than the other outcomes.
-    Reply(Box<ReplyPayload>),
-    AuthorityRefused(central_link_protocol::MachineLinkCloseCode),
+    Reply(Box<ReplyPayload>, Option<fleet_engine::AfterReply>),
+    AuthorityRefused(
+        central_link_protocol::MachineLinkCloseCode,
+        Option<fleet_engine::AfterReply>,
+    ),
     Unavailable,
 }
 
@@ -96,8 +99,9 @@ impl CentralObject {
         else {
             return Response::error("machine admission unavailable", 503);
         };
+        let vocabulary = crate::workspace_link_entry::mac_vocabulary(request)?;
         let pair = WebSocketPair::new()?;
-        SocketAttachment::new(connection.attachment()).save(&pair.server)?;
+        SocketAttachment::new(connection.attachment(), vocabulary).save(&pair.server)?;
         // Queue before the safety call; only send after its attempt has completed.
         let welcome = DataFrame::Welcome {
             machine_id: connection.machine_id().clone(),
@@ -128,6 +132,7 @@ impl CentralObject {
                         return false;
                     }
                 }
+                self.pending_mac_calls.first_frame(physical_tag.clone());
                 self.mail_offers.begin_welcome(physical_tag.clone());
                 self.state
                     .accept_websocket_with_tags(&pair.server, &[tag, &physical_tag]);
@@ -145,7 +150,7 @@ impl CentralObject {
             fleet_runtime::PausePoint::BeforeMachineLinkWelcome,
         )
         .await;
-        if let Err(error) = send(&pair.server, welcome) {
+        if let Err(error) = send(&pair.server, welcome, EgressReader::Mac(vocabulary)) {
             let _ = self.close_machine_link(&pair.server, 1011, Some("Welcome write failed"));
             return Err(error);
         }
@@ -280,8 +285,8 @@ impl CentralObject {
         socket: &WebSocket,
         requests: IncomingRequests,
     ) -> Result<()> {
-        let attachment = match SocketAttachment::read(socket) {
-            Ok(Some(attachment)) => attachment.authority,
+        let (attachment, vocabulary) = match SocketAttachment::read(socket) {
+            Ok(Some(record)) => (record.authority, record.mac_vocabulary),
             _ => return self.close_machine_link(socket, 1008, Some("connection identity missing")),
         };
         let organization = attachment.organization_id().clone();
@@ -310,9 +315,24 @@ impl CentralObject {
             | IncomingRequests::Status { .. }
             | IncomingRequests::FixtureProbe { .. } => None,
         };
+        let woke = super::workspace_socket_attachment::socket_tag(&self.state, socket)
+            .is_some_and(|tag| self.pending_mac_calls.first_frame(tag));
+        let renewal = matches!(&requests, IncomingRequests::Renewal { .. });
         let result = self
-            .dispatch_machine_event(&runtime, socket.clone(), attachment, requests)
+            .dispatch_machine_event(&runtime, socket.clone(), attachment, vocabulary, requests)
             .await;
+        if woke
+            && !renewal
+            && result.is_ok()
+            && socket_open(socket)
+            && let Some(current) = SocketAttachment::read(socket)?
+            && let Ok(MachineLinkRequestAuthority::Admitted(machine)) = runtime
+                .restore_machine_link_request(&current.authority)
+                .await
+        {
+            self.recover_after_renewal(&runtime, socket, machine)
+                .await?;
+        }
         self.flush_ready_mail(&runtime).await;
         let result = match result {
             Ok(()) => self.resume_deferred_mail(&runtime, socket, false).await,
@@ -358,7 +378,7 @@ impl CentralObject {
         let connection = match restored {
             Ok(MachineLinkRequestAuthority::Admitted(connection)) => connection,
             Ok(MachineLinkRequestAuthority::Refused(cause)) => {
-                return Ok(MachineRequestResult::AuthorityRefused(cause));
+                return Ok(MachineRequestResult::AuthorityRefused(cause, None));
             }
             Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) => {
                 return Ok(MachineRequestResult::Unavailable);
@@ -368,11 +388,14 @@ impl CentralObject {
         let result = runtime
             .dispatch_machine_link_request(connection, request)
             .await;
-        match result {
-            Ok(reply) => Ok(MachineRequestResult::Reply(Box::new(reply))),
-            Err(ApplyingRequestFailure::Authority(cause)) => {
-                Ok(MachineRequestResult::AuthorityRefused(cause))
-            }
+        match result.answer {
+            Ok(reply) => Ok(MachineRequestResult::Reply(
+                Box::new(reply),
+                result.after_reply,
+            )),
+            Err(ApplyingRequestFailure::Authority(cause)) => Ok(
+                MachineRequestResult::AuthorityRefused(cause, result.after_reply),
+            ),
             Err(ApplyingRequestFailure::Store(error)) => {
                 Err(worker::Error::RustError(error.to_string()))
             }
@@ -382,6 +405,7 @@ impl CentralObject {
     fn send_reply_and_close_if_lapsed(
         &self,
         socket: &WebSocket,
+        vocabulary: MacVocabulary,
         request: &LinkRequest,
         reply: ReplyPayload,
         close_after_reply: Option<central_link_protocol::MachineLinkCloseCode>,
@@ -392,6 +416,7 @@ impl CentralObject {
                 correlation_id: request.correlation_id().clone(),
                 result: Box::new(reply),
             },
+            EgressReader::Mac(vocabulary),
         );
         sent.and(
             close_after_reply.map_or(Ok(()), |cause| self.close_machine_authority(socket, cause)),

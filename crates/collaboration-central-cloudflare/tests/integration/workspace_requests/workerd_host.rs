@@ -504,6 +504,16 @@ impl RemoteRuntime {
             .await?;
         Ok(())
     }
+    pub async fn fail_held_machine_restore_after(
+        &self,
+        skip: usize,
+        failure: StoreFailure,
+    ) -> Result<(), StoreFailure> {
+        let _: bool = self
+            .control("held-machine-restore-failure", &(skip, failure))
+            .await?;
+        Ok(())
+    }
     pub async fn inject_engine_commit_fault(&self, fault: fleet_runtime::EngineCommitFault) {
         let _: bool = self.control("engine-commit-fault", &fault).await.unwrap();
     }

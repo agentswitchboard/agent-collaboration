@@ -129,6 +129,9 @@ impl SessionOwnerDoor {
         mcp_token_custody: Option<PendingCreateTokenGuard>,
         reservation: Option<std::sync::Weak<dyn ReservationHandle>>,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
+        // A create can adopt its session after retirement starts. Count it before
+        // checking retirement so the save wait cannot miss its last publications.
+        let session_task = self.session_tasks.token();
         if self.retired.is_cancelled() {
             return Err(OwnerCreateFailure::TransportUnavailable);
         }
@@ -173,14 +176,26 @@ impl SessionOwnerDoor {
         let door = ports.door.clone();
         let incarnation = owner.address.incarnation;
         let tasks = self.tasks.clone();
+        let intake_ended = self.intake_ended.clone();
         self.tasks.spawn(async move {
-            let outcome = run_supervised_attempt(&tasks, launch.task, ports, stop).await;
+            let _session_task = session_task;
+            let outcome = run_supervised_attempt(tasks.spawn(launch.task.run_with_intake(
+                ports,
+                stop,
+                intake_ended,
+            )))
+            .await;
             if let Some(door) = door.upgrade() {
                 if let Ok((target, owner, mut guard)) = adopted.try_recv() {
-                    if outcome.is_err()
-                        && let Some((task, ports, replacement)) =
-                            door.recover_session_inner(&target, &owner, recover_roots.clone())
-                    {
+                    let Err(failure) = outcome else { return };
+                    let backlog = owner.saves.status();
+                    if let Some((task, ports, replacement)) = door.recover_failed_task(
+                        &target,
+                        &owner,
+                        recover_roots.clone(),
+                        failure,
+                        backlog,
+                    ) {
                         guard.disarm();
                         door.run_registered_inner(target, task, ports, replacement, recover_roots);
                     }

@@ -1,5 +1,5 @@
-//! A central session's lifecycle facts under D57: registered once, active
-//! until settled, ended for ever.
+//! A central session's lifecycle facts under D57: registered once, reversibly
+//! closed, ended for ever.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_engine_model::{EngineTime, EventTag, RefusalTag, StateTag};
 use fleet_identity_protocol::{
@@ -142,12 +142,17 @@ pub struct RegisteredSession {
 pub enum SessionState {
     Missing,
     Active(RegisteredSession),
+    Closed {
+        session: RegisteredSession,
+        closed_at: EngineTime,
+    },
     /// The session's current enrollment ended; old attachment authority is
     /// retired, while the Central identity, durable relationships, and
     /// `attachment_generation` CAS witness remain recoverable via reattachment.
     Detached {
         session: RegisteredSession,
         detached_at: EngineTime,
+        closed_at: Option<EngineTime>,
     },
     Ended {
         session: RegisteredSession,
@@ -157,14 +162,28 @@ pub enum SessionState {
 }
 
 impl SessionState {
+    pub(crate) fn closed_at(&self) -> Option<EngineTime> {
+        match self {
+            Self::Closed { closed_at, .. } => Some(*closed_at),
+            Self::Detached { closed_at, .. } => *closed_at,
+            Self::Active(_) | Self::Ended { .. } | Self::Missing => None,
+        }
+    }
+
     /// The effective state given whether the session's current enrollment has
     /// ended: enrollment loss retires old attachment authority and yields a
     /// detached, recoverable session rather than a terminal ending (D111).
     pub fn read_at(&self, enrollment_ended_at: Option<EngineTime>) -> Self {
         match (self, enrollment_ended_at) {
-            (Self::Active(session) | Self::Detached { session, .. }, Some(at)) => Self::Detached {
+            (
+                Self::Active(session)
+                | Self::Closed { session, .. }
+                | Self::Detached { session, .. },
+                Some(at),
+            ) => Self::Detached {
                 session: session.clone(),
                 detached_at: at.max(session.registered_at),
+                closed_at: self.closed_at(),
             },
             _ => self.clone(),
         }
@@ -174,6 +193,7 @@ impl SessionState {
         match self {
             Self::Missing => None,
             Self::Active(session)
+            | Self::Closed { session, .. }
             | Self::Detached { session, .. }
             | Self::Ended { session, .. } => Some(session),
         }
@@ -185,6 +205,7 @@ impl StateTag for SessionState {
         match self {
             Self::Missing => "missing",
             Self::Active(_) => "active",
+            Self::Closed { .. } => "closed",
             Self::Detached { .. } => "detached",
             Self::Ended { .. } => "ended",
         }
@@ -207,6 +228,8 @@ pub enum SessionEvent {
     },
     /// The first admitted call presenting the secret (F9).
     ConfirmSecret,
+    Close,
+    Reopen,
     /// Owner-authorized reattachment to a verified target machine/enrollment/address.
     Reattach {
         target_machine_id: MachineId,
@@ -231,6 +254,8 @@ impl EventTag for SessionApply {
     fn event_tag(&self) -> &'static str {
         match self.event {
             SessionEvent::Register { .. } => "register",
+            SessionEvent::Close => "close",
+            SessionEvent::Reopen => "reopen",
             SessionEvent::ConfirmSecret => "confirm_secret",
             SessionEvent::Reattach { .. } => "reattach",
             SessionEvent::End { .. } => "end",
@@ -279,6 +304,9 @@ pub enum RevokeSessionReply {
 )]
 pub enum RegisteredSessionState {
     Active {},
+    Closed {
+        at: EngineTime,
+    },
     Detached {
         at: EngineTime,
     },
@@ -309,9 +337,13 @@ impl RegisteredSessionRecord {
     pub fn from_effective_state(state: SessionState) -> Option<Self> {
         let (session, public_state) = match state {
             SessionState::Active(session) => (session, RegisteredSessionState::Active {}),
+            SessionState::Closed { session, closed_at } => {
+                (session, RegisteredSessionState::Closed { at: closed_at })
+            }
             SessionState::Detached {
                 session,
                 detached_at,
+                ..
             } => (
                 session,
                 RegisteredSessionState::Detached { at: detached_at },
@@ -344,6 +376,8 @@ impl RegisteredSessionRecord {
 pub enum SessionReceipt {
     Register(RegisterFleetSessionReply),
     SecretConfirmed,
+    Close(fleet_identity_protocol::CloseFleetSessionReply),
+    Reopen(fleet_identity_protocol::ReopenFleetSessionReply),
     Reattach(ReattachSessionReply),
     End(EndFleetSessionReply),
     Revoke(RevokeSessionReply),

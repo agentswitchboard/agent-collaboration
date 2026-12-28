@@ -30,8 +30,8 @@ fn a_due_item_without_a_subject_is_corrupt() {
     };
 
     // Act
-    let planned =
-        plan_due_table_change(&DueTableChange::RemoveItem(key), time(0)).map(|writes| writes.len());
+    let planned = plan_due_table_change(&DueTableChange::RemoveItem(key), time(0))
+        .map(|writes| writes.into_batch().statements.len());
 
     // Assert
     assert!(
@@ -63,6 +63,8 @@ fn workspace_drains_require_a_subject_and_use_the_grid() {
     assert_eq!(
         plan_due_table_change(&DueTableChange::RemoveItem(key), time(0))
             .unwrap()
+            .into_batch()
+            .statements
             .len(),
         1
     );
@@ -84,7 +86,8 @@ fn publishing_a_due_item_must_change_exactly_one_row() {
     .unwrap();
 
     // Assert
-    let [publish] = writes.as_slice() else {
+    let batch = writes.into_batch();
+    let [publish] = batch.statements.as_slice() else {
         panic!("a due item is published with one write");
     };
     assert!(
@@ -112,7 +115,7 @@ async fn an_inserted_item_is_not_published_after_an_insert_that_changed_nothing(
         .apply_on_loan(None, async |loan, _, _| {
             loan.execute_approval_statement(INSERT_THAT_CHANGED_NOTHING)
                 .await?;
-            for write in publish {
+            for write in publish.into_batch().statements {
                 loan.execute_approval_statement(write.statement).await?;
             }
             Ok(())

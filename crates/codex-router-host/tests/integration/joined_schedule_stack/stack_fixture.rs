@@ -42,6 +42,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::joined_automation_sessions::{CallerSession, FixtureSessions, IssuedProof};
 
 const NOW: &str = "2030-03-17T17:48:55Z";
+const MAC: &str = "joined-schedule-mac";
 const AUTHOR: &str = "schedule-author";
 const OTHER_TARGET: &str = "shared-schedule-session";
 const SESSIONS: FixtureSessions = FixtureSessions {
@@ -125,7 +126,7 @@ impl JoinedScheduleStack {
         let (grant, enrollment) = oneshot::channel();
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
-            "joined-schedule-mac",
+            MAC,
             clock.clone(),
             central.organization_id.as_str().parse().unwrap(),
             |machine| {
@@ -569,10 +570,90 @@ impl JoinedScheduleStack {
         );
     }
 
+    /// The Mac's own SQLite file.
+    pub(super) fn machine_database(&self) -> std::path::PathBuf {
+        self.central
+            .root_path()
+            .join(MAC)
+            .join(switchboard_message_system::MACHINE_LOCAL_DATABASE)
+    }
+
+    /// Stops the Mac and says how many of its runs Central still had as "running" by then. The
+    /// clock stands still until Central has them all, so no deadline of the stop can pass and
+    /// nothing that waits for the clock can help.
+    pub(super) async fn stop_mac(self) -> (CentralAlone, u64) {
+        self.api.stop().await.unwrap();
+        let central = CentralAlone(self.central);
+        let stop_checkpoint = self.clock.wait_checkpoint();
+        // Matches `STOP_BUDGET` in `schedule_run_driver.rs` (4 s), inside `STOP_BUDGETS.driver` (5 s).
+        let schedule_stop_budget = Duration::from_secs(4);
+        let schedule_stop_deadline = self.clock.monotonic_now().after(schedule_stop_budget);
+        let closing = tokio::spawn(self.mac.system.close());
+        let mut running = central.runs_running().await;
+        for _ in 0..200_000 {
+            if running == 0 || closing.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+            running = central.runs_running().await;
+        }
+        // Only the schedule driver's stop waits on the clock (for its 4 s `STOP_BUDGET`). While
+        // that wait is still active, `UnitPiece::Driver` cannot have joined yet, so no later stop
+        // stage (custody, settings, lease adapter, enrollment store) has started its budget. Jump
+        // once by exactly `STOP_BUDGET` if that wait is active, then leave the clock still while
+        // `closing` finishes every remaining stage.
+        let schedule_driver_waiting = self
+            .clock
+            .wait_registrations_since(stop_checkpoint)
+            .into_iter()
+            .any(|wait| !wait.dropped && wait.deadline == schedule_stop_deadline);
+        if schedule_driver_waiting {
+            self.clock.advance(schedule_stop_budget).unwrap();
+        }
+        eprintln!(
+            "waiting for the Mac to finish stopping (runs_running={running}, \
+             schedule_driver_waiting={schedule_driver_waiting}); clock will not advance further"
+        );
+        assert_eq!(closing.await.unwrap(), CloseReport::Closed);
+        assert!(
+            self.clock
+                .wait_registrations_since(stop_checkpoint)
+                .into_iter()
+                .any(|wait| wait.deadline == schedule_stop_deadline),
+            "expected a wait at {schedule_stop_deadline:?} matching STOP_BUDGET \
+             ({schedule_stop_budget:?}) in schedule_run_driver.rs"
+        );
+        (central, running)
+    }
+
     pub(super) async fn close(self) {
         self.api.stop().await.unwrap();
         assert_eq!(self.mac.system.close().await, CloseReport::Closed);
         self.central.close().await.unwrap();
+    }
+}
+
+/// Central after its Mac has stopped.
+pub(super) struct CentralAlone(MachineLinkFixture);
+
+impl CentralAlone {
+    async fn runs_running(&self) -> u64 {
+        let central = self.0.host.central(&self.0.organization_id).await.unwrap();
+        let rows = central
+            .runtime()
+            .statement_host()
+            .read(central_storage::Statement {
+                sql: "SELECT run_id FROM automation_schedule_runs WHERE state = ?",
+                args: vec![central_storage::SqlValue::Text("running".to_owned())],
+            })
+            .await
+            .unwrap()
+            .rows;
+        rows.len().try_into().unwrap()
+    }
+
+    pub(super) async fn close(self) {
+        self.0.close().await.unwrap();
     }
 }
 

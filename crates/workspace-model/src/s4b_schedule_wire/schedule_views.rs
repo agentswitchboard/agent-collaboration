@@ -197,13 +197,14 @@ pub enum StartFailureReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum MissedReason {
+    SessionClosed,
     MacOffline,
     SessionBusy,
     SessionBlocked,
     SessionGone,
     /// The schedule's previous run was still running at this firing (one run at a time).
     PreviousRunStillRunning,
-    /// The run was first taken up after its mark plus fifteen minutes: too late for any try.
+    /// The run was first taken up after its fifteen minutes of tries: too late for any try.
     RetryWindowExpired,
 }
 
@@ -396,5 +397,12 @@ impl ScheduleRunSummaryView {
     #[must_use]
     pub fn updated_at(&self) -> Timestamp {
         self.updated_at
+    }
+
+    /// Replaces `missed_reason` when present; preserves presence and all view invariants.
+    #[must_use]
+    pub fn map_missed_reason(mut self, map: impl FnOnce(MissedReason) -> MissedReason) -> Self {
+        self.missed_reason = self.missed_reason.map(map);
+        self
     }
 }

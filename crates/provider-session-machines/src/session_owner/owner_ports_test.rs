@@ -43,7 +43,7 @@ fn t7_router_only_close_sends_no_remote_close() {
     assert!(!effects.contains(&OwnerEffect::Wire(SessionWireRequest::Close(closing))));
     assert_eq!(
         state.snapshot().projection.state,
-        session_event_model::SessionState::Closed
+        session_event_model::SessionState::Unloaded
     );
     assert_eq!(
         state.snapshot().lifecycle,
@@ -530,7 +530,7 @@ fn t6_refused_terminal_batch_rebases_without_a_later_business_event() {
         &mut state,
         OwnerEvent::Publication(PublicationResult::Applied(rebase)),
     );
-    assert_eq!(state.snapshot().publication, PublicationStatus::Current);
+    assert!(!state.has_pending_deadline(&OwnerDeadline::Rebase(rebase)));
 }
 
 #[test]
@@ -912,12 +912,11 @@ fn t4_restore_batches_replay_settings_and_idle_only_after_activation() {
         SessionLifecycle::Loading { .. }
     ));
     let mut refused = state.clone();
-    let refused_effects = apply(
-        &mut refused,
-        activated(run, Err(ActivationRefusal::OpeningNotHeld)),
-    );
+    let refusal = activated(run, Err(ActivationRefusal::OpeningNotHeld));
+    let refused_effects = apply(&mut refused, refusal);
     assert!(publication_for(run.generation, &refused_effects).is_none());
-    assert!(refused_effects.contains(&OwnerEffect::RetireRoute(run.generation)));
+    let retirement = OwnerEffect::RetireRoute(run.generation, RouteRetirement::RestoreFailed);
+    assert!(refused_effects.contains(&retirement));
     assert!(matches!(refused.snapshot().last_restore, Some(result)
     if result.attempt == run && result.disposition == RestoreDisposition::Retired {
         failure: RestoreFailure::LocalPrerequisite { stage: PreparationStage::Route },

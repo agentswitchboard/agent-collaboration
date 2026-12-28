@@ -1,6 +1,8 @@
 //! D136 and Hop 1 through the Host's real Codex creation and restart boundaries.
 
 mod native_fixture;
+mod personal_plain_set;
+mod saved_session_fork;
 
 use std::{
     os::unix::fs::PermissionsExt as _,
@@ -49,6 +51,7 @@ use super::stack::{
 use crate::joined_remote_create_stack::fixture::{RegistrationHold, WireTap};
 
 const INTERACTIVE_LEAD: &str = "019f0000-0000-7000-8000-000000006a01";
+const NEVER_ADMITTED_CHAT: &str = "019f0000-0000-7000-8000-000000006a0f";
 const FIRST_MANAGED_CHAT: &str = "019f0000-0000-7000-8000-000000006b01";
 const SECOND_MANAGED_CHAT: &str = "019f0000-0000-7000-8000-000000006b02";
 const DEPTH_TWO_MANAGED_CHAT: &str = "019f0000-0000-7000-8000-000000006b03";
@@ -260,12 +263,21 @@ async fn managed_codex_launch_and_restart_preserve_admission_and_hop_one() {
         .interactive_session_admission()
         .expect("interactive admission");
 
+    // The admitted Lead would be believed on the owner's socket without its token; a chat
+    // nobody admitted is not.
     let anonymous = CollaborationAccess::api(&stack.service);
+    let never_admitted = SessionRef {
+        session_id: NEVER_ADMITTED_CHAT
+            .to_owned()
+            .try_into()
+            .expect("unadmitted chat id"),
+        ..lead.clone()
+    };
     let unproven = ConversationClient::connect(&anonymous, &endpoint)
         .await
         .expect("Codex endpoint")
         .create(
-            create_input(&lead, &stack.workspace, CREATE_REFUSED),
+            create_input(&never_admitted, &stack.workspace, CREATE_REFUSED),
             CALL_BUDGET,
         )
         .await;

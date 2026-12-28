@@ -82,6 +82,10 @@ pub enum ProviderWireFailureKind {
     UnsupportedMethod,
     InvalidParams,
     RequestCancelled,
+    /// A refusal that the program's own behaviour recognised, in the Router's words.
+    Recognized {
+        explanation: &'static str,
+    },
     Rejected,
     RestoreFailed,
     RestoreRefused,
@@ -98,6 +102,7 @@ impl ProviderWireFailure {
                 | ProviderWireFailureKind::ResourceNotFound
                 | ProviderWireFailureKind::UnsupportedMethod
                 | ProviderWireFailureKind::InvalidParams
+                | ProviderWireFailureKind::Recognized { .. }
         )
     }
 }
@@ -166,6 +171,9 @@ pub enum DispatchResult {
     },
     SteerInvalidReply(DispatchAuthorization),
     SteerNeedsPrompt(DispatchAuthorization),
+    /// The agent took nothing in: it waits for the answer to one of its own asks.
+    /// The same steer can be taken once that has its answer.
+    SteerWaitsForAnswer(DispatchAuthorization),
     SteerStartedNewTurn {
         authorization: DispatchAuthorization,
         turn: TurnId,

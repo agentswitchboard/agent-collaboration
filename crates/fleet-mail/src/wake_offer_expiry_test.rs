@@ -1,6 +1,6 @@
 use super::*;
 use central_engine_test_support::sqlite::{attempt, database};
-use fleet_engine::DueOwnerTiming;
+use fleet_engine::{DueOwnerTiming, DueTableChange, plan_due_table_change};
 use sqlx::SqliteConnection;
 
 #[test]
@@ -97,7 +97,10 @@ async fn the_expiry_settles_the_offer_and_clears_a_failed_expiry_attempt_with_it
     let publish = DueTableChange::PublishItem(DueOwnerTiming::at(entry, window).unwrap());
     apply(
         &mut connection,
-        plan_due_table_change(&publish, created).unwrap(),
+        plan_due_table_change(&publish, created)
+            .unwrap()
+            .into_batch()
+            .statements,
     )
     .await;
     attempt(

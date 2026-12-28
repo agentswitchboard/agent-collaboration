@@ -1,6 +1,8 @@
 //! Checked SQLite operations on universal `session_credentials` in `credentials.sqlite`.
 
-use sqlite_storage_maintenance::TransactionStart;
+use sqlite_storage_maintenance::{
+    CommitSignal, CommitStageError, SignaledTransaction, TransactionStart,
+};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use workspace_ids::{CentralSessionId, SessionId};
 
@@ -9,7 +11,26 @@ use crate::{
     private_file_guard::{confirm_read_identity, verify_existing_database_for_read},
 };
 
+#[path = "credential_desired_state.rs"]
+mod credential_desired_state;
+
 impl CredentialsStore {
+    async fn commit_session_credential(
+        transaction: SignaledTransaction<'_, sqlx::Sqlite>,
+        commits: &CommitSignal,
+    ) -> Result<(), sqlx::Error> {
+        match transaction.commit_with_stage().await {
+            Ok(()) => Ok(()),
+            Err(CommitStageError::BeforeCommit(error)) => Err(error),
+            Err(CommitStageError::CommitIssued(error)) => {
+                // The outcome is uncertain, so readers check once and cannot wake
+                // themselves because none of them writes to this store.
+                commits.begin_commit(true).settle(true);
+                Err(error)
+            }
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next_credential_save_for_test(&mut self) {
         self.credential_save_fault = true;
@@ -62,7 +83,9 @@ impl CredentialsStore {
         let secret = write.sealed_secret();
         let attachment_generation = write.attachment_generation();
 
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
+        let (mut transaction, commits) = self
+            .transaction_with_signal(TransactionStart::Immediate)
+            .await?;
         let inserted = sqlx::query!(
             "INSERT INTO session_credentials (
                 central_session_id, machine_id, organization_id, enrollment_id,
@@ -97,7 +120,7 @@ impl CredentialsStore {
             transaction.rollback().await?;
             return Err(SessionCredentialStoreError::Collision);
         }
-        transaction.commit().await?;
+        Self::commit_session_credential(transaction, commits).await?;
         #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.credential_receipt_fault) {
             return Err(SessionCredentialStoreError::Database(
@@ -142,7 +165,9 @@ impl CredentialsStore {
         let secret = write.sealed_secret();
         let incoming_generation = write.attachment_generation();
 
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
+        let (mut transaction, commits) = self
+            .transaction_with_signal(TransactionStart::Immediate)
+            .await?;
         let collision: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 AS found FROM session_credentials
              WHERE agent_session_id = ? AND central_session_id != ?
@@ -217,7 +242,7 @@ impl CredentialsStore {
         let stored = read_credential_by_central_id(&mut transaction, write.central_session_id())
             .await?
             .ok_or(SessionCredentialStoreError::NotFound)?;
-        transaction.commit().await?;
+        Self::commit_session_credential(transaction, commits).await?;
         #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.credential_receipt_fault) {
             return Err(SessionCredentialStoreError::Database(
@@ -256,7 +281,9 @@ impl CredentialsStore {
         let secret = write.sealed_secret();
         let incoming_generation = write.attachment_generation();
 
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
+        let (mut transaction, commits) = self
+            .transaction_with_signal(TransactionStart::Immediate)
+            .await?;
         let collision: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 AS found FROM session_credentials
              WHERE agent_session_id = ? AND central_session_id != ?
@@ -348,7 +375,7 @@ impl CredentialsStore {
         let stored = read_credential_by_central_id(&mut transaction, write.central_session_id())
             .await?
             .ok_or(SessionCredentialStoreError::NotFound)?;
-        transaction.commit().await?;
+        Self::commit_session_credential(transaction, commits).await?;
         Ok(stored)
     }
 
@@ -364,11 +391,12 @@ impl CredentialsStore {
         agent_session_id: &SessionId,
     ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
         let agent_id = agent_session_id.as_str();
-        let Some(row) = sqlx::query!(
+        let Some(row) = sqlx::query_as!(
+            crate::session_credential::CredentialRow,
             "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                     workspace_id, agent_program, endpoint_service_id, endpoint_id,
                     agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at
+                    created_at, updated_at, desired_state, closed_at_ms
              FROM session_credentials
              WHERE agent_session_id = ?",
             agent_id,
@@ -378,23 +406,7 @@ impl CredentialsStore {
         else {
             return Ok(None);
         };
-        StoredSessionCredential::from_columns(
-            row.central_session_id,
-            row.machine_id,
-            row.organization_id,
-            row.enrollment_id,
-            row.workspace_id,
-            row.agent_program,
-            row.endpoint_service_id,
-            row.endpoint_id,
-            row.agent_session_id,
-            row.secret_sealed,
-            row.attachment_generation,
-            row.secret_generation,
-            row.created_at,
-            row.updated_at,
-        )
-        .map(Some)
+        row.decode().map(Some)
     }
 
     /// Resolves an uncertain commit through a fresh read-only SQLite connection.
@@ -445,35 +457,19 @@ impl CredentialsStore {
     pub async fn list_session_credentials(
         &mut self,
     ) -> Result<Vec<StoredSessionCredential>, SessionCredentialStoreError> {
-        let rows = sqlx::query!(
+        let rows = sqlx::query_as!(
+            crate::session_credential::CredentialRow,
             "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                     workspace_id, agent_program, endpoint_service_id, endpoint_id,
                     agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                    created_at, updated_at
+                    created_at, updated_at, desired_state, closed_at_ms
              FROM session_credentials
              ORDER BY updated_at, central_session_id",
         )
         .fetch_all(&mut self.connection)
         .await?;
         rows.into_iter()
-            .map(|row| {
-                StoredSessionCredential::from_columns(
-                    row.central_session_id,
-                    row.machine_id,
-                    row.organization_id,
-                    row.enrollment_id,
-                    row.workspace_id,
-                    row.agent_program,
-                    row.endpoint_service_id,
-                    row.endpoint_id,
-                    row.agent_session_id,
-                    row.secret_sealed,
-                    row.attachment_generation,
-                    row.secret_generation,
-                    row.created_at,
-                    row.updated_at,
-                )
-            })
+            .map(crate::session_credential::CredentialRow::decode)
             .collect()
     }
 
@@ -482,14 +478,16 @@ impl CredentialsStore {
         central_session_id: &CentralSessionId,
     ) -> Result<bool, SessionCredentialStoreError> {
         let central_id = central_session_id.as_str();
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
+        let (mut transaction, commits) = self
+            .transaction_with_signal(TransactionStart::Immediate)
+            .await?;
         let deleted = sqlx::query!(
             "DELETE FROM session_credentials WHERE central_session_id = ?",
             central_id,
         )
         .execute(&mut *transaction)
         .await?;
-        transaction.commit().await?;
+        Self::commit_session_credential(transaction, commits).await?;
         Ok(deleted.rows_affected() > 0)
     }
 
@@ -498,14 +496,16 @@ impl CredentialsStore {
         agent_session_id: &SessionId,
     ) -> Result<bool, SessionCredentialStoreError> {
         let agent_id = agent_session_id.as_str();
-        let mut transaction = self.transaction(TransactionStart::Immediate).await?;
+        let (mut transaction, commits) = self
+            .transaction_with_signal(TransactionStart::Immediate)
+            .await?;
         let deleted = sqlx::query!(
             "DELETE FROM session_credentials WHERE agent_session_id = ?",
             agent_id,
         )
         .execute(&mut *transaction)
         .await?;
-        transaction.commit().await?;
+        Self::commit_session_credential(transaction, commits).await?;
         Ok(deleted.rows_affected() > 0)
     }
 }
@@ -515,11 +515,12 @@ async fn read_credential_by_central_id(
     central_session_id: &CentralSessionId,
 ) -> Result<Option<StoredSessionCredential>, SessionCredentialStoreError> {
     let central_id = central_session_id.as_str();
-    let Some(row) = sqlx::query!(
+    let Some(row) = sqlx::query_as!(
+        crate::session_credential::CredentialRow,
         "SELECT central_session_id, machine_id, organization_id, enrollment_id,
                 workspace_id, agent_program, endpoint_service_id, endpoint_id,
                 agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                created_at, updated_at
+                created_at, updated_at, desired_state, closed_at_ms
          FROM session_credentials
          WHERE central_session_id = ?",
         central_id,
@@ -529,21 +530,9 @@ async fn read_credential_by_central_id(
     else {
         return Ok(None);
     };
-    StoredSessionCredential::from_columns(
-        row.central_session_id,
-        row.machine_id,
-        row.organization_id,
-        row.enrollment_id,
-        row.workspace_id,
-        row.agent_program,
-        row.endpoint_service_id,
-        row.endpoint_id,
-        row.agent_session_id,
-        row.secret_sealed,
-        row.attachment_generation,
-        row.secret_generation,
-        row.created_at,
-        row.updated_at,
-    )
-    .map(Some)
+    row.decode().map(Some)
 }
+
+#[cfg(test)]
+#[path = "session_credential_commit_test.rs"]
+mod commit_tests;

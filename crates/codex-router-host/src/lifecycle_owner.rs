@@ -56,6 +56,9 @@ mod session_admission_work;
 mod session_approval_work;
 mod startup_convergence;
 mod status_observation;
+mod stop_signals;
+#[cfg(test)]
+pub(crate) use stop_signals::watch_stop_signals;
 #[cfg(test)]
 #[path = "lifecycle_owner_test.rs"]
 mod tests;
@@ -315,6 +318,30 @@ impl HostRuntime {
         startup_started_at: tokio::time::Instant,
         progress: Option<HostProgressCallback<'_>>,
     ) -> Result<HostExit, HostError> {
+        let stop_signals = stop_signals::HostStopSignals::listen().map_err(HostError::Signal)?;
+        let outcome = Box::pin(Self::run_with_signals(
+            config,
+            child_launch_plans,
+            update_inputs,
+            instance,
+            startup_started_at,
+            progress,
+            &stop_signals,
+        ))
+        .await;
+        stop_signals.close().await;
+        outcome
+    }
+
+    async fn run_with_signals(
+        config: HostConfig,
+        child_launch_plans: ManagedChildLaunchPlans,
+        update_inputs: ManagedUpdateInputs,
+        instance: HostInstance,
+        startup_started_at: tokio::time::Instant,
+        progress: Option<HostProgressCallback<'_>>,
+        stop_signals: &stop_signals::HostStopSignals,
+    ) -> Result<HostExit, HostError> {
         let running_version = std::env::var("CODEX_ROUTER_DEBUG_RUNNING_VERSION")
             .ok()
             .filter(|_| cfg!(debug_assertions))
@@ -326,14 +353,6 @@ impl HostRuntime {
         let local_owner_proofs = switchboard_ticket_authority::LocalOwnerProofAuthority::new(
             rustix::process::geteuid().as_raw(),
         )?;
-        let mut interrupt =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-                .map_err(HostError::Signal)?;
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                .map_err(HostError::Signal)?;
-        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-            .map_err(HostError::Signal)?;
         if let Err(endpoint_error) = require_unowned_app_server_endpoint(
             config.app_server_socket(),
             config.deadlines().endpoint_inspection(),
@@ -406,6 +425,7 @@ impl HostRuntime {
             router_executable_check,
             Arc::clone(&host_clock),
             session_read_facts,
+            stop_signals,
         )
         .await
         {
@@ -431,6 +451,7 @@ impl HostRuntime {
             mpsc::channel::<request_admission::OperatorWork>(OPERATOR_QUEUE_CAPACITY);
         let mut connection_tasks = tokio::task::JoinSet::new();
         let connection_permits = Arc::new(Semaphore::new(OPERATOR_CONNECTION_LIMIT));
+        let mut accept_failure_reported = false;
         let mut app_server = Some(app_server);
         let mut recovery = None::<lifecycle_convergence::RecoveryFuture>;
         let mut recovery_started_at = None::<tokio::time::Instant>;
@@ -442,7 +463,9 @@ impl HostRuntime {
         let mut pending_identity = None::<codex_native_integration::ExecutableIdentityTask>;
         let mut retained_updater = None::<ProcessGroupChild>;
         loop {
-            if let Some(owner) = &mut collaboration {
+            if let Some(owner) = &mut collaboration
+                && !stop_signals.stop_requested.is_cancelled()
+            {
                 let result = if active_host_replacement.is_some() {
                     cancel_status_observation(&mut active_status, state.snapshot());
                     owner.shutdown().await
@@ -526,18 +549,29 @@ impl HostRuntime {
                     }
                 }
                 accepted = instance.listener().accept() => {
-                    if let Ok((stream, _peer)) = accepted
-                        && crate::host_singleton_authority::operator_peer_is_owner(&stream)
-                        && let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned()
-                    {
-                        request_admission::spawn_operator_connection(
-                            &mut connection_tasks,
-                            stream,
-                            operator_sender.clone(),
-                            config.deadlines().operator_request(),
-                            permit,
-                        );
+                    let Ok((stream, _peer)) = accepted else {
+                        if !accept_failure_reported {
+                            tracing::warn!(reason = "acceptFailed", "Host declined operator connection");
+                            accept_failure_reported = true;
+                        }
+                        continue;
+                    };
+                    accept_failure_reported = false;
+                    if !crate::host_singleton_authority::operator_peer_is_owner(&stream) {
+                        tracing::warn!(reason = "callerNotVerified", "Host declined operator connection");
+                        continue;
                     }
+                    let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned() else {
+                        tracing::warn!(reason = "tooManyConnections", "Host declined operator connection");
+                        continue;
+                    };
+                    request_admission::spawn_operator_connection(
+                        &mut connection_tasks,
+                        stream,
+                        operator_sender.clone(),
+                        config.deadlines().operator_request(),
+                        permit,
+                    );
                 }
                 Some(work) = operator_receiver.recv() => {
                     let update_drain_active = pending_identity.is_some()
@@ -681,7 +715,7 @@ impl HostRuntime {
                         retained_updater: &mut retained_updater,
                     });
                 }
-                activation_completion = lifecycle_convergence::wait_for_host_replacement(&mut active_host_replacement), if active_host_replacement.is_some() => {
+                activation_completion = lifecycle_convergence::wait_for_host_replacement(&mut active_host_replacement), if active_host_replacement.is_some() && !stop_signals.stop_requested.is_cancelled() => {
                     let Some(active) = active_host_replacement.take() else {
                         continue;
                     };
@@ -823,53 +857,7 @@ impl HostRuntime {
                         classification: LifecycleOutcomeClassification::Failed,
                     });
                 }
-                _ = interrupt.recv() => {
-                    cancel_status_observation(&mut active_status, state.snapshot());
-                    let collaboration_shutdown = match &mut collaboration {
-                        Some(owner) => owner.shutdown().await,
-                        None => Ok(()),
-                    };
-                    state.phase = HostPhase::Stopping;
-                    lifecycle_convergence::settle_for_shutdown(lifecycle_convergence::ShutdownContext {
-                        activation: &mut active_host_replacement,
-                        active_update: &mut active_update,
-                        pending_identity: &mut pending_identity,
-                        retained_updater: &mut retained_updater,
-                        active_app_server_restart: &mut active_restart,
-                        active_router_restart: &mut active_router_restart,
-                        recovery: &mut recovery,
-                        app_server: &mut app_server,
-                        router: &mut router_child,
-                    }).await?;
-                    if config.remote_access().is_some() {
-                        collaboration_shutdown.map_err(HostError::Collaboration)?;
-                    }
-                    return Ok(HostExit::Signal);
-                }
-                _ = terminate.recv() => {
-                    cancel_status_observation(&mut active_status, state.snapshot());
-                    let collaboration_shutdown = match &mut collaboration {
-                        Some(owner) => owner.shutdown().await,
-                        None => Ok(()),
-                    };
-                    state.phase = HostPhase::Stopping;
-                    lifecycle_convergence::settle_for_shutdown(lifecycle_convergence::ShutdownContext {
-                        activation: &mut active_host_replacement,
-                        active_update: &mut active_update,
-                        pending_identity: &mut pending_identity,
-                        retained_updater: &mut retained_updater,
-                        active_app_server_restart: &mut active_restart,
-                        active_router_restart: &mut active_router_restart,
-                        recovery: &mut recovery,
-                        app_server: &mut app_server,
-                        router: &mut router_child,
-                    }).await?;
-                    if config.remote_access().is_some() {
-                        collaboration_shutdown.map_err(HostError::Collaboration)?;
-                    }
-                    return Ok(HostExit::Signal);
-                }
-                _ = hangup.recv() => {
+                () = stop_signals.stop_requested.cancelled() => {
                     cancel_status_observation(&mut active_status, state.snapshot());
                     let collaboration_shutdown = match &mut collaboration {
                         Some(owner) => owner.shutdown().await,

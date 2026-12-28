@@ -127,6 +127,22 @@ pub async fn exchange_direct_mail(
     machine: &MachineId,
     ordinal: u32,
 ) -> Result<()> {
+    let sender = register_mail_sender(fixture, socket, machine, ordinal).await?;
+    exchange_registered_mail(fixture, socket, sender, receive_frame).await
+}
+
+pub(crate) struct MailSender {
+    session: SessionRef,
+    proof: SessionRequestProof,
+    ordinal: u32,
+}
+
+pub(crate) async fn register_mail_sender(
+    fixture: &impl ApprovalLinkFixture,
+    socket: &mut WebSocket,
+    machine: &MachineId,
+    ordinal: u32,
+) -> Result<MailSender> {
     let session = SessionRef {
         machine_id: machine.clone(),
         session_id: format!("capability-mail-session-{ordinal}").try_into()?,
@@ -137,6 +153,27 @@ pub async fn exchange_direct_mail(
         session.session_id.as_str(),
     )
     .await?;
+    Ok(MailSender {
+        session,
+        proof: SessionRequestProof {
+            central_session_id,
+            secret,
+        },
+        ordinal,
+    })
+}
+
+pub(crate) async fn exchange_registered_mail(
+    fixture: &impl ApprovalLinkFixture,
+    socket: &mut WebSocket,
+    sender: MailSender,
+    mut read: impl AsyncFnMut(&mut WebSocket) -> Result<LinkFrame>,
+) -> Result<()> {
+    let MailSender {
+        session,
+        proof,
+        ordinal,
+    } = sender;
     let now = chrono::DateTime::from_timestamp(fixture.now_seconds(), 0).ok_or("fixture clock")?;
     let request_id = format!("019f0000-0000-7000-8000-{:012x}", 0x6000 + ordinal);
     let correlation = format!("019f0000-0000-7000-8000-{:012x}", 0x6100 + ordinal).parse()?;
@@ -149,10 +186,7 @@ pub async fn exchange_direct_mail(
                 "delivery":"auto","replyTo":null,"sentAt":now}
         }))?),
     )?
-    .with_session_proof(SessionRequestProof {
-        central_session_id,
-        secret,
-    });
+    .with_session_proof(proof);
     send_frame(
         socket,
         LinkFrame::Data(DataFrame::Request {
@@ -160,7 +194,7 @@ pub async fn exchange_direct_mail(
         }),
     )
     .await?;
-    let LinkFrame::Data(DataFrame::Reply { result, .. }) = receive_frame(socket).await? else {
+    let LinkFrame::Data(DataFrame::Reply { result, .. }) = read(socket).await? else {
         return Err("expected direct mail reply without an intervening call".into());
     };
     let ReplyPayload::Mail(CentralMailResult::Done(CentralMailAnswer::Queued { message_id })) =
@@ -172,7 +206,7 @@ pub async fn exchange_direct_mail(
         message,
         target_generation,
         ..
-    }) = receive_frame(socket).await?
+    }) = read(socket).await?
     else {
         return Err("expected direct mail delivery offer".into());
     };
@@ -199,7 +233,7 @@ pub async fn exchange_direct_mail(
     )
     .await?;
     assert!(
-        matches!(receive_frame(socket).await?, LinkFrame::Data(DataFrame::ReceiptResults { results, .. }) if results == [ReceiptResult::Recorded, ReceiptResult::Recorded])
+        matches!(read(socket).await?, LinkFrame::Data(DataFrame::ReceiptResults { results, .. }) if results == [ReceiptResult::Recorded, ReceiptResult::Recorded])
     );
-    heartbeat(socket).await
+    super::heartbeat_with_reader(socket, read).await
 }

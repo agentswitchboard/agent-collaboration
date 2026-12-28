@@ -38,7 +38,7 @@ async fn replace_failed_owner(rig: &CommandPortRig, original: TransportRun) {
         .expect("sampled owner");
     old.wait_for_recovery_replies().await;
     let (recovered, release_recovery) = provider_runtime(rig).preparation_fixture.pause_recovery();
-    let capacity = old.hold_completion_capacity();
+    let failure_guard = old.fail_next_effect_reservation();
     let error = old
         .admit(SessionOwnerCommand::Prompt {
             input: OwnerInput {
@@ -52,7 +52,7 @@ async fn replace_failed_owner(rig: &CommandPortRig, original: TransportRun) {
         .await
         .expect_err("the real owner's dispatch-mark receipt cannot be reserved");
     assert!(matches!(error, OwnerDoorError::OwnerStopped));
-    drop(capacity);
+    drop(failure_guard);
     recovered
         .await
         .expect("registry and door installed the failed owner's successor");
@@ -82,6 +82,29 @@ fn replaces_owner(change: AdmissionTurnChange) -> bool {
         change,
         AdmissionTurnChange::ReplacedOwnerIdle | AdmissionTurnChange::ReplacedOwnerRunning
     )
+}
+
+// These cases replace a run, so reopen the saved session before loading it again.
+async fn reopen_for_replacement(rig: &CommandPortRig) {
+    let operation_id = OperationId::generate();
+    let target = protocol_target("fixture-session");
+    let actor = provider_actor(&rig.actor).expect("fixture actor");
+    rig.supervisor
+        .reopen(collaboration_protocol::ConversationReopenRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: actor.clone(),
+            approver: actor,
+        })
+        .await
+        .expect("reopen admitted");
+    assert!(matches!(
+        wait_for_settlement(rig.supervisor.as_ref(), operation_id)
+            .await
+            .expect("reopen settled"),
+        ConversationOperationSettlement::Reopened { target: reopened } if reopened == target
+    ));
 }
 
 async fn change_turn_after_sample(
@@ -114,6 +137,7 @@ async fn change_turn_after_sample(
                 })
                 .await
                 .expect("close the sampled generation");
+            reopen_for_replacement(rig).await;
             let owner = rig
                 .supervisor
                 .session_owner_for(&protocol_target("fixture-session"))
@@ -439,6 +463,7 @@ async fn acp_busy_prompt_rereads_after_exact_steer_admission_and_prompts_once() 
         })
         .await
         .expect("retire the seed so ACP can load and attach its observer");
+    reopen_for_replacement(&rig).await;
     let mut caller = AcpCaller::start(&rig);
     caller
         .input
@@ -509,4 +534,38 @@ async fn acp_busy_prompt_rereads_after_exact_steer_admission_and_prompts_once() 
         1,
         "the busy-prompt helper uses one prompt"
     );
+}
+
+#[tokio::test]
+async fn interrupt_for_the_previous_turn_leaves_its_successor_running() {
+    let change = AdmissionTurnChange::Successor;
+    let rig = command_port_rig(AgentFixture::LiteralSteering(
+        PeerSteerBehavior::AdmissionFence(change),
+    ))
+    .await;
+    let gate =
+        UnixListener::bind(rig.receipt.with_extension("foreground.sock")).expect("foreground gate");
+    let previous = start_foreground(&rig).await;
+    let (mut client, server, thread) = connect_native(&rig).await;
+    let successor = change_turn_after_sample(&rig, &gate, change, live_run(&rig)).await;
+    let actual = &successor.as_ref().expect("active successor").0;
+    assert_ne!(previous.turn_id, *actual);
+    native_send(
+        &mut client,
+        2,
+        "turn/interrupt",
+        json!({"threadId":thread,"turnId":previous.turn_id}),
+    )
+    .await;
+    let (reply, _) = native_reply(&mut client, 2).await;
+    assert_eq!(
+        reply.get("error"),
+        Some(&json!({
+            "code": -32600,
+            "message": format!("expected active turn id `{}` but found `{actual}`", previous.turn_id)
+        }))
+    );
+    client.close(None).await.expect("close native client");
+    server.await.expect("join native connection");
+    check_peer_receipt(&rig, successor).await;
 }

@@ -48,13 +48,13 @@ impl OwnerOpenings {
         };
         let reply = match reserve_reply() {
             ReplyAdmission::Reserved(reply) => reply,
-            ReplyAdmission::Refused(reason) => {
+            ReplyAdmission::OwnerStopped => {
                 let removed =
                     lock(&self.attempts).apply(slot, &instance, Command::SetterDone(claim));
                 if let Ok(effect) = removed {
                     effect.finish(self.wire.as_ref());
                 }
-                return Err(RestoreSettingRefusal::ReplyReservation(reason));
+                return Err(RestoreSettingRefusal::ReplyReservation);
             }
         };
         #[cfg(any(test, feature = "test-observation"))]

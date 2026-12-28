@@ -3,9 +3,10 @@
 [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)
 affects bundled SQLite before 3.54.0. Opening a database next to a crafted
 sibling WAL file with a mismatched page size can expose uninitialized
-page-cache memory. The workspace resolves libsqlite3-sys on the 0.35 line,
-through sqlx-sqlite 0.9.0 and rusqlite 0.37.0, so its bundled SQLite is
-affected.
+page-cache memory. The workspace resolves libsqlite3-sys 0.37.0 through
+sqlx-sqlite 0.9.0 and rusqlite 0.39.0. Its bundled SQLite 3.51.3 fixes the
+separate [WAL-reset bug](https://sqlite.org/wal.html#the_wal_reset_bug)
+and remains affected by this advisory.
 
 ## Real exposure
 
@@ -26,8 +27,8 @@ Owner decision, 2026-11-09: stay on the crates.io release of SQLx (`=0.9.0`)
 rather than pin an upstream git revision. No crates.io SQLx release permits
 patched libsqlite3-sys 0.39 yet: published sqlx-sqlite 0.9.0 caps it below
 0.38.0, and [SQLx #4502](https://github.com/launchbadge/sqlx/pull/4502), which
-widens the bound, is unreleased. rusqlite stays at 0.37.0 so that one
-libsqlite3-sys resolves across the graph. The advisory is ignored in
+widens the bound, is unreleased. rusqlite 0.39.0 shares a single
+libsqlite3-sys 0.37.0 with SQLx. The advisory is ignored in
 `deny.toml` (`[advisories] ignore`, with this reason) and in
 `.cargo/audit.toml`.
 

@@ -186,6 +186,7 @@ const HOST_FIXTURE_DEV: &[Edge] = &[
     workspace(MESSAGE_SYSTEM, &["test-support"]),
 ];
 const REAL_TEST_DEV: &[Edge] = &[
+    registry("hegeltest", true, &["static-engine"]),
     registry("axum", false, &["http1", "tokio"]),
     registry("tungstenite", false, &[]),
     workspace(DRIVER, &["test-support"]),

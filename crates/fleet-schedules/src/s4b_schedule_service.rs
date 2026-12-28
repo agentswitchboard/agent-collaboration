@@ -31,6 +31,7 @@ pub struct ScheduleService<'tx, T> {
 /// Result of checking a schedule target session on creation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AdmittedScheduleRecipient {
+    Closed,
     Refused,
     Admitted {
         central_session_id: Option<CentralSessionId>,
@@ -115,6 +116,18 @@ where
                     let target_central_session_id =
                         if let ScheduleOperation::Create { target, .. } = operation {
                             match admit_recipient(self.repository.tx, target).await? {
+                                AdmittedScheduleRecipient::Closed => {
+                                    let result = failure(
+                                        operation,
+                                        Code::RecipientSessionClosed,
+                                        wire::ScheduleErrorStage::Admission,
+                                        wire::ScheduleErrorClass::InvalidRequest {
+                                            field: wire::ScheduleFieldName::Target,
+                                        },
+                                        wire::ScheduleNextAction::FixRequest,
+                                    )?;
+                                    return Ok(Some(ScheduleCommandReply { subject, result }));
+                                }
                                 AdmittedScheduleRecipient::Refused => return Ok(None),
                                 AdmittedScheduleRecipient::Admitted { central_session_id } => {
                                     central_session_id

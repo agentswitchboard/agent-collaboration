@@ -2,7 +2,8 @@ import * as z from "zod/mini";
 import type { SessionCreationPreparationResult } from "./model-metadata.ts";
 
 const recordSchema = z.record(z.string(), z.unknown());
-const environmentSchema = z.record(z.string(), z.optional(z.string()));
+const environmentValueSchema = z.optional(z.string());
+const environmentSchema = z.record(z.string(), environmentValueSchema);
 const hostRouteSchema = z.object({
   baseUrl: z.url().check(
     z.refine((value) => {
@@ -61,6 +62,29 @@ function withWorkRootLayer(
       ...permissions,
       additionalDirectories: [...directories, ...layer.permissions.additionalDirectories],
     },
+  };
+}
+
+// The servers of the person's settings that this session has under another name. Claude
+// does not connect to a denied server.
+function deniedServers(metadata: Record<string, unknown>): string[] | "malformed" {
+  const router =
+    metadata.codexRouter === undefined ? undefined : publicRecord(metadata.codexRouter);
+  if (router?.deniedServers === undefined) return [];
+  const parsed = z.array(z.string()).safeParse(router.deniedServers);
+  return parsed.success ? parsed.data : "malformed";
+}
+
+function withoutServers(
+  settings: Record<string, unknown>,
+  names: readonly string[],
+): Record<string, unknown> | undefined {
+  if (names.length === 0) return settings;
+  const denied = settings.deniedMcpServers ?? [];
+  if (!Array.isArray(denied)) return undefined;
+  return {
+    ...settings,
+    deniedMcpServers: [...denied, ...names.map((serverName) => ({ serverName }))],
   };
 }
 
@@ -128,10 +152,13 @@ export function prepareClaudeRoute({
       : {}),
   };
   const layer = workRootLayer(metadata);
-  if (layer === "malformed") return { kind: "unsupported", reason: "MalformedMetadata" };
+  const denied = deniedServers(metadata);
+  if (layer === "malformed" || denied === "malformed")
+    return { kind: "unsupported", reason: "MalformedMetadata" };
   const callerSettings = options.settings == null ? fallback : publicRecord(options.settings);
-  const settings =
+  const layered =
     callerSettings === undefined ? undefined : withWorkRootLayer(callerSettings, layer);
+  const settings = layered === undefined ? undefined : withoutServers(layered, denied);
   const environment = publicEnvironment(options.env);
   const settingsEnvironment = settings === undefined ? undefined : publicEnvironment(settings.env);
   if (settings === undefined || environment === undefined || settingsEnvironment === undefined)
@@ -151,11 +178,16 @@ export function prepareClaudeRoute({
     CLAUDE_CODE_OAUTH_TOKEN: "",
     ANTHROPIC_CUSTOM_HEADERS: "",
   };
+  // A TTL in the settings file would override the user's own Claude settings.
+  const promptCacheTtl =
+    environment.CLAUDE_CODE_PROMPT_CACHE_TTL ??
+    environmentValueSchema.parse(process.env.CLAUDE_CODE_PROMPT_CACHE_TTL) ??
+    "1h";
   let serializedSettings: string;
   try {
     serializedSettings = JSON.stringify({
-      ...settings,
       idleCompaction: false,
+      ...settings,
       apiKeyHelper: "",
       env: { ...settingsEnvironment, ...routeEnvironment },
     });
@@ -176,7 +208,11 @@ export function prepareClaudeRoute({
           options: {
             ...options,
             askWhenAutoModeCannotCheck: false,
-            env: { ...environment, ...routeEnvironment },
+            env: {
+              ...environment,
+              ...routeEnvironment,
+              CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl,
+            },
             settings: settingsPath,
           },
         },

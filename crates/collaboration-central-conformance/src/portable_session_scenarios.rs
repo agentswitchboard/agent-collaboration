@@ -47,6 +47,7 @@ pub mod fencing_and_aba;
 pub mod large_backlog_move;
 pub mod live_delivery_b;
 pub mod lost_reply_recovery;
+pub mod mac_vocabulary;
 pub mod owner_membership_fencing;
 pub mod owner_witness;
 pub mod parent_approval_move;
@@ -118,6 +119,12 @@ pub trait PortableSessionFixture {
         &self,
         bearer: &str,
         capabilities: &[MacCallKind],
+    ) -> impl Future<Output = Result<WebSocket>>;
+
+    fn connect_machine_with_headers(
+        &self,
+        bearer: &str,
+        headers: &[(&str, &str)],
     ) -> impl Future<Output = Result<WebSocket>>;
 
     fn publish_floors(

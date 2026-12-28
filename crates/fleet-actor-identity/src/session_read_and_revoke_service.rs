@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use central_engine_model::{Context, EngineTime, supported_time};
 use central_storage::StoreFailure;
 use fleet_identity_protocol::{
-    EnrollmentId, OrganizationId, SessionRecipientStanding, SessionStandingRecord,
+    DisplayStanding, EnrollmentId, OrganizationId, SessionRecipientStanding, SessionStandingRecord,
+    UnreadableStanding,
 };
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::{
@@ -68,7 +69,9 @@ where
             .await?;
         match receipt {
             SessionReceipt::Revoke(reply) => Ok(SessionCallOutcome::Answered(reply)),
-            SessionReceipt::Register(_)
+            SessionReceipt::Close(_)
+            | SessionReceipt::Reopen(_)
+            | SessionReceipt::Register(_)
             | SessionReceipt::SecretConfirmed
             | SessionReceipt::Reattach(_)
             | SessionReceipt::End(_) => {
@@ -131,14 +134,15 @@ where
     pub async fn recipient_standings_by_ids(
         &mut self,
         ids: &[CentralSessionId],
-    ) -> Result<BTreeMap<CentralSessionId, SessionStandingRecord>, StoreFailure> {
+    ) -> Result<BTreeMap<CentralSessionId, DisplayStanding<SessionStandingRecord>>, StoreFailure>
+    {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
         let states = self.repository.by_central_ids(ids).await?;
         let enrollment_keys = states
             .values()
-            .filter_map(enrollment_key)
+            .filter_map(|state| enrollment_key(state.as_ref().ok()?))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -147,19 +151,20 @@ where
         let mut effective = BTreeMap::new();
         let mut workspace_keys = BTreeSet::new();
         for (id, state) in states {
-            let end = enrollment_key(&state)
-                .map(|pair| {
-                    enrollment_end(
+            let state = state.and_then(|state| {
+                let end = match enrollment_key(&state) {
+                    Some(pair) => enrollment_end(
                         enrollments
                             .get(&pair)
                             .copied()
-                            .unwrap_or(SessionEnrollmentStatus::Unavailable),
+                            .ok_or(UnreadableStanding)??,
                     )
-                })
-                .transpose()?
-                .flatten();
-            let state = state.read_at(end);
-            if let SessionState::Active(session) = &state {
+                    .map_err(|_| UnreadableStanding)?,
+                    None => None,
+                };
+                Ok(state.read_at(end))
+            });
+            if let Ok(SessionState::Active(session)) = &state {
                 workspace_keys.insert((
                     session.attachment.machine_id.clone(),
                     session.launch.workspace_id.clone(),
@@ -169,29 +174,28 @@ where
         }
         let pairs = workspace_keys.into_iter().collect::<Vec<_>>();
         let workspaces = read_session_workspace_standings_batch(self.repository.tx, &pairs).await?;
-        effective
+        Ok(effective
             .into_iter()
             .map(|(id, state)| {
-                let session = state
-                    .session()
-                    .ok_or_else(|| corrupt("actor_machine_sessions.central_session_id"))?;
-                let address = session.attachment.address();
-                let allowed = if let SessionState::Active(_) = state {
-                    let pair = (
-                        address.machine_id.clone(),
-                        session.launch.workspace_id.clone(),
-                    );
-                    *workspaces
-                        .get(&pair)
-                        .ok_or_else(|| corrupt("session workspace standing"))?
-                        == SessionWorkspaceStanding::Allowed
-                } else {
-                    false
-                };
-                let standing = recipient_standing_for_state(state, allowed);
-                Ok((id, SessionStandingRecord { address, standing }))
+                let record = state.and_then(|state| {
+                    let session = state.session().ok_or(UnreadableStanding)?;
+                    let address = session.attachment.address();
+                    let allowed = if let SessionState::Active(_) = state {
+                        let pair = (
+                            address.machine_id.clone(),
+                            session.launch.workspace_id.clone(),
+                        );
+                        workspaces.get(&pair).copied().ok_or(UnreadableStanding)??
+                            == SessionWorkspaceStanding::Allowed
+                    } else {
+                        false
+                    };
+                    let standing = recipient_standing_for_state(state, allowed);
+                    Ok(SessionStandingRecord { address, standing })
+                });
+                (id, record)
             })
-            .collect()
+            .collect())
     }
 
     /// List registered sessions newest first with cursor pagination (R8, R14).
@@ -207,7 +211,7 @@ where
         if !supported_time(now) {
             return Err(SessionListError::TimeOutOfRange);
         }
-        let (window_anchored_at, cursor_registered_at, cursor_session_id) = match &request.cursor {
+        let (window_anchored_at, mut position) = match &request.cursor {
             Some(cursor) => {
                 if cursor.scope != request.scope || cursor.mode != request.mode {
                     return Err(SessionListError::CursorMismatch);
@@ -219,11 +223,13 @@ where
                 }
                 (
                     cursor.window_anchored_at,
-                    Some(format_utc_millis(cursor.last_registered_at)),
-                    Some(cursor.last_session_id.clone()),
+                    Some((
+                        format_utc_millis(cursor.last_registered_at),
+                        cursor.last_session_id.as_str().to_owned(),
+                    )),
                 )
             }
-            None => (now, None, None),
+            None => (now, None),
         };
         let registered_since = match request.mode {
             SessionListMode::All => String::new(),
@@ -239,81 +245,56 @@ where
         };
         let page_len = usize::from(request.page_size.get());
         let fetch_limit = i64::from(request.page_size.get()) + 1;
-        let mut stored_rows = match (&request.scope, cursor_registered_at, cursor_session_id) {
-            (SessionListScope::Organization {}, None, None) => {
-                self.repository
-                    .list_org_first(&registered_since, fetch_limit)
-                    .await?
-            }
-            (
-                SessionListScope::Organization {},
-                Some(ref last_registered_at),
-                Some(ref last_session_id),
-            ) => {
-                self.repository
-                    .list_org_after(
-                        &registered_since,
-                        last_registered_at,
-                        last_session_id,
-                        fetch_limit,
-                    )
-                    .await?
-            }
-            (SessionListScope::Machine { machine_id }, None, None) => {
-                self.repository
-                    .list_machine_first(machine_id, &registered_since, fetch_limit)
-                    .await?
-            }
-            (
-                SessionListScope::Machine { machine_id },
-                Some(ref last_registered_at),
-                Some(ref last_session_id),
-            ) => {
-                self.repository
-                    .list_machine_after(
-                        machine_id,
-                        &registered_since,
-                        last_registered_at,
-                        last_session_id,
-                        fetch_limit,
-                    )
-                    .await?
-            }
-            _ => return Err(SessionListError::InvalidCursor),
-        };
-
-        let has_more = stored_rows.len() > page_len;
-        stored_rows.truncate(page_len);
-
-        let mut enrollment_cache: BTreeMap<(String, String), Option<EngineTime>> = BTreeMap::new();
-        let mut sessions = Vec::with_capacity(stored_rows.len());
-        for state in stored_rows {
-            let enrollment_ended_at = match &state {
-                SessionState::Active(session) | SessionState::Detached { session, .. } => {
-                    let machine_id = &session.attachment.machine_id;
-                    let enrollment_id = &session.attachment.enrollment_id;
-                    let key = (
-                        machine_id.as_str().to_owned(),
-                        enrollment_id.as_str().to_owned(),
-                    );
-                    if let Some(cached) = enrollment_cache.get(&key) {
-                        *cached
-                    } else {
-                        let ended_at = self.enrollment_ended_at(machine_id, enrollment_id).await?;
-                        enrollment_cache.insert(key, ended_at);
-                        ended_at
-                    }
+        let mut enrollment_cache = BTreeMap::new();
+        let mut skipped = fleet_runtime_ports::SkippedStoredRows::default();
+        let mut sessions = Vec::with_capacity(page_len);
+        let has_more = 'pages: loop {
+            let rows = match (&request.scope, &position) {
+                (SessionListScope::Organization {}, None) => {
+                    self.repository
+                        .list_org_first(&registered_since, fetch_limit)
+                        .await?
                 }
-                SessionState::Ended { .. } => None,
-                SessionState::Missing => {
-                    return Err(corrupt("actor_machine_sessions.registered_at").into());
+                (SessionListScope::Organization {}, Some((time, id))) => {
+                    self.repository
+                        .list_org_after(&registered_since, time, id, fetch_limit)
+                        .await?
+                }
+                (SessionListScope::Machine { machine_id }, None) => {
+                    self.repository
+                        .list_machine_first(machine_id, &registered_since, fetch_limit)
+                        .await?
+                }
+                (SessionListScope::Machine { machine_id }, Some((time, id))) => {
+                    self.repository
+                        .list_machine_after(machine_id, &registered_since, time, id, fetch_limit)
+                        .await?
                 }
             };
-            let record =
-                RegisteredSessionRecord::from_effective_state(state.read_at(enrollment_ended_at))
-                    .ok_or_else(|| corrupt("actor_machine_sessions.registered_at"))?;
-            sessions.push(record);
-        }
+            position = rows
+                .last()
+                .filter(|_| rows.len() == page_len + 1)
+                .map(|row| (row.time.clone(), row.id.clone()));
+            for row in rows {
+                let id = row.id;
+                let Some(state) = skipped.readable(&id, row.decoded)? else {
+                    continue;
+                };
+                // The lookahead establishes a continuation without reading another enrollment.
+                if sessions.len() == page_len {
+                    break 'pages true;
+                }
+                let projected = self
+                    .project_listed_session(state, &mut enrollment_cache)
+                    .await;
+                if let Some(record) = skipped.readable(&id, projected)? {
+                    sessions.push(record);
+                }
+            }
+            if position.is_none() {
+                break false;
+            }
+        };
 
         let next_cursor = has_more
             .then(|| {
@@ -330,7 +311,40 @@ where
         Ok(ListSessionsPage {
             sessions,
             next_cursor,
+            skipped,
         })
+    }
+
+    async fn project_listed_session(
+        &mut self,
+        state: SessionState,
+        enrollment_cache: &mut BTreeMap<(String, String), Option<EngineTime>>,
+    ) -> Result<RegisteredSessionRecord, StoreFailure> {
+        let enrollment_ended_at = match &state {
+            SessionState::Active(session)
+            | SessionState::Closed { session, .. }
+            | SessionState::Detached { session, .. } => {
+                let machine_id = &session.attachment.machine_id;
+                let enrollment_id = &session.attachment.enrollment_id;
+                let key = (
+                    machine_id.as_str().to_owned(),
+                    enrollment_id.as_str().to_owned(),
+                );
+                if let Some(cached) = enrollment_cache.get(&key) {
+                    *cached
+                } else {
+                    let ended_at = self.enrollment_ended_at(machine_id, enrollment_id).await?;
+                    enrollment_cache.insert(key, ended_at);
+                    ended_at
+                }
+            }
+            SessionState::Ended { .. } => None,
+            SessionState::Missing => {
+                return Err(corrupt("actor_machine_sessions.registered_at"));
+            }
+        };
+        RegisteredSessionRecord::from_effective_state(state.read_at(enrollment_ended_at))
+            .ok_or_else(|| corrupt("actor_machine_sessions.registered_at"))
     }
 
     async fn project_registered_session(
@@ -348,7 +362,9 @@ where
         state: &SessionState,
     ) -> Result<Option<EngineTime>, StoreFailure> {
         match state {
-            SessionState::Active(session) | SessionState::Detached { session, .. } => {
+            SessionState::Active(session)
+            | SessionState::Closed { session, .. }
+            | SessionState::Detached { session, .. } => {
                 self.enrollment_ended_at(
                     &session.attachment.machine_id,
                     &session.attachment.enrollment_id,
@@ -372,7 +388,9 @@ where
 
 fn enrollment_key(state: &SessionState) -> Option<(MachineId, EnrollmentId)> {
     match state {
-        SessionState::Active(session) | SessionState::Detached { session, .. } => Some((
+        SessionState::Active(session)
+        | SessionState::Closed { session, .. }
+        | SessionState::Detached { session, .. } => Some((
             session.attachment.machine_id.clone(),
             session.attachment.enrollment_id.clone(),
         )),
@@ -397,6 +415,9 @@ fn recipient_standing_for_state(state: SessionState, allowed: bool) -> SessionRe
             session_id: session.launch.session_id,
         },
         SessionState::Ended { .. } => SessionRecipientStanding::Ended,
+        SessionState::Closed { session, .. } => SessionRecipientStanding::Closed {
+            session_id: session.launch.session_id,
+        },
         SessionState::Active(session) if allowed => SessionRecipientStanding::Live {
             session_id: session.launch.session_id,
         },

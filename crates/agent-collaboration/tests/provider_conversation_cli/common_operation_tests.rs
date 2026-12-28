@@ -446,6 +446,7 @@ async fn provider_session_inspect_shows_capabilities_and_last_settings() {
 #[tokio::test]
 async fn provider_resume_close_and_operation_reads_reach_the_scripted_provider() {
     const RESUME_OPERATION: &str = "019c6e27-e55b-73d1-87d8-4e01f1f75107";
+    const REOPEN_OPERATION: &str = "019c6e27-e55b-73d1-87d8-4e01f1f75109";
     const CLOSE_OPERATION: &str = "019c6e27-e55b-73d1-87d8-4e01f1f75108";
     let settled = |operation_id: &'static str, operation: &'static str, settlement: Value| {
         ScriptedStep::new(
@@ -488,6 +489,12 @@ async fn provider_resume_close_and_operation_reads_reach_the_scripted_provider()
                 "conversationClose",
                 json!({"kind":"closed","target":target()}),
             ),
+            admitted("reopen", REOPEN_OPERATION, "conversationReopen"),
+            settled(
+                REOPEN_OPERATION,
+                "conversationReopen",
+                json!({"kind":"reopened","target":target()}),
+            ),
             settled(
                 CLOSE_OPERATION,
                 "conversationClose",
@@ -518,7 +525,7 @@ async fn provider_resume_close_and_operation_reads_reach_the_scripted_provider()
             "--generation".to_owned(),
             generation().to_string(),
             "--from".to_owned(),
-            actor(),
+            json!({"humanId":"lifecycle-owner"}).to_string(),
             "--approver".to_owned(),
             json!({"humanId":"lifecycle-owner"}).to_string(),
             "--json".to_owned(),
@@ -533,6 +540,7 @@ async fn provider_resume_close_and_operation_reads_reach_the_scripted_provider()
     for (command, operation_id, settlement) in [
         ("resume", RESUME_OPERATION, "resumed"),
         ("close", CLOSE_OPERATION, "closed"),
+        ("reopen", REOPEN_OPERATION, "reopened"),
     ] {
         let output = run_cli(&root, lifecycle(command, operation_id)).await;
         assert_eq!(

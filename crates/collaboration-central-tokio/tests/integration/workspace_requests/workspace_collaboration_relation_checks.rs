@@ -123,10 +123,8 @@ pub(super) async fn verify_mismatched_invitation_collaboration_id_rejected_by_cp
 
     pair.post_shared_thread_for_b(8184, "Post blocked by mismatched invitation collab_id")
         .await;
-    assert!(matches!(
-        runtime.drain_workspace(&pair.ws_a).await,
-        Err(StoreFailure::Corrupt { .. })
-    ));
+    // The corrupt invitation costs this recipient its notice, not the workspace its place.
+    runtime.drain_workspace(&pair.ws_a).await.unwrap();
     let windows = runtime
         .runtime()
         .statement_host()

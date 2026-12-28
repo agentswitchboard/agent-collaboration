@@ -8,19 +8,23 @@
 //! does not hold live answers `NotHere`. An idle run gets one id-only prompt, fenced to the run
 //! it was resolved on, and `Received` follows its acceptance. A busy run keeps the id in its
 //! bounded queue (`provider_session_machines::approval_notice_queue`, the pure policy; this
-//! adapter only holds it and runs its watcher), which answers `Received` at once and is drained as
+//! adapter only holds it and runs its watcher), which answers `Kept` until drained as
 //! one batched prompt at the run's next idle boundary. A replaced run's queue is dropped, never
 //! moved onto the replacement: Central alone keeps unread notices and offers them again. No
 //! prompt carries offer content: the parent reads the request itself through the approval
 //! tools.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 
 use collaboration_protocol::{OperationId, SessionRef};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     SessionGeneration,
     approval_notice_queue::{AfterDrain, BusyNotices, DrainSettlement, NoticeBatch, Retained},
+    approval_notice_wake::WakingNotices,
     session_lifecycle_machine::SessionLifecycle,
     session_owner::{OwnerAddress, SessionSnapshot},
     session_turn_machine::SessionTurn,
@@ -32,13 +36,22 @@ use switchboard_message_system::approval_notice_driver::{
 use tokio::sync::watch;
 
 use super::super::{ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest};
+use crate::approval_notice_book::NoticeBook;
 use crate::session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session};
 
+#[path = "provider_approval_notice_drain.rs"]
+mod drain;
 #[path = "provider_approval_notice_settlement.rs"]
 mod settlement;
+#[path = "provider_approval_notice_wake.rs"]
+mod wake;
 #[cfg(test)]
 use settlement::drain_settlement;
 use settlement::{SubmissionEnding, submission_ending};
+pub(crate) use wake::{
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, TerminalPreLoadCheck,
+    WakeSavedStateCheck, WakeSessionLoad, WakeStartMode,
+};
 
 /// `credentials.sqlite`, installed once the Host opens it.
 pub(crate) type NoticeCredentials =
@@ -95,35 +108,64 @@ pub trait NoticeDeliveryPauses: Send + Sync {
         batch: &[ApprovalRequestId],
         settlement: DrainSettlement,
     ) -> BoxFuture<'static, ()>;
+
+    /// Before a sleeping parent's wake runs load attempt `attempt`.
+    fn before_wake_load(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// After a sleeping parent's load succeeded and before its batch moves to `BusyNotices`.
+    fn before_wake_handoff(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// How many times one notice re-resolves the parent's run after finding it replaced
 /// mid-delivery, before answering `Failed` so Central offers it again.
-const RUN_RESOLUTION_ATTEMPTS: usize = 3;
+pub(super) const RUN_RESOLUTION_ATTEMPTS: usize = 3;
 
-type Queues = Mutex<BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>;
-
-struct NoticeDelivery {
-    supervisor: Arc<ExternalProviderSupervisor>,
-    credentials: NoticeCredentials,
-    busy: Queues,
-    #[cfg(any(test, feature = "test-support"))]
-    pauses: Option<Arc<dyn NoticeDeliveryPauses>>,
+#[derive(Default)]
+pub(super) struct ApprovalNoticeState {
+    pub(super) busy: BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>,
+    pub(super) waking: WakingNotices<CentralSessionId, ApprovalRequestId>,
+    pub(super) wake_notifiers: BTreeMap<CentralSessionId, Arc<tokio::sync::Notify>>,
 }
 
-/// The Host's notice port: shared by every notice and every drain watcher.
+/// The Host's notice port: shared by every notice, every drain watcher, and every wake.
 #[derive(Clone)]
-struct ApprovalNoticeAdapter(Arc<NoticeDelivery>);
+pub(super) struct ApprovalNoticeAdapter(pub(super) Arc<NoticeDelivery>);
+
+pub(super) struct NoticeDelivery {
+    pub(super) supervisor: Arc<ExternalProviderSupervisor>,
+    pub(super) credentials: NoticeCredentials,
+    pub(super) state: Mutex<ApprovalNoticeState>,
+    pub(super) book: NoticeBook,
+    pub(super) wake: Option<Arc<dyn ApprovalNoticeWakePort>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) pauses: Option<Arc<dyn NoticeDeliveryPauses>>,
+}
 
 impl crate::external_provider_supervisor::HostSupervisor {
     pub(crate) fn approval_notice_delivery_port(
         self: &Arc<Self>,
         credentials: NoticeCredentials,
-    ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
+        book: NoticeBook,
+        wake: Option<Arc<dyn ApprovalNoticeWakePort>>,
+    ) -> Arc<dyn ManagedApprovalNoticePort> {
         Arc::new(ApprovalNoticeAdapter(Arc::new(NoticeDelivery {
             supervisor: self.clone(),
             credentials,
-            busy: Mutex::default(),
+            book,
+            state: Mutex::default(),
+            wake,
             #[cfg(any(test, feature = "test-support"))]
             pauses: None,
         })))
@@ -147,7 +189,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
             OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>,
         >,
     ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
-        self.approval_notice_delivery_port(credentials)
+        self.approval_notice_delivery_port(credentials, NoticeBook::default(), None)
     }
 
     /// The same port, passing through `pauses` at each of their points: for the cases that
@@ -159,12 +201,12 @@ impl crate::external_provider_supervisor::HostSupervisor {
         >,
         pauses: Arc<dyn NoticeDeliveryPauses>,
     ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
-        Arc::new(ApprovalNoticeAdapter(Arc::new(NoticeDelivery {
-            supervisor: self.clone(),
+        self.approval_notice_delivery_port_with_wake_and_pauses(
             credentials,
-            busy: Mutex::default(),
-            pauses: Some(pauses),
-        })))
+            NoticeBook::default(),
+            None,
+            Some(pauses),
+        )
     }
 
     /// The session-proof owner the Host gives the approval, wake and schedule units.
@@ -248,16 +290,25 @@ impl ApprovalNoticeAdapter {
             Ok(None) => return ApprovalNoticeDelivery::NotHere,
             Err(()) => return ApprovalNoticeDelivery::Failed,
         };
+        let mut submission = match self
+            .0
+            .book
+            .claim(&session, &request_id, self.0.supervisor.clock().as_ref())
+            .await
+        {
+            Ok(submission) => submission,
+            Err(answer) => return answer,
+        };
         for _ in 0..RUN_RESOLUTION_ATTEMPTS {
             match self
-                .deliver_to_current_run(&session, &target, &request_id)
+                .deliver_to_current_run(&session, &target, &request_id, &mut submission)
                 .await
             {
-                RunDelivery::Answered(delivery) => return delivery,
+                RunDelivery::Answered(delivery) => return submission.finish(delivery),
                 RunDelivery::RunReplaced => {}
             }
         }
-        ApprovalNoticeDelivery::Failed
+        submission.finish(ApprovalNoticeDelivery::Failed)
     }
 
     /// One delivery attempt on the run the session's owner shows now.
@@ -266,6 +317,7 @@ impl ApprovalNoticeAdapter {
         session: &CentralSessionId,
         target: &SessionRef,
         request_id: &ApprovalRequestId,
+        submission: &mut crate::approval_notice_book::Submission,
     ) -> RunDelivery {
         let Some(owner) = self
             .0
@@ -284,8 +336,12 @@ impl ApprovalNoticeAdapter {
             owner: snapshot.owner,
             generation,
         };
+        if self.state().busy.holds(session, run, request_id) {
+            return RunDelivery::Answered(ApprovalNoticeDelivery::Kept);
+        }
         if matches!(run_state(&snapshot, run), RunState::Idle) {
             let prompt = single_notice_prompt(request_id);
+            submission.submitting();
             match self.submit(target, run, prompt).await.settlement {
                 DrainSettlement::Accepted => {
                     return RunDelivery::Answered(ApprovalNoticeDelivery::Received);
@@ -293,11 +349,14 @@ impl ApprovalNoticeAdapter {
                 DrainSettlement::Terminal => {
                     return RunDelivery::Answered(ApprovalNoticeDelivery::NotHere);
                 }
-                DrainSettlement::Definite | DrainSettlement::Uncertain => {
+                DrainSettlement::Uncertain => {
+                    return RunDelivery::Answered(ApprovalNoticeDelivery::NotKnown);
+                }
+                DrainSettlement::Definite => {
                     return RunDelivery::Answered(ApprovalNoticeDelivery::Failed);
                 }
                 // The run turned busy first, or was replaced while the prompt was out.
-                DrainSettlement::BusyRace => {}
+                DrainSettlement::BusyRace => submission.prevented(),
             }
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -306,7 +365,7 @@ impl ApprovalNoticeAdapter {
         }
         RunDelivery::Answered(
             match self.retain_for_run(session, target, run, request_id, snapshots) {
-                Retained::StartedQueue | Retained::Joined => ApprovalNoticeDelivery::Received,
+                Retained::StartedQueue | Retained::Joined => ApprovalNoticeDelivery::Kept,
                 Retained::Stale => return RunDelivery::RunReplaced,
             },
         )
@@ -329,125 +388,48 @@ impl ApprovalNoticeAdapter {
         snapshots: watch::Receiver<SessionSnapshot>,
     ) -> Retained {
         let retained = {
-            let mut queues = self.queues();
+            let mut state = self.state();
             if self.current_run(target) != Some(run) {
                 return Retained::Stale;
             }
-            queues.retain(session, run, request_id.clone())
+            state.busy.retain(session, run, request_id.clone())
         };
         if retained == Retained::StartedQueue {
-            // The watcher owns the first idle boundary after this notice.
-            let adapter = self.clone();
-            let (session, target) = (session.clone(), target.clone());
-            tokio::spawn(async move {
-                adapter
-                    .drain_when_idle(session, target, run, snapshots)
-                    .await;
-            });
+            self.spawn_drain_when_idle(session.clone(), target.clone(), run, snapshots);
         }
         retained
     }
 
-    /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
-    /// After a batch is handed back it waits for the run to change; when an earlier send on the
-    /// session's binding held it, also for that hold's release, which the run's snapshot does
-    /// not show. It never spins and never sleeps through the boundary it waits for. When the
-    /// run is gone its queue is dropped; it stops once nothing waits.
-    async fn drain_when_idle(
-        &self,
-        session: CentralSessionId,
-        target: SessionRef,
-        run: ParentRun,
-        mut snapshots: watch::Receiver<SessionSnapshot>,
-    ) {
-        let mut eligibility = self.0.supervisor.dispatch_eligibility(&target.endpoint);
-        loop {
-            let state = run_state(&snapshots.borrow_and_update(), run);
-            match state {
-                RunState::Gone => return self.forget_gone_run(&session, run),
-                RunState::Busy => {
-                    if snapshots.changed().await.is_err() {
-                        return self.forget_gone_run(&session, run);
-                    }
-                    continue;
-                }
-                RunState::Idle => {}
-            }
-            let taken = self.queues().take(&session, run);
-            let Some(batch) = taken else {
-                return;
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(pauses) = &self.0.pauses {
-                pauses.before_drain_submits(batch.ids()).await;
-            }
-            // Seen before the submission: a hold released after a refusal wakes the wait below.
-            eligibility.borrow_and_update();
-            let ending = self
-                .submit(&target, run, batched_notice_prompt(&batch))
-                .await;
-            let settlement = match ending.settlement {
-                // A refusal with no effect on a run that is no longer the session's: the run
-                // ended under the prompt, and its queue goes with it.
-                DrainSettlement::Definite if self.current_run(&target) != Some(run) => {
-                    DrainSettlement::Terminal
-                }
-                settlement @ (DrainSettlement::Accepted
-                | DrainSettlement::BusyRace
-                | DrainSettlement::Definite
-                | DrainSettlement::Uncertain
-                | DrainSettlement::Terminal) => settlement,
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(pauses) = &self.0.pauses {
-                pauses.before_drain_settles(batch.ids(), settlement).await;
-            }
-            let after = self.queues().settle(&session, run, batch, settlement);
-            match after {
-                AfterDrain::Done => return,
-                AfterDrain::WaitForIdle => {
-                    let changed = if ending.wait_for_hold_release {
-                        tokio::select! {
-                            changed = snapshots.changed() => changed,
-                            Ok(()) = eligibility.changed() => Ok(()),
-                        }
-                    } else {
-                        snapshots.changed().await
-                    };
-                    if changed.is_err() {
-                        return self.forget_gone_run(&session, run);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Drops the gone `run`'s queue. Its ids stay only in Central, which holds every request
-    /// until it is answered and offers the unread ones again.
-    fn forget_gone_run(&self, session: &CentralSessionId, run: ParentRun) {
-        self.queues().discard(session, run);
-    }
-
     /// The live run of the owner the session has now, if any.
     fn current_run(&self, target: &SessionRef) -> Option<ParentRun> {
+        self.live_owner_run(target).map(|(run, _)| run)
+    }
+
+    /// The live run and snapshot receiver of the owner the session has now, if any.
+    pub(super) fn live_owner_run(
+        &self,
+        target: &SessionRef,
+    ) -> Option<(ParentRun, watch::Receiver<SessionSnapshot>)> {
         let owner = self
             .0
             .supervisor
             .session_door(target)
             .and_then(|door| door.existing(target))?;
-        live_run(&owner.snapshots().borrow())
+        let snapshots = owner.snapshots();
+        let run = live_run(&snapshots.borrow())?;
+        Some((run, snapshots))
     }
 
-    fn queues(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>
-    {
-        self.0.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn state(&self) -> std::sync::MutexGuard<'_, ApprovalNoticeState> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The local session `session` names in `credentials.sqlite`, or `None` when it names no
     /// session of this Mac. `Err` when the store cannot answer now.
-    async fn local_session(&self, session: &CentralSessionId) -> Result<Option<SessionRef>, ()> {
+    pub(super) async fn local_session(
+        &self,
+        session: &CentralSessionId,
+    ) -> Result<Option<SessionRef>, ()> {
         let store = self.0.credentials.get().ok_or(())?;
         let credential = store
             .lock()
@@ -473,7 +455,7 @@ impl ApprovalNoticeAdapter {
     async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> SubmissionEnding {
         self.0
             .supervisor
-            .submit_observed_notice(target, run, text)
+            .submit_observed_notice(target, run, NoticePlacement::Direct, text)
             .await
     }
 }
@@ -494,7 +476,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
             return ApprovalNoticeDelivery::NotHere;
         };
         if self
-            .submit_observed_notice(target, run, text)
+            .submit_observed_notice(target, run, NoticePlacement::Direct, text)
             .await
             .settlement
             == DrainSettlement::Accepted
@@ -504,10 +486,23 @@ impl crate::external_provider_supervisor::HostSupervisor {
             ApprovalNoticeDelivery::Failed
         }
     }
+    /// One plain message placed on exactly `run`, and how it ended.
+    pub(super) async fn submit_text_on_observed_run(
+        &self,
+        target: &SessionRef,
+        run: ParentRun,
+        placement: NoticePlacement,
+        text: String,
+    ) -> SubmissionEnding {
+        self.submit_observed_notice(target, run, placement, text)
+            .await
+    }
+
     async fn submit_observed_notice(
         &self,
         target: &SessionRef,
         run: ParentRun,
+        placement: NoticePlacement,
         text: String,
     ) -> SubmissionEnding {
         let definite = SubmissionEnding::before_submission(DrainSettlement::Definite);
@@ -545,7 +540,7 @@ impl crate::external_provider_supervisor::HostSupervisor {
         let notice_run = NoticeRun {
             owner: run.owner,
             generation: run.generation,
-            placement: NoticePlacement::Direct,
+            placement,
         };
         let accepted = supervisor
             .submit_approval_notice_on_observed_run(submission, notice_run)
@@ -560,7 +555,7 @@ const READ_AND_ANSWER: &str = "Read each with approval_read, then answer with ap
 /// The idle prompt for one notice: its id and the tools, nothing from the offer.
 pub(crate) fn single_notice_prompt(request_id: &ApprovalRequestId) -> String {
     format!(
-        "An approval request routed to this session is waiting for your decision: \
+        "This may be a repeat. An approval request routed to this session is waiting for your decision. \
          {request_id}. {READ_AND_ANSWER}"
     )
 }
@@ -579,7 +574,7 @@ pub(crate) fn batched_notice_prompt(batch: &NoticeBatch<ApprovalRequestId>) -> S
         ""
     };
     format!(
-        "Approval requests routed to this session are waiting for your decision: {ids}.{more} \
+        "This may be a repeat. Approval requests routed to this session are waiting for your decision. {ids}.{more} \
          List every waiting request with approval_list, following Page.next until it is null. \
          {READ_AND_ANSWER}"
     )

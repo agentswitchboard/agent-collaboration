@@ -14,31 +14,42 @@ pub trait OrganizationSignInPort: Send + Sync + 'static {
     fn provision(
         &self,
         request: &ProvisionOrganization,
-    ) -> impl Future<Output = Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure>>
-    + Send;
+    ) -> impl Future<
+        Output = fleet_engine::Answer<
+            Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure>,
+        >,
+    > + Send;
 
     fn digest(
         &self,
         request: &ReadOrganizationStatementDigest,
     ) -> impl Future<
-        Output = Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure>,
+        Output = fleet_engine::Answer<
+            Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure>,
+        >,
     > + Send;
 
     fn revision(
         &self,
         request: &AuthorizationRevision,
     ) -> impl Future<
-        Output = Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure>,
+        Output = fleet_engine::Answer<
+            Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure>,
+        >,
     > + Send;
 
     fn device_login(
         &self,
         request: &fleet_contracts::DecideDeviceLogin,
-    ) -> impl Future<Output = Result<fleet_contracts::DeviceLoginDecision, StoreFailure>> + Send;
+    ) -> impl Future<
+        Output = fleet_engine::Answer<Result<fleet_contracts::DeviceLoginDecision, StoreFailure>>,
+    > + Send;
     fn machine_token(
         &self,
         request: &fleet_contracts::DecideMachineToken,
-    ) -> impl Future<Output = Result<fleet_contracts::MachineTokenDecision, StoreFailure>> + Send;
+    ) -> impl Future<
+        Output = fleet_engine::Answer<Result<fleet_contracts::MachineTokenDecision, StoreFailure>>,
+    > + Send;
 }
 impl<H: fleet_runtime_ports::CentralStore, S: fleet_runtime_ports::WorkspaceStores>
     OrganizationSignInPort for crate::WorkspaceRuntime<H, S>
@@ -46,52 +57,56 @@ impl<H: fleet_runtime_ports::CentralStore, S: fleet_runtime_ports::WorkspaceStor
     async fn provision(
         &self,
         request: &ProvisionOrganization,
-    ) -> Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure> {
+    ) -> fleet_engine::Answer<Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure>>
+    {
         let answer = self.provision_organization(request).await;
-        self.after_signin_event().await;
-        answer
+        fleet_engine::Answer {
+            answer,
+            after_reply: self.prepare_after_reply().await,
+        }
     }
     async fn digest(
         &self,
         request: &ReadOrganizationStatementDigest,
-    ) -> Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure> {
+    ) -> fleet_engine::Answer<
+        Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure>,
+    > {
         let answer = self.read_statement_digest(request).await;
-        self.after_signin_event().await;
-        answer
+        fleet_engine::Answer {
+            answer,
+            after_reply: self.prepare_after_reply().await,
+        }
     }
     async fn revision(
         &self,
         request: &AuthorizationRevision,
-    ) -> Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure> {
+    ) -> fleet_engine::Answer<
+        Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure>,
+    > {
         let answer = self.deliver_authorization_revision(request).await;
-        self.after_signin_event().await;
-        answer
+        fleet_engine::Answer {
+            answer,
+            after_reply: self.prepare_after_reply().await,
+        }
     }
     async fn device_login(
         &self,
         request: &fleet_contracts::DecideDeviceLogin,
-    ) -> Result<fleet_contracts::DeviceLoginDecision, StoreFailure> {
+    ) -> fleet_engine::Answer<Result<fleet_contracts::DeviceLoginDecision, StoreFailure>> {
         let answer = self.decide_device_login(request).await;
-        self.after_signin_event().await;
-        answer
+        fleet_engine::Answer {
+            answer,
+            after_reply: self.prepare_after_reply().await,
+        }
     }
     async fn machine_token(
         &self,
         request: &fleet_contracts::DecideMachineToken,
-    ) -> Result<fleet_contracts::MachineTokenDecision, StoreFailure> {
+    ) -> fleet_engine::Answer<Result<fleet_contracts::MachineTokenDecision, StoreFailure>> {
         let answer = self.decide_machine_token(request).await;
-        self.after_signin_event().await;
-        answer
-    }
-}
-
-impl<H: fleet_runtime_ports::CentralStore, S: fleet_runtime_ports::WorkspaceStores>
-    crate::WorkspaceRuntime<H, S>
-{
-    /// Every sign-in entry is an event (P6): after its own work, and after its
-    /// central turn is released, it runs the due batch and re-arms. An alarm
-    /// problem never replaces the entry's answer; it is observed.
-    async fn after_signin_event(&self) {
-        let _ = self.after_event().await;
+        fleet_engine::Answer {
+            answer,
+            after_reply: self.prepare_after_reply().await,
+        }
     }
 }

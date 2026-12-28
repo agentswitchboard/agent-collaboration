@@ -126,7 +126,7 @@ impl ProviderCacheWarm {
 
     /// Central-managed adapter for any provider with a keep-warm harness. With no
     /// local setting, the offline fallback is Central's compiled default: Claude
-    /// 55m / 4h, Antigravity 25m / 4h, Cursor off.
+    /// 55m / 3h, Antigravity 25m / 3h, Cursor off.
     pub(crate) fn for_managed_provider(
         provider: ProviderKind,
         fallback_setting: Option<CacheWarmSetting>,

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT desired_state, closed_at_ms\nFROM provider_session_records\nWHERE target_session_id = ?\nLIMIT 2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "desired_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "desired_state"
+          }
+        }
+      },
+      {
+        "name": "closed_at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "closed_at_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "c2eb0094919289e6998c69496eceda19b126f281b90991cf246c38cac83e371e"
+}

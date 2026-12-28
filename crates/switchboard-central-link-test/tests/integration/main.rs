@@ -42,6 +42,7 @@ mod custody_journey;
 mod enrolled_lease_journey;
 #[cfg(debug_assertions)]
 mod first_message_local;
+mod inbox_receipts;
 mod managed_prompt_fixture;
 #[cfg(debug_assertions)]
 mod message_unit_fixture;
@@ -49,6 +50,8 @@ mod message_unit_fixture;
 mod message_unit_journey;
 #[cfg(debug_assertions)]
 mod native_central_calls;
+#[cfg(debug_assertions)]
+mod native_central_calls_burst;
 #[cfg(debug_assertions)]
 mod native_work_carrier;
 #[cfg(debug_assertions)]

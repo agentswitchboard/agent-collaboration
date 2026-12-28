@@ -40,6 +40,8 @@ pub fn follow_step(step: CommandStep) {
         CommandStep::BodyFlushed
         | CommandStep::PromptBodyRead
         | CommandStep::StopClaimSaveFailed
+        | CommandStep::TurnEndSubscribed
+        | CommandStep::QueueRecordingFailed
         | CommandStep::TitleFlushed
         | CommandStep::ForkAnswered
         | CommandStep::ForkRegistered => {}

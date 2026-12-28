@@ -15,6 +15,7 @@ use switchboard_coordination_ports::message_tools::{MessageInboxPage, MessageInb
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MessageSessionPresence {
     KnownOnce,
+    SessionClosed,
     UnknownSession,
     AmbiguousSession,
     CouldNotTell,
@@ -28,12 +29,28 @@ pub trait MessageSessionDirectory: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>>;
 }
 
-/// The local admission owner supplies the single admitted caller used by either tool.
+/// A closed caller's read permission cannot be used to submit a write.
+pub struct AdmittedInboxReader(AdmittedLocalSession);
+
+#[derive(Clone, Copy)]
+enum AdmissionPurpose {
+    ActiveCaller,
+    InboxRead,
+}
+
+/// The local admission owner supplies the identity for message tools.
 pub trait MessageCallerAdmission: Send + Sync {
     fn admit(
         &self,
         reported: Option<SessionId>,
     ) -> MessageOperationFuture<'_, AdmittedLocalSession>;
+
+    fn admit_inbox_reader(
+        &self,
+        reported: Option<SessionId>,
+    ) -> MessageOperationFuture<'_, AdmittedInboxReader> {
+        Box::pin(async move { self.admit(reported).await.map(AdmittedInboxReader) })
+    }
 }
 
 /// Composition builds this named v0 stub over the local Fleet identity and W1 directory.
@@ -53,10 +70,16 @@ impl V0MessageAdmission {
     async fn admit_v0(
         &self,
         reported: Option<SessionId>,
+        purpose: AdmissionPurpose,
     ) -> Result<AdmittedLocalSession, MessageCallerRefusal> {
         let session_id = reported.ok_or(MessageCallerRefusal::CallerRequired)?;
         match self.directory.lookup(&session_id).await {
-            MessageSessionPresence::KnownOnce => Ok(
+            MessageSessionPresence::SessionClosed
+                if matches!(purpose, AdmissionPurpose::ActiveCaller) =>
+            {
+                Err(MessageCallerRefusal::SessionClosed)
+            }
+            MessageSessionPresence::KnownOnce | MessageSessionPresence::SessionClosed => Ok(
                 AdmittedLocalSession::admitted_by_local_session_directory(SessionRef {
                     machine_id: self.machine_id.clone(),
                     session_id,
@@ -75,8 +98,20 @@ impl MessageCallerAdmission for V0MessageAdmission {
         reported: Option<SessionId>,
     ) -> MessageOperationFuture<'_, AdmittedLocalSession> {
         Box::pin(async move {
-            self.admit_v0(reported)
+            self.admit_v0(reported, AdmissionPurpose::ActiveCaller)
                 .await
+                .map_err(MessageToolRefusal::Caller)
+        })
+    }
+
+    fn admit_inbox_reader(
+        &self,
+        reported: Option<SessionId>,
+    ) -> MessageOperationFuture<'_, AdmittedInboxReader> {
+        Box::pin(async move {
+            self.admit_v0(reported, AdmissionPurpose::InboxRead)
+                .await
+                .map(AdmittedInboxReader)
                 .map_err(MessageToolRefusal::Caller)
         })
     }
@@ -189,13 +224,16 @@ impl MessageOperations {
 
     pub async fn inbox(
         &self,
-        caller: &AdmittedLocalSession,
+        reported: Option<SessionId>,
         limit: Option<u16>,
         message_id: Option<switchboard_coordination_ports::message_tools::MessageId>,
         link: Option<&str>,
     ) -> Result<MessageInboxPage, MessageToolRefusal> {
+        let services = self.bindings()?;
+        services.unit.check_available()?;
+        let AdmittedInboxReader(caller) = services.admission.admit_inbox_reader(reported).await?;
         let read = MessageInboxRead::from_selection(limit, message_id, link)?;
-        self.bindings()?.unit.read_inbox(caller, read).await
+        services.unit.read_inbox(&caller, read).await
     }
 }
 

@@ -150,3 +150,38 @@ async fn a_steer_to_an_agent_that_cannot_steer_is_refused_unsent_and_unqueued() 
     );
     assert!(still_running, "the running turn is untouched");
 }
+
+/// Oracle: T-0185, fix 3 — an agent that steers but waits for the answer to its own ask refuses
+/// the prompt for now. The steer's sender is told that the turn is running, not that the agent
+/// can't be steered, and the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_to_an_agent_waiting_for_an_answer_is_told_that_the_turn_is_running() {
+    // Arrange
+    let rig = start(FixtureAgent::AskOpen, 1).await;
+    // The agent holds its turn until this signal, which never comes.
+    let _held = tokio::net::UnixListener::bind(rig.output_signal_path()).expect("output signal");
+    let session = rig.session(1);
+    let owner = local_owner(person(1));
+    let (_, running) = rig.send(&owner, 1, auto(RUNNING)).await;
+    let (turn, _) = started(&running);
+
+    // Act
+    let (_, ending) = rig.send(&owner, 1, steer(STEERED, &turn)).await;
+    let still_running = rig.owner_runs(&session, &turn);
+    let waiting = rig.waiting(&session).await;
+    rig.shutdown().await;
+
+    // Assert
+    assert!(
+        matches!(
+            ending,
+            CommandEnding::Refused {
+                reason: CommandRefusalCode::TurnRunning,
+                ..
+            }
+        ),
+        "{ending:?}"
+    );
+    assert!(still_running, "the running turn is untouched");
+    assert!(waiting.is_empty(), "nothing queued: {waiting:?}");
+}

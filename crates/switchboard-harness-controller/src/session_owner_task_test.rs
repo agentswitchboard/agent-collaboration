@@ -2,7 +2,7 @@ use super::*;
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 use provider_session_machines::session_owner::{
     ConnectionEpoch, CreateOutcome, CreateProgress, CreatedSessionFacts, OwnerIncarnation,
-    PublicationBatch, PublicationResult, PublicationStatus, RemoteEffect, SessionWireRequest,
+    PublicationBatch, PublicationResult, RemoteEffect, SessionWireRequest,
 };
 
 #[path = "session_owner_task_model_fence_test.rs"]
@@ -112,8 +112,7 @@ fn successful_create_replies_with_live_snapshot_visible() {
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (mut task, caller) =
-        SessionOwnerTask::new(address, clock, NonZeroUsize::MIN, NonZeroUsize::MIN);
+    let (mut task, caller) = SessionOwnerTask::new(address, clock);
     let (reply, mut received) = oneshot::channel();
     let mut ports = CreateReplySnapshotProbe {
         snapshot: caller.snapshots(),
@@ -154,8 +153,7 @@ fn unpublished_live_owner_created_with(
         connection_epoch: ConnectionEpoch(Uuid::now_v7()),
     };
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (mut task, caller) =
-        SessionOwnerTask::new(address, clock, NonZeroUsize::MIN, NonZeroUsize::MIN);
+    let (mut task, caller) = SessionOwnerTask::new(address, clock);
     let operation = Uuid::now_v7();
     for event in [
         OwnerEvent::Command(SessionOwnerCommand::Create { operation }),
@@ -209,7 +207,7 @@ impl SessionOwnerPorts for OutboxOrderProbe {
         _: &OwnerCompletionPort,
         caller_wakes: &mut OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        if matches!(effect, OwnerEffect::RetireRoute(_)) {
+        if matches!(effect, OwnerEffect::RetireRoute(..)) {
             assert_old_snapshot_at_ordinary_effect(&self.snapshot);
             self.order
                 .lock()
@@ -288,7 +286,10 @@ fn assert_outbox_wake_order(
             owner,
             effects: effects(generation)
                 .into_iter()
-                .chain([OwnerEffect::RetireRoute(generation)])
+                .chain([OwnerEffect::RetireRoute(
+                    generation,
+                    provider_session_machines::session_owner::RouteRetirement::Closed,
+                )])
                 .collect(),
         },
         Some(accepted),
@@ -388,7 +389,7 @@ impl SessionOwnerPorts for FailingEffectProbe {
         _: &OwnerCompletionPort,
         caller_wakes: &mut OwnerCallerWakes,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        if matches!(effect, OwnerEffect::RetireRoute(_)) {
+        if matches!(effect, OwnerEffect::RetireRoute(..)) {
             return Err(OwnerTaskError::ExecutorStopped);
         }
         let recovered = self.recovered.clone();
@@ -425,7 +426,10 @@ fn failed_effect_returns_prepared_caller_to_recovery_without_publishing() {
                         operation: Uuid::now_v7(),
                         outcome: CreateOutcome::Adopted(generation)
                     },
-                    OwnerEffect::RetireRoute(generation),
+                    OwnerEffect::RetireRoute(
+                        generation,
+                        provider_session_machines::session_owner::RouteRetirement::Closed
+                    ),
                 ]
             },
             Some(acknowledge),

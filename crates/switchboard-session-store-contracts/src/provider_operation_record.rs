@@ -60,12 +60,6 @@ pub struct StoredUncertainOperation {
     pub target: Option<SessionRef>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredUncertainOperationsScan {
-    pub operations: Vec<StoredUncertainOperation>,
-    pub skipped_legacy_unpinned_creates: usize,
-}
-
 #[cfg(test)]
 #[path = "provider_operation_record_test.rs"]
 mod tests;

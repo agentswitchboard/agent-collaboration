@@ -3,7 +3,7 @@
 use std::{io, sync::Arc};
 
 use axum::Router;
-use central_person_link_client::{FleetTarget, PersonLinkClient};
+use central_person_link_client::{FleetCredentialStore, FleetTarget, PersonLinkClient};
 use collaboration_central_conformance::signin_fixtures::ORGANIZATION;
 use router_clock::ManualClock;
 use serde_json::json;
@@ -44,7 +44,7 @@ impl TestIssuer {
         self.task = Some(tokio::spawn(axum::serve(listener, routes).into_future()));
     }
 
-    pub(crate) fn client(&self, store: Arc<FixtureCredential>) -> PersonLinkClient {
+    pub(crate) fn client(&self, store: Arc<dyn FleetCredentialStore>) -> PersonLinkClient {
         self.client_at(&self.origin, store)
     }
 
@@ -52,7 +52,7 @@ impl TestIssuer {
     pub(crate) fn client_at(
         &self,
         issuer: &str,
-        store: Arc<FixtureCredential>,
+        store: Arc<dyn FleetCredentialStore>,
     ) -> PersonLinkClient {
         let target = FleetTarget::from_json(
             &serde_json::to_vec(&json!({

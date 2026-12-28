@@ -58,9 +58,9 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     let workspace = listed_names(&api, McpEndpoint::Workspace).await;
 
     // Assert
-    // 21 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
+    // 22 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
     // session command tools (mac-cutover/DEL-16).
-    assert_eq!(session.len(), 35, "{session:?}");
+    assert_eq!(session.len(), 36, "{session:?}");
     assert_eq!(coordination.len(), 35, "{coordination:?}");
     assert_eq!(workspace.len(), 43, "{workspace:?}");
     assert_eq!(
@@ -120,7 +120,12 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     ] {
         assert!(workspace.contains(name), "workspace lists {name}");
     }
-    for name in ["conversation_create", "endpoints_list", "session_inspect"] {
+    for name in [
+        "conversation_create",
+        "conversation_reopen",
+        "endpoints_list",
+        "session_inspect",
+    ] {
         assert!(session.contains(name), "session lists {name}");
     }
     api.stop().await;

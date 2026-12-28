@@ -32,6 +32,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     runtime: &WorkspaceRuntime<Host, Stores>,
     caller: &WorkspaceCaller,
     request: m::WorkspaceRequest,
+    turns: &fleet_runtime::ReplyTurns,
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
     if request.operation.is_write() && request.request_id.is_none() {
         return refuse_invalid(runtime, caller, "requestId").await;
@@ -89,14 +90,27 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         .as_ref()
         .ok_or_else(|| corrupt("workspace_id"))?;
     let _turn = if request.operation.is_write() {
-        Some(runtime.execution.workspace_turns().take(workspace).await)
+        Some(
+            runtime
+                .execution
+                .workspace_turns()
+                .take(workspace)
+                .await
+                .before_reply(turns),
+        )
     } else {
         None
     };
     // A read answers from one admission and one read; only a write's replay
     // check runs in the central turn.
     let admission_turn = if request.operation.is_write() {
-        Some(runtime.execution.take_central_turn().await)
+        Some(
+            runtime
+                .execution
+                .take_central_turn()
+                .await
+                .before_reply(turns),
+        )
     } else {
         None
     };
@@ -104,6 +118,11 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
         Ok(actor) => actor,
         Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
     };
+    #[cfg(feature = "test-support")]
+    runtime
+        .execution
+        .test_faults()
+        .check_workspace_stage(fleet_runtime::WorkspaceReadStage::Workspace)?;
     if let Err(refusal) = runtime
         .access()
         .admit_workspace(
@@ -156,7 +175,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
             if let Err(error) = runtime.drain_after_request(workspace).await {
                 return drain_failure(error);
             }
-            return enrich(runtime, answer, true).await;
+            return enrich(runtime, workspace, answer).await;
         }
     }
     let context = workspace_rules::WriteContext {
@@ -185,8 +204,8 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     if !request.operation.is_write() {
         let admitted = enrich(
             runtime,
+            workspace,
             crate::workspace_item_reads::read_answer(&context, &request.operation, &rows)?,
-            false,
         )
         .await?;
         if matches!(
@@ -261,7 +280,11 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     {
         // The workspace turn precedes central, matching the drain's lock order.
         // Revocation and the admitted batch cannot pass each other inside this turn.
-        let _central = runtime.execution.take_central_turn().await;
+        let _central = runtime
+            .execution
+            .take_central_turn()
+            .await
+            .before_reply(turns);
         let confirmation = match runtime.authenticate_request_session(caller).await? {
             Ok(checked) => checked.and_then(|session| session.confirmation),
             Err(reason) => return Ok(reply(m::WorkspaceResult::Refused(reason))),
@@ -311,7 +334,7 @@ pub(crate) async fn execute<Host: CentralStore, Stores: WorkspaceStores>(
     if let Err(error) = runtime.drain_after_request(workspace).await {
         return drain_failure(error);
     }
-    enrich(runtime, answer, true).await
+    enrich(runtime, workspace, answer).await
 }
 fn drain_failure(error: StoreFailure) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
     match error {
@@ -325,34 +348,17 @@ fn drain_failure(error: StoreFailure) -> Result<m::WorkspaceReply, ApplyingReque
 }
 async fn enrich<Host: CentralStore, Stores: WorkspaceStores>(
     runtime: &WorkspaceRuntime<Host, Stores>,
+    workspace: &m::WorkspaceId,
     result: m::WorkspaceResult,
-    durable_answer: bool,
 ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
-    let actors = match runtime
-        .presented_actor_views(&crate::workspace_item_reads::actor_ids(&result))
-        .await
-    {
-        Ok(actors) => actors,
-        Err(error) => return enrichment_failure_result(error, durable_answer).map(reply),
-    };
+    let actors = runtime
+        .presented_actor_views(
+            Some(workspace),
+            fleet_contracts::ActorDisplaySurface::AgentReply,
+            crate::workspace_item_reads::actor_ids(&result),
+        )
+        .await?;
     Ok(m::WorkspaceReply { result, actors })
-}
-
-fn enrichment_failure_result(
-    error: StoreFailure,
-    durable_answer: bool,
-) -> Result<m::WorkspaceResult, ApplyingRequestFailure> {
-    match error {
-        StoreFailure::Unavailable | StoreFailure::AnswerLost | StoreFailure::Corrupt { .. } => {
-            // A committed or replayed answer survives a failed actor lookup.
-            Ok(if durable_answer {
-                m::WorkspaceResult::OutcomeUnknown
-            } else {
-                m::WorkspaceResult::CentralUnavailable
-            })
-        }
-        StoreFailure::AlarmUnpublishable { .. } => Err(error.into()),
-    }
 }
 
 fn unchanged_item(operation: &m::WorkspaceOperation) -> Result<m::ItemRef, StoreFailure> {
@@ -377,25 +383,41 @@ fn unchanged_item(operation: &m::WorkspaceOperation) -> Result<m::ItemRef, Store
 }
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    #[cfg(feature = "test-support")]
     pub async fn request(
         &self,
         caller: &WorkspaceCaller,
         request: m::WorkspaceRequest,
     ) -> Result<m::WorkspaceReply, StoreFailure> {
-        match self.request_with_authority(caller, request).await {
+        // Direct fixture calls consume the answer at this boundary. Production
+        // transports carry the token separately through their actual writer.
+        let reply = self.request_answer(caller, request).await;
+        if let Some(after) = reply.after_reply {
+            self.reply_accepted(after).await;
+        }
+        reply.answer
+    }
+
+    pub async fn request_answer(
+        &self,
+        caller: &WorkspaceCaller,
+        request: m::WorkspaceRequest,
+    ) -> fleet_engine::Answer<Result<m::WorkspaceReply, StoreFailure>> {
+        let result = self.request_with_authority(caller, request).await;
+        result.map(|answer| match answer {
             Ok(reply) => Ok(reply),
             Err(ApplyingRequestFailure::Authority(cause)) => {
                 Ok(ReplyPayload::workspace_authority_refused(cause))
             }
             Err(ApplyingRequestFailure::Store(error)) => Err(error),
-        }
+        })
     }
 
     pub async fn request_with_authority(
         &self,
         caller: &WorkspaceCaller,
         request: m::WorkspaceRequest,
-    ) -> Result<m::WorkspaceReply, ApplyingRequestFailure> {
+    ) -> fleet_engine::Answer<Result<m::WorkspaceReply, ApplyingRequestFailure>> {
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
@@ -403,18 +425,26 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .await;
         // Admission answers for the organization as on main; the due batch that
         // follows checks the stamp once for this event before any unit (P3).
-        let result = execute(self, caller, request).await;
+        let turns = fleet_runtime::ReplyTurns::default();
+        let result = execute(self, caller, request, &turns).await;
         #[cfg(feature = "test-support")]
         self.execution
             .pause_points()
             .reached_central(fleet_runtime::PausePoint::AfterWorkspaceExecute)
             .await;
-        let _ = self.after_event().await;
-        match result {
+        let after_reply = self
+            .prepare_after_reply()
+            .await
+            .map(|work| work.with_turns(turns));
+        let answer = match result {
             Err(ApplyingRequestFailure::Store(
                 StoreFailure::Unavailable | StoreFailure::AnswerLost,
             )) => Ok(reply(m::WorkspaceResult::CentralUnavailable)),
             result => result,
+        };
+        fleet_engine::Answer {
+            answer,
+            after_reply,
         }
     }
 }

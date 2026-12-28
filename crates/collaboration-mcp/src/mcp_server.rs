@@ -3,7 +3,7 @@
 //! Tools call `CollaborationApplication` in process. The conversation tools that open carrier
 //! sessions (create, load, prompt, cancel, create-and-prompt and bounded observation) run the
 //! carrier clients in the Host over the same application.
-use crate::collaboration_api_router::{CallAdmission, CollaborationApiConfig};
+use crate::collaboration_api_router::{CallAdmission, CollaborationApiConfig, ListenerTrust};
 use crate::native_schema_definitions::NativeSchemaDefinitions;
 use crate::tool_call_registry::CallEndedEarly;
 use collaboration_client::{
@@ -51,6 +51,7 @@ mod guarded_release;
 mod interaction_tools;
 mod link_tools;
 mod message_tools;
+mod named_caller;
 mod notice_tools;
 #[cfg(test)]
 #[path = "mcp_server/provider_observation_schema_test.rs"]
@@ -129,6 +130,7 @@ impl ToolSurface {
             tools.extend(session_read_tools::read_tool_catalog());
             tools.extend(session_command_tools::command_tool_catalog());
         }
+        crate::tool_hints::annotate_tools(&mut tools);
         let mut re2_tools = tools.clone();
         collaboration_client::re2_schema_patterns::rewrite_tools_for_re2(&mut re2_tools);
         Self {
@@ -236,8 +238,8 @@ pub(crate) struct CollaborationMcpServer {
     /// Optional Hop 1 per-session bearer token authenticator used to reject
     /// bearerless impersonation of token-bound sessions on coordination/workspace tools.
     mcp_token_authenticator: Option<Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>>,
-    /// True only when this server copy is served on the owner-only local Unix control socket.
-    owner_socket: bool,
+    /// Whom the listener this server copy is served on believes without a credential.
+    trust: ListenerTrust,
 }
 
 impl CollaborationMcpServer {
@@ -245,7 +247,7 @@ impl CollaborationMcpServer {
         config: &CollaborationApiConfig,
         surface: Arc<ToolSurface>,
         tool_calls: crate::tool_call_registry::ToolCallRegistry,
-        owner_socket: bool,
+        trust: ListenerTrust,
     ) -> Self {
         Self {
             surface,
@@ -255,7 +257,7 @@ impl CollaborationMcpServer {
             router_executable_check: Arc::clone(&config.router_executable_check),
             tool_calls,
             mcp_token_authenticator: config.mcp_token_authenticator.clone(),
-            owner_socket,
+            trust,
         }
     }
 
@@ -298,7 +300,7 @@ impl CollaborationMcpServer {
                 tokio_util::sync::CancellationToken::new(),
             ),
             mcp_token_authenticator: None,
-            owner_socket: true,
+            trust: ListenerTrust::OwnerSocket,
         }
     }
 
@@ -436,17 +438,28 @@ fn normalize_schema_or_schema_array(schema: &mut serde_json::Value) {
     }
 }
 
+/// How Antigravity names itself on every HTTP request. The server keeps nothing between
+/// requests, so the `clientInfo` of an earlier initialize is not there when tools are listed.
+const ANTIGRAVITY_USER_AGENT_PREFIX: &[u8] = b"antigravity-client/";
+
+/// Whether the listed schemas must hold only patterns RE2 can read: the address asks for them,
+/// or the client is Antigravity, which cannot read the usual form
+/// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
 fn requests_re2_schema_patterns(
     context: &rmcp::service::RequestContext<rmcp::service::RoleServer>,
 ) -> bool {
     context
         .extensions
         .get::<http::request::Parts>()
-        .and_then(|parts| parts.uri.query())
-        .is_some_and(|query| {
-            query
-                .split('&')
-                .any(|parameter| parameter == "schemaPatterns=re2")
+        .is_some_and(|parts| {
+            parts.uri.query().is_some_and(|query| {
+                query
+                    .split('&')
+                    .any(|parameter| parameter == "schemaPatterns=re2")
+            }) || parts
+                .headers
+                .get(http::header::USER_AGENT)
+                .is_some_and(|agent| agent.as_bytes().starts_with(ANTIGRAVITY_USER_AGENT_PREFIX))
         })
 }
 
@@ -479,23 +492,35 @@ impl ServerHandler for CollaborationMcpServer {
     async fn call_tool(
         &self,
         mut request: CallToolRequestParams,
-        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+        mut context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
-        let authenticated =
+        let verified =
             match caller_auth::resolve_agent_caller(caller_auth::verified_http_caller(&context)) {
-                Ok(authenticated) => authenticated,
+                Ok(verified) => verified,
                 Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
             };
+        let authenticated = named_caller::resolve_named_caller(
+            verified,
+            self.trust,
+            named_caller::caller_argument(self.surface.endpoint, request.name.as_ref()),
+            request.arguments.as_ref(),
+            self.mcp_token_authenticator.as_deref(),
+            context.extensions.get_mut::<http::request::Parts>(),
+        );
         if matches!(self.surface.endpoint, McpEndpoint::Coordination)
             && coordination_approval_tools::is_approval_tool(request.name.as_ref())
-            && let Err(refused) = caller_auth::require_verified_session_caller(&authenticated)
+            && let Err(refused) = caller_auth::require_verified_session_caller(
+                &authenticated,
+                self.mcp_token_authenticator.as_deref(),
+                request.arguments.as_ref(),
+            )
         {
             return Ok(CallToolResponse::Complete(*refused));
         }
         let bearerless_call = match caller_auth::enforce_bound_caller_session_id(
             self.surface.endpoint,
-            self.owner_socket,
+            self.trust.is_owner_socket(),
             request.name.as_ref(),
             &authenticated,
             self.mcp_token_authenticator.as_deref(),

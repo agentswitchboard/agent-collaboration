@@ -27,3 +27,7 @@ and a corrupt timestamp still fails the inventory read.
 
 The registration cases also race Central and provider address writes to the
 same neutral account pin, then verify durability and refusal of invalid UUIDs.
+
+The saved-state cases upgrade populated provider and credential databases
+together, check visibility for all seven registration shapes, and reopen
+both stores after closing managed, legacy and interactive sessions.

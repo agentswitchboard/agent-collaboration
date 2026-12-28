@@ -98,13 +98,13 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status: next,
             ..operation.clone()
         };
-        let mut statements = vec![plan_operation_change(
+        let mut statements = fleet_engine::DueWritePlan::from(vec![plan_operation_change(
             &operation,
             &settled.status,
             result.as_ref(),
             now,
-        )?];
-        statements.extend(self.operation_due(&settled, now)?);
+        )?]);
+        statements.append(self.operation_due(&settled, now)?);
         statements.push(self.audit(
             &settled,
             McpAuditActorKind::System,
@@ -113,7 +113,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             audit,
             now,
         )?);
-        if self.commit(statements, true).await? == Committed::Raced {
+        if self.commit(statements).await? == Committed::Raced {
             return Ok(refused(McpPortalRefusal::AlreadyAmbiguous));
         }
         Ok(McpPortalReply::Settled {
@@ -143,13 +143,13 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status: next,
             ..operation.clone()
         };
-        let mut statements = vec![plan_operation_change(
+        let mut statements = fleet_engine::DueWritePlan::from(vec![plan_operation_change(
             operation,
             &ambiguous.status,
             None,
             now,
-        )?];
-        statements.extend(self.operation_due(&ambiguous, now)?);
+        )?]);
+        statements.append(self.operation_due(&ambiguous, now)?);
         statements.push(self.audit(
             &ambiguous,
             McpAuditActorKind::System,
@@ -158,6 +158,6 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             McpAuditOutcome::Ambiguous,
             now,
         )?);
-        Ok(self.commit(statements, true).await? == Committed::Applied)
+        Ok(self.commit(statements).await? == Committed::Applied)
     }
 }

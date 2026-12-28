@@ -1,6 +1,6 @@
 //! A loopback WebSocket tap in front of Central's machine link (`approvals/DEL-15` V14): a Mac
-//! dials the tap, the tap dials Central with the same path and bearer, and every link frame is
-//! relayed unchanged in both directions while it is recorded. A case reads, on the wire itself,
+//! dials the tap, the tap dials Central with the same path, bearer and vocabulary number, and
+//! every link frame is relayed unchanged in both directions while it is recorded. A case reads, on the wire itself,
 //! which call each correlation carried, what answered it, and how many physical connections and
 //! run registrations the Mac made. WebSocket control frames are answered at each hop; the link's
 //! own heartbeat is a text frame and is relayed like any other.
@@ -12,8 +12,8 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, MacCall, MacCallKind,
-    MacCallReply, TokenRenewalResult, TypedCallResult, decode_text,
+    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, MAC_VOCABULARY_HEADER,
+    MacCall, MacCallKind, MacCallReply, TokenRenewalResult, TypedCallResult, decode_text,
     session_create_rpc::{CreateSessionTarget, ExecuteCreateSession},
 };
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -48,6 +48,9 @@ struct WireFrame {
 pub(in super::super) struct WireLog {
     connections: usize,
     closed: usize,
+    vocabulary_headers_seen: usize,
+    vocabulary_headers_forwarded: usize,
+    vocabulary_headers_dropped: usize,
     close_causes: Vec<String>,
     frames: Vec<WireFrame>,
 }
@@ -83,6 +86,21 @@ impl WireLog {
     /// Physical connections relayed to Central since the tap started.
     pub(in super::super) fn connections(&self) -> usize {
         self.connections
+    }
+
+    /// Relayed connections on which the Mac sent `x-switchboard-mac-vocabulary`.
+    pub(in super::super) fn vocabulary_headers_seen(&self) -> usize {
+        self.vocabulary_headers_seen
+    }
+
+    /// Relayed connections on which `x-switchboard-mac-vocabulary` was forwarded to Central.
+    pub(in super::super) fn vocabulary_headers_forwarded(&self) -> usize {
+        self.vocabulary_headers_forwarded
+    }
+
+    /// Relayed connections on which the tap dropped `x-switchboard-mac-vocabulary`.
+    pub(in super::super) fn vocabulary_headers_dropped(&self) -> usize {
+        self.vocabulary_headers_dropped
     }
 
     /// Relayed connections that have since closed.
@@ -318,14 +336,29 @@ pub(crate) struct WireTap {
 }
 
 impl WireTap {
-    /// Starts relaying to the Central link served at `upstream_origin` (`http://host:port`).
+    /// Starts relaying to the Central link served at `upstream_origin` (`http://host:port`),
+    /// passing on the Mac's vocabulary header by default.
     pub(super) async fn start(upstream_origin: &str) -> Self {
-        Self::start_with_hold(upstream_origin, None).await
+        Self::start_with_options(upstream_origin, None, false).await
+    }
+
+    /// Starts relaying to `upstream_origin` while dropping `x-switchboard-mac-vocabulary`
+    /// so Central sees the connected Mac as a `v0.1.257` Mac (no vocabulary header).
+    pub(super) async fn start_dropping_vocabulary_header(upstream_origin: &str) -> Self {
+        Self::start_with_options(upstream_origin, None, true).await
     }
 
     pub(crate) async fn start_with_hold(
         upstream_origin: &str,
         registration_hold: Option<Arc<RegistrationHold>>,
+    ) -> Self {
+        Self::start_with_options(upstream_origin, registration_hold, false).await
+    }
+
+    async fn start_with_options(
+        upstream_origin: &str,
+        registration_hold: Option<Arc<RegistrationHold>>,
+        drop_vocabulary_header: bool,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -343,6 +376,7 @@ impl WireTap {
             upstream,
             Arc::clone(&log),
             registration_hold,
+            drop_vocabulary_header,
         ));
         Self {
             address,
@@ -392,6 +426,7 @@ async fn accept(
     upstream: String,
     log: Arc<watch::Sender<WireLog>>,
     registration_hold: Option<Arc<RegistrationHold>>,
+    drop_vocabulary_header: bool,
 ) {
     while let Ok((socket, _)) = listener.accept().await {
         tokio::spawn(relay(
@@ -399,20 +434,24 @@ async fn accept(
             upstream.clone(),
             Arc::clone(&log),
             registration_hold.clone(),
+            drop_vocabulary_header,
         ));
     }
 }
 
-/// Completes the Mac's upgrade, dials Central with the same path and bearer, and relays until
-/// either side closes. A refused upstream dial closes the Mac's socket.
+/// Completes the Mac's upgrade, dials Central with the same path, bearer and (unless
+/// `drop_vocabulary_header` is set) vocabulary number, and relays until either side closes.
+/// A refused upstream dial closes the Mac's socket.
 async fn relay(
     socket: TcpStream,
     upstream: String,
     log: Arc<watch::Sender<WireLog>>,
     registration_hold: Option<Arc<RegistrationHold>>,
+    drop_vocabulary_header: bool,
 ) {
     let mut path = None;
     let mut bearer: Option<HeaderValue> = None;
+    let mut vocabulary: Option<HeaderValue> = None;
     #[expect(
         clippy::result_large_err,
         reason = "tungstenite's server handshake callback fixes this signature"
@@ -420,6 +459,7 @@ async fn relay(
     let recorded = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         path = Some(request.uri().path().to_owned());
         bearer = request.headers().get(AUTHORIZATION).cloned();
+        vocabulary = request.headers().get(MAC_VOCABULARY_HEADER).cloned();
         Ok(response)
     };
     let Ok(mut router) = tokio_tungstenite::accept_hdr_async(socket, recorded).await else {
@@ -432,6 +472,14 @@ async fn relay(
     if let Some(bearer) = bearer {
         request.headers_mut().insert(AUTHORIZATION, bearer);
     }
+    let saw_vocabulary = vocabulary.is_some();
+    let forwarded_vocabulary = !drop_vocabulary_header && saw_vocabulary;
+    let dropped_vocabulary = drop_vocabulary_header && saw_vocabulary;
+    if !drop_vocabulary_header && let Some(vocabulary) = vocabulary {
+        request
+            .headers_mut()
+            .insert(MAC_VOCABULARY_HEADER, vocabulary);
+    }
     let Ok((mut central, _)) = tokio_tungstenite::connect_async(request).await else {
         let _ = router.close(None).await;
         return;
@@ -439,6 +487,15 @@ async fn relay(
     let mut connection = 0;
     log.send_modify(|log| {
         log.connections += 1;
+        if saw_vocabulary {
+            log.vocabulary_headers_seen += 1;
+        }
+        if forwarded_vocabulary {
+            log.vocabulary_headers_forwarded += 1;
+        }
+        if dropped_vocabulary {
+            log.vocabulary_headers_dropped += 1;
+        }
         connection = log.connections;
     });
     let cause = loop {

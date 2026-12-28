@@ -341,6 +341,7 @@ where
             SessionState::Detached { .. } | SessionState::Ended { .. } => {
                 return Ok(Err(SessionProofRefusal::SessionEnded));
             }
+            SessionState::Closed { .. } => return Ok(Err(SessionProofRefusal::SessionClosed)),
             SessionState::Active(live) => live,
         };
         if live.attachment.enrollment_id != caller.enrollment_id {
@@ -464,6 +465,8 @@ pub(crate) fn ended_at(at_millis: i64) -> Result<EngineTime, StoreFailure> {
 
 #[path = "session_admission_approval.rs"]
 mod session_admission_approval;
+#[path = "session_close_reopen_service.rs"]
+mod session_close_reopen_service;
 #[path = "session_end_service.rs"]
 mod session_end_service;
 #[path = "session_owner_create.rs"]

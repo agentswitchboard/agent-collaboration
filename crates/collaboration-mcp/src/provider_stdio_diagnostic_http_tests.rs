@@ -214,7 +214,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         assert_eq!(settled["operationId"], PROMPT_OPERATION);
         assert_eq!(
             settled["message"],
-            "approvals are not available on this build"
+            "approvals are not active for this session"
         );
         assert!(settled.get("permissionDenial").is_none());
     } else {

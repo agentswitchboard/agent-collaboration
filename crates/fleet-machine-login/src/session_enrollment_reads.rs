@@ -66,7 +66,13 @@ where
 pub async fn read_session_enrollments_batch<Transaction: CentralTransaction>(
     tx: &mut Transaction,
     pairs: &[(MachineId, EnrollmentId)],
-) -> Result<BTreeMap<(MachineId, EnrollmentId), SessionEnrollmentStatus>, StoreFailure>
+) -> Result<
+    BTreeMap<
+        (MachineId, EnrollmentId),
+        fleet_identity_protocol::DisplayStanding<SessionEnrollmentStatus>,
+    >,
+    StoreFailure,
+>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
     String: Type<Transaction::Database>
@@ -87,36 +93,42 @@ where
         "src/queries/read_session_enrollments_batch.sql",
         requested
     );
-    let rows = query_as::<_, StoredSessionEnrollmentRow>(include_str!(
-        "queries/read_session_enrollments_batch.sql"
-    ))
-    .bind(requested)
-    .fetch_all(tx.executor())
-    .await
-    .map_err(lent_read_failure)?;
+    use sqlx_core::{from_row::FromRow, query::query, row::Row};
+    let rows =
+        query::<Transaction::Database>(include_str!("queries/read_session_enrollments_batch.sql"))
+            .bind(requested)
+            .fetch_all(tx.executor())
+            .await
+            .map_err(lent_read_failure)?;
     let mut results = BTreeMap::new();
     for row in rows {
-        let machine = row
-            .machine_id
-            .as_deref()
-            .and_then(|id| id.parse().ok())
-            .ok_or_else(|| corrupt("login_machines.machine_id"))?;
+        let Some(machine) = row
+            .try_get::<Option<String>, _>("machine_id")
+            .map_err(lent_read_failure)?
+        else {
+            // The left join found no machine. Its requested pair stays unavailable.
+            continue;
+        };
+        let machine = machine
+            .parse()
+            .map_err(|_| corrupt("login_machines.machine_id"))?;
         let enrollment = row
-            .approval_id
-            .clone()
-            .and_then(|id| EnrollmentId::try_from(id).ok())
+            .try_get::<Option<String>, _>("approval_id")
+            .map_err(lent_read_failure)?
+            .and_then(|value| EnrollmentId::try_from(value).ok())
             .ok_or_else(|| corrupt("login_machine_approvals.approval_id"))?;
-        if results
-            .insert((machine, enrollment), row.decode()?)
-            .is_some()
-        {
+        let status = StoredSessionEnrollmentRow::from_row(&row)
+            .map_err(lent_read_failure)
+            .and_then(StoredSessionEnrollmentRow::decode)
+            .map_err(|_| fleet_identity_protocol::UnreadableStanding);
+        if results.insert((machine, enrollment), status).is_some() {
             return Err(corrupt("login_machine_approvals.approval_id"));
         }
     }
     for pair in pairs {
         results
             .entry(pair.clone())
-            .or_insert(SessionEnrollmentStatus::Unavailable);
+            .or_insert(Ok(SessionEnrollmentStatus::Unavailable));
     }
     Ok(results)
 }

@@ -172,7 +172,7 @@ async fn an_old_pending_due_publishes_the_next_mark() {
 }
 
 #[tokio::test]
-async fn six_hundred_due_items_drain_in_capped_batches_thirty_seconds_apart() {
+async fn six_hundred_due_items_drain_in_consecutive_capped_passes() {
     let fixture = Fixture::new().await;
     let runtime = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
@@ -188,15 +188,21 @@ async fn six_hundred_due_items_drain_in_capped_batches_thirty_seconds_apart() {
         .await;
     }
 
-    due_batch_at(&fixture, &runtime, at(start, 5, 0)).await;
-    assert_eq!(fired_in_group(&runtime, group).await, integer(250));
-    assert_eq!(alarm_ms(&runtime), ms(at(start, 5, 30)), "continuation");
-
-    due_batch_at(&fixture, &runtime, at(start, 5, 30)).await;
-    assert_eq!(fired_in_group(&runtime, group).await, integer(500));
-    assert_eq!(alarm_ms(&runtime), ms(at(start, 6, 0)));
-
-    due_batch_at(&fixture, &runtime, at(start, 6, 0)).await;
+    super::engine_event_support::observe_passes(
+        &runtime,
+        3,
+        due_batch_at(&fixture, &runtime, at(start, 5, 0)),
+        async |pass| {
+            let expected = [250, 500, 600][pass - 1];
+            assert_eq!(fired_in_group(&runtime, group).await, integer(expected));
+            assert_eq!(
+                alarm_ms(&runtime),
+                ms(at(start, 10, 0)),
+                "stored fallback throughout the drive"
+            );
+        },
+    )
+    .await;
     assert_eq!(fired_in_group(&runtime, group).await, integer(600));
     assert_eq!(alarm_ms(&runtime), None);
     fixture.host.close().await;
@@ -259,7 +265,7 @@ async fn a_failing_record_publishes_its_next_try_mark() {
     assert_eq!(
         alarm_ms(&runtime),
         ms(at(start, 10, 0)),
-        "next_try_at, not the 10:05:50 floor"
+        "next_try_at, the next five-minute mark"
     );
     fixture.host.close().await;
 }
@@ -295,8 +301,8 @@ async fn a_request_wake_before_the_alarm_moves_it_in_its_own_transaction() {
     assert_eq!(alarm_ms(&runtime), ms(at(start, 30, 0)));
     driver_settled(&fixture, &runtime).await;
     fixture.set_utc(at(start, 1, 10)).await;
-    // The event's own final publication fails, so only the request's
-    // transaction can move the alarm.
+    // Existing cover needs no closing publication. A failure remains armed for
+    // the first independent attempt to replace the stored alarm.
     runtime
         .runtime()
         .statement_host()
@@ -306,6 +312,11 @@ async fn a_request_wake_before_the_alarm_moves_it_in_its_own_transaction() {
 
     assert_eq!(alarm_ms(&runtime), ms(at(start, 20, 0)));
     assert_eq!(
+        runtime.recompute_alarm().await,
+        Err(StoreFailure::Unavailable)
+    );
+    assert_eq!(alarm_ms(&runtime), ms(at(start, 20, 0)));
+    assert_eq!(
         runtime
             .runtime()
             .statement_host()
@@ -313,7 +324,7 @@ async fn a_request_wake_before_the_alarm_moves_it_in_its_own_transaction() {
         Some(SyncTime::from_unix_millis(
             at(start, 1, 10).timestamp_millis()
         )),
-        "the final publication consumed the injected failure"
+        "the independent publication consumed exactly one failure"
     );
     fixture.host.close().await;
 }
@@ -362,12 +373,19 @@ async fn a_failed_final_publication_fails_the_event_and_the_driver_retries_at_th
     fixture
         .advance_to(SyncTime::from_unix_millis(held_now.timestamp_millis()))
         .await;
-    runtime
-        .runtime()
-        .statement_host()
-        .fail_next_alarm_batch(StoreFailure::Unavailable);
 
-    let completion = runtime.after_event().await;
+    let completion = super::engine_event_support::observe_passes(
+        &runtime,
+        1,
+        runtime.after_event(),
+        async |_| {
+            runtime
+                .runtime()
+                .statement_host()
+                .fail_next_alarm_batch(StoreFailure::Unavailable);
+        },
+    )
+    .await;
 
     assert_eq!(
         completion,
@@ -380,7 +398,11 @@ async fn a_failed_final_publication_fails_the_event_and_the_driver_retries_at_th
         vec![text("fired"), integer(1), integer(0)],
         "the batch's own unit committed"
     );
-    assert_eq!(alarm_ms(&runtime), None, "no alarm is fabricated");
+    assert_eq!(
+        alarm_ms(&runtime),
+        ms(at(start, 10, 0)),
+        "the initial fallback survives"
+    );
     assert_eq!(
         runtime
             .runtime()
@@ -472,5 +494,36 @@ async fn an_out_of_band_wake_with_a_null_key_creates_no_dispatch_or_source_attem
     let completion = runtime.after_event().await.unwrap();
     assert_eq!(completion.work.wakes_fired, 0);
     assert!(source_attempt(&runtime, "wake_timer").await.is_empty());
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn failed_replacement_of_a_fired_alarm_precedes_all_units() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    let start = fixture.clock.utc_now();
+    let (item, group) = (probe_id(13190), probe_id(13191));
+    seed_probe(&runtime, item, group, Some(start), "fallback first").await;
+    runtime
+        .runtime()
+        .statement_host()
+        .fail_next_alarm_batch(StoreFailure::Unavailable);
+    let before = runtime.runtime().due_batch_starts();
+    assert_eq!(
+        runtime.after_event().await,
+        Err(AlarmNotPublished {
+            failure: StoreFailure::Unavailable
+        })
+    );
+    assert_eq!(runtime.runtime().due_batch_starts(), before);
+    assert_eq!(
+        probe_facts(&runtime, item, group).await,
+        vec![text("waiting"), integer(0), integer(0)]
+    );
+    runtime.after_event().await.unwrap();
+    assert_eq!(
+        probe_facts(&runtime, item, group).await,
+        vec![text("fired"), integer(1), integer(0)]
+    );
     fixture.host.close().await;
 }

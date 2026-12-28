@@ -3,6 +3,7 @@ mod account_doors;
 mod claude_create_settlement;
 mod claude_managed_doors;
 pub(crate) use claude_managed_doors::{ClaudeManagedBoot, ClaudeWorkerStarter};
+pub(crate) use core::ManagedDoorSaves;
 pub(crate) mod harness_connection;
 pub use core::{
     ConnectionShutdown, HarnessConnection, PromptBusyPolicy, PromptRefusal, PromptSelectionRefusal,
@@ -42,7 +43,9 @@ pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_notice_delivery::provider_approval_notice_delivery::NoticeDeliveryPauses;
 pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::{
-    NoticeCredentials, single_notice_prompt,
+    ApprovalNoticeWakePort, AwakeTierOfferOutcome, ManagedApprovalNoticePort, NoticeCredentials,
+    TerminalPreLoadCheck, WakeSavedStateCheck, WakeSessionLoad, WakeStartMode,
+    single_notice_prompt,
 };
 
 mod central_registration_composition;

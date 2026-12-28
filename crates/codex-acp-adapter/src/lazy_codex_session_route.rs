@@ -29,6 +29,17 @@ pub trait CodexSessionAccess: Send + Sync {
         &self,
         operation: collaboration_protocol::OperationId,
     ) -> collaboration_protocol::ConversationOperationFailure;
+    fn require_open<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<
+                    Output = Result<(), collaboration_protocol::ConversationOperationFailureKind>,
+                > + Send
+                + 'a,
+        >,
+    >;
     fn restore<'a>(
         &'a self,
         session_id: &'a str,
@@ -164,6 +175,22 @@ async fn serve_lazy_codex_sessions(
                                 None => unavailable(id, "Create requires a UUIDv7 operation ID"),
                             };
                             router.output.send(reply).await?;
+                        }
+                        continue;
+                    }
+                    if matches!(method, "session/load" | "session/resume" | "session/prompt")
+                        && let Some(session)=session_id
+                        && let Err(kind)=access.require_open(session).await {
+                        if let Some(id)=id {
+                            use collaboration_protocol::ConversationOperationFailureKind as Kind;
+                            let message=match kind {
+                                Kind::SessionClosed=>"session closed — reopen explicitly before loading or prompting",
+                                Kind::SessionArchived=>"session archived",
+                                _=>"Codex session state unavailable",
+                            };
+                            router.output.send(json!({"jsonrpc":"2.0","id":id,"error":{
+                                "code":-32000,"message":message,"data":{"kind":kind,"stage":"admission","effect":"none","message":message}
+                            }})).await?;
                         }
                         continue;
                     }

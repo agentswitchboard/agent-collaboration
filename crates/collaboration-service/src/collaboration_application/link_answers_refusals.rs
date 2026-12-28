@@ -78,6 +78,10 @@ pub(super) fn mail_refusal(reason: &CentralMailRefusal) -> Wording {
             "Central could not find the recipient session".into(),
             "Check the machineId and sessionId, then try again.",
         ),
+        CentralMailRefusal::RecipientSessionClosed { .. } => (
+            "recipient session closed".into(),
+            "Wait for the session to reopen or choose another recipient.",
+        ),
         CentralMailRefusal::RecipientSessionEnded { .. } => (
             "the recipient session has ended".into(),
             "Use the address of a live session.",

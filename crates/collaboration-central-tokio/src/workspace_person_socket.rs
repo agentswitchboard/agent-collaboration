@@ -151,6 +151,7 @@ async fn serve(
         authority_close: &closed_machine,
         clock: state.host.link_clock(),
         tasks: &state.tasks,
+        reader: central_link_protocol::EgressReader::Person,
         #[cfg(feature = "test-support")]
         pauses: runtime.runtime().pause_points(),
     };
@@ -163,8 +164,9 @@ async fn serve(
                 .await;
         }
     };
-    let mut deferred_tasks: JoinSet<Result<PersonLinkReply, central_storage::StoreFailure>> =
-        JoinSet::new();
+    let mut deferred_tasks: JoinSet<
+        fleet_engine::Answer<Result<PersonLinkReply, central_storage::StoreFailure>>,
+    > = JoinSet::new();
     let mut ticket_feeds = SocketTicketFeeds::new();
     loop {
         let incoming = tokio::select! {
@@ -203,6 +205,7 @@ async fn serve(
                     &writes,
                     &state,
                     &reconnect_requested,
+                    &runtime,
                     outcome,
                 )
                 .await
@@ -234,7 +237,7 @@ async fn serve(
             continue;
         }
         let outcome = runtime.handle_person_link_text(&attachment, &text).await;
-        if let Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) = outcome {
+        if let Ok(PersonLinkReply::OpenTicketAuthority { sync_id, scope }) = outcome.answer {
             let frames = ticket_feeds
                 .open(
                     &state.host.ticket_feed_wakes,
@@ -250,7 +253,16 @@ async fn serve(
             }
             continue;
         }
-        if !send_person_reply(&mut socket, &writes, &state, &reconnect_requested, outcome).await {
+        if !send_person_reply(
+            &mut socket,
+            &writes,
+            &state,
+            &reconnect_requested,
+            &runtime,
+            outcome,
+        )
+        .await
+        {
             deferred_tasks.shutdown().await;
             return;
         }
@@ -270,9 +282,10 @@ async fn send_person_reply(
     writes: &LinkWrites<'_>,
     state: &LinkState,
     reconnect_requested: &CancellationToken,
-    outcome: Result<PersonLinkReply, central_storage::StoreFailure>,
+    runtime: &Arc<Runtime>,
+    outcome: fleet_engine::Answer<Result<PersonLinkReply, central_storage::StoreFailure>>,
 ) -> bool {
-    match outcome {
+    match outcome.answer {
         Ok(PersonLinkReply::Frames(frames)) => {
             for frame in frames {
                 if !writes.send(socket, &frame).await {
@@ -282,6 +295,7 @@ async fn send_person_reply(
                     return false;
                 }
             }
+            state.host.after_write(runtime, outcome.after_reply);
             true
         }
         Ok(PersonLinkReply::Reconnect) => {

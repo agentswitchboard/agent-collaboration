@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE session_credentials\nSET desired_state = ?, closed_at_ms = ?, updated_at = MAX(updated_at, ?)\nWHERE central_session_id = ? AND attachment_generation = ? AND desired_state != 'archived'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "3ad96d2f80b2afeacf8991f8fa30646284f22b74c822fa6af308249aced3b307"
+}

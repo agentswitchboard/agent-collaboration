@@ -72,6 +72,9 @@ impl AcpSessionRegistry {
         &mut self,
         session: AcpSessionBinding,
     ) -> Result<(), (SessionRegistryError, Box<AcpSessionBinding>)> {
+        if session.is_retired() {
+            return Err((SessionRegistryError::NotLoaded, Box::new(session)));
+        }
         let id = session.session_id().to_owned();
         if matches!(self.sessions.get(&id), Some(SessionSlot::Busy(_))) {
             return Err((SessionRegistryError::Busy, Box::new(session)));
@@ -83,6 +86,11 @@ impl AcpSessionRegistry {
             .insert(id, SessionSlot::Ready(Box::new(session)));
         Ok(())
     }
+    pub(crate) fn release_retired_bindings(&mut self) {
+        self.sessions
+            .retain(|_, slot| !matches!(slot, SessionSlot::Ready(binding) if binding.is_retired()));
+    }
+
     pub fn begin_prompt(
         &mut self,
         catalog: &mut AcpSchemaCatalog,
@@ -171,7 +179,7 @@ impl AcpSessionRegistry {
             .sessions
             .insert(session_id.to_owned(), SessionSlot::Loading);
         Ok(match previous {
-            Some(SessionSlot::Ready(session)) => Some(*session),
+            Some(SessionSlot::Ready(session)) if !session.is_retired() => Some(*session),
             _ => None,
         })
     }
@@ -195,9 +203,12 @@ impl AcpSessionRegistry {
                 }
                 self.sessions.insert(
                     id,
-                    completed.binding.map_or(SessionSlot::Detached, |session| {
-                        SessionSlot::Ready(Box::new(session))
-                    }),
+                    completed
+                        .binding
+                        .filter(|session| !session.is_retired())
+                        .map_or(SessionSlot::Detached, |session| {
+                            SessionSlot::Ready(Box::new(session))
+                        }),
                 );
                 if let Some(terminal) = completed.terminal {
                     self.output

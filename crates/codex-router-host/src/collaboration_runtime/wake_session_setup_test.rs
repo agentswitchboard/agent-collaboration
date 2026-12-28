@@ -28,6 +28,7 @@ async fn enroll_wake_mac(
 
 fn provider_session(root: &Path, target: SessionRef, clock: &ManualClock) -> ProviderSessionRecord {
     ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         working_directory: root.display().to_string().try_into().unwrap(),
         requested_policy: ProviderRequestedPolicy {

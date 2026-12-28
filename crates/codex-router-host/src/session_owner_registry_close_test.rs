@@ -12,8 +12,6 @@ async fn refused_before_enqueue(failure: TransportRefusal, running: bool) {
             fixture.store.clone(),
         )),
         fixture.clock.clone(),
-        NonZeroUsize::new(4).expect("mailbox capacity"),
-        NonZeroUsize::new(4).expect("completion capacity"),
     );
     let SessionRegistration { session, launch } =
         registry.get_or_insert(target.clone(), connection());

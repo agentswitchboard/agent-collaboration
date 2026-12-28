@@ -100,6 +100,7 @@ async fn waiting(
         .waiting_prompts(key)
         .await
         .expect("waiting")
+        .entries
         .into_iter()
         .map(|entry| (entry.request_id.to_string(), entry.version, entry.state))
         .collect()
@@ -347,7 +348,7 @@ async fn a_restart_pauses_every_waiting_prompt_once_and_a_claimed_one_never_retu
     // D35/R70: each paused entry still carries the authority it was admitted under, from the
     // index and from the events alone, so the check at effect can run after the restart.
     for entries in [
-        store.waiting_prompts(&key).await.expect("waiting"),
+        store.waiting_prompts(&key).await.expect("waiting").entries,
         store
             .rebuild_waiting_prompts_from_log(&key)
             .await

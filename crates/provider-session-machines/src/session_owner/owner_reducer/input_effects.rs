@@ -684,6 +684,7 @@ impl OwnerTransition {
         observed: Option<TurnOutcome>,
         idle: bool,
     ) -> OwnerResult {
+        let cancel_requested = self.next.turn() == (SessionTurn::Cancelling { turn: input.turn });
         let effects = self.cell_move(SessionCellEvent::TurnEnded {
             turn: input.turn,
             outcome,
@@ -696,6 +697,7 @@ impl OwnerTransition {
                 turn: input.turn,
                 input: input.input.clone(),
                 outcome: observed.clone(),
+                cancel_requested,
                 observed_at_ms: self.observed_at_ms,
             });
             self.effects

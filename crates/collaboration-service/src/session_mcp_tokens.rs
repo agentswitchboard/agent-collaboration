@@ -203,7 +203,17 @@ enum TokenEntry {
         session: SessionRef,
         stdio_token_file: Option<PathBuf>,
         managed_token_file: Option<PathBuf>,
+        holder: TokenHolder,
     },
+}
+
+/// Whose token a bound entry is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TokenHolder {
+    /// A session the Router launched or loaded, whose MCP client sends the token.
+    RouterLaunched,
+    /// A chat its owner opened, whose token only the command line reads from its file.
+    InteractiveChat,
 }
 
 impl TokenEntry {
@@ -221,6 +231,7 @@ impl TokenEntry {
                 session,
                 stdio_token_file,
                 managed_token_file,
+                ..
             } => {
                 unlink_if_present(stdio_token_file);
                 if let Some(path) = managed_token_file
@@ -243,6 +254,8 @@ struct RegistryState {
     /// Admitted interactive sessions: bearerless calls naming them are refused whether or
     /// not a token is bound. Revoking tokens never lifts this.
     bearer_required: HashSet<SessionRef>,
+    /// Interactive chats whose admission is complete: MCP calls on this Mac may name them.
+    admitted_chats: AdmittedChats,
     /// Bearerless calls in flight, by the session ID each names; an entry is removed when
     /// its count reaches zero.
     bearerless_calls: HashMap<collaboration_protocol::SessionId, usize>,
@@ -257,6 +270,7 @@ impl RegistryState {
         session: SessionRef,
         stdio_token_file: Option<PathBuf>,
         managed_token_file: Option<PathBuf>,
+        holder: TokenHolder,
     ) {
         let prior = self.bound_by_session.insert(session.clone(), digest);
         self.by_digest.insert(
@@ -265,6 +279,7 @@ impl RegistryState {
                 session,
                 stdio_token_file,
                 managed_token_file,
+                holder,
             },
         );
         if let Some(prior) = prior {
@@ -425,6 +440,7 @@ impl SessionMcpTokenRegistry {
             session.clone(),
             stdio_token_file,
             managed_token_file,
+            TokenHolder::RouterLaunched,
         );
         settlement.send_replace(PendingSettlement::Bound(session));
         Some(SessionMcpTokenLease(digest))
@@ -454,6 +470,7 @@ impl SessionMcpTokenRegistry {
                 session.clone(),
                 stdio_token_file.clone(),
                 managed_token_file,
+                TokenHolder::RouterLaunched,
             );
         }
         Ok(BoundSessionMcpToken {
@@ -486,18 +503,22 @@ impl SessionMcpTokenRegistry {
     }
 
     /// Revokes the active `Bound` token for `session` and removes its ephemeral files.
-    pub fn revoke_session(&self, session: &SessionRef) {
+    pub fn revoke_session(&self, session: &SessionRef) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(digest) = state.bound_by_session.remove(session) {
-            state.revoke_digest(&digest);
-        }
+        let Some(digest) = state.bound_by_session.remove(session) else {
+            return false;
+        };
+        state.revoke_digest(&digest);
+        true
     }
 
-    /// Revokes every pending and bound token and removes all associated `0600` token files.
+    /// Revokes every pending and bound token, removes all associated `0600` token files and
+    /// stops believing any admitted chat: the Host calls this when it stops.
     pub fn revoke_all(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.pending_by_handle.clear();
         state.bound_by_session.clear();
+        state.admitted_chats.clear();
         for entry in std::mem::take(&mut state.by_digest).into_values() {
             entry.revoke(&state);
         }
@@ -586,6 +607,23 @@ impl SessionMcpTokenAuthenticator for SessionMcpTokenRegistry {
     ) -> Result<BearerlessSessionCall, BearerRequired> {
         self.begin_bearerless_session_call(session_id)
     }
+
+    fn admitted_interactive_session(
+        &self,
+        session_id: &collaboration_protocol::SessionId,
+    ) -> Option<SessionRef> {
+        admitted_chat(
+            &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+            session_id,
+        )
+    }
+
+    fn is_router_launched(&self, session_id: &collaboration_protocol::SessionId) -> bool {
+        is_router_launched(
+            &self.state.lock().unwrap_or_else(PoisonError::into_inner),
+            session_id,
+        )
+    }
 }
 
 impl SessionTokenAtCreation for SessionMcpTokenRegistry {
@@ -649,6 +687,10 @@ use token_files::{
 mod persistent_tokens;
 use persistent_tokens::requires_bearer;
 pub use persistent_tokens::{PersistentTokenError, PersistentTokenIssue};
+
+#[path = "session_mcp_admitted_chats.rs"]
+mod admitted_chats;
+use admitted_chats::{AdmittedChats, admitted_chat, is_router_launched};
 
 #[cfg(test)]
 #[path = "session_mcp_tokens_test.rs"]

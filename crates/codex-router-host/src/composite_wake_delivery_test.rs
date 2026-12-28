@@ -4,6 +4,7 @@
 
 use super::*;
 use std::sync::Mutex;
+use switchboard_message_custody::recipient_sessions::{RecipientSessionAnswer, SavedDeliveryRead};
 
 use router_clock::RuntimeClock;
 
@@ -45,8 +46,65 @@ fn tier(asked: &Log, name: &'static str, answer: WakeTierOutcome) -> Arc<dyn Wak
     })
 }
 
+pub(crate) fn unrestricted_directory() -> Arc<dyn RecipientSessionDirectory> {
+    Arc::new(SavedState(SavedDelivery::Unrestricted))
+}
+
+struct SavedState(SavedDelivery);
+impl RecipientSessionDirectory for SavedState {
+    fn query_recipient_session<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'a>> {
+        panic!("a wake needs no harness inventory scan");
+    }
+    fn saved_delivery<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+        _: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        Box::pin(std::future::ready(self.0))
+    }
+}
+
+#[tokio::test]
+async fn closed_or_unreadable_sessions_never_reach_a_wake_writer() {
+    for guarded in [true, false] {
+        for (state, expected) in [
+            (
+                SavedDelivery::Closed,
+                WakeHandoverOutcome::Refused(MessageRefusal::SessionClosed),
+            ),
+            (SavedDelivery::Unavailable, WakeHandoverOutcome::Deferred),
+        ] {
+            let log = Log::default();
+            let port = CompositeWakeDeliveryPort::new(
+                MACHINE.parse().unwrap(),
+                Arc::new(ScriptedProof::Issued(GENERATION)),
+                Arc::new(SavedState(state)),
+                WakeDeliveryTiers {
+                    managed_acp: Some(tier(&log, "acp", ACCEPTED)),
+                    codex_app_server: tier(&log, "codex", ACCEPTED),
+                    claude_peer: tier(&log, "claude", ACCEPTED),
+                },
+            );
+            assert_eq!(
+                port.deliver_wake(wake_request(MessageDelivery::Auto, guarded))
+                    .await,
+                Ok(expected)
+            );
+            assert!(asked(&log).is_empty());
+        }
+    }
+}
+
 fn composite(proof: ScriptedProof, tiers: WakeDeliveryTiers) -> CompositeWakeDeliveryPort {
-    CompositeWakeDeliveryPort::new(MACHINE.parse().expect("machine"), Arc::new(proof), tiers)
+    CompositeWakeDeliveryPort::new(
+        MACHINE.parse().expect("machine"),
+        Arc::new(proof),
+        unrestricted_directory(),
+        tiers,
+    )
 }
 
 fn asked(log: &Log) -> Vec<&'static str> {

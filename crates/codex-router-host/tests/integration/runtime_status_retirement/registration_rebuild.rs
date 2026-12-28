@@ -59,8 +59,9 @@ use super::{
 mod status_probe;
 
 use self::status_probe::{
-    RegistrationTransport, ScriptedDiscovery, collect_status, discovered_address,
-    exercise_failed_metadata_read, exercise_refusal_through_renewal, run_loopback,
+    RegistrationTransport, ScriptedDiscovery, answer_closed_session_lookup, collect_status,
+    discovered_address, exercise_failed_metadata_read, exercise_refusal_through_renewal,
+    run_loopback,
 };
 
 const ORGANIZATION: &str = "01890f2e-7b4c-7cc0-98c4-000000000090";
@@ -222,6 +223,7 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         assert_ne!(retried.correlation, first.correlation);
         send_registered(&mut first_socket, &retried).await?;
         expect_announcements(&mut first_socket).await?;
+        answer_closed_session_lookup(&mut first_socket).await?;
         status
             .wait_for(|status| status.status == MessageSystemStatus::Connected)
             .await?;
@@ -279,6 +281,7 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         assert_operator_status(&paths, MessageSystemStatus::Registering).await?;
         send_registered(&mut replacement_socket, &replacement).await?;
         expect_announcements(&mut replacement_socket).await?;
+        answer_closed_session_lookup(&mut replacement_socket).await?;
         status
             .wait_for(|status| status.status == MessageSystemStatus::Connected)
             .await?;

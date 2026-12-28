@@ -14,7 +14,7 @@ use switchboard_machine_enrollment::{
     DiscoveryAnswer, EnrollmentKey, SignInFailure, decode_discovery,
 };
 
-use central_link_protocol::{DataFrame, LinkFrame};
+use central_link_protocol::{CentralCall, DataFrame, LinkFrame};
 use codex_router_host::{
     HostCoordinationPaths, MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
@@ -33,7 +33,7 @@ use tokio::{
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
-use super::{Registration, TestResult, assert_operator_observation, read_frame};
+use super::{ORGANIZATION, Registration, TestResult, assert_operator_observation, read_frame};
 
 mod renewal_read;
 
@@ -223,6 +223,35 @@ pub(super) async fn exercise_refusal_through_renewal(
     )
     .await?;
     Ok(())
+}
+
+pub(super) async fn answer_closed_session_lookup(
+    socket: &mut WebSocketStream<TcpStream>,
+) -> TestResult {
+    let LinkFrame::Data(DataFrame::CallCentral {
+        correlation_id,
+        request,
+    }) = read_frame(socket).await?
+    else {
+        return Err("expected session reconciliation after registration".into());
+    };
+    let CentralCall::ListClosedMachineSessions(request) = *request else {
+        return Err("expected the registered link to list closed sessions".into());
+    };
+    assert_eq!(request.target.as_str(), ORGANIZATION);
+    assert!(request.body.after_closed_at.is_none());
+    assert!(request.body.after_session_id.is_none());
+    send_json(
+        socket,
+        serde_json::json!({
+            "kind": "centralCallReply",
+            "correlationId": correlation_id,
+            "result": { "kind": "answered", "reply": { "call": "listClosedMachineSessions",
+                "envelope": { "target": request.target, "body": { "sessions": [], "next": null } }
+            }}
+        }),
+    )
+    .await
 }
 
 async fn send_json(

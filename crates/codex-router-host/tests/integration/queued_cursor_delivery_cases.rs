@@ -23,6 +23,7 @@ async fn cursor_auto_queues_a_prepared_push_with_exact_line_and_push_id() {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned()).expect("cwd"),

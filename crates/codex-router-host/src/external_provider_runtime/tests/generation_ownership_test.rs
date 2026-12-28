@@ -111,7 +111,7 @@ async fn hub_runtime_with_launch(
 /// second reaches the connection while the first's actor exists and is
 /// refused LocalBusy. The first still activates: it returns Ok and the hub
 /// shows Idle. Then a third, refused attempt doesn't stop the close that
-/// follows from publishing Closed.
+/// follows from publishing Unloaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_competing_load_leaves_the_admitted_run_alone() {
     // Arrange: a load of a session the agent knows, held before activation.
@@ -140,7 +140,7 @@ async fn a_refused_competing_load_leaves_the_admitted_run_alone() {
     let _go = activation_release.send(());
     let first = first.await.expect("first load task");
     // Checked here, so a refused attempt that ended the admitted run fails
-    // at once rather than leaving the close below without its Closed.
+    // at once rather than leaving the close below without its Unloaded event.
     assert!(
         matches!(
             competing,
@@ -164,7 +164,7 @@ async fn a_refused_competing_load_leaves_the_admitted_run_alone() {
     // The other session can activate through its own publication inbox.
     let flushed = runtime.create_session(cwd).await;
     let state_after_close =
-        wait_for_hub_state(&fixture, "reactive-session-1", SessionState::Closed).await;
+        wait_for_hub_state(&fixture, "reactive-session-1", SessionState::Unloaded).await;
     let loads = recorded_requests(&fixture.receipt, "session/load");
     runtime.shutdown().await;
 
@@ -193,8 +193,8 @@ async fn a_refused_competing_load_leaves_the_admitted_run_alone() {
     assert!(closed.is_ok(), "the session closes: {closed:?}");
     assert!(flushed.is_ok(), "the flushing session started: {flushed:?}");
     assert!(
-        matches!(state_after_close, Ok(SessionState::Closed)),
-        "the close published Closed: {state_after_close:?}"
+        matches!(state_after_close, Ok(SessionState::Unloaded)),
+        "the close published Unloaded: {state_after_close:?}"
     );
     assert_eq!(loads, 1, "only the admitted load reached the agent");
 }
@@ -236,7 +236,7 @@ async fn wait_for_hub_state(
 /// Oracle: the Reviewer's G1 follow-up. A session is loaded and active; a
 /// create whose session/new answers that same identity is rejected as a
 /// duplicate. The rejected create opens no run, so the loaded run's close
-/// still publishes Closed.
+/// still publishes Unloaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rejected_duplicate_create_leaves_the_live_run_alone() {
     // Arrange: reactive-session-2 loaded; the fixture's next session/new
@@ -266,7 +266,7 @@ async fn a_rejected_duplicate_create_leaves_the_live_run_alone() {
         .load_session("reactive-session-7".to_owned(), cwd)
         .await;
     let state_after_close =
-        wait_for_hub_state(&fixture, "reactive-session-2", SessionState::Closed).await;
+        wait_for_hub_state(&fixture, "reactive-session-2", SessionState::Unloaded).await;
     let mode_writes = recorded_requests(&fixture.receipt, "session/set_config_option");
     runtime.shutdown().await;
 
@@ -283,8 +283,8 @@ async fn a_rejected_duplicate_create_leaves_the_live_run_alone() {
     );
     assert!(flushed.is_ok(), "{flushed:?}");
     assert!(
-        matches!(state_after_close, Ok(SessionState::Closed)),
-        "the loaded run's close published Closed: {state_after_close:?}"
+        matches!(state_after_close, Ok(SessionState::Unloaded)),
+        "the loaded run's close published Unloaded: {state_after_close:?}"
     );
 }
 

@@ -48,7 +48,7 @@ fn rotation_reads_an_unchanged_generation_before_retrying_the_same_replace() {
 }
 
 #[test]
-fn rotation_uses_the_reserved_second_to_read_before_reporting_unknown() {
+fn rotation_retries_a_timed_out_read_before_writing_again() {
     let fixture = Fixture::new();
     fixture.store.0.hold_write.store(true, SeqCst);
     let mut lease = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
@@ -60,18 +60,154 @@ fn rotation_uses_the_reserved_second_to_read_before_reporting_unknown() {
     assert_eq!(fixture.store.0.read_calls.load(SeqCst), 2);
 
     fixture.advance(1);
-    assert_eq!(
-        poll_once(lease.as_mut()),
-        Poll::Ready(Err(LeaseUnavailable::Store(
-            CredentialStoreError::OutcomeNotKnown
-        )))
-    );
+    assert!(poll_once(lease.as_mut()).is_pending());
     assert_eq!(fixture.store.0.replace_calls.load(SeqCst), 1);
     assert_eq!(fixture.store.0.marker_calls.load(SeqCst), 0);
     assert_eq!(
         fixture.store.snapshot(),
         StoredEnrollment::Active(binding(1, 0))
     );
+    fixture.store.0.hold_write.store(false, SeqCst);
+    fixture.store.0.hold_read.store(false, SeqCst);
+    fixture.advance(1);
+    assert!(poll_once(lease.as_mut()).is_pending());
+    assert_eq!(fixture.store.0.read_calls.load(SeqCst), 3);
+    assert_eq!(fixture.store.0.replace_calls.load(SeqCst), 1);
+    fixture.advance(2);
+    expect_lease(poll_once(lease.as_mut()), 2, 1);
+    assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
+}
+
+#[test]
+fn a_locked_store_recovers_after_a_minute_without_a_second_refresh() {
+    let fixture = Fixture::with_grant_lifetime(std::time::Duration::from_secs(120));
+    let store = &fixture.store.0;
+    store.hold_write.store(true, SeqCst);
+    let mut lease = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
+    for (attempt, pause) in (1..).zip([1, 2, 4, 8, 16, 5]) {
+        assert!(poll_once(lease.as_mut()).is_pending());
+        assert_eq!(store.replace_calls.load(SeqCst), attempt);
+        fixture.advance(4);
+        assert!(poll_once(lease.as_mut()).is_pending());
+        assert_eq!(store.read_calls.load(SeqCst), attempt + 1);
+        fixture.advance(pause);
+    }
+    // At 60 seconds there are 25 seconds left in the capped pause.
+    store.hold_write.store(false, SeqCst);
+    assert!(poll_once(lease.as_mut()).is_pending());
+    fixture.advance(25);
+    expect_lease(poll_once(lease.as_mut()), 2, 1);
+    assert_eq!(store.replace_calls.load(SeqCst), 7);
+    assert_eq!(
+        fixture.store.snapshot(),
+        StoredEnrollment::Active(binding(2, 1))
+    );
+    assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
+}
+
+#[test]
+fn a_minute_of_failed_reads_after_write_timeout_recovers_both_commit_outcomes() {
+    for landed in [true, false] {
+        let fixture = Fixture::with_grant_lifetime(std::time::Duration::from_secs(120));
+        let store = &fixture.store.0;
+        if landed {
+            store.hold_write_ack_generation.store(2, SeqCst);
+        } else {
+            store.hold_write.store(true, SeqCst);
+        }
+        let mut lease = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
+        assert!(poll_once(lease.as_mut()).is_pending());
+        store.fail_read.store(true, SeqCst);
+        fixture.advance(4);
+        for (reads, delay) in (2..).zip([1, 2, 4, 8, 16, 29]) {
+            assert!(poll_once(lease.as_mut()).is_pending());
+            assert_eq!(store.read_calls.load(SeqCst), reads);
+            assert_eq!(store.replace_calls.load(SeqCst), 1);
+            fixture.advance(delay);
+        }
+        assert!(poll_once(lease.as_mut()).is_pending());
+        store.fail_read.store(false, SeqCst);
+        store.hold_write.store(false, SeqCst);
+        store.hold_write_ack_generation.store(0, SeqCst);
+        fixture.advance(1);
+        if !landed {
+            assert!(poll_once(lease.as_mut()).is_pending());
+            assert_eq!(store.read_calls.load(SeqCst), 8);
+            assert_eq!(store.replace_calls.load(SeqCst), 1);
+            fixture.advance(30);
+        }
+        expect_lease(poll_once(lease.as_mut()), 2, 1);
+        assert_eq!(store.replace_calls.load(SeqCst), if landed { 1 } else { 2 });
+        assert_eq!(
+            fixture.store.snapshot(),
+            StoredEnrollment::Active(binding(2, 1))
+        );
+        assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
+    }
+}
+
+#[test]
+fn a_second_caller_resumes_the_pending_save_after_the_first_caller_drops() {
+    let fixture = Fixture::new();
+    fixture.store.0.fail_write.store(true, SeqCst);
+    {
+        let mut first = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
+        assert!(poll_once(first.as_mut()).is_pending());
+        assert_eq!(fixture.store.0.replace_calls.load(SeqCst), 1);
+    }
+    fixture.advance(6);
+    fixture.store.0.fail_write.store(false, SeqCst);
+    let key = binding(1, 0).key();
+    let mut second = std::pin::pin!(fixture.owner.lease_for(&key, AccessRequest::Usable));
+    expect_lease(poll_once(second.as_mut()), 2, 1);
+    assert_eq!(
+        fixture.store.snapshot(),
+        StoredEnrollment::Active(binding(2, 1))
+    );
+    assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
+}
+
+#[test]
+fn a_replacement_enrollment_wins_during_rotation_backoff() {
+    let fixture = Fixture::new();
+    let key = binding(1, 0).key();
+    fixture.store.0.fail_write.store(true, SeqCst);
+    let mut lease = std::pin::pin!(fixture.owner.lease_for(&key, AccessRequest::Usable));
+    assert!(poll_once(lease.as_mut()).is_pending());
+    let mut successor = binding(2, 7);
+    successor.credential.enrollment_id = "019a0000-0000-7000-8000-000000000008".parse().unwrap();
+    let saved = StoredEnrollment::Active(successor);
+    assert_eq!(
+        fixture.store.write(generation(1), saved.clone()),
+        ConditionalWrite::Applied
+    );
+    fixture.store.0.fail_write.store(false, SeqCst);
+    fixture.advance(1);
+    assert_eq!(
+        poll_once(lease.as_mut()),
+        Poll::Ready(Err(LeaseUnavailable::DifferentEnrollment))
+    );
+    assert_eq!(fixture.store.snapshot(), saved);
+    assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
+}
+
+#[test]
+fn a_lock_timeout_backs_off_without_submitting_a_write() {
+    let fixture = Fixture::new();
+    fixture.server.block.store(true, SeqCst);
+    let mut lease = std::pin::pin!(fixture.owner.lease(AccessRequest::Usable));
+    assert!(poll_once(lease.as_mut()).is_pending());
+    let guard = fixture.owner.state.try_lock().expect("hold admission");
+    fixture.server.block.store(false, SeqCst);
+    assert!(poll_once(lease.as_mut()).is_pending());
+    fixture.advance(4);
+    assert!(poll_once(lease.as_mut()).is_pending());
+    drop(guard);
+    assert!(poll_once(lease.as_mut()).is_pending());
+    assert_eq!(fixture.store.0.replace_calls.load(SeqCst), 0);
+    fixture.advance(1);
+    expect_lease(poll_once(lease.as_mut()), 2, 1);
+    assert_eq!(fixture.server.sent(), vec![refresh_secret(0)]);
 }
 
 #[test]

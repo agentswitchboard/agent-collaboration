@@ -139,11 +139,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             connector: Box::new(row.view.clone()),
         };
         self.stage_person_answer(&answer)?;
-        if self
-            .commit(vec![plan_insert_connector(&row)?], false)
-            .await?
-            == Committed::Raced
-        {
+        if self.commit(vec![plan_insert_connector(&row)?]).await? == Committed::Raced {
             return Ok(refused(McpPersonRefusal::Conflict));
         }
         Ok(answer)
@@ -223,7 +219,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             }),
         };
         self.stage_person_answer(&answer)?;
-        if self.commit(vec![statement], false).await? == Committed::Raced {
+        if self.commit(vec![statement]).await? == Committed::Raced {
             return Ok(refused(McpPersonRefusal::StaleRevision));
         }
         Ok(answer)
@@ -385,11 +381,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             },
         };
         self.stage_person_answer(&answer)?;
-        if self
-            .commit(vec![advance, prune, redeem, statement], false)
-            .await?
-            == Committed::Raced
-        {
+        if self.commit(vec![advance, prune, redeem, statement]).await? == Committed::Raced {
             if grant_redeemed(self.host, &proof).await?
                 || grant_covered_by_prune_watermark(self.host, &proof).await?
             {
@@ -425,7 +417,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         };
         self.stage_person_answer(&answer)?;
         if self
-            .commit(vec![plan_access_change(&row, &status, None, now)?], false)
+            .commit(vec![plan_access_change(&row, &status, None, now)?])
             .await?
             == Committed::Raced
         {
@@ -487,10 +479,12 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 pinned_hosts,
             };
             if self
-                .commit(
-                    vec![plan_access_change(&row, &status, Some(metadata), now)?],
-                    false,
-                )
+                .commit(vec![plan_access_change(
+                    &row,
+                    &status,
+                    Some(metadata),
+                    now,
+                )?])
                 .await?
                 == Committed::Raced
             {
@@ -535,7 +529,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             return Ok(stale);
         };
         if self
-            .commit(vec![plan_access_change(&row, &status, None, now)?], false)
+            .commit(vec![plan_access_change(&row, &status, None, now)?])
             .await?
             == Committed::Raced
         {
@@ -556,10 +550,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         now: Timestamp,
     ) -> Result<McpPortalReply, StoreFailure> {
         if self
-            .commit(
-                vec![plan_credential_health(account, generation, state, now)?],
-                false,
-            )
+            .commit(vec![plan_credential_health(
+                account, generation, state, now,
+            )?])
             .await?
             == Committed::Raced
         {

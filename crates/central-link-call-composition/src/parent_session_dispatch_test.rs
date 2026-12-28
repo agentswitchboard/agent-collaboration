@@ -26,6 +26,7 @@ async fn a_parent_call_whose_attachment_lapsed_is_refused_as_lapsed() {
         },
         session: "019ac19f-aa00-7000-8000-00000000a1a0".parse().unwrap(),
         secret: SessionSecret::from_bytes(&[7; 32]),
+        vocabulary: central_link_protocol::MacVocabulary::CURRENT,
         operation: ParentApprovalOperation::List(ListApprovalsForSessionRequest { cursor: None }),
     };
 
@@ -70,6 +71,7 @@ async fn a_parent_call_whose_session_proof_is_not_accepted_is_refused() {
         },
         session: "019ac19f-aa00-7000-8000-00000000a1a1".parse().unwrap(),
         secret: SessionSecret::from_bytes(&[8; 32]),
+        vocabulary: central_link_protocol::MacVocabulary::CURRENT,
         operation: ParentApprovalOperation::List(ListApprovalsForSessionRequest { cursor: None }),
     };
 

@@ -47,6 +47,11 @@ async fn tokio_schedule_lost_start_reply_recovers_same_attempt() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tokio_schedule_mark_reached_late_starts_once_its_mac_is_back() -> Result<()> {
+    super::run(async |fixture| a_mark_reached_late_starts_once_its_mac_is_back(fixture).await).await
+}
+
+#[tokio::test]
 async fn tokio_schedule_full_capacity_retries_at_the_next_grid_mark() -> Result<()> {
     super::run(async |fixture| capacity_refusal_retries_on_next_mark(fixture).await).await
 }

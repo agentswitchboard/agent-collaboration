@@ -95,8 +95,8 @@ impl MessageSystem {
         Self {
             close,
             interpreter,
+            central_calls: central_calls.with_inbox(front.clone()),
             front,
-            central_calls,
             status,
         }
     }

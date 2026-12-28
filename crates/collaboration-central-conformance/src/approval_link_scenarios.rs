@@ -60,6 +60,13 @@ pub trait ApprovalLinkFixture {
     fn advance(&self, seconds: u64) -> impl Future<Output = Result<()>>;
     fn refresh(&self) -> impl Future<Output = Result<String>>;
     fn observe_due_alarm(&self) -> impl Future<Output = Result<()>>;
+    /// Hold each pass at the same injected time, after commits but before
+    /// the owner's next discovery or final publication.
+    fn observe_approval_passes(
+        &self,
+        seconds: u64,
+        inspect: impl AsyncFnMut(usize) -> Result<()>,
+    ) -> impl Future<Output = Result<()>>;
     fn fail_next_applying_write(&self) -> impl Future<Output = Result<()>>;
     fn arm_notice_recovery(&self) -> impl Future<Output = Result<()>>;
     fn await_notice_recovery(&self) -> impl Future<Output = Result<()>>;

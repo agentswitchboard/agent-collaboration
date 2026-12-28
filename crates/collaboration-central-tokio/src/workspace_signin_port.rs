@@ -15,54 +15,58 @@ impl OrganizationSignInPort for TokioWorkspaceHost {
     async fn provision(
         &self,
         request: &ProvisionOrganization,
-    ) -> Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure> {
-        self.central(&request.organization_id)
-            .await
-            .map_err(|_| fleet_contracts::ProvisionFailure::Unavailable)?
-            .provision(request)
-            .await
+    ) -> fleet_engine::Answer<Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure>>
+    {
+        match self.central(&request.organization_id).await {
+            Ok(runtime) => runtime.provision(request).await,
+            Err(_) => {
+                fleet_engine::Answer::plain(Err(fleet_contracts::ProvisionFailure::Unavailable))
+            }
+        }
     }
 
     async fn digest(
         &self,
         request: &ReadOrganizationStatementDigest,
-    ) -> Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure> {
-        self.central(&request.organization_id)
-            .await
-            .map_err(|_| fleet_contracts::DigestFailure::Unavailable)?
-            .digest(request)
-            .await
+    ) -> fleet_engine::Answer<
+        Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure>,
+    > {
+        match self.central(&request.organization_id).await {
+            Ok(runtime) => runtime.digest(request).await,
+            Err(_) => fleet_engine::Answer::plain(Err(fleet_contracts::DigestFailure::Unavailable)),
+        }
     }
 
     async fn revision(
         &self,
         request: &AuthorizationRevision,
-    ) -> Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure> {
-        self.central(request.organization_id())
-            .await
-            .map_err(|_| AuthorizationRevisionFailure::Unavailable)?
-            .revision(request)
-            .await
+    ) -> fleet_engine::Answer<
+        Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure>,
+    > {
+        match self.central(request.organization_id()).await {
+            Ok(runtime) => runtime.revision(request).await,
+            Err(_) => fleet_engine::Answer::plain(Err(AuthorizationRevisionFailure::Unavailable)),
+        }
     }
 
     async fn device_login(
         &self,
         request: &fleet_contracts::DecideDeviceLogin,
-    ) -> Result<fleet_contracts::DeviceLoginDecision, StoreFailure> {
-        self.central(&request.organization_id)
-            .await?
-            .device_login(request)
-            .await
+    ) -> fleet_engine::Answer<Result<fleet_contracts::DeviceLoginDecision, StoreFailure>> {
+        match self.central(&request.organization_id).await {
+            Ok(runtime) => runtime.device_login(request).await,
+            Err(error) => fleet_engine::Answer::plain(Err(error)),
+        }
     }
 
     async fn machine_token(
         &self,
         request: &fleet_contracts::DecideMachineToken,
-    ) -> Result<fleet_contracts::MachineTokenDecision, StoreFailure> {
-        self.central(&request.organization_id)
-            .await?
-            .machine_token(request)
-            .await
+    ) -> fleet_engine::Answer<Result<fleet_contracts::MachineTokenDecision, StoreFailure>> {
+        match self.central(&request.organization_id).await {
+            Ok(runtime) => runtime.machine_token(request).await,
+            Err(error) => fleet_engine::Answer::plain(Err(error)),
+        }
     }
 }
 
@@ -72,10 +76,12 @@ impl collaboration_central_core::McpPortalPort for TokioWorkspaceHost {
         &self,
         organization: fleet_identity_protocol::OrganizationId,
         body: axum::body::Bytes,
-    ) -> collaboration_central_core::McpPortalEntryAnswer {
+    ) -> fleet_engine::Answer<collaboration_central_core::McpPortalEntryAnswer> {
         match self.central(&organization).await {
             Ok(runtime) => runtime.handle_mcp_portal_body(&organization, &body).await,
-            Err(_) => collaboration_central_core::McpPortalEntryAnswer::Unavailable,
+            Err(_) => fleet_engine::Answer::plain(
+                collaboration_central_core::McpPortalEntryAnswer::Unavailable,
+            ),
         }
     }
 }

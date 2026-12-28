@@ -49,7 +49,7 @@ fn system_record(message_id: &str, body: MessageBody, clock: &ManualClock) -> Me
     }
 }
 
-fn wake_record(clock: &ManualClock) -> MessageRecord {
+pub(super) fn wake_record(clock: &ManualClock) -> MessageRecord {
     system_record(
         WAKE_MESSAGE,
         MessageBody::Wake {

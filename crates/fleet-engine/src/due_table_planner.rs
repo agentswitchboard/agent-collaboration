@@ -9,6 +9,16 @@ use uuid::{NoContext, Timestamp, Uuid};
 pub fn plan_due_table_change(
     change: &DueTableChange,
     changed_at: EngineTime,
+) -> Result<crate::DueWritePlan, StoreFailure> {
+    Ok(crate::DueWritePlan::projection(
+        change,
+        plan_statements(change, changed_at)?,
+    ))
+}
+
+fn plan_statements(
+    change: &DueTableChange,
+    changed_at: EngineTime,
 ) -> Result<Vec<GuardedStatement>, StoreFailure> {
     let timestamp = format_utc_millis(changed_at);
     let guarded = |statement, expect| GuardedStatement { statement, expect };
@@ -31,19 +41,7 @@ pub fn plan_due_table_change(
                 },
             )]
         }
-        DueTableChange::RemoveItem(key) => {
-            validate_item(key)?;
-            vec![guarded(
-                crate::checked_engine_statement!(
-                    query_file,
-                    [],
-                    "src/queries/remove_due_item.sql",
-                    kind = key.kind.tag().to_owned(),
-                    subject = key.subject.0.clone(),
-                ),
-                any,
-            )]
-        }
+        DueTableChange::RemoveItem(key) => vec![plan_due_item_removal(key)?],
         DueTableChange::RefreshAttempt(DueEntryKey::Item(key)) => {
             validate_item(key)?;
             vec![guarded(
@@ -87,6 +85,22 @@ pub fn plan_due_table_change(
                 ),
             ]
         }
+    })
+}
+
+/// Pure removal cannot make the existing alarm late. It is safe to include
+/// this statement even in a batch with no alarm directive.
+pub fn plan_due_item_removal(key: &DueItemKey) -> Result<GuardedStatement, StoreFailure> {
+    validate_item(key)?;
+    Ok(GuardedStatement {
+        statement: crate::checked_engine_statement!(
+            query_file,
+            [],
+            "src/queries/remove_due_item.sql",
+            kind = key.kind.tag().to_owned(),
+            subject = key.subject.0.clone(),
+        ),
+        expect: RowExpectation::Any,
     })
 }
 
@@ -170,7 +184,7 @@ where
     String: sqlx::Type<T::Database> + for<'q> sqlx::Encode<'q, T::Database>,
     i64: sqlx::Type<T::Database> + for<'q> sqlx::Encode<'q, T::Database>,
 {
-    for guarded in plan_due_table_change(change, changed_at)? {
+    for guarded in plan_statements(change, changed_at)? {
         let mut query = sqlx::query::<T::Database>(guarded.statement.sql);
         for arg in guarded.statement.args {
             query = match arg {

@@ -99,6 +99,7 @@ impl LiveKeepWarmFixture {
         let db_path = enrolled.root().join("provider-operations.sqlite");
         let mut store = ProviderOperationStore::open(&db_path).await.unwrap();
         let record = ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             working_directory: enrolled.root().display().to_string().try_into().unwrap(),
             requested_policy: ProviderRequestedPolicy {
@@ -288,7 +289,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
         WarmPolicyLookup::Unavailable { scope: None }
     );
 
-    // 2. Registered Claude session resolves compiled 55m/8h default from Central (plus scope),
+    // 2. Registered Claude session resolves compiled 55m/3h default from Central (plus scope),
     //    and independently rejects BOTH mismatched harness AND mismatched workspace!
     assert!(
         matches!(
@@ -316,7 +317,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     else {
         panic!("registered Claude session must resolve compiled default");
     };
-    assert_eq!(resolved_default.cadence, Some(cadence(55, 4)));
+    assert_eq!(resolved_default.cadence, Some(cadence(55, 3)));
     assert_eq!(
         resolved_default
             .scope
@@ -348,7 +349,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     );
     assert_eq!(
         resolved_rx.recv().await.unwrap(),
-        Some(Some(cadence(55, 4)))
+        Some(Some(cadence(55, 3)))
     );
     let initial_poll = clock
         .monotonic_now()

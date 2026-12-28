@@ -1,4 +1,4 @@
-# Agent collaboration through the CLI
+# Agent collaboration through MCP and the CLI
 
 Use `agent-collaboration` to discover and control conversations, exchange
 messages and work on Central projects. Start with the caller's authorization,
@@ -25,17 +25,36 @@ for workspace selection, link recovery and resuming a request. Router
 automatically admits the delegate Sidekicks it creates. Never ask
 the owner to approve their admission.
 
-## Register the Router MCP endpoint with Codex
+Once admitted, the chat uses the Router's MCP tools at once, without a restart
+of the client and without a token. It names itself in every call, in the
+argument the tool's schema has for its caller: `callerSessionId`, `createdBy`,
+`requestedBy` or `actor`. The last three take the chat's whole `SessionRef`.
+This holds on the chat's own Mac. A call that reaches the Router through its
+Tailscale address needs the session's own token.
 
-Registration changes local Codex configuration. Use it only when authorized
-to set up Codex with a matching Router Host and a Streamable HTTP MCP client.
+## The skill in your agent programs
+
+The Router brings the skill `agent-collaboration` with it. At each start it puts the
+text of its own version into Claude, Codex, Antigravity and Cursor, where the person
+uses them. A skill that the person wrote or changed is left as it is.
+`agent-collaboration skill status` tells what stands where, `skill remove` takes ours
+out for good, and `skill setup` puts it in again. A chat that is open keeps what it
+has read. `agent-collaboration skill show agent-collaboration` prints the text of the
+installed version for it.
+
+## Register the Router MCP endpoints with a client
+
+Registration changes the client's local configuration. Use it only when authorized
+to set up a client with a matching Router Host. Claude Code, Codex, Antigravity
+and Cursor all speak Streamable HTTP to the same three plain addresses. None of
+them needs a token, a header, a bridge or an address parameter.
 For an existing connection, follow the [MCP usage reference](../../agent-skills/agent-collaboration/references/mcp-usage.md).
 
 Read the selected service directory's `service.json`. The version 4 manifest
 publishes three `streamableHttp` selectors on the Host's loopback HTTP listener.
 Each serves a separate tool set. The single `/mcp` endpoint is retired.
 
-| Selector | Codex registration | URL path |
+| Selector | Server name in the client | URL path |
 |---|---|---|
 | `session` | `agent-router-session` | `/mcp/session` |
 | `coordination` | `agent-router-coordination` | `/mcp/coordination` |
@@ -54,6 +73,17 @@ Verify the service, loopback origin and paths before registration. If the manife
 a selector is missing, report the setup gap. Never guess ports, scan for a
 listener or restart the production Router to obtain a manifest.
 
+**Claude Code**, for every project of this user:
+
+```sh
+claude mcp add --scope user --transport http agent-router-session "$SESSION_URL"
+claude mcp add --scope user --transport http agent-router-coordination "$COORDINATION_URL"
+claude mcp add --scope user --transport http agent-router-workspace "$WORKSPACE_URL"
+claude mcp list
+```
+
+**Codex:**
+
 ```sh
 codex mcp add agent-router-session --url "$SESSION_URL"
 codex mcp add agent-router-coordination --url "$COORDINATION_URL"
@@ -61,8 +91,46 @@ codex mcp add agent-router-workspace --url "$WORKSPACE_URL"
 codex mcp list
 ```
 
-Check the saved URLs in Codex. Registration alone proves neither connectivity
-nor admission. On the running service, check each tool's advertised input and
+**Antigravity:**
+
+```sh
+agy mcp add --type http agent-router-session "$SESSION_URL"
+agy mcp add --type http agent-router-coordination "$COORDINATION_URL"
+agy mcp add --type http agent-router-workspace "$WORKSPACE_URL"
+agy mcp list
+```
+
+They are kept in `~/.gemini/config/mcp_config.json` under `serverUrl`. An entry
+with `"disabled": true` is switched off; `agy mcp enable <name>` switches it on.
+The Router recognizes Antigravity and gives it tool schemas it can read.
+
+**Cursor** has no command for this. Add the three addresses to the file
+`~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "agent-router-session": {"url": "<session URL>"},
+    "agent-router-coordination": {"url": "<coordination URL>"},
+    "agent-router-workspace": {"url": "<workspace URL>"}
+  }
+}
+```
+
+To let the Router's tools run without asking each time, the owner can add an
+allow rule for each of the three servers, here for `agent-router-session`:
+
+| Client | File | Rule |
+|---|---|---|
+| Claude Code | `~/.claude/settings.json`, `permissions.allow` | `mcp__agent-router-session__*` |
+| Codex | `~/.codex/config.toml`, `[mcp_servers.agent-router-session]` | `default_tools_approval_mode = "approve"` |
+| Antigravity | `~/.gemini/antigravity-cli/settings.json`, `permissions.allow` | `mcp(agent-router-session/*)` |
+| Cursor | `~/.cursor/cli-config.json`, `permissions.allow` | `Mcp(agent-router-session:*)` |
+
+Check the saved URLs in the client. Registration alone proves neither connectivity
+nor admission. `wake_list` with the chat's own ID in `callerSessionId` proves both
+when it returns a list. `message_address` doesn't: it can answer a chat this Mac
+knows before that chat is admitted. On the running service, check each tool's advertised input and
 output schemas before use. Use supported CLI and MCP calls for live state.
 Treat transcripts as evidence only in authorized research or debugging.
 
@@ -92,8 +160,11 @@ new ports. A failed check leaves the old Host serving. A successful check
 cannot reserve a port against a later race.
 
 When the owner starts the Host with `--remote-access tailscale`, the Host manages
-a Tailscale Serve HTTPS proxy that forwards to the loopback listener and retains
-Origin checks. It never enables public Funnel access. Use the advertised
+a Tailscale Serve HTTPS proxy and retains Origin checks. The proxy forwards to a
+second loopback listener on a free port, which only it uses and the manifest
+doesn't name. A call that comes that way acts as a session only with that
+session's credential, also when it names an admitted chat. The manifest's own listener refuses the proxy's
+host name. The Host never enables public Funnel access. Use the advertised
 private URL. Never derive one from a machine name. Configuration or installation
 does not authorize replacing a running production process.
 
@@ -206,8 +277,8 @@ report “not available in this build” and exit 2.
 ## Approvals, prompts, interruption and other protocols
 
 Central routes approvals and questions to sessions. Use
-`agent-collaboration approval` with `list|read|decide|pass-on` under the
-calling session's own admission bearer token. `approval list --json` returns
+the `approval_*` MCP tools, or `agent-collaboration approval` with
+`list|read|decide|pass-on`, as the calling session. `approval list --json` returns
 pages without offers (`ended` items are historical); follow `--cursor <next>`
 until `next` is `null`, and call `approval read <request_id> --json` before
 answering. For `approval decide <request_id>`, choose one of `--option N`,
@@ -225,9 +296,10 @@ or reports), and recheck the ID and caller on `notVisible`. Retain
 `--operation-id` and reuse the exact same ID on `AnswerLost` (24-hour
 idempotency; mint a new ID only on `invalid` or `operationConflict`).
 
-Only a live ordinary parent session can create a delegate (as its own child);
-delegates create no child sessions, and operator, owner-grant, or admission
-starts create ordinary sessions only. Cross-Mac
+There are two levels of delegates. A live ordinary session can create
+delegates, each of those can create delegates of its own, and these create no
+sessions. A session creates a delegate only as its own child. Operator,
+owner-grant, or admission starts create ordinary sessions only. Cross-Mac
 `conversation create --target-machine-id` supports `claude-local`,
 `cursor-local` and `antigravity-local` only (`codex-local` delegates are
 local-only on the same Mac) and requires a non-full-access `--mode`.

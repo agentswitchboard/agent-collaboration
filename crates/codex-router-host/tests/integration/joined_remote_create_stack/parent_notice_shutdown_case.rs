@@ -2,12 +2,14 @@
 //! on the wire through the frame tap.
 //!
 //! - A delivery holds the lane's gate when Mac A's message system starts closing. The parent's
-//!   exact run, busy on its first notice's turn, then keeps the id, and the Host's `Received`
-//!   reaches the live wire literally as `received`, once, on the one connection, before the
+//!   exact run, busy on its first notice's turn, then keeps the id, and the Host's `Kept`
+//!   reaches the live wire as `centralFault`, once, on the one connection, before the
 //!   socket closes.
 //! - Shutdown claims the lane before later notices arrive: each of them, raised back to back
 //!   without waiting on a reply, is refused exactly `unknownCall` on the live wire under its
 //!   own correlation, and the Host is never asked for any.
+//! - A session the owner asks for in that time is refused `unknownCall` as well: a stopping Mac
+//!   takes no new call of any kind.
 //! - With the socket already gone, shutdown completes all the same and nothing waits on it.
 //!
 //! A notice still waiting in the lane's intake when its stop fires is refused `unknownCall`
@@ -19,7 +21,7 @@
 
 use central_link_protocol::{
     CorrelationId, LinkCallRefusal, MacCallKind, MacCallReply, TypedCallResult,
-    approval_rpc::ApprovalNoticeReply,
+    session_create_rpc::CreateRemoteSessionReply,
 };
 use switchboard_message_system::{
     CloseReport, MessageSystemObservation, MessageSystemStatus,
@@ -32,6 +34,7 @@ use super::fixture::TwoMacRemoteCreateStack;
 use super::parent_approval_support::{ChildHolder, parent_proof};
 
 const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1c1";
+const LATE_CREATE: &str = "019a0000-0000-7000-8000-00000000d1c2";
 /// Runtime turns given to the close's first steps before a case acts on its progress.
 const IDLE_TURNS: u32 = 1_024;
 /// Notices raised back to back after shutdown claimed the lane.
@@ -77,13 +80,13 @@ async fn hold_a_notice(
     (held, request)
 }
 
-/// Whether the wire carried exactly one reply, and it is the notice's `received`.
-fn is_received(reply: &[TypedCallResult<MacCallReply>]) -> bool {
+/// The busy parent kept the notice, so Central still owes it.
+fn is_kept_refusal(reply: &[TypedCallResult<MacCallReply>]) -> bool {
     matches!(
         reply,
-        [TypedCallResult::Answered {
-            reply: MacCallReply::ApprovalNotice(envelope),
-        }] if matches!(envelope.body, ApprovalNoticeReply::Received {})
+        [TypedCallResult::Refused {
+            reason: LinkCallRefusal::CentralFault
+        }]
     )
 }
 
@@ -168,12 +171,42 @@ async fn a_held_delivery_settles_on_the_wire_and_a_later_notice_is_refused_befor
         "the held delivery settled early"
     );
 
+    // Act / Assert: a session the owner asks for now is refused on the live wire too, and
+    // none begins on the stopping Mac.
+    let begun = stack.mac_a.kinds.create_hold.arrived();
+    let created = stack
+        .signin
+        .client()
+        .create_remote_session(TwoMacRemoteCreateStack::owner_request(
+            LATE_CREATE,
+            stack.mac_a.machine_id.clone(),
+            Some(stack.workspace_a.clone()),
+            stack.mac_a.root.path(),
+            "acceptEdits",
+            false,
+        ))
+        .await;
+    assert!(
+        !matches!(created, Ok(CreateRemoteSessionReply::Created { .. })),
+        "{created:?}"
+    );
+    let log = wire.log();
+    let creates = log.mac_calls(MacCallKind::CreateSession);
+    assert_eq!(creates.len(), 1);
+    assert_eq!(
+        log.mac_replies(&creates[0]),
+        [TypedCallResult::Refused {
+            reason: LinkCallRefusal::UnknownCall
+        }]
+    );
+    assert_eq!(stack.mac_a.kinds.create_hold.arrived(), begun);
+
     // Act: the held delivery reaches the Host, whose exact busy run keeps the id; the close
     // completes.
     hold.release();
     let report = closing.await.unwrap();
 
-    // Assert (delivery first): the exact run accepted it, and `received` reached the wire
+    // Assert (delivery first): the exact run kept it, and its refusal reached the wire
     // before the socket closed, once, on the one connection; the Host was asked for nothing
     // after shutdown.
     assert_eq!(report, CloseReport::Closed);
@@ -191,13 +224,13 @@ async fn a_held_delivery_settles_on_the_wire_and_a_later_notice_is_refused_befor
             ),
             (
                 held_request.as_str().to_owned(),
-                ApprovalNoticeDelivery::Received
+                ApprovalNoticeDelivery::Kept
             ),
         ]
     );
     let log = wire.until(|log| log.closed_connections() > 0).await;
     assert!(
-        is_received(&log.mac_replies(&held)),
+        is_kept_refusal(&log.mac_replies(&held)),
         "held replies: {:?}, {}",
         log.mac_replies(&held),
         log.close_report()

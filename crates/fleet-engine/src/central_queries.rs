@@ -52,7 +52,7 @@ struct StoredFixturePresence {
     installed: i64,
 }
 
-fn grid_tags() -> Result<String, StoreFailure> {
+pub(crate) fn grid_tags() -> Result<String, StoreFailure> {
     serde_json::to_string(&DueKind::GRID.map(DueKind::tag)).map_err(|_| StoreFailure::Unavailable)
 }
 
@@ -120,7 +120,6 @@ where
             on_grid_due,
             "engine alarm input",
         )?,
-        earliest_legacy_due_unix_millis: None,
     })
 }
 

@@ -217,7 +217,7 @@ fn the_third_retry_taken_up_late_within_the_grace_is_still_sent_and_never_after_
         mac: MacConnection::Connected,
     };
     assert_eq!(
-        retry_takeup_deadline(last_retry.due_at),
+        last_retry.takeup_deadline(),
         Some(at("2026-12-02T10:15:50Z")),
         "the take-up deadline is the window's end plus the batch look-ahead"
     );

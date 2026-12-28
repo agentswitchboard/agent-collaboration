@@ -34,6 +34,16 @@ pub async fn restore(
     load_ticket: Option<super::account_doors::LoadTicket>,
 ) -> ProviderOperationCompletion {
     let target = record.target.clone();
+    let kind = match via {
+        RestoreVia::Load => collaboration_protocol::ProviderOperationKind::ConversationLoad,
+        RestoreVia::Resume => collaboration_protocol::ProviderOperationKind::ConversationResume,
+    };
+    if let Err(error) = supervisor
+        .require_registered_target(supervisor.admission_deadline(), &operation, &target, kind)
+        .await
+    {
+        return ProviderOperationCompletion::Failure(error);
+    }
     let policy = record.requested_policy.clone();
     let owner = match supervisor.session_owner_for(&target) {
         Ok(owner) => owner,
@@ -323,6 +333,17 @@ pub fn owner_failure(
     )
 }
 
+pub(super) fn closed_without_harness(target: SessionRef) -> ProviderOperationCompletion {
+    ProviderOperationCompletion::Success {
+        settlement: ConversationOperationSettlement::Closed {
+            target: target.clone(),
+            router_closed: true,
+        },
+        target: Some(target),
+        session_record: None,
+    }
+}
+
 pub async fn close(
     supervisor: &ExternalProviderSupervisor,
     operation: OperationId,
@@ -354,16 +375,7 @@ pub async fn close(
                 Some(target),
             ));
         }
-        SessionLifecycle::NotLoaded { .. } => {
-            return ProviderOperationCompletion::Failure(failure(
-                ConversationOperationFailureKind::NotFound,
-                ConversationOperationFailureStage::Admission,
-                ProviderOperationEffect::None,
-                &refusal_answer(&lifecycle, SessionLifecycleRefusal::NothingToClose),
-                operation,
-                Some(target),
-            ));
-        }
+        SessionLifecycle::NotLoaded { .. } => return closed_without_harness(target),
     };
     let Ok(correlation) = uuid::Uuid::parse_str(operation.as_str()) else {
         return ProviderOperationCompletion::Failure(failure(

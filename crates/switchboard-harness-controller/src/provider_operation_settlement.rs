@@ -164,6 +164,7 @@ test_visible! {
         updated_at_ms: i64,
     ) -> ProviderSessionRecord {
         ProviderSessionRecord {
+            desired_state: switchboard_session_store_contracts::SessionDesiredState::Open,
             antigravity_account_id,
             target,
             working_directory,

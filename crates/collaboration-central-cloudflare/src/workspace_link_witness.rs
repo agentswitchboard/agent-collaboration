@@ -261,7 +261,7 @@ impl CentralObject {
             })?;
         let earliest_due_ms = [
             observed.inputs.earliest_on_grid_due_unix_millis,
-            observed.inputs.earliest_legacy_due_unix_millis,
+            None::<i64>,
         ]
         .into_iter()
         .flatten()

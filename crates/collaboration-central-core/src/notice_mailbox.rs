@@ -56,7 +56,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> fleet_notices::NoticeMailbox
         items: Vec<NoticeItem>,
         source: NoticeSource,
         now: Timestamp,
-    ) -> Result<(Vec<GuardedStatement>, MailDeliveryReady), StoreFailure> {
+    ) -> Result<(fleet_engine::DueWritePlan, MailDeliveryReady), StoreFailure> {
         fleet_mail::plan_sourced_notice(target, items, source, now, || self.0.mint())
     }
 }

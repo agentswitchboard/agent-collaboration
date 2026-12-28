@@ -27,6 +27,7 @@ fn managed_session_record() -> TestResult<ProviderSessionRecord> {
     }))?;
     let authority: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     Ok(ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target,
         working_directory: "/fixture/project".to_owned().try_into()?,
@@ -346,5 +347,66 @@ async fn grok_local_survives_scoped_reads_without_an_acp_registration() {
     assert_eq!(
         shared.lock().await.record_session(&record).await,
         Err(SessionStoreError::InvalidRecord)
+    );
+}
+
+#[tokio::test]
+async fn a_close_before_load_settlement_rejects_the_stale_write_atomically() {
+    use switchboard_session_store_contracts::SessionDesiredState;
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+        .await
+        .unwrap();
+    let record = managed_session_record().unwrap();
+    store.record_session(&record).await.unwrap();
+    let mut admission = crate::write_fixture::prompt_admission(&record.target, 1);
+    admission.operation_kind = ProviderOperationKind::ConversationLoad;
+    let id = admission.operation_id.clone();
+    store
+        .admit_with_target(admission, Some(&record.target), Some(11), None, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    let dispatch = store.inspect(&id).await.unwrap().unwrap();
+    let mut commits = store.subscribe_commits();
+    let shared = SharedSessionStore::new(Arc::new(Mutex::new(store)));
+    let mut guard = shared.lock().await;
+    let closed = SessionDesiredState::Closed { closed_at_ms: 12 };
+    assert!(
+        guard
+            .set_session_desired_state(&record.target, closed, 12)
+            .await
+            .unwrap()
+    );
+    assert!(commits.has_changed().unwrap());
+    commits.borrow_and_update();
+    assert!(
+        guard
+            .set_session_desired_state(&record.target, closed, 13)
+            .await
+            .unwrap()
+    );
+    assert!(guard.settle_session_operation(&id, &record).await.is_err());
+    assert_eq!(guard.inspect(&id).await.unwrap(), Some(dispatch));
+    assert!(!commits.has_changed().unwrap());
+    drop(guard);
+    assert_eq!(
+        shared
+            .session_desired_state_by_id(&"managed".parse().unwrap())
+            .await
+            .unwrap(),
+        Some(closed)
+    );
+    let mut guard = shared.lock().await;
+    assert!(
+        guard
+            .set_session_desired_state(&record.target, SessionDesiredState::Open, 14)
+            .await
+            .unwrap()
+    );
+    guard.settle_session_operation(&id, &record).await.unwrap();
+    assert_eq!(
+        guard.inspect(&id).await.unwrap().unwrap().stage,
+        ProviderOperationStage::Terminal
     );
 }

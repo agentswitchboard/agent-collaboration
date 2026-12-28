@@ -5,6 +5,54 @@ export type AttachmentGeneration = number;
 /**  The never-reused Central identity of one provider session incarnation. */
 export type CentralSessionId = string;
 
+export type CloseFleetSession = {
+	target: CloseSessionTarget,
+	caller: SessionCloseCaller,
+};
+
+export type CloseFleetSessionReply = { result: "closed"; centralSessionId: CentralSessionId; address: SessionRef; closedAt: SessionTime } | { result: "alreadyClosed"; centralSessionId: CentralSessionId; address: SessionRef; closedAt: SessionTime } | { result: "alreadyEnded"; centralSessionId: CentralSessionId; address: SessionRef; settlement: SessionSettlement } | { result: "noSuchSession" } | { result: "notAuthorized" };
+
+export type CloseSessionTarget = { kind: "centralId"; sessionId: CentralSessionId; attachmentGeneration: AttachmentGeneration };
+
+export type ClosedMachineSession = {
+	centralSessionId: CentralSessionId,
+	agentSessionId: SessionId,
+	closedAt: SessionTime,
+};
+
+export type ClosedMachineSessions = ClosedMachineSessions_Serialize | ClosedMachineSessions_Deserialize;
+
+export type ClosedMachineSessionsPage = ClosedMachineSessionsPage_Serialize | ClosedMachineSessionsPage_Deserialize;
+
+export type ClosedMachineSessionsPage_Deserialize = {
+	sessions: ClosedMachineSession[],
+	/**  An explicit null completes the walk. An omitted cursor is not evidence of a reopen. */
+	next?: ClosedSessionsCursor | null,
+};
+
+export type ClosedMachineSessionsPage_Serialize = {
+	sessions: ClosedMachineSession[],
+	/**  An explicit null completes the walk. An omitted cursor is not evidence of a reopen. */
+	next: ClosedSessionsCursor | null,
+};
+
+export type ClosedMachineSessions_Deserialize = {
+	afterClosedAt?: SessionTime | null,
+	afterSessionId?: CentralSessionId | null,
+	limit?: EndedSessionsPageLimit,
+};
+
+export type ClosedMachineSessions_Serialize = {
+	afterClosedAt: SessionTime | null,
+	afterSessionId: CentralSessionId | null,
+	limit: EndedSessionsPageLimit,
+};
+
+export type ClosedSessionsCursor = {
+	closedAt: SessionTime,
+	centralSessionId: CentralSessionId,
+};
+
 export type EndFleetSession = {
 	target: EndSessionTarget,
 	cause: RouterEndCause,
@@ -177,6 +225,15 @@ export type RegisterSessionRefusal =
 
 export type RemoteSessionAccess = "writeRestricted" | "workspaceWrite";
 
+export type ReopenFleetSession = {
+	target: ReopenSessionTarget,
+	caller: SessionCloseCaller,
+};
+
+export type ReopenFleetSessionReply = { result: "reopened"; centralSessionId: CentralSessionId; address: SessionRef } | { result: "alreadyOpen"; centralSessionId: CentralSessionId; address: SessionRef } | { result: "sessionEnded"; centralSessionId: CentralSessionId; address: SessionRef; settlement: SessionSettlement } | { result: "noSuchSession" } | { result: "notAuthorized" };
+
+export type ReopenSessionTarget = { kind: "centralId"; sessionId: CentralSessionId; attachmentGeneration: AttachmentGeneration };
+
 export type RouterEndCause = { kind: "endedForGood" } | { kind: "givenUp" };
 
 /**
@@ -184,6 +241,8 @@ export type RouterEndCause = { kind: "endedForGood" } | { kind: "givenUp" };
  *  approval id (`initiative/D119`).
  */
 export type SessionApprovalId = string;
+
+export type SessionCloseCaller = { kind: "routerOperator" } | { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret };
 
 /**
  *  A single-use 32-byte central grant authorizing one remote session creation

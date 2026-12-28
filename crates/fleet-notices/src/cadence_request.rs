@@ -3,7 +3,7 @@ use crate::{
     recipient_cadence::notice_due_with_cadence, window_rows::recipient_window_id,
     window_statements::window_due_key,
 };
-use central_storage::{GuardedStatement, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_engine::{DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_runtime_ports::stored_values::format_utc_millis;
 use fleet_runtime_ports::{
@@ -20,10 +20,11 @@ pub async fn plan_notice_cadence_held(
     actor: &ActorIdentityId,
     cadence: NoticeCadence,
     now: Timestamp,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
-    let mut statements = vec![fleet_workspace_access::plan_notice_cadence(
-        actor, cadence, now,
-    )?];
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
+    let mut statements =
+        fleet_engine::DueWritePlan::from(vec![fleet_workspace_access::plan_notice_cadence(
+            actor, cadence, now,
+        )?]);
     // Recompute the pending deadline from now on the new epoch cadence; the
     // policy, the window's deadline and its due entry share this request's
     // ledger batch. Only this actor's own window is read.
@@ -37,10 +38,12 @@ pub async fn plan_notice_cadence_held(
                 text(&window),
             ],
         ));
-        statements.extend(plan_due_table_change(
+        statements.append(plan_due_table_change(
             &DueTableChange::PublishItem(DueOwnerTiming::at(window_due_key(&window), due)?),
             now,
         )?);
     }
+    // A cadence update also validates publication when there is no open window.
+    statements.require_recompute();
     Ok(statements)
 }

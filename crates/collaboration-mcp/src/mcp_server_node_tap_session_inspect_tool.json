@@ -1,6 +1,11 @@
 {
   "name": "session_inspect",
   "description": "Inspects one exact conversation target without changing its identity. Attachment or backend failures retain structured target/effect evidence.",
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "openWorldHint": false
+  },
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$defs": {

@@ -16,7 +16,10 @@ pub(super) use agent_fixture::{
     NoopSink, PlainBehavior, RefusalPolicy, ScriptedAgent, WirePayloads,
 };
 
-use acp_client_runtime::{AgentSessionClient, approval_bridge::AcpApprovalCustodyAttachment};
+use acp_client_runtime::{
+    AgentSessionClient, approval_bridge::AcpApprovalCustodyAttachment,
+    approval_bridge_support::RecordedUnansweredAsks,
+};
 use approval_request_protocol::{
     ApprovalListFilter, ApprovalListReply, ApprovalReadReply, RequestSummary,
 };
@@ -230,11 +233,16 @@ impl JoinedApprovalStack {
         }
 
         let session_database = enrolled.root().join("provider-operations.sqlite");
-        let store = Arc::new(AsyncMutex::new(
-            ProviderOperationStore::open(&session_database)
-                .await
-                .unwrap(),
-        ));
+        let mut raw_store = ProviderOperationStore::open(&session_database)
+            .await
+            .unwrap();
+        let calls_for_store = mac.system.central_calls();
+        raw_store.restrict_registered_reads(move |_, attachment| {
+            calls_for_store.registered_link().is_ok_and(|live_link| {
+                attachment.enrollment_id.as_str() == live_link.enrollment().enrollment_id.as_str()
+            })
+        });
+        let store = Arc::new(AsyncMutex::new(raw_store));
         let key_custody = KeychainDataKeyCustody::with_keychain(
             enrolled.root().join("secrets"),
             Arc::new(FixtureKeychain),
@@ -301,7 +309,9 @@ impl JoinedApprovalStack {
         SessionOwnerApprovalBindings<SessionRef>,
         AcpApprovalCustodyAttachment,
     ) {
-        let endpoint_attachment = core.acp_attachment.for_endpoint();
+        let endpoint_attachment = core
+            .acp_attachment
+            .for_endpoint(Arc::new(RecordedUnansweredAsks::default()));
         let reg = endpoint_attachment.clone();
         let ret = endpoint_attachment.clone();
         let bindings = SessionOwnerApprovalBindings::new(
@@ -322,6 +332,14 @@ impl JoinedApprovalStack {
         clock: Arc<dyn RuntimeClock>,
         attachment: AcpApprovalCustodyAttachment,
     ) -> (AgentSessionClient<WirePayloads>, ScriptedAgent) {
+        Self::connect_acp_client_with_behavior(clock, attachment, Arc::new(PlainBehavior)).await
+    }
+
+    pub(super) async fn connect_acp_client_with_behavior(
+        clock: Arc<dyn RuntimeClock>,
+        attachment: AcpApprovalCustodyAttachment,
+        behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
+    ) -> (AgentSessionClient<WirePayloads>, ScriptedAgent) {
         let (client_stream, agent_stream) = tokio::io::duplex(64 * 1024);
         let mut agent = ScriptedAgent::new(agent_stream);
         let init = AgentSessionClient::initialize_in_process(
@@ -329,7 +347,7 @@ impl JoinedApprovalStack {
             tokio::spawn(std::future::pending()),
             Arc::new(RefusalPolicy) as Arc<dyn RequestPolicy<WirePayloads>>,
             Arc::new(NoopSink),
-            Arc::new(PlainBehavior),
+            behavior,
             clock,
         );
         let (client_res, ()) = tokio::join!(init, async {
@@ -396,11 +414,48 @@ impl JoinedApprovalStack {
         target: SessionRef,
         _agent_session_id: &str,
     ) -> CentralSessionId {
+        self.register_target_with_authority(
+            target,
+            ProviderStartAuthority::Operator {
+                workspace: OperatorWorkspaceSelection::Named(self.workspace.clone()),
+            },
+            "019f0000-0000-7000-8000-00000000c101",
+        )
+        .await
+    }
+
+    pub(super) async fn register_child_session_with_central(
+        &self,
+        parent: SessionRef,
+        child_session_id: &str,
+        operation_id: &str,
+    ) -> CentralSessionId {
+        let target = self.session_ref(child_session_id);
+        let central_id = self
+            .register_target_with_authority(
+                target.clone(),
+                ProviderStartAuthority::Session {
+                    creator: parent,
+                    workspace: None,
+                },
+                operation_id,
+            )
+            .await;
+        self.owner_bindings
+            .bind_session(&target, child_session_id.to_owned());
+        central_id
+    }
+
+    pub(super) async fn register_target_with_authority(
+        &self,
+        target: SessionRef,
+        authority: ProviderStartAuthority,
+        operation_id: &str,
+    ) -> CentralSessionId {
         let actor: collaboration_protocol::ProviderIdentity =
             serde_json::from_value(json!({"humanId": "fixture-owner"})).unwrap();
         let create_request = ConversationCreateRequest {
-            operation_id: OperationId::try_from("019f0000-0000-7000-8000-00000000c101".to_owned())
-                .unwrap(),
+            operation_id: OperationId::try_from(operation_id.to_owned()).unwrap(),
             endpoint: target.endpoint.clone(),
             generation: None,
             working_directory: ProviderWorkingDirectory::try_from("/fixture/del12".to_owned())
@@ -421,12 +476,7 @@ impl JoinedApprovalStack {
         };
         let admitted = self
             .registrar
-            .admit_fixture_start(
-                create_request,
-                ProviderStartAuthority::Operator {
-                    workspace: OperatorWorkspaceSelection::Named(self.workspace.clone()),
-                },
-            )
+            .admit_fixture_start(create_request, authority)
             .map_err(|error| error.message())
             .expect("admit start");
         let (_req, prepared) = self
@@ -437,6 +487,7 @@ impl JoinedApprovalStack {
             .expect("prepare start");
         let launch_reg =
             prepared.with_record(move |session_target, updated_at_ms| ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: session_target,
                 working_directory: "/fixture/del12".to_owned().try_into().unwrap(),

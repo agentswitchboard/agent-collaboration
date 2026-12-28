@@ -10,6 +10,7 @@ mod object_reader;
 mod session_event_record;
 mod session_item;
 mod session_load;
+pub mod text_size_bounds;
 mod tool_call;
 mod usage_reading;
 
@@ -28,6 +29,7 @@ pub use session_item::{
     SessionBody, UserBody,
 };
 pub use session_load::{LoadBody, LoadQuery, LoadRequest, LoadState};
+pub use text_size_bounds::bounded_display_alias;
 pub use tool_call::{
     FileChange, FileChangeKind, FileDiff, FileLocation, LineRange, LineRangeError, RawInput,
     SearchOver, ToolAction, ToolCall, ToolKind, ToolState,

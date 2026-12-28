@@ -57,7 +57,7 @@ async fn interval_catches_up_once_and_after_finishes() {
         panic!("after refused")
     };
     // The first interval occurrence is the request's grid anchor itself.
-    fixture.set_utc(start + chrono::Duration::seconds(30)).await;
+    runtime.runtime().until_reply_drains_settle().await;
     runtime.after_event().await.unwrap();
     let anchored = runtime
         .runtime()

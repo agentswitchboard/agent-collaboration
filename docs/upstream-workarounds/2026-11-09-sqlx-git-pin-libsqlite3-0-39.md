@@ -1,7 +1,7 @@
 # SQLx pin for patched bundled SQLite
 
 **Status: removed.** Owner decision 2026-11-09: stay on crates.io SQLx 0.9.0
-with rusqlite 0.37.0 and ignore RUSTSEC-2026-0459 instead; see
+with rusqlite 0.37.0 (0.39.0 since) and ignore RUSTSEC-2026-0459 instead; see
 [UW-14](2026-11-09-rustsec-2026-0459-advisory-ignore.md). The record below
 describes the pin as it was.
 

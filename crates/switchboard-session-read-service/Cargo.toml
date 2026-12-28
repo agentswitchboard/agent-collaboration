@@ -24,12 +24,14 @@ switchboard-session-ports.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
+sqlx = { workspace = true, features = ["sqlite"] }
 switchboard-session-events = { workspace = true, features = ["test-support"] }
 switchboard-session-ports = { workspace = true, features = ["test-support"] }
 switchboard-session-read-service = { path = ".", features = ["test-support"] }

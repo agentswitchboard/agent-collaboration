@@ -1,4 +1,4 @@
-// Generated from the published schemas of session-read-contract-v1-r5. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r6. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
@@ -47,7 +47,7 @@ export type CommandReceiptStatus = { refusal?: (CommandRefusalCode | null); stat
  * caller who may not drive or may not see the session is never one of these: it is the
  * one generic refusal and nothing is written (R70, D43).
  */
-export type CommandRefusalCode = ("requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
+export type CommandRefusalCode = (("sessionClosed" | "sessionArchived") | "requestIdConflict" | "requestRetired" | "requestExpired" | "outOfOrder" | "stateExpired" | "sessionStateChanged" | "turnRunning" | "noRunningTurn" | "turnEnded" | "steerUnsupported" | "queueFull" | "versionMismatch" | "turnAlreadyEnded" | "recordingBehind" | "stopNotSettled" | "permissionWithdrawn" | "forkUnsupported" | "rewindUnsupported" | "emptyTitle" | "agentRenameUnsupported" | "contentUnsupported" | "promptTooLarge" | "stageRetired" | "stageMismatch" | "historyNotRestored" | "bodyHashMismatch" | "unknownEntry");
 
 /**
  * A nonnegative integer represented on the wire by its exact decimal digits.

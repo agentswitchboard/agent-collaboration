@@ -5,7 +5,7 @@ use serde_json::json;
 use switchboard_session_store_contracts::ProviderOperationAdmission;
 
 #[tokio::test]
-async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_valid() {
+async fn an_unknown_create_never_holds_work_back_and_a_damaged_prompt_is_not_skipped() {
     let root = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
         .await
@@ -53,19 +53,27 @@ async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_va
         Err(ProviderOperationStoreError::InvalidRecord)
     ));
 
-    let scan = store
-        .stored_uncertain_operations_scan(&binding)
+    // However it was stored: with an account, or without one by an older version.
+    assert_eq!(
+        store.stored_uncertain_operations(&binding).await.unwrap(),
+        []
+    );
+
+    let prompt = ProviderOperationAdmission {
+        operation_kind: ProviderOperationKind::ConversationPrompt,
+        ..admission("019abcde-f001-7a23-8b45-6789abcdef25")
+    };
+    store.admit(prompt.clone()).await.unwrap();
+    store
+        .mark_may_have_dispatched(&prompt.operation_id, 3)
         .await
         .unwrap();
-    assert_eq!(scan.skipped_legacy_unpinned_creates, 1);
-    let rows = store.stored_uncertain_operations(&binding).await.unwrap();
-    assert_eq!(scan.operations, rows);
     assert_eq!(
-        rows,
+        store.stored_uncertain_operations(&binding).await.unwrap(),
         [StoredUncertainOperation {
-            operation: second.operation_id,
-            kind: ProviderOperationKind::ConversationCreate,
-            antigravity_account_id: Some(pin),
+            operation: prompt.operation_id.clone(),
+            kind: ProviderOperationKind::ConversationPrompt,
+            antigravity_account_id: None,
             stage: ProviderOperationStage::MayHaveDispatched,
             target: None,
         }]
@@ -85,7 +93,7 @@ async fn unpinned_create_is_excluded_only_from_recovery_and_only_if_otherwise_va
             .await
             .unwrap();
         sqlx::query(damage)
-            .bind(first.operation_id.as_str())
+            .bind(prompt.operation_id.as_str())
             .execute(&mut store.connection)
             .await
             .unwrap();

@@ -290,7 +290,8 @@ async fn unconfigured_sign_in_refuses_even_a_signed_caller() -> Result {
     for body in [list(&token), evaluate(&token, "docs__read")] {
         let answer = runtime
             .handle_mcp_portal_body(&org, &serde_json::to_vec(&body)?)
-            .await;
+            .await
+            .answer;
         assert_eq!(
             answer,
             McpPortalEntryAnswer::Answered(Box::new(McpPortalReply::Refused {

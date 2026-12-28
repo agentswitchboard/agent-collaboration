@@ -124,7 +124,6 @@ impl CommandRig {
             CollaborationApiListener::LoopbackTcp {
                 allow_switchboard_ticket: true,
                 address,
-                proxy_authority: None,
             },
         );
         let served = tokio::spawn(serve_collaboration_api(listener, api, shutdown.clone()));

@@ -346,7 +346,7 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
         .unwrap();
     assert_eq!(
         row.rows,
-        vec![vec![central_storage::SqlValue::Text("active".to_owned())]]
+        vec![vec![central_storage::SqlValue::Text("closed".to_owned())]]
     );
 
     host.supervisor.shutdown().await.unwrap();
@@ -358,6 +358,14 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
     assert!(
         matches!(reopened.provider_registration_state(&target).await.unwrap(), Some(ProviderRegistrationState::Registered { binding: saved, .. }) if saved == binding)
     );
+    assert!(matches!(
+        reopened
+            .session_record(&target)
+            .await
+            .unwrap()
+            .map(|row| row.desired_state),
+        Some(switchboard_session_store_contracts::SessionDesiredState::Closed { .. })
+    ));
     reopened.close().await.unwrap();
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     let counts = wire.await.unwrap();

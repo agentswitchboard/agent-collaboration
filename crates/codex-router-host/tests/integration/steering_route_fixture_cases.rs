@@ -79,6 +79,7 @@ async fn prepared_route(
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from("/tmp".to_owned()).expect("cwd"),

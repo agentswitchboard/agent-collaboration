@@ -1,6 +1,6 @@
 use super::{SessionWorkspaceStanding, read_session_workspace_standings_batch};
 use crate::{SessionEnrollmentStatus, read_session_enrollments_batch};
-use central_storage::StoreFailure;
+use fleet_identity_protocol::UnreadableStanding;
 use fleet_lent_transaction::CentralTransaction;
 use sqlx::{Connection, Sqlite, SqliteConnection};
 
@@ -57,7 +57,7 @@ async fn empty_batches_skip_storage_and_duplicates_share_one_read_per_projection
             .unwrap();
     assert_eq!(
         enrollments,
-        std::collections::BTreeMap::from([(enrollment, SessionEnrollmentStatus::Unavailable)])
+        std::collections::BTreeMap::from([(enrollment, Ok(SessionEnrollmentStatus::Unavailable))])
     );
     let workspace = "019ac1b0-0000-7000-8000-000000000005";
     let active = (machine.clone(), workspace.parse().unwrap());
@@ -73,8 +73,8 @@ async fn empty_batches_skip_storage_and_duplicates_share_one_read_per_projection
     assert_eq!(
         standings,
         std::collections::BTreeMap::from([
-            (active, SessionWorkspaceStanding::NotAllowed),
-            (missing, SessionWorkspaceStanding::Missing)
+            (active.clone(), Ok(SessionWorkspaceStanding::NotAllowed)),
+            (missing.clone(), Ok(SessionWorkspaceStanding::Missing))
         ])
     );
     assert_eq!(loan.statements, 2);
@@ -82,8 +82,13 @@ async fn empty_batches_skip_storage_and_duplicates_share_one_read_per_projection
         .execute(&mut loan.db)
         .await
         .unwrap();
+    let standings = read_session_workspace_standings_batch(&mut loan, &pairs)
+        .await
+        .unwrap();
+    assert_eq!(standings[&active], Err(UnreadableStanding));
+    assert_eq!(standings[&missing], Ok(SessionWorkspaceStanding::Missing));
     assert!(matches!(
-        read_session_workspace_standings_batch(&mut loan, &pairs).await,
-        Err(StoreFailure::Corrupt { .. })
+        super::read_session_workspace_standing(&mut loan, &active.0, &active.1).await,
+        Err(central_storage::StoreFailure::Corrupt { .. })
     ));
 }

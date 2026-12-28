@@ -286,14 +286,14 @@ fn bind_fixture(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completion_carrier() {
+async fn acp_unsupported_restore_setter_refuses_before_reserving_a_reply_from_a_stopped_owner() {
     use provider_session_machines::{
         ProviderSettingKind,
         harness_lifecycle::{
             LifecycleRefusal, RestoreSettingRefusal, SettingAttempt,
             owner_event_for_restore_setting,
         },
-        session_owner::{OwnerSetting, ReplyAdmission, WriterState},
+        session_owner::{OwnerSetting, ReplyAdmission},
         session_setting_machine::{SettingApplication, SettingValueId},
     };
     use std::cell::Cell;
@@ -311,32 +311,19 @@ async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completi
     let unavailable_off = readback
         .fast_on
         .expect("the real ACP catalogue reads fast on");
-    let slots = NonZeroUsize::new(4).expect("completion slots");
-    let (_task, handle) = SessionOwnerTask::new(
-        owner,
-        fixture.runtime.client.runtime_clock(),
-        NonZeroUsize::MIN,
-        slots,
-    );
+    let (task, handle) = SessionOwnerTask::new(owner, fixture.runtime.client.runtime_clock());
     let completions = handle.completion_port();
-    let held: Vec<_> = (0..slots.get())
-        .map(|_| {
-            completions
-                .reserve(owner)
-                .expect("reserve each real owner slot")
-        })
-        .collect();
+    drop(task);
     assert!(matches!(
         completions.reserve(owner),
-        Err(OwnerTaskError::CompletionCapacity)
+        Err(OwnerTaskError::ExecutorStopped)
     ));
     let reserve_calls = Cell::new(0);
     let mut reserve = || {
         reserve_calls.set(reserve_calls.get() + 1);
         match completions.reserve(owner) {
             Ok(reply) => ReplyAdmission::Reserved(reply.map(owner_event_for_restore_setting)),
-            Err(OwnerTaskError::CompletionCapacity) => ReplyAdmission::Refused(WriterState::Full),
-            Err(OwnerTaskError::ExecutorStopped) => ReplyAdmission::Refused(WriterState::Stopped),
+            Err(OwnerTaskError::ExecutorStopped) => ReplyAdmission::OwnerStopped,
         }
     };
     let setting = |kind, attempt, value: &str| SettingAttempt {
@@ -360,12 +347,12 @@ async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completi
         Err(RestoreSettingRefusal::Harness(
             LifecycleRefusal::SettingValueNotOffered
         )),
-        "a locally unsupported setter is refused while every completion slot is held",
+        "a locally unsupported setter is refused even if the owner stopped",
     );
     assert_eq!(
         reserve_calls.get(),
         0,
-        "the invalid setter must not request a completion slot"
+        "the invalid setter must not request a reply"
     );
     assert_eq!(
         binding.put_setting_back(
@@ -376,8 +363,8 @@ async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completi
             ),
             &mut reserve
         ),
-        Err(RestoreSettingRefusal::ReplyReservation(WriterState::Full)),
-        "a writable local setting reaches the full reply reservation",
+        Err(RestoreSettingRefusal::ReplyReservation),
+        "a writable local setting reaches the stopped owner",
     );
     assert_eq!(reserve_calls.get(), 1);
     assert_eq!(
@@ -386,7 +373,6 @@ async fn acp_unsupported_restore_setter_refuses_before_reserving_a_full_completi
     );
     assert_eq!(recorded_requests(&fixture.receipt, "session/set_mode"), 0);
 
-    drop(held);
     binding.retire(run.generation);
     drop(binding);
     fixture.runtime.shutdown().await;

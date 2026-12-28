@@ -35,7 +35,10 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                 session,
                 via,
                 ..
-            } if owner == self.address && session.0 == SCRIPTED_SESSION => {
+            } if owner == self.address
+                && (session.0 == SCRIPTED_SESSION
+                    || self.controls.additional_session == Some(session.0.as_str())) =>
+            {
                 let state = self.state.clone();
                 let journal = self.journal.clone();
                 let capture = self.replay;

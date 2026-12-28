@@ -569,17 +569,17 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
     }
 }
 
-struct PortableIds {
-    central: String,
-    machine_a: String,
-    machine_b: String,
-    enroll_a: String,
-    enroll_b: String,
-    target_a: SessionRef,
+pub(super) struct PortableIds {
+    pub(super) central: String,
+    pub(super) machine_a: String,
+    pub(super) machine_b: String,
+    pub(super) enroll_a: String,
+    pub(super) enroll_b: String,
+    pub(super) target_a: SessionRef,
 }
 
 impl PortableIds {
-    fn new(tag: u16) -> Self {
+    pub(super) fn new(tag: u16) -> Self {
         let machine_a = format!("019f0000-0000-7000-8000-0000000a{tag:04x}");
         Self {
             central: format!("019f0000-0000-7000-8000-000000aa{tag:04x}"),
@@ -595,7 +595,7 @@ impl PortableIds {
     }
 }
 
-async fn setup_portable_starting_run(
+pub(super) async fn setup_portable_starting_run(
     ids_set: &PortableIds,
 ) -> (
     SqliteConnection,
@@ -742,7 +742,7 @@ async fn setup_portable_starting_run(
     (conn, ids, due, start, *attachment)
 }
 
-async fn set_portable_attachment(
+pub(super) async fn set_portable_attachment(
     conn: &mut SqliteConnection,
     central_id: &str,
     machine: &str,

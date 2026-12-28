@@ -72,7 +72,7 @@ async fn check_run_retirement(trigger: RetirementTrigger) {
             .await
             .expect("same run's hub publication");
         if let SessionEvent::StateChanged {
-            state: state @ (SessionState::Unloaded | SessionState::Closed),
+            state: state @ (SessionState::Unloaded | SessionState::Closed | SessionState::Archived),
         } = observed.event
         {
             break state;
@@ -244,7 +244,7 @@ async fn stream_lost_after_go_live_keeps_prior_success_and_settles_waiting_untak
 
 #[cfg(unix)]
 #[tokio::test]
-async fn stream_lost_while_close_waits_still_publishes_closed_when_close_confirms() {
+async fn stream_lost_while_close_waits_still_releases_the_run_when_close_confirms() {
     check_inflight_close(true).await;
 }
 
@@ -323,8 +323,8 @@ async fn check_inflight_close(confirm: bool) {
     if confirm {
         result.expect("interface confirms the close after stream loss");
         assert_eq!(
-            wait_for_hub_state(&fixture, session, SessionState::Closed).await,
-            Ok(SessionState::Closed)
+            wait_for_hub_state(&fixture, session, SessionState::Unloaded).await,
+            Ok(SessionState::Unloaded)
         );
     } else {
         assert!(

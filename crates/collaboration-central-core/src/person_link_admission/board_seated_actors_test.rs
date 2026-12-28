@@ -4,7 +4,7 @@ use fleet_identity_protocol::SessionRecipientStanding;
 
 /// E4: only a session Central would hand a message to now is `active`; an
 /// ended, detached or disallowed session is `offline`, and a session actor
-/// whose session is gone is a corrupt store, never shown.
+/// whose session is gone cannot be shown as a session.
 #[test]
 fn seated_session_liveness_follows_recipient_standing() {
     let session = "019f0000-0000-7000-8000-00000000e001".parse().unwrap();
@@ -63,33 +63,45 @@ async fn a_mixed_page_uses_one_standing_snapshot_and_keeps_the_requested_order()
                 title: Some("Title".to_string()),
             },
         ),
-        (id(3), DisplayActorRecord::Unknown),
+        (
+            id(3),
+            DisplayActorRecord::Unknown(fleet_contracts::UnknownActorReason::NoIdentity),
+        ),
     ]);
     let mut calls = 0;
-    let actors = super::describe_seats(vec![id(3), id(2), id(1)], records, async |ids| {
-        calls += 1;
-        assert_eq!(ids, [id(1), id(2)]);
-        Ok(BTreeMap::from([
-            (
-                id(1),
-                SessionStandingRecord {
-                    address: address(4),
-                    standing: SessionRecipientStanding::Live {
-                        session_id: id(1).as_str().parse().unwrap(),
-                    },
-                },
-            ),
-            (
-                id(2),
-                SessionStandingRecord {
-                    address: address(5),
-                    standing: SessionRecipientStanding::Ended,
-                },
-            ),
-        ]))
-    })
+    let mut failures = crate::display_actors::DisplayFailures::default();
+    let actors = crate::display_actors::resolve_display_actors(
+        vec![id(3), id(2), id(1)],
+        Ok(records),
+        async |ids| {
+            calls += 1;
+            assert_eq!(ids, [id(1), id(2)]);
+            Ok(BTreeMap::from([
+                (
+                    id(1),
+                    Ok(SessionStandingRecord {
+                        address: address(4),
+                        standing: SessionRecipientStanding::Live {
+                            session_id: id(1).as_str().parse().unwrap(),
+                        },
+                    }),
+                ),
+                (
+                    id(2),
+                    Ok(SessionStandingRecord {
+                        address: address(5),
+                        standing: SessionRecipientStanding::Ended,
+                    }),
+                ),
+            ]))
+        },
+        &mut failures,
+    )
     .await
-    .unwrap();
+    .unwrap()
+    .into_iter()
+    .map(|(id, actor)| super::seated_actor(id, actor).unwrap())
+    .collect::<Vec<_>>();
     assert_eq!(calls, 1);
     let [unknown, titled, moved] = actors.as_slice() else {
         panic!("missing actors")
@@ -111,4 +123,72 @@ async fn a_mixed_page_uses_one_standing_snapshot_and_keeps_the_requested_order()
     assert_eq!(moved.session_liveness, PersonSessionLiveness::Active);
     assert_eq!(moved.machine_id.as_ref(), Some(&address(4).machine_id));
     assert_eq!(moved.session_id.as_ref(), Some(&address(4).session_id));
+}
+
+#[tokio::test]
+async fn failed_display_lookups_never_expose_unchecked_seats() {
+    use crate::display_actors::{DisplayFailures, resolve_display_actors};
+    use central_link_protocol::person_link_rpc::PersonBoardIdentity;
+    use central_storage::StoreFailure;
+    use fleet_workspace_access::DisplayActorRecord;
+    use std::collections::BTreeMap;
+    use workspace_ids::{ActorIdentityId, SessionRef};
+    let person: ActorIdentityId = "019f0000-0000-7000-8000-00000000e010".parse().unwrap();
+    let session: ActorIdentityId = "019f0000-0000-7000-8000-00000000e020".parse().unwrap();
+    let person_id: workspace_ids::PersonId = person.as_str().parse().unwrap();
+    let records = BTreeMap::from([
+        (
+            person.clone(),
+            DisplayActorRecord::Person {
+                person_id: person_id.clone(),
+            },
+        ),
+        (
+            session.clone(),
+            DisplayActorRecord::AgentSession {
+                session: SessionRef {
+                    machine_id: session.as_str().parse().unwrap(),
+                    session_id: "private".parse().unwrap(),
+                },
+                title: Some("private title".to_owned()),
+            },
+        ),
+    ]);
+    for identities in [Err(StoreFailure::Unavailable), Ok(records)] {
+        let person_known = identities.is_ok();
+        let mut failures = DisplayFailures::default();
+        let actors = resolve_display_actors(
+            vec![session.clone(), person.clone()],
+            identities,
+            async |_| {
+                assert!(person_known);
+                Err(StoreFailure::AnswerLost)
+            },
+            &mut failures,
+        )
+        .await
+        .unwrap();
+        let seats = actors
+            .into_iter()
+            .map(|(id, actor)| super::seated_actor(id, actor).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(seats.len(), 2);
+        assert_eq!(seats[0].actor_id, session);
+        assert_eq!(seats[1].actor_id, person);
+        for seat in &seats {
+            if person_known && seat.actor_id == person {
+                assert_eq!(
+                    seat.identity,
+                    PersonBoardIdentity::Person {
+                        person_id: person_id.clone()
+                    }
+                );
+            } else {
+                assert_eq!(seat.identity, PersonBoardIdentity::Unknown {});
+                assert_eq!(seat.display_name, "Unknown actor");
+                assert_eq!(seat.session_liveness, PersonSessionLiveness::Offline);
+                assert_eq!((&seat.machine_id, &seat.session_id), (&None, &None));
+            }
+        }
+    }
 }

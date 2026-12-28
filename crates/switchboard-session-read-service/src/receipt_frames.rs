@@ -5,8 +5,8 @@
 
 use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload};
 use switchboard_session_payloads::{
-    CommandReceiptState, CommandReceiptStatus, SessionEventEncoding, SessionEventPayload,
-    SessionEventRecord,
+    CommandReceiptState, CommandReceiptStatus, CommandRefusalCode, SessionEventEncoding,
+    SessionEventPayload, SessionEventRecord,
 };
 
 /// Whether a follower sees receipts' detail: it may drive the session (D43, R62).
@@ -57,6 +57,15 @@ pub(crate) fn published_record(
     }
 }
 
+/// Released v1 readers have a closed refusal enum. Read version 2 (#669)
+/// will expose the two saved-session refusal codes.
+fn v1_refusal(reason: CommandRefusalCode) -> Option<CommandRefusalCode> {
+    match reason {
+        CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived => None,
+        other => Some(other),
+    }
+}
+
 fn receipt_status(payload: &SessionLogEventPayload) -> CommandReceiptStatus {
     let status = |state, turn_id, refusal| CommandReceiptStatus {
         state,
@@ -75,11 +84,15 @@ fn receipt_status(payload: &SessionLogEventPayload) -> CommandReceiptStatus {
             status(CommandReceiptState::Placed, Some(turn_id.clone()), None)
         }
         CommandEvent::Refused { reason, .. } => {
-            status(CommandReceiptState::Refused, None, Some(*reason))
+            status(CommandReceiptState::Refused, None, v1_refusal(*reason))
         }
         CommandEvent::Ended {
             outcome: CommandEndOutcome::FailedBeforeEffect { reason },
-        } => status(CommandReceiptState::FailedBeforeEffect, None, Some(*reason)),
+        } => status(
+            CommandReceiptState::FailedBeforeEffect,
+            None,
+            v1_refusal(*reason),
+        ),
         CommandEvent::EntryChanged { change, .. } => {
             status(CommandEvent::entry_state(*change), None, None)
         }

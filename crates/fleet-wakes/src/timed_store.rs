@@ -24,7 +24,7 @@ impl<'a, R, PlanQueued> WakeStore<'a, R, PlanQueued>
 where
     R: EngineHost,
     PlanQueued:
-        Fn(&mail::MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> + Send + Sync,
+        Fn(&mail::MessageRecord) -> Result<fleet_engine::DueWritePlan, StoreFailure> + Send + Sync,
 {
     pub fn new(runtime: &'a R, plan_queued: PlanQueued) -> Self {
         Self {
@@ -38,7 +38,7 @@ impl<R, PlanQueued> MachineStoreAdapter<wake::WakeTimer> for WakeStore<'_, R, Pl
 where
     R: EngineHost,
     PlanQueued:
-        Fn(&mail::MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> + Send + Sync,
+        Fn(&mail::MessageRecord) -> Result<fleet_engine::DueWritePlan, StoreFailure> + Send + Sync,
 {
     type Version = WakeVersion;
 
@@ -87,7 +87,7 @@ where
         &self,
         _key: &InstanceKey,
         effect: &wake::Effect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         match effect {
             wake::Effect::QueueMessage(message) => (self.plan_queued)(message),
         }

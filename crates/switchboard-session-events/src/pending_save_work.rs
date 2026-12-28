@@ -11,7 +11,7 @@ use switchboard_session_log::{
 
 use super::{
     EventsReceipt, LiveTextStep, SessionLogCommitFailure, SessionLogWriter,
-    coalesced_events_request, events_not_queued,
+    coalesced_events_request,
 };
 
 /// One save's work, counted as its session's unanswered work since it was reserved. The count
@@ -85,10 +85,7 @@ impl PendingSaveWork {
             extra_queued_at,
             live_at_event_count,
         );
-        primary
-            .writer
-            .queue_counted(request)
-            .map_err(events_not_queued)?;
+        primary.writer.queue_counted(request)?;
         Ok(receiver)
     }
 }

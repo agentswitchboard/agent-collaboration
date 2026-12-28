@@ -29,10 +29,9 @@ impl CollaborationMcpServer {
         let result = async {
             let input = input.0?;
             let operations = self.application.messages();
-            let caller = operations.admit_caller(input.caller_session_id).await?;
             operations
                 .inbox(
-                    &caller,
+                    input.caller_session_id,
                     input.limit,
                     input.message_id,
                     input.link.as_deref(),

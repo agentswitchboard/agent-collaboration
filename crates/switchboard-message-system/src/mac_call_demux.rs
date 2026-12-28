@@ -5,6 +5,7 @@
 //! any lane on another. Every call it takes is answered or handed on. A lane that cannot
 //! take one hands it back, and it
 //! is refused `UnknownCall` on the live link instead of being dropped (which would close it).
+//! So is every call that arrives once the unit was asked to stop.
 
 use central_link_protocol::{LinkCallRefusal, MacCallKind};
 use switchboard_central_link::{
@@ -63,6 +64,7 @@ pub(crate) async fn run_mac_call_demux(
     mut registered_rx: watch::Receiver<Option<RegisteredConnection>>,
     mac_calls: MacCallHandle,
     feeders: MacCallDemuxFeeders,
+    stopping: watch::Receiver<bool>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut active_physical: Option<ConnectionAttempt> = None;
@@ -101,7 +103,13 @@ pub(crate) async fn run_mac_call_demux(
                     }
                     return;
                 };
-                route(&feeders, call);
+                // A stopping unit keeps its link for what it still has to report, and takes
+                // nothing new.
+                if *stopping.borrow() {
+                    let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
+                } else {
+                    route(&feeders, call);
+                }
             }
         }
     }

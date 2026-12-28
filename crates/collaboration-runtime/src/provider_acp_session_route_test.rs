@@ -163,7 +163,7 @@ impl SessionCommandPort for RecordingSessionBackend {
     fn queue_cancel(&self, _: SessionTargetCommand, _: String) -> CommandFuture<'_, ()> {
         Box::pin(async { Err(CommandFailure::Unsupported) })
     }
-    fn cancel(&self, _: SessionTargetCommand) -> CommandFuture<'_, ()> {
+    fn cancel(&self, _: collaboration_contracts::CancelSessionCommand) -> CommandFuture<'_, ()> {
         self.calls.lock().expect("test lock").cancels += 1;
         Box::pin(async { Err(CommandFailure::Unsupported) })
     }

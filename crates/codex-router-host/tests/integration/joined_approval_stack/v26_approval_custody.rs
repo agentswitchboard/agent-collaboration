@@ -42,6 +42,8 @@ use super::fixture::{AGENT_SESSION, JoinedApprovalStack};
 
 #[path = "custody_observations.rs"]
 mod custody_observations;
+#[path = "missed_raise_cases.rs"]
+mod missed_raise_cases;
 use custody_observations::*;
 
 /// Multi-threaded so the bridge observer can read the log while the Raise is held at the bridge.

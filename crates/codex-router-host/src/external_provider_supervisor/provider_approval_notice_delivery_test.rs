@@ -156,7 +156,15 @@ fn only_an_earlier_sends_hold_waits_for_its_release() {
     ));
     let ending = submission_ending(Err(&held));
     assert_eq!(ending.settlement, DrainSettlement::BusyRace);
-    assert!(ending.wait_for_hold_release);
+    assert!(ending.wait_for_hold_release && ending.run_was_busy);
+    for busy in [&ObservedRunSubmissionError::RunNotIdle, &owner_busy] {
+        assert!(submission_ending(Err(busy)).run_was_busy);
+    }
+    // Taken in and handed back: the attempt may have changed the run itself.
+    let handed_back = InputAcceptance::Unsent {
+        reason: Some(RevokeReason::EnqueueExpired),
+    };
+    assert!(!submission_ending(Ok(&handed_back)).run_was_busy);
     for unheld in [
         submission_ending(Err(&ObservedRunSubmissionError::RunNotIdle)),
         submission_ending(Err(&owner_busy)),

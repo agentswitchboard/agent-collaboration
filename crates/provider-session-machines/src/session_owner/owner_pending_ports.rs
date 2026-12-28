@@ -6,8 +6,8 @@ use super::super::{
 };
 use super::{
     AuthorizedWork, BatchId, DeliveryPlacement, DeliveryPlacementKind, DispatchAuthorization,
-    HistoryAvailability, OwnerAddress, OwnerDeadline, PermissionModeReason, PublicationStatus,
-    RestoreResult, RevokeReason, SessionObservation, SettingEvidence, TerminalWriteId,
+    HistoryAvailability, OwnerAddress, OwnerDeadline, PermissionModeReason, RestoreResult,
+    RevokeReason, SessionObservation, SettingEvidence, TerminalWriteId,
 };
 use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_owner::owner_reducer::{
@@ -90,11 +90,10 @@ pub(in crate::session_owner) struct PendingPorts {
     pub admitted_inputs: BTreeSet<InputId>,
     pub selected_skills: BTreeMap<InputId, Vec<session_event_model::SelectedSkill>>,
     pub delivery_evidence: BTreeMap<InputId, DeliveryEvidenceState>,
-    pub next_batch: u64,
-    pub latest_batch: Option<BatchId>,
-    pub awaiting_apply: BTreeSet<BatchId>,
-    pub rebase: Option<BatchId>,
-    pub publication: PublicationStatus,
+    pub batch_sequence: u64,
+    /// A new baseline supersedes reader receipts from before its stamp.
+    pub latest_rebase: Option<BatchId>,
+    pub retry_rebase_for: Option<BatchId>,
     pub history: HistoryAvailability,
     pub last_restore: Option<RestoreResult>,
     /// The load's history, events and typed item changes in harness order, released at
@@ -139,11 +138,9 @@ impl PendingPorts {
             admitted_inputs: BTreeSet::new(),
             selected_skills: BTreeMap::new(),
             delivery_evidence: BTreeMap::new(),
-            next_batch: 0,
-            latest_batch: None,
-            awaiting_apply: BTreeSet::new(),
-            rebase: None,
-            publication: PublicationStatus::Current,
+            batch_sequence: 0,
+            latest_rebase: None,
+            retry_rebase_for: None,
             history: HistoryAvailability::Unavailable,
             last_restore: None,
             replay: Vec::new(),

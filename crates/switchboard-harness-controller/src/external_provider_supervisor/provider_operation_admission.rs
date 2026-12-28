@@ -19,6 +19,7 @@ use super::{
 use crate::{binding_dispatch_permit::BindingUncertainty, provider_operation_custody::CustodyEnd};
 use router_clock::ClockInstant;
 use std::{future::Future, time::Duration};
+use switchboard_session_store_contracts::{SavedSessionCommand, SessionCommandRefusal};
 use tokio::sync::oneshot;
 
 #[derive(Default)]
@@ -28,6 +29,7 @@ struct ReservationContext {
     unconfirmed_cancel: Option<String>,
 }
 
+/// Covers the Router's own reservation and write of an operation, never the agent's start.
 const HOST_ADMISSION_BUDGET: Duration = Duration::from_secs(10);
 
 struct AdmissionWrite {
@@ -84,6 +86,39 @@ pub(crate) fn reused_id_failure(
 }
 
 impl ExternalProviderSupervisor {
+    /// Resolve a repeat before any account, runtime or saved-state checks.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve typed controller errors on replays."
+    )]
+    pub(super) async fn replay_before_dispatch(
+        &self,
+        deadline: ClockInstant,
+        operation: &OperationId,
+        kind: ProviderOperationKind,
+        target: &SessionRef,
+    ) -> Result<Option<super::ConversationOperationSubmission>, ConversationOperationFailure> {
+        let record = self
+            .within_admission(deadline, operation, Some(target), async {
+                self.wait_for_reservation(operation).await;
+                self.stored_operation(operation, &Some(target.clone()))
+                    .await
+            })
+            .await??;
+        if let Some(record) = record {
+            if !same_request(&record, kind, Some(target)) {
+                return Err(reused_id_failure(operation.clone(), Some(target.clone())));
+            }
+            return snapshot_from_record(record)
+                .map(super::existing_submission)
+                .map(Some)
+                .map_err(|message| snapshot_failure(operation.clone(), message));
+        }
+        self.require_registered_target(deadline, operation, target, kind)
+            .await?;
+        Ok(None)
+    }
+
     #[expect(
         clippy::result_large_err,
         reason = "Return the typed provider failure to the existing entry."
@@ -93,17 +128,77 @@ impl ExternalProviderSupervisor {
         deadline: ClockInstant,
         operation: &OperationId,
         target: &SessionRef,
+        kind: ProviderOperationKind,
     ) -> Result<(), ConversationOperationFailure> {
-        if !self.inner.authority.registration_required() {
-            return Ok(());
-        }
+        let command = match kind {
+            ProviderOperationKind::ConversationLoad => SavedSessionCommand::Load,
+            ProviderOperationKind::ConversationResume => SavedSessionCommand::Resume,
+            ProviderOperationKind::ConversationPrompt => SavedSessionCommand::Prompt,
+            ProviderOperationKind::ConversationCancel => SavedSessionCommand::Interrupt,
+            // The registrar checks the exact managed or interactive binding before teardown.
+            ProviderOperationKind::ConversationClose
+            | ProviderOperationKind::ConversationReopen
+            | ProviderOperationKind::ConversationCreate => return Ok(()),
+        };
+        self.check_work_at(deadline, operation, target, command)
+            .await
+    }
+
+    /// Gate a fresh command before any history attachment, restore or queue placement.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve the provider refusal sent to the caller."
+    )]
+    pub async fn authorize_provider_work(
+        &self,
+        target: &SessionRef,
+        command: SavedSessionCommand,
+    ) -> Result<(), ConversationOperationFailure> {
+        self.check_work_at(
+            self.admission_deadline(),
+            &OperationId::generate(),
+            target,
+            command,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "Preserve the provider refusal sent to the caller."
+    )]
+    async fn check_work_at(
+        &self,
+        deadline: ClockInstant,
+        operation: &OperationId,
+        target: &SessionRef,
+        command: SavedSessionCommand,
+    ) -> Result<(), ConversationOperationFailure> {
         let record = self
             .within_admission(deadline, operation, Some(target), async {
                 self.inner.store.lock().await.session_record(target).await
             })
             .await?
             .map_err(|_| unavailable_failure(operation.clone(), Some(target.clone())))?;
-        if record.is_none() {
+        if let Some(record) = record {
+            if let Err(reason) = record.desired_state.authorize(command) {
+                return Err(failure(
+                    match reason {
+                        SessionCommandRefusal::Closed => {
+                            ConversationOperationFailureKind::SessionClosed
+                        }
+                        SessionCommandRefusal::Archived => {
+                            ConversationOperationFailureKind::SessionArchived
+                        }
+                    },
+                    ConversationOperationFailureStage::Admission,
+                    ProviderOperationEffect::None,
+                    &reason.to_string(),
+                    operation.clone(),
+                    Some(target.clone()),
+                ));
+            }
+        } else if self.inner.authority.registration_required() {
             return Err(failure(
                 ConversationOperationFailureKind::NotFound,
                 ConversationOperationFailureStage::Admission,
@@ -173,6 +268,11 @@ impl ExternalProviderSupervisor {
         }
         let cell = self.inner.binding_uncertainty(binding).await?;
         let can_recover_close = request.kind.is_restore()
+            || matches!(
+                request.kind,
+                ProviderOperationKind::ConversationClose
+                    | ProviderOperationKind::ConversationReopen
+            )
             || request.target.is_some_and(|target| {
                 self.owner_session_activity(target)
                     != provider_session_machines::ProviderSessionActivity::NotLoaded
@@ -266,6 +366,11 @@ impl ExternalProviderSupervisor {
                         request.target,
                         request.mode.account,
                         context.can_recover_close,
+                        matches!(
+                            request.kind,
+                            ProviderOperationKind::ConversationClose
+                                | ProviderOperationKind::ConversationReopen
+                        ),
                     )
                 });
                 let blocked_by_unknown = unknown.iter().any(|operation| {
@@ -338,19 +443,49 @@ impl ExternalProviderSupervisor {
             .await?
             .map_err(|_| unavailable_failure(request.operation.clone(), request.target.cloned()))?;
         };
-        reserved.map_err(|blocking| {
-            let Some(answer) = blocking.answer() else {
-                return unavailable_failure(request.operation.clone(), request.target.cloned());
-            };
-            failure(
-                ConversationOperationFailureKind::Busy,
-                ConversationOperationFailureStage::Validation,
-                ProviderOperationEffect::None,
-                &answer,
+        let blocking = match reserved {
+            Ok(reservation) => return Ok(reservation),
+            Err(blocking) => blocking,
+        };
+        let kinds = self
+            .within_admission(
+                deadline,
+                request.operation,
+                request.target,
+                self.stored_kinds(&blocking.unknown),
+            )
+            .await?;
+        let Some(answer) = blocking.answer(|operation| kinds.get(operation).copied()) else {
+            return Err(unavailable_failure(
                 request.operation.clone(),
                 request.target.cloned(),
-            )
-        })
+            ));
+        };
+        Err(failure(
+            ConversationOperationFailureKind::Busy,
+            ConversationOperationFailureStage::Validation,
+            ProviderOperationEffect::None,
+            &answer,
+            request.operation.clone(),
+            request.target.cloned(),
+        ))
+    }
+
+    async fn stored_kinds(
+        &self,
+        operations: &[OperationId],
+    ) -> std::collections::BTreeMap<OperationId, ProviderOperationKind> {
+        let mut kinds = std::collections::BTreeMap::new();
+        if operations.is_empty() {
+            return kinds;
+        }
+        let mut store = self.inner.store.lock().await;
+        for operation in operations {
+            if let Ok(Some(row)) = store.inspect(operation).await {
+                kinds.insert(operation.clone(), row.operation_kind);
+            }
+        }
+        kinds
     }
 
     #[expect(
@@ -377,6 +512,8 @@ impl ExternalProviderSupervisor {
             Self::existing_operation(operation_id.clone(), record, kind, Some(target))?;
             return Ok(None);
         }
+        self.require_registered_target(deadline, operation_id, target, kind)
+            .await?;
         let request = AdmissionRequest {
             operation: operation_id,
             kind,
@@ -450,10 +587,6 @@ impl ExternalProviderSupervisor {
         mode.account = reservation.as_ref().map(|held| held.id());
         let admitted_at_ms = self.inner.now_ms();
         let failure_target = known_target.cloned();
-        if let Some(target) = known_target {
-            self.require_registered_target(deadline, &operation_id, target)
-                .await?;
-        }
         let lookup = async {
             self.wait_for_reservation(&operation_id).await;
             self.stored_operation(&operation_id, &failure_target).await
@@ -463,6 +596,10 @@ impl ExternalProviderSupervisor {
             .await??
         {
             return Self::existing_operation(operation_id, record, operation_kind, known_target);
+        }
+        if let Some(target) = known_target {
+            self.require_registered_target(deadline, &operation_id, target, operation_kind)
+                .await?;
         }
         let request = AdmissionRequest {
             operation: &operation_id,

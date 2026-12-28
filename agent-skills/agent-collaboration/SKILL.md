@@ -17,7 +17,8 @@ When a directly opened chat needs admission or gets `sessionNotAdmitted`, **run 
 
 1. Run `codex-router session admit --json` without `--wait`. A new request returns `approvalId` immediately and cannot self-approve. Give the Mac owner `approvalUrl` if present. If `approvalUrlWarning` replaces the link, keep the ID and point the owner to the pending admission in Switchboard. Then run `codex-router session admit --approval-id <id> --wait --json` with the returned ID. Omit `--wait` if already approved. Use `--wait` on the first call only in a background task whose output you can read while continuing your turn. Resume dependent work only after admission succeeds.
 2. If workspace selection is ambiguous, run `codex-router session default-workspace show --json`. It lists allowed workspaces and defaults without person OAuth. A sole allowed workspace wins, then the nearest folder default, then the Mac default. Confirm the intended workspace if still unclear, then repeat step 1 with `--workspace <workspace-id>` on both calls. Never run `codex-router central workspaces` or `codex-router central login` for chat admission.
-3. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
+3. Once admitted, use the agent-router MCP tools in the same chat at once. They need no token, header or client restart; name this chat in the argument the tool has for its caller. If the MCP tools aren't advertised, the CLI makes the same calls.
+4. If saving the credential failed after approval, repeat `codex-router session admit --approval-id <id> --json` with the same chat and workspace. Never share the credential.
 
 ## Identity
 
@@ -25,7 +26,7 @@ Run `agent-collaboration whoami --json` to inspect the caller. The CLI uses `SWI
 
 - For a conversation, preserve the complete `SessionRef` from discovery or the caller, including `endpoint.serviceId`, `endpoint.endpointId` and `sessionId`. Never reconstruct it from a title, folder or board root. An active list can omit an existing conversation. A fork has a new identity.
 - When no single harness variable names the creating endpoint, pass `--from` on `conversation create` with this chat's `SessionRef` JSON. Use `whoami --json` and `endpoints list --json` to fill in `{"endpoint":{"serviceId":"<service id>","endpointId":"<endpoint id>"},"sessionId":"<session id>"}`.
-- **One-level delegate registration:** Only a live ordinary parent session—locally, or remotely through its Central parent grant—can create a delegate, and only as its own child. The Router operator, Central owner grants, and Mac-owner admission approvals start ordinary sessions only (asking Central registration for a delegate from those actors returns `parentNotValid`), and a delegate creates no sessions (any session that must commission delegates must run as an ordinary session).
+- **Two levels of delegates:** An ordinary session can create delegates, on this Mac or through its Central parent grant on another one. Each of those can create delegates of its own, and these create no sessions. A session creates a delegate only as its own child. The Router operator, Central owner grants, and Mac-owner admission approvals start ordinary sessions only (asking Central registration for a delegate from those actors returns `parentNotValid`).
 - **Cross-Mac remote create (`--target-machine-id <machine-id>`):** Starts a delegate on another enrolled Mac. Supports `claude-local`, `cursor-local`, and `antigravity-local` only (`codex-local` delegates are local-only on the same Mac) and requires a non-full-access `--mode` setting (full-access bypass modes return `authenticationRequired`). At creation time, use `--root-message-id <board-root-uuid>` to share an owner-private `scratch/<root-id>` scope across sessions with that root.
 - For a Central message, wake or schedule, use the recipient's enrolled machine and session pair. On an enrolled Mac, `whoami` returns the real enrolled `machineId` and ready-to-use `dmAddress` alongside `serviceId`, `peerId`, `machineLabel` and `session`. These describe **you**, never the recipient. With a `SWITCHBOARD_SESSION_ID` override, `session` can be null.
 - For MCP, supply your own identity where the advertised schema requires it. Never borrow another session's identity or claim to be a human.
@@ -45,13 +46,14 @@ For the CLI, open only the named `agent-collaboration <group> --help` or `<group
 | Request one-shot full-access approval | `codex-router session request-full-access --help` | Approval ID and URL for the exact start or elevation |
 | List, read, decide or pass on routed approvals | `agent-collaboration approval --help` (`list\|read\|decide\|pass-on`) | Request and decision or pass-on state |
 | List or inspect conversations | `endpoints list --json`, `sessions list`, `session inspect` | Exact target or gap |
-| Create or manage conversations | `agent-collaboration conversation --help` (`create\|prompt\|load\|resume\|close\|cancel\|settings\|operation`) | SessionRef and observed stage |
+| Create or manage conversations | `agent-collaboration conversation --help` (`create\|prompt\|load\|resume\|close\|reopen\|cancel\|settings\|operation`) | SessionRef and observed stage |
 | Inspect an uncertain operation | `conversation operation show\|wait\|reconcile --operation-id UUID --json` | Operation ID, stage and remaining uncertainty |
 | Create an organization workspace with owner Sign-in | `codex-router central workspace create --name NAME --json` | Workspace ID and name |
 | Work on a Central project board | `agent-collaboration area --help`, `project --help`, `thread --help` or `work-trail --help` | Item ID, change position, page or refusal |
 | Send or read direct messages | `agent-collaboration message --help` | Request ID and delivery state or inbox result |
 | Manage timed work | `agent-collaboration wake --help` or `agent-collaboration schedule --help` | Wake, schedule or run state |
 | Manage prompt-cache keep-warm | `agent-collaboration keep-warm --help` (`set\|clear\|list\|effective\|toggle`) | Override or effective policy |
+| Check, restore or reprint this skill | `agent-collaboration skill --help` (`status\|setup\|remove\|show`) | State in each program, or the text that fits the installed version |
 
 The endpoint selects the client. Check availability with `agent-collaboration endpoints list --json`. For active Claude Code terminals use `sessions list --endpoint claude-local --view active --any --source interactive --json` or `provider_sessions_list`. For a Cursor terminal obtain its exact SessionRef from the caller.
 
@@ -76,8 +78,9 @@ Read the detailed cause before retrying. Hold dependent work until the refusal i
 | Refusal | Next action |
 |---|---|
 | `sessionNotAdmitted` | Follow [Admitted chats](#admitted-chats) according to who opened the chat. |
-| `authenticationRequired` from `conversation create` | Check the caller, reason, and requested access. Follow the admission route only if the reason identifies missing admission. If the reason says a delegate session cannot create another delegate, stop and return the commission need to the ordinary-session parent. If it refuses a full-access bypass mode on remote create, pick a non-full-access `--mode`. |
-| `creatorNotAllowed` | A delegate asked to create a child session: return the creation need to its ordinary parent. A session asked to create an ordinary session: an owner or Router operator start is required instead. |
+| `authenticationRequired` from an MCP tool | In a chat its owner opened, follow [Admitted chats](#admitted-chats) if it isn't admitted. If it is, check that the call names this chat exactly: its session ID in `callerSessionId`, or its whole `SessionRef` in `createdBy`, `requestedBy` or `actor`. In a session that the Router started, use the same tool of `router-session`, `router-coordination` or `router-workspace`. If that one refuses too, report it. |
+| `authenticationRequired` from `conversation create` | Check the caller, reason, and requested access. Follow the admission route only if the reason identifies missing admission. If the reason says that a delegate cannot create another delegate, this chat is on the second level: stop, and return the commission need to its parent. If it refuses a full-access bypass mode on remote create, pick a non-full-access `--mode`. |
+| `creatorNotAllowed` | A delegate on the second level asked to create a child session: return the creation need to its parent. A session asked to create an ordinary session: an owner or Router operator start is required instead. |
 | `unsupportedCapability` from remote `conversation create` | Check all three causes: the endpoint is not `claude-local`, `cursor-local`, or `antigravity-local` (`codex-local` delegates are local-only on the same Mac); the target Mac does not advertise remote session creation; or the target Mac does not support the requested agent program. Report the capability gap instead of retrying. |
 | HTTP `401` or a token-file refusal | Report the sanitized refusal and session ID. Never overwrite a rejected file or expose a token. |
 | `invalidCaller` (exit 2) or missing caller | Inspect `whoami --json`. If several harness variables conflict, set `SWITCHBOARD_SESSION_ID` to this chat's verified ID and retry once. Otherwise report the gap. |
@@ -85,6 +88,7 @@ Read the detailed cause before retrying. Hold dependent work until the refusal i
 | `invalidAddress` | Verify both recipient IDs and the JSON pair. |
 | `invalidRequestId` (exit 2) | A refused send needs a valid UUIDv7. A status check needs the original send ID. Without it, report the unresolved send. |
 | `invalidArguments` from `wake send` | Check the arguments, UTC five-minute grid and expiry limits in `agent-collaboration --help`. |
+| `centralBusy` (exit 3) | Central is busy. Nothing was sent. Try again. |
 | `centralUnavailable` or `noCentralLink` | Report the Central link failure and inspect any uncertain effect before retrying later. |
 | `transportUnavailable` (exit 3) | The socket, transport or Router service is unavailable. Report sanitized stderr and the results of `whoami --json` and `endpoints list --json`. For an uncertain send check `message status --request-id <id> --json`. If the ID is missing, report the uncertainty. Do not loop. |
 

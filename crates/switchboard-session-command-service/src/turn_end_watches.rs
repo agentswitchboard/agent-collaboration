@@ -81,6 +81,11 @@ impl TurnEndRequests {
         shutdown: CancellationToken,
         tasks: TaskTracker,
     ) {
+        tasks.spawn(watch_recording(
+            service.clone(),
+            writer.clone(),
+            shutdown.clone(),
+        ));
         let watches = SessionWatches {
             service,
             writer,
@@ -149,6 +154,55 @@ impl SessionWatches {
     }
 }
 
+/// Take each wake under the command lock. A manual release that won the
+/// lock already either cleared the wait or registered a fresh one.
+async fn watch_recording(
+    service: SessionCommandService,
+    writer: Arc<SessionLogWriter>,
+    shutdown: CancellationToken,
+) {
+    let mut ready = service.core.gate.ready_changes();
+    // A reconnect can precede the listener's first poll. Each waiting
+    // owner remembers which ready snapshot it already checked.
+    ready.mark_changed();
+    loop {
+        let (sessions, reconnect) = tokio::select! {
+            biased;
+            () = shutdown.cancelled() => return,
+            changed = ready.changed() => {
+                if changed.is_err() { return; }
+                (service.core.every_owner().into_iter().map(|(key, _)| key).collect(), true)
+            }
+            sessions = writer.recording_wakes() => (sessions, false),
+        };
+        for session in sessions {
+            let owner = service.core.owner(&session);
+            let mut state = tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                state = owner.lock() => state,
+            };
+            if (reconnect && state.authority_wait.is_some())
+                || (!reconnect && writer.take_recording_wake(&session))
+            {
+                service.dispatch_waiting_locked(&mut state, &session).await;
+            }
+        }
+    }
+}
+
+async fn has_log_for_watch(
+    writer: &SessionLogWriter,
+    session: &SessionLogKey,
+    shutdown: &CancellationToken,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = shutdown.cancelled() => false,
+        head = writer.head_after_first_save(session, |_| true) => matches!(head, Ok(Some(_))),
+    }
+}
+
 async fn watch_turn_ends(
     session: SessionLogKey,
     service: SessionCommandService,
@@ -156,22 +210,30 @@ async fn watch_turn_ends(
     watched: WatchedSessions,
     shutdown: CancellationToken,
 ) {
-    // A session with no log yet is watched again the next time the owner asks about it.
-    if let Ok(Some(mut cut)) = writer.capture_head_and_subscribe(&session).await {
+    // The watch has no replay. The head only confirms that the log exists.
+    let subscription = writer.subscribe_live(&session).map(|live| live.changes);
+    #[cfg(feature = "test-support")]
+    if subscription.is_ok() {
+        service.core.step(crate::CommandStep::TurnEndSubscribed);
+    }
+    if let Ok(mut changes) = subscription
+        && has_log_for_watch(&writer, &session, &shutdown).await
+    {
         loop {
             let change = tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
-                change = cut.changes.recv() => change,
+                change = changes.recv() => change,
             };
             match change {
-                Ok(SessionLiveChange::Saved(event)) => {
-                    if let SessionLogEventPayload::TurnEnded { turn_id, .. } = &event.record.payload
+                Ok(entry) => {
+                    if let SessionLiveChange::Saved(event) = entry.change()
+                        && let SessionLogEventPayload::TurnEnded { turn_id, .. } =
+                            &event.record.payload
                     {
                         service.turn_ended(&session, turn_id).await;
                     }
                 }
-                Ok(_) => {}
                 // A missed turn end still lets the next waiting prompt run if it may.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     service.dispatch_waiting(&session).await;
@@ -185,3 +247,7 @@ async fn watch_turn_ends(
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&session);
 }
+
+#[cfg(test)]
+#[path = "turn_end_watches_test.rs"]
+mod tests;

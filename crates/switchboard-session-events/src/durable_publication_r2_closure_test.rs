@@ -63,8 +63,8 @@ fn item_group(item: &Item) -> Option<&GroupPlace> {
     }
 }
 
-/// F1 (negative control): when a predecessor genuinely fails (`LogRefused`), the successor at the
-/// skipped stamp must NOT be falsely reported `Applied` (inbox preserves out-of-sequence refusal).
+/// F1 (negative control): when a predecessor genuinely fails (log refusal), the successor at the
+/// skipped stamp must NOT be falsely reported `Shown` (inbox preserves out-of-sequence refusal).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f1_failed_predecessor_preserves_out_of_sequence_refusal_for_successor() {
     let fixture = ClosureFixture::new(200).await;
@@ -92,17 +92,17 @@ async fn f1_failed_predecessor_preserves_out_of_sequence_refusal_for_successor()
     release_0.send(()).expect("release barrier");
     assert_eq!(
         task_0.await.expect("barrier"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     assert!(matches!(
         task_a.await.expect("failed predecessor"),
-        DurablePublicationOutcome::LogRefused(_)
+        DurablePublicationOutcome::NotShown
     ));
     assert_eq!(
         task_b.await.expect("successor"),
-        DurablePublicationOutcome::Refused,
-        "skipped stamp 4 after failed predecessor must keep successor Refused"
+        DurablePublicationOutcome::NotShown,
+        "skipped stamp 4 after failed predecessor must keep the successor unshown"
     );
     let InboxAppliedState::Live {
         last_applied_stamp,
@@ -112,6 +112,7 @@ async fn f1_failed_predecessor_preserves_out_of_sequence_refusal_for_successor()
     else {
         panic!("expected live inbox");
     };
+    assert_eq!(fixture.publisher.saves().status().lost, 1);
     assert_eq!(last_applied_stamp, Some(3));
     assert_eq!(durable_coverage, Some(3));
     assert!(fixture.writer.is_idle());
@@ -147,24 +148,25 @@ async fn f2_failed_invalid_turn_end_coalesced_with_draft_restores_turn_for_repla
     release_0.send(()).expect("release barrier");
     assert_eq!(
         task_0.await.expect("barrier"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert!(matches!(
         task_a.await.expect("task A"),
-        DurablePublicationOutcome::LogRefused(_)
+        DurablePublicationOutcome::NotShown
     ));
     assert_eq!(
         task_b.await.expect("task B"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotShown
     );
 
+    assert_eq!(fixture.publisher.saves().status().lost, 1);
     // Owner rebases after refusal while turn-1 is still active, then loses turn-1.
     assert_eq!(
         fixture
             .publisher
             .publish_rebase(fixture.stamp(6), running_baseline("turn-1"))
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     fixture.commit_applied(7, vec![ended("turn-1")]).await;
 
@@ -199,7 +201,7 @@ async fn f2_failed_invalid_turn_end_coalesced_with_draft_restores_turn_for_repla
     fixture.assert_idle_no_open_parts().await;
 }
 
-/// F2b: when a `Completed` commit fails (`LogRefused`), `placed.completed` rolls back in
+/// F2b: when a `Completed` commit fails (log refusal), `placed.completed` rolls back in
 /// `TypedItemView` so retrying `Completed` emits `TypedItemChange::Completed` and persists
 /// `ItemFinished` in SQLite.
 #[tokio::test]
@@ -219,7 +221,8 @@ async fn f2_failed_completed_rolls_back_allocator_so_retry_persists_item_finishe
             0,
         )
         .await;
-    assert!(matches!(failed, DurablePublicationOutcome::LogRefused(_)));
+    assert_eq!(failed, DurablePublicationOutcome::NotShown);
+    assert_eq!(fixture.publisher.saves().status().lost, 1);
 
     // Retry `Completed` alone: `placed.completed` must have rolled back to false.
     fixture.commit_applied(4, vec![completed(&msg)]).await;
@@ -254,7 +257,7 @@ async fn f3_continuing_named_and_local_drafts_keep_fixed_identity_across_running
             .publisher
             .publish_rebase(fixture.stamp(4), running_baseline("turn-1"))
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     // Continue drafting BOTH items under their same correlations, then finish both.
@@ -302,163 +305,132 @@ async fn f3_continuing_named_and_local_drafts_keep_fixed_identity_across_running
     fixture.assert_idle_no_open_parts().await;
 }
 
-/// F4: cancellation after planning and before the atomic submit cutoff drops `PendingSaveWork`
-/// immediately, persists 0 rows for the cancelled commit, and re-stages surviving coalesced
-/// commits cleanly.
+/// F4 and G1: aborting the only, leading, or trailing caller after planning leaves every save
+/// and its place in the inbox intact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn f4_cancellation_after_planning_before_submit_persists_zero_rows_and_retries_survivors() {
-    // Part 1: single commit cancelled after planning -> immediate idle, 0 persisted rows.
-    let p1 = ClosureFixture::new(240).await;
-    p1.rebase_and_start("turn-1").await;
-    let m_cancel = named(ItemFamily::AgentMessage, "msg-f4-single");
-    let (entered, release) = p1.publisher.arm_after_plan_pause_for_test();
-    let task = tokio::spawn(p1.publisher.publish_commit(
-        p1.stamp(3),
-        vec![drafted(&m_cancel, reply("never-saved"))],
+async fn f4_caller_cancellation_after_planning_preserves_the_whole_run() {
+    let fixture = ClosureFixture::new(240).await;
+    fixture.rebase_and_start("turn-1").await;
+    let message = named(ItemFamily::AgentMessage, "msg-f4-single");
+    let (entered, release) = fixture.publisher.arm_after_plan_pause_for_test();
+    let task = tokio::spawn(fixture.publisher.publish_commit(
+        fixture.stamp(3),
+        vec![drafted(&message, reply("single"))],
         0,
     ));
     wait_gate(entered).await;
-
     task.abort();
     assert!(task.await.expect_err("cancelled").is_cancelled());
-    assert!(
-        p1.writer.is_idle(),
-        "pre-submit cancel must drop PendingSaveWork synchronously before submit"
+    assert!(!fixture.writer.is_idle());
+    assert_eq!(fixture.publisher.saves().status().unsaved, 1);
+    release.send(()).expect("release submit");
+    fixture.commit_applied(4, vec![completed(&message)]).await;
+    assert_eq!(
+        saved_payload_kinds(&fixture.writer, &fixture.key).await,
+        ["turnStarted", "itemOpened", "itemFinished"]
     );
-    release.send(()).expect("release cutoff");
-    for _ in 0..32 {
-        tokio::task::yield_now().await;
+    assert_eq!(
+        super::review_r3::saved_finished_texts(&fixture).await,
+        ["single"]
+    );
+    assert_eq!(assistant_texts(&fixture).await, ["single"]);
+    fixture.assert_idle_no_open_parts().await;
+
+    for (seed, drop_first) in [(250, false), (260, true)] {
+        let pair = ClosureFixture::new(seed).await;
+        pair.rebase_and_start("turn-1").await;
+        let (entered, release) = pair.arm_group_begun();
+        let barrier_item = named(ItemFamily::AgentMessage, "msg-f4-m0");
+        let barrier = tokio::spawn(pair.publisher.publish_commit(
+            pair.stamp(3),
+            vec![
+                drafted(&barrier_item, reply("zero")),
+                completed(&barrier_item),
+            ],
+            0,
+        ));
+        wait_gate(entered).await;
+        let groups_before_pair = pair
+            .group_begun_count
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let [first, second] = [(4, "one"), (5, "two")].map(|(seq, body)| {
+            let message = named(ItemFamily::AgentMessage, body);
+            tokio::spawn(pair.publisher.publish_commit(
+                pair.stamp(seq),
+                vec![drafted(&message, reply(body)), completed(&message)],
+                0,
+            ))
+        });
+        let (entered_plan, release_plan) = pair.publisher.arm_after_plan_pause_for_test();
+        release.send(()).expect("release barrier");
+        wait_gate(entered_plan).await;
+        let (cancelled, survivor) = if drop_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        cancelled.abort();
+        assert!(cancelled.await.expect_err("cancelled").is_cancelled());
+        assert_eq!(pair.publisher.saves().status().unsaved, 2);
+        release_plan.send(()).expect("release submit");
+
+        assert_eq!(
+            barrier.await.expect("barrier"),
+            DurablePublicationOutcome::Shown
+        );
+        assert_eq!(
+            survivor.await.expect("survivor"),
+            DurablePublicationOutcome::Shown
+        );
+        super::within_steps("both hub offers", async {
+            while !matches!(
+                pair.inbox.applied_state(pair.incarnation),
+                InboxAppliedState::Live {
+                    last_applied_stamp: Some(5),
+                    durable_coverage: Some(4),
+                    ..
+                }
+            ) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(
+            pair.group_begun_count
+                .load(std::sync::atomic::Ordering::SeqCst),
+            groups_before_pair + 1,
+            "both commits must still share one writer group"
+        );
+        let expected = ["zero", "one", "two"];
+        assert_eq!(
+            super::review_r3::saved_finished_texts(&pair).await,
+            expected
+        );
+        assert_eq!(assistant_texts(&pair).await, expected);
+        assert_eq!(pair.publisher.saves().status().lost, 0);
+        assert_eq!(
+            pair.publisher
+                .publish_rebase(pair.stamp(6), running_baseline("turn-1"))
+                .await,
+            DurablePublicationOutcome::Shown
+        );
+        assert!(matches!(
+            pair.inbox.applied_state(pair.incarnation),
+            InboxAppliedState::Live {
+                last_applied_stamp: Some(6),
+                durable_coverage: Some(4),
+                ..
+            }
+        ));
+        pair.assert_idle_no_open_parts().await;
     }
-    assert_eq!(
-        saved_payload_kinds(&p1.writer, &p1.key).await,
-        ["turnStarted"]
-    );
-    assert!(assistant_texts(&p1).await.is_empty());
-    assert!(p1.writer.is_idle());
-
-    // Part 2: trailing cancel `[C1(4), C2(5)]` -> C2 cancels after planning -> C1 returns Applied
-    // at stamp 4; SQLite and typed view contain ONLY C1's body (zero rows for C2).
-    let p2 = ClosureFixture::new(250).await;
-    p2.rebase_and_start("turn-1").await;
-    let (entered_0, release_0) = p2.arm_group_begun();
-    let m0 = named(ItemFamily::AgentMessage, "msg-f4-m0");
-    let m1 = named(ItemFamily::AgentMessage, "msg-f4-m1");
-    let m2 = named(ItemFamily::AgentMessage, "msg-f4-m2");
-    let task_0 = tokio::spawn(p2.publisher.publish_commit(
-        p2.stamp(3),
-        vec![drafted(&m0, reply("zero")), completed(&m0)],
-        0,
-    ));
-    wait_gate(entered_0).await;
-    let task_c1 = tokio::spawn(p2.publisher.publish_commit(
-        p2.stamp(4),
-        vec![drafted(&m1, reply("one")), completed(&m1)],
-        0,
-    ));
-    let task_c2 = tokio::spawn(p2.publisher.publish_commit(
-        p2.stamp(5),
-        vec![drafted(&m2, reply("two-cancelled")), completed(&m2)],
-        0,
-    ));
-    let (entered_plan, release_plan) = p2.publisher.arm_after_plan_pause_for_test();
-    release_0.send(()).expect("release barrier");
-    wait_gate(entered_plan).await;
-    task_c2.abort();
-    assert!(task_c2.await.expect_err("C2 cancelled").is_cancelled());
-    release_plan.send(()).expect("release cutoff");
-    assert_eq!(
-        task_0.await.expect("barrier"),
-        DurablePublicationOutcome::Applied
-    );
-    assert_eq!(
-        task_c1.await.expect("C1"),
-        DurablePublicationOutcome::Applied
-    );
-    assert_eq!(
-        super::review_r3::saved_finished_texts(&p2).await,
-        ["zero", "one"]
-    );
-    assert_eq!(assistant_texts(&p2).await, ["zero", "one"]);
-    assert!(matches!(
-        p2.inbox.applied_state(p2.incarnation),
-        InboxAppliedState::Live {
-            last_applied_stamp: Some(4),
-            ..
-        }
-    ));
-    assert!(p2.writer.is_idle());
-
-    // Part 3 (G1): leading cancel `[C1(4), C2(5)]` -> C1 cancels after planning (0 rows for C1);
-    // C2 re-stages, saves to SQLite, and returns `Refused` (stamp 4 missing), repairing durable
-    // coverage without prematurely installing stamp 5; subsequent rebase advances cleanly.
-    let p3 = ClosureFixture::new(260).await;
-    p3.rebase_and_start("turn-1").await;
-    let (entered_0, release_0) = p3.arm_group_begun();
-    let task_0 = tokio::spawn(p3.publisher.publish_commit(
-        p3.stamp(3),
-        vec![drafted(&m0, reply("zero")), completed(&m0)],
-        0,
-    ));
-    wait_gate(entered_0).await;
-    let task_c1 = tokio::spawn(p3.publisher.publish_commit(
-        p3.stamp(4),
-        vec![drafted(&m1, reply("one-cancelled")), completed(&m1)],
-        0,
-    ));
-    let task_c2 = tokio::spawn(p3.publisher.publish_commit(
-        p3.stamp(5),
-        vec![drafted(&m2, reply("two-survives")), completed(&m2)],
-        0,
-    ));
-    let (entered_plan, release_plan) = p3.publisher.arm_after_plan_pause_for_test();
-    release_0.send(()).expect("release barrier");
-    wait_gate(entered_plan).await;
-    task_c1.abort();
-    assert!(task_c1.await.expect_err("C1 cancelled").is_cancelled());
-    release_plan.send(()).expect("release cutoff");
-    assert_eq!(
-        task_0.await.expect("barrier"),
-        DurablePublicationOutcome::Applied
-    );
-    let outcome_c2 = task_c2.await.expect("C2 finishes");
-    assert_eq!(outcome_c2, DurablePublicationOutcome::Refused);
-    assert_eq!(
-        super::review_r3::saved_finished_texts(&p3).await,
-        ["zero", "two-survives"]
-    );
-    assert_eq!(assistant_texts(&p3).await, ["zero"]);
-    assert!(matches!(
-        p3.inbox.applied_state(p3.incarnation),
-        InboxAppliedState::Live {
-            last_applied_stamp: Some(3),
-            durable_coverage: Some(3),
-            ..
-        }
-    ));
-    assert_eq!(
-        p3.publisher
-            .publish_rebase(p3.stamp(6), running_baseline("turn-1"))
-            .await,
-        DurablePublicationOutcome::Applied
-    );
-    assert!(matches!(
-        p3.inbox.applied_state(p3.incarnation),
-        InboxAppliedState::Live {
-            last_applied_stamp: Some(6),
-            durable_coverage: Some(3),
-            ..
-        }
-    ));
-    assert!(p3.writer.is_idle());
 }
 
 /// F5: per-session `StageQueue` + incarnation fence serialize and isolate a superseded owner
 /// (both held at registration lookup and in-flight with rollback) from a replacement owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replacement_owner() {
-    // Sub-case 1: old owner's `TurnEnded("turn-1")` held in `resolve_registration` while
-    // replacement takes over the running `turn-1` and drafts a new item without restarting the
-    // turn. If the old `TurnEnded` were not fenced, it would clear `current_turn` to `None`.
+    // The queued end still closes turn-1. The replacement starts its own turn afterwards.
     let fx1 = ClosureFixture::new(270).await;
     fx1.rebase_and_start("turn-1").await;
     let held_lookup = fx1.scope_lookup.hold_lookup().await;
@@ -467,47 +439,59 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
         vec![ended("turn-1")],
         0,
     ));
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-    }
+    assert_eq!(
+        saved_payload_kinds(&fx1.writer, &fx1.key).await,
+        ["turnStarted"]
+    );
+    assert!(!old_end.is_finished());
 
     let new_inc = fixed_v7(279);
     fx1.inbox
         .install_incarnation(Some(fx1.incarnation), new_inc)
         .expect("replace incarnation");
     let new_pub = DurablePublisher::for_hub_session(&fx1.hub, &fx1.session, fx1.inbox.clone());
+    assert_eq!(new_pub.saves().status().unsaved, 1);
     let new_stamp = |seq| HubPublicationStamp {
         incarnation: new_inc,
         sequence: seq,
     };
-    let new_rebase = tokio::spawn(new_pub.publish_rebase(new_stamp(1), running_baseline("turn-1")));
+    let new_rebase = tokio::spawn(new_pub.publish_rebase(new_stamp(1), baseline()));
     let m_new = named(ItemFamily::AgentMessage, "msg-f5-new");
     let new_draft = tokio::spawn(new_pub.publish_commit(
         new_stamp(2),
-        vec![drafted(&m_new, reply("replacement"))],
+        vec![started("turn-2"), drafted(&m_new, reply("replacement"))],
         0,
     ));
     drop(held_lookup);
 
     assert_eq!(
         old_end.await.expect("old end"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotShown
     );
     assert_eq!(
         new_rebase.await.expect("new rebase"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         new_draft.await.expect("new draft"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let events1 = fx1.read_events().await;
+    assert_eq!(
+        events1
+            .iter()
+            .map(|event| event.record.payload.kind())
+            .collect::<Vec<_>>(),
+        ["turnStarted", "turnEnded", "turnStarted", "itemOpened"],
+        "the old end must precede the replacement's turn"
+    );
     let Some(SessionLogEventPayload::ItemOpened { item }) =
         events1.last().map(|ev| &ev.record.payload)
     else {
         panic!("expected replacement ItemOpened last");
     };
-    assert_eq!(item.turn.as_ref().map(|t| t.as_str()), Some("turn-1"));
+    assert_eq!(item.turn.as_ref().map(|t| t.as_str()), Some("turn-2"));
+    assert_eq!(new_pub.saves().status().lost, 0);
     assert_eq!(assistant_texts(&fx1).await, ["replacement"]);
     assert!(fx1.writer.is_idle());
 
@@ -540,7 +524,7 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
     release_0.send(()).expect("release barrier");
     assert_eq!(
         task_0.await.expect("barrier"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     wait_gate(entered_old).await;
 
@@ -568,21 +552,54 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
 
     assert_eq!(
         old_bad.await.expect("old bad"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotShown
     );
     assert_eq!(
         old_sib.await.expect("old sib"),
-        DurablePublicationOutcome::Refused
+        DurablePublicationOutcome::NotShown
     );
     assert_eq!(
         new_rebase2.await.expect("new rebase 2"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         new_draft2.await.expect("new draft 2"),
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let events2 = fx2.read_events().await;
+    assert_eq!(
+        events2
+            .iter()
+            .map(|event| event.record.payload.kind())
+            .collect::<Vec<_>>(),
+        [
+            "turnStarted",
+            "itemFinished",
+            "itemOpened",
+            "itemInterrupted",
+            "turnEnded",
+            "turnStarted",
+            "itemOpened"
+        ],
+        "the sibling stays on turn-1 and closes before turn-2"
+    );
+    let SessionLogEventPayload::ItemOpened { item: old } = &events2[2].record.payload else {
+        panic!("missing old sibling");
+    };
+    let SessionLogEventPayload::ItemInterrupted { item: interrupted } = &events2[3].record.payload
+    else {
+        panic!("missing old sibling interruption");
+    };
+    assert_eq!(old.turn.as_ref().map(|t| t.as_str()), Some("turn-1"));
+    assert_eq!(old.id, interrupted.id);
+    assert!(matches!(&interrupted.body, ItemBody::Assistant {
+        body: AssistantBody::Message { text }, ..
+    } if text.text() == "old-sibling"));
+    assert_eq!(
+        new_pub2.saves().status().lost,
+        1,
+        "only the invalid end was lost"
+    );
     let Some(SessionLogEventPayload::ItemOpened { item: succ }) =
         events2.last().map(|ev| &ev.record.payload)
     else {
@@ -591,4 +608,100 @@ async fn f5_superseded_owner_held_at_lookup_or_rollback_never_corrupts_replaceme
     assert_eq!(succ.turn.as_ref().map(|t| t.as_str()), Some("turn-2"));
     assert_eq!(assistant_texts(&fx2).await, ["clean-successor"]);
     assert!(fx2.writer.is_idle());
+}
+
+#[tokio::test]
+async fn queued_saves_survive_replacement_before_staging() {
+    let fixture = ClosureFixture::new(290).await;
+    fixture.rebase_and_start("turn-1").await;
+    let first = named(ItemFamily::AgentMessage, "first");
+    let second = named(ItemFamily::AgentMessage, "second");
+    // Enqueue both on this single-threaded runtime before the driver gets another turn.
+    let first_save = fixture.publisher.publish_commit(
+        fixture.stamp(3),
+        vec![drafted(&first, reply("one")), completed(&first)],
+        0,
+    );
+    let second_save = fixture.publisher.publish_commit(
+        fixture.stamp(4),
+        vec![
+            drafted(&second, reply("two")),
+            completed(&second),
+            ended("turn-1"),
+        ],
+        0,
+    );
+    let incarnation = fixed_v7(299);
+    fixture
+        .inbox
+        .install_incarnation(Some(fixture.incarnation), incarnation)
+        .expect("replace before staging");
+    let replacement =
+        DurablePublisher::for_hub_session(&fixture.hub, &fixture.session, fixture.inbox.clone());
+    assert_eq!(replacement.saves().status().unsaved, 2);
+    let rebase = replacement.publish_rebase(
+        HubPublicationStamp {
+            incarnation,
+            sequence: 1,
+        },
+        baseline(),
+    );
+
+    let (first_result, second_result, rebased) = super::within_steps("replacement rebase", async {
+        tokio::join!(first_save, second_save, rebase)
+    })
+    .await;
+    assert_eq!(
+        super::review_r3::saved_finished_texts(&fixture).await,
+        ["one", "two"]
+    );
+    assert_eq!(
+        saved_payload_kinds(&fixture.writer, &fixture.key).await,
+        ["turnStarted", "itemFinished", "itemFinished", "turnEnded"]
+    );
+    assert_eq!(first_result, DurablePublicationOutcome::NotShown);
+    assert_eq!(second_result, DurablePublicationOutcome::NotShown);
+    let settled = replacement.saves().status();
+    assert_eq!((settled.unsaved, settled.lost), (0, 0));
+    assert_eq!(rebased, DurablePublicationOutcome::Shown);
+    assert!(matches!(
+        fixture.inbox.applied_state(incarnation),
+        InboxAppliedState::Live {
+            last_applied_stamp: Some(1),
+            durable_coverage: Some(4),
+            ..
+        }
+    ));
+    fixture.assert_idle_no_open_parts().await;
+}
+
+#[tokio::test]
+async fn queued_saves_survive_dropping_an_unpolled_caller() {
+    let fixture = ClosureFixture::new(300).await;
+    fixture.rebase_and_start("turn-1").await;
+    let message = named(ItemFamily::AgentMessage, "orphan");
+    let receipt = fixture.publisher.publish_commit(
+        fixture.stamp(3),
+        vec![drafted(&message, reply("keep me")), completed(&message)],
+        0,
+    );
+    drop(receipt);
+    let following = super::within_steps(
+        "turn end after dropped caller",
+        fixture
+            .publisher
+            .publish_commit(fixture.stamp(4), vec![ended("turn-1")], 0),
+    )
+    .await;
+
+    assert_eq!(
+        super::review_r3::saved_finished_texts(&fixture).await,
+        ["keep me"]
+    );
+    assert_eq!(
+        saved_payload_kinds(&fixture.writer, &fixture.key).await,
+        ["turnStarted", "itemFinished", "turnEnded"]
+    );
+    assert_eq!(following, DurablePublicationOutcome::Shown);
+    fixture.assert_idle_no_open_parts().await;
 }

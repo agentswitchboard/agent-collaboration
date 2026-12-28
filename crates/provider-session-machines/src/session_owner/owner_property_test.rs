@@ -91,6 +91,9 @@ impl Mailbox {
                 if matches!(deadline, OwnerDeadline::CancelConfirmation(_)) {
                     assert_eq!(budget, std::time::Duration::from_secs(30));
                 }
+                if matches!(deadline, OwnerDeadline::Rebase(_)) {
+                    assert_eq!(budget, std::time::Duration::from_secs(10));
+                }
                 self.armed.push(deadline.clone());
                 self.arrivals.push(OwnerEvent::Deadline(deadline));
             }
@@ -235,8 +238,10 @@ impl Mailbox {
             OwnerEffect::Publish(
                 PublicationBatch::Commit { id, .. } | PublicationBatch::Rebase { id, .. },
             ) => {
-                self.arrivals
-                    .push(OwnerEvent::Publication(PublicationResult::Applied(id)));
+                self.arrivals.extend([
+                    OwnerEvent::Publication(PublicationResult::Applied(id)),
+                    OwnerEvent::Publication(PublicationResult::Refused(id)),
+                ]);
             }
             OwnerEffect::RecordDeliveryEvidence(placement) => {
                 self.arrivals.push(OwnerEvent::DeliveryEvidence {
@@ -251,7 +256,7 @@ impl Mailbox {
             | OwnerEffect::RestoreSettled { .. }
             | OwnerEffect::AdoptProviderId { .. }
             | OwnerEffect::CreateSettled { .. }
-            | OwnerEffect::RetireRoute(_)
+            | OwnerEffect::RetireRoute(..)
             | OwnerEffect::CancelNotSent { .. }
             | OwnerEffect::CancelSent { .. }
             | OwnerEffect::InputQueued(_)
@@ -432,15 +437,7 @@ fn pending(
         Some((setting, SettingWait::Store)) => waits.push(OwnerDeadline::SettingStore(setting)),
         _ => {}
     }
-    waits.extend(
-        state
-            .ports
-            .awaiting_apply
-            .iter()
-            .copied()
-            .map(OwnerDeadline::Publication),
-    );
-    waits.extend(state.ports.rebase.map(OwnerDeadline::Rebase));
+    waits.extend(state.ports.retry_rebase_for.map(OwnerDeadline::Rebase));
     waits.extend(
         state
             .ports
@@ -873,8 +870,8 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
     }
 
     // Stable Live/NotLoaded, ordinary running turns and transport-retained
-    // setting fences are not bounded attempts. Publication retries may
-    // continue after degradation; each individual offer has its own budget.
+    // setting fences are not bounded attempts. Only a reader refusal arms a
+    // rebase retry. Saving and showing the batch have no owner deadline.
     let waits = mailbox.pending();
     for wait in waits {
         mailbox.deliver(OwnerEvent::Deadline(wait));

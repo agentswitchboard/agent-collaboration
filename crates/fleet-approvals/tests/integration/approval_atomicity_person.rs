@@ -233,7 +233,7 @@ async fn a_person_read_at_the_deadline_rolls_back_its_timeout() {
         panic!("expected a People read");
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::Request { .. }
     ));
     assert_eq!(output.effects.release(&proof).unwrap().endings.len(), 1);
@@ -289,61 +289,15 @@ async fn a_cli_socket_reads_an_approval_through_the_client_type_policy() {
         panic!("expected a People read");
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::Request { .. }
     ));
 }
 
 #[tokio::test]
 async fn an_individually_oversized_view_fails_the_people_page_closed() {
-    use approval_request_protocol::{ProviderHolder, Raise};
-    use fleet_signin::approval_person_commands::APPROVAL_PAGE_BODY_BUDGET_BYTES;
-    use serde_json::json;
-    let (fixture, holder, requester) = fixture_with_owner().await;
-    // Exercise the store directly. These legal character counts expand under JSON escaping.
-    let label = "\u{1}".repeat(200);
-    let description = "\u{1}".repeat(2000);
-    let options: Vec<_> = (1..=16)
-        .map(|id| json!({"optionId":id,"label":label}))
-        .collect();
-    let fields: Vec<_> = (1..=32)
-        .map(|id| {
-            json!({
-                "kind":"singleChoice","fieldId":id,"label":label,"description":description,
-                "required":true,"options":options
-            })
-        })
-        .collect();
-    let request = Raise::ProviderQuestion {
-        request_id: key(&holder.run, 1).request_id,
-        holder: ProviderHolder {
-            session_id: requester.session_id.clone(),
-            router_run: holder.run.router_run.clone(),
-        },
-        offer: serde_json::from_value(json!({"prompt":description,"fields":fields})).unwrap(),
-    };
-    assert!(
-        serde_json::to_vec(&request.offer_view()).unwrap().len() > APPROVAL_PAGE_BODY_BUDGET_BYTES
-    );
-    assert!(matches!(
-        raise_and_commit(&fixture, &holder, &request).await.0,
-        RaiseReply::Receipt { .. }
-    ));
-    let attachment = person_attachment(&fixture, &holder).await;
-    let command = ApprovalPersonOperation::List(ApprovalListRequest {
-        organization: holder.organization_id,
-        filter: ApprovalListFilter::All,
-        cursor: None,
-        session_id: None,
-        limit: 1.try_into().unwrap(),
-    });
-    let (result, _) = apply_person(&fixture, None, &attachment, &command).await;
-    assert!(matches!(
-        result,
-        Err(ApprovalApplyFailure::Store(
-            central_storage::StoreFailure::Unavailable
-        ))
-    ));
+    super::legacy_store_upgrade::assert_individually_oversized_view_fails_people_page_closed()
+        .await;
 }
 
 pub(super) fn gateway(
@@ -446,7 +400,7 @@ async fn gateway_approval_pin_prevents_foreign_reads_decisions_and_retained_retr
         panic!("expected read")
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::NotVisible {}
     ));
     assert!(evidence.sql_writes.is_empty());
@@ -456,7 +410,7 @@ async fn gateway_approval_pin_prevents_foreign_reads_decisions_and_retained_retr
         panic!("expected read")
     };
     assert!(matches!(
-        reply.take_fixture_reply(&proof).unwrap(),
+        (*reply).take_fixture_reply(&proof).unwrap(),
         ApprovalReadReply::Request { .. }
     ));
 

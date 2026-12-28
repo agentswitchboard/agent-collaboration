@@ -189,12 +189,17 @@ pub enum DeliveryView {
 }
 
 impl DeliveryView {
-    /// Pending, dispatching and uncertain deliveries absorb later due ticks (R6).
+    /// Undispatched and dispatching deliveries absorb later due ticks (R6).
+    /// An uncertain delivery does not: the next due time creates a new delivery and marks the
+    /// uncertain one so a known failure discards it.
     #[must_use]
     pub fn is_open(self) -> bool {
         match self {
-            Self::Undispatched | Self::Dispatching | Self::Uncertain => true,
-            Self::Accepted | Self::NotDelivered | Self::DiscardedPossiblyDelivered => false,
+            Self::Undispatched | Self::Dispatching => true,
+            Self::Uncertain
+            | Self::Accepted
+            | Self::NotDelivered
+            | Self::DiscardedPossiblyDelivered => false,
         }
     }
 }

@@ -176,7 +176,10 @@ fn setup_scope_bindings(
         policy,
         CancellationToken::new(),
     );
-    bindings.attach_approval_custody(attachment);
+    bindings.attach_approval_custody(
+        attachment,
+        crate::approval_bridge::NoAnswerCarriers::of(&crate::test_behavior::TestProviderBehavior),
+    );
     let scope = bindings.approval_custody().expect("attached");
     let claims = Arc::new(ProviderCallbackClaims::new(clock));
     (bindings, scope, harness, claims)

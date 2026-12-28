@@ -50,14 +50,13 @@ use tokio::{
 };
 use workspace_ids::{MachineId, SessionId, SessionRef};
 use workspace_model::{
-    ChangeEvent, ChangePosition, ItemRef, Timestamp,
-    central_mail::{MessageBody, MessageRecord, MessageSender, MessageState, NoticeItem},
+    Timestamp,
+    central_mail::{MessageRecord, MessageSender, MessageState},
 };
 
 const CHILD_DB_ENV: &str = "BOARD_NOTICE_MID_TX_SIGKILL_DB";
 const MID_TX_PAUSED_MARKER: &str = "BOARD_NOTICE_MID_TX_SIGKILL_PAUSED";
 const MACHINE: &str = "019f0000-0000-7000-8000-0000000000d1";
-const WORKSPACE: &str = "019f0000-0000-7000-8000-0000000000e1";
 const ALPHA_BOARD: &str = "019f0000-0000-7000-8000-0000000000c9";
 const MARK_MS: i64 = 1_763_380_800_000;
 const TO_FIRST_MARK: Duration = Duration::from_secs(20);
@@ -290,17 +289,7 @@ async fn sigkill_mid_production_claim_transaction_preserves_waiting_pre_image_on
             machine_id: machine.clone(),
             session_id: "alpha".parse().unwrap(),
         },
-        body: MessageBody::Notice {
-            items: vec![NoticeItem {
-                workspace_id: WORKSPACE.parse().unwrap(),
-                thread_id: None,
-                change_id: "019f0000-0000-7000-8001-0000000000c9".parse().unwrap(),
-                position: ChangePosition::try_from(1).unwrap(),
-                item: ItemRef::Post("019f0000-0000-7000-8002-0000000000c9".parse().unwrap()),
-                actor: "019f0000-0000-7000-8000-0000000000e2".parse().unwrap(),
-                event: ChangeEvent::Posted,
-            }],
-        },
+        body: super::custody_journey::board_notice_body(),
         state: MessageState::Queued,
         source: None,
         created_at: clock.utc_now(),

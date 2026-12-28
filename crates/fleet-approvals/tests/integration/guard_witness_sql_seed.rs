@@ -45,7 +45,9 @@ pub(super) fn request_id(number: u16) -> String {
 
 /// The destination id seeded under `number`.
 pub(super) fn destination_id(number: u16) -> String {
-    format!("019b5000-0000-7000-8000-0000000c{number:04x}")
+    let saved = u128::try_from(DEADLINE_MS - super::fixtures::HOUR).unwrap();
+    uuid::Uuid::from_u128((saved << 80) | 0x7000_8000_0000_000c_0000 | u128::from(number))
+        .to_string()
 }
 
 fn due_entry_id(number: u16) -> String {

@@ -221,6 +221,62 @@ impl CorrelatedRpc for CheckSessionStartEligibilityRpc {
     }
 }
 
+pub struct CloseSessionRpc;
+impl Rpc for CloseSessionRpc {
+    type Target = OrganizationId;
+    type Request = fleet_identity_protocol::CloseFleetSession;
+    type Reply = fleet_identity_protocol::CloseFleetSessionReply;
+}
+impl CorrelatedRpc for CloseSessionRpc {
+    type ReplyContext = fleet_identity_protocol::CloseReplyContext;
+    type CheckedReply = fleet_identity_protocol::CloseSessionOutcome;
+    type InvalidReply = SessionReplyMismatch;
+    fn reply_context(request: &Self::Request) -> Self::ReplyContext {
+        Self::ReplyContext::from_request(request)
+    }
+    fn check_reply(
+        context: Self::ReplyContext,
+        reply: Self::Reply,
+    ) -> Result<Self::CheckedReply, Self::InvalidReply> {
+        context.check(reply)
+    }
+    fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
+        checked.into_wire()
+    }
+}
+
+pub struct ReopenSessionRpc;
+impl Rpc for ReopenSessionRpc {
+    type Target = OrganizationId;
+    type Request = fleet_identity_protocol::ReopenFleetSession;
+    type Reply = fleet_identity_protocol::ReopenFleetSessionReply;
+}
+impl CorrelatedRpc for ReopenSessionRpc {
+    type ReplyContext = fleet_identity_protocol::ReopenReplyContext;
+    type CheckedReply = fleet_identity_protocol::ReopenSessionOutcome;
+    type InvalidReply = SessionReplyMismatch;
+    fn reply_context(request: &Self::Request) -> Self::ReplyContext {
+        Self::ReplyContext::from_request(request)
+    }
+    fn check_reply(
+        context: Self::ReplyContext,
+        reply: Self::Reply,
+    ) -> Result<Self::CheckedReply, Self::InvalidReply> {
+        context.check(reply)
+    }
+    fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
+        checked.into_wire()
+    }
+}
+
+pub struct ListClosedMachineSessionsRpc;
+impl Rpc for ListClosedMachineSessionsRpc {
+    type Target = OrganizationId;
+    type Request = fleet_identity_protocol::ClosedMachineSessions;
+    type Reply = fleet_identity_protocol::ClosedMachineSessionsPage;
+}
+impl IndependentReplyRpc for ListClosedMachineSessionsRpc {}
+
 #[cfg(test)]
 #[path = "session_lifecycle_rpc_test.rs"]
 mod tests;

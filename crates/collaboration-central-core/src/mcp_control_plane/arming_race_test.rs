@@ -452,8 +452,8 @@ async fn session_standing_and_commit_guards_seek_live_identity_indexes() {
             ] {
                 assert!(steps.contains(&seek), "missing {seek}: {details}");
             }
-            let run_seek =
-                "SEARCH r USING INDEX sqlite_autoindex_approval_router_runs_1 (router_run_id=?)";
+            // SQLite 3.51 names the lookup of an EXISTS condition "EXISTS".
+            let run_seek = "SEARCH r EXISTS USING INDEX sqlite_autoindex_approval_router_runs_1 (router_run_id=?)";
             assert_eq!(steps.contains(&run_seek), with_run, "{details}");
             assert_eq!(
                 details.contains("approval_router_runs"),

@@ -78,6 +78,36 @@ pub trait ProviderBehavior: Send + Sync {
         SteerWire::RouterExtension
     }
 
+    /// How this agent can hear that an ask ended although nobody refused it. The
+    /// default keeps ACP's plain `cancelled`, for a program nobody has measured.
+    fn no_answer_carrier(&self, _ask: UnansweredAskKind) -> NoAnswerCarrier {
+        NoAnswerCarrier::Cancelled
+    }
+
+    /// How this agent hears that an ask could not be shown to a person (`CannotShow`).
+    /// Defaults to [`Self::no_answer_carrier`]; overrides let a program whose ordinary
+    /// permission cancellation stays silent still hear why an ask could not be shown.
+    fn unshowable_carrier(&self, ask: UnansweredAskKind) -> NoAnswerCarrier {
+        self.no_answer_carrier(ask)
+    }
+
+    /// Whether an error reply to a steer says that the agent took nothing in
+    /// because it waits for the answer to one of its own asks. The default knows
+    /// no such reply, and the steer's outcome stays unknown.
+    fn steer_error_means_waiting_for_answer(&self, _code: i32, _message: &str) -> bool {
+        false
+    }
+
+    /// What a person can do about a refused start or restore, when this agent's typed
+    /// reply says why. The agent's own text never goes into an answer.
+    fn explain_session_refusal(
+        &self,
+        _code: i32,
+        _data: Option<&serde_json::Value>,
+    ) -> Option<&'static str> {
+        None
+    }
+
     /// Whether the adapter recognizes a missing session in an InvalidParams
     /// reply to load or resume for this exact ID.
     fn restore_invalid_params_means_session_not_found(
@@ -128,6 +158,25 @@ pub enum SteerWire {
     /// at once; the turn ends with the last RPC's reply. Steering is offered
     /// whatever the agent advertises.
     ConcurrentPrompt,
+}
+
+/// What an agent asked for when nobody answered it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnansweredAskKind {
+    Permission,
+    Question,
+}
+
+/// What an agent's model reads when its ask ended without an answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoAnswerCarrier {
+    /// The words of a JSON-RPC error reach the model as the tool's result.
+    ErrorCarriesReason,
+    /// Every answer reads as a refusal, so the Router answers `cancelled` and
+    /// corrects it with a message in the same session.
+    CancelledThenMessage,
+    /// `cancelled` alone, because it isn't false or nothing better is known.
+    Cancelled,
 }
 
 /// Connection startup policy; the runtime owns advertised-method validation and ACP I/O.

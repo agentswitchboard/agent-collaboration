@@ -149,6 +149,9 @@ impl CollaborationRejection for ConversationFailure {
             | ConversationOperationFailureKind::SettingsUnresolved
             | ConversationOperationFailureKind::UnsupportedCapability
             | ConversationOperationFailureKind::AuthenticationRequired
+            | ConversationOperationFailureKind::SessionClosed
+            | ConversationOperationFailureKind::SessionArchived
+            | ConversationOperationFailureKind::NotAuthorized
             | ConversationOperationFailureKind::PermissionRejected
             | ConversationOperationFailureKind::Busy
             | ConversationOperationFailureKind::NotFound

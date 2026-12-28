@@ -5,8 +5,8 @@
 
 use switchboard_session_log::{
     BodyBlobInput, BodyBlobRead, NewSessionLogEvent, PlacedUnseenPrompt, SessionLogEventContext,
-    SessionLogEventPayload, SessionLogHistoryId, SessionLogKey, StoredReceipt, StoredTitle,
-    WaitingEntry,
+    SessionLogEventPayload, SessionLogKey, StoredReceipt, StoredTitle, WaitingEntry,
+    WaitingPrompts,
 };
 use switchboard_session_payloads::BodyBlobId;
 
@@ -151,24 +151,14 @@ impl SessionLogWriter {
     pub async fn waiting_prompts(
         &self,
         session: &SessionLogKey,
-    ) -> Result<Vec<WaitingEntry>, SessionLogReadError> {
+    ) -> Result<WaitingPrompts, SessionLogReadError> {
         self.check_ready()?;
-        Ok(self.store.lock().await.waiting_prompts(session).await?)
-    }
-
-    /// The waiting list of a history as of a saved event, folded from its receipts (R72).
-    pub async fn waiting_prompts_as_of(
-        &self,
-        history_id: &SessionLogHistoryId,
-        as_of: u64,
-    ) -> Result<Vec<WaitingEntry>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .waiting_prompts_as_of(history_id, as_of)
-            .await?)
+        let waiting = self.store.lock().await.waiting_prompts(session).await?;
+        if !waiting.unreadable_request_ids.is_empty() {
+            tracing::warn!(session = session.as_str(), request_ids = ?waiting.unreadable_request_ids,
+                "skipping unreadable waiting prompts");
+        }
+        Ok(waiting)
     }
 
     /// The session's waiting list rebuilt from its receipt events alone.
@@ -225,8 +215,10 @@ impl SessionLogWriter {
         Ok(self.store.lock().await.latest_title(session).await?)
     }
 
-    /// Every title Central's list does not yet match.
-    pub async fn unpublished_titles(&self) -> Result<Vec<StoredTitle>, SessionLogReadError> {
+    /// Renames Central can accept and counts of skipped rows.
+    pub async fn unpublished_titles(
+        &self,
+    ) -> Result<switchboard_session_log::UnpublishedTitles, SessionLogReadError> {
         self.check_ready()?;
         Ok(self.store.lock().await.unpublished_titles().await?)
     }

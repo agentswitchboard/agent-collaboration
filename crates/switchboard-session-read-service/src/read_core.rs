@@ -19,6 +19,7 @@ use switchboard_session_log::{SessionLogHead, SessionLogIdMint};
 use switchboard_session_ports::VerifiedReadPrincipal;
 use workspace_ids::{HistoryId, MachineId, RouterRunId, SessionReadAddress};
 
+use crate::captured_position::CapturedPosition;
 use crate::pin_table::{ConnectionId, PinTable};
 use crate::read_authorization::authorize_session;
 use crate::read_limits::ReadLimits;
@@ -160,7 +161,15 @@ impl ReadCore {
             .locate(&address.session_id)
             .await
             .ok_or(Ended::Refused)?;
-        let head = match self.writer.head(&entry.log_key).await {
+        // A matching saved workspace never waits for the writer. A missing or mismatched
+        // head may precede the first binding, so decide from one fresh writer read then.
+        let head = match self
+            .writer
+            .head_after_first_save(&entry.log_key, |head| {
+                head.workspace_id == entry.workspace_id
+            })
+            .await
+        {
             Ok(Some(head)) => head,
             Ok(None) => return Err(Ended::Refused),
             Err(error) => return Err(Ended::BeforeLookup(unavailable_reason(error))),
@@ -194,6 +203,37 @@ impl ReadCore {
             head,
             fence,
             wire_history,
+        })
+    }
+
+    /// Admission establishes authority, but its head may already be stale.
+    pub(crate) async fn capture_position(
+        &self,
+        admitted: &AdmittedSession,
+        address: &SessionReadAddress,
+    ) -> Result<CapturedPosition, Ended> {
+        #[cfg(feature = "test-support")]
+        drop(self.gate.capture_hold().pass().await);
+        let capture = self
+            .writer
+            .capture_position(&admitted.entry.log_key)
+            .await
+            .map_err(|_| Ended::authorized(store_unavailable(address), admitted.fence.clone()))?
+            .ok_or(Ended::Refused)?;
+        if capture.history_id != admitted.head.history_id {
+            return Err(Ended::authorized(
+                AuthorizedSessionEnding::StartAgain {
+                    address: address.clone(),
+                    reason: StartAgainReason::HistoryReplaced,
+                },
+                admitted.fence.clone(),
+            ));
+        }
+        CapturedPosition::try_from(capture).map_err(|error| {
+            Ended::authorized(
+                failed_store_read(address, error.into()),
+                admitted.fence.clone(),
+            )
         })
     }
 
@@ -259,7 +299,16 @@ pub(crate) fn unavailable_reason(error: SessionLogReadError) -> UnavailableReaso
     }
 }
 
-pub(crate) fn store_unavailable(address: &SessionReadAddress) -> AuthorizedSessionEnding {
+pub(crate) fn failed_store_read(
+    address: &SessionReadAddress,
+    error: SessionLogReadError,
+) -> AuthorizedSessionEnding {
+    // Log the classified failure only. A decoder's source can contain stored content.
+    tracing::warn!(?address, reason = %error, "session log read failed");
+    store_unavailable(address)
+}
+
+fn store_unavailable(address: &SessionReadAddress) -> AuthorizedSessionEnding {
     AuthorizedSessionEnding::Unavailable {
         address: address.clone(),
         reason: UnavailableReason::StoreUnavailable,

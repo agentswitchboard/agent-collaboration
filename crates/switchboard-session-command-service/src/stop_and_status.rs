@@ -14,7 +14,9 @@ use switchboard_session_log::{
 };
 use switchboard_session_payloads::{CommandReceiptState, CommandRefusalCode, Sha256Hex, TurnId};
 
-use crate::command_core::{Admitted, CommandCore, EffectCheck, OwnerState, UnrecordedStop};
+use crate::command_core::{
+    Admitted, AfterStop, CommandCore, EffectCheck, OwnerState, UnrecordedStop,
+};
 use crate::command_ports::StopOutcome;
 use crate::command_steps::CommandStep;
 use crate::command_values::{command, stage_end_reason};
@@ -32,7 +34,7 @@ impl CommandCore {
             .agent
             .live_state(&admitted.log_key)
             .await
-            .and_then(|live| live.running_turn);
+            .and_then(|live| live.running_turn().cloned());
         if running.as_ref() != Some(target) {
             // The named turn ended; a newer turn is never touched (R68).
             return self
@@ -118,9 +120,8 @@ impl CommandCore {
                 expected_sequence: None,
             };
         }
-        state.stop_fence = Some(target.clone());
-        match self.agent.interrupt_turn(&admitted.log_key, target).await {
-            StopOutcome::Sent => {
+        match self.stop_fenced_turn(state, admitted, target).await {
+            StopOutcome::Sent | StopOutcome::AlreadyStopping => {
                 let ended = self
                     .save(
                         &admitted.log_key,
@@ -141,7 +142,6 @@ impl CommandCore {
                 }
             }
             outcome @ (StopOutcome::TurnAlreadyEnded | StopOutcome::Unsupported) => {
-                state.stop_fence = None;
                 let reason = if outcome == StopOutcome::Unsupported {
                     CommandRefusalCode::ContentUnsupported
                 } else {
@@ -184,7 +184,6 @@ impl CommandCore {
         if self.effect_allowed(&admitted.fence) != EffectCheck::Allowed {
             return crate::command_values::unrecorded(CommandRefusalCode::PermissionWithdrawn);
         }
-        state.stop_fence = Some(target.clone());
         state.unrecorded_stops.insert(
             request_id.to_owned(),
             UnrecordedStop {
@@ -193,10 +192,33 @@ impl CommandCore {
                 turn_id: target.clone(),
             },
         );
-        let _ = self.agent.interrupt_turn(&admitted.log_key, target).await;
+        self.stop_fenced_turn(state, admitted, target).await;
         CommandEnding::StopRequestedRecordingUnavailable {
             turn_id: target.clone(),
         }
+    }
+
+    /// Fences the next turn, then stops `target`. A stop that may have reached the turn is
+    /// the last word: it takes back every release asked for after an earlier stop (D37). A
+    /// refused one changes nothing and leaves an earlier stop's fence in place.
+    async fn stop_fenced_turn(
+        &self,
+        state: &mut OwnerState,
+        admitted: &Admitted,
+        target: &TurnId,
+    ) -> StopOutcome {
+        let previous = state.stop_fence.replace(target.clone());
+        let outcome = self.agent.interrupt_turn(&admitted.log_key, target).await;
+        match outcome {
+            StopOutcome::Sent | StopOutcome::AlreadyStopping | StopOutcome::Lost => {
+                state.authority_wait = None;
+                state.after_stop = AfterStop::Pause;
+            }
+            StopOutcome::TurnAlreadyEnded | StopOutcome::Unsupported => {
+                state.stop_fence = previous;
+            }
+        }
+        outcome
     }
 
     /// One of the four honest answers (R62). Never calls the agent (R63).

@@ -201,7 +201,38 @@ fn handover_outcome(
             reason:
                 Some(RevokeReason::ProviderSteerRefused | RevokeReason::ProviderSteerNeedsPrompt),
         }) => Ok(cannot_steer),
-        Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged) => Ok(Deferred),
+        // The agent only waits for an answer (`ProviderWaitsForAnswer`), or the owner sent
+        // nothing: a later mark can hand the wake over, whatever its mode.
+        Ok(
+            InputAcceptance::Unsent {
+                reason:
+                    None
+                    | Some(
+                        RevokeReason::EarlierOutcomeUnknown { .. }
+                        | RevokeReason::EarlierSendInFlight { .. }
+                        | RevokeReason::RestoreDidNotActivate
+                        | RevokeReason::NotLoaded
+                        | RevokeReason::QueueCancelled
+                        | RevokeReason::QueueClosed
+                        | RevokeReason::QueueConnectionLost
+                        | RevokeReason::DeliveryEvidenceUnavailable
+                        | RevokeReason::SkillSelectionChanged
+                        | RevokeReason::SettingsUnresolved
+                        | RevokeReason::RunReplaced
+                        | RevokeReason::NamedSteerRunReplaced
+                        | RevokeReason::Cancelled
+                        | RevokeReason::Closed
+                        | RevokeReason::EnqueueExpired
+                        | RevokeReason::RecordingBehind(_)
+                        | RevokeReason::ConnectionLost
+                        | RevokeReason::TurnEnded
+                        | RevokeReason::NamedSteerTurnChanged { .. }
+                        | RevokeReason::NoActiveTurn
+                        | RevokeReason::ProviderWaitsForAnswer,
+                    ),
+            }
+            | InputAcceptance::QueuePlanChanged,
+        ) => Ok(Deferred),
         Err(error) if error.effect == ProviderOperationEffect::None => {
             if error.kind == ConversationOperationFailureKind::CannotSteer {
                 Ok(cannot_steer)

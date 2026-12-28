@@ -112,9 +112,10 @@ fn a_full_page_of_machines_with_many_allowances_splits_under_the_link_frame() {
         .collect();
     assert_eq!(visited, expected);
     for page in pages {
-        let (text, oversized) = encode_central_egress(&reply_frame(page))
-            .unwrap()
-            .into_parts();
+        let (text, oversized) =
+            encode_central_egress(&reply_frame(page), crate::EgressReader::Person)
+                .unwrap()
+                .into_parts();
         assert_eq!(oversized, None);
         assert!(text.len() <= LINK_MAX_EGRESS_TEXT_BYTES);
     }
@@ -208,7 +209,7 @@ fn a_machine_at_the_allowance_limit_with_the_longest_escaped_names_fits_one_fram
 
     // Assert
     assert_eq!(page.machines, vec![largest]);
-    let (text, oversized) = encode_central_egress(&reply_frame(page))
+    let (text, oversized) = encode_central_egress(&reply_frame(page), crate::EgressReader::Person)
         .unwrap()
         .into_parts();
     assert_eq!(oversized, None);

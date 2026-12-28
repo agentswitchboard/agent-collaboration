@@ -24,10 +24,7 @@ pub enum AlarmChange {
     Unchanged,
     Set(SyncTime),
     Clear,
-    Engine {
-        earliest_on_grid_due: Option<i64>,
-        earliest_legacy_due: Option<i64>,
-    },
+    Engine { earliest_on_grid_due: Option<i64> },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -168,7 +165,6 @@ impl SqliteObjectStore {
                         let times = read_engine(connection).await?;
                         AlarmChange::Engine {
                             earliest_on_grid_due: times.earliest_on_grid_due_unix_millis,
-                            earliest_legacy_due: times.earliest_legacy_due_unix_millis,
                         }
                     }
                 };

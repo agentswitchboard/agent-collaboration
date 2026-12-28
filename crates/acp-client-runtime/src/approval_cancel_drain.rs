@@ -3,7 +3,7 @@
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
-use switchboard_harness_contracts::{CancelDrainReport, CancelReservationRefusal, WriterState};
+use switchboard_harness_contracts::{CancelDrainReport, CancelReservationRefusal};
 use switchboard_harness_shared_mechanics::cancel_wait::{CancelWaitBegin, CancelWaitTable};
 
 use provider_session_machines::session_owner::{DispatchAuthorization, DispatchResult};

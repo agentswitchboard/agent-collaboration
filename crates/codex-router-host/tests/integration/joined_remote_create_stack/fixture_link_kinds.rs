@@ -45,6 +45,11 @@ impl CallHold {
         self.closed.send_replace(false);
     }
 
+    /// How many calls have reached the hold.
+    pub(in super::super) fn arrived(&self) -> usize {
+        *self.arrived.borrow()
+    }
+
     /// Resolves once `count` calls in all have reached the hold.
     pub(in super::super) async fn until_arrived(&self, count: usize) {
         let _ = self

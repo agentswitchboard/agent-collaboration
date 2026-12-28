@@ -32,6 +32,14 @@ mod legacy_failure_modes;
 mod managed_profiles;
 mod warm_scope;
 
+/// A worker can answer on a later scheduler turn. The runner bounds a stalled case.
+async fn wait_for_account_state(description: &str, mut reached: impl AsyncFnMut() -> bool) {
+    eprintln!("waiting for: {description}");
+    while !reached().await {
+        tokio::task::yield_now().await;
+    }
+}
+
 fn key(value: u8) -> AccountProfileId {
     AccountProfileId::new_v7(1, [value; 10])
 }
@@ -209,6 +217,7 @@ impl Fixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 target: target(name),
                 // Antigravity records require a provider account. Keep it distinct from
                 // the initially empty account_profile_id that selection must fill.

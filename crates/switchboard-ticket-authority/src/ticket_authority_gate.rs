@@ -107,7 +107,22 @@ impl TicketAuthorityGate {
     /// cannot continue: the gate is already fenced, and the link replaces the connection unless
     /// Central refused the session.
     fn apply(&self, frame: TicketAuthorityFeedFrame) -> bool {
-        let removed_key = removed_key(&frame);
+        let keys = match &frame {
+            TicketAuthorityFeedFrame::SyncChunk(chunk) => chunk
+                .ticket_keys
+                .iter()
+                .map(|key| KeyChange::Published(key.kid.clone()))
+                .collect(),
+            TicketAuthorityFeedFrame::Push(push) => match &push.delta {
+                AuthorityDelta::TicketKeyStaged { kid, .. } => {
+                    vec![KeyChange::Published(kid.clone())]
+                }
+                AuthorityDelta::TicketKeyRetired { kid } => vec![KeyChange::Retired(kid.clone())],
+                AuthorityDelta::TicketKeyRevoked { kid } => vec![KeyChange::Revoked(kid.clone())],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
         enum AppliedFrame {
             Ready(u64),
             Push(AuthorityDelta),
@@ -126,8 +141,12 @@ impl TicketAuthorityGate {
                 became_ready,
                 ..
             } => {
-                if let Some(kid) = removed_key {
-                    self.gate.ticket_key_removed(&kid);
+                for key in keys {
+                    match key {
+                        KeyChange::Published(kid) => self.gate.ticket_key_published(kid),
+                        KeyChange::Retired(kid) => self.gate.ticket_key_retired(&kid),
+                        KeyChange::Revoked(kid) => self.gate.ticket_key_removed(&kid),
+                    }
                 }
                 for floor in &changed {
                     mirror_floor(&self.gate, floor);
@@ -165,46 +184,38 @@ impl TicketAuthorityGate {
     }
 }
 
-/// The key a push retires or revokes. A key never comes back, so the gate cuts every read
-/// under a ticket it signed for good, whatever phase the session is in.
-fn removed_key(frame: &TicketAuthorityFeedFrame) -> Option<TicketSigningKeyId> {
-    let TicketAuthorityFeedFrame::Push(push) = frame else {
-        return None;
-    };
-    match &push.delta {
-        AuthorityDelta::TicketKeyRetired { kid } | AuthorityDelta::TicketKeyRevoked { kid } => {
-            Some(kid.clone())
-        }
-        AuthorityDelta::Floor { .. }
-        | AuthorityDelta::TicketKeyStaged { .. }
-        | AuthorityDelta::TicketKeyActivated { .. }
-        | AuthorityDelta::TicketKeyGraced { .. } => None,
-    }
+enum KeyChange {
+    Published(TicketSigningKeyId),
+    Retired(TicketSigningKeyId),
+    Revoked(TicketSigningKeyId),
 }
 
-/// One feed floor as the gate's monotone value. Every change Central commits advances the
-/// floor's counter, so a value that stops admitting is cut by its advance.
 fn mirror_floor(gate: &RevocationGate, floor: &AuthorityFloor) {
     match floor {
-        AuthorityFloor::Organization { revision, .. } => {
-            gate.advance_organization_revision(*revision);
+        AuthorityFloor::Organization { revision, admits } => {
+            gate.record_organization(*revision, Some(*admits));
         }
         AuthorityFloor::Person {
             person_id,
             revision,
-            ..
-        } => gate.advance_person_revision(person_id, *revision),
+            admits,
+        } => gate.record_person(person_id, *revision, Some(*admits)),
         AuthorityFloor::Membership {
             person_id,
             workspace_id,
             workspace_auth_epoch,
-            ..
-        } => gate.advance_workspace_auth_epoch(person_id, workspace_id, *workspace_auth_epoch),
+            reads_sessions,
+        } => gate.record_membership(
+            person_id,
+            workspace_id,
+            *workspace_auth_epoch,
+            Some(*reads_sessions),
+        ),
         AuthorityFloor::Allowance {
             workspace_id,
             allowance_generation,
-            ..
-        } => gate.advance_allowance_generation(workspace_id, *allowance_generation),
+            active,
+        } => gate.record_allowance(workspace_id, *allowance_generation, Some(*active)),
     }
 }
 

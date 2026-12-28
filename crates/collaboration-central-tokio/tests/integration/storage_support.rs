@@ -30,7 +30,7 @@ impl Clock for HeldClock {
         SyncTime::from_unix_millis(self.0.load(Ordering::SeqCst))
     }
 }
-struct SharedHeldClock(Arc<HeldClock>);
+pub struct SharedHeldClock(pub Arc<HeldClock>);
 impl Clock for SharedHeldClock {
     fn now(&self) -> SyncTime {
         self.0.now()
@@ -154,6 +154,8 @@ pub fn fixture_due_item(
     .unwrap();
     let [statement] = fleet_engine::plan_due_table_change(&DueTableChange::PublishItem(timing), at)
         .unwrap()
+        .into_batch()
+        .statements
         .try_into()
         .expect("one fixture projection statement");
     statement

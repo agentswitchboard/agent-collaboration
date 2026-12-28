@@ -336,7 +336,7 @@ async fn app_server_socket_creates_and_prompts_with_the_owner_identity() {
     })
     .await
     .expect("idle cancel deadline");
-    assert_eq!(idle_cancel["error"]["code"], -32000);
+    assert_eq!(idle_cancel["error"]["code"], -32600);
     let target = SessionRef {
         endpoint: EndpointRef {
             service_id: runtime.service_id().clone(),

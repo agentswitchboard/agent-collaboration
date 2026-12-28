@@ -24,12 +24,7 @@ async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() 
         .pause_points()
         .hold_engine(PausePoint::BeforeEngineFailureWrite, rejected.as_str())
         .await;
-    assert!(
-        central
-            .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)
-            .await
-            .unwrap()
-    );
+
     set_now(&fixture, mark + chrono::Duration::milliseconds(500));
     let finishing = tokio::spawn({
         let central = central.clone();
@@ -37,6 +32,12 @@ async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() 
     });
     marked.until_held().await;
     charged.until_held().await;
+    assert!(
+        central
+            .control::<bool>("fail-alarm-batch", &StoreFailure::Unavailable)
+            .await
+            .unwrap()
+    );
     marked.release().await;
     charged.release().await;
     assert_eq!(finishing.await.unwrap(), Err(StoreFailure::Unavailable));
@@ -99,7 +100,7 @@ async fn direct_mark_and_charge_survive_a_rejected_final_alarm_and_retry_once() 
     assert_eq!(attempt().await, owed);
 
     // The next engine alarm completion republishes the due retry without spending it early.
-    set_now(&fixture, mark + chrono::Duration::seconds(31));
+    // A new event can recheck the retry immediately.
     central.after_event().await.unwrap();
     assert_eq!(
         alarm_ms(&central).await,

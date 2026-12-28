@@ -23,7 +23,7 @@ mod guard_cases;
 pub(super) fn offer(
     message: &MessageRecord,
     target_central_session_id: Option<&workspace_ids::CentralSessionId>,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     let text = SqlValue::Text;
     let created = format_utc_millis(message.created_at);
     let ends_at = message.created_at + chrono::Duration::hours(24);
@@ -39,7 +39,7 @@ pub(super) fn offer(
         message.created_at,
     )?;
     let body = serde_json::to_string(&message.body).map_err(|_| StoreFailure::Unavailable)?;
-    let mut statements = vec![GuardedStatement {
+    let statements = vec![GuardedStatement {
         statement: Statement {
             sql: "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at,target_central_session_id) VALUES (?,'central',?,'target','wake',?,'queued',?,?,?,?)",
             args: vec![
@@ -54,7 +54,8 @@ pub(super) fn offer(
         },
         expect: RowExpectation::Exactly(1),
     }];
-    statements.extend(expiry);
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(expiry);
     Ok(statements)
 }
 
@@ -483,6 +484,60 @@ async fn an_expired_offer_leaves_the_delivery_uncertain_and_reconcile_reads_the_
 }
 
 #[tokio::test]
+async fn a_repeating_wake_with_an_uncertain_delivery_fires_a_new_delivery_at_the_next_due_time() {
+    // Arrange: a repeating wake fires at 10:05 and its first delivery becomes uncertain.
+    let mut ids = Ids(0);
+    let (mut connection, wake_id) = fired_store(&mut ids).await;
+    let first_message = offered(fire(&mut connection, &mut ids, &wake_id, at(5)).await);
+    expire_offer(&mut connection, first_message.as_str()).await;
+    assert_eq!(
+        settle(
+            &mut connection,
+            &mut ids,
+            &first_message,
+            WakeMailOutcome::Expired,
+            at(6),
+        )
+        .await,
+        WakeMailSettlement::Advanced
+    );
+    let (first_delivery, state, ..) = delivery_row(&mut connection, &wake_id).await;
+    assert_eq!(state, "uncertain");
+
+    // Act: the repeating wake reaches its next due time at 10:10.
+    let next_fire = fire(&mut connection, &mut ids, &wake_id, at(10)).await;
+
+    // Assert: a new delivery and message are created; the old uncertain delivery is marked to
+    // discard on a known failure and stays inspectable beside the new one.
+    let second_message = match next_fire {
+        S4aDueResult::Applied {
+            fired: true,
+            offered: Some(ready),
+        } => ready.message_id,
+        other @ (S4aDueResult::Stale | S4aDueResult::Applied { .. }) => panic!(
+            "expected a second delivery to fire at 10:10 while the first is uncertain, got {other:?}"
+        ),
+    };
+    assert_ne!(second_message, first_message);
+    let deliveries: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT delivery_id, state, state_json FROM automation_wake_deliveries WHERE wake_id=? ORDER BY delivery_id",
+    )
+    .bind(wake_id.as_str())
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(deliveries.len(), 2, "{deliveries:?}");
+    assert_eq!(deliveries[0].0, first_delivery.as_str());
+    assert_eq!(deliveries[0].1, "uncertain");
+    assert!(
+        deliveries[0].2.contains("\"discardOnFailure\":true"),
+        "superseded uncertain delivery must be marked discard_on_failure=true: {}",
+        deliveries[0].2
+    );
+    assert_eq!(deliveries[1].1, "dispatching");
+}
+
+#[tokio::test]
 async fn a_reconcile_makes_an_unsettled_expired_offer_uncertain_first() {
     // Arrange: the offer expired, but the delivery never heard (its step did not run).
     let mut ids = Ids(0);
@@ -560,10 +615,7 @@ async fn the_due_table_matches_active_paused_retryable_and_in_flight_s4a_owner_r
     expire_offer(&mut connection, third.as_str()).await;
     let alarm = AlarmInputs {
         now: at(8),
-        last_batch_start: None,
-        leftovers_beyond_cap: false,
         earliest_on_grid_due: None,
-        earliest_legacy_due: None,
     };
 
     // Act

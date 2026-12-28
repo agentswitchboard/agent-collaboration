@@ -10,6 +10,10 @@ use super::{
 #[cfg(test)]
 pub(crate) type BeforeProviderRetention = Box<dyn FnOnce(&CollaborationRuntime) + Send>;
 
+#[cfg(test)]
+#[path = "operator_stop_test.rs"]
+mod operator_stop;
+
 impl CollaborationRuntime {
     /// Binds both private listeners before spawning tasks. No native process is started.
     pub async fn start(inputs: CollaborationRuntimeInputs) -> io::Result<Self> {
@@ -33,6 +37,7 @@ impl CollaborationRuntime {
             None,
             None,
             true,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -55,6 +60,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -64,6 +70,7 @@ impl CollaborationRuntime {
         provider_launches: Vec<crate::ExternalProviderStartup>,
         router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
+        stop_now: &CancellationToken,
         #[cfg(test)] before_retention: Option<BeforeProviderRetention>,
     ) -> io::Result<Self> {
         let composition_started_at = worker_clock.monotonic_now();
@@ -99,6 +106,7 @@ impl CollaborationRuntime {
             host_inputs.message_roots,
             host_inputs.antigravity_conversations_directory,
             true,
+            stop_now,
         ))
         .await?;
         crate::debug_readiness_timing::record_with_clock(
@@ -115,7 +123,7 @@ impl CollaborationRuntime {
             .configure_provider_operation_retention(host_inputs.provider_operation_retention_days)
             .await
         {
-            let cleanup = runtime.shutdown().await;
+            let cleanup = runtime.shutdown_with_stop_now(stop_now).await;
             return Err(match cleanup {
                 Ok(()) => error,
                 Err(cleanup) => io::Error::other(format!("{error}; startup cleanup: {cleanup}")),
@@ -148,6 +156,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -173,6 +182,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -213,6 +223,7 @@ impl CollaborationRuntime {
             None,
             None,
             false,
+            &CancellationToken::new(),
         ))
         .await
     }
@@ -232,6 +243,7 @@ impl CollaborationRuntime {
         message_roots: Option<HostMessageStartup>,
         antigravity_conversations_directory: Option<std::path::PathBuf>,
         enforce_mcp_session_auth: bool,
+        stop_now: &CancellationToken,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
         let service_id = load_service_identity(&inputs.directory)?;
@@ -295,7 +307,7 @@ impl CollaborationRuntime {
             .map(|prepared| prepared.authority().clone());
         let collaboration_api =
             BoundCollaborationApi::bind(inputs.mcp_bind, proxy_authority).await?;
-        let exposure_backend = collaboration_api.local_address();
+        let exposure = prepared_exposure.zip(collaboration_api.proxied_address());
         let mcp_selectors = collaboration_api.mcp_selectors();
         let mcp_tokens = std::sync::Arc::new(
             collaboration_service::SessionMcpTokenRegistry::with_stdio_token_dir(
@@ -323,8 +335,15 @@ impl CollaborationRuntime {
             .await
             .map_err(io::Error::other)?;
         // The writer outlives every listener and provider session: it stops last (lifecycle).
-        let session_log_lifecycle =
-            super::session_log_lifecycle::SessionLogLifecycle::start(session_log_task);
+        let draft_journal = session_log.attach_draft_journal(
+            switchboard_session_events::DraftLayoutRollout::ReplaceThenAppend,
+        );
+        let session_log_lifecycle = super::session_log_lifecycle::SessionLogLifecycle::start(
+            session_log_task,
+            draft_journal,
+        );
+        #[cfg(test)]
+        operator_stop::hold_save_if_requested(&session_log_lifecycle, &session_log, &shutdown);
         // Accounts compose before the providers so a managed harness can start under one.
         let startup_accounts = match account_root.as_deref() {
             Some(root) => {
@@ -487,6 +506,17 @@ impl CollaborationRuntime {
                 identity,
                 endpoint_directory: endpoint_directory.clone(),
                 native_backend: native_backend.clone(),
+                registration: registration.clone(),
+                managed: message_roots.is_some(),
+                holder: unmaterialized_threads.clone(),
+                codex_acp_path: NonEmptyText::try_from(
+                    inputs
+                        .directory
+                        .join("codex-acp.sock")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+                .map_err(io::Error::other)?,
                 codex_recorder: codex_recorder.clone(),
                 provider_conversations,
                 provider_store: provider_store.clone(),
@@ -518,6 +548,7 @@ impl CollaborationRuntime {
                     recorder: recorder.clone(),
                     scopes: open_scratch_scopes.clone(),
                     servers: harness_mcp_servers,
+                    codex_home: inputs.codex_home.clone(),
                     bridge: inputs.mcp_stdio_bridge,
                     clock: worker_clock.clone(),
                 }))
@@ -752,13 +783,9 @@ impl CollaborationRuntime {
             collaboration_api,
             tailscale_exposure: None,
         };
-        if let Some(prepared) = prepared_exposure {
+        if let Some((prepared, backend)) = exposure {
             match prepared
-                .start(
-                    exposure_backend,
-                    &runtime.service_id,
-                    &runtime.service_epoch,
-                )
+                .start(backend, &runtime.service_id, &runtime.service_epoch)
                 .await
             {
                 Ok(exposure) => {
@@ -766,7 +793,7 @@ impl CollaborationRuntime {
                     runtime.tailscale_exposure = Some(exposure);
                 }
                 Err(error) => {
-                    let cleanup = runtime.shutdown().await;
+                    let cleanup = runtime.shutdown_with_stop_now(stop_now).await;
                     return Err(match cleanup {
                         Ok(()) => error,
                         Err(cleanup) => io::Error::other(format!(

@@ -110,6 +110,47 @@ async fn hand_over_to(
     Ok(run.offer(notice).await)
 }
 
+struct Endpoint(Result<Option<switchboard_message_custody::handover_notice::HarnessKind>, ()>);
+
+impl AdmittedEndpoint for Endpoint {
+    fn endpoint<'a>(
+        &'a self,
+        _: &'a MailSessionRef,
+    ) -> NoticeFuture<
+        'a,
+        Result<Option<switchboard_message_custody::handover_notice::HarnessKind>, ()>,
+    > {
+        Box::pin(std::future::ready(self.0.clone()))
+    }
+}
+
+#[tokio::test]
+async fn three_absent_routes_distinguish_closed_from_unreachable_and_unproved() {
+    use switchboard_message_custody::handover_notice::HarnessKind;
+    for (endpoint, expected) in [
+        (Ok(Some(HarnessKind::Antigravity)), NoticeDeferred::NoWayIn),
+        (Ok(Some(HarnessKind::Codex)), NoticeDeferred::NoWayIn),
+        (Ok(Some(HarnessKind::Cursor)), NoticeDeferred::NoWayIn),
+        (Ok(Some(HarnessKind::Claude)), NoticeDeferred::NotOpen),
+        (Ok(None), NoticeDeferred::NotOpen),
+        (Err(()), NoticeDeferred::UnprovedRecipient),
+    ] {
+        let registry = PeerRegistry::empty();
+        let writer = RecordingPeerWriter::written();
+        let tiers = Tiers::new();
+        let port = CompositeManagedNoticePort::new(
+            Some(tiers.tier("acp", Err(NoticeDeferred::NotOpen))),
+            tiers.tier("codex", Err(NoticeDeferred::NotOpen)),
+            Arc::new(ClaudePeerNoticeAdapter::new(
+                registry.terminals(writer.clone(), manual_clock()),
+            )),
+        )
+        .with_endpoints(Arc::new(Endpoint(endpoint)));
+        assert_eq!(hand_over(&port).await, Err(expected));
+        assert!(writer.writes().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn the_first_harness_that_does_not_answer_not_open_owns_the_notice() {
     use NoticeDeferred::{NotOpen, RunChanged, UnprovedRecipient, WaitingForSession};

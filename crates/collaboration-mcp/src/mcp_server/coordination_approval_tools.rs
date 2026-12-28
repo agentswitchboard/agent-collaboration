@@ -150,3 +150,7 @@ impl<'de, Arguments: DeserializeOwned> Deserialize<'de> for DecodedApprovalInput
         })))
     }
 }
+
+#[cfg(test)]
+#[path = "coordination_approval_tools_test.rs"]
+mod tests;

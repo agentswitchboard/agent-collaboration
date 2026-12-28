@@ -30,6 +30,7 @@ pub enum WakeErrorCode {
     WakeNotFound,
     RecipientSessionMissing,
     RecipientSessionEnded,
+    RecipientSessionClosed,
     DeliveryNotFound,
     OperationNotFound,
     InvalidState,

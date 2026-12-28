@@ -57,11 +57,11 @@ fn export_every_signal(endpoints: &str) {
     println!("{CHILD_DONE}");
 }
 
-fn child_selector() -> String {
+fn child_selector(test: &str) -> String {
     let module = module_path!()
         .split_once("::")
         .map_or(module_path!(), |(_crate_name, module)| module);
-    format!("{module}::production_otlp_exporters_reach_every_matrix_peer_through_platform_roots")
+    format!("{module}::{test}")
 }
 
 #[test]
@@ -106,7 +106,13 @@ fn production_otlp_exporters_reach_every_matrix_peer_through_platform_roots() {
         ))
         .expect("control peer");
     let control = Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", &child_selector(), "--nocapture"])
+        .args([
+            "--exact",
+            &child_selector(
+                "production_otlp_exporters_reach_every_matrix_peer_through_platform_roots",
+            ),
+            "--nocapture",
+        ])
         .env(CHILD_ENDPOINTS, control_peer.https_url(""))
         .env("SSL_CERT_FILE", &unrelated_roots)
         .env_remove("SSL_CERT_DIR")
@@ -122,7 +128,13 @@ fn production_otlp_exporters_reach_every_matrix_peer_through_platform_roots() {
     );
 
     let exported = Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", &child_selector(), "--nocapture"])
+        .args([
+            "--exact",
+            &child_selector(
+                "production_otlp_exporters_reach_every_matrix_peer_through_platform_roots",
+            ),
+            "--nocapture",
+        ])
         .env(CHILD_ENDPOINTS, &endpoints)
         .env("SSL_CERT_FILE", &platform_roots)
         .env_remove("SSL_CERT_DIR")
@@ -166,4 +178,71 @@ fn production_otlp_exporters_reach_every_matrix_peer_through_platform_roots() {
             "{mode:?}: every signal reaches the collector"
         );
     }
+}
+
+#[test]
+fn default_filter_exports_only_the_listed_info_target_to_the_collector() {
+    const CHILD: &str = "CODEX_ROUTER_SESSION_ACCESS_EXPORT_CHILD";
+    const LISTED: &str = "session-access-export-witness";
+    const UNLISTED: &str = "unlisted-export-witness";
+    if std::env::var_os(CHILD).is_some() {
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+        let guard = super::init_from_env(super::TelemetryMode::EnvironmentOnly);
+        tracing::info!(target: "session_access", "{LISTED}");
+        tracing::info!(target: "unlisted_export_target", "{UNLISTED}");
+        guard.shutdown_handle().flush_and_shutdown();
+        println!("{CHILD_DONE}");
+        return;
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("peer runtime");
+    let identity = outbound_tls_peer_test_support::PeerIdentity::generate().expect("peer identity");
+    let trust = tempfile::tempdir().expect("trust directory");
+    let roots = trust.path().join("platform-roots.pem");
+    std::fs::write(&roots, identity.certificate_pem()).expect("platform roots");
+    let peer = runtime
+        .block_on(LocalTlsPeer::start(
+            TlsPeerConfig::http1(PeerKeyExchange::HybridOnly, identity),
+            Arc::new(|_| PeerReply::empty_ok("application/x-protobuf")),
+        ))
+        .expect("local collector");
+    let child = Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            &child_selector("default_filter_exports_only_the_listed_info_target_to_the_collector"),
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env(super::OTLP_ENDPOINT_ENV, peer.https_url(""))
+        .env("SSL_CERT_FILE", &roots)
+        .env_remove("SSL_CERT_DIR")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("exporting child");
+    assert!(
+        child.status.success() && String::from_utf8_lossy(&child.stdout).contains(CHILD_DONE),
+        "child did not run the export probe: {}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+
+    // OTLP binary strings are contiguous UTF-8. Count both markers across every log batch.
+    let requests = peer.drain_requests();
+    let occurrences = |marker: &str| {
+        requests
+            .iter()
+            .filter(|request| request.path_and_query == "/v1/logs")
+            .map(|request| {
+                request
+                    .body
+                    .windows(marker.len())
+                    .filter(|bytes| *bytes == marker.as_bytes())
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(occurrences(LISTED), 1);
+    assert_eq!(occurrences(UNLISTED), 0);
 }

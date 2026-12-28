@@ -14,11 +14,11 @@ pub(super) struct ModelEntry {
     pub(super) paused: bool,
 }
 
-/// What one dispatch should do: the withdrawn entries it refuses, in order, and the one it
+/// What one dispatch should do: the withdrawn entries it holds, in order, and the one it
 /// hands to the agent.
 #[derive(Debug, Default)]
 pub(super) struct Dispatch {
-    pub(super) refused: Vec<RequestId>,
+    pub(super) held: Vec<RequestId>,
     pub(super) started: Option<RequestId>,
     /// How many entries could run when it began.
     pub(super) runnable: usize,
@@ -79,27 +79,29 @@ impl ReferenceModel {
     }
 
     /// R66, R70: on an idle session the first entry that is not paused (or the named one)
-    /// runs; one whose sender lost drive is refused and the next is tried.
+    /// runs; one whose sender lost drive pauses the queue.
     pub(super) fn dispatch(&mut self, named: Option<&RequestId>) -> Dispatch {
         let mut dispatch = Dispatch {
             runnable: self.queue.iter().filter(|entry| !entry.paused).count(),
             ..Dispatch::default()
         };
-        loop {
+        {
             let Some(index) = self.queue.iter().position(|entry| {
                 !entry.paused && named.is_none_or(|named| entry.request == *named)
             }) else {
                 return dispatch;
             };
-            let entry = self.queue.remove(index).expect("entry at its index");
+            let entry = self.queue.get(index).expect("entry at its index");
             if self.revoked_senders.contains(&entry.sender) {
-                dispatch.refused.push(entry.request);
-                continue;
+                dispatch.held.push(entry.request.clone());
+                self.pause_all();
+                return dispatch;
             }
+            let entry = self.queue.remove(index).expect("entry at its index");
             self.delivered.push(entry.request.clone());
             self.dispatched_from_queue.insert(entry.request.clone());
             dispatch.started = Some(entry.request);
-            return dispatch;
+            dispatch
         }
     }
 

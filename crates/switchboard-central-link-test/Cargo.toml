@@ -23,6 +23,7 @@ collaboration-central-tokio = { workspace = true, features = ["test-support"] }
 central-tool-port.workspace = true
 collaboration-central-conformance = { workspace = true, features = ["signin-test-support", "session-link-test-support"] }
 fleet-runtime = { workspace = true, features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
 runtime-primitives.workspace = true
 reqwest.workspace = true

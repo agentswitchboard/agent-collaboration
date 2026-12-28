@@ -17,6 +17,7 @@ macro_rules! test_visible {
 mod cache_warm_setting;
 pub mod external_provider_approval_context;
 pub(crate) mod provider_model_catalog;
+mod session_access_log;
 pub mod session_authority;
 pub mod session_mcp_token_port;
 #[cfg(any(test, feature = "test-support"))]

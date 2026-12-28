@@ -170,20 +170,20 @@ async fn b1_batch_behind_failed_save_waits_for_rollback_and_closes_open_reply() 
 
     assert_eq!(
         pub_handle.publish_rebase(mk_stamp(1), baseline()).await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         pub_handle
             .publish_commit(mk_stamp(2), vec![started("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let message = named(ItemFamily::AgentMessage, "msg-b1");
     assert_eq!(
         pub_handle
             .publish_commit(mk_stamp(3), vec![drafted(&message, reply("partial"))], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     // Pause Batch A inside the writer before its refusal lands, then launch Batch B behind it.
@@ -212,13 +212,14 @@ async fn b1_batch_behind_failed_save_waits_for_rollback_and_closes_open_reply() 
     let outcome_b = batch_b.await.expect("join B");
 
     assert!(
-        matches!(outcome_a, DurablePublicationOutcome::LogRefused(_)),
+        matches!(outcome_a, DurablePublicationOutcome::NotShown),
         "Batch A was refused by SQLite: {outcome_a:?}"
     );
     // Batch B's stamp (5) is out-of-sequence at the inbox because stamp 4 was refused,
-    // so its outcome is Refused — yet its SQLite commit succeeded AFTER Batch A's rollback
+    // so its outcome is NotShown — yet its SQLite commit succeeded AFTER Batch A's rollback
     // and closed the still-open reply before TurnEnded.
-    assert_eq!(outcome_b, DurablePublicationOutcome::Refused);
+    assert_eq!(outcome_b, DurablePublicationOutcome::NotShown);
+    assert_eq!(pub_handle.saves().status().lost, 1);
     assert_eq!(
         saved_payload_kinds(&writer, &key).await,
         ["turnStarted", "itemOpened", "itemFinished", "turnEnded"],
@@ -251,7 +252,7 @@ async fn b2_refused_opening_leaks_no_live_text_and_retry_shows_only_new_text() {
         pub_handle
             .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let mut live = fixture
         .writer
@@ -267,7 +268,8 @@ async fn b2_refused_opening_leaks_no_live_text_and_retry_shows_only_new_text() {
             0,
         )
         .await;
-    assert!(matches!(refused, DurablePublicationOutcome::LogRefused(_)));
+    assert_eq!(refused, DurablePublicationOutcome::NotShown);
+    assert_eq!(pub_handle.saves().status().lost, 1);
     assert!(
         live.changes.try_recv().is_err(),
         "already-subscribed live receiver saw zero bytes from the refused opening"
@@ -284,7 +286,7 @@ async fn b2_refused_opening_leaks_no_live_text_and_retry_shows_only_new_text() {
         after_refusal.open_parts
     );
 
-    // Even after a replacing rebase (as the owner performs after LogRefused), the agent-named
+    // Even after a replacing rebase (as the owner performs after a log refusal), the agent-named
     // correlation keeps its ID; opening it with "new" reveals ONLY "new", never "old".
     assert_eq!(
         pub_handle
@@ -297,13 +299,13 @@ async fn b2_refused_opening_leaks_no_live_text_and_retry_shows_only_new_text() {
                 },
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         pub_handle
             .publish_commit(stamp(&fixture, 5), vec![drafted(&message, reply("new"))], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let mut texts = Vec::new();
     while let Ok(change) = live.changes.try_recv() {
@@ -337,13 +339,13 @@ async fn b2_failed_saving_batch_with_open_part_update_leaks_no_live_text() {
         pub_handle
             .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         pub_handle
             .publish_commit(stamp(&fixture, 3), vec![drafted(&message, reply("Hel"))], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let mut live = fixture
         .writer
@@ -362,7 +364,8 @@ async fn b2_failed_saving_batch_with_open_part_update_leaks_no_live_text() {
             0,
         )
         .await;
-    assert!(matches!(refused, DurablePublicationOutcome::LogRefused(_)));
+    assert_eq!(refused, DurablePublicationOutcome::NotShown);
+    assert_eq!(pub_handle.saves().status().lost, 1);
     assert!(
         live.changes.try_recv().is_err(),
         "failed saving batch must not broadcast open-part bytes"
@@ -385,7 +388,7 @@ async fn b2_failed_saving_batch_with_open_part_update_leaks_no_live_text() {
                 0,
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let mut added = Vec::new();
     while let Ok(change) = live.changes.try_recv() {
@@ -394,6 +397,113 @@ async fn b2_failed_saving_batch_with_open_part_update_leaks_no_live_text() {
         }
     }
     assert_eq!(added, [(1, 3, "lo world".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_finished_tool_keeps_its_place_across_a_replacing_rebase() {
+    use switchboard_session_payloads::{ItemBody, ToolAction, ToolCall, ToolKind, ToolState};
+
+    let fixture = fixture(8).await;
+    let publisher = publisher(&fixture);
+    let key = log_key();
+    let tool = named(ItemFamily::ToolCall, "tool");
+    let message = named(ItemFamily::AgentMessage, "following");
+    let result = |text: &str| AssistantBody::ToolCall {
+        call: Box::new(ToolCall {
+            source_name: None,
+            kind: ToolKind::Execute,
+            title: None,
+            action: ToolAction::NotReported,
+            state: ToolState::Completed {
+                output: Some(BoundedText::whole(text)),
+                exit_code: Some(0),
+            },
+            locations: Vec::new(),
+            omitted_locations: None,
+        }),
+    };
+    let report = |text: &str| drafted(&tool, DraftItemBody::Assistant(result(text)));
+    let commit = |sequence, facts| publisher.publish_commit(stamp(&fixture, sequence), facts, 0);
+    assert_eq!(
+        publisher
+            .publish_rebase(stamp(&fixture, 1), baseline())
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(2, vec![started("turn-1")]).await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(3, vec![report("first"), completed(&tool)]).await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(4, vec![drafted(&message, reply("after"))]).await,
+        DurablePublicationOutcome::Shown
+    );
+    let before = fixture.writer.durable_cut(&key, 0).await.unwrap().unwrap();
+    let [_, finished, following] = before.events.as_slice() else {
+        panic!("expected a turn, a finished call and an open message")
+    };
+    let SessionLogEventPayload::ItemFinished { item } = &finished.record.payload else {
+        panic!("call did not finish")
+    };
+    let SessionLogEventPayload::ItemOpened { item: next } = &following.record.payload else {
+        panic!("message did not open")
+    };
+    assert!(item.order.get() < next.order.get());
+    let mut expected = item.clone();
+    let ItemBody::Assistant { body, .. } = &mut expected.body else {
+        panic!("expected an assistant tool")
+    };
+    assert_eq!(*body, result("first"));
+    *body = result("corrected");
+
+    assert_eq!(
+        publisher
+            .publish_rebase(
+                stamp(&fixture, 5),
+                HubPublicationBaseline {
+                    turn_running: true,
+                    history: HubHistoryAvailability::Unavailable,
+                    ..baseline()
+                }
+            )
+            .await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        commit(6, vec![report("first")]).await,
+        DurablePublicationOutcome::Shown
+    );
+    assert_eq!(
+        fixture.writer.durable_cut(&key, 0).await.unwrap().unwrap(),
+        before
+    );
+
+    assert_eq!(
+        commit(7, vec![report("corrected")]).await,
+        DurablePublicationOutcome::Shown
+    );
+    let after = fixture.writer.durable_cut(&key, 0).await.unwrap().unwrap();
+    let (correction, prefix) = after.events.split_last().unwrap();
+    assert_eq!(prefix, before.events.as_slice());
+    assert_eq!(
+        correction.record.payload,
+        SessionLogEventPayload::ItemCorrected { item: expected }
+    );
+    let live = fixture
+        .writer
+        .capture_head_and_subscribe(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    let [part] = live.open_parts.as_slice() else {
+        panic!("expected only the following message")
+    };
+    assert_eq!(part.item_id, next.id);
+    assert_eq!(part.text, "after");
 }
 
 /// B3: replacing the projection during a turn (`HistoryUnavailable` rebase clears `typed.items`)
@@ -411,7 +521,7 @@ async fn b3_replacing_projection_during_turn_still_interrupts_open_agent_item_on
         pub_handle
             .publish_commit(stamp(&fixture, 2), vec![started("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         pub_handle
@@ -421,7 +531,7 @@ async fn b3_replacing_projection_during_turn_still_interrupts_open_agent_item_on
                 0,
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     let opened = saved_item_events(&fixture.writer, &log_key()).await;
     let [(_, opened_id, opened_place)] = opened.as_slice() else {
@@ -441,13 +551,13 @@ async fn b3_replacing_projection_during_turn_still_interrupts_open_agent_item_on
                 },
             )
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
     assert_eq!(
         pub_handle
             .publish_commit(stamp(&fixture, 5), vec![ended("turn-1")], 0)
             .await,
-        DurablePublicationOutcome::Applied
+        DurablePublicationOutcome::Shown
     );
 
     assert_eq!(

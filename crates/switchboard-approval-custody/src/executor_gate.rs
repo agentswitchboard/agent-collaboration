@@ -109,12 +109,14 @@ where
         | RunGateEvent::AuthenticatedEnrollmentEnded { .. } => None,
     };
 
+    let previous_ready = active.gate.ready_link().cloned();
     let Ok((next_gate, effects)) = RunGate::transition(&active.gate, event) else {
         return (false, Vec::new());
     };
     active.gate = next_gate;
     let authority = active.authority.clone();
-    let is_ready = active.gate.ready_link().is_some();
+    let ready_link = active.gate.ready_link().cloned();
+    let is_ready = ready_link.is_some();
 
     let mut commands = Vec::new();
     if let Some(link) = lost_link {
@@ -137,6 +139,15 @@ where
             RunGateEffect::FenceWaits { .. } => {
                 fence_all_waits_locked(state, ctx, &mut commands);
             }
+        }
+    }
+
+    if let Some(ready) = ready_link
+        && previous_ready.as_ref() != Some(&ready)
+    {
+        for entry in state.waits.values_mut() {
+            entry.raise_retry.note_event();
+            entry.stop_retry.note_ready_link(&ready);
         }
     }
 
@@ -212,21 +223,16 @@ where
     }) else {
         return PublishDispatchOutcome::Dispatched;
     };
-    let Some((prev_wait, prev_last_raise, prev_raise_blocked, raise_retry_blocked)) = state
+    let Some(entry) = state
         .waits
         .get(waiting_request)
         .filter(|entry| entry.may_reach_link())
-        .map(|entry| {
-            (
-                entry.wait.clone(),
-                entry.last_raise_call.clone(),
-                entry.raise_retry_blocked_on.clone(),
-                entry.raise_retry_blocked_on.as_ref() == Some(&ready_link),
-            )
-        })
     else {
         return PublishDispatchOutcome::Dispatched;
     };
+    let prev_wait = entry.wait.clone();
+    let previous_raise = entry.raise_retry.clone();
+    let previous_stop = entry.stop_retry.clone();
     let prev_next_attempt = state.next_call_attempt;
     let call = state.peek_call_key(ready_link);
     let Some(gate) = state.run.as_ref().map(|active| &active.gate) else {
@@ -237,15 +243,6 @@ where
     else {
         return PublishDispatchOutcome::Dispatched;
     };
-    // Only block a same-link Raise retry; an owed Stop MUST still publish immediately on the live link.
-    if raise_retry_blocked
-        && effects
-            .iter()
-            .any(|effect| matches!(effect, WaitEffect::Raise { .. }))
-    {
-        return PublishDispatchOutcome::Dispatched;
-    }
-
     enum WireCall<Enrollment, Connection> {
         Raise {
             authority: RunAuthority<Enrollment>,
@@ -304,14 +301,16 @@ where
     };
 
     if let Some(entry) = state.waits.get_mut(waiting_request) {
+        let admitted = match &wire_call {
+            WireCall::Raise { call, .. } => entry.raise_retry.start(call.clone()),
+            WireCall::Stop { call, .. } => entry.stop_retry.start(call.clone()),
+        };
+        if !admitted {
+            return PublishDispatchOutcome::Dispatched;
+        }
         entry.wait = next;
-        match &wire_call {
-            WireCall::Raise { call, .. } => {
-                entry.last_raise_call = Some(call.clone());
-            }
-            WireCall::Stop { .. } => {
-                entry.raise_retry_blocked_on = None;
-            }
+        if matches!(wire_call, WireCall::Stop { .. }) {
+            entry.raise_retry = crate::approval_retry::CallRetry::Ready;
         }
     }
     state.advance_call_attempt();
@@ -342,8 +341,8 @@ where
         LinkDispatch::CapacityFull => {
             if let Some(entry) = state.waits.get_mut(waiting_request) {
                 entry.wait = prev_wait;
-                entry.last_raise_call = prev_last_raise;
-                entry.raise_retry_blocked_on = prev_raise_blocked;
+                entry.raise_retry = previous_raise;
+                entry.stop_retry = previous_stop;
             }
             state.next_call_attempt = prev_next_attempt;
             PublishDispatchOutcome::CapacityFull
@@ -367,18 +366,6 @@ fn retire_connection_on_waits_locked<Enrollment, Connection, Association, H>(
 {
     let ids: Vec<_> = state.wait_order.iter().cloned().collect();
     for waiting_request in ids {
-        if let Some(entry) = state.waits.get_mut(&waiting_request) {
-            if entry.raise_retry_blocked_on.as_ref() == Some(link) {
-                entry.raise_retry_blocked_on = None;
-            }
-            if entry
-                .last_raise_call
-                .as_ref()
-                .is_some_and(|call| &call.link == link)
-            {
-                entry.last_raise_call = None;
-            }
-        }
         apply_wait_event_locked(
             state,
             &waiting_request,

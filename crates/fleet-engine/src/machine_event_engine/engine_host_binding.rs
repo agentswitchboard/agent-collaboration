@@ -7,10 +7,7 @@ use super::due_batch_execution::{TimedDueDispatch, WholeDueUnitControl, WholeUni
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_contracts::CentralObservation;
-use fleet_contracts::{
-    AlarmNotPublished, EngineSubject, EventCompletion, EventCompletionHook, LegacyUnitOutcome,
-    MailDeliveryReady, ObservedControl,
-};
+use fleet_contracts::{EngineSubject, LegacyUnitOutcome, MailDeliveryReady, ObservedControl};
 use fleet_runtime::DueBatchState;
 use fleet_runtime_ports::CentralStore;
 use std::future::Future;
@@ -24,6 +21,14 @@ pub trait EngineHost: Send + Sync + Sized {
     /// The one injected clock.
     fn current_engine_time(&self) -> Result<EngineTime, StoreFailure>;
     fn host_id_source(&self) -> &dyn fleet_runtime_ports::IdSource;
+    fn drain(&self) -> &crate::DueDrain;
+    fn yield_pass(&self) -> impl Future<Output = Result<(), StoreFailure>> + Send;
+    fn publication_retry_owned(&self) -> bool;
+    fn has_due_candidate(
+        &self,
+        now: EngineTime,
+        earliest: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailure>> + Send;
     fn due_batch_state(&self) -> &DueBatchState;
     fn emit_central_observation(&self, observation: CentralObservation);
     fn offer_ready_mail(&self, delivery: MailDeliveryReady);
@@ -58,11 +63,18 @@ pub trait EngineHost: Send + Sync + Sized {
 
 /// The engine bound to one host. Every engine operation is a method here, so
 /// none is attributed to WorkspaceRuntime.
-pub struct FleetEngine<'a, Host: EngineHost>(pub(crate) &'a Host);
+pub struct FleetEngine<'a, Host: EngineHost>(
+    pub(crate) &'a Host,
+    pub(super) Option<&'a super::due_batch_execution::RunningPass>,
+);
 
 impl<'a, Host: EngineHost> FleetEngine<'a, Host> {
     pub fn new(host: &'a Host) -> Self {
-        Self(host)
+        Self(host, None)
+    }
+
+    pub fn running_pass(&self) -> Option<&super::due_batch_execution::RunningPass> {
+        self.1
     }
     pub(crate) fn central_store(&self) -> &'a Host::CentralStoreBackend {
         self.0.central_store()
@@ -73,6 +85,7 @@ impl<'a, Host: EngineHost> FleetEngine<'a, Host> {
     pub(crate) fn host_id_source(&self) -> &'a dyn fleet_runtime_ports::IdSource {
         self.0.host_id_source()
     }
+    #[cfg(feature = "test-support")]
     pub(crate) fn due_batch_state(&self) -> &'a DueBatchState {
         self.0.due_batch_state()
     }
@@ -82,11 +95,5 @@ impl<'a, Host: EngineHost> FleetEngine<'a, Host> {
     #[cfg(feature = "test-support")]
     pub(crate) fn engine_test_pause_points(&self) -> &'a fleet_runtime::PausePoints {
         self.0.engine_test_pause_points()
-    }
-}
-
-impl<Host: EngineHost> EventCompletionHook for FleetEngine<'_, Host> {
-    async fn complete_event(&self) -> Result<EventCompletion, AlarmNotPublished> {
-        self.complete_event_with_observation().await
     }
 }

@@ -31,6 +31,8 @@ pub struct SessionBindingHub {
     state: Mutex<FeedState>,
     #[cfg(any(test, feature = "fixture-broker"))]
     published: tokio::sync::Notify,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -127,6 +129,8 @@ impl SessionBindingHub {
             state: Mutex::new(FeedState::new()),
             #[cfg(any(test, feature = "fixture-broker"))]
             published: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            builds: Default::default(),
         }
     }
 
@@ -144,6 +148,9 @@ impl SessionBindingHub {
         let mut changes = directory.subscribe_commits().await;
         let mut retry_backoff = INITIAL_RETRY_BACKOFF;
         loop {
+            #[cfg(test)]
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let fresh = directory
                 .registered_workspaces(&self.machine, &self.organization)
                 .await

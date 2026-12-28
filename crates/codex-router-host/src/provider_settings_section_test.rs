@@ -82,7 +82,7 @@ fn a_relative_work_root_is_refused_naming_it() {
 }
 
 #[test]
-fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_4() {
+fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_3() {
     let providers = load_providers(CLAUDE_WITHOUT_CACHE_WARM, CURSOR_WITHOUT_CACHE_WARM)
         .expect("a file written before the setting existed stays valid");
 
@@ -91,14 +91,14 @@ fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_4() {
         CacheWarmSetting {
             enabled: true,
             every_minutes: 55,
-            for_hours: 4,
+            for_hours: 3,
         }
     );
     assert_eq!(providers.cursor().cache_warm, None);
 }
 
 #[test]
-fn an_antigravity_entry_without_cache_warm_runs_at_25_and_4() {
+fn an_antigravity_entry_without_cache_warm_runs_at_25_and_3() {
     let providers = load_providers_with_antigravity(
         r#"{"enabled":true,"executable":null,"arguments":["acp"]}"#,
     )
@@ -112,7 +112,7 @@ fn an_antigravity_entry_without_cache_warm_runs_at_25_and_4() {
         CacheWarmSetting {
             enabled: true,
             every_minutes: 25,
-            for_hours: 4,
+            for_hours: 3,
         }
     );
 }

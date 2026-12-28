@@ -56,11 +56,23 @@ pub struct FixtureApprovalDecision {
 /// Only run registration holds the organization turn while using it (see
 /// [`approval_holder_call_binds_socket`]).
 pub enum TypedCallCarrier {
-    Session,
+    Session {
+        vocabulary: central_link_protocol::MacVocabulary,
+    },
     Approval {
+        vocabulary: central_link_protocol::MacVocabulary,
         registered_run: Option<workspace_ids::RouterRunId>,
         recover_after_registration: bool,
     },
+}
+
+impl TypedCallCarrier {
+    #[must_use]
+    pub const fn vocabulary(&self) -> central_link_protocol::MacVocabulary {
+        match self {
+            Self::Session { vocabulary } | Self::Approval { vocabulary, .. } => *vocabulary,
+        }
+    }
 }
 
 /// Whether a holder call changes the physical socket's run binding. Only run
@@ -99,6 +111,9 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::CheckSessionStartEligibility(_)
             | CentralCall::ReadMachineWorkspaces(_)
             | CentralCall::RegisterFleetSession(_)
+            | CentralCall::CloseSession(_)
+            | CentralCall::ReopenSession(_)
+            | CentralCall::ListClosedMachineSessions(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
             | CentralCall::UpdateSessionTitle(_)
@@ -116,6 +131,8 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::ReadApprovalForSession(_)
             | CentralCall::DecideApprovalAsSession(_)
             | CentralCall::PassOnApproval(_)
+            | CentralCall::ReportMessageWaits(_)
+            | CentralCall::MessageStatusDetail(_)
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)
             | CentralCall::ReportScheduleRunOutcome(_)
@@ -191,7 +208,9 @@ pub type SessionStandingsFuture<'call> = Pin<
                 Output = Result<
                     std::collections::BTreeMap<
                         workspace_ids::CentralSessionId,
-                        fleet_identity_protocol::SessionStandingRecord,
+                        fleet_identity_protocol::DisplayStanding<
+                            fleet_identity_protocol::SessionStandingRecord,
+                        >,
                     >,
                     StoreFailure,
                 >,
@@ -263,7 +282,11 @@ pub trait CentralLinkDispatcher: Send + Sync {
         statements: Vec<central_storage::GuardedStatement>,
     ) -> Pin<Box<dyn Future<Output = Result<CommittedEnrollmentEnd, StoreFailure>> + Send + '_>>;
 
-    fn recover_approval_notices(&self, machine: ValidatedMachineConnection) -> LinkCallCompletion;
+    fn recover_approval_notices(
+        &self,
+        machine: ValidatedMachineConnection,
+        run: Option<workspace_ids::RouterRunId>,
+    ) -> LinkCallCompletion;
 
     fn approval_ending_is_owed<'call>(
         &'call self,
@@ -286,6 +309,7 @@ pub trait CentralLinkDispatcher: Send + Sync {
         &self,
         organization: fleet_identity_protocol::OrganizationId,
         deadline: central_engine_model::DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> Pin<
         Box<
             dyn Future<Output = Result<AppliedApprovalDeadline, fleet_engine::CheckedDueFailure>>

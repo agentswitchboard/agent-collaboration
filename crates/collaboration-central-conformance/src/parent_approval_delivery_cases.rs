@@ -7,18 +7,19 @@ use approval_request_protocol::{
     PassOnApprovalRequest, ReadApprovalForSessionReply, ReadApprovalForSessionRequest,
 };
 use central_link_protocol::{
-    CentralLinkRpc, DataFrame, LinkFrame, MacCall, MacLinkRpc, TypedCallResult,
-    approval_rpc::{
-        ApprovalNoticeRpc, ApprovalServiceTarget, PassOnApprovalForSessionRpc,
-        ReadApprovalForSessionRpc,
-    },
+    CentralLinkRpc, DataFrame, LinkFrame, TypedCallResult,
+    approval_rpc::{ApprovalServiceTarget, PassOnApprovalForSessionRpc, ReadApprovalForSessionRpc},
 };
 use central_storage::{SqlValue, Statement};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use reqwest_websocket::{CloseCode, WebSocket};
 
-use super::{Chain, ParentSetup, Result, acknowledge_notice, option, typed_id};
+use super::mac_call_ledger_scenarios::wait_without_frame;
+use super::{
+    Chain, LedgerFixture, MacDeliveryEvent, ParentSetup, Result, acknowledge_notice, option,
+    typed_id,
+};
 use crate::{
     approval_link_scenarios::{
         ApprovalLinkFixture, heartbeat, raise, receive_frame, require_receipt, send_frame,
@@ -193,17 +194,23 @@ pub async fn pass_notice_survives_origin_loss<F: Future<Output = Result<()>>>(
 }
 
 pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
-    fixture: &impl ApprovalLinkFixture,
+    fixture: &impl LedgerFixture,
     control: impl Fn(ParentApprovalPause, PauseControl) -> F,
 ) -> Result<()> {
     use ParentApprovalPause::{AfterNoticeAttempt, BeforeNoticeWrite};
     let mut setup = ParentSetup::open(fixture, Chain::Direct).await?;
+    let id = setup.approval.request_id().clone();
     for _ in 0..7 {
         fixture.advance(500).await?;
         crate::approval_link_scenarios::renew(&mut setup.socket, fixture.refresh().await?).await?;
     }
     fixture.advance(99).await?;
     setup.socket.close(CloseCode::Normal, None).await?;
+    let finished = fixture
+        .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
+        .await?;
+    let missed_before = fixture.missed_offer_log_count(&id)?;
+    fixture.arm_notice_recovery().await?;
     control(BeforeNoticeWrite, PauseControl::Arm).await?;
     control(AfterNoticeAttempt, PauseControl::Arm).await?;
     let mut socket = fixture.connect().await?;
@@ -212,7 +219,31 @@ pub async fn queued_notice_stops_at_deadline<F: Future<Output = Result<()>>>(
     control(BeforeNoticeWrite, PauseControl::Release).await?;
     control(AfterNoticeAttempt, PauseControl::Wait).await?;
     control(AfterNoticeAttempt, PauseControl::Release).await?;
-    heartbeat(&mut socket).await
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, finished + 1),
+    )
+    .await?;
+    let offers_after_first = fixture
+        .mac_event_count(MacDeliveryEvent::BeforeNoticeOffer)
+        .await?;
+    // A notice past its deadline is settled and must not schedule a 1 s second try or log a miss.
+    fixture.advance(1).await?;
+    observe_no_recovered_notice(fixture, &mut socket).await?;
+    assert_eq!(
+        fixture
+            .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
+            .await?,
+        finished + 1
+    );
+    assert_eq!(
+        fixture
+            .mac_event_count(MacDeliveryEvent::BeforeNoticeOffer)
+            .await?,
+        offers_after_first
+    );
+    assert_eq!(fixture.missed_offer_log_count(&id)?, missed_before);
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -221,46 +252,19 @@ pub enum SettlesRecoveredNotice {
     Ending,
 }
 
-pub async fn stale_recovery_page(
+pub async fn stale_recovery_page<F: Future<Output = Result<()>>>(
     fixture: &impl ApprovalLinkFixture,
+    control: impl Fn(ParentApprovalPause, PauseControl) -> F,
     settlement: SettlesRecoveredNotice,
 ) -> Result<()> {
+    use ParentApprovalPause::BeforeNoticeWrite;
     let mut setup = ParentSetup::open(fixture, Chain::Direct).await?;
-    let earlier = setup.approval.request_id().clone();
-    let second = provider_raise(
-        &setup.target,
-        &setup.child.session_id,
-        0x190,
-        ProviderAsk::Approval,
-    )?;
-    let later = second.request_id().clone();
-    require_receipt(raise(&mut setup.socket, &setup.target.organization_id, second).await?)?;
-    acknowledge_notice(
-        &mut setup.socket,
-        &setup.target,
-        &setup.parent.session_id,
-        &later,
-        ApprovalNoticeReply::Received {},
-    )
-    .await?;
+    let pending = setup.approval.request_id().clone();
     setup.socket.close(CloseCode::Normal, None).await?;
     fixture.arm_notice_recovery().await?;
+    control(BeforeNoticeWrite, PauseControl::Arm).await?;
     setup.socket = fixture.connect().await?;
-    let LinkFrame::Data(DataFrame::CallMac {
-        correlation_id,
-        request,
-    }) = receive_frame(&mut setup.socket).await?
-    else {
-        return Err("expected first owed notice".into());
-    };
-    let MacCall::ApprovalNotice(notice) = *request else {
-        return Err("expected notice".into());
-    };
-    let pending = match notice.body.request_id {
-        ref id if id == &earlier => later,
-        ref id if id == &later => earlier,
-        _ => return Err("recovery offered an unrelated notice".into()),
-    };
+    control(BeforeNoticeWrite, PauseControl::Wait).await?;
     match settlement {
         SettlesRecoveredNotice::Read => assert!(matches!(
             setup.read(pending).await?,
@@ -271,19 +275,7 @@ pub async fn stale_recovery_page(
             super::DecideApprovalAsSessionReply::SavedDecision { .. }
         )),
     }
-    send_frame(
-        &mut setup.socket,
-        LinkFrame::Data(DataFrame::MacCallReply {
-            correlation_id,
-            result: Box::new(TypedCallResult::Answered {
-                reply: ApprovalNoticeRpc::reply(Envelope {
-                    target: notice.target,
-                    body: ApprovalNoticeReply::Received {},
-                }),
-            }),
-        }),
-    )
-    .await?;
+    control(BeforeNoticeWrite, PauseControl::Release).await?;
     observe_no_recovered_notice(fixture, &mut setup.socket).await
 }
 

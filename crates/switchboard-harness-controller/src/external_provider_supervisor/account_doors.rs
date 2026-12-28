@@ -14,6 +14,7 @@ use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicU64, Ordering},
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub type Door = Arc<RuntimeBinding>;
 pub type EndpointDoorError = ConversationOperationFailure;
@@ -51,7 +52,8 @@ pub trait EndpointDoorPoolPort: Send + Sync {
     fn pin(&self, target: &SessionRef) -> Option<Uuid>;
     fn install_attachment(&self, record: Box<dyn FnOnce(&mut EndpointAttachments) + '_>);
     fn attachments(&self) -> EndpointAttachments;
-    fn shutdown(&self) -> BoxFuture<'_, ConnectionShutdown>;
+    fn finish_agent_work(&self) -> BoxFuture<'_, ConnectionShutdown>;
+    fn finish_saves<'a>(&'a self, stop_now: &'a CancellationToken) -> BoxFuture<'a, ()>;
     fn select<'a>(
         &'a self,
         builder: DoorBuilder,
@@ -270,13 +272,19 @@ impl EndpointEntry {
     pub(crate) fn work_roots(&self) -> ProviderWorkRoots {
         self.attachments().work_roots
     }
-    pub(super) async fn shutdown(&self) -> ConnectionShutdown {
+    pub(super) async fn finish_agent_work(&self) -> ConnectionShutdown {
         match &self.topology {
-            EndpointTopology::Managed(pool) => pool.shutdown().await,
+            EndpointTopology::Managed(pool) => pool.finish_agent_work().await,
             EndpointTopology::Single { door, .. } => {
-                door.owners.shutdown().await;
+                door.owners.finish_agent_work().await;
                 door.connection.shutdown().await
             }
+        }
+    }
+    pub(super) async fn finish_saves(&self, stop_now: &CancellationToken) {
+        match &self.topology {
+            EndpointTopology::Managed(pool) => pool.finish_saves(stop_now).await,
+            EndpointTopology::Single { door, .. } => door.owners.finish_saves(stop_now).await,
         }
     }
 }

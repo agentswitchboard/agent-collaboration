@@ -47,7 +47,8 @@ use workspace_model::{
 use super::{
     board_notice_case::{
         ACTORS, CentralNotice, HandedNotice, MAX_ROUNDS, NOTHING_DUE_ROUNDS, ReadyRun,
-        YIELDS_PER_ROUND, central_notices, delivered, due_after, text,
+        ReceiptSchedule, YIELDS_PER_ROUND, begin_notice_minute, central_notices, delivered,
+        due_after, text,
     },
     stack_fixture::{AUTHOR, JoinedBoardStack, NEIGHBOUR, move_clock, request, session},
 };
@@ -193,6 +194,67 @@ async fn corrupt_mac_inbox_row(database: &Path, message_id: &str) {
     );
 }
 
+async fn notice_mark_report(
+    stack: &JoinedBoardStack,
+    due: Timestamp,
+    mark: Timestamp,
+    probed: &Mutex<Vec<(Timestamp, String)>>,
+    events: &[CustodyTaskEvent],
+) -> String {
+    let central = stack.central_fixture();
+    let runtime = central
+        .host
+        .central(&central.organization_id)
+        .await
+        .unwrap();
+    let engine = runtime.runtime();
+    let notices = central_notices(stack).await;
+    let windows = stack
+        .read_central("SELECT window_id, recipient_actor, due_at FROM mail_notification_windows")
+        .await;
+    let attempts = stack.read_central(FAILED_NOTICE_ATTEMPTS).await;
+    let scan = stack
+        .mac_inbox()
+        .await
+        .scan_board_notice_handoffs()
+        .await
+        .unwrap();
+    let waiting: Vec<_> = scan
+        .healthy
+        .iter()
+        .filter(|row| row.handoff == BoardNoticeHandoff::Waiting)
+        .map(|row| (row.target.session_id.as_str(), row.message_id.as_str()))
+        .collect();
+    let sessions: Vec<_> = probed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| *at == mark)
+        .map(|(_, session)| session.clone())
+        .collect();
+    let batch_starts: Vec<_> = engine
+        .due_batch_starts()
+        .into_iter()
+        .filter(|start| *start >= due.timestamp_millis())
+        .collect();
+    let units: Vec<_> = engine
+        .due_unit_starts()
+        .into_iter()
+        .filter(|unit| unit.batch_start_unix_millis == mark.timestamp_millis())
+        .map(|unit| (unit.machine_kind, unit.subject_key))
+        .collect();
+    format!(
+        "{mark} Central notices={notices:?} windows(id,recipient,due)={windows:?} \
+         attempts(id,state,failure)={attempts:?} batch_starts_since_due_ms={batch_starts:?} \
+         units={units:?} \
+         window_invocations={} alarm={:?} failures={:?} Mac probed={sessions:?} \
+         waiting(session,message)={waiting:?} events={events:?}",
+        engine.legacy_unit_invocations().windows,
+        engine.statement_host().published_alarm(),
+        engine.alarm_failures(),
+    )
+}
+
 #[tokio::test]
 async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_notice_delivery() {
     let mut handed_store = None;
@@ -315,32 +377,54 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let mut at_default = None;
     let mut settled_delivery_mark = None;
     let mut events = Vec::new();
+    let mut mark_reports = Vec::new();
     while mark <= chosen.timestamp() + 5 * 60 {
-        stack.renew_mac_credential().await;
-        move_clock(
-            &stack.clock,
-            stack
-                .clock
-                .wall_deadline(SyncTime::from_unix_millis(mark * 1_000)),
-        );
-        let rounds = if mark < chosen.timestamp() {
-            NOTHING_DUE_ROUNDS
+        let (rounds, schedule) = if mark < chosen.timestamp() {
+            (NOTHING_DUE_ROUNDS, ReceiptSchedule::WholeMinutesOnly)
         } else {
-            MAX_ROUNDS
+            (MAX_ROUNDS, ReceiptSchedule::IncludeWake)
         };
-        for _ in 0..rounds {
+        let (first_round, mut later_wake) = begin_notice_minute(&stack, mark, schedule).await;
+        let mark_ts = Timestamp::from_timestamp(mark, 0).unwrap();
+        for round in first_round..=rounds {
             for _ in 0..YIELDS_PER_ROUND {
                 tokio::task::yield_now().await;
             }
-            let mark_ts = Timestamp::from_timestamp(mark, 0).unwrap();
-            if mark >= chosen.timestamp()
-                && delivered(&stack).await
-                && probed
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(at, session_id)| *at == mark_ts && session_id == NEIGHBOUR)
+            if mark_ts < chosen {
+                continue;
+            }
+            let probed_at_mark = probed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(at, session_id)| *at == mark_ts && session_id == NEIGHBOUR);
+            // Give handover its exact-minute probe before visiting a later receipt wake.
+            // At the due mark the notice may arrive after that pass has already finished.
+            if let Some(wake) = later_wake
+                && (probed_at_mark || round >= rounds / 2)
+                && (mark_ts > chosen || !central_notices(&stack).await.is_empty())
             {
+                stack.wait_link_at_rest().await;
+                let waiting_for_offer = stack.mac.system.central_calls().registered_link().is_ok()
+                    && round < rounds / 2
+                    && stack
+                        .mac_inbox()
+                        .await
+                        .pending_receipts()
+                        .await
+                        .unwrap()
+                        .healthy
+                        .is_empty();
+                if !waiting_for_offer {
+                    stack
+                        .wait_until_receipt_wake_armed(wake, MAX_ROUNDS, YIELDS_PER_ROUND)
+                        .await;
+                    stack.wait_link_at_rest().await;
+                    stack.clock.advance_to(wake).unwrap();
+                    later_wake = None;
+                }
+            }
+            if delivered(&stack).await && probed_at_mark {
                 let scan = stack
                     .mac_inbox()
                     .await
@@ -356,8 +440,14 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
                 }
             }
         }
+        let first_event = events.len();
         while let Ok(event) = stack.mac.events.try_recv() {
             events.push(event);
+        }
+        if mark >= chosen.timestamp() {
+            mark_reports.push(
+                notice_mark_report(&stack, chosen, mark_ts, &probed, &events[first_event..]).await,
+            );
         }
         if mark == default.timestamp() + 60 {
             at_default = Some(central_notices(&stack).await);
@@ -368,8 +458,12 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
         mark += 60;
     }
 
-    let delivery_mark_secs =
-        settled_delivery_mark.expect("Central must record Delivered and Mac must defer NEIGHBOUR");
+    let delivery_mark_secs = settled_delivery_mark.unwrap_or_else(|| {
+        panic!(
+            "Central must record Delivered and Mac must defer NEIGHBOUR (due {chosen})\n{}",
+            mark_reports.join("\n")
+        )
+    });
     // Let any remaining in-flight yields on `delivery_mark_secs` finish before seeding faults.
     for _ in 0..NOTHING_DUE_ROUNDS {
         for _ in 0..YIELDS_PER_ROUND {
@@ -426,6 +520,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     let first_eligible_mark_secs = delivery_mark_secs + 60;
     let first_eligible_mark = Timestamp::from_timestamp(first_eligible_mark_secs, 0).unwrap();
     stack.renew_mac_credential().await;
+    stack.wait_link_at_rest().await;
     move_clock(
         &stack.clock,
         stack
@@ -442,6 +537,7 @@ async fn a_bad_central_window_and_stalled_mac_session_never_block_healthy_board_
     }
     // Advance exactly half a mark (+30s) inside `first_eligible_mark` so STALLED_MAC_SESSION's
     // equal share expires and NEIGHBOUR is served inside `[first_eligible_mark, +60s)`.
+    stack.wait_link_at_rest().await;
     move_clock(
         &stack.clock,
         stack.clock.wall_deadline(SyncTime::from_unix_millis(

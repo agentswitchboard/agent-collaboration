@@ -3,7 +3,7 @@ use central_engine_model::{Context, EngineTime};
 use fleet_actor_identity::{AuthenticatedSession, SessionService};
 use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalApplyingStore, ApprovalCommitScope, ApprovalHolderAdmission,
-    ApprovalHolderCommand, SessionDecisionApply,
+    ApprovalHolderCommand, CallerOfferCompatibility, SessionDecisionApply,
 };
 use fleet_contracts::{ClientId, MachineConnectionAttachment};
 use fleet_identity_protocol::{PresentedSessionSecret, UnixSeconds};
@@ -72,13 +72,28 @@ pub(super) async fn apply_authenticated(
         ),
         SessionApprovalWitness::Decide { request, .. } => {
             match store
-                .decide_as_session(admission.as_ref().ok_or(WitnessFailure::Storage)?, request)
+                .decide_as_session(
+                    admission.as_ref().ok_or(WitnessFailure::Storage)?,
+                    request,
+                    CallerOfferCompatibility::Full,
+                )
                 .await?
             {
                 SessionDecisionApply::PersonRequired => {
                     return Ok((
                         Box::new(|_, _| {
                             Ok(json!({ "result": { "kind": "personRequired" }, "offers": [] }))
+                        }),
+                        None,
+                    ));
+                }
+                SessionDecisionApply::Invalid(reason) => {
+                    return Ok((
+                        Box::new(move |_, _| {
+                            Ok(json!({
+                                "result": { "kind": "invalid", "reason": reason },
+                                "offers": []
+                            }))
                         }),
                         None,
                     ));

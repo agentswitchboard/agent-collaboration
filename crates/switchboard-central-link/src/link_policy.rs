@@ -111,6 +111,7 @@ enum LinkPhase<Binding> {
 pub struct LinkState<Binding> {
     machine_id: MachineId,
     phase: LinkPhase<Binding>,
+    accepted_renewal: Option<ConnectionAttempt>,
 }
 
 impl<Binding> LinkState<Binding> {
@@ -118,7 +119,12 @@ impl<Binding> LinkState<Binding> {
         Self {
             machine_id,
             phase: LinkPhase::NotEnrolled,
+            accepted_renewal: None,
         }
+    }
+
+    pub(super) fn take_accepted_renewal(&mut self) -> Option<ConnectionAttempt> {
+        self.accepted_renewal.take()
     }
 
     pub fn status(&self) -> LinkStatus {
@@ -425,6 +431,7 @@ impl<Binding: Clone + Eq> StateMachine for LinkPolicy<Binding> {
 
     fn transition(state: &Self::State, input: Self::Event) -> StateMachineResult<Self> {
         let mut next = state.clone();
+        next.accepted_renewal = None;
         let mut effects = Vec::new();
         match input {
             LinkInput::BindingAvailable(binding) => {
@@ -607,6 +614,9 @@ impl<Binding: Clone + Eq> StateMachine for LinkPolicy<Binding> {
                 *previous = deadline;
                 *renewal = renewal_schedule(now, deadline);
                 next.time_elapsed(now, &mut effects);
+                if now < deadline {
+                    next.accepted_renewal = Some(attempt);
+                }
             }
             LinkInput::RenewalRefused {
                 attempt,

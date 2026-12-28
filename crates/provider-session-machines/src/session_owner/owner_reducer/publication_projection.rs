@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) struct OwnerProjection {
-    closed: bool,
     capabilities: Option<CapabilityReport>,
     settings: Option<SessionSettings>,
     pub(super) skills: SkillView,
@@ -28,7 +27,6 @@ pub(in crate::session_owner) struct OwnerProjection {
 impl Default for OwnerProjection {
     fn default() -> Self {
         Self {
-            closed: false,
             capabilities: None,
             settings: None,
             skills: SkillView::Unknown,
@@ -41,7 +39,6 @@ impl SessionOwnerState {
     pub(super) fn project_snapshot(&self, turn: SessionTurn) -> SessionProjection {
         let projection = &self.ports.projection;
         let state = match self.lifecycle() {
-            SessionLifecycle::NotLoaded { .. } if projection.closed => SessionState::Closed,
             SessionLifecycle::NotLoaded { .. } | SessionLifecycle::Loading { .. } => {
                 SessionState::Unloaded
             }
@@ -191,17 +188,14 @@ impl OwnerTransition {
 
     /// Whether a live stream observation still belongs to the current run and turn.
     fn admits_stream(&self, run: SessionGeneration, expected_turn: Option<TurnId>) -> bool {
-        self.next.cell.run_generation() == Some(run)
-            && matches!(
-                self.next.lifecycle(),
-                SessionLifecycle::Live { .. } | SessionLifecycle::Closing { .. }
-            )
-            && !expected_turn.is_some_and(|expected| match self.next.published_turn() {
-                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                    turn != expected
-                }
-                SessionTurn::Idle => true,
-            })
+        matches!(
+            self.next.lifecycle(),
+            SessionLifecycle::Live { generation }
+                | SessionLifecycle::Closing { generation, .. } if generation == run
+        ) && !expected_turn.is_some_and(|expected| match self.next.published_turn() {
+            SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => turn != expected,
+            SessionTurn::Idle => true,
+        })
     }
 
     pub(super) fn observe_stream_item(
@@ -406,9 +400,6 @@ impl OwnerTransition {
     ) {
         let projection = &mut self.next.ports.projection;
         match fact {
-            SessionPublication::Created(_) | SessionPublication::Activated { .. } => {
-                projection.closed = false;
-            }
             SessionPublication::Closed(run) | SessionPublication::Unloaded(run) => {
                 for (request_id, _) in std::mem::take(&mut projection.pending) {
                     facts.push(PublicationFact::Stream {
@@ -416,7 +407,6 @@ impl OwnerTransition {
                         event: SessionEvent::InteractionResolved { request_id },
                     });
                 }
-                projection.closed = matches!(fact, SessionPublication::Closed(_));
                 projection.capabilities = None;
                 projection.settings = None;
                 projection.skills = SkillView::Unknown;

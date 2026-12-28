@@ -1,8 +1,10 @@
 //! Keep the manually chosen public wire roots and the generated types in sync.
 
 use fleet_identity_protocol::{
+    CloseFleetSession, CloseFleetSessionReply, ClosedMachineSessions, ClosedMachineSessionsPage,
     EndFleetSession, EndFleetSessionReply, EndedSessionsPage, EndedSessionsSince,
-    RegisterFleetSession, RegisterFleetSessionReply, UpdateSessionTitle, UpdateSessionTitleReply,
+    RegisterFleetSession, RegisterFleetSessionReply, ReopenFleetSession, ReopenFleetSessionReply,
+    UpdateSessionTitle, UpdateSessionTitleReply,
 };
 use specta::Types;
 use std::{fs, path::Path};
@@ -12,6 +14,12 @@ fn session_lifecycle_types_match_generated_typescript() {
     let roots = Types::default()
         .register::<RegisterFleetSession>()
         .register::<RegisterFleetSessionReply>()
+        .register::<CloseFleetSession>()
+        .register::<CloseFleetSessionReply>()
+        .register::<ReopenFleetSession>()
+        .register::<ReopenFleetSessionReply>()
+        .register::<ClosedMachineSessions>()
+        .register::<ClosedMachineSessionsPage>()
         .register::<EndFleetSession>()
         .register::<EndFleetSessionReply>()
         .register::<EndedSessionsSince>()

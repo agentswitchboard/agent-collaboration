@@ -90,6 +90,7 @@ where
             organization = organization.as_str().to_owned(),
             machine = machine.machine_id().as_str().to_owned(),
             enrollment = machine.enrollment_id().as_str().to_owned(),
+            lookback = crate::approval_renewal_debt::notice_floor_lookback()?,
             cursor = after.map(|cursor| cursor.0.clone()),
             limit = SafeInteger::new(NOTICE_PAGE_SIZE)
                 .map_err(|_| corrupt("approval_request_destinations.notice_page"))?,

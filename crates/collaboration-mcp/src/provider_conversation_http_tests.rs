@@ -595,7 +595,7 @@ async fn shutdown_aborts_a_call_that_ignores_cancellation_and_joins_it() {
         ])
         .expect("endpoint directory")
         .with_provider_conversation_backend(Arc::new(backend.clone()));
-    let config = api_config((identity).build(), temporary.path());
+    let (config, bearer) = control_caller_config(api_config((identity).build(), temporary.path()));
     let listener =
         ServedApi::tcp_with_call_grace(&config, std::time::Duration::from_millis(200)).await;
     let client = reqwest::Client::new();
@@ -603,6 +603,7 @@ async fn shutdown_aborts_a_call_that_ignores_cancellation_and_joins_it() {
     let closing = tokio::spawn(async move {
         client
             .post(url)
+            .bearer_auth(bearer)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .header("mcp-protocol-version", "2025-11-25")
@@ -611,7 +612,7 @@ async fn shutdown_aborts_a_call_that_ignores_cancellation_and_joins_it() {
                 "arguments":{
                     "operationId":CANCEL_OPERATION,
                     "target":{"endpoint":{"serviceId":SERVICE_ID,"endpointId":"claude-code"},"sessionId":"provider-thread"},
-                    "requestedBy":{"humanId":"close-owner"},
+                    "requestedBy":control_parent(),
                     "approver":{"humanId":"close-owner"}
                 }
             }}))
@@ -646,4 +647,22 @@ async fn shutdown_aborts_a_call_that_ignores_cancellation_and_joins_it() {
         .await
         .expect("close response body");
     assert!(!answer.contains("\"isError\":false"), "{answer}");
+}
+
+fn control_parent() -> Value {
+    json!({"endpoint":{"serviceId":SERVICE_ID,"endpointId":"codex-local"},"sessionId":"starting-parent"})
+}
+
+fn control_caller_config(
+    mut config: crate::CollaborationApiConfig,
+) -> (crate::CollaborationApiConfig, String) {
+    let registry = Arc::new(collaboration_service::SessionMcpTokenRegistry::new());
+    let parent = serde_json::from_value(control_parent()).unwrap();
+    let bearer = registry
+        .mint_bound(parent, None)
+        .unwrap()
+        .bearer_token()
+        .to_owned();
+    config.mcp_token_authenticator = Some(registry);
+    (config, bearer)
 }

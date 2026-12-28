@@ -65,7 +65,7 @@ impl SessionOwnerAddress {
                 .owner
                 .handle
                 .completion_port()
-                .reserve(self.owner.address)?;
+                .reserve_observation(self.owner.address)?;
             completion.send(event);
             Ok(())
         }
@@ -419,9 +419,12 @@ impl SessionOwnerAddress {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_completion_capacity(&self) -> Vec<crate::session_owner_task::OwnerCompletion> {
-        let port = self.owner.handle.completion_port();
-        std::iter::from_fn(|| port.reserve(self.owner.address).ok()).collect()
+    #[must_use]
+    pub fn fail_next_effect_reservation(&self) -> impl Send + use<> {
+        self.owner
+            .handle
+            .completion_port()
+            .fail_next_effect_reservation()
     }
 
     #[cfg(any(test, feature = "test-support"))]

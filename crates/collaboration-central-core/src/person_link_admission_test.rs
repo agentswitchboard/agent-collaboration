@@ -365,7 +365,7 @@ async fn gateway_create_handler_rejects_a_machine_outside_the_pin() {
     ));
 }
 
-async fn seed_machine_sessions(db: &mut sqlx::SqliteConnection) {
+pub(super) async fn seed_machine_sessions(db: &mut sqlx::SqliteConnection) {
     let at = "2026-12-10T10:00:00.000Z";
     sqlx::query("INSERT INTO directory_workspaces(workspace_id,name,description,state,created_at,updated_at)
         VALUES (?1,'Test','','active',?2,?2)")

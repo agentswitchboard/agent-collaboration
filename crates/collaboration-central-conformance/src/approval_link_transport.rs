@@ -176,7 +176,7 @@ pub(super) async fn next_ending_before(
     ending_frame(frame, expected)
 }
 
-fn ending_frame(
+pub(crate) fn ending_frame(
     frame: LinkFrame,
     expected: &ApprovalHolderTarget,
 ) -> Result<(CorrelationId, DeliverEndingRequest)> {
@@ -223,14 +223,29 @@ pub async fn answer_ending(
 }
 
 pub async fn heartbeat(socket: &mut WebSocket) -> Result<()> {
+    heartbeat_with_reader(socket, receive_frame).await
+}
+
+async fn heartbeat_with_reader(
+    socket: &mut WebSocket,
+    mut read: impl AsyncFnMut(&mut WebSocket) -> Result<LinkFrame>,
+) -> Result<()> {
     send_frame(socket, LinkFrame::Ping).await?;
-    if receive_frame(socket).await? != LinkFrame::Pong {
+    if read(socket).await? != LinkFrame::Pong {
         return Err("expected heartbeat with no intervening frame".into());
     }
     Ok(())
 }
 
 pub(crate) async fn renew(socket: &mut WebSocket, token: String) -> Result<()> {
+    renew_with_reader(socket, token, receive_frame).await
+}
+
+pub(crate) async fn renew_with_reader(
+    socket: &mut WebSocket,
+    token: String,
+    mut read: impl AsyncFnMut(&mut WebSocket) -> Result<LinkFrame>,
+) -> Result<()> {
     let correlation: CorrelationId = CORRELATION.parse()?;
     send_frame(
         socket,
@@ -240,7 +255,7 @@ pub(crate) async fn renew(socket: &mut WebSocket, token: String) -> Result<()> {
         }),
     )
     .await?;
-    if !matches!(receive_frame(socket).await?, LinkFrame::Data(DataFrame::MachineTokenRenewal {
+    if !matches!(read(socket).await?, LinkFrame::Data(DataFrame::MachineTokenRenewal {
         correlation_id, result: TokenRenewalResult::Renewed { .. },
     }) if correlation_id == correlation)
     {
@@ -336,6 +351,9 @@ mod mac_capability_scenarios;
 pub use mac_capability_scenarios::{
     HolderRecoveryOrder, announce_mac_calls, capability_ending_recovery, exchange_direct_mail,
     require_duplicate_capabilities_close,
+};
+pub(crate) use mac_capability_scenarios::{
+    MailSender, exchange_registered_mail, register_mail_sender,
 };
 
 #[path = "approval_socket_frames.rs"]

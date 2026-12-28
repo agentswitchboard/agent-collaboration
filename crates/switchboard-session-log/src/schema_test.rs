@@ -13,12 +13,12 @@ async fn an_empty_store_opens_with_every_table_and_forced_writes() {
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
          AND name NOT LIKE '\\_sqlx%' ESCAPE '\\' AND name NOT LIKE 'session_search_index_%' ORDER BY name",
     )
-    .fetch_all(&mut store.connection)
+    .fetch_all(store.connection.get().await.expect("writer connection"))
     .await
     .expect("tables");
 
     let save_busy_wait_ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection.get().await.expect("writer connection"))
         .await
         .expect("busy timeout");
 
@@ -96,7 +96,7 @@ async fn an_unknown_stored_state_is_refused_on_read_never_coerced() {
         [SessionLogMemberOutcome::EventsSaved { .. }]
     ));
     sqlx::query("UPDATE session_items SET item_state = 'halfOpen'")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("corrupt the row");
     let head = store.head(&key).await.expect("head").expect("session");
@@ -128,12 +128,12 @@ async fn a_stored_event_or_history_id_that_is_not_a_uuidv7_is_refused_on_read() 
     let readable = store.events_after(&head.history_id, 0, 10).await;
     // Rows rewritten past their foreign keys, as a damaged file could hold.
     sqlx::query("PRAGMA foreign_keys = OFF")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("foreign keys off");
     // A version 4 UUID where the log keeps only the UUIDv7s it minted.
     sqlx::query("UPDATE session_events SET event_id = '0f8fad5b-d9cb-469f-a165-70867728950e'")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("rewrite the event id");
     let bad_event_id = store.events_after(&head.history_id, 0, 10).await;
@@ -142,12 +142,12 @@ async fn a_stored_event_or_history_id_that_is_not_a_uuidv7_is_refused_on_read() 
     sqlx::query("UPDATE session_histories SET history_id = ? WHERE history_id = ?")
         .bind(&shouted)
         .bind(head.history_id.as_str())
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("rewrite the history id");
     sqlx::query("UPDATE session_headers SET current_history_id = ?")
         .bind(&shouted)
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("point the header at it");
     let bad_history_id = store.head(&key).await;
@@ -185,7 +185,7 @@ async fn a_stored_event_id_with_version_7_but_not_the_rfc_variant_is_refused_on_
         .expect("commit");
     let head = store.head(&key).await.expect("head").expect("session");
     let minted: String = sqlx::query_scalar("SELECT event_id FROM session_events")
-        .fetch_one(&mut store.connection)
+        .fetch_one(store.connection.get().await.expect("writer connection"))
         .await
         .expect("the minted id");
     // The same id with its variant nibble set to `c` (110x, not RFC 4122): still lowercase,
@@ -194,12 +194,12 @@ async fn a_stored_event_id_with_version_7_but_not_the_rfc_variant_is_refused_on_
     other_variant.replace_range(19..20, "c");
     let parsed = uuid::Uuid::try_parse(&other_variant).expect("still parses");
     sqlx::query("PRAGMA foreign_keys = OFF")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("foreign keys off");
     sqlx::query("UPDATE session_events SET event_id = ?")
         .bind(&other_variant)
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("rewrite the event id");
 
@@ -220,11 +220,11 @@ async fn a_stored_boolean_other_than_zero_or_one_is_refused_never_read_as_false(
     let before = store.head(&key).await.expect("head").expect("session");
     // A row written past the boolean CHECK, as a damaged file could hold.
     sqlx::query("PRAGMA ignore_check_constraints = ON")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("checks off");
     sqlx::query("UPDATE session_histories SET start_may_be_missing = 2")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await
         .expect("write 2");
 
@@ -245,7 +245,7 @@ async fn boolean_columns_hold_only_zero_or_one() {
     let (_folder, mut store, _key) = store_with_session("booleans").await;
 
     let written = sqlx::query("UPDATE session_histories SET replaced = 2")
-        .execute(&mut store.connection)
+        .execute(store.connection.get().await.expect("writer connection"))
         .await;
 
     assert!(written.is_err(), "a boolean CHECK refuses 2");

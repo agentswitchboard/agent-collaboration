@@ -442,11 +442,17 @@ fn removed_direct_message_receipt_kinds_and_fields_fail_the_frame_decoder() {
     let message_id = "019f0000-0000-7000-8000-000000000003";
     let correlation_id = "019f0000-0000-7000-8000-000000000004";
     let arrived_at = "2030-01-01T00:00:00Z";
+    let closed = json!({
+        "kind":"receipts",
+        "correlationId":correlation_id,
+        "receipts":[{"messageId":message_id,"kind":{"kind":"refused","reason":"sessionClosed"}}],
+    });
+    assert!(decode_text(&closed.to_string(), FrameDirection::ToCentral).is_ok());
     for receipt_kind in [
         json!({"kind":"notSeen","waiting":"busy"}),
         json!({"kind":"delivered","arrivedAt":arrived_at,"waiting":"busy"}),
         json!({"kind":"delivered","arrivedAt":arrived_at,"waiting":null}),
-        json!({"kind":"refused","reason":"sessionClosed"}),
+        json!({"kind":"refused","reason":"unknownRefusal"}),
     ] {
         let wire = json!({
             "kind":"receipts",

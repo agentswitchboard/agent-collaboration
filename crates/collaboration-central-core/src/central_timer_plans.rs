@@ -1,12 +1,12 @@
 //! Core composes timer request plans inside the mail turn.
 use crate::WorkspaceRuntime;
-use central_storage::{GuardedStatement, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
 use fleet_wakes::FreshWakeCommand;
 use workspace_model::{Timestamp, central_mail as mail};
 
 type TimerPlan = Result<
-    Result<(Vec<GuardedStatement>, mail::CentralMailAnswer), mail::CentralMailRefusal>,
+    Result<(fleet_engine::DueWritePlan, mail::CentralMailAnswer), mail::CentralMailRefusal>,
     StoreFailure,
 >;
 

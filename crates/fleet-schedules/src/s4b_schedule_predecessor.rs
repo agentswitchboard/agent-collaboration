@@ -2,9 +2,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Decide which predecessor spans the next mark and which can settle now.
 
-use crate::{
-    MacConnection, ScheduleRunEvent, ScheduleRunState, s4b_run_model::retry_takeup_deadline,
-};
+use crate::{MacConnection, ScheduleRunEvent, ScheduleRunState};
 use central_engine_model::EngineTime;
 
 /// Whether a predecessor run was still active at `occurrence`, regardless of whether
@@ -13,8 +11,10 @@ pub(super) fn predecessor_spanned_mark(
     run: &crate::ScheduleRunRecord,
     occurrence: EngineTime,
 ) -> bool {
-    let window_open =
-        || retry_takeup_deadline(run.due_at).is_none_or(|closes| occurrence <= closes);
+    let window_open = || {
+        run.takeup_deadline()
+            .is_none_or(|closes| occurrence <= closes)
+    };
     match run.state {
         ScheduleRunState::Running { timeout_at, .. } => timeout_at > occurrence,
         ScheduleRunState::TimedOut { started_at, .. } => started_at
@@ -34,7 +34,7 @@ pub(super) fn expired_predecessor_event(
     run: &crate::ScheduleRunRecord,
     now: EngineTime,
 ) -> Option<ScheduleRunEvent> {
-    let past_takeup = || retry_takeup_deadline(run.due_at).is_some_and(|closes| now > closes);
+    let past_takeup = || run.takeup_deadline().is_some_and(|closes| now > closes);
     match run.state {
         ScheduleRunState::Running { timeout_at, .. } if timeout_at <= now => {
             Some(ScheduleRunEvent::TimeoutDue { at: timeout_at })

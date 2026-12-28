@@ -9,6 +9,8 @@ mod provider_store_error;
 mod shared_session_store;
 #[cfg(feature = "test-support")]
 pub mod store_fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub mod write_fixture;
 
 pub use provider_operation_store::{
     PROVIDER_OPERATION_RETENTION_MONTHS, ProviderOperationStore,

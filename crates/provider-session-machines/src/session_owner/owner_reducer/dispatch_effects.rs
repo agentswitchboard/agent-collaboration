@@ -4,9 +4,9 @@ use crate::session_cell_machine::SessionCellEvent;
 use crate::session_owner::{
     AuthorizationStatus, AuthorizationTarget, AuthorizedWork, CancelDrainReport,
     DispatchAuthorization, DispatchResult, EffectInProgress, InputWait, OwnerDeadline, OwnerEffect,
-    OwnerInput, PendingAuthorization, RemoteEffect, RevokeReason, SessionOwnerEffect,
-    SessionOwnerRefusal, SessionPublication, SessionTurn, SettingObservation, SettingReadback,
-    SteerOrigin, TurnId, TurnMembership, WireOutcome,
+    OwnerInput, PendingAuthorization, PromptRecordingHold, RemoteEffect, RevokeReason,
+    SessionOwnerEffect, SessionOwnerRefusal, SessionPublication, SessionTurn, SettingObservation,
+    SettingReadback, SteerOrigin, TurnId, TurnMembership, WireOutcome,
 };
 use crate::{ProviderSettingsCatalog, SessionGeneration};
 use session_event_model::InputId;
@@ -42,6 +42,7 @@ impl AuthorizedWork {
 enum Unsent {
     Revoked,
     Transport,
+    RecordingBehind(PromptRecordingHold),
     StaleTarget,
 }
 
@@ -343,6 +344,13 @@ impl OwnerTransition {
                 };
                 self.refuse_steer(&input, reason)
             }
+            DispatchResult::SteerWaitsForAnswer(authorization) => {
+                let AuthorizedWork::Steer { input, .. } = self.take_wire_result(&authorization)?
+                else {
+                    return Err(OwnerRejection::IgnoredLate);
+                };
+                self.refuse_steer(&input, RevokeReason::ProviderWaitsForAnswer)
+            }
             DispatchResult::SteerInvalidReply(authorization) => {
                 let AuthorizedWork::Steer { input, .. } = self.take_wire_result(&authorization)?
                 else {
@@ -568,6 +576,14 @@ impl OwnerTransition {
         Ok(())
     }
 
+    pub(super) fn prompt_recording_blocked(
+        &mut self,
+        key: &DispatchAuthorization,
+        reason: PromptRecordingHold,
+    ) -> OwnerResult {
+        self.authorization_unsent(key, Unsent::RecordingBehind(reason))
+    }
+
     fn authorization_unsent(&mut self, key: &DispatchAuthorization, unsent: Unsent) -> OwnerResult {
         let pending = self
             .next
@@ -578,6 +594,11 @@ impl OwnerTransition {
         let was_taken = pending.status == AuthorizationStatus::Taken;
         let reason = match (pending.status, unsent) {
             (AuthorizationStatus::Revoking(reason), Unsent::Revoked) => reason,
+            (AuthorizationStatus::Offered, Unsent::RecordingBehind(reason))
+                if matches!(pending.work, AuthorizedWork::Prompt(_)) =>
+            {
+                RevokeReason::RecordingBehind(reason)
+            }
             (
                 AuthorizationStatus::Offered | AuthorizationStatus::Revoking(_),
                 Unsent::StaleTarget,

@@ -264,6 +264,7 @@ struct InboxStore {
     posts: ReadOutcome,
     after: Option<PostId>,
     reads: Arc<AtomicUsize>,
+    failure: Option<(usize, StoreFailure)>,
 }
 
 impl Clock for InboxStore {
@@ -304,7 +305,13 @@ impl WorkspaceStores for InboxStore {
 impl CentralStore for InboxStore {
     async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
         let text = |value: &str| SqlValue::Text(value.to_owned());
-        Ok(match self.reads.fetch_add(1, Ordering::Relaxed) {
+        let index = self.reads.fetch_add(1, Ordering::Relaxed);
+        if let Some((target, error)) = &self.failure
+            && index == *target
+        {
+            return Err(error.clone());
+        }
+        Ok(match index {
             0 => {
                 assert!(statement.sql.contains("FROM actor_persons"));
                 ReadOutcome {
@@ -372,6 +379,7 @@ async fn inbox_describes_live_and_missing_authors_without_a_standing_dispatcher(
             posts: read_inbox(&mut db, after.as_ref()).await,
             after: after.clone(),
             reads: Arc::default(),
+            failure: None,
         };
         let org = WORKSPACE.to_owned().try_into().unwrap();
         let runtime = fleet_runtime::FleetRuntime::open(
@@ -410,5 +418,80 @@ async fn inbox_describes_live_and_missing_authors_without_a_standing_dispatcher(
                 }
             }
         );
+    }
+}
+
+#[tokio::test]
+async fn inbox_keeps_author_failures_separate_from_reader_and_alarm_failures() {
+    use central_link_protocol::person_link_rpc::PersonBoardIdentity;
+    use fleet_contracts::{ActorDisplayFailure, ActorDisplaySurface, CentralObservation};
+    let posts = read_inbox(&mut addressed_board().await, None).await;
+    for index in [0, 1] {
+        for error in [
+            StoreFailure::Unavailable,
+            StoreFailure::AnswerLost,
+            StoreFailure::Corrupt {
+                reason: central_storage::CorruptReason::BadValue {
+                    column: AUTHOR.into(),
+                },
+            },
+            StoreFailure::AlarmUnpublishable {
+                reason: central_storage::AlarmPublicationFailure::ClockUnavailable,
+            },
+        ] {
+            let store = InboxStore {
+                posts: posts.clone(),
+                after: None,
+                reads: Arc::default(),
+                failure: Some((index, error.clone())),
+            };
+            let observations = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = observations.clone();
+            let runtime = fleet_runtime::FleetRuntime::open(
+                WORKSPACE.to_owned().try_into().unwrap(),
+                Arc::new(store.clone()),
+                store.clone(),
+                Arc::new(store.clone()),
+                Arc::new(fleet_runtime::ClockIds::new(store.clone())),
+                Arc::default(),
+                Arc::new(move |event| sink.lock().unwrap().push(event)),
+            );
+            let result = super::read_person_inbox_page(
+                &runtime,
+                &READER.parse().unwrap(),
+                vec![WORKSPACE.parse().unwrap()],
+                None,
+                10,
+                &serde_json::from_value(serde_json::json!(READER)).unwrap(),
+                runtime.organization(),
+            )
+            .await;
+            assert_eq!(store.reads.load(Ordering::Relaxed), index + 1);
+            let events = observations.lock().unwrap();
+            if index == 0 || matches!(error, StoreFailure::AlarmUnpublishable { .. }) {
+                assert_eq!(result.unwrap_err(), error);
+                assert!(events.is_empty());
+            } else {
+                let page = result.unwrap();
+                assert_eq!(page.items.len(), 5);
+                assert!(!page.items[0].read);
+                assert!(
+                    page.items
+                        .iter()
+                        .all(|post| post.author_actor_id.as_str() == AUTHOR
+                            && post.author_identity == (PersonBoardIdentity::Unknown {}))
+                );
+                assert_eq!(
+                    *events,
+                    vec![CentralObservation::UnresolvedDisplayActors {
+                        organization: runtime.organization().clone(),
+                        workspace: Some(WORKSPACE.parse().unwrap()),
+                        surface: ActorDisplaySurface::WebInbox,
+                        reason: ActorDisplayFailure::LookupFailed(error),
+                        count: 1,
+                    }]
+                );
+            }
+        }
     }
 }

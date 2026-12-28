@@ -9,11 +9,11 @@ use sqlx::{
 
 use crate::session_log_error::{SessionLogStoreError, UnknownStoredKind};
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// A19's allowance for waiting on a lock held by another connection, about 250 ms in all
 /// (unmeasured until A12).
-const A19_LOCK_ALLOWANCE: Duration = Duration::from_millis(250);
+pub(crate) const A19_LOCK_ALLOWANCE: Duration = Duration::from_millis(250);
 
 /// How many save attempts the writer makes against a busy file before it reports busy.
 pub const BUSY_ATTEMPTS_WITHIN_A19: u32 = 5;
@@ -35,19 +35,35 @@ const _: () = assert!(
     "the save attempts together stay within A19's allowance"
 );
 
-/// Opens (creating if absent) the log's one writer connection, forced on every commit and
-/// checkpoint: WAL, `synchronous = FULL`, `fullfsync` and `checkpoint_fullfsync` on.
-pub(crate) async fn open_writer_connection(
-    path: &Path,
-) -> Result<SqliteConnection, SessionLogStoreError> {
-    let options = SqliteConnectOptions::new()
+fn writer_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Full)
         .pragma("fullfsync", "ON")
         .pragma("checkpoint_fullfsync", "ON")
+}
+
+/// Reconnect without creating a missing database or rerunning setup.
+pub(crate) async fn reconnect_writer(
+    path: &Path,
+) -> Result<SqliteConnection, SessionLogStoreError> {
+    let options = writer_options(path)
+        .create_if_missing(false)
+        .busy_timeout(BUSY_WAIT);
+    SqliteConnection::connect_with(&options)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)
+}
+
+/// Open or create the session log with the same durability policy used on reconnect.
+pub(crate) async fn open_writer_connection(
+    path: &Path,
+    migrator: &sqlx::migrate::Migrator,
+) -> Result<SqliteConnection, SessionLogStoreError> {
+    let options = writer_options(path)
+        .create_if_missing(true)
         // Opening applies the schema in one attempt, so it may wait A19's whole allowance.
         .busy_timeout(A19_LOCK_ALLOWANCE);
     let mut connection = SqliteConnection::connect_with(&options)
@@ -59,7 +75,7 @@ pub(crate) async fn open_writer_connection(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
-    MIGRATOR
+    migrator
         .run_direct(None, &mut *transaction, false)
         .await
         .map_err(SessionLogStoreError::from_migration)?;
@@ -210,3 +226,7 @@ pub(crate) fn decode_kind<T: FromStr<Err = UnknownStoredKind>>(
 #[cfg(test)]
 #[path = "schema_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "schema_upgrade_test.rs"]
+mod upgrade;

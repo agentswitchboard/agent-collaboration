@@ -272,6 +272,7 @@ fn provider_state_label(record: &SessionPickerRecord) -> &str {
             "Authentication required"
         }
         Some(collaboration_client::protocol::ProviderSessionState::Closed) => "Closed",
+        Some(collaboration_client::protocol::ProviderSessionState::Archived) => "Archived",
         None => "Unknown",
     }
 }

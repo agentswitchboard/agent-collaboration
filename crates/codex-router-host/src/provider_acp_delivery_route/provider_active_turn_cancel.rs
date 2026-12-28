@@ -4,9 +4,11 @@ use super::{
     OperationId, ProviderAcpDeliveryRoute, ProviderConversationBackend, ProviderIdentity,
     SessionRef,
 };
+use collaboration_contracts::CancelTurn;
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationOperationFailureKind, ConversationOperationSubmission,
 };
+use provider_session_machines::session_turn_machine::SessionTurn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderCancelActiveTurnError {
@@ -14,6 +16,8 @@ pub enum ProviderCancelActiveTurnError {
     SessionNotFound,
     #[error("noActiveTurn")]
     NoActiveTurn,
+    #[error("expected active turn id `{expected}` but found `{actual}`")]
+    TurnMismatch { expected: String, actual: String },
     #[error("provider Session is unavailable")]
     Unavailable,
     #[error("provider cancel operation failed")]
@@ -25,6 +29,7 @@ impl ProviderAcpDeliveryRoute {
         &self,
         target: SessionRef,
         actor: ProviderIdentity,
+        turn: CancelTurn,
     ) -> Result<ConversationOperationSubmission, ProviderCancelActiveTurnError> {
         if !self.serves(&target) {
             return Err(ProviderCancelActiveTurnError::SessionNotFound);
@@ -37,10 +42,22 @@ impl ProviderAcpDeliveryRoute {
             .await
             .map_err(|_| ProviderCancelActiveTurnError::Unavailable)?
             .ok_or(ProviderCancelActiveTurnError::SessionNotFound)?;
-        let target_operation_id = self
+        // Resolve the turn and its operation together. A successor cannot inherit
+        // a cancellation if the owner advances before the supervisor receives it.
+        let snapshot = self
             .supervisor
             .owner_session_snapshot(&target)
-            .and_then(|snapshot| snapshot.foreground)
+            .ok_or(ProviderCancelActiveTurnError::NoActiveTurn)?;
+        let SessionTurn::Running { turn: running } = snapshot.turn else {
+            return Err(ProviderCancelActiveTurnError::NoActiveTurn);
+        };
+        let actual = running.0.to_string();
+        if let Some(expected) = turn.mismatched_name(&actual) {
+            return Err(ProviderCancelActiveTurnError::TurnMismatch { expected, actual });
+        }
+        let target_operation_id = snapshot
+            .foreground
+            .filter(|input| input.turn == running)
             .and_then(|input| OperationId::try_from(input.operation.to_string()).ok())
             .ok_or(ProviderCancelActiveTurnError::NoActiveTurn)?;
         let binding = self

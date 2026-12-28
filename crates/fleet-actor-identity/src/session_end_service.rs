@@ -82,7 +82,8 @@ where
                     .await?;
                 let enrollment_end = self.enrollment_end_of(&prior).await?;
                 let allowed = match prior.read_at(enrollment_end) {
-                    SessionState::Active(ref session) => {
+                    SessionState::Active(ref session)
+                    | SessionState::Closed { ref session, .. } => {
                         session.attachment.machine_id == caller.machine_id
                             && session.attachment.enrollment_id == caller.enrollment_id
                             && session.attachment.generation == attachment_generation
@@ -124,7 +125,9 @@ where
                             && session.attachment.enrollment_id == session.launch.enrollment_id
                             && session.attachment.agent_session_id == agent_session_id
                     }
-                    SessionState::Missing | SessionState::Detached { .. } => false,
+                    SessionState::Closed { .. }
+                    | SessionState::Missing
+                    | SessionState::Detached { .. } => false,
                 };
                 if !allowed {
                     return no_such_session();
@@ -133,7 +136,9 @@ where
             }
         };
         let newly_ending = match prior.read_at(enrollment_end) {
-            SessionState::Active(session) => Some(session.launch.session_id),
+            SessionState::Active(session) | SessionState::Closed { session, .. } => {
+                Some(session.launch.session_id)
+            }
             SessionState::Missing | SessionState::Detached { .. } | SessionState::Ended { .. } => {
                 None
             }
@@ -166,7 +171,10 @@ where
         connection: &ValidatedMachineConnection,
         request: EndedSessionsSince,
         budget_bytes: usize,
-    ) -> Result<SessionCallOutcome<EndedSessionsPage>, SessionServiceError> {
+    ) -> Result<
+        SessionCallOutcome<(EndedSessionsPage, fleet_runtime_ports::SkippedStoredRows)>,
+        SessionServiceError,
+    > {
         if self.repository.tx.organization_id() != connection.organization_id() {
             return Ok(SessionCallOutcome::Revoked);
         }
@@ -178,13 +186,13 @@ where
             return Ok(SessionCallOutcome::Revoked);
         }
         let page_len = usize::from(request.limit.get());
-        let mut endings = self
+        let (mut endings, skipped) = self
             .repository
             .ended_since(
                 &caller.machine_id,
                 &request.since,
                 request.after.as_ref(),
-                i64::from(request.limit.get()) + 1,
+                u16::from(request.limit.get()) + 1,
             )
             .await?;
         let more = endings.len() > page_len;
@@ -200,8 +208,9 @@ where
                 })
             })
             .collect::<Result<Vec<_>, SessionServiceError>>()?;
-        Ok(SessionCallOutcome::Answered(
+        Ok(SessionCallOutcome::Answered((
             EndedSessionsPage::within_budget(sessions, more, budget_bytes),
-        ))
+            skipped,
+        )))
     }
 }

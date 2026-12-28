@@ -29,6 +29,7 @@ pub mod outbox_flush {
         FlushEffect, FlushEvent, FlushTransitionError, OutboxFlushState, transition,
     };
 }
+pub mod message_waits;
 mod outbox_settlement_map;
 mod outbox_wire;
 pub mod outcome_digest;

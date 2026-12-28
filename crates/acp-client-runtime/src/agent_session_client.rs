@@ -1,6 +1,7 @@
 //! ACP provider process admission and connection lifetime.
 
 mod external_approval_dispatch;
+mod managed_refusal_reason;
 mod permission_answer_without_person;
 #[cfg(feature = "test-support")]
 pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;
@@ -38,7 +39,6 @@ pub(crate) use crate::provider_frame_observation::ProviderFrameObservation;
 #[cfg(any(test, feature = "test-observation"))]
 pub(crate) use crate::provider_frame_observation::frame_limit_exceeded_count_for_test;
 use crate::{AcpRequestPayloads, AcpRequestPolicy, SessionEventSink};
-use agent_client_protocol::schema::v1::RequestPermissionRequest;
 use agent_client_protocol::{AcpAgent, Client, Lines};
 use external_approval_dispatch::{PermissionDispatchState, handle_incoming_permission_request};
 use provider_auth_status_update::ProviderAuthStatusHandler;
@@ -153,7 +153,10 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         &self,
         attachment: crate::approval_bridge::AcpApprovalCustodyAttachment,
     ) {
-        self.approval_bindings.attach_approval_custody(attachment);
+        self.approval_bindings.attach_approval_custody(
+            attachment,
+            crate::approval_bridge::NoAnswerCarriers::of(self.provider_behavior.as_ref()),
+        );
     }
 
     #[must_use]

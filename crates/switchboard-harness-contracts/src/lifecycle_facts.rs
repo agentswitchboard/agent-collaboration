@@ -270,7 +270,7 @@ impl LifecycleRefusal {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RestoreSettingRefusal {
     Harness(LifecycleRefusal),
-    ReplyReservation(WriterState),
+    ReplyReservation,
 }
 
 impl RestoreSettingRefusal {
@@ -278,7 +278,7 @@ impl RestoreSettingRefusal {
     pub const fn valid_moves(self) -> &'static [LifecycleMove] {
         match self {
             Self::Harness(refusal) => refusal.valid_moves(),
-            Self::ReplyReservation(_) => &[LifecycleMove::StopOwner],
+            Self::ReplyReservation => &[LifecycleMove::StopOwner],
         }
     }
 }

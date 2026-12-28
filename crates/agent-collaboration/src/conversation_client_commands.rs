@@ -29,7 +29,7 @@ use reporting::{
 
 #[path = "conversation_client_lifecycle.rs"]
 mod lifecycle;
-pub(super) use lifecycle::{run_close, run_resume};
+pub(super) use lifecycle::{run_close, run_reopen, run_resume};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(super) enum ConversationDelivery {

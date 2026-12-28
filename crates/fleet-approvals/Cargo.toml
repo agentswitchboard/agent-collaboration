@@ -28,6 +28,7 @@ fleet-runtime-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx-core.workspace = true
+uuid.workspace = true
 workspace-ids.workspace = true
 workspace-model.workspace = true
 
@@ -38,7 +39,6 @@ sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }
 tokio.workspace = true
 
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
-uuid.workspace = true
 
 [[test]]
 name = "integration"

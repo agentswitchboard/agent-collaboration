@@ -14,7 +14,7 @@ async fn assert_prompt_error(provider_shutdown: CancellationToken, case: PromptE
         authorization_seq: 1,
         target: AuthorizationTarget::NewTurn,
     };
-    let (carrier, mut replies) = reply_carrier(NonZeroUsize::MIN);
+    let (carrier, mut replies) = reply_carrier();
     let ReplyAdmission::Reserved(completion) =
         carrier.reserve(authorization.incarnation, std::convert::identity)
     else {

@@ -34,6 +34,7 @@ workspace-ids.workspace = true
 workspace-model.workspace = true
 
 [dev-dependencies]
+reach-test-support.workspace = true
 futures-util = "0.3.34"
 fleet-contracts.workspace = true
 fleet-machine-login = { workspace = true, features = ["test-support"] }

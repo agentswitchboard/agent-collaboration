@@ -9,10 +9,10 @@ use central_storage::{
 };
 use collaboration_central_core::{
     MAX_ALARM_UNIX_MILLIS,
-    engine_probe::{EngineReceipt, EngineRequestOutcome, ProbeEvent, ProbeState},
+    engine_probe::{EngineReceipt, EngineRequestOutcome, InstanceKey, ProbeEvent, ProbeState},
 };
 use fleet_contracts::AlarmNotPublished;
-use fleet_runtime::PausePoint;
+use fleet_runtime::{EngineCommitFault, EngineCommitFaultKind, PausePoint};
 use router_clock::RuntimeClock;
 
 /// A time with no later five-minute mark inside the portable range, yet far
@@ -63,9 +63,9 @@ async fn a_post_commit_publication_failure_keeps_committed_rows_and_the_previous
             .take_alarm_publication_failures()
             .is_empty()
     );
-    // A due batch claimed here has no representable 30 s floor, so the
-    // decision fails only after the database committed.
-    let edge = MAX_ALARM_UNIX_MILLIS - 10_000;
+    // The next fallback would exceed the portable clock. Keep look-ahead
+    // representable so this is a publication failure.
+    let edge = NO_LATER_MARK_UNIX_MILLIS;
     // The upper edge needs organization authority and a machine token live then.
     fixture.relocate_authority(from_ms(edge)).await;
     fixture.refresh_caller().await;
@@ -335,5 +335,90 @@ async fn a_dropped_alarm_is_republished_by_the_next_requests_own_event() {
         probe_facts(&runtime, pending, pending_group).await,
         vec![text("waiting"), integer(0), integer(0)]
     );
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn work_before_the_next_mark_is_on_time_after_a_request_lost_its_commit_answer() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    let start = fixture.clock.utc_now();
+    let due = at(start, 2, 10, 0);
+    let (pending, traffic) = (probe_id(30520), probe_id(30521));
+    seed_probe(&runtime, pending, pending, Some(due), "pending").await;
+    seed_probe(&runtime, traffic, traffic, None, "traffic").await;
+    due_batch_at(&fixture, &runtime, at(start, 1, 0, 0)).await;
+    assert_eq!(alarm_ms(&runtime), ms(due));
+    runtime
+        .runtime()
+        .statement_host()
+        .inject_engine_commit_fault(EngineCommitFault {
+            key: InstanceKey(traffic.to_string()),
+            kind: EngineCommitFaultKind::NotAppliedAnswerLost,
+        });
+
+    let answer = runtime
+        .request_probe(
+            &fixture.caller,
+            probe_request(30522, traffic, ProbeEvent::Run),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(answer, EngineRequestOutcome::OutcomeUnknown);
+    assert_eq!(
+        runtime
+            .runtime()
+            .statement_host()
+            .failed_alarm_publication_at(),
+        None,
+        "the request's end published the alarm again, so the driver follows it"
+    );
+    driver_fires_at(&fixture, &runtime, due).await;
+    assert_eq!(
+        probe_facts(&runtime, pending, pending).await,
+        vec![text("fired"), integer(1), integer(0)],
+        "10:02:10 does not wait for the mark at 10:05"
+    );
+    fixture.host.close().await;
+}
+
+#[tokio::test]
+async fn a_later_alarm_cannot_cover_an_earlier_due_entry_before_a_dropped_reply() {
+    let fixture = Fixture::new().await;
+    let runtime = runtime(&fixture).await;
+    let start = fixture.clock.utc_now();
+    let early = at(start, 0, 40, 0);
+    let late = at(start, 20, 0, 0);
+    let later = probe_id(30510);
+    let earlier = probe_id(30511);
+    seed_probe(&runtime, later, later, Some(late), "later").await;
+    runtime.recompute_alarm().await.unwrap();
+    assert_eq!(alarm_ms(&runtime), ms(late));
+    seed_probe(&runtime, earlier, earlier, Some(early), "earlier").await;
+    runtime.runtime().test_faults().arm_deferred_due_work_drop();
+    collaboration_central_core::fixture_engine_admin(
+        runtime.as_ref(),
+        collaboration_central_core::EngineAdminControl::Health {},
+    )
+    .await
+    .unwrap();
+    assert!(
+        !runtime
+            .runtime()
+            .test_faults()
+            .deferred_due_work_drop_pending()
+    );
+    assert_eq!(alarm_ms(&runtime), ms(early));
+    assert_eq!(
+        probe_facts(&runtime, earlier, earlier).await,
+        vec![text("waiting"), integer(0), integer(0)]
+    );
+    driver_fires_at(&fixture, &runtime, early).await;
+    assert_eq!(
+        probe_facts(&runtime, earlier, earlier).await,
+        vec![text("fired"), integer(1), integer(0)]
+    );
+    assert_eq!(alarm_ms(&runtime), ms(late));
     fixture.host.close().await;
 }

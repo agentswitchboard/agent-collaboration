@@ -134,6 +134,7 @@ pub enum SettledApprovalMacCall {
     },
 }
 
+#[derive(Clone)]
 pub struct CommittedApprovalNotice {
     organization: OrganizationId,
     destination: ApprovalSession,
@@ -158,6 +159,7 @@ impl CommittedApprovalNotice {
     }
 }
 
+#[derive(Clone)]
 pub struct CommittedApprovalOffer {
     holder: ApprovalHolderScope,
     request: Box<DeliverEndingRequest>,

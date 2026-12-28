@@ -38,17 +38,13 @@ pub enum DurableOutcome {
     TerminalNotReconcilable,
 }
 
-pub fn apply_durable_row_reconciliation<S>(
-    scope: &OperationScope<S>,
-    is_prompt: bool,
-    outcome: DurableOutcome,
-) -> bool {
+/// Whether a stored outcome still holds other work back. The caller leaves creates out:
+/// theirs never does.
+pub fn apply_durable_row_reconciliation(is_prompt: bool, outcome: DurableOutcome) -> bool {
     match outcome {
         DurableOutcome::Known => false,
         DurableOutcome::Unknown => true,
-        DurableOutcome::TerminalNotReconcilable => {
-            !is_prompt && !matches!(scope, OperationScope::AccountCreate(_))
-        }
+        DurableOutcome::TerminalNotReconcilable => !is_prompt,
     }
 }
 

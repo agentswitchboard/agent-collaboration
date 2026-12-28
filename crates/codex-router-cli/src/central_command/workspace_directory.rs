@@ -2,7 +2,7 @@ use std::{io::Write, path::Path};
 
 #[cfg(any(target_os = "macos", test))]
 use central_person_link_client::{
-    PersonLinkClient,
+    DeviceLoginInstructions, DeviceLoginProgress, PersonLinkClient,
     workspaces::{
         CallerWorkspaceMembership, CreateOrganizationWorkspaceRefusal,
         CreateOrganizationWorkspaceResult, OrganizationWorkspaceListEntry,
@@ -51,43 +51,56 @@ fn open_browser_address(address: &str) -> std::io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn present_login_address(
-    address: &str,
+fn present_login_instructions(
+    instructions: &DeviceLoginInstructions,
+    lifetime: std::time::Duration,
     no_browser: bool,
+    over_ssh: bool,
     open_browser: impl FnOnce(&str) -> std::io::Result<()>,
     stdout: &mut impl Write,
 ) -> std::io::Result<()> {
-    let browser_opened = if no_browser {
-        false
-    } else {
-        match open_browser(address) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::debug!(
-                    %error,
-                    "failed to open browser automatically for Central sign-in; falling back to manual URL"
-                );
-                false
-            }
+    let address = instructions.verification_uri.as_str();
+    writeln!(stdout, "Open this address in a browser, on any device:")?;
+    writeln!(stdout, "  {address}")?;
+    writeln!(stdout, "and type this code:")?;
+    writeln!(stdout, "  {}", instructions.user_code)?;
+    let minutes = lifetime.as_secs() / 60;
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    writeln!(
+        stdout,
+        "The code works for {minutes} {unit}. Waiting for your approval..."
+    )?;
+    stdout.flush()?;
+    if !no_browser && !over_ssh {
+        // Manual instructions are already visible even if the desktop is unavailable.
+        let _ = open_browser(address);
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn show_login_progress(progress: DeviceLoginProgress, stderr: &mut impl Write) {
+    let message = match progress {
+        DeviceLoginProgress::Unavailable => {
+            "Sign-in does not answer at the moment. Still trying until the code ends."
+        }
+        DeviceLoginProgress::Recovered => "Sign-in is answering again.",
+        DeviceLoginProgress::RetryingSave => {
+            "Your sign-in was approved, but the login could not be saved in the Keychain. Unlock the Keychain. Retrying until you press Ctrl-C."
         }
     };
-    if browser_opened {
-        writeln!(stdout, "Opening your browser to sign in...")?;
-        writeln!(stdout, "If it did not open, visit:")?;
-        writeln!(stdout, "{address}")?;
-    } else {
-        writeln!(stdout, "Open this address in your browser to sign in:")?;
-        writeln!(stdout, "{address}")?;
-    }
-    writeln!(stdout, "Waiting for sign-in callback...")?;
-    stdout.flush()
+    let _ = writeln!(stderr, "{message}").and_then(|()| stderr.flush());
 }
 
 #[cfg(any(target_os = "macos", test))]
 trait PersonLoginSession {
     async fn login(
         &mut self,
-        show_address: impl FnOnce(&str) -> std::io::Result<()>,
+        show_instructions: impl FnOnce(
+            &DeviceLoginInstructions,
+            std::time::Duration,
+        ) -> std::io::Result<()>,
+        progress: impl FnMut(DeviceLoginProgress),
     ) -> Result<(), CentralCommandError>;
 }
 
@@ -95,9 +108,14 @@ trait PersonLoginSession {
 impl PersonLoginSession for PersonLinkClient {
     async fn login(
         &mut self,
-        show_address: impl FnOnce(&str) -> std::io::Result<()>,
+        show_instructions: impl FnOnce(
+            &DeviceLoginInstructions,
+            std::time::Duration,
+        ) -> std::io::Result<()>,
+        progress: impl FnMut(DeviceLoginProgress),
     ) -> Result<(), CentralCommandError> {
-        self.login(|address| show_address(address.as_str())).await?;
+        self.login_with_progress(show_instructions, progress)
+            .await?;
         Ok(())
     }
 }
@@ -106,11 +124,25 @@ impl PersonLoginSession for PersonLinkClient {
 async fn login_with_session(
     arguments: &LoginArguments,
     session: &mut impl PersonLoginSession,
+    over_ssh: bool,
     open_browser: impl FnOnce(&str) -> std::io::Result<()>,
     stdout: &mut impl Write,
+    stderr: &mut impl Write,
 ) -> Result<(), CentralCommandError> {
     session
-        .login(|address| present_login_address(address, arguments.no_browser, open_browser, stdout))
+        .login(
+            |instructions, lifetime| {
+                present_login_instructions(
+                    instructions,
+                    lifetime,
+                    arguments.no_browser,
+                    over_ssh,
+                    open_browser,
+                    stdout,
+                )
+            },
+            |progress| show_login_progress(progress, stderr),
+        )
         .await?;
     writeln!(stdout, "Central login saved.")?;
     stdout.flush()?;
@@ -127,8 +159,24 @@ pub(super) async fn login(
         target,
         std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
     )
-    .await?;
-    login_with_session(arguments, &mut client, open_browser_address, stdout).await
+    .await
+    .map_err(|error| match error {
+        CentralCommandError::FleetTarget(target) => {
+            central_person_link_client::FleetLoginError::Target(target).into()
+        }
+        other => other,
+    })?;
+    let over_ssh =
+        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    login_with_session(
+        arguments,
+        &mut client,
+        over_ssh,
+        open_browser_address,
+        stdout,
+        &mut std::io::stderr(),
+    )
+    .await
 }
 
 #[cfg(target_os = "macos")]

@@ -315,7 +315,10 @@ fn samples_witness_each_declared_transition_and_only_declared_transitions() {
             .unwrap(),
         candidate_secret: SessionSecret::from_bytes(&[9; 32]),
     };
+    let (closed, _) = step(&active, SessionEvent::Close, 2, None);
     let events = [
+        SessionEvent::Close,
+        SessionEvent::Reopen,
         initial(1),
         recovery(2),
         reattach_gen(1),
@@ -328,6 +331,8 @@ fn samples_witness_each_declared_transition_and_only_declared_transitions() {
         SessionState::Missing,
         active.clone(),
         confirmed,
+        closed.read_at(Some(when(3))),
+        closed,
         detached,
         ended,
     ] {
@@ -365,3 +370,40 @@ mod session_ledger;
 
 #[path = "session_reattach_campaign_test.rs"]
 mod session_reattach_campaign;
+
+#[test]
+fn close_preserves_history_and_secret_until_reopen_but_end_is_final() {
+    use fleet_identity_protocol::{CloseFleetSessionReply, ReopenFleetSessionReply};
+    let (active, _) = step(&SessionState::Missing, initial(1), 5, None);
+    let (closed, first) = step(&active, SessionEvent::Close, 3, None);
+    let (again, repeat) = step(&closed, SessionEvent::Close, 8, None);
+    assert_eq!(closed, again);
+    assert!(
+        matches!(first, SessionReceipt::Close(CloseFleetSessionReply::Closed { closed_at, .. }) if closed_at.as_str()=="1970-01-01T00:00:00.005Z")
+    );
+    assert!(
+        matches!(repeat, SessionReceipt::Close(CloseFleetSessionReply::AlreadyClosed { closed_at, .. }) if closed_at.as_str()=="1970-01-01T00:00:00.005Z")
+    );
+    assert_eq!(
+        step(&closed, recovery(2), 9, None),
+        (closed.clone(), already_registered())
+    );
+    assert_eq!(step(&closed, SessionEvent::Reopen, 10, None).0, active);
+    let (ended, _) = step(
+        &closed,
+        SessionEvent::End {
+            cause: RouterEndCause::EndedForGood {},
+        },
+        11,
+        None,
+    );
+    let (sealed, reply) = step(&ended, SessionEvent::Reopen, 12, None);
+    assert_eq!(sealed, ended);
+    assert!(matches!(
+        reply,
+        SessionReceipt::Reopen(ReopenFleetSessionReply::SessionEnded { .. })
+    ));
+}
+
+#[path = "saved_lifecycle_test.rs"]
+mod saved_lifecycle;

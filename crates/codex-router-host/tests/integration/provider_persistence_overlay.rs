@@ -54,6 +54,7 @@ async fn a_settlement_that_fails_to_save_answers_its_outcome_and_durable_stage()
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(

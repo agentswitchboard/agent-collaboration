@@ -9,13 +9,14 @@ use switchboard_session_store_contracts::ProviderSessionRecord;
     clippy::panic_in_result_fn,
     reason = "Fixture setup propagates errors, while assertions identify which pin contract failed."
 )]
-async fn listing_skips_only_otherwise_valid_unpinned_antigravity_sessions()
+async fn listing_skips_both_legacy_and_corrupt_unpinned_antigravity_sessions()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("provider-operations.sqlite");
     let mut store = ProviderOperationStore::open(&path).await?;
     let owner: ProviderIdentity = serde_json::from_value(json!({"humanId": "fixture-owner"}))?;
     let pinned = ProviderSessionRecord {
+        desired_state: Default::default(),
         target: serde_json::from_value(json!({
             "endpoint": {
                 "endpointId": "antigravity-local",
@@ -55,7 +56,7 @@ async fn listing_skips_only_otherwise_valid_unpinned_antigravity_sessions()
     assert_eq!(inserted.rows_affected(), 1);
 
     let endpoint = &legacy.target.endpoint;
-    assert_eq!(store.list_sessions(endpoint).await?, vec![pinned]);
+    assert_eq!(store.list_sessions(endpoint).await?, vec![pinned.clone()]);
     assert!(matches!(
         store.session_record(&legacy.target).await,
         Err(ProviderOperationStoreError::InvalidRecord)
@@ -69,8 +70,9 @@ async fn listing_skips_only_otherwise_valid_unpinned_antigravity_sessions()
         .bind(legacy_id)
         .execute(&mut db)
         .await?;
+    assert_eq!(store.list_sessions(endpoint).await?, vec![pinned]);
     assert!(matches!(
-        store.list_sessions(endpoint).await,
+        store.session_record(&legacy.target).await,
         Err(ProviderOperationStoreError::InvalidRecord)
     ));
     db.close().await?;

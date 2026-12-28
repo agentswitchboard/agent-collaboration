@@ -9,18 +9,16 @@ pub enum WriterState {
     Stopped,
 }
 
-/// The receiving runtime reserves one place for this exact typed reply.
-///
-/// Dropping the endpoint releases the reservation. Using it guarantees writer
-/// room while the receiver lives, with no guarantee of observation after shutdown.
+/// An exact, single-use reply. Dropping it sends nothing. A live receiver
+/// always has room, but shutdown may still precede observation.
 pub trait ReservedReply<Reply>: Send {
     fn send(self: Box<Self>, reply: Reply);
 }
 
-/// The carrier reports whether it set aside room for the requested reply.
+/// Only the end of the owner's task can prevent a reply reservation.
 pub enum ReplyAdmission<Reply> {
     Reserved(Box<dyn ReservedReply<Reply>>),
-    Refused(WriterState),
+    OwnerStopped,
 }
 
 /// The event port reports why it did not enqueue an observation.

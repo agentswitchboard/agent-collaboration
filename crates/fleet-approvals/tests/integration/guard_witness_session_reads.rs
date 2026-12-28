@@ -69,7 +69,13 @@ async fn decide_needing_a_person(
         value: super::fixtures::answer(5),
     };
     let (decided, _) = apply_session(fixture, None, async |store, admitted| {
-        store.decide_as_session(admitted, input.clone()).await
+        store
+            .decide_as_session(
+                admitted,
+                input.clone(),
+                fleet_approvals::CallerOfferCompatibility::Full,
+            )
+            .await
     })
     .await;
     let (_, (applied, _)) = decided.unwrap();

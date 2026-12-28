@@ -1,12 +1,13 @@
 //! Organization gating and startup re-publication; the engine owns due work.
 use crate::WorkspaceRuntime;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use central_engine_model::{
-    DueBatchPolicy, DueEntry, DueListKind, DueRow, EngineTime, InstanceKey, Machine,
-    RetirementThreshold,
+    DueBatchPolicy, DueEntry, DueListKind, EngineTime, RetirementThreshold,
 };
+use central_engine_model::{DueRow, InstanceKey, Machine};
 use central_storage::{EngineAlarmPlan, StoreFailure};
 use fleet_contracts::EngineSubject;
-use fleet_engine::{FleetEngine, SourceDiscovery, read_due_entries, timed_source_attempt_subject};
+use fleet_engine::FleetEngine;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_wakes::{WakeStore, WakeTimer};
@@ -61,55 +62,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             .await
     }
 
-    pub(crate) async fn fire_committed_overdue_wake(
-        &self,
-        wake_id: &workspace_ids::WakeId,
-        due_at: EngineTime,
-    ) -> Result<(), StoreFailure> {
-        if self.execution.now()? < due_at || !self.alarm_organization_is_provisioned().await? {
-            return Ok(());
-        }
-        let now = self.execution.now()?;
-        if now >= due_at {
-            let row = DueRow {
-                key: InstanceKey(wake_id.to_string()),
-                occurrence_ms: due_at.timestamp_millis(),
-                effective_due_ms: due_at.timestamp_millis(),
-            };
-            self.dispatch_overdue_wake(&FleetEngine::new(self), now, row)
-                .await;
-        }
-        Ok(())
-    }
-
-    /// Recover due accepted wakes on a cold open that is not itself an alarm drive.
     pub async fn recover_cold_alarm(&self) -> Result<(), StoreFailure> {
-        if !self.alarm_organization_is_provisioned().await? {
-            return self.publish_alarm_plan(EngineAlarmPlan::Clear).await;
-        }
-        let now = self.execution.now()?;
-        let engine = FleetEngine::new(self);
-        let source = timed_source_attempt_subject(WakeTimer::KIND);
-        let discover = read_due_entries(
-            self.execution.statement_host(),
-            DueListKind::Wakes,
-            now,
-            DueBatchPolicy::DEFAULT.per_kind_cap,
-        );
-        match engine
-            .run_source_controlled_discovery(&source, discover)
+        FleetEngine::new(self)
+            .confirm_cover()
             .await
-        {
-            SourceDiscovery::Discovered(entries) => {
-                self.dispatch_overdue_wake_entries(&engine, now, entries)
-                    .await;
-            }
-            SourceDiscovery::Skipped => {}
-            SourceDiscovery::StoreDown(failure) => return Err(failure),
-        }
-        self.publish_alarm_plan(EngineAlarmPlan::Recompute).await
+            .map(|_| ())
+            .map_err(|error| error.failure)
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     async fn dispatch_overdue_wake(
         &self,
         engine: &FleetEngine<'_, Self>,
@@ -121,6 +82,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         self.dispatch_due_wake(engine, row).await.1
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     async fn dispatch_overdue_wake_entries(
         &self,
         engine: &FleetEngine<'_, Self>,
@@ -148,7 +110,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "test-support"))]
     fn record_wake_start(&self, started_at: EngineTime, key: &InstanceKey) {
         self.execution
             .due_batches()

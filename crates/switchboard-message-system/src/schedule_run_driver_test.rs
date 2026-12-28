@@ -7,7 +7,9 @@ use crate::schedule_run_reporter::{ReportDisposition, classify_report, deliver_p
 use crate::{CallEnding, CallNotReached, CentralWorkOutcome};
 use central_link_protocol::{
     MacCall,
-    schedule_rpc::{ScheduleRunReportResult, start_schedule_run_envelope},
+    schedule_rpc::{
+        ScheduleRunReportResult, StartScheduleRunAdmission, start_schedule_run_envelope,
+    },
 };
 use switchboard_coordination_ports::schedule_tools::Timestamp;
 use switchboard_machine_core_store::ScheduleOutcomeWrite;
@@ -18,6 +20,12 @@ mod resume;
 
 #[path = "schedule_run_driver_shutdown_test.rs"]
 mod shutdown;
+
+#[path = "schedule_run_driver_unsaved_test.rs"]
+mod unsaved;
+
+#[path = "schedule_run_driver_any_order_test.rs"]
+mod any_order;
 
 const ORGANIZATION: &str = "019a0000-0000-7000-8000-000000000001";
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000002";
@@ -242,26 +250,34 @@ pub(super) async fn drain_driver(
     driver: &mut AttemptDriver,
     make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
 ) {
+    drain_driver_and_note(driver, make_reporter, || {}).await;
+}
+
+/// Drives everything the driver has begun to its end; `job_ended` hears of each run's observer.
+pub(super) async fn drain_driver_and_note(
+    driver: &mut AttemptDriver,
+    make_reporter: &impl Fn(ScheduleRunId, StartAttempt) -> Arc<dyn OutboundDelivery>,
+    mut job_ended: impl FnMut(),
+) {
     while !driver.jobs.is_empty()
-        || !driver.persist_tasks.is_empty()
+        || !driver.heard_rx.is_empty()
+        || !driver.save_tasks.is_empty()
         || !driver.report_tasks.is_empty()
     {
         tokio::select! {
-            Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {}
-            Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
-            Some(notice) = driver.persist_events_rx.recv() => {
-                driver.handle_persist_notice(notice, make_reporter);
+            biased;
+            Some(heard) = driver.heard_rx.recv() => driver.hear(heard),
+            Some(ended) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
+                driver.finish_job(&ended.unwrap());
+                job_ended();
+            }
+            Some(saved) = driver.save_tasks.join_next(), if !driver.save_tasks.is_empty() => {
+                driver.finish_save(saved.unwrap(), make_reporter);
             }
             Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
                 driver.finish_report_task(done.unwrap(), make_reporter);
             }
         }
-    }
-    while let Ok(notice) = driver.persist_events_rx.try_recv() {
-        driver.handle_persist_notice(notice, make_reporter);
-    }
-    while let Some(done) = driver.report_tasks.join_next().await {
-        driver.finish_report_task(done.unwrap(), make_reporter);
     }
 }
 
@@ -368,27 +384,11 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
     let store = driver.attempt_store.clone();
     let (released, slot) = oneshot::channel();
     let mut released = Some(released);
-    let drive = async {
-        while !driver.jobs.is_empty()
-            || !driver.persist_tasks.is_empty()
-            || !driver.report_tasks.is_empty()
-        {
-            tokio::select! {
-                Some(_) = driver.jobs.join_next(), if !driver.jobs.is_empty() => {
-                    if let Some(tx) = released.take() {
-                        let _ = tx.send(());
-                    }
-                }
-                Some(_) = driver.persist_tasks.join_next(), if !driver.persist_tasks.is_empty() => {}
-                Some(notice) = driver.persist_events_rx.recv() => {
-                    driver.handle_persist_notice(notice, &rep);
-                }
-                Some(done) = driver.report_tasks.join_next(), if !driver.report_tasks.is_empty() => {
-                    driver.finish_report_task(done.unwrap(), &rep);
-                }
-            }
+    let drive = drain_driver_and_note(&mut driver, &rep, || {
+        if let Some(tx) = released.take() {
+            let _ = tx.send(());
         }
-    };
+    });
     let scenario = async {
         assert_eq!(
             received.recv().await,
@@ -399,7 +399,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
         clock.advance(Duration::from_millis(999)).unwrap();
         finish.send(()).unwrap();
         loop {
-            let replay = store.admit(&start, false, clock.utc_now()).await.unwrap();
+            let replay = store.admit(&start, clock.utc_now()).await.unwrap();
             if matches!(replay, StartAdmission::Replay(outcomes) if outcomes.len() == 2) {
                 break;
             }
@@ -417,7 +417,7 @@ async fn observation_deadline_releases_the_slot_while_both_outcomes_wait_on_the_
 }
 
 #[tokio::test]
-async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
+async fn eight_running_turns_neither_refuse_a_ninth_nor_start_a_claimed_run_twice() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory
         .path()
@@ -439,16 +439,15 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
         driver.dispatch(start, admission, &rep);
     }
     let ninth = scheduled_start(39);
-    assert!(matches!(
-        driver.admit(&ninth).await.unwrap(),
-        StartAdmission::Full
-    ));
+    let admission = driver.admit(&ninth).await.unwrap();
+    assert!(matches!(admission, StartAdmission::Execute));
+    driver.dispatch(ninth, admission, &rep);
     let replay = driver.admit(&first).await.unwrap();
     assert!(matches!(replay, StartAdmission::Replay(_)));
 
     let drive = drain_driver(&mut driver, &rep);
     let release = async {
-        for _ in 0..8 {
+        for _ in 0..9 {
             assert!(matches!(
                 reports.recv().await,
                 Some(ScheduleRunOutcome::TurnAccepted { .. })
@@ -457,16 +456,6 @@ async fn a_full_mac_replays_prior_claims_without_reserving_the_ninth_run() {
         clock.advance(Duration::from_secs(1)).unwrap();
     };
     tokio::join!(drive, release);
-    let admission = driver.admit(&ninth).await.unwrap();
-    assert!(matches!(admission, StartAdmission::Execute));
-    driver.dispatch(ninth, admission, &rep);
-    tokio::join!(drain_driver(&mut driver, &rep), async {
-        assert!(matches!(
-            reports.recv().await,
-            Some(ScheduleRunOutcome::TurnAccepted { .. })
-        ));
-        clock.advance(Duration::from_secs(1)).unwrap();
-    });
     assert_eq!(
         executor
             .invocations
@@ -501,8 +490,10 @@ async fn live_observer_releases_delivery_ownership_after_outage_so_replay_resume
     let outage_rep = fixed_reporter(outage_wire);
     driver.dispatch(start.clone(), admission, &outage_rep);
 
-    let notice = driver.persist_events_rx.recv().await.unwrap();
-    driver.handle_persist_notice(notice, &outage_rep);
+    let heard = driver.heard_rx.recv().await.unwrap();
+    driver.hear(heard);
+    let saved = driver.save_tasks.join_next().await.unwrap().unwrap();
+    driver.finish_save(saved, &outage_rep);
     assert!(matches!(
         outage_rx.recv().await,
         Some(ScheduleRunOutcome::TurnAccepted { .. })
@@ -549,7 +540,6 @@ async fn failed_ack_write_does_not_report_progress() {
         fn admit<'call>(
             &'call self,
             _: &'call StartScheduleRun,
-            _: bool,
             _: Timestamp,
         ) -> BoxFuture<'call, Result<StartAdmission, ScheduleAttemptStoreError>> {
             Box::pin(async { Err(ScheduleAttemptStoreError::Corrupt) })

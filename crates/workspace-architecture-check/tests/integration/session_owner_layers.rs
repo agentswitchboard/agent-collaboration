@@ -24,6 +24,8 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         "message-board",
         "router-clock",
         "session-event-model",
+        // The life of a save is a declared state machine.
+        "state-machine-core",
         // The session log's single writer forces each batch before the hub applies it.
         "switchboard-session-log",
         // The writer turns owner turn facts into the log's typed turn ids, and the typed item

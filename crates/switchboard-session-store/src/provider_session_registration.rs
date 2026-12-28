@@ -1,10 +1,11 @@
 //! SQLite registration row decoding and read authorization.
 use crate::ProviderOperationStoreError;
-use collaboration_protocol::SessionRef;
+use collaboration_protocol::{EndpointId, EndpointRef, SessionId, SessionRef, UuidIdentity};
 use serde::de::DeserializeOwned;
 use switchboard_session_store_contracts::{
     ManagedEndpoint, ProviderRegistrationAttachment, ProviderRegistrationLaunch,
-    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
+    ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding, StoredEndCause,
+    StoredSessionSettlement,
 };
 use workspace_ids::CentralSessionId;
 
@@ -25,6 +26,21 @@ fn decode_json<Value: DeserializeOwned>(text: &str) -> Result<Value, ProviderOpe
 
 fn decode_central_id(value: String) -> Result<CentralSessionId, ProviderOperationStoreError> {
     CentralSessionId::try_from(value).map_err(|_| ProviderOperationStoreError::InvalidRecord)
+}
+
+pub(crate) fn decode_provider_target(
+    service_id: String,
+    endpoint_id: String,
+    session_id: String,
+) -> Result<SessionRef, ProviderOperationStoreError> {
+    let invalid = |_| ProviderOperationStoreError::InvalidRecord;
+    Ok(SessionRef {
+        endpoint: EndpointRef {
+            service_id: UuidIdentity::try_from(service_id).map_err(invalid)?,
+            endpoint_id: EndpointId::try_from(endpoint_id).map_err(invalid)?,
+        },
+        session_id: SessionId::try_from(session_id).map_err(invalid)?,
+    })
 }
 
 impl StoredProviderRegistration {
@@ -114,10 +130,26 @@ pub(crate) fn allows_session_read(
         ProviderRegistrationState::Registered { attachment, .. } => {
             scope.is_none_or(|admits| admits(target, attachment))
         }
+        ProviderRegistrationState::Ended { attachment, ending } if ends_for_good(ending) => {
+            scope.is_none_or(|admits| admits(target, attachment))
+        }
         ProviderRegistrationState::Launched { .. } | ProviderRegistrationState::Ended { .. } => {
             false
         }
     }
+}
+
+pub(crate) fn ends_for_good(ending: &ProviderSessionEnding) -> bool {
+    matches!(
+        ending,
+        ProviderSessionEnding::Settled {
+            settlement: StoredSessionSettlement::Ended {
+                cause: StoredEndCause::EndedForGood {},
+                ..
+            },
+            ..
+        }
+    )
 }
 
 pub(crate) fn validate_target(

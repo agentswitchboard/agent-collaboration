@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{
-    Client, Response, StatusCode,
+    Client, StatusCode,
     header::{AUTHORIZATION, HeaderValue},
 };
 use router_clock::RuntimeClock;
@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use crate::{
     FleetCredentialError, FleetTarget, PersonLinkError, TokenExchangeError,
     dpop_proof::{DpopKey, ProofRequest},
+    sign_in_body::read_bounded_body,
 };
 
 /// The Rust Central login item. Saving must atomically match the expected item or its absence.
@@ -68,6 +69,7 @@ enum TokenType {
 
 #[derive(Deserialize)]
 struct TokenBinding {
+    organization_id: fleet_identity_protocol::OrganizationId,
     aud: String,
     client_id: String,
     token_profile: FleetTokenProfile,
@@ -188,7 +190,9 @@ impl FleetAccessGrant {
             return Err(PersonLinkError::MintRefused(response.status()));
         }
         const INVALID: PersonLinkError = PersonLinkError::InvalidMintResponse;
-        let body = read_token_body(&mut response).await.ok_or(INVALID)?;
+        let body = read_bounded_body(&mut response)
+            .await
+            .map_err(|_| INVALID)?;
         CliWsUpgrade::decode(&body, target)
     }
 }
@@ -237,15 +241,6 @@ impl CliWsUpgrade {
 #[path = "fleet_credential_test.rs"]
 mod tests;
 
-pub(crate) enum TokenGrant<'grant> {
-    Refresh(&'grant str),
-    AuthorizationCode {
-        code: &'grant str,
-        verifier: &'grant str,
-        redirect: &'grant str,
-    },
-}
-
 pub(crate) async fn load_item(
     store: Arc<dyn FleetCredentialStore>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, FleetCredentialError> {
@@ -269,18 +264,15 @@ pub(crate) async fn save_item(
     .map_err(|_| FleetCredentialError::Save)?
 }
 
-pub(crate) async fn save_login(
-    store: Arc<dyn FleetCredentialStore>,
-    expected: Option<Zeroizing<Vec<u8>>>,
+pub(crate) fn encode_login(
     private_key: Zeroizing<String>,
     tokens: FleetTokenExchange,
-) -> Result<(), FleetCredentialError> {
-    let credential = StoredFleetCredential::Ready {
+) -> Result<Zeroizing<Vec<u8>>, FleetCredentialError> {
+    encode_item(&StoredFleetCredential::Ready {
         private_key,
         refresh_token: tokens.refresh_token,
         access: tokens.access,
-    };
-    save_item(store, expected, encode_item(&credential)?).await
+    })
 }
 
 /// Any item this build cannot read, including one an older build wrote, asks for a new login.
@@ -306,30 +298,16 @@ pub(crate) fn encode_item(
 pub(crate) async fn exchange_token(
     http: &Client,
     target: &FleetTarget,
-    grant: TokenGrant<'_>,
+    refresh_token: &str,
     proof: HeaderValue,
     thumbprint: &str,
 ) -> Result<FleetTokenExchange, TokenExchangeError> {
-    let mut form = vec![
+    let form = [
         ("client_id", target.client_id()),
         ("resource", target.admin_audience()),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
     ];
-    match grant {
-        TokenGrant::Refresh(refresh_token) => form.extend([
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-        ]),
-        TokenGrant::AuthorizationCode {
-            code,
-            verifier,
-            redirect,
-        } => form.extend([
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("code_verifier", verifier),
-            ("redirect_uri", redirect),
-        ]),
-    }
     let mut response = http
         .post(target.token_url())
         .header("dpop", proof)
@@ -348,9 +326,19 @@ pub(crate) async fn exchange_token(
     if !response.status().is_success() {
         return Err(TokenExchangeError::Refused(response.status()));
     }
+    let body = read_bounded_body(&mut response)
+        .await
+        .map_err(|_| TokenExchangeError::InvalidResponse)?;
+    decode_and_verify_token_response(&body, target, thumbprint)
+}
+
+pub(crate) fn decode_and_verify_token_response(
+    body: &[u8],
+    target: &FleetTarget,
+    thumbprint: &str,
+) -> Result<FleetTokenExchange, TokenExchangeError> {
     let invalid = TokenExchangeError::InvalidResponse;
-    let body = read_token_body(&mut response).await.ok_or(invalid)?;
-    let tokens: TokenResponse = serde_json::from_slice(&body).map_err(|_| invalid)?;
+    let tokens: TokenResponse = serde_json::from_slice(body).map_err(|_| invalid)?;
     let TokenType::DPoP = tokens.token_type;
     if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
         return Err(invalid);
@@ -363,17 +351,6 @@ pub(crate) async fn exchange_token(
         },
         refresh_token: tokens.refresh_token,
     })
-}
-
-async fn read_token_body(response: &mut Response) -> Option<Zeroizing<Vec<u8>>> {
-    let mut body = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len().saturating_add(chunk.len()) > 64 * 1024 {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Some(body)
 }
 
 fn verify_binding(
@@ -395,6 +372,7 @@ fn verify_binding(
     let binding: TokenBinding = serde_json::from_slice(&payload).map_err(|_| mismatch)?;
     if binding.aud != target.admin_audience()
         || binding.client_id != target.client_id()
+        || binding.organization_id != *target.organization()
         || binding.cnf.jkt != thumbprint
         || !matches!(binding.token_profile, FleetTokenProfile::PersonFleet)
     {

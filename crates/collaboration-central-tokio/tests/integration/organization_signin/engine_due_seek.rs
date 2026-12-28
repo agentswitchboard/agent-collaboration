@@ -94,7 +94,7 @@ async fn a_damaged_future_wake_never_holds_a_due_wake_or_charges_the_wake_source
     // damaged wake never asks for an immediate pass.
     let alarm = engine.alarm_ms().await;
     assert!(
-        alarm.is_none_or(|alarm| alarm > (engine.now() + minutes(1)).timestamp_millis()),
+        alarm.is_none_or(|alarm| alarm > next_mark(engine.now()).timestamp_millis()),
         "{alarm:?}"
     );
     engine.close().await;
@@ -125,7 +125,7 @@ async fn subjects_that_are_not_text_fill_no_batch_and_ask_for_no_early_pass() {
     engine.after_event().await;
 
     // Assert: the pass ran; no early pass is asked for, so the alarm is the healthy
-    // wake's own time rather than thirty seconds on.
+    // wake's own time rather than the next five-minute mark.
     assert_eq!(engine.wake_messages(&first).await, 1);
     assert_eq!(engine.alarm_ms().await, Some(wake_due.timestamp_millis()));
     assert!(source_record(&engine).await.is_empty());
@@ -196,7 +196,7 @@ async fn an_idle_organization_with_source_rows_left_without_their_records_asks_f
     // Act: a pass runs and publishes the next alarm.
     engine.after_event().await;
 
-    // Assert: there is nothing to wake for, so no alarm, not a pass every 30 seconds.
+    // Assert: there is nothing to wake for, so no alarm, not a pass at every mark.
     assert_eq!(engine.alarm_ms().await, None);
     engine.close().await;
 }
@@ -220,7 +220,7 @@ async fn source_rows_left_without_their_records_never_move_the_alarm_off_the_wor
     assert_eq!(engine.wake_messages(&wake).await, 1);
     let remaining = earliest_item_due(&engine).await;
     assert!(
-        remaining.is_some_and(|remaining| remaining > (due + minutes(1)).timestamp_millis()),
+        remaining.is_some_and(|remaining| remaining > next_mark(due).timestamp_millis()),
         "{remaining:?}"
     );
     assert_eq!(engine.alarm_ms().await, remaining);

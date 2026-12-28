@@ -24,6 +24,22 @@ pub struct ProbeRequest {
     pub event: ProbeEvent,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SelectedProbeVerdict {
+    OccurrenceCommitted,
+    AttemptRecorded,
+    Unchanged,
+    CentralStoreFailed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectedProbe {
+    pub key: InstanceKey,
+    pub occurrence: EngineTime,
+}
+
 impl<Host: fleet_runtime_ports::CentralStore, Stores: fleet_runtime_ports::WorkspaceStores>
     crate::WorkspaceRuntime<Host, Stores>
 {
@@ -57,6 +73,42 @@ impl<Host: fleet_runtime_ports::CentralStore, Stores: fleet_runtime_ports::Works
                     vec![text(seed.key),text(seed.group),seed.due.map_or(central_storage::SqlValue::Null,|due|text(format_utc_millis(due))),text(seed.claim),text(&now),text(&now)]),
             ],alarm:central_storage::AlarmUpdate::Unchanged,
         }).await
+    }
+
+    /// Apply an already selected fixture occurrence through the guarded store.
+    pub async fn apply_selected_probe(&self, selected: SelectedProbe) -> SelectedProbeVerdict {
+        let occurrence_ms = selected.occurrence.timestamp_millis();
+        let row = central_engine_model::DueRow {
+            key: selected.key,
+            occurrence_ms,
+            effective_due_ms: occurrence_ms,
+        };
+        match fleet_engine::FleetEngine::new(self)
+            .apply_selected_due::<EngineProbe, _>(
+                &crate::engine::probe_store::ProbeStore(self),
+                row,
+                "engine_probe_items.due_at",
+                |occurrence| ProbeEvent::Due { occurrence },
+            )
+            .await
+        {
+            fleet_engine::MachineEventOutcome::TransitionCommitted(_) => {
+                SelectedProbeVerdict::OccurrenceCommitted
+            }
+            fleet_engine::MachineEventOutcome::AttemptFailureRecorded(_) => {
+                SelectedProbeVerdict::AttemptRecorded
+            }
+            fleet_engine::MachineEventOutcome::StorageFailed(_) => {
+                SelectedProbeVerdict::CentralStoreFailed
+            }
+            fleet_engine::MachineEventOutcome::RequestItemFailed(_)
+            | fleet_engine::MachineEventOutcome::SubjectMissing
+            | fleet_engine::MachineEventOutcome::TransitionRefused(_)
+            | fleet_engine::MachineEventOutcome::Superseded
+            | fleet_engine::MachineEventOutcome::StorageAnswerLost => {
+                SelectedProbeVerdict::Unchanged
+            }
+        }
     }
 
     pub async fn request_probe(
@@ -94,7 +146,7 @@ impl<Host: fleet_runtime_ports::CentralStore, Stores: fleet_runtime_ports::Works
             }
         };
         let actor = self.access().resolve_identity(&identity).await?;
-        fleet_engine::FleetEngine::new(self)
+        let response = fleet_engine::FleetEngine::new(self)
             .run_machine_request::<EngineProbe, _>(
                 &crate::engine::probe_store::ProbeStore(self),
                 actor,
@@ -102,6 +154,10 @@ impl<Host: fleet_runtime_ports::CentralStore, Stores: fleet_runtime_ports::Works
                 request.key,
                 request.event,
             )
-            .await
+            .await;
+        if let Some(after) = response.after_reply {
+            self.reply_accepted(after).await;
+        }
+        response.answer
     }
 }

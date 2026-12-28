@@ -45,6 +45,7 @@ pub(super) async fn owed(writer: &SessionLogWriter, key: &SessionLogKey) -> Vec<
         .unpublished_titles()
         .await
         .unwrap()
+        .titles
         .into_iter()
         .filter(|title| title.session_key == *key)
         .map(|title| title.title)

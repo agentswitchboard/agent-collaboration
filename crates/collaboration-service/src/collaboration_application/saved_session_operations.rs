@@ -1,0 +1,379 @@
+//! Durable lifecycle submissions also work before a harness has a live binding.
+use super::{
+    ConversationFailure, ConversationOperations, LocalFailure, local_failure, operation_snapshot,
+};
+use collaboration_contracts::ProviderConversationFuture;
+use collaboration_protocol::{
+    CodexGeneration, ConversationAdmissionState, ConversationBindingIdentity,
+    ConversationCloseRequest, ConversationOperationFailureKind, ConversationOperationSettlement,
+    ConversationOperationSnapshot, ConversationOperationSubmission,
+    ConversationOperationWaitOutput, ConversationOperationWaitResult,
+    ConversationOutputUnavailableReason, ConversationReopenRequest, NonEmptyText, OperationId,
+    ProviderIdentity, ProviderOperationEffect, ProviderOperationKind, ProviderOperationStage,
+    ProviderReconciliationState, SessionRef,
+};
+use std::sync::Arc;
+use switchboard_session_store_contracts::{
+    ProviderOperationAdmission, ProviderOperationAdmissionResult,
+};
+use tokio_util::task::TaskTracker;
+
+#[derive(Clone, Copy)]
+pub enum SavedSessionChange {
+    Close,
+    Reopen,
+}
+impl SavedSessionChange {
+    #[must_use]
+    pub fn kind(self) -> ProviderOperationKind {
+        match self {
+            Self::Close => ProviderOperationKind::ConversationClose,
+            Self::Reopen => ProviderOperationKind::ConversationReopen,
+        }
+    }
+}
+
+/// The Host supplies the authenticated registration owner and target-scoped teardown.
+pub trait SavedSessionControlPort: Send + Sync {
+    fn require_open<'a>(
+        &'a self,
+        target: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), ConversationOperationFailureKind>>;
+    fn codex_binding(&self, target: &SessionRef) -> Option<(CodexGeneration, NonEmptyText)>;
+    fn release(&self, target: &SessionRef);
+    fn change(
+        &self,
+        change: SavedSessionChange,
+        operation: OperationId,
+        target: SessionRef,
+        actor: ProviderIdentity,
+    ) -> ProviderConversationFuture<'_, ()>;
+}
+
+#[derive(Clone)]
+pub struct SavedSessionControl {
+    pub port: Arc<dyn SavedSessionControlPort>,
+    pub clock: Arc<dyn router_clock::RuntimeClock>,
+    pub tasks: TaskTracker,
+    pub hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
+}
+
+impl ConversationOperations {
+    #[must_use]
+    pub fn with_saved_session_control(mut self, control: SavedSessionControl) -> Self {
+        self.saved_control = Some(control);
+        self
+    }
+
+    /// A previously submitted operation may still report its saved answer. The
+    /// submission owner checks its exact identity again before any dispatch.
+    pub async fn guard_session_work(
+        &self,
+        target: &SessionRef,
+        caller: Option<&SessionRef>,
+        operation_id: Option<&OperationId>,
+        kind: ProviderOperationKind,
+    ) -> Result<(), ConversationOperationFailureKind> {
+        let Some(control) = &self.saved_control else {
+            return Ok(());
+        };
+        if let (Some(store), Some(id)) = (&self.provider_operations, operation_id)
+            && let Some(record) = store
+                .lock()
+                .await
+                .inspect(id)
+                .await
+                .map_err(|_| ConversationOperationFailureKind::Unavailable)?
+            && record.operation_kind == kind
+            && record.target.as_ref() == Some(target)
+        {
+            return Ok(());
+        }
+        if let Some(actor) = caller {
+            control.port.require_open(actor).await?;
+        }
+        control.port.require_open(target).await
+    }
+
+    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
+    pub async fn conversation_close(
+        &self,
+        request: ConversationCloseRequest,
+    ) -> Result<ConversationOperationSubmission, ConversationFailure> {
+        self.control_session(
+            SavedSessionChange::Close,
+            request.operation_id,
+            request.target,
+            request.generation,
+            request.requested_by,
+            request.approver,
+        )
+        .await
+    }
+
+    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
+    pub async fn conversation_reopen(
+        &self,
+        request: ConversationReopenRequest,
+    ) -> Result<ConversationOperationSubmission, ConversationFailure> {
+        self.control_session(
+            SavedSessionChange::Reopen,
+            request.operation_id,
+            request.target,
+            request.generation,
+            request.requested_by,
+            request.approver,
+        )
+        .await
+    }
+
+    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
+    async fn control_session(
+        &self,
+        change: SavedSessionChange,
+        operation_id: OperationId,
+        target: SessionRef,
+        expected: Option<CodexGeneration>,
+        requested_by: ProviderIdentity,
+        approver: ProviderIdentity,
+    ) -> Result<ConversationOperationSubmission, ConversationFailure> {
+        let reject = |reason| local_failure(reason, operation_id.clone(), Some(target.clone()));
+        if target.endpoint.service_id != *self.identity.service_id()
+            || !self.actor_is_local(&requested_by)
+            || !self.actor_is_local(&approver)
+        {
+            return Err(reject(LocalFailure::InvalidIdentity));
+        }
+        let kind = change.kind();
+        // Replay precedes binding and state checks, even after a restart.
+        let stored = if let Some(store) = &self.provider_operations {
+            store
+                .lock()
+                .await
+                .inspect(&operation_id)
+                .await
+                .map_err(|_| reject(LocalFailure::Unavailable))?
+                .map(operation_snapshot)
+                .transpose()?
+        } else {
+            None
+        };
+        let existing = match (stored, self.backend()) {
+            (None, Some(backend)) => backend
+                .lookup_existing(operation_id.clone())
+                .await
+                .map_err(ConversationFailure::Operation)?,
+            (stored, _) => stored,
+        };
+        if let Some(operation) = existing {
+            return replay(operation, kind, &target);
+        }
+
+        if let Some(backend) = self.backend()
+            && matches!(self.provider_unavailability(&target.endpoint), Ok(None))
+            && let Some(binding) = backend.live_binding(&target)
+        {
+            if binding.endpoint != target.endpoint {
+                return Err(reject(LocalFailure::InvalidBinding));
+            }
+            if expected
+                .as_ref()
+                .is_some_and(|generation| generation != &binding.generation)
+            {
+                return Err(reject(LocalFailure::StaleGeneration));
+            }
+            let generation = Some(binding.generation);
+            return match change {
+                SavedSessionChange::Close => {
+                    backend
+                        .close(ConversationCloseRequest {
+                            operation_id,
+                            target,
+                            generation,
+                            requested_by,
+                            approver,
+                        })
+                        .await
+                }
+                SavedSessionChange::Reopen => {
+                    backend
+                        .reopen(ConversationReopenRequest {
+                            operation_id,
+                            target,
+                            generation,
+                            requested_by,
+                            approver,
+                        })
+                        .await
+                }
+            }
+            .map_err(ConversationFailure::Operation);
+        }
+        let endpoint = target.endpoint.clone();
+        let binding = match self
+            .saved_control
+            .as_ref()
+            .and_then(|control| control.port.codex_binding(&target))
+        {
+            Some((generation, listener_path)) => {
+                if expected.is_some_and(|value| value != generation) {
+                    return Err(reject(LocalFailure::StaleGeneration));
+                }
+                ConversationBindingIdentity::CodexAcp {
+                    endpoint,
+                    listener_path,
+                    generation,
+                }
+            }
+            None if expected.is_some() => return Err(reject(LocalFailure::StaleGeneration)),
+            None => ConversationBindingIdentity::SavedSession { endpoint },
+        };
+        let control = self
+            .saved_control
+            .clone()
+            .ok_or_else(|| reject(LocalFailure::Unavailable))?;
+        let store = self
+            .provider_operations
+            .clone()
+            .ok_or_else(|| reject(LocalFailure::Unavailable))?;
+        let tasks = control.tasks.clone();
+        let pending = operation_id.clone();
+        // A client disconnect cannot drop a mutation between Central and the local mirror.
+        tasks
+            .spawn(async move {
+                let now = control.clock.utc_now().timestamp_millis();
+                let admission = ProviderOperationAdmission {
+                    operation_id: pending.clone(),
+                    operation_kind: kind,
+                    binding,
+                    admitted_at_ms: now,
+                };
+                let admitted = store
+                    .lock()
+                    .await
+                    .admit_with_target(admission, Some(&target), Some(now), None, || true)
+                    .await
+                    .map_err(|_| {
+                        local_failure(
+                            LocalFailure::Unavailable,
+                            pending.clone(),
+                            Some(target.clone()),
+                        )
+                    })?;
+                match admitted {
+                    Some(ProviderOperationAdmissionResult::Existing(record)) => {
+                        return replay(operation_snapshot(record)?, kind, &target);
+                    }
+                    Some(ProviderOperationAdmissionResult::Admitted(_)) => {}
+                    None => {
+                        return Err(local_failure(
+                            LocalFailure::Unavailable,
+                            pending,
+                            Some(target),
+                        ));
+                    }
+                }
+                let result = control
+                    .port
+                    .change(change, pending.clone(), target.clone(), requested_by)
+                    .await;
+                if result.is_ok() {
+                    use session_event_model::SessionState;
+                    let state = match change {
+                        SavedSessionChange::Close => {
+                            control.port.release(&target);
+                            SessionState::Closed
+                        }
+                        SavedSessionChange::Reopen => SessionState::Unloaded,
+                    };
+                    if let Some(hub) = &control.hub
+                        && let Err(error) = hub.publish_saved_state(&target, state).await
+                    {
+                        tracing::warn!(?error, "saved session state publication failed");
+                    }
+                }
+                let (effect, reconciliation) = match &result {
+                    Ok(()) => (
+                        ProviderOperationEffect::Applied,
+                        ProviderReconciliationState::Confirmed,
+                    ),
+                    Err(failure) if failure.effect == ProviderOperationEffect::None => (
+                        ProviderOperationEffect::None,
+                        ProviderReconciliationState::NotReconcilable,
+                    ),
+                    Err(_) => (
+                        ProviderOperationEffect::Unknown,
+                        ProviderReconciliationState::Unresolved,
+                    ),
+                };
+                let record = store
+                    .lock()
+                    .await
+                    .record_terminal(
+                        &pending,
+                        effect,
+                        reconciliation,
+                        None,
+                        control.clock.utc_now().timestamp_millis(),
+                    )
+                    .await
+                    .map_err(|_| {
+                        local_failure(LocalFailure::UncertainControl, pending, Some(target))
+                    })?;
+                result.map_err(ConversationFailure::Operation)?;
+                Ok(ConversationOperationSubmission {
+                    admission: ConversationAdmissionState::Admitted,
+                    operation: operation_snapshot(record)?,
+                })
+            })
+            .await
+            .map_err(|_| local_failure(LocalFailure::UncertainControl, operation_id, None))?
+    }
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve typed failures at the application boundary."
+)]
+fn replay(
+    operation: ConversationOperationSnapshot,
+    kind: ProviderOperationKind,
+    target: &SessionRef,
+) -> Result<ConversationOperationSubmission, ConversationFailure> {
+    if operation.operation != kind || operation.target.as_ref() != Some(target) {
+        return Err(local_failure(
+            LocalFailure::ReusedRequestId,
+            operation.operation_id,
+            Some(target.clone()),
+        ));
+    }
+    Ok(ConversationOperationSubmission {
+        admission: ConversationAdmissionState::Existing,
+        operation,
+    })
+}
+
+pub(super) fn control_wait(
+    operation: ConversationOperationSnapshot,
+) -> ConversationOperationWaitResult {
+    let output = match (operation.stage, operation.effect, operation.target.clone()) {
+        (ProviderOperationStage::Terminal, ProviderOperationEffect::Applied, Some(target)) => {
+            let settlement = if operation.operation == ProviderOperationKind::ConversationClose {
+                ConversationOperationSettlement::Closed {
+                    target,
+                    router_closed: true,
+                }
+            } else {
+                ConversationOperationSettlement::Reopened { target }
+            };
+            ConversationOperationWaitOutput::Available { settlement }
+        }
+        (ProviderOperationStage::Terminal, _, _) => {
+            ConversationOperationWaitOutput::OutputUnavailable {
+                reason: ConversationOutputUnavailableReason::NotRetained,
+            }
+        }
+        _ => ConversationOperationWaitOutput::Pending,
+    };
+    ConversationOperationWaitResult { operation, output }
+}

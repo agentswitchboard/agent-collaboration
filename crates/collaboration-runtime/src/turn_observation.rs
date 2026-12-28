@@ -79,7 +79,7 @@ impl<'hub> TurnObservation<'hub> {
             if matches!(
                 event.event,
                 SessionEvent::StateChanged {
-                    state: SessionState::Closed | SessionState::Unloaded
+                    state: SessionState::Closed | SessionState::Archived | SessionState::Unloaded
                 }
             ) {
                 return None;

@@ -11,11 +11,14 @@ use switchboard_session_payloads::{
     BoundedText, DecimalCount, FileChange, FileChangeKind, FileDiff, FileLocation, RawInput,
 };
 
+pub(crate) use switchboard_session_payloads::text_size_bounds::{
+    MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, bounded_head, bounded_head_and_tail, bounded_tail,
+    encoded_text_bytes,
+};
+use switchboard_session_payloads::text_size_bounds::{full_size, head_within, tail_within};
+
 const KIB: usize = 1024;
 
-/// A message's or thinking part's text keeps its first 256 KiB and last 64 KiB (D47).
-pub(crate) const MESSAGE_TEXT_HEAD: usize = 256 * KIB;
-pub(crate) const MESSAGE_TEXT_TAIL: usize = 64 * KIB;
 /// A title keeps 1 KiB (D47).
 pub(crate) const TITLE_CAP: usize = KIB;
 /// A shell command, as shown, keeps 16 KiB (D47).
@@ -54,79 +57,6 @@ const _: () = assert!(
         + CHANGE_LIST_BUDGET
         == ITEM_LIMIT
 );
-
-/// The bytes a character takes inside a JSON string, as `serde_json` writes it.
-const fn escaped_char_bytes(character: char) -> usize {
-    match character {
-        '"' | '\\' | '\u{08}' | '\u{0C}' | '\n' | '\r' | '\t' => 2,
-        '\u{00}'..='\u{1F}' => 6,
-        other => other.len_utf8(),
-    }
-}
-
-/// The bytes `text` takes inside a JSON string, without its quotes.
-pub(crate) fn encoded_text_bytes(text: &str) -> usize {
-    text.chars().map(escaped_char_bytes).sum()
-}
-
-/// The longest start of `text` whose encoding fits `budget`.
-fn head_within(text: &str, budget: usize) -> &str {
-    let mut used = 0;
-    for (index, character) in text.char_indices() {
-        used += escaped_char_bytes(character);
-        if used > budget {
-            return text.get(..index).unwrap_or_default();
-        }
-    }
-    text
-}
-
-/// The longest end of `text` whose encoding fits `budget`.
-fn tail_within(text: &str, budget: usize) -> &str {
-    let mut used = 0;
-    for (index, character) in text.char_indices().rev() {
-        used += escaped_char_bytes(character);
-        if used > budget {
-            return text.get(index + character.len_utf8()..).unwrap_or_default();
-        }
-    }
-    text
-}
-
-fn full_size(text: &str) -> DecimalCount {
-    DecimalCount::from(u64::try_from(text.len()).unwrap_or(u64::MAX))
-}
-
-/// `kept` is always part of `text`, so its size never exceeds the full size.
-fn cut_text(kept: String, text: &str) -> BoundedText {
-    BoundedText::cut(kept, full_size(text)).unwrap_or_else(|_| BoundedText::whole(String::new()))
-}
-
-/// `text` whole, or its start within `cap`, marked cut with its full size.
-pub(crate) fn bounded_head(text: &str, cap: usize) -> BoundedText {
-    if encoded_text_bytes(text) <= cap {
-        return BoundedText::whole(text);
-    }
-    cut_text(head_within(text, cap).to_owned(), text)
-}
-
-/// `text` whole, or its end within `cap`, marked cut with its full size.
-pub(crate) fn bounded_tail(text: &str, cap: usize) -> BoundedText {
-    if encoded_text_bytes(text) <= cap {
-        return BoundedText::whole(text);
-    }
-    cut_text(tail_within(text, cap).to_owned(), text)
-}
-
-/// `text` whole, or its start within `head` and its end within `tail`, marked cut.
-pub(crate) fn bounded_head_and_tail(text: &str, head: usize, tail: usize) -> BoundedText {
-    if encoded_text_bytes(text) <= head + tail {
-        return BoundedText::whole(text);
-    }
-    let start = head_within(text, head);
-    let end = tail_within(text.get(start.len()..).unwrap_or_default(), tail);
-    cut_text([start, end].concat(), text)
-}
 
 /// A tool's raw input: absent, whole within its cap, or only its encoded size.
 pub(crate) fn bounded_raw_input(input: Option<&Value>) -> RawInput {

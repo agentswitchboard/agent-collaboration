@@ -28,6 +28,9 @@ mod writer_admission_tests;
 
 #[path = "restore_recovery/restore_readback_test.rs"]
 mod restore_readback_tests;
+#[cfg(unix)]
+#[path = "restore_recovery/restore_saved_mode_test.rs"]
+mod restore_saved_mode_tests;
 
 #[path = "restore_recovery/cancel_confirmation_test.rs"]
 mod cancel_confirmation_tests;
@@ -40,6 +43,8 @@ mod cursor_lost_session_tests;
 
 #[path = "restore_recovery/approval_close_test.rs"]
 mod approval_close_tests;
+#[path = "restore_recovery/unknown_outcome_answers_test.rs"]
+mod unknown_outcome_answers_tests;
 
 #[path = "restore_recovery/fixture.rs"]
 pub(crate) mod restore_recovery_fixture;
@@ -53,6 +58,101 @@ use restore_recovery_fixture::{
     RestoreRig, admission_pause, policy, wait_for_queued_input, wait_request,
 };
 use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
+
+#[tokio::test]
+async fn a_running_turn_defers_notices_for_approval_or_sign_in() {
+    use crate::push_delivery_test_support::{MACHINE, mail_target_for};
+    use crate::session_owner_notice::notice_waits_for_session;
+    use provider_session_machines::{
+        session_lifecycle_machine::SessionLifecycle, session_owner::OwnerEvent,
+        session_turn_machine::SessionTurn,
+    };
+    use session_event_model::{
+        ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
+        OfferedOptionId, OfferedOptions, PendingInteraction, SessionEvent, SessionState,
+    };
+    use switchboard_message_custody::handover_notice::{ManagedNoticePort, NoticeDeferred};
+
+    let rig = RestoreRig::new();
+    rig.seed_session().await;
+    let host = Arc::new(rig.open_host("silent-prompts").await);
+    rig.assert_loads(&host).await;
+    host.prompt(rig.prompt_request(OperationId::generate(), "hold the turn open"))
+        .await
+        .expect("foreground admitted");
+    rig.until_wire_request("prompts").await;
+    let mut snapshot = host
+        .owner_session_snapshot(&rig.target)
+        .expect("live owner");
+    let (SessionLifecycle::Live { generation }, SessionTurn::Running { turn }) =
+        (snapshot.lifecycle, snapshot.turn)
+    else {
+        panic!("expected a running turn");
+    };
+    let recipient = mail_target_for(MACHINE, &String::from(rig.target.session_id.clone()));
+    let adapter = crate::ManagedAcpNoticeAdapter::new(host.clone(), recipient.machine_id.clone());
+    assert!(adapter.ready(&recipient).await.is_ok());
+    assert!(!notice_waits_for_session(&snapshot));
+
+    // Feed the running owner a permission request before its turn ends.
+    let approval = PendingInteraction::Approval {
+        approver: session_event_model::Identity::Human {
+            human_id: "019f0000-0000-7000-8000-000000000001"
+                .to_owned()
+                .try_into()
+                .expect("approver"),
+        },
+        request: Box::new(ApprovalRequest {
+            request_id: OperationId::generate().into(),
+            title: "Allow this edit?".to_owned(),
+            description: None,
+            subject: None,
+            options_origin: Default::default(),
+            options: OfferedOptions::new(vec![OfferedOption {
+                option_id: OfferedOptionId::new("allow").expect("option"),
+                label: "Allow once".to_owned(),
+                choice: ApprovalChoice::new(ApprovalEffect::Allow, ApprovalScope::Once),
+            }])
+            .expect("approval options"),
+        }),
+    };
+    let owner = host
+        .session_owner_for(&rig.target)
+        .expect("running session");
+    let request_id = approval.request_id().to_owned();
+    owner
+        .report_event(OwnerEvent::Stream {
+            run: generation,
+            expected_turn: Some(turn),
+            event: SessionEvent::InteractionRequested {
+                interaction: approval,
+            },
+        })
+        .expect("report approval");
+    owner.drain_events_for_test().await;
+    snapshot = owner.snapshots().borrow().clone();
+    assert!(matches!(
+        snapshot.projection.state,
+        SessionState::RequiresAction { .. }
+    ));
+    assert!(matches!(
+        adapter.ready(&recipient).await,
+        Err(NoticeDeferred::WaitingForApproval)
+    ));
+    assert!(notice_waits_for_session(&snapshot));
+    owner
+        .report_event(OwnerEvent::Stream {
+            run: generation,
+            expected_turn: Some(turn),
+            event: SessionEvent::InteractionResolved { request_id },
+        })
+        .expect("resolve approval");
+    owner.drain_events_for_test().await;
+    assert!(adapter.ready(&recipient).await.is_ok());
+    snapshot.projection.state = SessionState::AuthenticationRequired;
+    assert!(notice_waits_for_session(&snapshot));
+    host.shutdown().await.expect("stop Host");
+}
 
 #[tokio::test]
 async fn host_close_without_a_wire_route_retires_the_exact_opening_as_not_enqueued() {
@@ -129,6 +229,7 @@ async fn host_close_without_a_wire_route_retires_the_exact_opening_as_not_enqueu
         host.owner_session_activity(&rig.target),
         crate::ProviderSessionActivity::NotLoaded
     );
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     assert_eq!(rig.wire_receipt()["closes"], serde_json::json!([]));
     host.shutdown().await.expect("stop Host");
@@ -219,6 +320,7 @@ async fn a_refused_close_cannot_revive_a_restore_retired_before_commit() {
     );
     assert_eq!(rig.wire_receipt()["prompts"], serde_json::json!([]));
 
+    rig.assert_reopens(&host).await;
     rig.assert_loads(&host).await;
     let input = OperationId::generate();
     host.prompt(rig.prompt_request(input.clone(), "one new prompt"))

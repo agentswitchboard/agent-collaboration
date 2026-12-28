@@ -23,7 +23,7 @@ use switchboard_approval_custody::{
 use switchboard_central_link::{
     central_call_lane::{
         CallNotReached, CallSettlement, CentralCallHandle, CentralCallSubmission,
-        RegisteredWorkLink,
+        PendingPlaceReservation, RegisteredWorkLink, ReservedPlace,
     },
     lease_source::WorkLinkEnrollment,
     link_lane::{ConnectionAttempt, IncomingMacCall, MacCallHandle, RegisteredConnection},
@@ -41,12 +41,6 @@ type StrongCustodyCallbacks = Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrol
 /// Central can receive it, so a test can observe what was already saved at that instant.
 #[cfg(feature = "test-support")]
 pub type RaiseAtBridgeObserver = Arc<dyn Fn(&Raise) + Send + Sync>;
-
-struct LiveDispatchTarget {
-    work_link: RegisteredWorkLink,
-    central_calls: CentralCallHandle,
-    callbacks: WeakCustodyCallbacks,
-}
 
 struct LiveApprovalConnection {
     conn_id: u64,
@@ -93,14 +87,41 @@ fn resolve_known_connection<Phys: PartialEq>(
         })
 }
 
+/// Pairing rule with `run_generation`'s local `pending_reservation`:
+/// `Awaiting(conn_id)` holds iff `run_generation` still owns `pending_reservation = Some((conn_id, _))`
+/// for the current connection `conn_id`. Any arm that drops `pending_reservation` must also clear
+/// `state.waiting` (`end_generation`, `emit_connection_lost`, `sync_registered` replacing `current`,
+/// or the `wait_pending` arm), and any early return that keeps `active` unchanged must keep
+/// `pending_reservation` alive.
+#[derive(Default)]
+enum WaitingPlaceSlot {
+    #[default]
+    Empty,
+    Queued(PendingPlaceReservation),
+    Awaiting(u64),
+}
+
 #[derive(Default)]
 struct ApprovalLinkState {
     next_conn_id: u64,
     current: Option<LiveApprovalConnection>,
+    held: Option<ReservedPlace>,
+    waiting: WaitingPlaceSlot,
     known_connections: VecDeque<KnownApprovalConnection>,
     callbacks: Option<WeakCustodyCallbacks>,
     #[cfg(feature = "test-support")]
     raise_observer: Option<RaiseAtBridgeObserver>,
+}
+
+impl ApprovalLinkState {
+    fn take_place_slots(&mut self) -> (Option<ReservedPlace>, Option<PendingPlaceReservation>) {
+        let held = self.held.take();
+        let waiting = match std::mem::replace(&mut self.waiting, WaitingPlaceSlot::Empty) {
+            WaitingPlaceSlot::Queued(pending) => Some(pending),
+            WaitingPlaceSlot::Empty | WaitingPlaceSlot::Awaiting(_) => None,
+        };
+        (held, waiting)
+    }
 }
 
 /// Real DEL-13 link adapter implementing `ApprovalLinkPort` for Mac approval custody.
@@ -108,6 +129,7 @@ struct ApprovalLinkState {
 pub struct ApprovalLinkBridge {
     clock: Arc<dyn RuntimeClock>,
     state: Arc<Mutex<ApprovalLinkState>>,
+    retry_changed: Arc<tokio::sync::Notify>,
 }
 
 impl ApprovalLinkBridge {
@@ -116,6 +138,7 @@ impl ApprovalLinkBridge {
         Self {
             clock,
             state: Arc::new(Mutex::new(ApprovalLinkState::default())),
+            retry_changed: Arc::default(),
         }
     }
 
@@ -147,27 +170,6 @@ impl ApprovalLinkBridge {
 
     fn upgrade_callbacks(state: &ApprovalLinkState) -> Option<StrongCustodyCallbacks> {
         state.callbacks.as_ref().and_then(Weak::upgrade)
-    }
-
-    fn lookup_live_and_callbacks(
-        &self,
-        authority: &RunAuthority<WorkLinkEnrollment>,
-        call: &CallKey<u64>,
-    ) -> Option<LiveDispatchTarget> {
-        let state = self.lock();
-        let live = state.current.as_ref()?;
-        if live.conn_id != call.link.connection
-            || live.work_link.enrollment() != &authority.enrollment
-            || live.router_run != authority.router_run
-        {
-            return None;
-        }
-        let callbacks = state.callbacks.as_ref()?.clone();
-        Some(LiveDispatchTarget {
-            work_link: live.work_link.clone(),
-            central_calls: live.central_calls.clone(),
-            callbacks,
-        })
     }
 
     /// Handles one inbound `MacCall::DeliverEnding` call from Central, deriving the exact
@@ -243,7 +245,7 @@ impl ApprovalLinkBridge {
     ) {
         let mut active: Option<(u64, WorkLinkEnrollment, ConnectionAttempt)> = None;
         let mut last_enrollment: Option<WorkLinkEnrollment> = None;
-        let mut capacity_freed_rx = central_calls.subscribe_capacity_freed();
+        let mut pending_reservation: Option<(u64, PendingPlaceReservation)> = None;
 
         // Process any already-published registration state immediately.
         self.sync_registered(
@@ -255,18 +257,68 @@ impl ApprovalLinkBridge {
         );
 
         loop {
+            let stale_pending = {
+                let mut state = self.lock();
+                if pending_reservation.is_none() {
+                    match std::mem::replace(&mut state.waiting, WaitingPlaceSlot::Empty) {
+                        WaitingPlaceSlot::Queued(pending) => {
+                            if let Some(conn_id) = state.current.as_ref().map(|live| live.conn_id) {
+                                state.waiting = WaitingPlaceSlot::Awaiting(conn_id);
+                                pending_reservation = Some((conn_id, pending));
+                                None
+                            } else {
+                                Some(pending)
+                            }
+                        }
+                        WaitingPlaceSlot::Awaiting(id) => {
+                            state.waiting = WaitingPlaceSlot::Awaiting(id);
+                            None
+                        }
+                        WaitingPlaceSlot::Empty => None,
+                    }
+                } else {
+                    None
+                }
+            };
+            drop(stale_pending);
+
+            let callbacks = Self::upgrade_callbacks(&self.lock());
+            let due = callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.next_retry_deadline());
+            drop(callbacks);
+            let retry = async {
+                if let Some(deadline) = due {
+                    self.clock.sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let has_pending = pending_reservation.is_some();
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stopped| *stopped) => {
+                    drop(pending_reservation.take());
                     self.end_generation(&mut active, &mut last_enrollment, schedule_feeder.as_ref());
                     return;
                 }
                 changed = registered_rx.changed() => {
                     if changed.is_err() {
+                        drop(pending_reservation.take());
                         self.end_generation(&mut active, &mut last_enrollment, schedule_feeder.as_ref());
                         return;
                     }
                     let snapshot = registered_rx.borrow_and_update().clone();
+                    if let (Some((id, _, physical)), Some(registered)) = (&active, &snapshot)
+                        && &registered.admitted().connection == physical
+                        && central_calls.registered_work_link().is_ok_and(|link| link.connection() == physical)
+                    {
+                        let callbacks = Self::upgrade_callbacks(&self.lock());
+                        if let Some(callbacks) = callbacks {
+                            callbacks.accepted_renewal(id);
+                        }
+                        continue;
+                    }
                     self.sync_registered(
                         snapshot,
                         &central_calls,
@@ -274,14 +326,49 @@ impl ApprovalLinkBridge {
                         &mut active,
                         &mut last_enrollment,
                     );
-                }
-                freed = capacity_freed_rx.changed(), if active.is_some() => {
-                    if freed.is_ok() {
-                        self.notify_capacity_available();
+                    // Drop the awaited reservation only if `sync_registered` actually replaced or
+                    // cleared its connection; early returns keep both `active` and `Awaiting(id)`.
+                    if pending_reservation.as_ref().is_some_and(|(res_conn, _)| {
+                        active.as_ref().map(|(id, _, _)| *id) != Some(*res_conn)
+                    }) {
+                        drop(pending_reservation.take());
                     }
                 }
+                (conn_id, arrived) = submission::wait_pending(&mut pending_reservation), if has_pending => {
+                    drop(pending_reservation.take());
+                    let (stale_held, callbacks) = {
+                        let mut state = self.lock();
+                        if matches!(state.waiting, WaitingPlaceSlot::Awaiting(id) if id == conn_id) {
+                            state.waiting = WaitingPlaceSlot::Empty;
+                        }
+                        match arrived {
+                            Some(place)
+                                if state
+                                    .current
+                                    .as_ref()
+                                    .is_some_and(|live| live.conn_id == conn_id) =>
+                            {
+                                let prev = state.held.replace(place);
+                                (prev, Self::upgrade_callbacks(&state))
+                            }
+                            Some(place) => (Some(place), None),
+                            // A reservation that ended with its connection resets cleanly.
+                            None => (None, None),
+                        }
+                    };
+                    drop(stale_held);
+                    if let Some(callbacks) = callbacks {
+                        callbacks.pump_due_calls_callback();
+                        // Release an unused held place outside the lock without touching `waiting`.
+                        let unused_held = self.lock().held.take();
+                        drop(unused_held);
+                    }
+                }
+                () = self.retry_changed.notified() => {}
+                () = retry, if active.is_some() => self.notify_capacity_available(),
                 incoming = mac_calls.next_call() => {
                     let Some(call) = incoming else {
+                        drop(pending_reservation.take());
                         self.end_generation(&mut active, &mut last_enrollment, schedule_feeder.as_ref());
                         return;
                     };
@@ -336,8 +423,9 @@ impl ApprovalLinkBridge {
                 }
                 let enrollment = work_link.enrollment().clone();
                 let router_run = registered.router_run().clone();
-                let (conn_id, callbacks) = {
+                let (conn_id, callbacks, stale_slots) = {
                     let mut state = self.lock();
+                    let stale_slots = state.take_place_slots();
                     state.next_conn_id = state.next_conn_id.saturating_add(1);
                     let conn_id = state.next_conn_id;
                     if state.known_connections.len() >= MAX_KNOWN_CONNECTIONS {
@@ -355,8 +443,9 @@ impl ApprovalLinkBridge {
                         router_run: router_run.clone(),
                         central_calls: central_calls.clone(),
                     });
-                    (conn_id, Self::upgrade_callbacks(&state))
+                    (conn_id, Self::upgrade_callbacks(&state), stale_slots)
                 };
+                drop(stale_slots);
                 *last_enrollment = Some(enrollment.clone());
                 *active = Some((conn_id, enrollment.clone(), physical_conn));
 
@@ -399,17 +488,21 @@ impl ApprovalLinkBridge {
     }
 
     fn emit_connection_lost(&self, conn_id: u64) {
-        let callbacks = {
+        let (callbacks, stale_slots) = {
             let mut state = self.lock();
-            if state
+            let stale_slots = if state
                 .current
                 .as_ref()
                 .is_some_and(|live| live.conn_id == conn_id)
             {
                 state.current = None;
-            }
-            Self::upgrade_callbacks(&state)
+                state.take_place_slots()
+            } else {
+                (None, None)
+            };
+            (Self::upgrade_callbacks(&state), stale_slots)
         };
+        drop(stale_slots);
         if let Some(callbacks) = callbacks {
             callbacks.on_run_gate_event_callback(RunGateEvent::ConnectionLost {
                 link: LinkAttempt {
@@ -446,8 +539,9 @@ impl ApprovalLinkBridge {
             feeder.close_connection(prev_physical);
         }
         let ended_enrollment = last_enrollment.take();
-        let callbacks = {
+        let (callbacks, stale_slots) = {
             let mut state = self.lock();
+            let stale_slots = state.take_place_slots();
             if let Some((prev_id, _, _)) = prev {
                 if state
                     .current
@@ -458,10 +552,14 @@ impl ApprovalLinkBridge {
                 }
                 state.known_connections.clear();
             }
-            ended_enrollment
-                .as_ref()
-                .and_then(|_| Self::upgrade_callbacks(&state))
+            (
+                ended_enrollment
+                    .as_ref()
+                    .and_then(|_| Self::upgrade_callbacks(&state)),
+                stale_slots,
+            )
         };
+        drop(stale_slots);
         if let (Some(enrollment), Some(callbacks)) = (ended_enrollment, callbacks) {
             callbacks.on_run_gate_event_callback(RunGateEvent::AuthenticatedEnrollmentEnded {
                 enrollment,
@@ -470,135 +568,8 @@ impl ApprovalLinkBridge {
     }
 }
 
-impl ApprovalLinkPort for ApprovalLinkBridge {
-    type Enrollment = WorkLinkEnrollment;
-    type Connection = u64;
-
-    fn send_raise(
-        &self,
-        waiting_request: WaitingRequestId,
-        authority: RunAuthority<Self::Enrollment>,
-        call: CallKey<Self::Connection>,
-        request: Raise,
-    ) -> LinkDispatch {
-        let Some(LiveDispatchTarget {
-            work_link,
-            central_calls,
-            callbacks,
-        }) = self.lookup_live_and_callbacks(&authority, &call)
-        else {
-            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-        };
-        let target = ApprovalServiceTarget {
-            organization_id: work_link.enrollment().organization_id.clone(),
-        };
-        #[cfg(feature = "test-support")]
-        {
-            let observer = self.lock().raise_observer.clone();
-            if let Some(observer) = observer {
-                observer(&request);
-            }
-        }
-        let work_call = RaiseApprovalRpc::work_request(target, request);
-        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-        match central_calls.submit_on(&work_link, work_call, deadline) {
-            CentralCallSubmission::Accepted(accepted) => {
-                tokio::spawn(async move {
-                    let disposition = match accepted.resolve().await {
-                        CallSettlement::Answered(reply) => {
-                            match RaiseApprovalRpc::take_work_reply(*reply) {
-                                Some(typed) => {
-                                    LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(typed))
-                                }
-                                None => LinkAttemptDisposition::AnswerLost,
-                            }
-                        }
-                        CallSettlement::NotReached(_) => LinkAttemptDisposition::NotReached,
-                        CallSettlement::AnswerLost(_) | CallSettlement::RefusedByCentral(_) => {
-                            LinkAttemptDisposition::AnswerLost
-                        }
-                    };
-                    if let Some(callbacks) = callbacks.upgrade() {
-                        callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
-                    }
-                });
-                LinkDispatch::InFlight
-            }
-            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
-                LinkDispatch::CapacityFull
-            }
-            CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
-                LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)
-            }
-        }
-    }
-
-    fn send_stop(
-        &self,
-        waiting_request: WaitingRequestId,
-        authority: RunAuthority<Self::Enrollment>,
-        call: CallKey<Self::Connection>,
-        request: StopRequest,
-    ) -> LinkDispatch {
-        let Some(LiveDispatchTarget {
-            work_link,
-            central_calls,
-            callbacks,
-        }) = self.lookup_live_and_callbacks(&authority, &call)
-        else {
-            return LinkDispatch::Immediate(LinkAttemptDisposition::NotReached);
-        };
-        let target = ApprovalServiceTarget {
-            organization_id: work_link.enrollment().organization_id.clone(),
-        };
-        let work_call = StopApprovalRpc::work_request(target, request);
-        let deadline = self.clock.monotonic_now().after(APPROVAL_CALL_BUDGET);
-        match central_calls.submit_on(&work_link, work_call, deadline) {
-            CentralCallSubmission::Accepted(accepted) => {
-                tokio::spawn(async move {
-                    let disposition = match accepted.resolve().await {
-                        CallSettlement::Answered(reply) => {
-                            match StopApprovalRpc::take_work_reply(*reply) {
-                                Some(typed) => {
-                                    LinkAttemptDisposition::Answered(LinkCallAnswer::Stop(typed))
-                                }
-                                None => LinkAttemptDisposition::AnswerLost,
-                            }
-                        }
-                        CallSettlement::NotReached(_) => LinkAttemptDisposition::NotReached,
-                        CallSettlement::AnswerLost(_) | CallSettlement::RefusedByCentral(_) => {
-                            LinkAttemptDisposition::AnswerLost
-                        }
-                    };
-                    if let Some(callbacks) = callbacks.upgrade() {
-                        callbacks.on_attempt_settled_callback(&waiting_request, call, disposition);
-                    }
-                });
-                LinkDispatch::InFlight
-            }
-            CentralCallSubmission::NotReached(CallNotReached::LaneFull) => {
-                LinkDispatch::CapacityFull
-            }
-            CentralCallSubmission::RefusedByLink(_) | CentralCallSubmission::NotReached(_) => {
-                LinkDispatch::Immediate(LinkAttemptDisposition::NotReached)
-            }
-        }
-    }
-
-    fn retire_connection(&self, link: LinkAttempt<Self::Connection>) {
-        let target = {
-            let state = self.lock();
-            state
-                .current
-                .as_ref()
-                .filter(|live| live.conn_id == link.connection)
-                .map(|live| (live.central_calls.clone(), live.work_link.clone()))
-        };
-        if let Some((central_calls, work_link)) = target {
-            central_calls.request_retirement(&work_link);
-        }
-    }
-}
+#[path = "approval_link_submission.rs"]
+mod submission;
 
 #[cfg(test)]
 #[path = "approval_link_test.rs"]

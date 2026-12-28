@@ -7,10 +7,10 @@
 ## Reviews, Automations, And Skills
 
 Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must load
-`AGENTS.md`, [REVIEW.md](REVIEW.md) and the entire
-[review-codex-router](.agents/skills/review-codex-router/SKILL.md) skill, including its references,
-from the destination commit before the change's own commits (`<merge-base>`).
-Follow “Where the rules are read from” in that copy of `REVIEW.md`.
+`AGENTS.md`, [REVIEW.md](REVIEW.md),
+[review-codex-router/SKILL.md](.agents/skills/review-codex-router/SKILL.md), and the matching
+references that `REVIEW.md` routes to, at the policy revision (the destination branch's commit
+before the change's own commits; see [Where the rules are read from](REVIEW.md#where-the-rules-are-read-from)).
 
 - Read [VERIFICATION.md](VERIFICATION.md) to match changed paths to mandatory
   verification checks and their recipes in
@@ -176,7 +176,7 @@ live, on the Mac and in Central.
   deploy, GitHub release tag, and Homebrew publication MUST follow
   [RELEASE.md](RELEASE.md) (cross-repo wire-parity audit, expand-before-contract
   deploy order, non-empty real-Chromium staging gate, account-isolation guard,
-  and explicit per-action owner authorization).
+  and the standing promotion authorization in `RELEASE.md` §0.1).
 - Before merging a user-facing code change, advance the workspace package
   version to the next unused semantic version and update `Cargo.lock`. Do not
   merge releasable code while leaving Homebrew on an older version.
@@ -237,15 +237,31 @@ live, on the Mac and in Central.
   When signing cannot happen (no certificate in the login keychain, a locked
   keychain) the runner refuses to run the executable on a developer Mac;
   only GitHub Actions runs it linker-signed.
-- Keep release publication separate from production process replacement.
-  Publishing or installing a new binary never authorizes restarting the
-  running production router.
+- **Standing promotion (`RELEASE.md` §0.1):** The owner's standing orders:
+  25 Dec 2026: *"you can restart it. when I say deploy it means do the whole
+  process"* and *"you don't need my approval, there is a process to follow"*
+  (typing fixed); 27 Dec 2026: *"I told you that you release when promotion
+  passes"* and *"follow the process of promoting staging. it was always the
+  goal"* (typing fixed). Once a merged change passes every required gate in
+  [RELEASE.md](RELEASE.md) (CI, paired verification, independent review, Lead
+  acceptance, and 100% PASS staging verification when Cloudflare/Central/web
+  Workers are touched), promote and release end-to-end without pausing to ask
+  the owner — including production Cloudflare cutover, GitHub release tag,
+  Homebrew tap publish, `brew upgrade`, and restarting the production Router
+  on each enrolled Mac (secondary Macs first) at a quiet moment. Stop to ask
+  the owner only on a change or cutover that the owner has put on hold (for
+  example, PQ2 cutover), a failed gate, a missing required proof needing a
+  §3.7 Owner Waiver, a new/rotated production secret or key-custody mutation,
+  or a 1-way data/contract break.
 
 ## Local Debug Boundaries
 
-- Never stop, restart, or replace the production Codex router process unless
-  the user explicitly says: "replace the production Codex router process".
-  Installing a binary does not mean replacing the running process.
+- Outside a passing [RELEASE.md](RELEASE.md) promotion or a direct owner
+  request for the restart, never stop, restart, or replace the production
+  Codex router process (local builds, tests, or installing a binary alone
+  never authorize a restart). During a passing `RELEASE.md` promotion,
+  restarting the production Router on each enrolled Mac at a quiet moment is
+  covered by §0.1.
 
 - Codex session state is normal Codex state. `codex-router sessions` reads
   `$HOME/.codex/state_5.sqlite` and `$HOME/.codex/sessions/*.jsonl` read-only;
@@ -326,9 +342,8 @@ live, on the Mac and in Central.
 - **Classify severity first:** Distinguish active production or fleet
   emergencies (**P0**) and urgent broken-path regressions (**P1**) from
   ordinary feature work.
-- **Contain blast radius on P0:** Pause unrelated work that depends on the
-  broken surface before building the fix so active work does not compound the
-  failure.
+- **Prioritize immediately for remediation:** Start a P0/P1 hotfix at once,
+  ahead of other work.
 - **Ground truth before edits:** Inspect live runtime state, logs, and the
   owning code path, and capture a minimal reproduction of the failing behavior
   before changing code.
@@ -337,6 +352,8 @@ live, on the Mac and in Central.
   ([REVIEW.md](REVIEW.md)) and real-path verification of the failing
   reproduction ([VERIFICATION.md](VERIFICATION.md),
   [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md)).
-- **Coordinated rollout:** Follow [RELEASE.md](RELEASE.md) for staging,
-  production, and local service restart boundaries, and verify the reproduction
-  passes on the deployed runtime before closing.
+- **Deploy immediately once verified:** Deploy the hotfix immediately as soon
+  as it is verified to work and solve the issue, following
+  [RELEASE.md](RELEASE.md) for staging, production, and local service restart
+  boundaries, and verify the reproduction passes on the deployed runtime before
+  closing.

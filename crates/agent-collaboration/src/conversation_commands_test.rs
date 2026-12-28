@@ -85,6 +85,19 @@ fn provider_lifecycle_commands_accept_exact_targets_and_operation_ids() {
     ])
     .expect("close arguments");
     assert!(matches!(close.command, ConversationCommand::Close(_)));
+    let reopen = ConversationArguments::try_parse_from([
+        "agent-collaboration conversation",
+        "reopen",
+        "--target",
+        "target-json",
+        "--operation-id",
+        "019f0000-0000-7000-8000-000000000012",
+    ])
+    .expect("reopen arguments");
+    assert!(matches!(reopen.command, ConversationCommand::Reopen(_)));
+    let help = crate::command_help();
+    assert!(help.contains("conversation close --target ADDRESS"));
+    assert!(help.contains("conversation reopen --target ADDRESS"));
 }
 
 #[test]
@@ -120,6 +133,7 @@ fn create_accepts_from_session_ref_override() {
         | ConversationCommand::Load(_)
         | ConversationCommand::Resume(_)
         | ConversationCommand::Close(_)
+        | ConversationCommand::Reopen(_)
         | ConversationCommand::Cancel(_)
         | ConversationCommand::Settings(_)
         | ConversationCommand::Operation { .. } => {

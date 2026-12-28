@@ -646,3 +646,6 @@ fn the_debug_drop_control_withholds_the_input() {
     assert!(matches!(action(&reported), ToolAction::Shell { .. }));
     assert_eq!(action(&withheld), ToolAction::NotReported);
 }
+
+#[path = "provider_finished_tool_test.rs"]
+mod finished_tool;

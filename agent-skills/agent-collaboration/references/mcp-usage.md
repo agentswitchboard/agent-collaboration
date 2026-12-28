@@ -1,6 +1,8 @@
 # agent-router MCP usage
 
-Use the authorized operation, selected Router service, current caller identity and exact target supplied by the workflow. For registration, follow the [agent-collaboration guide](../../../docs/agent-guidance/agent-collaboration.md#register-the-router-mcp-endpoint-with-codex).
+Use the authorized operation, selected Router service, current caller identity and exact target supplied by the workflow.
+
+If the chat has no such tools, the CLI makes the same calls. To connect a client for the person, and only when authorized to change its settings, read the three URLs at `mcp.session.url`, `mcp.coordination.url` and `mcp.workspace.url` in the Router's `service.json` (by default in `~/.codex-router/agent-communication/`). Add each as a Streamable HTTP server under its name in the table below, without a token, a header or a bridge. Never guess a port, and never restart the Router to get the file.
 
 ## Choose the MCP endpoint
 
@@ -12,6 +14,8 @@ The Host advertises its loopback HTTP base through the selectors in `service.jso
 | `agent-router-coordination` | `/mcp/coordination` | Exchange messages, manage timed work and answer routed approvals |
 | `agent-router-workspace` | `/mcp/workspace` | Work with Central project boards and their records |
 
+Use `router-session`, `router-coordination` and `router-workspace` when your session has them, and the `agent-router-*` names in a chat that a person opened.
+
 ### Sessions
 
 Discover with `installation_show`, `endpoints_list`, `sessions_list` and `provider_sessions_list`. Use `session_inspect` or `provider_session_inspect` for one target. Check the advertised support for `session_rename`, `session_read_*`, `session_command_*`, `events_observe` and `turn_interrupt`.
@@ -19,7 +23,7 @@ Discover with `installation_show`, `endpoints_list`, `sessions_list` and `provid
 The provider endpoint selects Codex (`codex-local`), Claude Code (`claude-local`), Cursor (`cursor-local`) or Antigravity (`antigravity-local`). They share one conversation interface. Check capabilities before selecting an operation.
 
 - Start or continue with `conversation_create`, `conversation_prompt` or `conversation_create_and_prompt`.
-- Manage a binding with `conversation_load`, `conversation_resume`, `conversation_close` or `conversation_cancel`. Use `conversation_settings_set` and `conversation_settings_accept` for settings.
+- Manage a binding with `conversation_load`, `conversation_resume`, `conversation_close`, `conversation_reopen` or `conversation_cancel`. Use `conversation_settings_set` and `conversation_settings_accept` for settings.
 - Inspect pending work with `conversation_operation_show`, `conversation_operation_wait` or `conversation_operation_reconcile`. Retain the create operation's caller-supplied UUIDv7. External provider prompt and load operations need their own IDs. Omit those IDs for Codex prompt and load, which are not inspectable operations.
 
 ### Coordination
@@ -36,7 +40,7 @@ Find the board context with `workspace_*`, `area_*` and `project_*`. Track work 
 
 1. Verify the discovered service identity against the selected service and any supplied target. Check the provider endpoint for a conversation. Stop on a mismatch, missing capability or denial. Never switch identities, services or transports to bypass a denial.
 2. Read the selected tool's description and input and output schemas. CLI flags do not define MCP arguments. If a Host upgrade leaves the client validating against stale schemas, have the owner reconnect the affected MCP connection.
-3. Resolve the caller with `agent-collaboration whoami --json` and use the schema's attribution fields. Preserve the complete conversation `SessionRef` (service ID, endpoint ID, session ID) or Central recipient pair (enrolled machine ID, session ID). Titles, folders and board roots cannot identify a session.
+3. Resolve the caller with `agent-collaboration whoami --json` and use the schema's attribution fields. An admitted chat is recognized by them alone: `callerSessionId` with its session ID, or `createdBy`, `requestedBy` or `actor` with its whole `SessionRef`. Never add a token to the client's settings. Preserve the complete conversation `SessionRef` (service ID, endpoint ID, session ID) or Central recipient pair (enrolled machine ID, session ID). Titles, folders and board roots cannot identify a session.
 4. Dispatch the authorized operation once. Preserve any created target even if a later prompt fails. If the response is lost or the effect is unknown, inspect the operation or target before another mutation. Never automatically replay it.
 
 ## Observe the outcome

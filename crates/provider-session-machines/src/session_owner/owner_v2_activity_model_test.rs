@@ -43,11 +43,9 @@ impl ActivityReader {
         for fact in published_facts(effects) {
             match fact {
                 PublicationFact::Live(SessionPublication::Activated { .. }) => self.offline = None,
-                PublicationFact::Live(SessionPublication::Closed(_)) => {
-                    self.offline = Some(SessionState::Closed);
-                    self.running = false;
-                }
-                PublicationFact::Live(SessionPublication::Unloaded(_)) => {
+                PublicationFact::Live(
+                    SessionPublication::Closed(_) | SessionPublication::Unloaded(_),
+                ) => {
                     self.offline = Some(SessionState::Unloaded);
                     self.running = false;
                 }
@@ -104,9 +102,7 @@ impl ActivityReader {
         assert_eq!(snapshot.unattributed_running, unattributed_running);
         assert_eq!(snapshot.turn, turn);
         let expected_activity = match (&state, unattributed_running || turn != SessionTurn::Idle) {
-            (SessionState::Closed | SessionState::Unloaded, _) => {
-                ProviderSessionActivity::NotLoaded
-            }
+            (SessionState::Unloaded, _) => ProviderSessionActivity::NotLoaded,
             (_, true) => ProviderSessionActivity::Running,
             (_, false) => ProviderSessionActivity::Idle,
         };
@@ -180,6 +176,7 @@ fn v2_observed_activity_gating_and_stale_run_fencing() {
         "activity_interaction_resolved_syncs_running",
         "activity_interaction_resolved_syncs_idle",
         "activity_cleared_on_close",
+        "pending_questions_resolved_before_close",
         "activity_cleared_on_retire",
     ]);
     hegel::Hegel::new(|case| activity_history(&case, &mut reach))
@@ -202,25 +199,38 @@ fn activity_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
     reader.step(activity_observation(run, true));
     reader.assert_views(true, SessionTurn::Idle, SessionState::Running);
     let close_requested = case.draw(gs::booleans());
-    let state = if close_requested {
+    if close_requested {
+        let pending_count = case.draw(gs::integers::<u8>().max_value(4));
+        for index in 0..pending_count {
+            reader.step(stream(
+                run,
+                SessionEvent::InteractionRequested {
+                    interaction: question(serial + 10, index),
+                },
+            ));
+        }
+        assert_eq!(reader.pending.len(), usize::from(pending_count));
         let close = RunAttempt {
             generation: run,
             attempt: CloseAttempt(fixture_id(serial + 10)),
         };
-        reader.step(OwnerEvent::Command(SessionOwnerCommand::Close {
+        let effects = reader.step(OwnerEvent::Command(SessionOwnerCommand::Close {
             generation: run,
             attempt: close.attempt,
         }));
+        assert!(reader.pending.is_empty());
+        assert!(effects.contains(&OwnerEffect::Wire(SessionWireRequest::Close(close))));
+        if pending_count > 0 {
+            reach.mark("pending_questions_resolved_before_close");
+        }
         reader.step(OwnerEvent::Wire(SessionWireResult::Close {
             run: close,
             outcome: WireOutcome::Confirmed(()),
         }));
-        SessionState::Closed
     } else {
         reader.step(OwnerEvent::RunLost(run));
-        SessionState::Unloaded
-    };
-    reader.assert_views(false, SessionTurn::Idle, state);
+    }
+    reader.assert_views(false, SessionTurn::Idle, SessionState::Unloaded);
     reach.mark(if close_requested {
         "activity_cleared_on_close"
     } else {
@@ -468,4 +478,77 @@ fn stream(run: SessionGeneration, event: SessionEvent) -> OwnerEvent {
         expected_turn: None,
         event,
     }
+}
+
+#[test]
+fn close_from_requires_action_resolves_the_permission_and_question_before_teardown() {
+    use session_event_model::{
+        ApprovalChoice, ApprovalEffect, ApprovalRequest, ApprovalScope, OfferedOption,
+        OfferedOptionId, OfferedOptions, OptionsOrigin,
+    };
+
+    let (mut reader, generation) = ActivityReader::open(1);
+    let approval = PendingInteraction::Approval {
+        approver: Identity::Human {
+            human_id: "owner".to_owned().try_into().unwrap(),
+        },
+        request: Box::new(ApprovalRequest {
+            request_id: "permission".into(),
+            title: "Approve the action".into(),
+            description: None,
+            subject: None,
+            options_origin: OptionsOrigin::AgentOffered,
+            options: OfferedOptions::new(vec![OfferedOption {
+                option_id: OfferedOptionId::new("allow").unwrap(),
+                label: "Allow".into(),
+                choice: ApprovalChoice::new(ApprovalEffect::Allow, ApprovalScope::Once),
+            }])
+            .unwrap(),
+        }),
+    };
+    let pending = vec![approval, question(1, 0)];
+    for interaction in pending.iter().cloned() {
+        reader.step(stream(
+            generation,
+            SessionEvent::InteractionRequested { interaction },
+        ));
+    }
+    reader.assert_views(
+        false,
+        SessionTurn::Idle,
+        SessionState::RequiresAction {
+            pending: PendingInteractions::new(pending).unwrap(),
+        },
+    );
+
+    let run = RunAttempt {
+        generation,
+        attempt: CloseAttempt(fixture_id(2)),
+    };
+    let closing = reader.step(OwnerEvent::Command(SessionOwnerCommand::Close {
+        generation,
+        attempt: run.attempt,
+    }));
+    let resolved: Vec<_> = published_facts(&closing)
+        .filter_map(|fact| match fact {
+            PublicationFact::Stream {
+                run,
+                event: SessionEvent::InteractionResolved { request_id },
+            } if *run == generation => Some(request_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resolved, ["permission", "question-1-0"]);
+    assert!(reader.pending.is_empty());
+    assert!(closing.contains(&OwnerEffect::Wire(SessionWireRequest::Close(run))));
+
+    let finished = reader.step(OwnerEvent::Wire(SessionWireResult::Close {
+        run,
+        outcome: WireOutcome::Confirmed(()),
+    }));
+    assert!(
+        published_facts(&finished)
+            .any(|fact| { fact == &PublicationFact::Live(SessionPublication::Closed(generation)) })
+    );
+    reader.assert_views(false, SessionTurn::Idle, SessionState::Unloaded);
 }

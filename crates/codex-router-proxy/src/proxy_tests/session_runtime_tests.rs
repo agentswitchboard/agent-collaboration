@@ -108,6 +108,24 @@ fn assembled_http_runtime_reuses_live_session_affinity_and_persists_timestamp() 
             .any(|reservation_id| reservation_id == "startup-exact-cutoff"),
         "startup maintenance must preserve the exact-cutoff completed session"
     );
+    let assert_no_repeat_compaction = |completion: MaintenanceCompletion| {
+        assert_ne!(
+            (completion.route_band(), completion.maintenance_class()),
+            ("responses", "active_session_history_compaction"),
+            "startup already compacted responses in this period"
+        );
+    };
+    let wait_for_responses_refresh = || loop {
+        let completion = maintenance_completion_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("accepted connection should refresh the responses rollup");
+        assert_no_repeat_compaction(completion);
+        if completion.route_band() == "responses"
+            && completion.maintenance_class() == "active_session_rollup_refresh"
+        {
+            break;
+        }
+    };
     seed_completed_active_session(
         &database_path,
         alpha.account_id(),
@@ -127,12 +145,7 @@ fn assembled_http_runtime_reuses_live_session_affinity_and_persists_timestamp() 
     let first_request = upstream_receiver
         .recv()
         .expect("first upstream request should record");
-    wait_for_responses_history_compaction(&maintenance_completion_receiver);
-    assert_active_session_absent(
-        &observation_runtime,
-        &observation_state,
-        "first-accepted-expired",
-    );
+    wait_for_responses_refresh();
     seed_completed_active_session(
         &database_path,
         alpha.account_id(),
@@ -150,7 +163,7 @@ fn assembled_http_runtime_reuses_live_session_affinity_and_persists_timestamp() 
     let second_request = upstream_receiver
         .recv()
         .expect("second upstream request should record");
-    wait_for_responses_history_compaction(&maintenance_completion_receiver);
+    wait_for_responses_refresh();
     release_upstream_sender
         .send(())
         .expect("upstream responses should release");
@@ -178,14 +191,24 @@ fn assembled_http_runtime_reuses_live_session_affinity_and_persists_timestamp() 
         assert!(request.ends_with(expected_body));
     }
     assert!(!second_request.contains("http-beta-token"));
+    // The runtime has joined the actor, so no more completions can arrive.
+    for completion in maintenance_completion_receiver.try_iter() {
+        assert_no_repeat_compaction(completion);
+    }
+    let remaining =
+        observed_active_session_reservation_ids(&observation_runtime, &observation_state);
+    for reservation in ["first-accepted-expired", "accepted-expired"] {
+        assert_eq!(
+            remaining
+                .iter()
+                .filter(|id| id.as_str() == reservation)
+                .count(),
+            2,
+            "both events for {reservation} must remain until the next period"
+        );
+    }
     assert!(
-        !observed_active_session_reservation_ids(&observation_runtime, &observation_state)
-            .iter()
-            .any(|reservation_id| reservation_id == "accepted-expired"),
-        "accepted-connection maintenance must delete newly eligible completed sessions"
-    );
-    assert!(
-        observed_active_session_reservation_ids(&observation_runtime, &observation_state)
+        remaining
             .iter()
             .any(|reservation_id| reservation_id == "startup-exact-cutoff"),
         "accepted-connection maintenance must preserve exact-cutoff sessions"

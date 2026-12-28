@@ -28,7 +28,7 @@ fn call(name: &str, target: Value, body: Value) -> CentralCall {
 }
 
 #[test]
-fn the_work_entry_exposes_the_nine_mac_markers() {
+fn the_work_entry_exposes_the_mac_markers() {
     fn admitted<Marker: MacWorkRpc>() {}
 
     admitted::<RaiseApprovalRpc>();
@@ -38,6 +38,9 @@ fn the_work_entry_exposes_the_nine_mac_markers() {
     admitted::<DecideApprovalAsSessionRpc>();
     admitted::<PassOnApprovalForSessionRpc>();
     admitted::<RegisterFleetSessionRpc>();
+    admitted::<super::CloseSessionRpc>();
+    admitted::<super::ReopenSessionRpc>();
+    admitted::<super::ListClosedMachineSessionsRpc>();
     admitted::<EndFleetSessionRpc>();
     admitted::<EndedSessionsSinceRpc>();
 }
@@ -171,5 +174,47 @@ fn end_rejects_a_matching_envelope_that_names_another_session() {
             }))
             .unwrap();
         assert_eq!(EndFleetSessionRpc::take_work_reply(checked), Some(fitting));
+    }
+}
+
+#[test]
+fn saved_session_commands_bind_replies_to_the_requested_session_and_carrier() {
+    let target: OrganizationId = ORGANIZATION.to_owned().try_into().unwrap();
+    for name in ["closeSession", "reopenSession"] {
+        let request = json!({"target":{"kind":"centralId","sessionId":SESSION,"attachmentGeneration":1},"caller":{"kind":"routerOperator"}});
+        let (_, check) = MacWorkCall(call(name, json!(ORGANIZATION), request.clone()))
+            .prepare()
+            .unwrap();
+        let mut person = request;
+        person["caller"] = json!({"kind":"person","personId":SESSION});
+        assert!(
+            serde_json::from_value::<CentralCall>(
+                json!({"call":name,"envelope":{"target":ORGANIZATION,"body":person}})
+            )
+            .is_err()
+        );
+        let reply = |session: &str| {
+            let address = json!({"machineId":MACHINE,"sessionId":"worker"});
+            if name == "closeSession" {
+                super::CloseSessionRpc::reply(Envelope{target:target.clone(),body:serde_json::from_value(json!({
+                    "result":"closed","centralSessionId":session,"address":address,"closedAt":"2026-12-25T00:00:00.000Z"
+                })).unwrap()})
+            } else {
+                super::ReopenSessionRpc::reply(Envelope {
+                    target: target.clone(),
+                    body: serde_json::from_value(json!({
+                        "result":"reopened","centralSessionId":session,"address":address
+                    }))
+                    .unwrap(),
+                })
+            }
+        };
+        assert_eq!(
+            check.check(reply(OTHER_SESSION)).unwrap_err(),
+            MacReplyMismatch::InvalidForRequest
+        );
+        let checked = check.check(reply(SESSION)).unwrap();
+        assert!(checked.matches_machine(&MACHINE.parse().unwrap()));
+        assert!(!checked.matches_machine(&OTHER_SESSION.parse().unwrap()));
     }
 }

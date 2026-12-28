@@ -72,8 +72,14 @@ fn cut(connection: u64, expires_at: ClockInstant) -> PinnedCut {
         person_id: person(),
         address: address(),
         log_key: SessionLogKey::new("pins"),
-        history_id: history(),
-        as_of: 1,
+        position: crate::captured_position::CapturedPosition {
+            history_id: history(),
+            cut: switchboard_session_log::ItemCut {
+                event_number: 1,
+                last_item_place: 0,
+            },
+            waiting: Arc::from([]),
+        },
         fence: ReleaseFence {
             session: None,
             person_id: person(),
@@ -185,4 +191,21 @@ fn a_closed_connection_gives_up_its_pins() {
             .take(pin_id(10), cut(1, later), ClockInstant::ZERO, &limits)
             .is_ok()
     );
+}
+
+#[test]
+fn debugging_a_pin_never_discloses_queue_text_or_aliases() {
+    let mut pinned = cut(1, ClockInstant::ZERO);
+    pinned.position.waiting = Arc::from([switchboard_session_calls::WaitingPromptSummary {
+        request_id: "019f0000-0000-7000-8000-000000000101".parse().expect("id"),
+        order: std::num::NonZeroU32::MIN,
+        version: std::num::NonZeroU32::MIN,
+        state: switchboard_session_calls::WaitingPromptState::Queued,
+        preview: switchboard_session_payloads::BoundedText::whole("private text"),
+        display_alias: Some("private alias".into()),
+    }]);
+    for output in [format!("{:?}", pinned.position), format!("{pinned:#?}")] {
+        assert!(!output.contains("private text") && !output.contains("private alias"));
+        assert!(output.contains("waiting_count"));
+    }
 }

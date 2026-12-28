@@ -48,10 +48,12 @@ async fn device_login<Port: OrganizationSignInPort>(
     let Ok(Json(request)) = request else {
         return wrong_operation();
     };
-    match port.device_login(&request).await {
+    let result = port.device_login(&request).await;
+    let response = match result.answer {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+    };
+    attach_after_reply(response, &request.organization_id, result.after_reply)
 }
 async fn machine_token<Port: OrganizationSignInPort>(
     State(port): State<Arc<Port>>,
@@ -60,10 +62,12 @@ async fn machine_token<Port: OrganizationSignInPort>(
     let Ok(Json(request)) = request else {
         return wrong_operation();
     };
-    match port.machine_token(&request).await {
+    let result = port.machine_token(&request).await;
+    let response = match result.answer {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+    };
+    attach_after_reply(response, &request.organization_id, result.after_reply)
 }
 
 async fn provision<Port: OrganizationSignInPort>(
@@ -73,7 +77,8 @@ async fn provision<Port: OrganizationSignInPort>(
     let Ok(Json(request)) = request else {
         return wrong_operation();
     };
-    match port.provision(&request).await {
+    let result = port.provision(&request).await;
+    let response = match result.answer {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
         Err(failure) => {
             use fleet_contracts::ProvisionFailure;
@@ -87,7 +92,8 @@ async fn provision<Port: OrganizationSignInPort>(
             }
             .into_response()
         }
-    }
+    };
+    attach_after_reply(response, &request.organization_id, result.after_reply)
 }
 
 async fn statement_digest<Port: OrganizationSignInPort>(
@@ -97,7 +103,8 @@ async fn statement_digest<Port: OrganizationSignInPort>(
     let Ok(Json(request)) = request else {
         return wrong_operation();
     };
-    match port.digest(&request).await {
+    let result = port.digest(&request).await;
+    let response = match result.answer {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
         Err(failure) => {
             use fleet_contracts::DigestFailure;
@@ -108,7 +115,8 @@ async fn statement_digest<Port: OrganizationSignInPort>(
             }
             .into_response()
         }
-    }
+    };
+    attach_after_reply(response, &request.organization_id, result.after_reply)
 }
 
 async fn authorization_revision<Port: OrganizationSignInPort>(
@@ -118,10 +126,12 @@ async fn authorization_revision<Port: OrganizationSignInPort>(
     let Ok(Json(request)) = request else {
         return wrong_operation();
     };
-    match port.revision(&request).await {
+    let result = port.revision(&request).await;
+    let response = match result.answer {
         Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
         Err(failure) => failure_status(failure).into_response(),
-    }
+    };
+    attach_after_reply(response, request.organization_id(), result.after_reply)
 }
 
 /// Failure bodies are empty; only a 200 publishes a closed result.
@@ -147,4 +157,40 @@ fn wrong_operation() -> Response {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 enum ProvisioningRequestRefusal {
     WrongOperation,
+}
+
+type HttpAfterReply = (
+    fleet_identity_protocol::OrganizationId,
+    fleet_engine::AfterReply,
+);
+
+// HTTP extensions must be cloneable. Even if a response is cloned only one
+// writer can take the work, and no response bytes carry it.
+#[derive(Clone)]
+struct ReplyExtension(Arc<std::sync::Mutex<Option<HttpAfterReply>>>);
+
+pub(crate) fn attach_after_reply(
+    mut response: Response,
+    organization: &fleet_identity_protocol::OrganizationId,
+    after: Option<fleet_engine::AfterReply>,
+) -> Response {
+    if let Some(after) = after {
+        response
+            .extensions_mut()
+            .insert(ReplyExtension(Arc::new(std::sync::Mutex::new(Some((
+                organization.clone(),
+                after,
+            ))))));
+    }
+    response
+}
+
+pub fn take_http_after_reply(response: &mut Response) -> Option<HttpAfterReply> {
+    response
+        .extensions_mut()
+        .remove::<ReplyExtension>()?
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
 }

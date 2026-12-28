@@ -16,9 +16,9 @@ async fn live_capped_schedule_queues_each_occurrence_once() {
     let start = now(&fixture);
     set_now(&fixture, at(start, 0, 1, 0));
     let first_mark = at(start, 5, 0, 0);
-    let first_tail = at(start, 5, 30, 0);
+    let first_tail = first_mark;
     let second_mark = at(start, 10, 0, 0);
-    let second_tail = at(start, 10, 30, 0);
+    let second_tail = second_mark;
     let third_mark = at(start, 15, 0, 0);
 
     let mut automation_ids = Vec::new();
@@ -52,7 +52,7 @@ async fn live_capped_schedule_queues_each_occurrence_once() {
     }
     let tail = automation_ids.iter().max().unwrap();
 
-    for (alarm, total, through, next_due, tail_messages) in [
+    let checks = [
         (first_mark, 250, SqlValue::Null, first_mark, vec![]),
         (
             first_tail,
@@ -75,10 +75,15 @@ async fn live_capped_schedule_queues_each_occurrence_once() {
             third_mark,
             vec![vec![stamp(first_tail)], vec![stamp(second_tail)]],
         ),
-    ] {
-        assert_eq!(alarm_ms(&runtime).await, ms(alarm));
-        set_now(&fixture, alarm);
-        assert!(runtime.dispatch_due_alarm().await.unwrap().is_some());
+    ];
+    for (index, alarm) in [first_mark, second_mark].into_iter().enumerate() {
+        let drive = async {
+            assert_eq!(alarm_ms(&runtime).await, ms(alarm));
+            set_now(&fixture, alarm);
+            assert!(runtime.dispatch_due_alarm().await.unwrap().is_some());
+        };
+        super::engine_event_support::observe_passes(&runtime,2,drive,async |pass| {
+            let (_,total,through,next_due,tail_messages) = checks[2*index + pass-1].clone();
         assert_eq!(
             count(
                 &runtime,
@@ -107,6 +112,7 @@ async fn live_capped_schedule_queues_each_occurrence_once() {
             .await
             .unwrap();
         assert_eq!(messages.rows, tail_messages);
+        }).await;
     }
     assert_eq!(alarm_ms(&runtime).await, ms(third_mark));
     fixture.host.close().await;

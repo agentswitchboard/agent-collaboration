@@ -78,6 +78,7 @@ async fn native_receipt_composition_without_alarms_reports_no_such_message() {
         runtime
             .apply_delivery_receipts(&attachment, &[])
             .await
+            .answer
             .unwrap(),
         collaboration_central_core::MailReceiptBatchSettlement::Settled(Vec::new())
     );

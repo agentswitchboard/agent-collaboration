@@ -49,19 +49,19 @@ fn multi_choice_field(minimum: u8, maximum: u8) -> Value {
 #[test]
 fn provider_projections_accept_only_bounded_local_ordinals() {
     assert!(OfferedOptionId::new(1).is_ok());
-    assert!(OfferedOptionId::new(16).is_ok());
+    assert!(OfferedOptionId::new(u8::MAX).is_ok());
     assert!(OfferedOptionId::new(0).is_err());
-    assert!(OfferedOptionId::new(17).is_err());
     assert!(QuestionFieldId::new(1).is_ok());
-    assert!(QuestionFieldId::new(32).is_ok());
+    assert!(QuestionFieldId::new(u8::MAX).is_ok());
     assert!(QuestionFieldId::new(0).is_err());
-    assert!(QuestionFieldId::new(33).is_err());
 
+    // Legacy `providerApproval` keeps its 0.1.257 `1..=16` option ordinal cap.
     for invalid in [
         json!("native-option"),
         json!("x".repeat(100_000)),
         json!(0),
         json!(17),
+        json!(256),
     ] {
         let mut specimen = provider_raise();
         specimen["offer"]["options"][0]["id"] = invalid.clone();
@@ -71,7 +71,7 @@ fn provider_projections_accept_only_bounded_local_ordinals() {
         json!("native-field"),
         json!("x".repeat(100_000)),
         json!(0),
-        json!(33),
+        json!(256),
     ] {
         let mut specimen = single_choice_question(json!({"optionId":1,"label":"Canada"}));
         specimen["fields"][0]["fieldId"] = invalid;

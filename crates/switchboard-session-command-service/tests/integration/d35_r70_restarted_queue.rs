@@ -1,7 +1,7 @@
 //! D35 with R70: a prompt queued in an earlier Router run keeps the authority it was admitted
 //! under in its receipt. After the restart, resume and send-now check that authority against
 //! the feed session ready now before anything reaches the agent: a sender who may still drive
-//! is delivered, a sender revoked or whose ticket expired is refused and never delivered, and
+//! is delivered, even after ticket expiry. Changed or withdrawn rights hold the queue, and
 //! while Central cannot be asked the queue pauses and nothing is sent.
 
 use switchboard_session_calls::{
@@ -75,7 +75,10 @@ async fn restart_after_turn(rig: Rig) -> Rig {
     rig.agent
         .end_turn()
         .expect("the turn ended while the Router was down");
-    rig.gate.authority_ready(restarted_feed_epoch());
+    crate::support::authority_feed::sync(
+        &rig.feed,
+        crate::support::authority_feed::snapshot(restarted_feed_epoch()),
+    );
     rig
 }
 
@@ -114,12 +117,20 @@ async fn after_a_restart_send_now_and_resume_deliver_prompts_whose_sender_may_st
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("restarted-valid", Some(&shared)).await;
-    let before = ticketed_driver(person(1), &shared, fixture_feed_epoch(), u64::MAX);
+    let before = ticketed_driver(
+        person(1),
+        &shared,
+        fixture_feed_epoch(),
+        rig.now_ms() + 60_000,
+    );
     rig.agent.begin_turn(turn("turn-running"));
     let first = queue_from(&rig, &before, &session, "first").await;
     let second = queue_from(&rig, &before, &session, "second").await;
 
     let rig = restart_after_turn(rig).await;
+    rig.clock
+        .advance(std::time::Duration::from_secs(3600))
+        .expect("hour");
     let after = ticketed_driver(person(1), &shared, restarted_feed_epoch(), u64::MAX);
     let first_version = entry_version(&rig, &session, &first).await;
     let released = rig
@@ -182,7 +193,7 @@ async fn after_a_restart_send_now_and_resume_deliver_prompts_whose_sender_may_st
 }
 
 #[tokio::test]
-async fn after_a_restart_resume_refuses_a_prompt_whose_sender_was_revoked_and_runs_the_next() {
+async fn after_a_restart_another_person_resuming_cannot_renew_a_changed_sender() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("restarted-revoked", Some(&shared)).await;
@@ -212,21 +223,20 @@ async fn after_a_restart_resume_refuses_a_prompt_whose_sender_was_revoked_and_ru
     .await;
 
     assert_eq!(rig.agent.prompt_calls_for(&revoked), 0, "never delivered");
-    assert_eq!(
-        refusal_of(&rig, &session, &revoked).await,
-        Some(CommandRefusalCode::PermissionWithdrawn)
+    assert_eq!(refusal_of(&rig, &session, &revoked).await, None);
+    assert_eq!(rig.agent.prompt_calls_for(&kept), 0);
+    let parked = rig.waiting(&session).await;
+    assert_eq!(parked.len(), 2);
+    assert!(
+        parked
+            .iter()
+            .all(|entry| entry.state == WaitingState::Paused)
     );
-    assert_eq!(
-        rig.agent.prompt_calls_for(&kept),
-        1,
-        "the next waiting prompt runs"
-    );
-    assert!(rig.waiting(&session).await.is_empty());
     assert_eq!(rig.waiting(&session).await, rig.rebuilt(&session).await);
 }
 
 #[tokio::test]
-async fn after_a_restart_send_now_refuses_a_prompt_whose_senders_ticket_expired() {
+async fn after_a_restart_send_now_delivers_a_prompt_whose_senders_ticket_expired() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("restarted-expired", Some(&shared)).await;
@@ -263,11 +273,8 @@ async fn after_a_restart_send_now_refuses_a_prompt_whose_senders_ticket_expired(
         ),
         "{released:?}"
     );
-    assert_eq!(rig.agent.prompt_calls_for(&expiring), 0, "never delivered");
-    assert_eq!(
-        refusal_of(&rig, &session, &expiring).await,
-        Some(CommandRefusalCode::PermissionWithdrawn)
-    );
+    assert_eq!(rig.agent.prompt_calls_for(&expiring), 1);
+    assert_eq!(refusal_of(&rig, &session, &expiring).await, None);
     assert!(rig.waiting(&session).await.is_empty());
 }
 
@@ -295,7 +302,10 @@ async fn after_a_restart_a_prompt_pauses_while_central_cannot_be_asked_and_runs_
     rig.end_turn(&session).await;
     let while_unreachable = rig.waiting(&session).await;
     let second_calls_while_unreachable = rig.agent.prompt_calls_for(&second);
-    rig.gate.authority_ready(restarted_feed_epoch());
+    crate::support::authority_feed::sync(
+        &rig.feed,
+        crate::support::authority_feed::snapshot(restarted_feed_epoch()),
+    );
     rig.ending(
         &after,
         rig.command(&session, &rig.new_request_id(), CommandAction::ResumeQueue),

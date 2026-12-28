@@ -30,6 +30,7 @@ use crate::native_permission_echo;
 use conversation_operation_recorder::AcceptingConversationRecorder;
 use native_permission_echo::applied_router_sandbox;
 
+mod attached_error;
 mod pending_approval;
 
 const TEST_SCRATCH: &str =

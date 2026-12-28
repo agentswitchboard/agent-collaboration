@@ -374,7 +374,7 @@ async fn leave_removes_only_the_cancelled_notice_projection_and_rehomes_the_part
                 }))
             })
             .unwrap();
-        statements.extend(insert);
+        statements.extend(insert.into_batch().statements);
     }
     assert!(matches!(
         store

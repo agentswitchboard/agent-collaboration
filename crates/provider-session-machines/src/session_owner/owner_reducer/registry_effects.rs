@@ -4,7 +4,7 @@ use crate::session_lifecycle_machine::{LoadAttempt, SessionLifecycle, next_gener
 use crate::session_owner::owner_ports::CreateWireBudget;
 use crate::session_owner::{
     CreateOutcome, CreateProgress, EffectInProgress, OwnerDeadline, OwnerEffect, PendingCreate,
-    RemoteEffect, RestoreFailure, RestoreResult, RunAttempt, SessionOwnerEffect,
+    RemoteEffect, RestoreFailure, RestoreResult, RouteRetirement, RunAttempt, SessionOwnerEffect,
     SessionOwnerRefusal, SessionPublication, SessionWireRequest,
 };
 use crate::{SessionGeneration, session_cell_machine::SessionCellEvent};
@@ -237,14 +237,18 @@ impl OwnerTransition {
         } else if let Some((run, _)) = self.closing() {
             self.close_deadline(run)?;
         } else if let SessionLifecycle::Live { generation } = self.next.lifecycle() {
-            self.run_lost(generation)?;
+            self.run_lost(generation, RouteRetirement::ConnectionLost)?;
         }
         self.next.ports.authorizations.clear();
         self.next.ports.restore_setting_fences.clear();
         Ok(())
     }
 
-    pub(super) fn run_lost(&mut self, generation: SessionGeneration) -> OwnerResult {
+    pub(super) fn run_lost(
+        &mut self,
+        generation: SessionGeneration,
+        cause: RouteRetirement,
+    ) -> OwnerResult {
         if self.next.lifecycle() != (SessionLifecycle::Live { generation }) {
             return Err(OwnerRejection::IgnoredLate);
         }
@@ -252,7 +256,7 @@ impl OwnerTransition {
         let effects = self.cell_move(SessionCellEvent::ActorExited { generation })?;
         self.tag_waiting_inputs(generation, super::super::RevokeReason::QueueConnectionLost);
         self.apply_entry_effects(effects)?;
-        self.retire_generation(generation)?;
+        self.retire_generation(generation, cause)?;
         self.release(SessionOwnerEffect::Publish(SessionPublication::Unloaded(
             generation,
         )));

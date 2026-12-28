@@ -52,7 +52,7 @@ use workspace_ids::MachineId;
 
 /// Admits a reported session only when this Mac's provider store holds it.
 struct ProviderStoreSessions {
-    endpoint: EndpointRef,
+    endpoints: Vec<EndpointRef>,
     store: Arc<Mutex<ProviderOperationStore>>,
 }
 
@@ -65,15 +65,19 @@ impl MessageSessionDirectory for ProviderStoreSessions {
             let Ok(local) = SessionId::try_from(session_id.as_str().to_owned()) else {
                 return MessageSessionPresence::UnknownSession;
             };
-            let target = SessionRef {
-                endpoint: self.endpoint.clone(),
-                session_id: local,
-            };
-            match self.store.lock().await.session_record(&target).await {
-                Ok(Some(_)) => MessageSessionPresence::KnownOnce,
-                Ok(None) => MessageSessionPresence::UnknownSession,
-                Err(_) => MessageSessionPresence::CouldNotTell,
+            let mut store = self.store.lock().await;
+            for endpoint in &self.endpoints {
+                let target = SessionRef {
+                    endpoint: endpoint.clone(),
+                    session_id: local.clone(),
+                };
+                match store.session_record(&target).await {
+                    Ok(Some(_)) => return MessageSessionPresence::KnownOnce,
+                    Ok(None) => {}
+                    Err(_) => return MessageSessionPresence::CouldNotTell,
+                }
             }
+            MessageSessionPresence::UnknownSession
         })
     }
 }
@@ -107,13 +111,13 @@ pub(super) fn approval_operations(
     mac: &RunningFixtureMac,
     supervisor: &ExternalProviderSupervisor,
     machine_id: MachineId,
-    endpoint: EndpointRef,
+    endpoints: Vec<EndpointRef>,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
 ) -> (ApprovalOperations, Arc<CountedProofs>) {
     let admission = Arc::new(V0MessageAdmission::new(
         machine_id.as_str().parse().unwrap(),
-        Arc::new(ProviderStoreSessions { endpoint, store }),
+        Arc::new(ProviderStoreSessions { endpoints, store }),
     ));
     let proofs = Arc::new(CountedProofs {
         proofs: supervisor.session_proof_for_test(),
@@ -134,6 +138,7 @@ pub(super) fn approval_operations(
 /// it are the real ones, and so is the Host port behind it. Open unless a case closes it.
 pub(in super::super) struct NoticeHold {
     closed: watch::Sender<bool>,
+    release_one: tokio::sync::Notify,
     arrived: watch::Sender<usize>,
     /// Every request the Host port was asked to deliver, in arrival order.
     asked: std::sync::Mutex<Vec<ApprovalRequestId>>,
@@ -145,6 +150,7 @@ impl NoticeHold {
     fn open() -> Arc<Self> {
         Arc::new(Self {
             closed: watch::channel(false).0,
+            release_one: tokio::sync::Notify::new(),
             arrived: watch::channel(0).0,
             asked: std::sync::Mutex::default(),
             answered: std::sync::Mutex::default(),
@@ -176,6 +182,10 @@ impl NoticeHold {
 
     pub(in super::super) fn release(&self) {
         self.closed.send_replace(false);
+    }
+
+    pub(in super::super) fn release_one(&self) {
+        self.release_one.notify_one();
     }
 
     /// How many notices in all have reached the port.
@@ -212,7 +222,11 @@ impl ApprovalNoticeDeliveryPort for HeldNoticePort {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(request_id.clone());
             hold.arrived.send_modify(|arrived| *arrived += 1);
-            let _ = hold.closed.subscribe().wait_for(|closed| !closed).await;
+            let mut closed = hold.closed.subscribe();
+            tokio::select! {
+                _ = closed.wait_for(|closed| !closed) => {}
+                () = hold.release_one.notified() => {}
+            }
             let answered = host.deliver_notice(session, request_id.clone()).await;
             hold.answered
                 .lock()
@@ -292,13 +306,15 @@ impl NoticePause {
 }
 
 /// The Host notice port's pause points: after a notice resolved a busy run and before it is
-/// kept, after the watcher took a batch and before its prompt is submitted, and after that
-/// submission ended and before its settlement. Every settlement a real submission produced is
-/// recorded with its batch.
+/// kept, after the watcher took a batch and before its prompt is submitted, after that
+/// submission ended and before its settlement, before a wake load attempt, and before a wake
+/// handoff. Every settlement a real submission produced is recorded with its batch.
 pub(in super::super) struct NoticePauses {
     pub(in super::super) before_retain: NoticePause,
     pub(in super::super) before_drain_submits: NoticePause,
     pub(in super::super) before_drain_settles: NoticePause,
+    pub(in super::super) before_wake_load: NoticePause,
+    pub(in super::super) before_wake_handoff: NoticePause,
     settlements: std::sync::Mutex<Vec<(Vec<ApprovalRequestId>, DrainSettlement)>>,
 }
 
@@ -308,6 +324,8 @@ impl NoticePauses {
             before_retain: NoticePause::open(),
             before_drain_submits: NoticePause::open(),
             before_drain_settles: NoticePause::open(),
+            before_wake_load: NoticePause::open(),
+            before_wake_handoff: NoticePause::open(),
             settlements: std::sync::Mutex::default(),
         })
     }
@@ -372,6 +390,121 @@ impl codex_router_host::NoticeDeliveryPauses for NoticePauses {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((batch.to_vec(), settlement));
         self.before_drain_settles.pass(batch.to_vec())
+    }
+
+    fn before_wake_load(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        self.before_wake_load.pass(Vec::new())
+    }
+
+    fn before_wake_handoff(
+        &self,
+        _session: &CentralSessionId,
+        _attempt: u32,
+    ) -> BoxFuture<'static, ()> {
+        self.before_wake_handoff.pass(Vec::new())
+    }
+}
+
+/// Case-controlled `LiveSessionOwnershipCheck` for the joined stack (defaults to `NotLive`).
+pub(in super::super) struct SwitchableOwnership {
+    state: std::sync::Mutex<codex_router_host::LiveSessionOwnership>,
+    checks: watch::Sender<usize>,
+    pause: NoticePause,
+}
+
+impl SwitchableOwnership {
+    pub(super) fn not_live() -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new(codex_router_host::LiveSessionOwnership::NotLive),
+            checks: watch::channel(0).0,
+            pause: NoticePause::open(),
+        })
+    }
+
+    pub(in super::super) fn set(&self, state: codex_router_host::LiveSessionOwnership) {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+
+    pub(in super::super) fn hold_next(&self) {
+        self.pause.hold_next();
+    }
+
+    pub(in super::super) async fn until_held(&self) {
+        let _ = self.pause.until_held().await;
+    }
+
+    pub(in super::super) fn release(&self) {
+        self.pause.release();
+    }
+
+    pub(in super::super) async fn wait_checks(&self, expected: usize) {
+        let _ = self
+            .checks
+            .subscribe()
+            .wait_for(|count| *count >= expected)
+            .await;
+    }
+}
+
+impl codex_router_host::LiveSessionOwnershipCheck for SwitchableOwnership {
+    fn check<'a>(
+        &'a self,
+        _target: &'a SessionRef,
+    ) -> collaboration_contracts::DeliveryFuture<'a, codex_router_host::LiveSessionOwnership> {
+        let state = *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.checks.send_modify(|count| *count += 1);
+        let pause = self.pause.pass(Vec::new());
+        Box::pin(async move {
+            pause.await;
+            Ok(state)
+        })
+    }
+}
+
+/// Real `ClaudePeerMessageWriter` that records prompts delivered through the real
+/// `ClaudeCodeSessionRegistry` + `ClaudePeerTerminals` stack.
+pub(in super::super) struct RecordingClaudePeerWriter {
+    received: std::sync::Mutex<Vec<String>>,
+}
+
+impl RecordingClaudePeerWriter {
+    pub(in super::super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            received: std::sync::Mutex::default(),
+        })
+    }
+
+    pub(in super::super) fn received_prompts(&self) -> Vec<String> {
+        self.received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl codex_router_host::ClaudePeerMessageWriter for RecordingClaudePeerWriter {
+    fn write_user_message<'call>(
+        &'call self,
+        _peer: &'call claude_code_peer_messaging::PeerSessionRecord,
+        message: &'call str,
+    ) -> codex_router_host::PeerWriteFuture<'call> {
+        self.received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(message.to_owned());
+        Box::pin(std::future::ready(
+            claude_code_peer_messaging::PeerSocketWriteOutcome::Written,
+        ))
     }
 }
 

@@ -7,8 +7,8 @@ use approval_request_protocol::{
 };
 use router_clock::{ManualClock, RuntimeClock as _};
 use switchboard_approval_custody::{
-    ClockApprovalIdMint, LinkAttemptDisposition, LinkCallAnswer, MAX_OUTSTANDING_WAITS,
-    RunGateEvent,
+    ApprovalCustodyLinkCallbacks as _, ClockApprovalIdMint, LinkAttemptDisposition, LinkCallAnswer,
+    MAX_OUTSTANDING_WAITS, RunGateEvent,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort as _, LocalApprovalRefusal, MacWaitCause, ReplyKind,
@@ -229,18 +229,19 @@ fn held_while_not_ready_has_no_local_timeout_and_receipt_is_never_resent() {
     let first = link.raises()[0].clone();
     assert_eq!(first.call.link, link1);
 
-    // First attempt dropped (NotReached) while link1 is still Ready -> MUST NOT retry on link1!
+    // No immediate replay. A replacement link supersedes the scheduled retry.
+    *link.now.lock().unwrap() = clock.monotonic_now();
     service.on_attempt_settled(
         &wait_id,
         first.call.clone(),
         LinkAttemptDisposition::NotReached,
     );
-    assert_eq!(
-        link.raises().len(),
-        1,
-        "unanswered Raise must wait for reconnect rather than retrying on the same connection"
-    );
+    assert_eq!(link.raises().len(), 1, "no immediate retry");
 
+    assert_eq!(
+        service.next_retry_deadline(),
+        Some(clock.monotonic_now().after(Duration::from_secs(5)))
+    );
     // Reconnect on link2 -> Raise retries on link2 with a new call number and the exact same body.
     service.on_run_gate_event(RunGateEvent::ConnectionLost { link: link1 });
     let link2 = make_ready(2, 2);
@@ -250,10 +251,15 @@ fn held_while_not_ready_has_no_local_timeout_and_receipt_is_never_resent() {
     assert_ne!(second.call.attempt, first.call.attempt);
     assert_eq!(second.request, first.request);
 
-    // AnswerLost while link2 is still Ready -> also waits for reconnect rather than retrying on link2!
+    assert_eq!(service.next_retry_deadline(), None);
+    // A lost answer also schedules a retry without a spin.
     service.on_attempt_settled(&wait_id, second.call, LinkAttemptDisposition::AnswerLost);
     assert_eq!(link.raises().len(), 2);
 
+    assert_eq!(
+        service.next_retry_deadline(),
+        Some(clock.monotonic_now().after(Duration::from_secs(5)))
+    );
     // Reconnect on link3 -> retries on link3, receives receipt, and never resends after link4.
     service.on_run_gate_event(RunGateEvent::ConnectionLost { link: link2 });
     let link3 = make_ready(3, 3);
@@ -271,6 +277,8 @@ fn held_while_not_ready_has_no_local_timeout_and_receipt_is_never_resent() {
     );
     service.on_run_gate_event(RunGateEvent::ConnectionLost { link: link3 });
     let _link4 = make_ready(4, 4);
+    service.accepted_renewal(&4);
+    assert_eq!(service.next_retry_deadline(), None);
     assert_eq!(
         link.raises().len(),
         3,
@@ -422,7 +430,7 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
     );
     assert_eq!(rig.service.outstanding_count(), MAX_OUTSTANDING_WAITS - 1);
 
-    // Wait 1 with an earlier AnswerLost waits for reconnect, then retries and gets TooManyOutstanding,
+    // Wait 1 with an earlier AnswerLost retries after five seconds and gets TooManyOutstanding,
     // owing HolderRefusedLocally stop and keeping its place until Central answers the stop.
     let second_raise = rig.link.raises()[1].clone();
     rig.service.on_attempt_settled(
@@ -433,17 +441,13 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
     assert_eq!(
         rig.link.raises().len(),
         MAX_OUTSTANDING_WAITS,
-        "AnswerLost on link1 must wait for reconnect before retrying Raise"
+        "AnswerLost does not trigger an immediate retry"
     );
-    rig.service
-        .on_run_gate_event(RunGateEvent::ConnectionLost { link: link1 });
-    let link2 = rig.make_ready(2);
-    let retry_second = rig
-        .link
-        .raises()
-        .into_iter()
-        .find(|sent| sent.waiting_request == waits[1] && sent.call.link == link2)
-        .expect("retry raise on link2");
+    *rig.link.now.lock().unwrap() = rig.service.next_retry_deadline().unwrap();
+    rig.service.pump_due_calls();
+    let retry_second = rig.link.raises().last().unwrap().clone();
+    assert_eq!(retry_second.call.link, link1);
+    assert_eq!(retry_second.request, second_raise.request);
     assert_eq!(retry_second.waiting_request, waits[1]);
     rig.service.on_attempt_settled(
         &waits[1],
@@ -482,3 +486,6 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
     );
     let _ = rig.harness.take_submissions();
 }
+
+#[path = "approval_retry_test.rs"]
+mod approval_retry_test;

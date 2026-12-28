@@ -17,14 +17,27 @@ fn custody_graph(edge: Value, name: &str, resolved_kind: Option<Option<&str>>) -
     let resolved = resolved_kind.map_or_else(Vec::new, |kind| {
         vec![json!({"pkg": name, "dep_kinds": [{"kind": kind}]})]
     });
+    let mut packages = vec![json!({
+        "id": CUSTODY,
+        "name": CUSTODY,
+        "manifest_path": format!("/work/{CUSTODY}/Cargo.toml"),
+        "dependencies": [edge],
+    })];
+    let mut workspace_members = vec![CUSTODY];
+    if name != CUSTODY {
+        packages.push(json!({
+            "id": name,
+            "name": name,
+            "manifest_path": format!("/work/{name}/Cargo.toml"),
+        }));
+        workspace_members.push(name);
+    }
     serde_json::from_value(json!({
-        "packages": [
-            {"id": CUSTODY, "name": CUSTODY, "manifest_path": format!("/work/{CUSTODY}/Cargo.toml"), "dependencies": [edge]},
-            {"id": name, "name": name, "manifest_path": format!("/work/{name}/Cargo.toml")},
-        ],
-        "workspace_members": [CUSTODY, name],
+        "packages": packages,
+        "workspace_members": workspace_members,
         "resolve": {"nodes": [{"id": CUSTODY, "deps": resolved}]},
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -126,4 +139,125 @@ fn custody_effective_features_and_reachable_upper_layers_are_guarded() {
             .to_string()
             .contains("feature column")
     );
+}
+
+#[test]
+fn custody_self_edge_is_dev_only_with_exact_test_support_feature() {
+    let allowed = custody_graph(
+        workspace_edge(CUSTODY, Some("dev"), &["test-support"]),
+        CUSTODY,
+        Some(Some("dev")),
+    );
+    assert!(check_declared(&allowed).is_ok());
+    assert!(check_resolved(&allowed).is_ok());
+
+    for (kind, label) in [(None, "Normal"), (Some("build"), "Build")] {
+        let forbidden = custody_graph(
+            workspace_edge(CUSTODY, kind, &["test-support"]),
+            CUSTODY,
+            Some(kind),
+        );
+        assert!(
+            check_declared(&forbidden)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("forbidden declared {label} custody edge"))
+        );
+        assert!(
+            check_resolved(&forbidden)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("forbidden resolved {label} custody edge"))
+        );
+    }
+
+    for features in [&[][..], &["other"][..], &["test-support", "other"][..]] {
+        let bad_features = custody_graph(
+            workspace_edge(CUSTODY, Some("dev"), features),
+            CUSTODY,
+            Some(Some("dev")),
+        );
+        assert!(
+            check_declared(&bad_features)
+                .unwrap_err()
+                .to_string()
+                .contains("forbidden declared Dev custody features")
+        );
+    }
+}
+
+#[test]
+fn custody_own_test_support_is_refused_in_runtime_and_product_consumers_but_accepted_in_tests() {
+    let self_feature = format!("{CUSTODY} v0.1.0\ttest-support\t\n");
+    assert!(
+        check_tree(&self_feature, CustodyBuildView::Runtime)
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("{CUSTODY}/test-support"))
+    );
+    assert!(check_tree(&self_feature, CustodyBuildView::AllCustodyFeatures).is_ok());
+    assert!(check_tree(&self_feature, CustodyBuildView::Tests).is_ok());
+
+    let clock_under_all =
+        format!("{CUSTODY} v0.1.0\ttest-support\t\nrouter-clock v0.1.0\ttest-support\t\n");
+    assert!(
+        check_tree(&clock_under_all, CustodyBuildView::AllCustodyFeatures)
+            .unwrap_err()
+            .to_string()
+            .contains("router-clock/test-support")
+    );
+
+    let product_consumer =
+        |kind: Option<&str>, features: &[&str], forwarded: Option<&str>| -> CargoMetadata {
+            let consumer_features =
+                forwarded.map_or_else(|| json!({}), |entry| json!({"extra": [entry]}));
+            serde_json::from_value(json!({
+                "packages": [
+                    {
+                        "id": CUSTODY,
+                        "name": CUSTODY,
+                        "manifest_path": format!("/work/{CUSTODY}/Cargo.toml"),
+                        "dependencies": [],
+                    },
+                    {
+                        "id": "codex-router-host",
+                        "name": "codex-router-host",
+                        "manifest_path": "/work/codex-router-host/Cargo.toml",
+                        "features": consumer_features,
+                        "dependencies": [workspace_edge(CUSTODY, kind, features)],
+                    },
+                ],
+                "workspace_members": [CUSTODY, "codex-router-host"],
+                "resolve": {"nodes": [{"id": CUSTODY, "deps": []}]},
+            }))
+            .unwrap()
+        };
+
+    for (kind, label) in [(None, "Normal"), (Some("build"), "Build")] {
+        let direct = product_consumer(kind, &["test-support"], None);
+        assert!(
+            check_declared(&direct)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!(
+                    "forbidden {label} product edge enabling {CUSTODY}/test-support"
+                ))
+        );
+        let forwarded = product_consumer(
+            kind,
+            &[],
+            Some("alias-is-not-a-separate-permission?/test-support"),
+        );
+        assert!(
+            check_declared(&forwarded)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!(
+                    "forbidden {label} product edge enabling {CUSTODY}/test-support"
+                ))
+        );
+    }
+
+    let dev_consumer = product_consumer(Some("dev"), &["test-support"], None);
+    assert!(check_declared(&dev_consumer).is_ok());
 }

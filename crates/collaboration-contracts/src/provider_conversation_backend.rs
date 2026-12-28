@@ -32,6 +32,14 @@ pub type ProviderSessionInspectFuture<'a> = Pin<
 /// implementations retain ownership of admitted provider operations.
 pub trait ProviderConversationBackend: Send + Sync {
     fn binding(&self, endpoint: &EndpointRef) -> Option<ProviderBindingIdentity>;
+    /// Resolved without waking an agent. An advertised endpoint alone cannot
+    /// attest that a session still has a live generation.
+    fn live_binding(
+        &self,
+        target: &collaboration_protocol::SessionRef,
+    ) -> Option<ProviderBindingIdentity> {
+        self.binding(&target.endpoint)
+    }
     fn inspect_session(
         &self,
         request: ProviderSessionInspectRequest,
@@ -147,6 +155,10 @@ pub trait ProviderConversationBackend: Send + Sync {
     fn close(
         &self,
         request: ConversationCloseRequest,
+    ) -> ProviderConversationFuture<'_, ConversationOperationSubmission>;
+    fn reopen(
+        &self,
+        request: collaboration_protocol::ConversationReopenRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission>;
     fn prompt(
         &self,

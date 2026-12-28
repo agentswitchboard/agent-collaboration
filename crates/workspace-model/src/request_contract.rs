@@ -379,6 +379,7 @@ impl From<ActorIdentity> for ActorView {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceReply {
     pub result: WorkspaceResult,
+    /// An id used in `result` with no entry here could not be named in this reply. It may still exist.
     pub actors: Vec<ActorView>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

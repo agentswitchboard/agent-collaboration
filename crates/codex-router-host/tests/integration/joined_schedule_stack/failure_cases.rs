@@ -10,7 +10,7 @@ use switchboard_coordination_ports::schedule_tools::{
     StartAttempt, StartFailureReason, ThreadOwnership, TimingRule,
 };
 
-use super::{INITIAL_INSTRUCTION, JoinedScheduleStack, PERIOD, await_run_state, next_grid_mark};
+use super::{INITIAL_INSTRUCTION, JoinedScheduleStack, PERIOD, next_grid_mark, run_in_state};
 
 #[tokio::test]
 async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
@@ -28,11 +28,11 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
         .await;
     let offer = stack.start_run(due, schedule.schedule_id()).await;
     let accepted_at = stack.clock.utc_now();
-    offer
-        .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
+    stack
+        .report_until_applying(&offer, ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
     let (running, _) =
-        await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
+        run_in_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
     assert_eq!(running.state(), ScheduleRunStateKind::Running);
     assert_eq!(running.started_at(), Some(accepted_at));
 
@@ -40,13 +40,16 @@ async fn failed_report_keeps_the_exact_public_summary_and_frozen_instruction() {
         RunFailureSummary::try_from("The job ended without a result.".to_owned()).unwrap();
     stack.clock.advance(Duration::from_secs(3)).unwrap();
     let finished_at = stack.clock.utc_now();
-    offer
-        .report(ScheduleRunOutcome::TurnFailed {
-            summary: summary.clone(),
-        })
+    stack
+        .report_until_applying(
+            &offer,
+            ScheduleRunOutcome::TurnFailed {
+                summary: summary.clone(),
+            },
+        )
         .await;
     let (failed, frozen) =
-        await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Failed).await;
+        run_in_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Failed).await;
     assert_eq!(failed.state(), ScheduleRunStateKind::Failed);
     assert_eq!(failed.failure_summary(), Some(&summary));
     assert_eq!(failed.due_at(), due);
@@ -74,11 +77,11 @@ async fn overlapping_firing_is_missed_and_timeout_releases_the_mac_observer() {
     let id = schedule.schedule_id();
     let offer = stack.start_run(due, id).await;
     let accepted_at = stack.clock.utc_now();
-    offer
-        .report(ScheduleRunOutcome::TurnAccepted { accepted_at })
+    stack
+        .report_until_applying(&offer, ScheduleRunOutcome::TurnAccepted { accepted_at })
         .await;
 
-    await_run_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
+    run_in_state(&stack, &offer.start.run_id, ScheduleRunStateKind::Running).await;
     let overlap_due = due + PERIOD;
     stack.drive_without_start(overlap_due).await;
     let rows = stack.runs(id).await;
@@ -133,14 +136,17 @@ async fn session_busy_reuses_one_run_at_all_three_retry_marks_then_records_a_mis
         assert_eq!(offer.start.run_id, run_id);
         assert_eq!(offer.start.due_at, due);
         assert_eq!(offer.start.attempt.get(), next - 1);
-        offer
-            .report(ScheduleRunOutcome::StartFailed {
-                reason: StartFailureReason::SessionBusy,
-            })
+        stack
+            .report_until_applying(
+                &offer,
+                ScheduleRunOutcome::StartFailed {
+                    reason: StartFailureReason::SessionBusy,
+                },
+            )
             .await;
         let retry_at = due + PERIOD * u32::from(next);
         let (retrying, instruction) =
-            await_run_state(&stack, &run_id, ScheduleRunStateKind::Retrying).await;
+            run_in_state(&stack, &run_id, ScheduleRunStateKind::Retrying).await;
         assert_eq!(instruction, INITIAL_INSTRUCTION);
         assert_eq!(retrying.state(), ScheduleRunStateKind::Retrying);
         assert_eq!(retrying.retry_count().get(), next);
@@ -152,12 +158,15 @@ async fn session_busy_reuses_one_run_at_all_three_retry_marks_then_records_a_mis
     assert_eq!(offer.start.attempt, StartAttempt::LAST);
     assert_eq!(offer.start.run_id, run_id);
     assert_eq!(offer.start.due_at, due);
-    offer
-        .report(ScheduleRunOutcome::StartFailed {
-            reason: StartFailureReason::SessionBusy,
-        })
+    stack
+        .report_until_applying(
+            &offer,
+            ScheduleRunOutcome::StartFailed {
+                reason: StartFailureReason::SessionBusy,
+            },
+        )
         .await;
-    let (missed, _) = await_run_state(&stack, &run_id, ScheduleRunStateKind::Missed).await;
+    let (missed, _) = run_in_state(&stack, &run_id, ScheduleRunStateKind::Missed).await;
     assert_eq!(missed.state(), ScheduleRunStateKind::Missed);
     assert_eq!(missed.missed_reason(), Some(MissedReason::SessionBusy));
     assert_eq!(missed.retry_count(), StartAttempt::LAST);

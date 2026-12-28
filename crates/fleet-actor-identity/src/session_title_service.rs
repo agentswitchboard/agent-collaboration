@@ -58,7 +58,9 @@ where
         let enrollment_end = self.enrollment_end_of(&stored).await?;
         let live = match stored.read_at(enrollment_end) {
             SessionState::Missing => return answer(UpdateSessionTitleReply::NoSuchSession {}),
-            SessionState::Detached { .. } | SessionState::Ended { .. } => {
+            SessionState::Closed { .. }
+            | SessionState::Detached { .. }
+            | SessionState::Ended { .. } => {
                 return answer(UpdateSessionTitleReply::SessionEnded {});
             }
             SessionState::Active(live) => live,

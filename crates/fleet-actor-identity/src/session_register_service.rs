@@ -105,6 +105,9 @@ enum CreatorAdmission {
     Answer(RegisterFleetSessionReply),
 }
 
+/// How many delegates can stand below an ordinary session, one under the other.
+const MAX_DELEGATE_DEPTH: usize = 2;
+
 impl<Transaction: OrganizationTransaction> SessionService<'_, Transaction>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
@@ -120,8 +123,6 @@ where
         + for<'r> Decode<'r, Transaction::Database>,
     for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
-    const MAX_DELEGATE_DEPTH: usize = 2;
-
     /// The immutable launch chain determines depth even after an ancestor ends.
     pub(super) async fn creator_may_spawn_delegate(
         &mut self,
@@ -136,7 +137,7 @@ where
             if visited.contains(&next) {
                 return Err(corrupt("actor_delegates.parent_session_id"));
             }
-            if visited.len() >= Self::MAX_DELEGATE_DEPTH {
+            if visited.len() >= MAX_DELEGATE_DEPTH {
                 return Ok(false);
             }
             let state = self.repository.for_approval_chain(&next).await?;
@@ -368,7 +369,7 @@ where
             .await?
         {
             Ok(live) => live,
-            Err(SessionProofRefusal::SessionEnded) => {
+            Err(SessionProofRefusal::SessionEnded | SessionProofRefusal::SessionClosed) => {
                 return Ok(Err(RemoteCreateAuthorizationRefusal::ParentNotActive));
             }
             Err(SessionProofRefusal::WorkspaceNotAllowed) => {
@@ -529,7 +530,9 @@ where
             Err(reason) => Ok(CreatorAdmission::Answer(match reason {
                 SessionProofRefusal::NoSecret => RegisterFleetSessionReply::NoSecret {},
                 SessionProofRefusal::NoSuchSession => RegisterFleetSessionReply::NoSuchSession {},
-                SessionProofRefusal::SessionEnded => RegisterFleetSessionReply::SessionEnded {},
+                SessionProofRefusal::SessionEnded | SessionProofRefusal::SessionClosed => {
+                    RegisterFleetSessionReply::SessionEnded {}
+                }
                 SessionProofRefusal::WrongSecret => RegisterFleetSessionReply::WrongSecret {},
                 SessionProofRefusal::WorkspaceNotAllowed => RegisterFleetSessionReply::Refused {
                     reason: RegisterSessionRefusal::WorkspaceNotAllowed {},
@@ -614,7 +617,9 @@ where
                             RegisterFleetSessionReply::NoSuchSession {},
                         ));
                     }
-                    SessionState::Detached { .. } | SessionState::Ended { .. } => {
+                    SessionState::Closed { .. }
+                    | SessionState::Detached { .. }
+                    | SessionState::Ended { .. } => {
                         return Ok(CreatorAdmission::Answer(
                             RegisterFleetSessionReply::SessionEnded {},
                         ));
@@ -676,3 +681,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "session_delegate_depth_test.rs"]
+mod delegate_depth_tests;

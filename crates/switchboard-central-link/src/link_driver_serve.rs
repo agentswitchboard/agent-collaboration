@@ -246,6 +246,15 @@ where
                         admitted_lane,
                         permit,
                     );
+                    if let Some(renewed) = self.state.take_accepted_renewal() {
+                        // The same physical registration can only be republished
+                        // here, after the policy accepted its pending renewal.
+                        lane_owner.registered.send_if_modified(|registered| {
+                            registered
+                                .as_ref()
+                                .is_some_and(|live| live.admitted().connection == renewed)
+                        });
+                    }
                     if !self
                         .complete_receive(received, socket, control, admitted_lane, timing.writes)
                         .await?
@@ -413,8 +422,8 @@ where
         );
         let typed_call_pending = match admitted_lane.calls.unsettled_call_phase(attempt) {
             None => false,
-            Some(CallPhase::Queued) => can_write_work,
-            Some(_) => true,
+            Some(CallPhase::InLine | CallPhase::Queued) => can_write_work,
+            Some(CallPhase::Writing | CallPhase::Written | CallPhase::Settled) => true,
         };
         let idle = registered
             && renewal_scheduled

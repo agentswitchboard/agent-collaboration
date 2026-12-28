@@ -5,9 +5,7 @@ use crate::{
     apply_failure::SessionApplySuccess,
     approval_delivery::ApprovalDelivery,
     approval_dispatch::{ApprovalLinkApplication, HolderCommand, HolderReply},
-    parent_session_dispatch::{
-        ParentApprovalCall, ParentApprovalOperation, dispatch_parent_approval,
-    },
+    parent_session_dispatch::{ParentApprovalCall, dispatch_parent_approval},
     schedule_dispatch::{ScheduleLinkCall, dispatch_schedule_call},
     session_applying_adapters::{ApplyingIds, FillSessionSecret},
     session_reattach_dispatch::{authorize_session_reattachment, reattach_session},
@@ -17,9 +15,11 @@ use central_engine_model::EngineTime;
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
+    message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaitsRpc},
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
-        ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, UpdateSessionTitleRpc,
+        CloseSessionRpc, ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc,
+        ListClosedMachineSessionsRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -31,10 +31,11 @@ use collaboration_central_core::{
 use fleet_actor_identity::{
     PendingRemoteCreateGrants, SessionCallOutcome, SessionService, SessionServiceError,
 };
+use fleet_contracts::{CentralObservation, StoredList};
 use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_rpc::Envelope;
-use fleet_runtime_ports::{Clock, IdSource};
+use fleet_runtime_ports::{Clock, IdSource, Observer};
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
@@ -43,6 +44,10 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 #[path = "keep_warm_dispatch.rs"]
 mod keep_warm_dispatch;
+
+#[path = "message_dispatch.rs"]
+mod message_dispatch;
+use message_dispatch::{MessageLinkCall, dispatch_message_call};
 
 #[path = "organization_session_apply.rs"]
 mod organization_session_apply;
@@ -61,6 +66,7 @@ struct ApplyingInputs {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
     fill_secret: FillSessionSecret,
+    observer: Arc<dyn Observer<CentralObservation>>,
 }
 
 /// The shared dispatch table installed by Central's organization hosts.
@@ -83,6 +89,7 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
         fill_secret: FillSessionSecret,
+        observer: Arc<dyn Observer<CentralObservation>>,
     ) -> Self {
         Self {
             transactions,
@@ -98,6 +105,7 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
                 clock,
                 ids,
                 fill_secret,
+                observer,
             },
         }
     }
@@ -265,15 +273,16 @@ where
     fn recover_approval_notices(
         &self,
         machine: ValidatedMachineConnection,
+        run: Option<workspace_ids::RouterRunId>,
     ) -> collaboration_central_core::LinkCallCompletion {
-        self.approval_delivery()
-            .recover_notices_after_announcement(machine)
+        self.approval_delivery().recover_round(machine, run, true)
     }
 
     fn apply_approval_deadline(
         &self,
         organization: OrganizationId,
         deadline: central_engine_model::DueRow,
+        pass: &fleet_engine::RunningPass,
     ) -> Pin<
         Box<
             dyn Future<
@@ -286,7 +295,7 @@ where
         >,
     > {
         self.approval_delivery()
-            .apply_deadline(organization, deadline)
+            .apply_deadline(organization, deadline, pass)
     }
 
     fn authorize_session_reattachment<'call>(
@@ -375,23 +384,89 @@ where
                 CentralCall::CreateSession(request) => {
                     self.dispatch_machine_create_session(machine, request).await
                 }
-                CentralCall::EndedSessionsSince(request) => self
-                    .apply::<EndedSessionsSinceRpc>(
+                CentralCall::CloseSession(request) => self
+                    .apply::<CloseSessionRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, inputs, time| {
+                            Box::pin(async move {
+                                collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
+                                    let mut context = central_engine_model::Context { now: time, ids: &mut ids };
+                                    let result = service
+                                        .close_session(&machine, body, &mut context)
+                                        .await;
+                                    session_reply(result)
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
+                CentralCall::ReopenSession(request) => self
+                    .apply::<ReopenSessionRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, inputs, time| {
+                            Box::pin(async move {
+                                collaboration_central_core::dispatch_fallible_correlated_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    let mut ids = ApplyingIds(inputs.ids.as_ref());
+                                    let mut context = central_engine_model::Context { now: time, ids: &mut ids };
+                                    let result = service
+                                        .reopen_session(&machine, body, &mut context)
+                                        .await;
+                                    session_reply(result)
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
+                CentralCall::ListClosedMachineSessions(request) => self
+                    .apply::<ListClosedMachineSessionsRpc>(
                         machine,
                         request,
                         |request, loan, machine, _inputs, _time| {
                             Box::pin(async move {
                                 dispatch_fallible_central_call(request, |body| async {
                                     let mut service = SessionService::in_transaction(loan);
-                                    session_reply(
-                                        service
-                                            .ended_sessions_since(
-                                                &machine,
-                                                body,
-                                                ENDED_SESSIONS_PAGE_BYTES,
-                                            )
-                                            .await,
-                                    )
+                                    let result = service
+                                        .list_closed_machine_sessions(&machine, body, ENDED_SESSIONS_PAGE_BYTES)
+                                        .await;
+                                    session_reply(result)
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
+                CentralCall::EndedSessionsSince(request) => self
+                    .apply::<EndedSessionsSinceRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, inputs, _time| {
+                            Box::pin(async move {
+                                dispatch_fallible_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    let result = service
+                                        .ended_sessions_since(&machine, body, ENDED_SESSIONS_PAGE_BYTES)
+                                        .await;
+                                    let (page, skipped) = session_reply(result)?;
+                                    if skipped.count() > 0 {
+                                        inputs.observer.observe(CentralObservation::UnreadableStoredRows {
+                                            list: StoredList::EndedSessionsSince,
+                                            skipped,
+                                        });
+                                    }
+                                    Ok(page)
                                 })
                                 .await
                                 .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
@@ -447,6 +522,16 @@ where
                     )
                     .await
                 }
+                CentralCall::ReportMessageWaits(request) => {
+                    let call = check_wake_target::<ReportMessageWaitsRpc>(machine, request);
+                    dispatch_message_call(&self.approvals, machine, call.map(MessageLinkCall::Report))
+                        .await
+                }
+                CentralCall::MessageStatusDetail(request) => {
+                    let call = check_wake_target::<MessageStatusDetailRpc>(machine, request);
+                    dispatch_message_call(&self.approvals, machine, call.map(MessageLinkCall::Detail))
+                        .await
+                }
                 CentralCall::WakeCommand(request) => {
                     let call = check_wake_target::<WakeCommandRpc>(machine, request);
                     dispatch_wake_call(&self.approvals, machine, call.map(WakeLinkCall::Command))
@@ -460,36 +545,20 @@ where
                     self.dispatch_keep_warm_command(machine, request).await
                 }
                 CentralCall::ListApprovalsForSession(request) => {
-                    dispatch_parent_approval(
-                        &self.approval_delivery(),
-                        machine,
-                        ParentApprovalCall::new(request, ParentApprovalOperation::List),
-                    )
-                    .await
+                    let call = ParentApprovalCall::list(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::ReadApprovalForSession(request) => {
-                    dispatch_parent_approval(
-                        &self.approval_delivery(),
-                        machine,
-                        ParentApprovalCall::new(request, ParentApprovalOperation::Read),
-                    )
-                    .await
+                    let call = ParentApprovalCall::read(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::DecideApprovalAsSession(request) => {
-                    dispatch_parent_approval(
-                        &self.approval_delivery(),
-                        machine,
-                        ParentApprovalCall::new(request, ParentApprovalOperation::Decide),
-                    )
-                    .await
+                    let call = ParentApprovalCall::decide(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::PassOnApproval(request) => {
-                    dispatch_parent_approval(
-                        &self.approval_delivery(),
-                        machine,
-                        ParentApprovalCall::new(request, ParentApprovalOperation::PassOn),
-                    )
-                    .await
+                    let call = ParentApprovalCall::pass_on(request, carrier.vocabulary());
+                    dispatch_parent_approval(&self.approval_delivery(), machine, call).await
                 }
                 CentralCall::RegisterRun(request) => {
                     let run = request.body.router_run.clone();

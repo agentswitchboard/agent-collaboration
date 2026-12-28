@@ -348,6 +348,70 @@ pub async fn check_record_owner_decision(
         recorded
     );
 
+    // Removing only attribution must not authorize a second decision or hide the draft.
+    let missing_author = text("019f0000-0000-7000-8000-000000007eff");
+    let replace_author = |from: SqlValue, to: SqlValue| StatementBatch {
+        alarm: AlarmUpdate::Unchanged,
+        statements: vec![GuardedStatement {
+            statement: Statement {
+                sql: "UPDATE workspace_work_log_entries SET author=?1 WHERE entry_id=?2 AND author=?3",
+                args: vec![to, text(entry_id), from],
+            },
+            expect: RowExpectation::Exactly(1),
+        }],
+    };
+    assert!(matches!(
+        write_workspace(
+            &workspace,
+            replace_author(author_id.clone(), missing_author.clone())
+        )
+        .await?,
+        BatchOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        answer(retry.call(CALL, organization.as_str(), &read).await?)?,
+        recorded
+    );
+    assert_eq!(
+        retry.call(CALL, organization.as_str(), &record).await?,
+        SocketApprovalReply::Refused {
+            reason: "centralFault".to_owned()
+        }
+    );
+    // A known bot has no person binding either, but its kind rules out authorship.
+    link.fixture_write(Statement {
+        sql: "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at)
+              VALUES (?1,'workspace_bot','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z')",
+        args: vec![missing_author.clone()],
+    })
+    .await?;
+    assert_eq!(
+        retry.call(CALL, organization.as_str(), &read).await?,
+        SocketApprovalReply::Refused {
+            reason: "centralFault".to_owned()
+        }
+    );
+    let session_actor = text(&session.1.central_session_id);
+    assert!(matches!(
+        write_workspace(
+            &workspace,
+            replace_author(missing_author, session_actor.clone())
+        )
+        .await?,
+        BatchOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        retry.call(CALL, organization.as_str(), &read).await?,
+        SocketApprovalReply::Refused {
+            reason: "centralFault".to_owned()
+        }
+    );
+    assert!(matches!(
+        write_workspace(&workspace, replace_author(session_actor, author_id.clone())).await?,
+        BatchOutcome::Applied { .. }
+    ));
+    assert_eq!(read_workspace(&workspace, state()).await?.rows, after);
+
     let mut other = Person::member(organization.as_str(), link.now_seconds())?;
     expect_ok(
         fixture

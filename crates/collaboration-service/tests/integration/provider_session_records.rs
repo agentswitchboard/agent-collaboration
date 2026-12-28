@@ -80,6 +80,7 @@ async fn provider_session_metadata_round_trips_and_rejects_invalid_stored_rows()
     let mut store = ProviderOperationStore::open(&path).await?;
     let target = session_ref("claude-local", "provider-session-1")?;
     let record = ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())?,
@@ -133,6 +134,7 @@ async fn human_creator_and_approver_survive_store_reopen_and_old_reader_fails_cl
         human_id: HumanId::try_from("owner".to_owned())?,
     };
     let record = ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())?,
@@ -185,6 +187,7 @@ async fn create_settlement_and_session_record_commit_together() -> TestResult {
         .await?;
     store.mark_may_have_dispatched(&operation_id, 11).await?;
     let mut record = ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: session_ref("cursor-local", "wrong-endpoint")?,
         working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())?,
@@ -238,6 +241,7 @@ async fn provider_session_inventory_lists_only_the_requested_endpoint() -> TestR
         let target = session_ref(endpoint_id, session_id)?;
         store
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target,
                 working_directory: ProviderWorkingDirectory::try_from(
@@ -270,6 +274,7 @@ fn record_with_resume(
     updated_at_ms: i64,
 ) -> TestResult<ProviderSessionRecord> {
     Ok(ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: target.clone(),
         working_directory: ProviderWorkingDirectory::try_from(root.display().to_string())?,
@@ -425,10 +430,80 @@ async fn invalid_stored_resume_inputs_are_rejected() -> TestResult {
             by_target,
             Err(ProviderOperationStoreError::InvalidRecord)
         ));
+        ensure!(listed?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_inventory_reports_only_the_unreadable_sessions_once() -> TestResult {
+    use tracing::instrument::WithSubscriber as _;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await?;
+    let endpoint = session_ref("claude-local", "older")?.endpoint;
+    for (id, updated) in [
+        ("older", 1),
+        ("damaged", 3),
+        ("incomplete", 4),
+        ("newer", 2),
+    ] {
+        let target = session_ref("claude-local", id)?;
+        store
+            .record_session(&record_with_resume(
+                root.path(),
+                &target,
+                Default::default(),
+                updated,
+            )?)
+            .await?;
+    }
+    let mut db = SqliteConnection::connect(&format!("sqlite:{}", path.display())).await?;
+    sqlx::query("UPDATE provider_session_records SET work_roots_json='malformed' WHERE target_session_id='damaged'")
+        .execute(&mut db).await?;
+    let attachment = switchboard_session_store_contracts::ProviderRegistrationAttachment {
+        machine_id: "019abcde-f001-7a23-8b45-6789abcdef21".parse()?,
+        organization_id: "019abcde-f001-7a23-8b45-6789abcdef22"
+            .to_owned()
+            .try_into()?,
+        enrollment_id: "019abcde-f001-7a23-8b45-6789abcdef23"
+            .to_owned()
+            .try_into()?,
+        workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse()?,
+    };
+    sqlx::query("UPDATE provider_session_records SET registration_phase='registered',registration_attachment_json=? WHERE target_session_id='incomplete'")
+        .bind(serde_json::to_string(&attachment)?).execute(&mut db).await?;
+    db.close().await?;
+
+    let log = root.path().join("inventory.log");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(std::fs::File::create(&log)?)
+        .finish();
+    let listed = store
+        .list_sessions(&endpoint)
+        .with_subscriber(subscriber)
+        .await?;
+    let ids: Vec<_> = listed
+        .into_iter()
+        .map(|row| String::from(row.target.session_id))
+        .collect();
+    ensure_eq!(ids, ["newer", "older"]);
+    let output = std::fs::read_to_string(log)?;
+    ensure_eq!(output.lines().count(), 1);
+    for field in ["claude-local", "count=2", "incomplete", "damaged"] {
+        ensure!(output.contains(field));
+    }
+    ensure!(!output.contains("malformed"));
+    for id in ["incomplete", "damaged"] {
+        let target = session_ref("claude-local", id)?;
         ensure!(matches!(
-            listed,
+            store.session_record(&target).await,
             Err(ProviderOperationStoreError::InvalidRecord)
         ));
     }
+    store.close().await?;
     Ok(())
 }

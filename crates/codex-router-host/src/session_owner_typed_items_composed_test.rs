@@ -94,11 +94,10 @@ async fn close_live(test: &ScriptedRestore, generation: SessionGeneration) {
     ));
 }
 
-/// The hub's typed items once everything reported so far is decided and applied: a command
-/// round trip (the owner takes completions before commands, so every reported fact has been
-/// admitted or dropped), then the owner's publication current (every batch applied). No
-/// polling: a wrong build fails the assertions that follow instead of waiting.
+/// Fence earlier reports in the event FIFO before asking the owner to settle,
+/// then wait for the in-memory hub's deliveries before reading its typed items.
 async fn settled(test: &ScriptedRestore, generation: SessionGeneration) -> TypedItemsSnapshot {
+    test.handle.drain_events_for_test().await;
     let _accepted_or_refused = test
         .handle
         .try_submit(
@@ -108,11 +107,9 @@ async fn settled(test: &ScriptedRestore, generation: SessionGeneration) -> Typed
         .expect("submit the settling command")
         .await
         .expect("the owner answered the settling command");
-    test.handle
-        .snapshots()
-        .wait_for(|snapshot| snapshot.publication == PublicationStatus::Current)
-        .await
-        .expect("publication current");
+    test.publications.close();
+    test.publications.wait().await;
+    test.publications.reopen();
     test.hub
         .typed_items_snapshot_live(&test.board)
         .await

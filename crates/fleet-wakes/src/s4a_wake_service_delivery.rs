@@ -48,6 +48,9 @@ pub(super) enum SessionEvidence {
 /// cannot be steered into) is known not submitted, for a reason that may pass.
 pub(super) fn refusal_outcome(refusal: MessageRefusal) -> HandoffOutcome {
     match refusal {
+        MessageRefusal::SessionClosed => HandoffOutcome::PermanentFailure {
+            reason: PermanentFailure::SessionClosed,
+        },
         MessageRefusal::UnknownSession => HandoffOutcome::PermanentFailure {
             reason: PermanentFailure::SessionGone,
         },

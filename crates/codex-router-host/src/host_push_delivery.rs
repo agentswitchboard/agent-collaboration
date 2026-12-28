@@ -35,13 +35,20 @@ pub(crate) struct HostTextRoutes {
 }
 
 pub(crate) struct HostPushDelivery {
+    pub(crate) endpoints: Arc<dyn switchboard_message_custody::handover_notice::AdmittedEndpoint>,
     pub(crate) fallback:
         Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     pub(crate) provider_supervisor: Option<Arc<ExternalProviderSupervisor>>,
+    pub(crate) provider_store: Option<
+        std::sync::Weak<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>,
+    >,
+    pub(crate) ownership: Option<Arc<dyn crate::LiveSessionOwnershipCheck>>,
     pub(crate) routes: HostTextRoutes,
     pub(crate) claude_sessions: Arc<ClaudeCodeSessionRegistry>,
     pub(crate) machine_label: MachineLabel,
     pub(crate) proof_provider: Arc<dyn LocalSessionProofProvider>,
+    pub(crate) directory:
+        Arc<dyn switchboard_message_custody::recipient_sessions::RecipientSessionDirectory>,
     pub(crate) clock: Arc<dyn RuntimeClock>,
 }
 
@@ -62,11 +69,9 @@ impl HostPushDelivery {
                     machine.clone(),
                     self.clock.clone(),
                 )),
-                Arc::new(
-                    ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))
-                        .with_rex(self.fallback.is_some()),
-                ),
+                Arc::new(ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))),
             )
+            .with_endpoints(self.endpoints.clone())
             .with_fallback(self.fallback.clone()),
         )
     }
@@ -79,6 +84,7 @@ impl HostPushDelivery {
             CompositeWakeDeliveryPort::new(
                 machine.clone(),
                 self.proof_provider.clone(),
+                self.directory.clone(),
                 WakeDeliveryTiers {
                     managed_acp,
                     codex_app_server: Arc::new(CodexAppServerWakeAdapter::new(

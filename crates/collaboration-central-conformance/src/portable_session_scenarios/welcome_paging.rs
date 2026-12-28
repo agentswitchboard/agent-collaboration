@@ -323,3 +323,7 @@ pub use welcome_drains::{
 pub mod queries;
 #[path = "receipt_batch_scenarios.rs"]
 pub mod receipts;
+#[path = "wake_closed_reattach_scenarios.rs"]
+pub mod wake_closed_reattach;
+#[path = "wake_not_known_scenarios.rs"]
+pub mod wake_not_known;

@@ -130,6 +130,7 @@ pub enum ScriptedSetting {
 
 #[derive(Clone, Default)]
 pub struct ScriptControls {
+    pub additional_session: Option<&'static str>,
     pub setting: ScriptedSetting,
     pub close_not_offered: bool,
     pub hold_cancel_drain: bool,

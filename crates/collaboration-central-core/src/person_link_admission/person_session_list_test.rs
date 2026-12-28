@@ -16,6 +16,10 @@ use fleet_rpc::Envelope;
 use hegel::generators as gs;
 use workspace_ids::{MachineId, SessionId, SessionRef};
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "person_session_refill_test.rs"]
+mod refill;
+
 const ORGANIZATION: &str = "019ac19f-aa00-7000-8000-0000000000aa";
 const CORRELATION: &str = "019ac19f-aa00-7000-8000-0000000000cc";
 
@@ -111,9 +115,12 @@ fn page_through(all: &[PersonSessionSummary], limit: usize) -> Vec<PersonSession
 }
 
 fn assert_sent_whole(page: PersonSessionPage) -> usize {
-    let (text, oversized) = encode_central_egress(&reply_frame(page))
-        .unwrap()
-        .into_parts();
+    let (text, oversized) = encode_central_egress(
+        &reply_frame(page),
+        central_link_protocol::EgressReader::Person,
+    )
+    .unwrap()
+    .into_parts();
     assert_eq!(oversized, None, "the reply frame was replaced by a fault");
     assert!(text.len() <= LINK_MAX_EGRESS_TEXT_BYTES, "{}", text.len());
     text.len()
@@ -208,9 +215,12 @@ fn budgeting_only_the_page_body_would_overflow_the_reply_frame() {
     // the limit and is replaced by a fault; the whole-frame page is not.
     assert_eq!(body_only.sessions.len(), all.len());
     assert!(frame_len(&body_only) > LINK_MAX_EGRESS_TEXT_BYTES);
-    let (_, oversized) = encode_central_egress(&reply_frame(body_only))
-        .unwrap()
-        .into_parts();
+    let (_, oversized) = encode_central_egress(
+        &reply_frame(body_only),
+        central_link_protocol::EgressReader::Person,
+    )
+    .unwrap()
+    .into_parts();
     assert!(oversized.is_some(), "the overflowing frame was sent whole");
     assert_eq!(whole_frame.sessions.len(), all.len() - 1);
     assert_sent_whole(whole_frame);

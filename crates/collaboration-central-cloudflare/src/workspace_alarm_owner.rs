@@ -58,7 +58,7 @@ impl CentralObject {
                 }
                 Err(AlarmFailure::Platform(error)) => return Err(error),
             };
-            let result = runtime.after_event().await;
+            let result = runtime.drive_fired_alarm(self.alarm_owner.fired()).await;
             self.flush_ready_mail(&runtime).await;
             result.map_err(|error| worker::Error::RustError(error.to_string()))?;
             Response::ok("alarm applied")

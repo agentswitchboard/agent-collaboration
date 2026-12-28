@@ -25,7 +25,10 @@ use std::{
 };
 use switchboard_session_log::{SessionLogHistoryId, StoredSessionLogEvent};
 use tokio::sync::{Notify, oneshot, watch};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,14 +157,18 @@ pub struct HubSessionInbox {
     inner: Arc<InboxInner>,
 }
 
+// Type erasure keeps the hub independent of durable_publication (F5).
+type StageQueueSlot = Arc<Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>;
+
 struct InboxInner {
+    settlements: TaskTracker,
+    saves: Arc<crate::SessionSaves>,
     state: Mutex<InboxState>,
     ready: Notify,
     capacity: usize,
     capacity_returned: watch::Sender<()>,
-    /// Per-session staging queue slot shared across owner replacements without introducing a
-    /// `provider_session_event_hub -> durable_publication` module cycle (F5).
-    stage_queue: Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>,
+    /// Saves and rebases keep one order across owner and inbox replacements for this session.
+    stage_queue: StageQueueSlot,
     #[cfg(test)]
     apply_gate: Mutex<Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     #[cfg(test)]
@@ -182,6 +189,7 @@ struct InboxState {
 }
 
 struct PublicationOffer {
+    _settlement: Option<TaskTrackerToken>,
     publication: HubPublication,
     reply: oneshot::Sender<Result<HubPublicationStamp, HubPublicationRefusal>>,
 }
@@ -208,22 +216,39 @@ impl ProviderSessionEventHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A closed inbox lost its worker; a session reopened on a live hub gets a fresh one,
         // whose owner then restores the committed durable cut.
-        if inboxes
+        let previous = if inboxes
             .get(&session)
             .is_some_and(|existing| existing.state().closed)
         {
-            inboxes.remove(&session);
-        }
+            inboxes.remove(&session)
+        } else {
+            None
+        };
         match inboxes.entry(session.clone()) {
             Entry::Occupied(entry) => (entry.get().clone(), None),
             Entry::Vacant(entry) => {
+                let stage_queue = previous
+                    .as_ref()
+                    .map(|inbox| Arc::clone(&inbox.inner.stage_queue))
+                    .unwrap_or_default();
+                // A closed tracker can still take new tokens. Its waiters
+                // wake whenever the last outstanding terminal is delivered.
+                let settlements = TaskTracker::new();
+                settlements.close();
                 let inbox = HubSessionInbox {
                     inner: Arc::new(InboxInner {
+                        settlements,
+                        saves: previous.map(|inbox| inbox.saves()).unwrap_or_else(|| {
+                            crate::SessionSaves::new(
+                                self.clock.clone(),
+                                session.session_id.as_str().to_owned(),
+                            )
+                        }),
                         state: Mutex::default(),
                         ready: Notify::new(),
                         capacity: capacity.get(),
                         capacity_returned: watch::channel(()).0,
-                        stage_queue: Mutex::default(),
+                        stage_queue,
                         #[cfg(test)]
                         apply_gate: Mutex::default(),
                         #[cfg(test)]
@@ -243,6 +268,31 @@ impl ProviderSessionEventHub {
 }
 
 impl HubSessionInbox {
+    pub(crate) fn track_settlement(
+        &self,
+        facts: &[HubPublicationFact],
+    ) -> Option<TaskTrackerToken> {
+        facts
+            .iter()
+            .any(|fact| {
+                matches!(
+                    fact,
+                    HubPublicationFact::Event(
+                        SessionEvent::TurnEnded { .. } | SessionEvent::InteractionResolved { .. }
+                    ) | HubPublicationFact::PreviousTurnEnded { .. }
+                )
+            })
+            .then(|| self.inner.settlements.token())
+    }
+
+    pub(super) async fn wait_for_settlements(&self) {
+        self.inner.settlements.wait().await;
+    }
+
+    pub(crate) fn saves(&self) -> Arc<crate::SessionSaves> {
+        self.inner.saves.clone()
+    }
+
     fn state(&self) -> MutexGuard<'_, InboxState> {
         self.inner
             .state
@@ -255,6 +305,34 @@ impl HubSessionInbox {
     pub fn is_incarnation_current(&self, incarnation: Uuid) -> bool {
         let state = self.state();
         !state.closed && state.incarnation == Some(incarnation)
+    }
+
+    /// Losing the reader worker does not retire the owner that submits saves.
+    pub(crate) fn accepts_save_from(
+        &self,
+        incarnation: Uuid,
+        session: &SessionRef,
+        hub: Option<&ProviderSessionEventHub>,
+    ) -> bool {
+        let state = self.state();
+        if state.incarnation != Some(incarnation) {
+            return false;
+        }
+        if !state.closed {
+            return true;
+        }
+        // Reopening can install another owner on a fresh inbox. Release the old
+        // state first to keep the registry-before-inbox lock order of owner_inbox.
+        drop(state);
+        let Some(hub) = hub else {
+            return true;
+        };
+        hub.owner_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .and_then(|current| current.state().incarnation)
+            .is_none_or(|installed| installed == incarnation)
     }
 
     /// Returns the per-session staging queue shared by every publisher bound to this inbox (F5).
@@ -295,11 +373,10 @@ impl HubSessionInbox {
         state.incarnation = Some(new);
         state.last_applied = None;
         state.displaced_projection = expected.is_some();
-        let was_full = state.pending.len() == self.inner.capacity;
         for entry in state.pending.drain(..) {
             let _reader_gone = entry.reply.send(Err(HubPublicationRefusal::Superseded));
         }
-        if was_full {
+        if expected.is_some() {
             self.inner.capacity_returned.send_replace(());
         }
         Ok(())
@@ -348,17 +425,35 @@ impl HubSessionInbox {
             return Err((HubPublicationRefusal::Full, publication));
         }
         let (reply, result) = oneshot::channel();
-        state
-            .pending
-            .push_back(PublicationOffer { publication, reply });
+        // Take over before the publisher releases its place. Applying or
+        // discarding the offer releases this token, independent of the reader.
+        let settlement = match &publication {
+            HubPublication::Commit { facts, .. } => self.track_settlement(facts),
+            _ => None,
+        };
+        state.pending.push_back(PublicationOffer {
+            _settlement: settlement,
+            publication,
+            reply,
+        });
         self.inner.ready.notify_one();
         Ok(result)
     }
 
-    /// A publisher may use this edge to rebase ahead of its armed deadline.
+    /// Wakes a publisher when capacity returns, the worker closes or the owner changes.
     #[must_use]
     pub fn capacity_returned(&self) -> watch::Receiver<()> {
         self.inner.capacity_returned.subscribe()
+    }
+
+    /// Subscribe before checking state so closure cannot be missed between the two.
+    pub(crate) async fn closed(&self) {
+        let mut changes = self.capacity_returned();
+        while !self.state().closed {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Atomically verifies `incarnation` is still current on this inbox and invokes `run` with
@@ -459,6 +554,9 @@ impl Drop for HubInboxTask {
         for entry in state.pending.drain(..) {
             let _reader_gone = entry.reply.send(Err(HubPublicationRefusal::Closed));
         }
+        drop(state);
+        // Publishers waiting for room have no receipt to wake them on closure.
+        self.inbox.inner.capacity_returned.send_replace(());
     }
 }
 

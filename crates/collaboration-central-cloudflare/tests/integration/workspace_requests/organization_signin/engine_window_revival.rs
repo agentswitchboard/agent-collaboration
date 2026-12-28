@@ -191,20 +191,18 @@ async fn a_notice_window_recovers_restarts_its_period_retires_at_60_days_and_ret
     assert_eq!(notices(&engine, &recipient).await, 1, "no Notice");
 
     // Admin revival.
-    assert_eq!(
-        engine.retry(&attempt).await,
-        json!({"result":"engineRetried"})
-    );
-    assert!(engine.record(WINDOW, &window).await.is_empty());
-    let alarm = engine.alarm_ms().await.expect("the alarm is published");
-    assert_eq!(
-        alarm,
-        (last + chrono::Duration::seconds(30)).timestamp_millis(),
-        "P4 floor after the last batch"
-    );
-    assert_eq!(engine.invocations().await.windows, stopped);
-    engine.set(chrono::DateTime::from_timestamp_millis(alarm).unwrap());
-    engine.after_event().await;
+    let answer = engine
+        .observe_retry(engine.retry(&attempt), async || {
+            assert!(engine.record(WINDOW, &window).await.is_empty());
+            assert_eq!(
+                engine.alarm_ms().await,
+                Some(next_mark(last).timestamp_millis()),
+                "stored fallback before release"
+            );
+            assert_eq!(engine.invocations().await.windows, stopped);
+        })
+        .await;
+    assert_eq!(answer, json!({"result":"engineRetried"}));
     assert_eq!(engine.invocations().await.windows, stopped + 1, "runs once");
     assert_eq!(
         notices(&engine, &recipient).await,

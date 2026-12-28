@@ -16,13 +16,39 @@ pub const RECIPIENT_LOOKUP_BUDGET: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecipientSessionAnswer {
     KnownOnce,
+    SessionClosed,
     UnknownSession,
     AmbiguousSession,
     CouldNotTell,
 }
 
+/// The receiving Mac checks the saved session before delivery and again before a wake.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryKind {
+    Message,
+    Wake,
+}
+
+/// Only a saved decision can override the session's live or on-disk sightings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedDelivery {
+    Unrestricted,
+    Closed,
+    Unavailable,
+}
+
+pub type SavedDeliveryRead<'a> = Pin<Box<dyn Future<Output = SavedDelivery> + Send + 'a>>;
+
 /// The Host supplies this lookup so custody can check a local recipient before it makes an inbox decision.
 pub trait RecipientSessionDirectory: Send + Sync {
+    fn saved_delivery<'a>(
+        &'a self,
+        _id: &'a SessionId,
+        _kind: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        Box::pin(std::future::ready(SavedDelivery::Unrestricted))
+    }
+
     /// Check whether exactly one provider knows this session, including when it is idle.
     fn query_recipient_session<'lookup>(
         &'lookup self,
@@ -82,6 +108,8 @@ pub type InventoryRead<'lookup> =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionInventorySource {
     Independent,
+    ManagedCodex,
+    CodexCatalog,
     ManagedClaude,
     ClaudeTerminal,
     ManagedAntigravity,
@@ -100,6 +128,14 @@ pub struct SessionInventoryPart<'lookup> {
 
 /// One source of session existence evidence on this Mac.
 pub trait SessionInventory: Send + Sync {
+    fn saved_delivery<'a>(
+        &'a self,
+        _id: &'a SessionId,
+        _kind: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        Box::pin(std::future::ready(SavedDelivery::Unrestricted))
+    }
+
     fn lookup_session<'lookup>(
         &'lookup self,
         session_id: &'lookup SessionId,
@@ -158,6 +194,8 @@ fn resolve_recipient_parts(
     parts: impl IntoIterator<Item = (SessionInventorySource, SessionInventoryAnswer)>,
 ) -> RecipientSessionAnswer {
     let mut independent = EMPTY_INVENTORY;
+    let mut managed_codex = EMPTY_INVENTORY;
+    let mut codex_catalog = EMPTY_INVENTORY;
     let mut managed_claude = EMPTY_INVENTORY;
     let mut claude_terminal = EMPTY_INVENTORY;
     let mut managed_antigravity = EMPTY_INVENTORY;
@@ -166,6 +204,8 @@ fn resolve_recipient_parts(
     for (source, answer) in parts {
         let slot = match source {
             SessionInventorySource::Independent => &mut independent,
+            SessionInventorySource::ManagedCodex => &mut managed_codex,
+            SessionInventorySource::CodexCatalog => &mut codex_catalog,
             SessionInventorySource::ManagedClaude => &mut managed_claude,
             SessionInventorySource::ClaudeTerminal => &mut claude_terminal,
             SessionInventorySource::ManagedAntigravity => &mut managed_antigravity,
@@ -176,6 +216,7 @@ fn resolve_recipient_parts(
     }
     let sighted = [
         independent,
+        prefer_managed_over_local(managed_codex, codex_catalog),
         prefer_managed_over_local(managed_claude, claude_terminal),
         prefer_managed_over_local(managed_antigravity, antigravity_cli),
     ]
@@ -272,28 +313,53 @@ impl CombinedRecipientSessionDirectory {
         cutoff: Option<ClockInstant>,
         deadline: impl Future<Output = ()>,
     ) -> RecipientSessionAnswer {
-        let mut parts: Vec<_> = [
-            &self.sources.codex,
-            &self.sources.managed_providers,
-            &self.sources.claude_terminal,
-            &self.sources.antigravity_cli,
-        ]
-        .into_iter()
-        .flat_map(|source| source.lookup_parts(session_id, cutoff))
-        .chain(self.admitted_interactive.iter().flat_map(|admitted| {
-            admitted
-                .lookup_parts(session_id, cutoff)
+        let mut parts: Vec<_> = self
+            .sources
+            .codex
+            .lookup_parts(session_id, cutoff)
+            .into_iter()
+            .map(|part| SessionInventoryPart {
+                source: SessionInventorySource::CodexCatalog,
+                ..part
+            })
+            .chain(
+                [
+                    &self.sources.managed_providers,
+                    &self.sources.claude_terminal,
+                    &self.sources.antigravity_cli,
+                ]
                 .into_iter()
-                .map(|part| SessionInventoryPart {
-                    source: SessionInventorySource::AdmittedInteractive,
-                    ..part
-                })
-        }))
-        .map(|part| (part.source, part.observed, Some(part.read)))
-        .collect();
+                .flat_map(|source| source.lookup_parts(session_id, cutoff)),
+            )
+            .chain(self.admitted_interactive.iter().flat_map(|admitted| {
+                admitted
+                    .lookup_parts(session_id, cutoff)
+                    .into_iter()
+                    .map(|part| SessionInventoryPart {
+                        source: SessionInventorySource::AdmittedInteractive,
+                        ..part
+                    })
+            }))
+            .map(|part| (part.source, part.observed, Some(part.read)))
+            .collect();
         let mut summary =
             resolve_recipient_parts(parts.iter().map(|(source, answer, _)| (*source, *answer)));
+        let mut saved = self.saved_delivery(session_id, DeliveryKind::Message);
+        // A live owner can already establish a collision even while its store is
+        // held. Disk-only collisions must wait for the authoritative saved answer.
+        let live_claim = parts.iter().any(|(_, answer, _)| answer.proved() > 0);
+        let mut delivery = None;
         let lookups = poll_fn(|context| {
+            if delivery.is_none()
+                && let Poll::Ready(result) = saved.as_mut().poll(context)
+            {
+                if result == SavedDelivery::Closed {
+                    return Poll::Ready(RecipientSessionAnswer::SessionClosed);
+                }
+                delivery = Some(result);
+            }
+            // Native discovery can unblock the saved store. Gate the decision
+            // on the saved answer while independent reads continue to run.
             for (_, answer, pending) in &mut parts {
                 if let Some(read) = pending
                     && let Poll::Ready(completed) = read.as_mut().poll(context)
@@ -305,9 +371,15 @@ impl CombinedRecipientSessionDirectory {
             summary =
                 resolve_recipient_parts(parts.iter().map(|(source, answer, _)| (*source, *answer)));
             if summary == RecipientSessionAnswer::AmbiguousSession
-                || parts.iter().all(|(_, _, pending)| pending.is_none())
+                && (live_claim || delivery.is_some())
             {
                 Poll::Ready(summary)
+            } else if delivery.is_some() && parts.iter().all(|(_, _, pending)| pending.is_none()) {
+                Poll::Ready(if delivery == Some(SavedDelivery::Unrestricted) {
+                    summary
+                } else {
+                    RecipientSessionAnswer::CouldNotTell
+                })
             } else {
                 Poll::Pending
             }
@@ -315,12 +387,40 @@ impl CombinedRecipientSessionDirectory {
         tokio::select! {
             biased;
             answer = lookups => answer,
-            () = deadline => summary,
+            () = deadline => if delivery == Some(SavedDelivery::Unrestricted) {
+                summary
+            } else {
+                RecipientSessionAnswer::CouldNotTell
+            },
         }
     }
 }
 
 impl RecipientSessionDirectory for CombinedRecipientSessionDirectory {
+    fn saved_delivery<'a>(
+        &'a self,
+        id: &'a SessionId,
+        kind: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        Box::pin(async move {
+            let managed = self
+                .sources
+                .managed_providers
+                .saved_delivery(id, kind)
+                .await;
+            if managed == SavedDelivery::Closed {
+                return managed;
+            }
+            let Some(interactive) = self.admitted_interactive.as_ref() else {
+                return managed;
+            };
+            match interactive.saved_delivery(id, kind).await {
+                SavedDelivery::Unrestricted => managed,
+                other => other,
+            }
+        })
+    }
+
     fn query_recipient_session<'lookup>(
         &'lookup self,
         session_id: &'lookup SessionId,

@@ -33,6 +33,8 @@ pub enum WakeMailOutcome {
     Seen { completed_at: EngineTime },
     /// The Router refused the message on the session's behalf.
     Refused(MessageRefusal),
+    /// The Router reported that its session hand-over ended without a known outcome.
+    NotKnown,
     /// Central expired the offer unanswered after its 24-hour window.
     Expired,
 }
@@ -93,7 +95,7 @@ where
                 },
             },
             WakeMailOutcome::Refused(refusal) => refusal_outcome(refusal),
-            WakeMailOutcome::Expired => HandoffOutcome::Uncertain,
+            WakeMailOutcome::NotKnown | WakeMailOutcome::Expired => HandoffOutcome::Uncertain,
         };
         self.settle_attempt(&wake, &prior, attempt, outcome, context)
             .await

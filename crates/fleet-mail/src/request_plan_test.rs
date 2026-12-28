@@ -43,7 +43,12 @@ fn sourced_notice_plans_the_exact_insert_and_matching_readiness() {
     let (statements, hint) =
         plan_sourced_notice(target, vec![item], source, now, || Ok(ids.next().unwrap())).unwrap();
 
-    let [insert, projection, indexed_item] = statements.as_slice() else {
+    let batch = statements.into_batch();
+    assert_eq!(
+        batch.alarm,
+        central_storage::AlarmUpdate::Engine(central_storage::EngineAlarmPlan::Recompute)
+    );
+    let [insert, projection, indexed_item] = batch.statements.as_slice() else {
         panic!("expected the owner insert with expiry and notice item")
     };
     assert_eq!(projection.expect, RowExpectation::Any);

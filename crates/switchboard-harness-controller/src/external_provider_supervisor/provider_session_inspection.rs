@@ -37,15 +37,20 @@ pub(crate) async fn inspect(
     .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?
     .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?
     .ok_or_else(|| failure(ProviderInspectFailureKind::NotFound, &target))?;
-    supervisor
-        .inner
-        .ensure_session_pin(&target)
-        .await
-        .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?;
-    let binding = supervisor
-        .inner
-        .for_session(&target)
-        .filter(|door| !door.retirement.is_cancelled());
+    use switchboard_session_store_contracts::SessionDesiredState;
+    let binding = if record.desired_state == SessionDesiredState::Open {
+        supervisor
+            .inner
+            .ensure_session_pin(&target)
+            .await
+            .map_err(|_| failure(ProviderInspectFailureKind::Unavailable, &target))?;
+        supervisor
+            .inner
+            .for_session(&target)
+            .filter(|door| !door.retirement.is_cancelled())
+    } else {
+        None
+    };
     let snapshot = supervisor.owner_session_snapshot(&target);
     let capabilities = match snapshot
         .as_ref()
@@ -76,9 +81,13 @@ pub(crate) async fn inspect(
         .as_ref()
         .and_then(|owner| super::provider_settings_control::snapshot_settings(owner).fast)
         .map(crate::provider_operation_settlement::provider_fast_state);
-    let state = snapshot.as_ref().map_or(SessionState::Unloaded, |owner| {
-        owner.projection.state.clone()
-    });
+    let state = match record.desired_state {
+        SessionDesiredState::Closed { .. } => SessionState::Closed,
+        SessionDesiredState::Archived => SessionState::Archived,
+        SessionDesiredState::Open => snapshot.as_ref().map_or(SessionState::Unloaded, |owner| {
+            owner.projection.state.clone()
+        }),
+    };
     let history = if snapshot
         .as_ref()
         .is_some_and(|owner| owner.history == HistoryAvailability::Available)
@@ -198,6 +207,7 @@ fn state_tag(state: SessionState) -> ProviderSessionState {
         SessionState::RequiresAction { .. } => ProviderSessionState::RequiresAction,
         SessionState::AuthenticationRequired => ProviderSessionState::AuthenticationRequired,
         SessionState::Closed => ProviderSessionState::Closed,
+        SessionState::Archived => ProviderSessionState::Archived,
     }
 }
 

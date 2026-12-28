@@ -35,6 +35,8 @@ use crate::{
 };
 
 pub(super) struct HandoverRunner {
+    wait_port: Option<Arc<dyn crate::message_waits::MessageWaitPort>>,
+    waits: crate::message_waits::MessageWaits,
     port: Arc<dyn ManagedNoticePort>,
     inbox: SharedRecipientInbox,
     clock: Arc<dyn RuntimeClock>,
@@ -54,6 +56,8 @@ pub(super) struct HandoverRunner {
     /// committed. They are committed again at the next pass while this process lives; after a
     /// restart, recovery records the still-claimed rows as not known, so none is offered twice.
     unsettled_non_writes: Vec<UnsettledNonWrite>,
+    #[cfg(feature = "test-support")]
+    waiting_for_mark: Option<watch::Sender<Option<SyncTime>>>,
 }
 
 /// One session's known non-write: the changes that return its claimed board notices from
@@ -86,6 +90,8 @@ impl HandoverRunner {
     ) -> Self {
         let first_mark = next_mark_after(clock.now());
         Self {
+            wait_port: None,
+            waits: crate::message_waits::MessageWaits::default(),
             port,
             inbox,
             clock,
@@ -98,7 +104,26 @@ impl HandoverRunner {
             next_first_pass: MarkPass::Direct,
             outcomes,
             unsettled_non_writes: Vec::new(),
+            #[cfg(feature = "test-support")]
+            waiting_for_mark: None,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn with_mark_observer(
+        mut self,
+        waiting_for_mark: Option<watch::Sender<Option<SyncTime>>>,
+    ) -> Self {
+        self.waiting_for_mark = waiting_for_mark;
+        self
+    }
+
+    pub(super) fn with_message_waits(
+        mut self,
+        port: Option<Arc<dyn crate::message_waits::MessageWaitPort>>,
+    ) -> Self {
+        self.wait_port = port;
+        self
     }
 
     /// How long one session's lookup, readiness check, or offer may take: an equal share of what
@@ -119,6 +144,10 @@ impl HandoverRunner {
         self.recover_board_notice_writing(&mut report).await;
         loop {
             let wake = self.clock.wall_deadline(mark);
+            #[cfg(feature = "test-support")]
+            if let Some(waiting_for_mark) = &self.waiting_for_mark {
+                waiting_for_mark.send_replace(Some(mark));
+            }
             tokio::select! {
                 biased;
                 () = wait_for_stop(&mut self.stop) => return,
@@ -140,14 +169,11 @@ impl HandoverRunner {
 
     /// Every direct write outstanding when custody stopped may have reached its session.
     async fn recover_writing(&self, report: ReportFailure<'_>) {
-        let rows = match self.inbox.lock().await.direct_handoffs().await {
+        let rows = match self.inbox.lock().await.writing_direct_handoffs().await {
             Ok(rows) => rows,
             Err(error) => return report(error.into()),
         };
-        let writing = rows
-            .into_iter()
-            .filter(|row| matches!(row.handoff, DirectHandoff::Writing { .. }));
-        for (target, rows) in group_by_recipient(writing, |row| &row.target) {
+        for (target, rows) in group_by_recipient(rows, |row| &row.target) {
             if let Err(error) = self.recover_recipient(&target, &rows).await {
                 report(error);
             }
@@ -209,6 +235,16 @@ impl HandoverRunner {
         if let Some(outcomes) = outcomes {
             self.requeue_outcomes(outcomes);
         }
+        // Advisory traffic uses only time left after all delivery passes.
+        if let Some(port) = &self.wait_port {
+            let deadline = self.clock.wall_deadline(following);
+            tokio::select! {
+                biased;
+                () = wait_for_stop(&mut self.stop) => {}
+                () = self.clock.sleep_until(deadline) => {}
+                () = self.waits.flush(port.as_ref(), deadline) => {}
+            }
+        }
     }
 
     /// The sessions with waiting automatic direct messages, in this pass's order.
@@ -223,6 +259,7 @@ impl HandoverRunner {
             }
         };
         drop(inbox);
+        self.waits.start_mark(&rows);
         let waiting = rows.into_iter().filter(|row| {
             row.delivery == MessageDelivery::Auto && row.handoff == DirectHandoff::Waiting
         });
@@ -299,6 +336,16 @@ impl HandoverRunner {
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
             answer = lookup => answer,
         };
+        // A crash may have separated the committed mirror from its inbox drain.
+        if recipient == RecipientSessionAnswer::SessionClosed {
+            let (changes, _) = changes_for(&rows, HandoffEvent::SessionClosed)?;
+            self.inbox
+                .lock()
+                .await
+                .commit_direct_handoffs(target, &changes)
+                .await?;
+            return Ok(RecipientTurn::Continue);
+        }
         if recipient != RecipientSessionAnswer::KnownOnce {
             return Ok(RecipientTurn::Continue);
         }
@@ -308,21 +355,27 @@ impl HandoverRunner {
             () = self.clock.sleep_until(visit_deadline) => return Ok(RecipientTurn::Continue),
             ready = self.port.ready(target) => ready,
         };
-        let Ok(ready) = ready else {
-            if matches!(ready, Err(crate::handover_notice::NoticeDeferred::NotOpen))
-                && let Some(port) = self.port.fallback_nudge()
-                && !self.stop.borrow().stopped
-                && self.clock.monotonic_now() < visit_deadline
-            {
-                use crate::fallback_nudge::{WaitingFallbackBatch, WaitingFallbackPayload};
-                port.enqueue_waiting(WaitingFallbackBatch {
-                    target: target.clone(),
-                    payload: WaitingFallbackPayload::Direct {
-                        message_ids: rows.into_iter().map(|row| row.message_id).collect(),
-                    },
-                });
+        let ready = match ready {
+            Ok(run) => run,
+            Err(deferred) => {
+                use crate::handover_notice::NoticeDeferred;
+                if self.stop.borrow().stopped || self.clock.monotonic_now() >= visit_deadline {
+                    return Ok(RecipientTurn::Continue);
+                }
+                self.waits.deferred(&rows, deferred, self.clock.utc_now());
+                if matches!(deferred, NoticeDeferred::NotOpen | NoticeDeferred::NoWayIn)
+                    && let Some(port) = self.port.fallback_nudge()
+                {
+                    use crate::fallback_nudge::{WaitingFallbackBatch, WaitingFallbackPayload};
+                    port.enqueue_waiting(WaitingFallbackBatch {
+                        target: target.clone(),
+                        payload: WaitingFallbackPayload::Direct {
+                            message_ids: rows.into_iter().map(|row| row.message_id).collect(),
+                        },
+                    });
+                }
+                return Ok(RecipientTurn::Continue);
             }
-            return Ok(RecipientTurn::Continue);
         };
         let now = self.clock.utc_now();
         if self.clock.monotonic_now() >= visit_deadline || self.stop.borrow().stopped {
@@ -359,6 +412,18 @@ impl HandoverRunner {
                 )
             },
         };
+        if matches!(
+            outcome,
+            crate::handover::NoticeWriteOutcome::DefinitelyNotWritten(
+                crate::handover::NoticePreTakeRefusal::RunChanged
+            )
+        ) {
+            self.waits.deferred(
+                &rows,
+                crate::handover_notice::NoticeDeferred::RunChanged,
+                self.clock.utc_now(),
+            );
+        }
         for (row, claim) in rows.iter_mut().zip(claims) {
             row.handoff = claim.next;
         }

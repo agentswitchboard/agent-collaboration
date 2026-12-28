@@ -40,3 +40,9 @@ async fn workerd_refused_and_read_wake_calls_never_publish_the_alarm() -> Result
     super::run(async |fixture| refused_and_read_wake_calls_never_publish_the_alarm(fixture).await)
         .await
 }
+
+#[tokio::test]
+async fn workerd_recipient_reports_wait_and_sender_reads_it() -> Result<()> {
+    use collaboration_central_conformance::message_wait_rpc_scenarios::recipient_reports_wait_and_sender_reads_it;
+    super::run(async |fixture| recipient_reports_wait_and_sender_reads_it(fixture).await).await
+}

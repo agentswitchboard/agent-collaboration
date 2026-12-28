@@ -17,12 +17,13 @@ use serde::{Deserialize, Serialize};
 
 pub use approval_request_protocol::{
     Answer, ApprovalDecision, ApprovalDestination, ApprovalRequestId, ApprovalSessionCall,
-    ApprovalSummaryEnding, ApprovalSummaryState, CentralTime, DecideApprovalAsSessionReply,
-    DecideApprovalAsSessionRequest, DecidedBy, InvalidAnswer, ListApprovalsForSessionReply,
-    ListApprovalsForSessionRequest, OfferedOptionId, PassOnApprovalReply, PassOnApprovalRequest,
-    ProviderAnswer, QuestionAnswer, QuestionAnswerValue, QuestionFieldAnswer, QuestionFieldId,
+    ApprovalSummaryEnding, ApprovalSummaryState, Attachment, AttachmentKind, CentralTime,
+    DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest, DecidedBy, InvalidAnswer,
+    ListApprovalsForSessionReply, ListApprovalsForSessionRequest, Location, OfferedOptionId,
+    PassOnApprovalReply, PassOnApprovalRequest, ProposedChange, ProviderAnswer, QuestionAnswer,
+    QuestionAnswerValue, QuestionFieldAnswer, QuestionFieldAnswers, QuestionFieldId,
     ReadApprovalForSessionReply, ReadApprovalForSessionRequest, RequestKind, RequestSummary,
-    RequestView, SessionDecider,
+    RequestView, SessionDecider, ToolInput, ToolKind, ToolRequestOffer,
 };
 pub use workspace_ids::{AdmittedLocalSession, MachineId, SessionId, SessionRef};
 
@@ -92,6 +93,8 @@ pub enum ApprovalToolRefusal {
     UnexpectedReply,
     /// The request left this Mac and its answer was lost.
     AnswerLost(ApprovalLostAnswer),
+    /// The Central call lane stayed full until this call's deadline; nothing was sent.
+    CentralBusy,
     TransportUnavailable,
 }
 

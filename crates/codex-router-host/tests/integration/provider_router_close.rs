@@ -1,4 +1,4 @@
-//! Router-only close settles on the owner and permits same-ID restore.
+//! Close persists independently of harness teardown. Only Reopen allows a new load.
 
 #![expect(
     clippy::expect_used,
@@ -15,14 +15,16 @@ use codex_router_host::{ExternalProviderRuntime, ExternalProviderSupervisor};
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
     ConversationCloseRequest, ConversationLoadRequest, ConversationOperationFailure,
+    ConversationOperationFailureKind, ConversationOperationFailureStage,
     ConversationOperationSettlement, ConversationOperationWaitOutput,
-    ConversationOperationWaitRequest, ConversationPromptRequest, MessageContent, MessageDelivery,
-    MessageText, OperationId, PositiveSeconds, ProviderRequestedPolicy, ProviderWorkingDirectory,
-    RouterAccess, SessionId, SessionRef,
+    ConversationOperationWaitRequest, ConversationPromptRequest, ConversationReopenRequest,
+    MessageContent, MessageDelivery, MessageText, OperationId, PositiveSeconds,
+    ProviderOperationEffect, ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess,
+    SessionId, SessionRef,
 };
 use std::{path::PathBuf, sync::Arc};
 use switchboard_session_store::ProviderOperationStore;
-use switchboard_session_store_contracts::ProviderSessionRecord;
+use switchboard_session_store_contracts::{ProviderSessionRecord, SessionDesiredState};
 use tokio::sync::Mutex;
 
 struct RouterCloseFixture {
@@ -67,6 +69,7 @@ impl RouterCloseFixture {
             .lock()
             .await
             .record_session(&ProviderSessionRecord {
+                desired_state: Default::default(),
                 antigravity_account_id: None,
                 target: target.clone(),
                 working_directory: cwd.clone(),
@@ -110,18 +113,66 @@ impl RouterCloseFixture {
         self.wait(operation_id).await
     }
 
+    fn close_request(&self) -> ConversationCloseRequest {
+        ConversationCloseRequest {
+            operation_id: OperationId::generate(),
+            target: self.target.clone(),
+            generation: None,
+            requested_by: self.target.clone().into(),
+            approver: self.target.clone().into(),
+        }
+    }
+
     async fn close(&self) -> Result<ConversationOperationWaitOutput, ConversationOperationFailure> {
+        let request = self.close_request();
+        let id = request.operation_id.clone();
+        self.supervisor.close(request).await?;
+        self.wait(id).await
+    }
+
+    async fn persisted_state(&self) -> SessionDesiredState {
+        let mut store = ProviderOperationStore::open(&self.root.path().join("operations.sqlite"))
+            .await
+            .expect("reopen store");
+        store
+            .session_record(&self.target)
+            .await
+            .expect("read session")
+            .expect("retained session")
+            .desired_state
+    }
+
+    async fn verify_closed_then_reopen(&self) {
+        assert!(matches!(
+            self.persisted_state().await,
+            SessionDesiredState::Closed { .. }
+        ));
+        let loads = recorded_requests(&self.wire, "session/load");
+        let failure = self.load().await.expect_err("load needs explicit reopen");
+        assert_eq!(
+            failure.kind,
+            ConversationOperationFailureKind::SessionClosed
+        );
+        assert_eq!(failure.effect, ProviderOperationEffect::None);
+        assert_eq!(recorded_requests(&self.wire, "session/load"), loads);
         let operation_id = OperationId::generate();
         self.supervisor
-            .close(ConversationCloseRequest {
+            .reopen(ConversationReopenRequest {
                 operation_id: operation_id.clone(),
                 target: self.target.clone(),
                 generation: None,
                 requested_by: self.target.clone().into(),
                 approver: self.target.clone().into(),
             })
-            .await?;
-        self.wait(operation_id).await
+            .await
+            .expect("reopen admitted");
+        assert!(
+            matches!(self.wait(operation_id).await.expect("reopen settled"),
+                ConversationOperationWaitOutput::Available { settlement: ConversationOperationSettlement::Reopened {target} } if target == self.target
+            )
+        );
+        assert_eq!(self.persisted_state().await, SessionDesiredState::Open);
+        assert_eq!(recorded_requests(&self.wire, "session/load"), loads);
     }
 
     async fn wait(
@@ -162,6 +213,7 @@ async fn a_released_session_loads_again_on_the_same_connection() {
     let fixture = RouterCloseFixture::start(false).await;
     fixture.load().await.expect("first load");
     assert_router_close(fixture.close().await.expect("Router releases session"));
+    fixture.verify_closed_then_reopen().await;
 
     let reloaded = fixture.load().await;
     let loads = recorded_requests(&fixture.wire, "session/load");
@@ -201,8 +253,41 @@ async fn a_release_during_a_running_prompt_frees_the_session_for_a_new_load() {
         tokio::task::yield_now().await;
     }
 
+    for kind in [
+        ConversationOperationFailureKind::NotAuthorized,
+        ConversationOperationFailureKind::Unavailable,
+    ] {
+        let denied = fixture.close_request();
+        let operation = denied.operation_id.clone();
+        let submitted = fixture
+            .supervisor
+            .close_with_authority(denied, move |target, _| async move {
+                Err(
+                    switchboard_harness_controller::external_provider_supervisor::failure(
+                        kind,
+                        ConversationOperationFailureStage::Admission,
+                        ProviderOperationEffect::None,
+                        "close refused before the mirror changed",
+                        operation,
+                        Some(target),
+                    ),
+                )
+            })
+            .await
+            .expect("operation submitted");
+        let refusal = fixture
+            .wait(submitted.operation.operation_id)
+            .await
+            .expect_err("close refused");
+        assert_eq!(refusal.kind, kind);
+        assert_eq!(refusal.effect, ProviderOperationEffect::None);
+        assert_eq!(fixture.persisted_state().await, SessionDesiredState::Open);
+        assert_eq!(recorded_requests(&fixture.wire, "session/cancel"), 0);
+    }
+
     let released = fixture.close().await;
     let held = fixture.wait(held).await;
+    fixture.verify_closed_then_reopen().await;
     let reloaded = fixture.load().await;
     let cancels = recorded_requests(&fixture.wire, "session/cancel");
     let loads = recorded_requests(&fixture.wire, "session/load");
@@ -219,21 +304,16 @@ async fn a_release_during_a_running_prompt_frees_the_session_for_a_new_load() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn releasing_a_session_that_is_not_loaded_answers_nothing_to_close() {
+async fn closing_an_unloaded_session_saves_the_close_without_starting_the_harness() {
     let fixture = RouterCloseFixture::start(false).await;
 
-    let released = fixture.close().await;
+    assert_router_close(fixture.close().await.expect("close asleep"));
+    let closed = fixture.persisted_state().await;
+    assert_router_close(fixture.close().await.expect("already closed"));
+    assert_eq!(fixture.persisted_state().await, closed);
+    fixture.verify_closed_then_reopen().await;
     let loads = recorded_requests(&fixture.wire, "session/load");
     fixture.shutdown().await;
 
-    let failure = released.expect_err("nothing to close");
-    assert_eq!(
-        String::from(failure.message),
-        "session is not loaded; nothing to close; load it or resume it"
-    );
-    assert_eq!(
-        failure.effect,
-        collaboration_protocol::ProviderOperationEffect::None
-    );
     assert_eq!(loads, 0, "the agent saw no session/load");
 }

@@ -14,7 +14,8 @@ use workspace_model::{
 
 pub use inbox_handoff::{
     DirectHandoff, DirectHandoffChange, DirectHandoffRow, HandoffCommit, HandoffReceiptRejection,
-    HandoffReceiptState, InvalidNoticeAttemptId, NoticeAttemptId, NoticeRefusalReason,
+    HandoffReceiptState, InvalidNoticeAttemptId, NotSeenReason, NoticeAttemptId,
+    NoticeRefusalReason,
 };
 pub use inbox_wake_handoff::{WakeHandoff, WakeHandoffRow};
 
@@ -63,6 +64,7 @@ pub enum InboxDecision {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InboxRefusalReason {
+    SessionClosed,
     UnknownSession,
     AmbiguousSession,
 }
@@ -543,6 +545,13 @@ impl InboxStore {
                                     receipt: HandoffReceiptState::Owed,
                                 },
                             },
+                            HandoffState::Wake {
+                                state: WakeHandoff::NotKnown { .. },
+                            } => HandoffState::Wake {
+                                state: WakeHandoff::NotKnown {
+                                    receipt: HandoffReceiptState::Owed,
+                                },
+                            },
                             other => other,
                         };
                         let state = serde_json::to_string(&delivery.state)?;
@@ -716,6 +725,10 @@ use inbox_store_error::{unexpected, validate_write_timestamp};
 
 #[path = "inbox_row_scan.rs"]
 mod inbox_row_scan;
+
+#[path = "inbox_receipt_row.rs"]
+mod inbox_receipt_row;
+pub use inbox_receipt_row::InboxReceiptRow;
 
 #[path = "inbox_handoff.rs"]
 mod inbox_handoff;

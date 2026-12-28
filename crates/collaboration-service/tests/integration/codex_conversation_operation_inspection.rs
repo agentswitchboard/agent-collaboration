@@ -179,3 +179,187 @@ pub(crate) fn permission_mode_report() -> collaboration_protocol::CodexPermissio
         reason: None,
     }
 }
+
+use collaboration_protocol::{
+    ConversationCloseRequest, ConversationOperationFailureKind as FailureKind,
+    ConversationReopenRequest, ProviderIdentity,
+};
+use collaboration_service::collaboration_application::{
+    ConversationFailure, ConversationOperations, SavedSessionChange, SavedSessionControl,
+    SavedSessionControlPort,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Replace only the registration call. Real service admission, generation
+/// checks, operation persistence and restart replay remain under test.
+struct RecordedControl {
+    changes: AtomicUsize,
+    live: Option<CodexGeneration>,
+}
+
+impl SavedSessionControlPort for RecordedControl {
+    fn require_open<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), FailureKind>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn codex_binding(&self, _: &SessionRef) -> Option<(CodexGeneration, NonEmptyText)> {
+        Some((
+            self.live.clone()?,
+            NonEmptyText::try_from("codex-acp.sock".to_owned()).ok()?,
+        ))
+    }
+    fn release(&self, _: &SessionRef) {}
+    fn change(
+        &self,
+        _: SavedSessionChange,
+        _: OperationId,
+        _: SessionRef,
+        _: ProviderIdentity,
+    ) -> collaboration_contracts::ProviderConversationFuture<'_, ()> {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+const CONTROL_SERVICE_ID: &str = "019f0000-0000-7000-8000-000000000001";
+const CONTROL_SERVICE_EPOCH: &str = "019f0000-0000-7000-8000-000000000002";
+
+async fn saved_controls(
+    path: &std::path::Path,
+    port: Arc<RecordedControl>,
+) -> TestResult<ConversationOperations> {
+    let identity = ApplicationFixture::new(CONTROL_SERVICE_ID, CONTROL_SERVICE_EPOCH)?;
+    let store = ProviderOperationStore::open(path).await?;
+    Ok(ConversationOperations::new(
+        identity.router_identity(),
+        None,
+        Some(Arc::new(tokio::sync::Mutex::new(store))),
+        None,
+        identity.endpoint_directory(),
+    )
+    .with_saved_session_control(SavedSessionControl {
+        port,
+        clock: Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        tasks: tokio_util::task::TaskTracker::new(),
+        hub: None,
+    }))
+}
+
+#[tokio::test]
+async fn offline_control_replays_across_restart_but_cannot_satisfy_a_live_generation_fence()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("operations.sqlite");
+    let port = Arc::new(RecordedControl {
+        changes: AtomicUsize::new(0),
+        live: None,
+    });
+    let old = saved_controls(&path, port.clone()).await?;
+    let current: CodexGeneration =
+        serde_json::from_value(json!({"serviceEpoch":CONTROL_SERVICE_EPOCH,"generation":2}))?;
+    let target = SessionRef {
+        endpoint: EndpointRef {
+            service_id: UuidIdentity::try_from(CONTROL_SERVICE_ID.to_owned())?,
+            endpoint_id: EndpointId::try_from("codex-local".to_owned())?,
+        },
+        session_id: SessionId::try_from("sleeping".to_owned())?,
+    };
+    let owner = ProviderIdentity::try_human("owner".to_owned())?;
+    let mut close = ConversationCloseRequest {
+        target: target.clone(),
+        operation_id: OperationId::generate(),
+        generation: Some(current.clone()),
+        requested_by: owner.clone(),
+        approver: owner.clone(),
+    };
+    let mut foreign = close.clone();
+    foreign.target.endpoint.service_id = current.service_epoch.clone();
+    let rejected = old.conversation_close(foreign).await;
+    check_eq!(
+        matches!(&rejected, Err(ConversationFailure::Operation(error)) if error.kind == FailureKind::InvalidRequest),
+        true,
+        format!("a foreign service must fail before examining its generation: {rejected:?}")
+    );
+    let fenced = old.conversation_close(close.clone()).await;
+    check_eq!(
+        matches!(&fenced, Err(ConversationFailure::Operation(error)) if error.kind == FailureKind::StaleGeneration),
+        true,
+        format!("an offline session cannot satisfy a live generation: {fenced:?}")
+    );
+    check_eq!(port.changes.load(Ordering::SeqCst), 0);
+    close.generation = None;
+    let first = old.conversation_close(close.clone()).await?;
+    check_eq!(
+        first.operation.binding,
+        collaboration_protocol::ConversationBindingIdentity::SavedSession {
+            endpoint: target.endpoint.clone()
+        }
+    );
+    drop(old);
+    let new = saved_controls(&path, port.clone()).await?;
+    close.generation = Some(current.clone());
+    let replay = new.conversation_close(close.clone()).await?;
+    check_eq!(
+        replay.admission,
+        collaboration_protocol::ConversationAdmissionState::Existing
+    );
+    check_eq!(replay.operation.binding, first.operation.binding);
+    close.target.session_id = SessionId::try_from("different".to_owned())?;
+    check_eq!(
+        matches!(new.conversation_close(close).await, Err(ConversationFailure::Operation(error)) if error.kind == FailureKind::InvalidRequest),
+        true
+    );
+    check_eq!(port.changes.load(Ordering::SeqCst), 1);
+    let reopen = ConversationReopenRequest {
+        target: target.clone(),
+        operation_id: OperationId::generate(),
+        generation: None,
+        requested_by: owner.clone(),
+        approver: owner,
+    };
+    let _ = new.conversation_reopen(reopen.clone()).await?;
+    drop(new);
+    let restarted = saved_controls(&path, port.clone()).await?;
+    let wait = restarted
+        .operation_wait(collaboration_protocol::ConversationOperationWaitRequest {
+            operation_id: reopen.operation_id,
+            timeout_seconds: collaboration_protocol::PositiveSeconds::DEFAULT_SUMMARY_TIMEOUT,
+        })
+        .await?;
+    check_eq!(
+        matches!(wait.output, collaboration_protocol::ConversationOperationWaitOutput::Available {
+            settlement: collaboration_protocol::ConversationOperationSettlement::Reopened { target: actual }
+        } if actual == target),
+        true
+    );
+    check_eq!(port.changes.load(Ordering::SeqCst), 2);
+    drop(restarted);
+
+    let live = Arc::new(RecordedControl {
+        changes: AtomicUsize::new(0),
+        live: Some(current.clone()),
+    });
+    let service = saved_controls(&path, live.clone()).await?;
+    let mut request = ConversationReopenRequest {
+        operation_id: OperationId::generate(),
+        generation: Some(CodexGeneration {
+            generation: 1u64.try_into()?,
+            ..current.clone()
+        }),
+        ..reopen
+    };
+    check_eq!(
+        matches!(service.conversation_reopen(request.clone()).await, Err(ConversationFailure::Operation(error)) if error.kind == FailureKind::StaleGeneration),
+        true
+    );
+    request.generation = Some(current.clone());
+    let accepted = service.conversation_reopen(request).await?;
+    check_eq!(
+        matches!(accepted.operation.binding, collaboration_protocol::ConversationBindingIdentity::CodexAcp { generation, .. } if generation == current),
+        true
+    );
+    check_eq!(live.changes.load(Ordering::SeqCst), 1);
+    Ok(())
+}

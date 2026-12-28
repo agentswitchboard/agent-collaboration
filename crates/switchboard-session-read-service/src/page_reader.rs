@@ -1,32 +1,32 @@
 //! Pages read as of one pinned event N (R52, R53).
 //!
-//! Every item is its newest saved body at or before N; text still being written is never
-//! merged in. A page never skips or cuts an item: when the first item it must hold does not
-//! fit the caller's byte budget the answer is `ItemTooLarge` with the bytes needed, and an
-//! empty page means nothing lies in either direction.
+//! Show the saved body at the pin, never live text. Bound legacy oversized bodies before
+//! fitting whole items to the page. A smaller caller budget gets the exact bytes needed
+//! for the first item and its envelope. The cursor always uses the saved place.
 
 use std::num::NonZeroU32;
 
 use switchboard_session_calls::{
     HitMatch, PageBody, PageEdge, PageResponse, SearchHitRef, SessionCallResponse,
 };
-use switchboard_session_events::{SessionLogReadError, SessionLogWriter};
-use switchboard_session_log::{ItemAsOf, PlaceWindow, SessionLogHistoryId};
+use switchboard_session_events::{SessionLogReadError, SessionLogWriter, item_within_limit};
+use switchboard_session_log::{ItemAsOf, PlaceWindow};
 use switchboard_session_payloads::ItemOrder;
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
+
+use crate::captured_position::CapturedPosition;
 
 /// The pinned cut a page reads.
 pub(crate) struct PageCut<'cut> {
     pub(crate) address: &'cut SessionReadAddress,
+    pub(crate) position: &'cut CapturedPosition,
     pub(crate) pin_id: &'cut PinId,
-    pub(crate) history_id: &'cut SessionLogHistoryId,
     pub(crate) wire_history: &'cut HistoryId,
-    pub(crate) as_of: u64,
     pub(crate) limit: NonZeroU32,
     pub(crate) max_bytes: NonZeroU32,
 }
 
-/// A page, or the bytes the first item it must hold needs.
+/// A page, or the bytes needed for its envelope and first item (if present).
 pub(crate) enum PageOutcome {
     Page(PageBody),
     TooLarge { needed_bytes: NonZeroU32 },
@@ -40,12 +40,19 @@ pub(crate) enum PageSlice {
     NewerThan(ItemOrder),
 }
 
+fn page_item(row: ItemAsOf) -> ItemAsOf {
+    ItemAsOf {
+        item: item_within_limit(row.item),
+        ..row
+    }
+}
+
 impl PageCut<'_> {
     fn body(&self, items: &[ItemAsOf], older: PageEdge, newer: PageEdge) -> PageBody {
         PageBody {
             pin_id: self.pin_id.clone(),
             history_id: self.wire_history.clone(),
-            as_of: self.as_of.into(),
+            as_of: self.position.cut.event_number.into(),
             items: items.iter().map(|read| read.item.clone()).collect(),
             older,
             newer,
@@ -57,7 +64,7 @@ impl PageCut<'_> {
     fn reply_bytes(&self, body: &PageBody) -> usize {
         let reply: PageResponse = SessionCallResponse::Ok {
             address: self.address.clone(),
-            waiting_prompts: Vec::new(),
+            waiting_prompts: self.position.waiting.to_vec(),
             body: body.clone(),
         };
         serde_json::to_vec(&reply).map_or(usize::MAX, |encoded| encoded.len())
@@ -84,7 +91,7 @@ impl PageCut<'_> {
         window: PlaceWindow,
     ) -> Result<bool, SessionLogReadError> {
         Ok(!writer
-            .items_as_of(self.history_id, self.as_of, window)
+            .items_as_of(&self.position.history_id, self.position.cut, window)
             .await?
             .is_empty())
     }
@@ -112,14 +119,18 @@ impl PageCut<'_> {
         };
         // Candidates in reading direction: newest first going older, oldest first going newer.
         let candidates = writer
-            .items_as_of(self.history_id, self.as_of, window)
-            .await?;
+            .items_as_of(&self.position.history_id, self.position.cut, window)
+            .await?
+            .into_iter()
+            .map(page_item)
+            .collect::<Vec<_>>();
         if candidates.is_empty() {
-            return Ok(PageOutcome::Page(self.body(
-                &[],
-                PageEdge::Exhausted,
-                PageEdge::Exhausted,
-            )));
+            let empty = self.body(&[], PageEdge::Exhausted, PageEdge::Exhausted);
+            return Ok(if self.fits(&empty) {
+                PageOutcome::Page(empty)
+            } else {
+                self.too_large(&empty)
+            });
         }
         let wanted = usize::try_from(self.limit.get()).unwrap_or(usize::MAX);
         let mut taken = candidates.len().min(wanted);
@@ -185,11 +196,16 @@ impl PageCut<'_> {
         target: &SearchHitRef,
     ) -> Result<Option<PageOutcome>, SessionLogReadError> {
         let Some(hit) = writer
-            .item_as_of(self.history_id, target.item_id.as_str(), self.as_of)
+            .item_as_of(
+                &self.position.history_id,
+                target.item_id.as_str(),
+                self.position.cut.event_number,
+            )
             .await?
         else {
             return Ok(None);
         };
+        let hit = page_item(hit);
         let hit_match = if hit.event_number == target.revision.get() {
             HitMatch::Unchanged
         } else {
@@ -198,24 +214,30 @@ impl PageCut<'_> {
         let limit = self.fetch_limit();
         let older = writer
             .items_as_of(
-                self.history_id,
-                self.as_of,
+                &self.position.history_id,
+                self.position.cut,
                 PlaceWindow::Older {
                     before: Some(hit.place),
                     limit,
                 },
             )
-            .await?;
+            .await?
+            .into_iter()
+            .map(page_item)
+            .collect::<Vec<_>>();
         let newer = writer
             .items_as_of(
-                self.history_id,
-                self.as_of,
+                &self.position.history_id,
+                self.position.cut,
                 PlaceWindow::Newer {
                     after: hit.place,
                     limit,
                 },
             )
-            .await?;
+            .await?
+            .into_iter()
+            .map(page_item)
+            .collect::<Vec<_>>();
         // The order items join the page in: the hit, then alternately older and newer.
         let hit_place = hit.place;
         let mut joining = vec![hit];

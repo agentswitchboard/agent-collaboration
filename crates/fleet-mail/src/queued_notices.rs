@@ -1,9 +1,7 @@
 //! The Mail owner plans guarded edits to the typed bodies of queued notices.
 use crate::stored_messages::decode_messages;
 use central_storage::{GuardedStatement, RowExpectation, SqlValue, StoreFailure};
-use fleet_engine::{
-    DueItemKey, DueKind, DueTableChange, checked_engine_statement, plan_due_table_change,
-};
+use fleet_engine::{DueItemKey, DueKind, checked_engine_statement, plan_due_item_removal};
 use fleet_runtime_ports::{
     CentralStore,
     guarded_statements::{exact, text},
@@ -178,13 +176,10 @@ pub async fn plan_cancel_queued_notices_held<'event>(
             ));
             if notice.state == MessageState::Cancelled {
                 statements.push(delete_notice_items_for_message(notice.message_id.as_str()));
-                statements.extend(plan_due_table_change(
-                    &DueTableChange::RemoveItem(DueItemKey {
-                        kind: DueKind::SystemMessageExpiry,
-                        subject: central_engine_model::InstanceKey(notice.message_id.to_string()),
-                    }),
-                    now,
-                )?);
+                statements.push(plan_due_item_removal(&DueItemKey {
+                    kind: DueKind::SystemMessageExpiry,
+                    subject: central_engine_model::InstanceKey(notice.message_id.to_string()),
+                })?);
             } else {
                 statements.push(GuardedStatement {
                     statement: checked_engine_statement!(

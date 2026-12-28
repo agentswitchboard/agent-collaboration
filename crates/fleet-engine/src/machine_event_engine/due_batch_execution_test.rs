@@ -139,3 +139,27 @@ fn hegel_timed_units_preserve_order_and_isolate_unreadable_rows() {
     assert!(by_input.into_iter().all(|count| count > 0));
     assert!(healthy_after_damage > 0);
 }
+
+#[test]
+fn attempt_refresh_defers_publication_only_under_the_running_pass() {
+    use crate::{DueEntryKey, DueKind, DueTableChange, plan_due_table_change};
+    use central_storage::{AlarmUpdate, EngineAlarmPlan};
+
+    let plan = || {
+        plan_due_table_change(
+            &DueTableChange::RefreshAttempt(DueEntryKey::SourceControl(DueKind::WorkspaceDrain)),
+            central_engine_model::EngineTime::UNIX_EPOCH,
+        )
+        .unwrap()
+    };
+    let running = super::RunningPass::new(central_engine_model::EngineTime::UNIX_EPOCH);
+    let unit = plan().finish(Some(&running));
+    let request = plan().finish(None);
+    assert_eq!(unit.alarm, AlarmUpdate::Unchanged);
+    assert_eq!(
+        request.alarm,
+        AlarmUpdate::Engine(EngineAlarmPlan::Recompute)
+    );
+    assert_eq!(unit.statements.len(), 2);
+    assert_eq!(request.statements.len(), 2);
+}

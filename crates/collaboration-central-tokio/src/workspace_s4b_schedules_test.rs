@@ -124,7 +124,7 @@ fn check_delivery(
             receiver.start_write(queued, clock, connection, || ()),
             Some(())
         );
-        receiver.answer(
+        receiver.reply_inbox().answer(
             &correlation_id,
             TypedCallResult::Answered {
                 reply: MacCallReply::StartScheduleRun(Envelope {

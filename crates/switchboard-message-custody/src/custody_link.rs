@@ -45,7 +45,7 @@ pub(crate) mod outbox_driver;
 #[path = "custody_sender_notices.rs"]
 mod sender_notices;
 
-const IMMEDIATE_COMMAND_WINDOW: Duration = Duration::from_secs(25);
+pub const IMMEDIATE_COMMAND_WINDOW: Duration = Duration::from_secs(25);
 
 /// A failure produced while custody uses a ready link or its durable stores.
 #[derive(Debug, thiserror::Error)]
@@ -124,8 +124,11 @@ pub struct CustodyLink {
     jitter: Arc<dyn FlushJitter>,
     outbox_driver: OutboxDriver,
     pub(crate) inbox: SharedRecipientInbox,
+    pub(crate) message_waits: Option<Arc<dyn crate::message_waits::MessageWaitPort>>,
     pub(crate) notice_port: Option<Arc<dyn crate::handover_notice::ManagedNoticePort>>,
     pub(crate) wake_delivery_port: Option<Arc<dyn crate::wake_handover::WakeDeliveryPort>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) handover_waiting_for_mark: Option<tokio::sync::watch::Sender<Option<SyncTime>>>,
 }
 
 impl CustodyLink {
@@ -143,9 +146,21 @@ impl CustodyLink {
             jitter,
             outbox_driver: OutboxDriver::new(outbox),
             inbox: Arc::new(tokio::sync::Mutex::new(inbox)),
+            message_waits: None,
             notice_port: None,
             wake_delivery_port: None,
+            #[cfg(feature = "test-support")]
+            handover_waiting_for_mark: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_message_waits(
+        mut self,
+        port: Arc<dyn crate::message_waits::MessageWaitPort>,
+    ) -> Self {
+        self.message_waits = Some(port);
+        self
     }
 
     /// Supply the managed-session writer for the custody unit's local notice lane.
@@ -168,6 +183,17 @@ impl CustodyLink {
         self
     }
 
+    /// Test support: observes the minute mark the handover task is now waiting for (`None`
+    /// until startup recovery finishes). Each update fires only after the handover task itself
+    /// finishes startup recovery or its previous mark, independent of other tasks on the clock.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observe_handover_marks(&mut self) -> tokio::sync::watch::Receiver<Option<SyncTime>> {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        self.handover_waiting_for_mark = Some(sender);
+        receiver
+    }
+
     fn admitted_connection(&self) -> Option<AdmittedConnection> {
         admitted_for(self.lane.as_ref())
     }
@@ -178,7 +204,7 @@ impl CustodyLink {
 
     /// Submit through the frozen seam. Only a message or thread post enters the outbox.
     pub async fn submit(&mut self, caller: Caller, payload: SubmissionPayload) -> Submission {
-        match self.prepare_submission(caller, payload).await {
+        match self.prepare_submission(caller, payload, None).await {
             PreparedSubmission::Complete(submission) => submission,
             PreparedSubmission::Immediate(command) => {
                 let request = command.request.clone();
@@ -192,8 +218,10 @@ impl CustodyLink {
         &mut self,
         caller: Caller,
         payload: SubmissionPayload,
+        send_before: Option<ClockInstant>,
     ) -> PreparedSubmission {
-        let send_before = self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW);
+        let send_before = send_before
+            .unwrap_or_else(|| self.clock.monotonic_now().after(IMMEDIATE_COMMAND_WINDOW));
         let route = match choose_submission_route(payload) {
             Ok(route) => route,
             Err(refusal) => return PreparedSubmission::Complete(Submission::Refused(refusal)),

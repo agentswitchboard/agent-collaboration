@@ -6,19 +6,12 @@
 //! paging by whole reply frames leaks nothing after a membership or allowance
 //! is taken away between pages.
 //!
-//! 1. Scoping: the member (a manager) sees the session on the allowed machine
-//!    and not the one on the withdrawn machine; the Organization Owner, after
-//!    leaving the workspace, sees nothing.
-//! 2. Titles: a registration's title, an update that arrives after a newer
-//!    one, a reconnected Router counting from 1, a move that resets the
-//!    number for the new machine, and the old machine's late update.
-//! 3. Filter: a literal substring (`%`, `_` match themselves); a filter that
-//!    names an unreadable session's title answers exactly like one naming
-//!    nothing.
-//! 4. Paging: 100 sessions with the longest escaping ids and titles split by
-//!    bytes, walked in exactly the stored order across mixed registration
-//!    times; every reply frame fits the link; a withdrawn allowance or a
-//!    removed membership between pages leaves nothing of it on page 2.
+//! The parity walk exercises scoping, projected titles, literal filtering
+//! and byte-limited paging across revocation. The unreadable-row walk
+//! checks both person and machine views of the same stored sessions.
+#[path = "unreadable_session_lists.rs"]
+pub mod unreadable_session_lists;
+
 use central_link_protocol::{
     CentralLinkRpc, DataFrame, FrameDirection, LINK_MAX_EGRESS_TEXT_BYTES, LinkFrame,
     TypedCallResult, decode_text,

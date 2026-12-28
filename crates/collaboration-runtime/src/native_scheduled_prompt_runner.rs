@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use codex_acp_adapter::{HeldBindingCheckout, UnmaterializedBindingStore};
+use codex_acp_adapter::{HeldBindingCheckout, NativeRefusalLog, UnmaterializedBindingStore};
 use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
     NativeProtocolConnection as Connection,
@@ -38,6 +38,24 @@ use crate::{
 const NATIVE_PRE_START_BUDGET: Duration = Duration::from_secs(30);
 const LOADED_AT_READ_APPROVAL_GRACE: Duration = Duration::from_secs(60);
 const CALLBACK_REFUSAL_BUDGET: Duration = Duration::from_secs(5);
+
+async fn require_schedulable(
+    holder: &UnmaterializedThreadHolder,
+    thread: &str,
+    clock: &dyn RuntimeClock,
+    deadline: ClockInstant,
+) -> Result<(), Refusal> {
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    let Some(access) = holder.managed_access() else {
+        return Ok(());
+    };
+    match timeout_at(clock, deadline, access.require_open(thread)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(Kind::SessionClosed | Kind::SessionArchived)) => Err(Refusal::SessionBlocked),
+        Ok(Err(Kind::NotFound | Kind::ProviderSessionNotFound)) => Err(Refusal::SessionGone),
+        Ok(Err(_)) | Err(_) => Err(Refusal::SessionBusy),
+    }
+}
 
 pub struct NativeScheduledPromptRunner {
     backend: NativeControlBackend,
@@ -119,6 +137,7 @@ impl NativeScheduledPromptRunner {
             .map_err(|_| Refusal::SessionGone)?
             .to_string();
         PromptContent::text(instruction.to_owned()).map_err(|_| Refusal::SessionBlocked)?;
+        require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
         let _lease = ScheduledThreadLease::try_acquire(&self.active_threads, &thread)?;
         let admission = self
             .backend
@@ -135,6 +154,7 @@ impl NativeScheduledPromptRunner {
         }
         let attempt = Attempt {
             thread: &thread,
+            holder: &self.holder,
             schemas: &schemas,
             clock: self.clock.as_ref(),
             reporter,
@@ -179,6 +199,7 @@ impl NativeScheduledPromptRunner {
                     .map_err(|_| Refusal::SessionBusy)?;
                 let mut machine = Machine::new(Entry::PersistedOrLive);
                 machine.on_read_thread(attempt.read(&mut connection).await)?;
+                require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
                 let params = json!({"threadId":thread});
                 let resume = attempt
                     .request(&mut connection, Op::ResumeThread, params)
@@ -195,6 +216,7 @@ impl NativeScheduledPromptRunner {
 
 struct Attempt<'a> {
     thread: &'a str,
+    holder: &'a UnmaterializedThreadHolder,
     schemas: &'a NativePayloadSchemas,
     clock: &'a dyn RuntimeClock,
     reporter: &'a dyn ScheduledPromptOutcomes,
@@ -255,6 +277,12 @@ impl Attempt<'_> {
         mut machine: Machine,
         instruction: &str,
     ) -> Result<(), (Refusal, Held)> {
+        require_schedulable(self.holder, self.thread, self.clock, self.deadline)
+            .await
+            .map_err(|reason| match reason {
+                Refusal::SessionBlocked | Refusal::SessionGone => (reason, Held::Finish),
+                Refusal::SessionBusy => (reason, Held::Restore),
+            })?;
         let now = self.clock.utc_now();
         let seconds =
             u64::try_from(now.timestamp()).map_err(|_| (Refusal::SessionBusy, Held::Restore))?;
@@ -362,6 +390,11 @@ impl Attempt<'_> {
                     let request = callback
                         .or_else(|| pending.into_iter().find(|item| item.key == request_key))
                         .ok_or(Failure::ProtocolViolation)?;
+                    request.log.warn_before_reply(
+                        &request.id,
+                        native_failure_summary(kind),
+                        interrupt_turn,
+                    );
                     self.refuse(connection, turn, request, interrupt_turn).await;
                     return Err(kind);
                 }
@@ -394,14 +427,17 @@ impl Attempt<'_> {
             return Event::InvalidServerMessage;
         }
         let method = msg.get("method").and_then(Value::as_str);
-        if msg.pointer("/params/threadId").and_then(Value::as_str) != Some(self.thread) {
+        let Some(params) = msg.get("params") else {
+            return Event::Unrelated;
+        };
+        if params.get("threadId").and_then(Value::as_str) != Some(self.thread) {
             return Event::Unrelated;
         }
         if msg.get("id").is_some_and(|id| !id.is_null()) && msg.get("method").is_some() {
             let Some(method) = method else {
                 return Event::InvalidServerMessage;
             };
-            let source = msg.pointer("/params/turnId").and_then(Value::as_str);
+            let source = params.get("turnId").and_then(Value::as_str);
             let matched_turn = source == Some(turn);
             let standalone = method == "mcpServer/elicitation/request" && source.is_none();
             if !(matched_turn || standalone) {
@@ -417,6 +453,7 @@ impl Attempt<'_> {
             };
             let key = id.to_string();
             *callback = Some(PendingApproval {
+                log: NativeRefusalLog::from_callback(method, params),
                 key: key.clone(),
                 id: id.clone(),
                 response,
@@ -474,6 +511,7 @@ impl Attempt<'_> {
 }
 
 struct PendingApproval {
+    log: NativeRefusalLog,
     key: String,
     id: Value,
     response: Value,

@@ -114,6 +114,36 @@ impl ApprovalLinkFixture for NativeApprovalFixture {
         self.link.mint_machine_token().await
     }
 
+    async fn observe_approval_passes(
+        &self,
+        seconds: u64,
+        mut inspect: impl AsyncFnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        let runtime = self.link.host.central(&self.link.organization_id).await?;
+        let mut holds = Vec::new();
+        for pass in ["1", "2"] {
+            holds.push(
+                runtime
+                    .runtime()
+                    .pause_points()
+                    .hold_engine(PausePoint::BeforeDueContinuation, pass),
+            );
+        }
+        self.advance(seconds).await?;
+        let drive = self.observe_due_alarm();
+        tokio::pin!(drive);
+        for (index, mut hold) in holds.into_iter().enumerate() {
+            tokio::select! {
+                result=&mut drive=>{ result?;return Err("approval drive returned before both passes".into()); }
+                ()=hold.until_held()=>{}
+            }
+            let observed = inspect(index + 1).await;
+            hold.release();
+            observed?;
+        }
+        drive.await
+    }
+
     async fn observe_due_alarm(&self) -> Result<()> {
         let owner = self.link.host.central(&self.link.organization_id).await?;
         owner

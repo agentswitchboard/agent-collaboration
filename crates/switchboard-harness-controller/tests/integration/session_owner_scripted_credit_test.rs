@@ -67,12 +67,10 @@ async fn scripted_single_response_credits_primary_prompt_and_steer_without_credi
     assert_ne!(queued_authorization, steer_authorization);
     owner
         .snapshots()
-        .wait_for(|snapshot| {
-            snapshot.publication == PublicationStatus::Current
-                && snapshot.turn == SessionTurn::Running { turn: queued.turn }
-        })
+        .wait_for(|snapshot| snapshot.turn == SessionTurn::Running { turn: queued.turn })
         .await
         .expect("queued turn is published");
+    wait_for_publications(&owner).await;
     let events = setup
         .script
         .run_events(primary_authorization.incarnation)

@@ -89,6 +89,10 @@ pub trait ApprovalLinkPort: Send + Sync {
     type Enrollment: Clone + Eq + Send + Sync + std::fmt::Debug + 'static;
     type Connection: Clone + Eq + Send + Sync + std::fmt::Debug + 'static;
 
+    fn retry_now(&self) -> router_clock::ClockInstant;
+
+    fn retry_schedule_changed(&self) {}
+
     fn register_run(
         &self,
         _authority: RunAuthority<Self::Enrollment>,
@@ -168,4 +172,10 @@ pub trait ApprovalCustodyLinkCallbacks<Enrollment, Connection>: Send + Sync {
     fn on_run_gate_event_callback(&self, event: RunGateEvent<Enrollment, Connection>) -> bool;
 
     fn pump_due_calls_callback(&self);
+
+    fn next_retry_deadline(&self) -> Option<router_clock::ClockInstant> {
+        None
+    }
+
+    fn accepted_renewal(&self, _connection: &Connection) {}
 }

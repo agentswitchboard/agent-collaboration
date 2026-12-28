@@ -11,9 +11,17 @@ use std::{path::PathBuf, sync::Mutex};
 struct FixtureBackend {
     targets: Vec<SessionRef>,
     loads: std::sync::atomic::AtomicUsize,
+    saved: SessionDesiredState,
 }
 
 impl ScheduledSessionBackend for FixtureBackend {
+    fn saved_state<'call>(
+        &'call self,
+        _: &'call str,
+    ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>> {
+        Box::pin(std::future::ready(Ok(Some(self.saved))))
+    }
+
     fn candidates(&self, _: &SessionId) -> Vec<SessionRef> {
         self.targets.clone()
     }
@@ -103,6 +111,7 @@ async fn two_recorded_owners_are_refused_and_an_unsupported_single_owner_is_gone
         let backend = Arc::new(FixtureBackend {
             targets: candidates,
             loads: 0.into(),
+            saved: SessionDesiredState::Open,
         });
         let runner = ScheduledPromptRunner::new(
             backend.clone(),
@@ -125,6 +134,43 @@ async fn two_recorded_owners_are_refused_and_an_unsupported_single_owner_is_gone
                 reason: StartFailureReason::SessionGone
             }]
         );
+    }
+}
+
+#[tokio::test]
+async fn a_saved_closure_refuses_a_schedule_before_provider_load_or_native_fallback() {
+    for saved in [
+        SessionDesiredState::Closed { closed_at_ms: 10 },
+        SessionDesiredState::Archived,
+    ] {
+        for targets in [vec![target("first-provider")], vec![]] {
+            let backend = Arc::new(FixtureBackend {
+                targets,
+                loads: 0.into(),
+                saved,
+            });
+            let runner = ScheduledPromptRunner::new(
+                backend.clone(),
+                Arc::new(NoHub),
+                Arc::new(router_clock::ManualClock::new(
+                    "2030-01-01T12:00:00Z".parse().unwrap(),
+                )),
+            );
+            let reports = Reports::default();
+            assert_eq!(
+                runner
+                    .try_execute("schedule-target", "frozen", &reports)
+                    .await,
+                ScheduledPromptTierOutcome::Handled
+            );
+            assert_eq!(backend.loads.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert_eq!(
+                *reports.0.lock().unwrap(),
+                [ScheduleRunOutcome::StartFailed {
+                    reason: StartFailureReason::SessionBlocked
+                }]
+            );
+        }
     }
 }
 
@@ -156,6 +202,14 @@ async fn cancellation_during_session_preparation_never_marks_submission_started(
         entered_load: Notify,
     }
     impl ScheduledSessionBackend for HoldingLoadBackend {
+        fn saved_state<'call>(
+            &'call self,
+            _: &'call str,
+        ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>>
+        {
+            Box::pin(std::future::ready(Ok(Some(SessionDesiredState::Open))))
+        }
+
         fn candidates(&self, _: &SessionId) -> Vec<SessionRef> {
             vec![self.target.clone()]
         }

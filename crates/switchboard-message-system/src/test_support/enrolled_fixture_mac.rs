@@ -157,11 +157,33 @@ impl EnrolledFixtureMac {
         Grant: FnOnce(MachineId) -> Granted,
         Granted: Future<Output = (EnrollmentId, SecretValue)>,
     {
+        let root = Self::create_root(parent, name);
+        Self::enroll_in_root(root, name, clock, organization_id, grant, owner_person_id).await
+    }
+
+    /// Prepare a private fixture directory before seeding a particular machine identity.
+    pub fn create_root(parent: &std::path::Path, name: &str) -> PathBuf {
         let root = parent.join(name);
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&root)
             .expect("fixture Mac root");
+        root
+    }
+
+    /// Enroll using the identity read from the prepared root, minting one only if absent.
+    pub async fn enroll_in_root<Grant, Granted>(
+        root: PathBuf,
+        name: &str,
+        clock: Arc<dyn RuntimeClock + Send + Sync>,
+        organization_id: OrganizationId,
+        grant: Grant,
+        owner_person_id: Option<PersonId>,
+    ) -> Self
+    where
+        Grant: FnOnce(MachineId) -> Granted,
+        Granted: Future<Output = (EnrollmentId, SecretValue)>,
+    {
         let machine_id = load_or_create_machine_id_with_clock(
             &root,
             clock.as_ref(),

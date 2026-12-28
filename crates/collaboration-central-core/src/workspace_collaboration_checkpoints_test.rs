@@ -16,6 +16,39 @@ where
         .unwrap()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_missing_actor_cannot_supply_a_direct_sender_origin() {
+    use crate::central_timers::{HeldTime, OutsideWakeDispatch};
+    use crate::mcp_control_plane::SqliteCentral;
+    use central_engine_test_support::sqlite::{database, key};
+    use fleet_runtime::{ClockIds, FleetRuntime};
+    use fleet_runtime_ports::SyncTime;
+    use std::sync::Arc;
+    use workspace_model::central_mail::MessageSender;
+
+    let db = database(&fleet_storage_schema::workspace_migrations::central_migrator()).await;
+    let clock = HeldTime(SyncTime::from_unix_millis(1_794_571_200_000));
+    let runtime = FleetRuntime::open(
+        key(1).try_into().unwrap(),
+        Arc::new(SqliteCentral::from_connection(db)),
+        OutsideWakeDispatch,
+        Arc::new(clock),
+        Arc::new(ClockIds::new(clock)),
+        Default::default(),
+        Arc::new(|_| panic!("strict sender lookup used display fallback")),
+    );
+    let sender = MessageSender::Actor(id(2));
+    assert!(matches!(
+        super::resolve_direct_sender(&runtime, &sender, None).await,
+        Err(StoreFailure::Corrupt { .. })
+    ));
+    assert!(matches!(
+        super::resolve_direct_sender(&runtime, &MessageSender::Central, None).await,
+        Ok(None)
+    ));
+}
+
 #[test]
 fn private_items_with_invited_thread_id_never_classify_as_thread() {
     let invited: ThreadId = id(1);

@@ -131,7 +131,6 @@ impl TakeBackRefusal {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CancelReservationRefusal {
-    Full,
     Stopped,
 }
 
@@ -139,7 +138,7 @@ impl CancelReservationRefusal {
     #[must_use]
     pub const fn valid_moves(self) -> &'static [RefusedWorkMove] {
         match self {
-            Self::Full | Self::Stopped => &[],
+            Self::Stopped => &[],
         }
     }
 }

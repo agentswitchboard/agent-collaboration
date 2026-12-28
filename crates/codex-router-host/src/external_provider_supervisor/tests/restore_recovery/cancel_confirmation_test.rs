@@ -321,10 +321,18 @@ async fn unconfirmed_cancel_same_generation_store_reopen_requires_reconcile() {
 
     let backend = rig.open_host("plain-prompts").await;
     let resumed = OperationId::generate();
-    let refused = backend
+    let closed = backend
         .prompt(rig.prompt_request(resumed.clone(), "after restart"))
         .await
+        .expect_err("the saved close survives restart");
+    assert_eq!(closed.kind, ConversationOperationFailureKind::SessionClosed);
+    assert_eq!(closed.effect, ProviderOperationEffect::None);
+    let refused = backend
+        .reopen(rig.reopen_request(OperationId::generate()))
+        .await
         .expect_err("the durable unknown still blocks");
+    assert_eq!(refused.kind, ConversationOperationFailureKind::Busy);
+    assert_eq!(refused.effect, ProviderOperationEffect::None);
     assert_eq!(
         String::from(refused.message),
         format!(
@@ -343,6 +351,7 @@ async fn unconfirmed_cancel_same_generation_store_reopen_requires_reconcile() {
         reconciled.reconciliation,
         collaboration_protocol::ProviderReconciliationState::NotReconcilable
     );
+    rig.assert_reopens(&backend).await;
     rig.assert_loads(&backend).await;
     backend
         .prompt(rig.prompt_request(resumed.clone(), "after restart"))

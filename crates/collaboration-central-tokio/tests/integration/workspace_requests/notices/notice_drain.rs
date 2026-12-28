@@ -65,7 +65,7 @@ async fn large_workspace_backlog_drains_in_bounded_pages_without_skipping_change
         .pause_points()
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
     let drains = runtime.runtime().legacy_unit_invocations().drains;
-    let base_pos = seed_drain_backlog(&f).await;
+    let base_pos = seed_drain_backlog(&f, 260).await;
     for (offset, pending) in [(250, true), (260, false)] {
         let page = runtime.drain_workspace(&f.workspace).await.unwrap();
         assert_eq!(page.through.get(), base_pos + offset);
@@ -82,7 +82,7 @@ async fn large_workspace_backlog_drains_in_bounded_pages_without_skipping_change
     f.host.close().await;
 }
 
-async fn seed_drain_backlog(f: &Fixture) -> u64 {
+async fn seed_drain_backlog(f: &Fixture, changes: u32) -> u64 {
     let runtime = super::super::super::engine_v2_support::runtime(f).await;
     let store = runtime.runtime().statement_host();
     let base = runtime
@@ -102,16 +102,68 @@ async fn seed_drain_backlog(f: &Fixture) -> u64 {
         [[base.rows[0][0].clone(), SqlValue::Null]]
     );
     f.workspace_execute(
-        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 260)
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?2)
          INSERT INTO workspace_changes(change_id,position,item_kind,item_id,change_kind,actor,created_at,updated_at)
          SELECT printf('019f0000-0000-7000-8000-%012x', n), ?1+n, 'area',
                 printf('019f0000-0000-7000-8001-%012x', n), 'created', actor, created_at, updated_at
          FROM seq CROSS JOIN workspace_changes WHERE position=?1",
-        vec![base.rows[0][0].clone()],
-        central_storage::RowExpectation::Exactly(260),
+        vec![
+            base.rows[0][0].clone(),
+            SqlValue::Integer(i64::from(changes).try_into().unwrap()),
+        ],
+        central_storage::RowExpectation::Exactly(u64::from(changes)),
     ).await;
 
     base_pos
+}
+
+/// Time passes inside every batch, so the rest of a page is stored later than its batch began.
+#[tokio::test]
+async fn a_backlog_on_a_running_clock_stops_after_four_pages_and_waits_for_the_alarm() {
+    use super::super::super::engine_v2_support::{
+        alarm_ms, next_mark, runtime, seed_workspace_drain,
+    };
+    let f = Fixture::new().await;
+    f.area(8530).await;
+    let runtime = runtime(&f).await;
+    let points = runtime.runtime().pause_points();
+    let _park = points.hold_engine(PausePoint::BeforeDriveGuard, "driver");
+    let base = seed_drain_backlog(&f, 1_100).await;
+    let due = f.clock.utc_now();
+    seed_workspace_drain(&runtime, &f.workspace, due).await;
+    let drains = runtime.runtime().legacy_unit_invocations().drains;
+    let batches: Vec<_> = (0..4)
+        .map(|_| points.hold_engine(PausePoint::AfterEngineLoad, f.workspace.as_str()))
+        .collect();
+
+    let event = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.after_event().await }
+    });
+    for (number, mut batch) in (1..).zip(batches) {
+        batch.until_held().await;
+        f.set_utc_while_a_batch_is_held(due + chrono::Duration::milliseconds(5 * number));
+        batch.release();
+    }
+    event.await.unwrap().unwrap();
+
+    let cursor = runtime
+        .runtime()
+        .statement_host()
+        .read(drain_state(&f))
+        .await
+        .unwrap();
+    assert_eq!(stored_position(&cursor.rows[0][0]), base + 1_000);
+    assert_eq!(
+        runtime.runtime().legacy_unit_invocations().drains,
+        drains + 4
+    );
+    assert_eq!(
+        alarm_ms(&runtime),
+        Some(next_mark(due).timestamp_millis()),
+        "the rest waits for the next event or the alarm"
+    );
+    f.host.close().await;
 }
 
 #[tokio::test]
@@ -126,7 +178,7 @@ async fn another_write_preserves_the_page_continuation_until_its_drain() {
         .runtime()
         .pause_points()
         .hold_engine(PausePoint::BeforeDriveGuard, "driver");
-    let base = seed_drain_backlog(&f).await;
+    let base = seed_drain_backlog(&f, 260).await;
     let now = f.clock.utc_now();
     let first = runtime.drain_workspace(&f.workspace).await.unwrap();
     assert_eq!(first.through.get(), base + 250);

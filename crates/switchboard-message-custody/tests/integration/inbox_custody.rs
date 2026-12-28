@@ -746,3 +746,6 @@ async fn higher_generation_aba_reoffer_upgrades_receipt_without_duplicate_handof
     assert_eq!(g4_receipts[0].message_id.as_str(), SECOND_MESSAGE);
     assert_eq!(g4_receipts[0].target_generation.map(|g| g.get()), Some(4));
 }
+
+#[path = "closed_session_inbox.rs"]
+mod closed_session_inbox;

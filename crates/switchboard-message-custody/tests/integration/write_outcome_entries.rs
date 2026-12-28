@@ -10,14 +10,14 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
-use runtime_primitives::Clock;
+use runtime_primitives::{Clock, SyncTime};
 use switchboard_machine_core_store::{
     InboxStore, MachineLocalStore, NewOutboxItem, OutboxQueuedWrite,
 };
@@ -34,7 +34,7 @@ use switchboard_message_custody::{
     outbox_work::OutboxWork,
     recipient_inbox::RecipientInbox,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use workspace_ids::{MachineId, SessionRef};
 
 use super::{
@@ -47,6 +47,13 @@ const MARK_MS: i64 = 1_763_380_800_000;
 const MINUTE: Duration = Duration::from_secs(60);
 const MACHINE: &str = "019f0000-0000-7000-8000-000000000011";
 
+/// Blocks one readiness check until released, to show handover still working while other tasks
+/// have already moved on to the next mark.
+struct ReadyGate {
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
 /// The sender's managed session: it takes an entry only while open, writes it, and records
 /// every entry it is offered and every time it is asked.
 struct SenderSession {
@@ -54,6 +61,21 @@ struct SenderSession {
     asked: watch::Sender<usize>,
     offered: Arc<watch::Sender<Vec<String>>>,
     clock: Arc<ManualClock>,
+    next_ready_gate: Mutex<Option<ReadyGate>>,
+}
+
+impl SenderSession {
+    fn hold_next_ready(&self) -> ReadyGate {
+        let gate = ReadyGate {
+            entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        };
+        *self.next_ready_gate.lock().unwrap() = Some(ReadyGate {
+            entered: gate.entered.clone(),
+            release: gate.release.clone(),
+        });
+        gate
+    }
 }
 
 struct SenderRun {
@@ -82,16 +104,22 @@ impl ManagedNoticePort for SenderSession {
         &'a self,
         _target: &'a SessionRef,
     ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
-        self.asked.send_modify(|asked| *asked += 1);
-        let answer = if self.open.load(Ordering::SeqCst) {
-            Ok(Box::new(SenderRun {
-                offered: self.offered.clone(),
-                clock: self.clock.clone(),
-            }) as Box<dyn ManagedNoticeRun>)
-        } else {
-            Err(NoticeDeferred::WaitingForSession)
-        };
-        Box::pin(std::future::ready(answer))
+        let gate = self.next_ready_gate.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+            self.asked.send_modify(|asked| *asked += 1);
+            if self.open.load(Ordering::SeqCst) {
+                Ok(Box::new(SenderRun {
+                    offered: self.offered.clone(),
+                    clock: self.clock.clone(),
+                }) as Box<dyn ManagedNoticeRun>)
+            } else {
+                Err(NoticeDeferred::WaitingForSession)
+            }
+        })
     }
 }
 
@@ -103,6 +131,7 @@ struct Running {
     calls: CustodyTaskHandle,
     group: CustodyRunGroup,
     events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
+    handover_marks: watch::Receiver<Option<SyncTime>>,
 }
 
 impl Running {
@@ -130,8 +159,9 @@ impl Running {
             asked: watch::channel(0).0,
             offered: Arc::new(watch::channel(Vec::new()).0),
             clock: clock.clone(),
+            next_ready_gate: Mutex::new(None),
         });
-        let custody = CustodyLink::new(
+        let mut custody = CustodyLink::new(
             lane.clone(),
             clock.clone(),
             Arc::new(NoFlushJitter),
@@ -139,6 +169,7 @@ impl Running {
             inbox,
         )
         .with_notice_port(sender.clone());
+        let handover_marks = custody.observe_handover_marks();
         let (observed, events) = mpsc::unbounded_channel();
         let (calls, group) = custody_task(custody, Arc::new(ObserveTask(observed)));
         Self {
@@ -149,6 +180,7 @@ impl Running {
             calls,
             group,
             events,
+            handover_marks,
         }
     }
 
@@ -174,8 +206,9 @@ impl Running {
         self.clock.wall_deadline(next_mark_after(self.clock.now()))
     }
 
-    /// Moves to the next mark once custody waits for it.
+    /// Moves to the next mark once custody and handover wait for it.
     async fn to_next_mark(&self) {
+        self.mark_finished().await;
         let wake = self.next_mark_wake();
         self.clock.not_due_check_now(wake).await;
         self.clock
@@ -194,9 +227,15 @@ impl Running {
         }
     }
 
-    /// Waits until the handover runner has finished this mark and waits for the next one.
+    /// Waits until the handover runner itself has finished this mark (or startup recovery)
+    /// and moved on to the next one, independent of other tasks sharing the clock.
     async fn mark_finished(&self) {
-        self.clock.not_due_check_now(self.next_mark_wake()).await;
+        let target = next_mark_after(self.clock.now());
+        self.handover_marks
+            .clone()
+            .wait_for(|mark| *mark >= Some(target))
+            .await
+            .unwrap();
     }
 
     fn asked(&self) -> usize {
@@ -342,6 +381,62 @@ async fn a_write_that_never_left_reaches_the_sender_as_ended_at_the_mark_after_i
         running.clock.now().unix_millis() % 60_000,
         0,
         "told on a minute mark"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn mark_finished_waits_for_handover_even_when_another_timer_waits_for_the_next_mark() {
+    // Arrange: ten posts settle inside the minute after the first mark; hold handover's
+    // readiness check at the second mark, where timers already wait for the third one.
+    let mut running = Running::start(true).await;
+    let gate = running.lane.hold_next_batch();
+    for seed in 1..=10 {
+        running.submit(thread_post(seed)).await;
+    }
+    running.to_next_mark().await;
+    gate.entered.notified().await;
+    running.mark_finished().await;
+    gate.release.notify_one();
+    let flush = running.next_flush().await;
+    assert_eq!(flush.answered.len(), 10);
+
+    // Act: move to the second mark with handover held inside its readiness check.
+    let ready_gate = running.sender.hold_next_ready();
+    running.to_next_mark().await;
+    tokio::select! {
+        biased;
+        () = ready_gate.entered.notified() => {}
+        () = running.mark_finished() => {
+            panic!("handover finished the mark without asking the session")
+        }
+    }
+    // A timer has checked the third mark while handover is still in the second one: the
+    // sending task's, or handover's own limit for this visit. The old clock-only wait took
+    // any of them, so it returns now with nothing offered yet.
+    running
+        .clock
+        .not_due_check_now(running.next_mark_wake())
+        .await;
+    assert!(
+        running.sender.offered.borrow().is_empty(),
+        "old clock-only wait resolves before handover offers the entry"
+    );
+    {
+        let mut waiting = std::pin::pin!(running.mark_finished());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            waiting.as_mut().poll(&mut cx).is_pending(),
+            "handover mark signal must stay pending while handover is still in the mark"
+        );
+        ready_gate.release.notify_one();
+        waiting.await;
+    }
+
+    // Assert
+    assert_eq!(
+        running.sender.offered.borrow().clone(),
+        vec!["Outbox outcomes: 10 accepted.".to_owned()]
     );
     running.stop().await;
 }

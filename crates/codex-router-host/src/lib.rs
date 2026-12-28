@@ -1,6 +1,7 @@
 //! Foreground lifecycle control for one shared Codex app-server.
 
 mod app_server_endpoint_guard;
+mod approval_notice_book;
 #[cfg(any(test, feature = "test-support"))]
 use switchboard_harness_controller::binding_dispatch_permit;
 #[cfg(any(test, feature = "test-support"))]
@@ -21,10 +22,17 @@ mod child_diagnostics;
 mod claude_code_peer_delivery_route;
 mod claude_launch_log;
 mod claude_peer_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
 mod claude_provider_launch_environment;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
 mod composite_approval_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use composite_approval_notice_delivery::{
+    CompositeApprovalNoticeTestConfig, attach_single_antigravity_profile_for_test,
+    composite_approval_notice_delivery_port_for_test,
+};
 mod composite_notice_delivery;
 mod composite_wake_delivery;
 #[cfg(test)]
@@ -56,6 +64,8 @@ mod provider_session_scratch;
 use switchboard_harness_controller::provider_session_setup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_test_support;
+#[cfg(any(test, feature = "test-support"))]
+mod queued_prompt_submission;
 #[cfg(any(test, feature = "test-support"))]
 pub use switchboard_harness_controller::session_close_evidence;
 mod session_authority_adapters;
@@ -149,6 +159,7 @@ pub use router_settings::{
     load_or_create_provider_settings, read_provider_settings, read_router_settings_section_json,
     router_settings_path,
 };
+mod codex_thread_loading;
 mod provider_mcp_servers;
 mod provider_startup_composition;
 pub use provider_session_machines::ProviderSessionActivity;

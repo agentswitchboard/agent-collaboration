@@ -1,14 +1,16 @@
 use super::TokioWorkspaceStores;
 use crate::{
-    machine_call_queue::MacCallSender, machine_push_registry::MachinePushRegistry,
+    machine_call_queue::{MacCallSender, PendingApprovalOutcome},
+    machine_push_registry::MachinePushRegistry,
     object_storage::ObjectStorage,
 };
 use central_link_call_composition::{
-    ApprovalDeliveryTransport, ApprovalMacCall, SelectedApprovalSocket,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry, EndingSendOutcome,
+    SelectedApprovalSocket, SocketApprovalRounds,
 };
 use central_link_protocol::{
-    FreshCorrelationId, MAX_SOCKET_MAC_CALL_ITEMS, MacCallAddress, MacCallDeliveryKey, MacCallSkip,
-    MacLinkRpc, TypedCallResult,
+    FreshCorrelationId, MacCallAddress, MacCallDeliveryKey, MacCallSkip, MacLinkRpc,
+    TypedCallResult,
     approval_rpc::{
         ApprovalHolderTarget, ApprovalNoticeRpc, ApprovalNoticeTarget, DeliverEndingRpc,
     },
@@ -108,10 +110,40 @@ impl NativeApprovalDelivery {
 }
 
 impl ApprovalDeliveryTransport for NativeApprovalDelivery {
+    fn rounds_for(
+        &self,
+        address: &MacCallAddress,
+        first_key: Option<&MacCallDeliveryKey>,
+    ) -> Option<Arc<SocketApprovalRounds>> {
+        let (_, socket, _) = self
+            .registry
+            .select_delivery_socket(address.organization_id()?, address)
+            .ok()?;
+        socket.approval_rounds(first_key)
+    }
+
+    fn wait_for_retry(&self) -> LinkCallCompletion {
+        let clock = self.clock.clone();
+        let due = clock
+            .monotonic_now()
+            .after(std::time::Duration::from_secs(1));
+        Box::pin(async move { clock.sleep_until(due).await })
+    }
+
     fn offer_notice(
         &self,
         notice: central_link_call_composition::CommittedApprovalNotice,
-    ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send>> {
+        attempt: ApprovalTry,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        ApprovalMacCall<central_link_call_composition::NoticeAnswer>,
+                        CallFailure,
+                    >,
+                > + Send,
+        >,
+    > {
         let (organization_id, destination, request_id) = notice.into_destination();
         let target = ApprovalNoticeTarget {
             organization_id,
@@ -127,41 +159,84 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         Box::pin(async move {
             let (attachment, socket, ended) =
                 registry.select_delivery_socket(&target.organization_id, &address)?;
-            let approval_attempt = match claim_attempt(&socket, item) {
+            let approval_attempt = match claim_attempt(&socket, item.clone(), attempt) {
                 Some(attempt) => attempt,
                 None => return Ok(ApprovalMacCall::Skipped),
             };
+            #[cfg(feature = "test-support")]
+            if let Some(runtime) = &runtime {
+                let paused = runtime
+                    .runtime()
+                    .pause_points()
+                    .reached_central(fleet_runtime::PausePoint::BeforeApprovalNoticeWrite);
+                let cancelled = tokio::select! {
+                    biased;
+                    () = ended.cancelled() => true,
+                    () = paused => false,
+                };
+                if cancelled {
+                    if approval_attempt.finish(ApprovalAttemptEnd::Missed) {
+                        resume_socket_recovery(
+                            runtime, &registry, &socket, &address, attachment, ended,
+                        )
+                        .await;
+                    }
+                    return Err(CallFailure::NeverReached);
+                }
+            }
             let request = ApprovalNoticeRpc::request(Envelope {
                 target: target.clone(),
                 body: central_link_protocol::approval_rpc::ApprovalNotice { request_id },
             });
-            let pending = socket.enqueue(
+            let pending = socket.enqueue_claimed_approval(
                 FreshCorrelationId::mint_at(clock.now().unix_millis()),
                 clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT),
                 request,
                 address.clone(),
+                item,
             );
             let result = match pending {
-                Ok(pending) => pending.wait(clock.as_ref()).await,
+                Ok(pending) => match pending.wait_approval(clock.as_ref()).await {
+                    Ok(PendingApprovalOutcome::Settled) => {
+                        if approval_attempt.finish(ApprovalAttemptEnd::Settled)
+                            && let Some(runtime) = runtime
+                        {
+                            resume_socket_recovery(
+                                &runtime, &registry, &socket, &address, attachment, ended,
+                            )
+                            .await;
+                        }
+                        return Ok(ApprovalMacCall::Settled);
+                    }
+                    Ok(PendingApprovalOutcome::Replied(frame)) => Ok(frame),
+                    Err(failure) => Err(failure),
+                },
                 Err(failure) => Err(failure),
             };
-            if approval_attempt.finish()
+            let reply =
+                result.and_then(|frame| finish_mac_call::<ApprovalNoticeRpc>(&target, frame));
+            let outcome = match &reply {
+                Ok(TypedCallResult::Answered {
+                    reply:
+                        Envelope {
+                            body:
+                                central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {},
+                            ..
+                        },
+                }) => ApprovalAttemptEnd::Done,
+                _ => ApprovalAttemptEnd::Missed,
+            };
+            if approval_attempt.finish(outcome)
                 && let Some(runtime) = runtime
             {
                 resume_socket_recovery(&runtime, &registry, &socket, &address, attachment, ended)
                     .await;
             }
-            match finish_mac_call::<ApprovalNoticeRpc>(&target, result?)? {
-                TypedCallResult::Answered {
-                    reply:
-                        Envelope {
-                            body:
-                                central_link_protocol::approval_rpc::ApprovalNoticeReply::Received {}
-                                | central_link_protocol::approval_rpc::ApprovalNoticeReply::NotHere {},
-                            ..
-                        },
-                } => Ok(ApprovalMacCall::Attempted(())),
-                TypedCallResult::Refused { .. } => Err(CallFailure::AnswerLost),
+            match reply? {
+                TypedCallResult::Answered { reply } => {
+                    Ok(ApprovalMacCall::Attempted(Ok(reply.body)))
+                }
+                TypedCallResult::Refused { reason } => Ok(ApprovalMacCall::Attempted(Err(reason))),
             }
         })
     }
@@ -189,6 +264,10 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                     .await;
             }
         })
+    }
+
+    fn observe(&self, observation: fleet_contracts::CentralObservation) {
+        crate::native_logging::observe(observation);
     }
 
     #[cfg(feature = "test-support")]
@@ -236,6 +315,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         &self,
         target: ApprovalHolderTarget,
         request_id: workspace_ids::ApprovalRequestId,
+        attempt: ApprovalTry,
     ) -> Pin<
         Box<
             dyn Future<Output = Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>
@@ -248,7 +328,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         let clock = self.clock.clone();
         Box::pin(async move {
             let (attachment, sender, ended) = registry.select_approval_socket(&target)?;
-            let Some(approval_attempt) = claim_attempt(&sender, item.clone()) else {
+            let Some(approval_attempt) = claim_attempt(&sender, item.clone(), attempt) else {
                 return Ok(ApprovalMacCall::Skipped);
             };
             let runtime = runtime.ok_or(CallFailure::NeverReached)?;
@@ -257,7 +337,10 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             else {
                 return Err(CallFailure::NeverReached);
             };
-            let send_attachment = attachment.clone();
+            let finish_runtime = runtime.clone();
+            let finish_sender = sender.clone();
+            let finish_address = MacCallAddress::DeliverEnding(target.clone());
+            let send_attachment = attachment;
             let send_ended = ended.clone();
             let send_registry = registry.clone();
             let answer_runtime = runtime.clone();
@@ -285,6 +368,21 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                         }
                     })
                 }),
+                finish: Box::new(move |outcome| {
+                    Box::pin(async move {
+                        if approval_attempt.finish(outcome) {
+                            resume_socket_recovery(
+                                &finish_runtime,
+                                &send_registry,
+                                &finish_sender,
+                                &finish_address,
+                                send_attachment,
+                                send_ended,
+                            )
+                            .await;
+                        }
+                    })
+                }),
                 send: Box::new(move |request| {
                     Box::pin(async move {
                         let deadline = clock.monotonic_now().after(TYPED_LINK_CALL_TIMEOUT);
@@ -300,7 +398,6 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                             body: *request,
                         });
                         let address = MacCallAddress::from(&call);
-                        let send_address = address.clone();
                         let response = match sender.enqueue_claimed_approval(
                             correlation,
                             deadline,
@@ -308,7 +405,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                             address,
                             item,
                         ) {
-                            Ok(pending) => pending.wait(clock.as_ref()).await,
+                            Ok(pending) => pending.wait_approval(clock.as_ref()).await,
                             Err(failure) => Err(failure),
                         };
                         #[cfg(feature = "test-support")]
@@ -321,18 +418,16 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                                 )
                                 .await;
                         }
-                        if approval_attempt.finish() {
-                            resume_socket_recovery(
-                                &runtime,
-                                &send_registry,
-                                &sender,
-                                &send_address,
-                                send_attachment,
-                                send_ended,
-                            )
-                            .await;
+                        match response? {
+                            PendingApprovalOutcome::Settled => Ok(EndingSendOutcome::Settled),
+                            PendingApprovalOutcome::Replied(frame) => {
+                                Ok(EndingSendOutcome::Replied(finish_mac_call::<
+                                    DeliverEndingRpc,
+                                >(
+                                    &target, frame
+                                )?))
+                            }
                         }
-                        finish_mac_call::<DeliverEndingRpc>(&target, response?)
                     })
                 }),
             }))
@@ -348,17 +443,16 @@ struct NativeApprovalAttempt {
 fn claim_attempt(
     socket: &MacCallSender,
     item: MacCallDeliveryKey,
+    attempt: ApprovalTry,
 ) -> Option<NativeApprovalAttempt> {
-    match socket.claim_approval_item(item.clone()) {
+    match socket.claim_approval_item(item.clone(), attempt) {
         Ok(()) => Some(NativeApprovalAttempt {
             socket: socket.clone(),
             item: Some(item),
         }),
-        Err(MacCallSkip::FirstSaturation) => {
+        Err(MacCallSkip::FirstSaturation { capacity }) => {
             crate::native_logging::observe(
-                fleet_contracts::CentralObservation::MacCallLedgerSaturated {
-                    capacity: MAX_SOCKET_MAC_CALL_ITEMS,
-                },
+                fleet_contracts::CentralObservation::MacCallLedgerSaturated { capacity },
             );
             None
         }
@@ -369,10 +463,12 @@ fn claim_attempt(
 }
 
 impl NativeApprovalAttempt {
-    fn finish(mut self) -> bool {
-        self.item
-            .take()
-            .is_some_and(|item| self.socket.finish_approval_item(&item))
+    fn finish(mut self, outcome: ApprovalAttemptEnd) -> bool {
+        self.item.take().is_some_and(|item| match outcome {
+            ApprovalAttemptEnd::Done => self.socket.complete_approval_item(&item),
+            ApprovalAttemptEnd::Settled => self.socket.settle_approval_item(&item),
+            ApprovalAttemptEnd::Missed => self.socket.finish_approval_item(&item),
+        })
     }
 }
 

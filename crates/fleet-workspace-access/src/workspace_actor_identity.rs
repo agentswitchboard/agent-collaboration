@@ -1,6 +1,7 @@
 use crate::WorkspaceAccess;
 use central_storage::{GuardedStatement, ReadOutcome, SqlValue, Statement, StoreFailure};
-use fleet_runtime_ports::stored_values::{format_utc_millis, string};
+use fleet_contracts::UnknownActorReason;
+use fleet_runtime_ports::stored_values::{column, format_utc_millis, string};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,45 +21,80 @@ pub enum DisplayActorRecord {
     Person {
         person_id: PersonId,
     },
-    Unknown,
+    Unknown(UnknownActorReason),
 }
 
 fn display_records(
     ids: &[ActorIdentityId],
     rows: ReadOutcome,
 ) -> Result<BTreeMap<ActorIdentityId, DisplayActorRecord>, StoreFailure> {
+    let mut remaining: BTreeSet<_> = ids.iter().collect();
     let mut records = BTreeMap::new();
     for row in &rows.rows {
-        let actor = decode_actor(&rows, row)?;
-        let record = match actor.identity {
-            Identity::AgentSession { session } => {
-                let title = match fleet_runtime_ports::stored_values::column(
-                    &rows,
-                    row,
-                    "session_title",
-                )? {
-                    SqlValue::Null => None,
-                    SqlValue::Text(title) => Some(
-                        fleet_contracts::SessionTitle::try_from(title.clone())
-                            .map_err(|_| corrupt("actor_machine_sessions.title"))?
-                            .into(),
-                    ),
-                    _ => return Err(corrupt("actor_machine_sessions.title")),
-                };
-                DisplayActorRecord::AgentSession { session, title }
-            }
-            Identity::Person { person_id } => DisplayActorRecord::Person { person_id },
-        };
-        if records.insert(actor.actor_identity_id, record).is_some() {
+        let id = parse_actor_id(&rows, row)?;
+        if !remaining.remove(&id) {
             return Err(corrupt("actor_identities.actor_id"));
         }
+        let record = display_record(&rows, row).unwrap_or(DisplayActorRecord::Unknown(
+            UnknownActorReason::Contradictory,
+        ));
+        records.insert(id, record);
     }
-    for id in ids {
-        records
-            .entry(id.clone())
-            .or_insert(DisplayActorRecord::Unknown);
+    for id in remaining {
+        records.insert(
+            id.clone(),
+            DisplayActorRecord::Unknown(UnknownActorReason::NoIdentity),
+        );
     }
     Ok(records)
+}
+
+fn display_record(
+    rows: &ReadOutcome,
+    row: &[SqlValue],
+) -> Result<DisplayActorRecord, StoreFailure> {
+    use SqlValue::{Null, Text};
+    let kind = string(rows, row, "actor_kind")?;
+    let machine = column(rows, row, "machine_id")?;
+    let session = column(rows, row, "agent_session_id")?;
+    let title = column(rows, row, "session_title")?;
+    let person = column(rows, row, "person_id")?;
+    match (kind, machine, session, title, person) {
+        ("session" | "person", Null, Null, Null, Null) => {
+            Ok(DisplayActorRecord::Unknown(UnknownActorReason::BindingGone))
+        }
+        ("workspace_bot", Null, Null, Null, Null) => Ok(DisplayActorRecord::Unknown(
+            UnknownActorReason::NoDisplayForm,
+        )),
+        ("person", Null, Null, Null, Text(id)) => Ok(DisplayActorRecord::Person {
+            person_id: id.parse().map_err(|_| corrupt("actor_persons.person_id"))?,
+        }),
+        ("session", Text(machine), Text(session), title, Null) => {
+            let title = match title {
+                Null => None,
+                Text(title) => Some(
+                    fleet_contracts::SessionTitle::try_from(title.clone())
+                        .map_err(|_| corrupt("actor_machine_sessions.title"))?
+                        .into(),
+                ),
+                _ => return Err(corrupt("actor_machine_sessions.title")),
+            };
+            Ok(DisplayActorRecord::AgentSession {
+                session: SessionRef {
+                    machine_id: machine
+                        .parse()
+                        .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?,
+                    session_id: session
+                        .parse()
+                        .map_err(|_| corrupt("actor_machine_sessions.agent_session_id"))?,
+                },
+                title,
+            })
+        }
+        _ => Ok(DisplayActorRecord::Unknown(
+            UnknownActorReason::Contradictory,
+        )),
+    }
 }
 
 fn text(value: impl ToString) -> SqlValue {

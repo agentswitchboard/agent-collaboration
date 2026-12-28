@@ -36,7 +36,7 @@ impl CentralObject {
             .map_err(|_| worker::Error::RustError("portal body unavailable".into()))?;
         let answer = runtime.handle_mcp_portal_body(&organization, &bytes).await;
         self.flush_ready_mail(&runtime).await;
-        match answer {
+        let response = match answer.answer {
             McpPortalEntryAnswer::Answered(reply) => Response::from_json(&reply),
             McpPortalEntryAnswer::BadRequest => {
                 Response::empty().map(|response| response.with_status(400))
@@ -44,6 +44,7 @@ impl CentralObject {
             McpPortalEntryAnswer::Unavailable => {
                 Response::empty().map(|response| response.with_status(503))
             }
-        }
+        }?;
+        self.write_http_reply(response, runtime, answer.after_reply)
     }
 }

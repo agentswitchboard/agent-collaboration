@@ -48,20 +48,24 @@ fn read_not_permitted(correlation: CorrelationId) -> PersonLinkReply {
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_person_board(
         &self,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         call: PersonBoardCall,
     ) -> Result<PersonLinkReply, StoreFailure> {
         if let PersonBoardCall::PostToThread(request) = call {
             return self
-                .handle_person_post_to_thread(connection, correlation, request)
+                .handle_person_post_to_thread(completed, connection, correlation, request)
                 .await;
         }
         // Only the nudge writes; Board reads answer from their own reads.
         let turn = match &call {
-            PersonBoardCall::SendPersonDirectNudge(_) => {
-                Some(self.execution.take_central_turn().await)
-            }
+            PersonBoardCall::SendPersonDirectNudge(_) => Some(
+                self.execution
+                    .take_central_turn()
+                    .await
+                    .before_reply(&completed.turns),
+            ),
             PersonBoardCall::ListWorkspaceThreads(_)
             | PersonBoardCall::ListThreadPosts(_)
             | PersonBoardCall::FetchPersonInbox(_)
@@ -160,7 +164,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                     .await;
                 drop(turn);
-                let _ = self.after_event().await;
+                completed.committed = true;
                 committed_write_reply::<SendPersonDirectNudgeRpc>(
                     correlation,
                     request.target,

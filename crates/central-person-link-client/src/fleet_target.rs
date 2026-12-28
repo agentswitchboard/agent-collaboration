@@ -1,7 +1,4 @@
-use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
-};
+use std::path::Path;
 
 use fleet_identity_protocol::OrganizationId;
 use serde::Deserialize;
@@ -18,17 +15,17 @@ struct FleetTargetDocument {
     central_admin_audience: Option<String>,
     central_public_origin: Option<String>,
     owner_fleet_cli_client_id: Option<String>,
-    owner_cli_redirect_uri: Option<String>,
 }
 
 pub struct FleetTarget {
+    // The Keychain account uses the target's original spelling, including a trailing slash.
+    #[cfg(target_os = "macos")]
     issuer_name: String,
     issuer_url: Url,
     organization: OrganizationId,
     admin_audience: String,
     central_public_origin: Url,
     client_id: String,
-    redirect_uri: Option<String>,
 }
 
 impl FleetTarget {
@@ -65,13 +62,13 @@ impl FleetTarget {
             .filter(|client_id| !client_id.trim().is_empty())
             .ok_or(FleetTargetError::MissingFleetSettings)?;
         Ok(Self {
+            #[cfg(target_os = "macos")]
             issuer_name: document.issuer,
             issuer_url,
             organization: document.organization_id,
             admin_audience,
             central_public_origin,
             client_id,
-            redirect_uri: document.owner_cli_redirect_uri,
         })
     }
 
@@ -80,6 +77,7 @@ impl FleetTarget {
             && self.issuer_url.as_str().trim_end_matches('/') == issuer.trim_end_matches('/')
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn issuer(&self) -> &str {
         &self.issuer_name
     }
@@ -134,34 +132,18 @@ impl FleetTarget {
         ))
     }
 
-    pub(crate) fn issuer_route(&self, path: &str) -> Url {
+    fn issuer_route(&self, path: &str) -> Url {
         let mut url = self.issuer_url.clone();
         url.set_path(path);
         url
     }
 
-    pub(crate) fn loopback_redirect(&self) -> Result<(Url, SocketAddr), FleetTargetError> {
-        let invalid = FleetTargetError::InvalidRedirect;
-        let redirect = self
-            .redirect_uri
-            .as_deref()
-            .and_then(|redirect| Url::parse(redirect).ok())
-            .ok_or(invalid)?;
-        let address = match redirect.host() {
-            Some(Host::Domain("localhost")) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            Some(Host::Ipv4(Ipv4Addr::LOCALHOST)) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            Some(Host::Ipv6(address)) if address.is_loopback() => IpAddr::V6(address),
-            _ => return Err(invalid),
-        };
-        if redirect.scheme() != "http"
-            || !redirect.username().is_empty()
-            || redirect.password().is_some()
-            || redirect.fragment().is_some()
-        {
-            return Err(invalid);
-        }
-        let socket = SocketAddr::new(address, redirect.port().unwrap_or(0));
-        Ok((redirect, socket))
+    pub(crate) fn device_authorization_url(&self) -> Url {
+        self.issuer_route("/api/auth/device/code")
+    }
+
+    pub(crate) fn issuer_origin(&self) -> url::Origin {
+        self.issuer_url.origin()
     }
 }
 

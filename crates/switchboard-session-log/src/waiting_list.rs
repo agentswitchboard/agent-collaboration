@@ -1,6 +1,5 @@
 //! The waiting list as the receipt events make it (R66, R72, R80): one pure fold, used to
-//! rebuild the list from the log alone, to read it as of any saved event, and as the oracle
-//! the stored index is checked against.
+//! rebuild the list from the log alone and to check the current index.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +9,9 @@ use crate::command_events::{
     AdmittedPrompt, CommandEndOutcome, CommandEvent, QueuedAuthority, ReceiptAction,
     WaitingEntryChange, WaitingState,
 };
+
+/// A20 bounds both queue admission and the list kept by a page pin.
+pub const MAX_WAITING_ENTRIES: usize = 32;
 
 /// One prompt waiting to run.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +31,7 @@ pub struct WaitingEntry {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WaitingList {
     by_request: BTreeMap<String, WaitingEntry>,
+    claimed: BTreeMap<String, WaitingEntry>,
 }
 
 impl WaitingList {
@@ -60,11 +63,23 @@ impl WaitingList {
                     },
                 );
             }
-            CommandEvent::Claimed { .. }
-            | CommandEvent::Refused { .. }
+            CommandEvent::Claimed { .. } => {
+                if let Some(entry) = self.by_request.remove(request_id) {
+                    self.claimed.insert(request_id.to_owned(), entry);
+                }
+            }
+            CommandEvent::HandedBack { entry_version, .. } => {
+                if let Some(mut entry) = self.claimed.remove(request_id) {
+                    entry.version = *entry_version;
+                    entry.state = WaitingState::Queued;
+                    self.by_request.insert(request_id.to_owned(), entry);
+                }
+            }
+            CommandEvent::Refused { .. }
             | CommandEvent::Ended {
                 outcome: CommandEndOutcome::FailedBeforeEffect { .. },
             } => {
+                self.claimed.remove(request_id);
                 self.by_request.remove(request_id);
             }
             CommandEvent::EntryChanged {
@@ -87,11 +102,13 @@ impl WaitingList {
                 self.move_all(WaitingState::Queued, WaitingState::Paused)
             }
             CommandEvent::QueueResumed => self.move_all(WaitingState::Paused, WaitingState::Queued),
-            CommandEvent::Received { .. }
-            | CommandEvent::Placed { .. }
+            CommandEvent::Placed { .. }
             | CommandEvent::SeenAtAgent
             | CommandEvent::Ended { .. }
-            | CommandEvent::Retired { .. } => {}
+            | CommandEvent::Retired { .. } => {
+                self.claimed.remove(request_id);
+            }
+            CommandEvent::Received { .. } => {}
         }
     }
 

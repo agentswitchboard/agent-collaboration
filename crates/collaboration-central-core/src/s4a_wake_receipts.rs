@@ -9,8 +9,8 @@ use central_storage::EngineAlarmPlan;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_mail::direct_store_writes::{DirectApplyFailure, DirectWriteOutcome};
 use fleet_mail::{
-    ApplyReceiptBatch, RestoredMailReceiptBatch, SettledReceiptItem, SettledWakeOutcome,
-    refuse_held_wake,
+    ApplyReceiptBatch, RestoredMailReceiptBatch, SettledReceiptItem, SettledReceiptOutcome,
+    SettledWakeOutcome, refuse_held_wake,
 };
 use fleet_runtime_ports::{Clock, IdSource};
 use fleet_wakes::{S4aWakeService, WakeMailOutcome, WakeMailSettlement};
@@ -21,6 +21,7 @@ use sqlx_core::{
 #[cfg(feature = "test-support")]
 use std::sync::Arc;
 use workspace_ids::MessageId;
+use workspace_model::central_mail::ReceiptResult;
 
 /// Settle each wake before a later receipt can observe its message.
 pub async fn apply_receipt_batch_with_wakes<T: CentralTransaction>(
@@ -116,6 +117,33 @@ where
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
+    if let Some(held) = written.outcome.held_wake_not_known.take() {
+        let mut engine_ids = EngineIds(ids);
+        let mut context = Context {
+            now: held.settled_at,
+            ids: &mut engine_ids,
+        };
+        let moved = S4aWakeService::in_transaction(transaction)
+            .settle_wake_mail(&held.message_id, WakeMailOutcome::NotKnown, &mut context)
+            .await?;
+        match moved {
+            WakeMailSettlement::Advanced => {
+                written.outcome.outcome = SettledReceiptOutcome::Applied {
+                    ready: None,
+                    retired_recipient: None,
+                };
+                written.alarm = Some(EngineAlarmPlan::Recompute);
+            }
+            WakeMailSettlement::Unchanged | WakeMailSettlement::Held => {
+                written.outcome.outcome =
+                    SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled);
+            }
+            WakeMailSettlement::NoDelivery => {
+                written.outcome.outcome = SettledReceiptOutcome::Stop(ReceiptResult::NotApplicable);
+            }
+        }
+        return Ok(());
+    }
     let settled = match (
         written.outcome.settled_wake.take(),
         written.outcome.held_wake_refusal.take(),

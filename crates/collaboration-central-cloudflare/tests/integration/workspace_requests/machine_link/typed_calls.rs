@@ -261,7 +261,7 @@ async fn a_reset_of_the_owning_object_is_answer_lost_at_the_caller() -> Result<(
     result
 }
 
-async fn invoke_mac(fixture: &Fixture, sequence: u32) -> Result<Response> {
+pub(super) async fn invoke_mac(fixture: &Fixture, sequence: u32) -> Result<Response> {
     Ok(workerd_control_http_client()
         .post(format!(
             "{}/test-support/workspace/{}/typed-mac-call",
@@ -273,7 +273,7 @@ async fn invoke_mac(fixture: &Fixture, sequence: u32) -> Result<Response> {
         .await?)
 }
 
-async fn mac_probe(socket: &mut WebSocket, expected: u32) -> Result<CorrelationId> {
+pub(super) async fn mac_probe(socket: &mut WebSocket, expected: u32) -> Result<CorrelationId> {
     let (correlation_id, sequence) = mac_call(socket).await?;
     assert_eq!(sequence, expected);
     Ok(correlation_id)
@@ -295,7 +295,7 @@ async fn mac_call(socket: &mut WebSocket) -> Result<(CorrelationId, u32)> {
     Ok((correlation_id, envelope.body.sequence))
 }
 
-async fn reply_to_mac_probe(
+pub(super) async fn reply_to_mac_probe(
     socket: &mut WebSocket,
     correlation_id: CorrelationId,
     echoed: u32,
@@ -315,7 +315,7 @@ async fn reply_to_mac_probe(
     .await
 }
 
-async fn assert_probe_answer(answer: Response, echoed: u32) -> Result<()> {
+pub(super) async fn assert_probe_answer(answer: Response, echoed: u32) -> Result<()> {
     let answer = answer
         .error_for_status()?
         .json::<Envelope<MachineId, ProbeReply>>()

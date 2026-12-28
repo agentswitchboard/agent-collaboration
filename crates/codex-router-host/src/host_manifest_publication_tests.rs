@@ -84,6 +84,7 @@ async fn host_startup_publishes_the_configured_router_proxy_port() {
             RouterExecutableRelation::Match,
         )),
         crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+        &tokio_util::sync::CancellationToken::new(),
         None,
     )
     .await
@@ -162,6 +163,7 @@ async fn host_discovers_and_closes_its_stores_without_touching_predecessor_mail(
                 RouterExecutableRelation::Match,
             )),
             crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
+            &tokio_util::sync::CancellationToken::new(),
             None,
         )
         .await

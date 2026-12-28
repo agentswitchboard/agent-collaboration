@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use router_clock::{ManualClock, RuntimeClock};
@@ -10,7 +11,9 @@ use switchboard_session_calls::{
     FollowFrame, PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,
 };
 use switchboard_session_events::{RecordingBudget, SessionLogWriter};
-use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+use switchboard_session_log::{
+    SessionLogEventPayload, SessionLogKey, SessionLogSessionInput, SessionLogStore,
+};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder, UserBody,
 };
@@ -112,9 +115,34 @@ pub struct MapDirectory {
 }
 
 pub struct DirectorySignals {
-    pub sessions: tokio::sync::watch::Sender<u64>,
+    sessions: tokio::sync::watch::Sender<u64>,
+    session_row_writes: Arc<AtomicU64>,
     pub credentials: tokio::sync::watch::Sender<u64>,
     pub read_scope: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for DirectorySignals {
+    fn default() -> Self {
+        Self {
+            sessions: tokio::sync::watch::channel(0).0,
+            session_row_writes: Arc::default(),
+            credentials: tokio::sync::watch::channel(0).0,
+            read_scope: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl DirectorySignals {
+    pub fn notify_session_change(&self) {
+        self.sessions.send_modify(|revision| {
+            *revision = revision.wrapping_add(1);
+            self.session_row_writes.store(*revision, Ordering::Relaxed);
+        });
+    }
+
+    pub fn session_revision(&self) -> u64 {
+        *self.sessions.borrow()
+    }
 }
 
 impl MapDirectory {
@@ -138,11 +166,12 @@ impl ReadSessionDirectory for MapDirectory {
     ) -> DirectoryLookup<'_, switchboard_session_read_service::BindingChanges> {
         Box::pin(async {
             let signals = self.signals.get()?;
-            Some(switchboard_session_read_service::BindingChanges {
-                sessions: signals.sessions.subscribe(),
-                credentials: signals.credentials.subscribe(),
-                read_scope: signals.read_scope.subscribe(),
-            })
+            Some(switchboard_session_read_service::BindingChanges::new(
+                signals.sessions.subscribe(),
+                signals.credentials.subscribe(),
+                signals.read_scope.subscribe(),
+                Arc::clone(&signals.session_row_writes),
+            ))
         })
     }
 
@@ -235,6 +264,13 @@ impl Rig {
     }
 
     pub async fn open_with(limits: ReadLimits) -> Self {
+        Self::configured(limits, std::convert::identity).await
+    }
+
+    pub async fn configured(
+        limits: ReadLimits,
+        configure: impl FnOnce(SessionLogStore) -> SessionLogStore,
+    ) -> Self {
         let folder = Arc::new(tempfile::tempdir().expect("folder"));
         Self::start(
             folder,
@@ -243,6 +279,7 @@ impl Rig {
             limits,
             RUN,
             true,
+            configure,
         )
         .await
     }
@@ -254,18 +291,20 @@ impl Rig {
         limits: ReadLimits,
         run: &str,
         repaired: bool,
+        configure: impl FnOnce(SessionLogStore) -> SessionLogStore,
     ) -> Self {
-        let path = folder.path().join("session-log.sqlite");
+        let path = folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
         let clock = Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp_millis(1_796_000_000_000).expect("time"),
         ));
-        let (writer, task) = SessionLogWriter::open(
-            &path,
+        let store = SessionLogStore::open(&path).await.expect("writer");
+        let (writer, task) = SessionLogWriter::with_store(
+            configure(store),
             Arc::clone(&clock) as Arc<dyn RuntimeClock>,
             RecordingBudget::default(),
-        )
-        .await
-        .expect("writer");
+        );
         if repaired {
             writer.run_startup_recovery().await.expect("repair");
         }
@@ -303,10 +342,8 @@ impl Rig {
     /// The same log, directory and disclosure after a Router restart: a new run, a new
     /// writer that repairs open work, and a read service with no pins or result sets.
     ///
-    /// The old run ends first, as a stopped process's does: its writer task stops, and when
-    /// nothing else still holds its writer the log's connection is closed and the close waited
-    /// for. A connection merely dropped closes later on its own thread, and its closing
-    /// checkpoint can hold the file while the new writer opens it (`SQLITE_BUSY`).
+    /// Match Host shutdown even when a pending join still holds the old writer.
+    /// Close its pools and writer before reopening the file for the new run.
     pub async fn restart(mut self, repaired: bool) -> Self {
         self.stop.cancel();
         if let Some(writer_task) = self.writer_task.take() {
@@ -315,12 +352,11 @@ impl Rig {
         let folder = Arc::clone(&self._folder);
         let directory = Arc::clone(&self.directory);
         let disclosure = Arc::clone(&self.disclosure);
-        let old_writer = Arc::clone(&self.writer);
-        drop(self);
-        old_writer
-            .close_when_last()
+        self.writer
+            .close_log(&CancellationToken::new())
             .await
             .expect("the old run's log closes");
+        drop(self);
         Self::start(
             folder,
             directory,
@@ -328,6 +364,7 @@ impl Rig {
             ReadLimits::default(),
             RESTARTED_RUN,
             repaired,
+            std::convert::identity,
         )
         .await
     }
@@ -427,6 +464,12 @@ impl Rig {
 
     pub fn connect(&self) -> ReadConnection {
         self.service.connect()
+    }
+
+    pub(super) fn log_path(&self) -> std::path::PathBuf {
+        self._folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME)
     }
 }
 

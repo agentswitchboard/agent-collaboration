@@ -8,10 +8,13 @@ use switchboard_session_calls::{
     BeginStageRequest, CommandEnding, CommandNextMove, ExpectedIdleState, StageEndReason,
 };
 use switchboard_session_log::{
-    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, RetiredStageEnd,
-    SessionLogEventPayload, SessionLogKey,
+    AdmittedPart, AdmittedPrompt, CommandEvent, CommandReceipt, QueueChangeKind, QueuePauseReason,
+    RetiredStageEnd, SessionLogEventPayload, SessionLogKey,
 };
-use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId};
+use switchboard_session_payloads::text_size_bounds::{
+    MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, bounded_head_and_tail, full_size,
+};
+use switchboard_session_payloads::{BoundedText, CommandRefusalCode, Sha256Hex, StageId, TurnId};
 use switchboard_session_read_service::ReleaseFence;
 use workspace_ids::{PersonId, RequestId};
 
@@ -51,72 +54,94 @@ pub(crate) fn entry_bytes(parts: &[AdmittedPart]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// The most text a user message's item carries before it is cut (D47: 320 KiB per item).
-pub(crate) const ITEM_TEXT_MAX_BYTES: usize = 320 * 1024;
+#[derive(Clone, Copy)]
+pub(crate) enum QueueTrigger<'a> {
+    Next,
+    Named(&'a str),
+    TurnEnded(&'a TurnId),
+}
+
+pub(crate) enum DeliveryOrigin<'a> {
+    Immediate(&'a CommandReceipt, &'a ReleaseFence),
+    Waiting {
+        authority: &'a switchboard_session_log::QueuedAuthority,
+        record_refusal: Option<CommandRefusalCode>,
+        order: u32,
+        version: u32,
+        /// This entry was handed back in this pass and is tried once more.
+        retrying: bool,
+    },
+}
 
 /// One prompt about to be handed on.
-pub(crate) struct Delivery {
+pub(crate) struct Delivery<'a> {
     pub(crate) log_key: SessionLogKey,
     pub(crate) request_id: String,
     pub(crate) sender: PersonId,
     pub(crate) prompt: AdmittedPrompt,
-    /// The receipt to flush with the claim, for a prompt that acts at once; `None` for a
-    /// waiting entry, whose "queued" receipt is already in the log.
-    pub(crate) receipt: Option<CommandReceipt>,
-    pub(crate) fence: Option<ReleaseFence>,
+    pub(crate) origin: DeliveryOrigin<'a>,
 }
 
 /// Who the agent is told sent `delivery` (Lead ruling B2): the local owner only when the
 /// sender was admitted without a workspace ticket, which only the local owner can be
 /// (`authorize_session_for`); a sender under a ticket is a person, never shown as the owner.
-pub(crate) fn command_sender(delivery: &Delivery) -> crate::command_ports::CommandSender {
-    match &delivery.fence {
-        Some(fence) if fence.ticket.is_none() => crate::command_ports::CommandSender::LocalOwner,
-        _ => crate::command_ports::CommandSender::Person(delivery.sender.clone()),
+pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::CommandSender {
+    let ticketed = match delivery.origin {
+        DeliveryOrigin::Immediate(_, fence) => fence.ticket.is_some(),
+        DeliveryOrigin::Waiting { authority, .. } => authority.ticket.is_some(),
+    };
+    if ticketed {
+        crate::command_ports::CommandSender::Person(delivery.sender.clone())
+    } else {
+        crate::command_ports::CommandSender::LocalOwner
     }
 }
 
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
     Answered(CommandEnding),
-    /// Central could not be asked: the waiting list paused; nothing was sent.
-    Paused,
+    /// Nothing was sent and the entry waits again. `paused` is the queue pause saved with it.
+    HandedBack {
+        reason: CommandRefusalCode,
+        paused: Option<QueuePauseReason>,
+    },
+    /// A saved hand-back already includes the pause. Otherwise the owner owes it.
+    PauseForAuthority {
+        saved: bool,
+        retry_after: Option<u64>,
+    },
 }
 
 /// The text a user message's item shows, and its body reference when it is kept by one.
 pub(crate) fn message_text(
     parts: &[AdmittedPart],
+    delivered_text: &str,
 ) -> (
     BoundedText,
     Option<switchboard_session_payloads::LargeBodyRef>,
 ) {
-    let mut body_ref = None;
-    let mut text = String::new();
-    for part in parts {
-        match part {
-            AdmittedPart::Text { text: part } => text.push_str(part),
-            AdmittedPart::ByReference {
-                body_ref: reference,
-                preview,
-            } => {
-                text.push_str(preview);
-                body_ref.get_or_insert_with(|| reference.clone());
-            }
-        }
-    }
-    if text.len() <= ITEM_TEXT_MAX_BYTES {
-        return (BoundedText::whole(text), body_ref);
-    }
-    let mut end = ITEM_TEXT_MAX_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let full = u64::try_from(text.len()).unwrap_or(u64::MAX);
-    let kept = text.get(..end).unwrap_or_default().to_owned();
-    (
-        BoundedText::cut(kept.clone(), full.into()).unwrap_or_else(|_| BoundedText::whole(kept)),
-        body_ref,
-    )
+    let bound = |text: &str| bounded_head_and_tail(text, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL);
+    let Some(reference) = parts.iter().find_map(|part| match part {
+        AdmittedPart::ByReference { body_ref, .. } => Some(body_ref),
+        AdmittedPart::Text { .. } => None,
+    }) else {
+        return (bound(delivered_text), None);
+    };
+    // A staged preview can be the file name. Only a strict prefix represents cut text.
+    let preview: String = parts
+        .iter()
+        .map(|part| match part {
+            AdmittedPart::Text { text } => text.as_str(),
+            AdmittedPart::ByReference { preview, .. } => preview.as_str(),
+        })
+        .collect();
+    let bounded = if delivered_text.len() > preview.len() && delivered_text.starts_with(&preview) {
+        let kept = bound(&preview);
+        BoundedText::cut(kept.text(), full_size(delivered_text)).unwrap_or(kept)
+    } else {
+        BoundedText::whole(preview)
+    };
+    (bounded, Some(reference.clone()))
 }
 
 pub(crate) fn command(command: CommandEvent) -> SessionLogEventPayload {
@@ -179,6 +204,8 @@ pub const fn next_move(reason: CommandRefusalCode) -> CommandNextMove {
             CommandNextMove::RefreshAndResend
         }
         CommandRefusalCode::QueueFull
+        | CommandRefusalCode::SessionClosed
+        | CommandRefusalCode::SessionArchived
         | CommandRefusalCode::PermissionWithdrawn
         | CommandRefusalCode::ForkUnsupported
         | CommandRefusalCode::RewindUnsupported

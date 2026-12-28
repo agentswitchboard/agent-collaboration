@@ -9,8 +9,8 @@ use super::{
     },
 };
 use central_link_protocol::{
-    CentralCall, DataFrame, FrameDirection, LinkFrame, PersonLinkCloseCode, decode_text,
-    encode_central_egress,
+    CentralCall, DataFrame, EgressReader, FrameDirection, LinkFrame, PersonLinkCloseCode,
+    decode_text, encode_central_egress,
 };
 use collaboration_central_core::ticket_authority_feed::PersistedTicketFeedCursor;
 use collaboration_central_core::{
@@ -129,7 +129,13 @@ impl CentralObject {
         } else {
             runtime.handle_person_link_text(attachment, &text).await
         };
-        let answered = self.answer_person_frame(&runtime, &socket, outcome).await;
+        let frames = matches!(&outcome.answer, Ok(PersonLinkReply::Frames(_)));
+        let answered = self
+            .answer_person_frame(&runtime, &socket, outcome.answer)
+            .await;
+        if frames && answered.is_ok() {
+            self.after_write(&runtime, outcome.after_reply);
+        }
         // A person's nudge commits a direct message for a session whose machine
         // socket this object may hold; offer it now, as after a machine frame
         // (`workspaces-boards-and-nudge/DEL-BN-1`).
@@ -146,7 +152,7 @@ impl CentralObject {
         match outcome {
             Ok(PersonLinkReply::Frames(frames)) => {
                 for frame in frames {
-                    let text = encode_central_egress(&frame)
+                    let text = encode_central_egress(&frame, EgressReader::Person)
                         .map_err(|error| worker::Error::RustError(error.to_string()))?;
                     write_central_text(socket, text)?;
                 }

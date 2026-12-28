@@ -3,6 +3,9 @@
 #[path = "provider_registration_read_scope_history_test.rs"]
 mod history;
 
+#[path = "unreadable_registration_test.rs"]
+mod unreadable_registration;
+
 use std::{
     future::{Future, poll_fn, ready},
     pin::pin,
@@ -37,7 +40,30 @@ async fn closing_status_stream_stops_link_forwarder_without_cancelling_parent() 
         .clock
         .monotonic_now()
         .after(super::super::RECONCILE_INTERVAL);
-    fixture.clock.not_due_check_now(sweep).await;
+    fixture
+        .drive(
+            async {
+                while !fixture.clock.has_not_due_check_now(sweep) {
+                    tokio::task::yield_now().await;
+                }
+            },
+            |call| {
+                let central_link_protocol::CentralCall::ListClosedMachineSessions(request) = call
+                else {
+                    panic!("only the connection's closed session walk should run")
+                };
+                central_link_protocol::CentralCallReply::ListClosedMachineSessions(
+                    fleet_rpc::Envelope {
+                        target: request.target.clone(),
+                        body: fleet_identity_protocol::ClosedMachineSessionsPage {
+                            sessions: vec![],
+                            next: None,
+                        },
+                    },
+                )
+            },
+        )
+        .await;
 
     drop(reconciliation.observation);
     reconciliation.tasks.close();

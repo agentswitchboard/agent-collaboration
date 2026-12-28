@@ -54,7 +54,8 @@ async function verifyPrivateSettings(
     idleCompaction: false,
     apiKeyHelper: "",
   });
-  assert.deepEqual(options.env, expectedEnv);
+  assert.deepEqual(options.env, { ...expectedEnv, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" });
+  assert.equal(options.askWhenAutoModeCannotCheck, false);
   assert.equal(call.sameReceiver, true);
 
   return path;
@@ -81,6 +82,7 @@ for (const ending of ["eof", "SIGINT", "SIGTERM", "rejected-delegate"]) {
       {
         env: {
           ...process.env,
+          CLAUDE_CODE_PROMPT_CACHE_TTL: undefined,
           TMPDIR: root,
           ANTHROPIC_BASE_URL: "http://127.0.0.1:31415/anthropic",
           ANTHROPIC_AUTH_TOKEN: "literal-host-local-token",

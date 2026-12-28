@@ -82,6 +82,7 @@ async fn history(stage: u8, index: usize, target_recorded: bool) {
         let actor: collaboration_protocol::ProviderIdentity =
             serde_json::from_value(serde_json::json!({"humanId":"fixture-owner"})).unwrap();
         let mut record = ProviderSessionRecord {
+            desired_state: Default::default(),
             target: target.clone(),
             antigravity_account_id: None,
             working_directory: "/fixture/project".to_owned().try_into().unwrap(),
@@ -209,13 +210,13 @@ async fn history(stage: u8, index: usize, target_recorded: bool) {
             .map(|s| s.antigravity_account_id),
         (stage >= 4).then_some(Some(pin))
     );
+    // The history is one create, whose end never holds other work back.
     assert_eq!(
         reopened
             .stored_uncertain_operations(&binding)
             .await
-            .unwrap()
-            .len(),
-        usize::from(stage == 4 && target_recorded)
+            .unwrap(),
+        []
     );
 }
 

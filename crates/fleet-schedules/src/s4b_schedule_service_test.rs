@@ -582,3 +582,6 @@ async fn missing_live_attachment_identifies_the_session_and_keeps_dispatch_offli
 
 #[path = "s4b_schedule_recovery_test.rs"]
 mod recovery;
+
+#[path = "s4b_schedule_catch_up_test.rs"]
+mod catch_up;

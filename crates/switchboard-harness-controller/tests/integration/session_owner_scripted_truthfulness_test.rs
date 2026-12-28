@@ -203,7 +203,7 @@ async fn scripted_router_only_close_without_provider_capability_closes_locally_w
         run,
         command,
         CloseOutcome::RouterOnly,
-        SessionState::Closed,
+        SessionState::Unloaded,
     )
     .await;
     assert_eq!(
@@ -246,11 +246,23 @@ async fn check_local_close(
     assert_eq!(outcome.remote_effect(), RemoteEffect::None);
     owner
         .snapshots()
-        .wait_for(|s| s.projection.state == state && s.publication == PublicationStatus::Current)
+        .wait_for(|s| s.projection.state == state)
         .await
         .expect("close published");
+    wait_for_publications(&owner).await;
     let target = ProviderIdentity::session_to_board(&setup.target).unwrap();
     assert_eq!(setup.hub.live_state(&target).await.unwrap(), state);
+    let saved = ProviderOperationStore::open(&setup.fixture.path)
+        .await
+        .expect("reopen after internal release")
+        .session_record(&setup.target)
+        .await
+        .expect("read session")
+        .expect("internal release keeps the record");
+    assert_eq!(
+        saved.desired_state,
+        switchboard_session_store_contracts::SessionDesiredState::Open
+    );
     check_reopened_operation(
         setup,
         operation,
@@ -348,11 +360,7 @@ async fn scripted_late_cancel_answer_after_normal_turn_end_never_shows_interrupt
         observations(&mut setup),
         [ScriptObservation::CancelSent(auth)]
     );
-    owner
-        .snapshots()
-        .wait_for(|s| s.publication == PublicationStatus::Current)
-        .await
-        .unwrap();
+    wait_for_publications(&owner).await;
     assert_eq!(owner.snapshots().borrow().turn, SessionTurn::Idle);
     check_reopened_operation(
         &setup,

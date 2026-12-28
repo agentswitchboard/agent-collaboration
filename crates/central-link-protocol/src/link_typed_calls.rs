@@ -9,6 +9,7 @@ use crate::{
     keep_warm_rpc::KeepWarmCommandRpc,
     machine_workspaces_rpc::ReadMachineWorkspacesRpc,
     mcp_control_plane_rpc::McpPersonRpc,
+    message_wait_rpc::{MessageStatusDetailRpc, ReportMessageWaitsRpc},
     owner_decision_rpc::RecordOwnerDecisionRpc,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, EngineRepairRpc,
@@ -26,8 +27,9 @@ use crate::{
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::CheckSessionStartEligibilityRpc,
     session_lifecycle_rpc::{
-        AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc,
-        ReattachSessionRpc, RegisterFleetSessionRpc, UpdateSessionTitleRpc,
+        AuthorizeSessionReattachmentRpc, CloseSessionRpc, EndFleetSessionRpc,
+        EndedSessionsSinceRpc, ListClosedMachineSessionsRpc, ReattachSessionRpc,
+        RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -346,6 +348,9 @@ register_calls! {
     "readMachineWorkspaces" => ReadMachineWorkspaces(ReadMachineWorkspacesRpc),
     "checkSessionStartEligibility" => CheckSessionStartEligibility(CheckSessionStartEligibilityRpc),
     "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
+    "closeSession" => CloseSession(CloseSessionRpc),
+    "reopenSession" => ReopenSession(ReopenSessionRpc),
+    "listClosedMachineSessions" => ListClosedMachineSessions(ListClosedMachineSessionsRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
     "updateSessionTitle" => UpdateSessionTitle(UpdateSessionTitleRpc),
@@ -354,6 +359,8 @@ register_calls! {
     "reattachSession" => ReattachSession(ReattachSessionRpc),
     "scheduleCommand" => ScheduleCommand(ScheduleCommandRpc),
     "reportScheduleRunOutcome" => ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc),
+    "reportMessageWaits" => ReportMessageWaits(ReportMessageWaitsRpc),
+    "messageStatusDetail" => MessageStatusDetail(MessageStatusDetailRpc),
     "wakeCommand" => WakeCommand(WakeCommandRpc),
     "waitWakeFirstFire" => WaitWakeFirstFire(WaitWakeFirstFireRpc),
     "keepWarmCommand" => KeepWarmCommand(KeepWarmCommandRpc),

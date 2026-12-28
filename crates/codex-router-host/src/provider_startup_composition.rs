@@ -190,9 +190,17 @@ pub(crate) async fn compose_provider_startup(
                             &prepared.qualification,
                         );
                         launch = prepared.launch;
-                        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                            prepared.skill_source,
-                        ))
+                        let mut behavior =
+                            acp_provider_adapters::ClaudeAcpBehavior::new(prepared.skill_source);
+                        // An account's worker runs on settings of its own, not on the person's.
+                        if harness_accounts.is_none()
+                            && let Some(personal) = binding.personal_settings.clone()
+                        {
+                            behavior = behavior.beside(move || {
+                                switchboard_harness_setup::plain_claude_servers(&personal)
+                            });
+                        }
+                        Arc::new(behavior)
                     }
                 };
                 let hub_endpoint = message_board::SessionEndpointRef {

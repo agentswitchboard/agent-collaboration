@@ -47,6 +47,10 @@ pub enum OwnerEvent {
     Create(CreateProgress),
     Wire(SessionWireResult),
     Dispatch(DispatchResult),
+    PromptRecordingBlocked {
+        authorization: DispatchAuthorization,
+        reason: PromptRecordingHold,
+    },
     Store(SessionStoreResult),
     Prepare(RestorePreparation),
     Publication(PublicationResult),
@@ -123,10 +127,40 @@ pub enum AuthorizedWork {
     },
 }
 
+/// Why recording prevented this prompt from starting, captured at dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptRecordingHold {
+    StartupRecovery,
+    OverdueRecords,
+    FileBusy,
+    SaveStalled,
+    StorageFull,
+    FileDamaged,
+    FileUnavailable,
+}
+
+impl PromptRecordingHold {
+    const fn cause(self) -> &'static str {
+        match self {
+            Self::StartupRecovery => "the session log is still recovering",
+            Self::OverdueRecords => "earlier records are still waiting to be saved",
+            Self::FileBusy => "the session log file is busy",
+            Self::SaveStalled => "a save is taking too long",
+            Self::StorageFull => "the disk or session log is full",
+            Self::FileDamaged => "the session log file is damaged",
+            Self::FileUnavailable => "the session log file is unavailable",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RevokeReason {
-    EarlierOutcomeUnknown { operation: Uuid },
-    EarlierSendInFlight { operation: Uuid },
+    EarlierOutcomeUnknown {
+        operation: Uuid,
+    },
+    EarlierSendInFlight {
+        operation: Uuid,
+    },
     RestoreDidNotActivate,
     NotLoaded,
     QueueCancelled,
@@ -140,12 +174,18 @@ pub enum RevokeReason {
     Cancelled,
     Closed,
     EnqueueExpired,
+    RecordingBehind(PromptRecordingHold),
     ConnectionLost,
     TurnEnded,
-    NamedSteerTurnChanged { actual: TurnId },
+    NamedSteerTurnChanged {
+        actual: TurnId,
+    },
     NoActiveTurn,
     ProviderSteerRefused,
     ProviderSteerNeedsPrompt,
+    /// The agent took nothing in, because it waits for the answer to one of its asks. The
+    /// same input can be taken once that has its answer.
+    ProviderWaitsForAnswer,
 }
 
 impl RevokeReason {
@@ -156,7 +196,26 @@ impl RevokeReason {
             Self::QueueCancelled => Some(NotSentReason::CancelledFromQueue),
             Self::QueueClosed => Some(NotSentReason::SessionClosed),
             Self::QueueConnectionLost => Some(NotSentReason::ProviderConnectionClosed),
-            _ => None,
+            Self::EarlierOutcomeUnknown { .. }
+            | Self::EarlierSendInFlight { .. }
+            | Self::RestoreDidNotActivate
+            | Self::NotLoaded
+            | Self::DeliveryEvidenceUnavailable
+            | Self::SkillSelectionChanged
+            | Self::SettingsUnresolved
+            | Self::RunReplaced
+            | Self::NamedSteerRunReplaced
+            | Self::Cancelled
+            | Self::Closed
+            | Self::EnqueueExpired
+            | Self::RecordingBehind(_)
+            | Self::ConnectionLost
+            | Self::TurnEnded
+            | Self::NamedSteerTurnChanged { .. }
+            | Self::NoActiveTurn
+            | Self::ProviderSteerRefused
+            | Self::ProviderSteerNeedsPrompt
+            | Self::ProviderWaitsForAnswer => None,
         }
     }
 
@@ -185,6 +244,7 @@ impl RevokeReason {
             Self::Cancelled => "cancelled before sending",
             Self::Closed => "the session closed first; send again",
             Self::EnqueueExpired => "the Router couldn't send in time; send again",
+            Self::RecordingBehind(_) => "The Router cannot save session records right now",
             Self::ConnectionLost => "the provider connection ended; reconnect and send again",
             Self::TurnEnded | Self::NamedSteerTurnChanged { .. } => {
                 "the turn you steered had already ended; send again"
@@ -192,20 +252,60 @@ impl RevokeReason {
             Self::NoActiveTurn => "no running turn; send a prompt, or use auto",
             Self::ProviderSteerRefused => "steerFailed",
             Self::ProviderSteerNeedsPrompt => "the provider requires a new prompt",
+            Self::ProviderWaitsForAnswer => {
+                "the agent is waiting for an answer to its own question or approval request; send again once it has one"
+            }
         }
     }
 
     #[must_use]
     pub fn display_detail(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::EarlierOutcomeUnknown { operation } => format!("an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {operation}").into(),
-            Self::EarlierSendInFlight { operation } => earlier_send_in_flight_answer(operation).into(),
-            _ => self.human_phrase().into(),
+            Self::EarlierOutcomeUnknown { operation } => {
+                earlier_outcome_unknown_answer(operation).into()
+            }
+            Self::EarlierSendInFlight { operation } => {
+                earlier_send_in_flight_answer(operation).into()
+            }
+            Self::RecordingBehind(reason) => format!(
+                "{} because {}. The session will accept prompts again when recording catches up.",
+                self.human_phrase(),
+                reason.cause()
+            )
+            .into(),
+            Self::RestoreDidNotActivate
+            | Self::NotLoaded
+            | Self::QueueCancelled
+            | Self::QueueClosed
+            | Self::QueueConnectionLost
+            | Self::DeliveryEvidenceUnavailable
+            | Self::SkillSelectionChanged
+            | Self::SettingsUnresolved
+            | Self::RunReplaced
+            | Self::NamedSteerRunReplaced
+            | Self::Cancelled
+            | Self::Closed
+            | Self::EnqueueExpired
+            | Self::ConnectionLost
+            | Self::TurnEnded
+            | Self::NamedSteerTurnChanged { .. }
+            | Self::NoActiveTurn
+            | Self::ProviderSteerRefused
+            | Self::ProviderSteerNeedsPrompt
+            | Self::ProviderWaitsForAnswer => self.human_phrase().into(),
         }
     }
 }
 
 const EARLIER_SEND_IN_FLIGHT: &str = "an earlier send is still in flight";
+
+/// Shared by admission and dispatch when nobody there knows what the earlier work was. Only
+/// its record says what can settle it.
+pub fn earlier_outcome_unknown_answer(operation: impl std::fmt::Display) -> String {
+    format!(
+        "an earlier operation's outcome is unknown; `agent-collaboration conversation operation show --operation-id {operation}` says what it was; if it was a prompt, check the session, then run operation reconcile for {operation}"
+    )
+}
 
 /// Shared by admission and dispatch when an earlier operation holds the way.
 pub fn earlier_send_in_flight_answer(operations: impl std::fmt::Display) -> String {
@@ -453,10 +553,17 @@ pub enum OwnerDeadline {
     CancelDrain(DispatchAuthorization),
     CancelConfirmation(DispatchAuthorization),
     SteerResult(DispatchAuthorization),
-    Publication(BatchId),
     Rebase(BatchId),
     Create(Uuid),
     CreateSetup(Uuid),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteRetirement {
+    RestoreFailed,
+    Closed,
+    ConnectionLost,
+    RunLost,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -518,7 +625,7 @@ pub enum OwnerEffect {
         operation: Uuid,
         outcome: CreateOutcome,
     },
-    RetireRoute(SessionGeneration),
+    RetireRoute(SessionGeneration, RouteRetirement),
     ReopenRoute(RunAttempt<CloseAttempt>),
     CancelNotSent {
         authorization: DispatchAuthorization,

@@ -8,6 +8,7 @@ mod actions;
 mod agent_output;
 mod commands;
 mod earlier_run_queue;
+mod outside_stops;
 mod prompts;
 mod queue;
 mod rig;

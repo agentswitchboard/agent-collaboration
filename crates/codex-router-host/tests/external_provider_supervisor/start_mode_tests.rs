@@ -429,6 +429,7 @@ async fn a_no_wire_mode_change_keeps_the_saved_mode_and_allows_input() -> TestRe
     .await?;
     let target = fixture.create_in("acceptEdits").await?;
     fixture.close(&target).await?;
+    fixture.reopen(&target).await?;
     let restored = fixture.load(&target).await?;
     ensure!(matches!(
         restored,
@@ -571,6 +572,28 @@ impl ModeFixture {
         Ok(())
     }
 
+    async fn reopen(&self, target: &SessionRef) -> TestResult<()> {
+        let operation_id = OperationId::generate();
+        operation(
+            self.backend
+                .reopen(collaboration_protocol::ConversationReopenRequest {
+                    operation_id: operation_id.clone(),
+                    target: target.clone(),
+                    generation: Some(generation()?),
+                    requested_by: self.creator.clone().into(),
+                    approver: self.creator.clone().into(),
+                })
+                .await,
+        )?;
+        ensure!(matches!(
+            operation(wait(&self.backend, operation_id).await)?.output,
+            ConversationOperationWaitOutput::Available {
+                settlement: ConversationOperationSettlement::Reopened { target: reopened }
+            } if &reopened == target
+        ));
+        Ok(())
+    }
+
     /// Loads `target` and answers the settlement's output.
     async fn load(&self, target: &SessionRef) -> TestResult<ConversationOperationWaitOutput> {
         let operation_id = OperationId::generate();
@@ -636,6 +659,7 @@ async fn a_restore_waits_for_an_applied_mode_change_still_being_recorded() -> Te
     let _released = release_a.send(());
     let ended_a = change_a.await;
     close.await?;
+    fixture.reopen(&target).await?;
     let reloaded = fixture.load(&target).await?;
     let recorded = fixture.recorded_mode(&target).await?;
     let live = fixture.live_mode(&target).await?;

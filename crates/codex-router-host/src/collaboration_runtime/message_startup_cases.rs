@@ -35,6 +35,10 @@ mod wake_caller_refusal;
 mod interactive_admission_startup;
 
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "admitted_chat_mcp_startup_test.rs"]
+mod admitted_chat_mcp_startup;
+
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 #[path = "interactive_admission_cli_startup_test.rs"]
 mod interactive_admission_cli_startup;
 
@@ -90,6 +94,7 @@ async fn start_host_with_providers(
             RouterExecutableRelation::Match,
         )),
         clock,
+        &tokio_util::sync::CancellationToken::new(),
         None,
     )
     .await
@@ -341,6 +346,7 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: session.clone(),
             working_directory: root

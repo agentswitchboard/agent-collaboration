@@ -1,6 +1,6 @@
 //! Plan sourced notices for their applying batches.
 use crate::message_insert::plan_queued_notice_message;
-use central_storage::{GuardedStatement, StoreFailure};
+use central_storage::StoreFailure;
 use fleet_contracts::MailDeliveryReady;
 
 use fleet_runtime_ports::workspace_decode_error::corrupt;
@@ -23,7 +23,7 @@ pub fn plan_sourced_notice(
     source: NoticeSource,
     now: Timestamp,
     mut mint_id: impl FnMut() -> Result<String, StoreFailure>,
-) -> Result<(Vec<GuardedStatement>, MailDeliveryReady), StoreFailure> {
+) -> Result<(fleet_engine::DueWritePlan, MailDeliveryReady), StoreFailure> {
     let message = MessageRecord {
         message_id: mint_id()?.parse().map_err(|_| corrupt("minted id"))?,
         sender: MessageSender::Central,

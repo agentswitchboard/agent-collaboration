@@ -14,6 +14,8 @@ pub enum SessionCredentialStoreError {
         "session credential attachment generation {incoming} is stale compared to stored generation {current}"
     )]
     StaleAttachmentGeneration { current: i64, incoming: i64 },
+    #[error("archived credentials cannot be reopened")]
+    TransitionConflict,
     #[error("session credential was not found")]
     NotFound,
     #[error("session credential database operation failed")]
@@ -211,9 +213,34 @@ impl fmt::Debug for SessionCredentialWrite {
     }
 }
 
+/// The durable state of an interactive session without a provider record.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum StoredCredentialState {
+    Open,
+    Closed { closed_at_ms: i64 },
+    Archived,
+}
+
+impl StoredCredentialState {
+    pub(crate) fn decode(
+        tag: &str,
+        closed_at_ms: Option<i64>,
+    ) -> Result<Self, SessionCredentialStoreError> {
+        match (tag, closed_at_ms) {
+            ("open", None) => Ok(Self::Open),
+            ("closed", Some(closed_at_ms)) if closed_at_ms >= 0 => {
+                Ok(Self::Closed { closed_at_ms })
+            }
+            ("archived", None) => Ok(Self::Archived),
+            _ => Err(SessionCredentialStoreError::InvalidRecord),
+        }
+    }
+}
+
 /// Decoded session credential row from `credentials.sqlite`.
 #[derive(Clone, Eq, PartialEq)]
 pub struct StoredSessionCredential {
+    pub desired_state: StoredCredentialState,
     pub central_session_id: CentralSessionId,
     pub machine_id: MachineId,
     pub organization_id: String,
@@ -230,27 +257,45 @@ pub struct StoredSessionCredential {
     pub updated_at: i64,
 }
 
-impl StoredSessionCredential {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Decodes every validated column on session_credentials."
-    )]
-    pub(crate) fn from_columns(
-        central_session_id: String,
-        machine_id: String,
-        organization_id: String,
-        enrollment_id: String,
-        workspace_id: String,
-        agent_program: String,
-        endpoint_service_id: String,
-        endpoint_id: String,
-        agent_session_id: String,
-        secret_sealed: Vec<u8>,
-        attachment_generation: i64,
-        secret_generation: i64,
-        created_at: i64,
-        updated_at: i64,
-    ) -> Result<Self, SessionCredentialStoreError> {
+pub(crate) struct CredentialRow {
+    pub(crate) central_session_id: String,
+    pub(crate) machine_id: String,
+    pub(crate) organization_id: String,
+    pub(crate) enrollment_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) agent_program: String,
+    pub(crate) endpoint_service_id: String,
+    pub(crate) endpoint_id: String,
+    pub(crate) agent_session_id: String,
+    pub(crate) secret_sealed: Vec<u8>,
+    pub(crate) attachment_generation: i64,
+    pub(crate) secret_generation: i64,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
+    pub(crate) desired_state: String,
+    pub(crate) closed_at_ms: Option<i64>,
+}
+
+impl CredentialRow {
+    pub(crate) fn decode(self) -> Result<StoredSessionCredential, SessionCredentialStoreError> {
+        let Self {
+            central_session_id,
+            machine_id,
+            organization_id,
+            enrollment_id,
+            workspace_id,
+            agent_program,
+            endpoint_service_id,
+            endpoint_id,
+            agent_session_id,
+            secret_sealed,
+            attachment_generation,
+            secret_generation,
+            created_at,
+            updated_at,
+            desired_state,
+            closed_at_ms,
+        } = self;
         let invalid = |_| SessionCredentialStoreError::InvalidRecord;
         validate_uuidv7(&organization_id)?;
         validate_uuidv7(&enrollment_id)?;
@@ -264,7 +309,8 @@ impl StoredSessionCredential {
         {
             return Err(SessionCredentialStoreError::InvalidRecord);
         }
-        Ok(Self {
+        Ok(StoredSessionCredential {
+            desired_state: StoredCredentialState::decode(&desired_state, closed_at_ms)?,
             central_session_id: CentralSessionId::try_from(central_session_id).map_err(invalid)?,
             machine_id: machine_id.parse().map_err(invalid)?,
             organization_id,
@@ -282,7 +328,9 @@ impl StoredSessionCredential {
             updated_at,
         })
     }
+}
 
+impl StoredSessionCredential {
     #[must_use]
     pub fn sealed_secret(&self) -> &[u8] {
         &self.secret_sealed

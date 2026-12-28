@@ -344,6 +344,7 @@ person_wire_union! {
     tag = "kind";
     /// `unknownSession` also answers a session whose home is another workspace.
     pub enum PersonDirectNudgeRefusalReason {
+        SessionClosed {},
         NotPermitted {},
         UnknownSession {},
         MachineNotAllowed {},

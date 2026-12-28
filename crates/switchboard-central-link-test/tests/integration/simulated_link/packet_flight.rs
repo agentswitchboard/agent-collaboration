@@ -11,12 +11,15 @@ use std::{
 };
 
 use central_link_protocol::{CentralCall, DataFrame, FrameDirection, LinkFrame, decode_text};
-use router_clock::{ClockInstant, ManualClock, RuntimeClock};
+use router_clock::{ClockInstant, ManualClock};
 use tokio::sync::watch;
 use tungstenite::protocol::frame::{FrameHeader, coding};
 use turmoil::{Protocol, Segment, Sim};
 
-use super::{CENTRAL, LINK_PORT, MAC};
+use super::{
+    CENTRAL, LINK_PORT, MAC,
+    write_times::{WriteTimes, WrittenAt},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FrameKind {
@@ -103,6 +106,7 @@ pub(super) struct PacketFlight {
     frames: watch::Sender<Vec<InFlightFrame>>,
     steps: watch::Sender<usize>,
     released: watch::Sender<Option<Packet>>,
+    pub(super) mac_writes: WriteTimes,
 }
 
 impl PacketFlight {
@@ -112,6 +116,7 @@ impl PacketFlight {
             frames: watch::channel(Vec::new()).0,
             steps: watch::channel(0).0,
             released: watch::channel(None).0,
+            mac_writes: WriteTimes::default(),
         }
     }
 
@@ -247,6 +252,12 @@ impl PacketFlight {
                             };
                             if seen_packets.insert(packet) {
                                 let to_central = to.port() == LINK_PORT;
+                                // Central's packets, and those of a case with its own
+                                // socket, still take the time at which they are seen.
+                                let written = to_central
+                                    .then(|| self.mac_writes.claim(from.port(), bytes))
+                                    .flatten()
+                                    .unwrap_or_else(|| WrittenAt::now(clock));
                                 for frame in decode_segment(bytes, to_central) {
                                     let kind = FrameKind::classify(&frame);
                                     if let Hold::Next { kind: target, skip } = *hold
@@ -265,8 +276,8 @@ impl PacketFlight {
                                         frames.push(InFlightFrame {
                                             kind,
                                             frame,
-                                            sent_at: clock.monotonic_now(),
-                                            utc_ms: clock.utc_now().timestamp_millis(),
+                                            sent_at: written.monotonic,
+                                            utc_ms: written.utc_ms,
                                             connection_port: if to_central {
                                                 from.port()
                                             } else {

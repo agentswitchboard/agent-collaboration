@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { AcpExchange } from "./acp-exchange.ts";
+import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 
 /**
  * A Claude ACP stand-in whose every prompt reports a rejected five-hour rate
@@ -19,7 +20,10 @@ import { AcpExchange } from "./acp-exchange.ts";
  * the session was told.
  */
 export async function runFixture(configuration: unknown): Promise<void> {
-  const { resetsAt } = z.object({ resetsAt: z.number().int() }).parse(configuration);
+  const { resetsAt, holdReport } = z
+    .object({ resetsAt: z.number().int(), holdReport: z.string().min(1).optional() })
+    .parse(configuration);
+  if (holdReport !== undefined) startReleaseBarrier(holdReport);
   const configDirectory = process.env.CLAUDE_CONFIG_DIR;
   const worker = configDirectory === undefined ? "ambient" : basename(dirname(configDirectory));
   let start = 1;
@@ -57,6 +61,11 @@ export async function runFixture(configuration: unknown): Promise<void> {
           `${JSON.stringify({ sessionId, text })}\n`,
         );
         appendFileSync(join(configDirectory, "turns"), `${sessionId}\n`);
+      }
+      if (holdReport !== undefined) {
+        const released = fileAppears(`${holdReport}.release`);
+        agent.receipt(holdReport, { sessionId });
+        await released;
       }
       agent.update(
         {

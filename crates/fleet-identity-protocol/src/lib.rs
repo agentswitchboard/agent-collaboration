@@ -7,6 +7,8 @@ mod machine_renewal;
 mod named_wire_record;
 mod remote_start;
 mod session_activity;
+mod session_close_reopen;
+pub use session_close_reopen::*;
 mod session_admission_detail;
 mod session_ended_since;
 mod session_lifecycle;
@@ -30,3 +32,9 @@ pub use session_reattachment::*;
 pub use session_reply_context::*;
 pub use session_title::*;
 pub use session_wire_values::*;
+
+/// The batch succeeded, but the facts for this one session could not be verified.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnreadableStanding;
+
+pub type DisplayStanding<T> = Result<T, UnreadableStanding>;

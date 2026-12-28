@@ -52,7 +52,8 @@ fn terminal_raise_refusals_exhaust_both_domains() {
         AlreadyStopped,
         SessionEnded,
         ContentsDiffer,
-        TooManyOutstanding
+        TooManyOutstanding,
+        InvalidCall
     );
 }
 
@@ -78,15 +79,15 @@ fn question_raise(offer: QuestionOffer) -> Result<Raise, Box<dyn std::error::Err
 }
 
 fn question_offer() -> Result<QuestionOffer, Box<dyn std::error::Error>> {
-    Ok(QuestionOffer {
-        prompt: "Confirm the ask".to_owned().try_into()?,
-        fields: QuestionFields::new(vec![QuestionField::Boolean {
+    Ok(QuestionOffer::new(
+        "Confirm the ask".to_owned().try_into()?,
+        QuestionFields::new(vec![QuestionField::Boolean {
             field_id: QuestionFieldId::new(1)?,
             label: "Confirm".to_owned().try_into()?,
             description: None,
             required: true,
         }])?,
-    })
+    )?)
 }
 
 fn registered_gate(

@@ -177,10 +177,11 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
             ControlFlow::Break(failure) => return Err(failure),
         };
         let publication_failure = inputs.and_then(|inputs| {
-            let publication = self.storage.publish_engine_alarm(
-                inputs.earliest_on_grid_due_unix_millis,
-                inputs.earliest_legacy_due_unix_millis,
-            );
+            #[cfg(feature = "test-support")]
+            self.storage.approval_write_probe.record_alarm_publication();
+            let publication = self
+                .storage
+                .publish_engine_alarm(inputs.earliest_on_grid_due_unix_millis);
             self.storage.record_publication_status(
                 true,
                 &Ok(BatchOutcome::Applied {
@@ -200,6 +201,10 @@ impl OrganizationApprovalTransactions for NativeSessionTransactions {
                 None
             }
         });
+        #[cfg(feature = "test-support")]
+        if self.storage.approval_write_probe.take_commit_loss() {
+            return Err(StoreFailure::AnswerLost.into());
+        }
         Ok(CommittedApprovalApply {
             output,
             publication_failure,

@@ -71,11 +71,10 @@ impl ExternalProviderSupervisor {
             &self,
             request: ProviderPromptContentsRequest,
         ) -> ProviderConversationFuture<'static, super::ConversationOperationSubmission> {
-            let deadline = self.admission_deadline();
             let backend = self.clone();
             Box::pin(async move {
                 backend
-                    .place_owner_prompt(deadline, request, None)
+                    .place_owner_prompt(request, None)
                     .await
                     .map(|placement| placement.submission)
             })
@@ -90,14 +89,11 @@ impl ExternalProviderSupervisor {
         request: ProviderPromptContentsRequest,
         turn: TurnId,
     ) -> ProviderConversationFuture<'static, OwnerPromptPlacement> {
-        let deadline = self.admission_deadline();
         let operation = request.operation_id.clone();
         let target = Some(request.target.clone());
         let backend = self.clone();
         self.retain_operation(operation, target, async move {
-            backend
-                .place_owner_prompt(deadline, request, Some(turn))
-                .await
+            backend.place_owner_prompt(request, Some(turn)).await
         })
     }
 
@@ -107,14 +103,28 @@ impl ExternalProviderSupervisor {
     )]
     async fn place_owner_prompt(
         &self,
-        deadline: router_clock::ClockInstant,
         request: ProviderPromptContentsRequest,
         named_turn: Option<TurnId>,
     ) -> Result<OwnerPromptPlacement, ConversationOperationFailure> {
         let backend = self;
         {
             let target = request.target.clone();
+            if let Some(submission) = backend
+                .replay_before_dispatch(
+                    backend.admission_deadline(),
+                    &request.operation_id,
+                    ProviderOperationKind::ConversationPrompt,
+                    &target,
+                )
+                .await?
+            {
+                return Ok(OwnerPromptPlacement {
+                    submission,
+                    acceptance: None,
+                });
+            }
             let lease = backend.fence_prompt(&target, &request.operation_id).await?;
+            let deadline = backend.admission_deadline();
             let (binding, runtime) = backend.runtime_binding(
                 &target.endpoint,
                 &request.operation_id,
@@ -309,6 +319,15 @@ impl ExternalProviderSupervisor {
                 ));
             }
         };
+        // Recheck the mirror only for a run that can take input. An unloaded
+        // owner can already refuse without waiting for the terminal writer.
+        self.require_registered_target(
+            self.admission_deadline(),
+            &operation,
+            &target,
+            ProviderOperationKind::ConversationPrompt,
+        )
+        .await?;
         let id = Uuid::parse_str(operation.as_str()).map_err(|_| {
             failure(
                 ConversationOperationFailureKind::InvalidRequest,
@@ -551,7 +570,26 @@ pub fn retained_prompt(
                 RevokeReason::NamedSteerRunReplaced => {
                     ConversationOperationFailureKind::StaleGeneration
                 }
-                _ => ConversationOperationFailureKind::Unavailable,
+                RevokeReason::EarlierOutcomeUnknown { .. }
+                | RevokeReason::RestoreDidNotActivate
+                | RevokeReason::NotLoaded
+                | RevokeReason::QueueCancelled
+                | RevokeReason::QueueClosed
+                | RevokeReason::QueueConnectionLost
+                | RevokeReason::DeliveryEvidenceUnavailable
+                | RevokeReason::RunReplaced
+                | RevokeReason::Cancelled
+                | RevokeReason::Closed
+                | RevokeReason::EnqueueExpired
+                | RevokeReason::RecordingBehind(_)
+                | RevokeReason::ConnectionLost
+                | RevokeReason::TurnEnded
+                | RevokeReason::NamedSteerTurnChanged { .. }
+                | RevokeReason::ProviderSteerRefused
+                | RevokeReason::ProviderSteerNeedsPrompt
+                | RevokeReason::ProviderWaitsForAnswer => {
+                    ConversationOperationFailureKind::Unavailable
+                }
             },
             ConversationOperationFailureStage::Dispatch,
             ProviderOperationEffect::None,

@@ -282,22 +282,27 @@ async fn real_input_steered_into_a_warm_turn_counts_as_real_work() {
 }
 
 #[tokio::test]
-async fn close_drops_the_timer() {
+async fn close_archive_and_unload_drop_only_the_inactive_sessions_timer() {
     let mut harness = harness();
-    harness.real_turn("session-one", "turn-1");
     harness.real_turn("session-two", "turn-1");
 
-    harness.observe(
-        "session-one",
-        SessionEvent::StateChanged {
-            state: SessionState::Closed,
-        },
-    );
+    for (session, state) in [
+        ("session-one", SessionState::Closed),
+        ("session-three", SessionState::Archived),
+        ("session-four", SessionState::Unloaded),
+    ] {
+        harness.real_turn(session, "turn-1");
+        harness.observe(session, SessionEvent::StateChanged { state });
+        harness.end_turn(session, "late-end");
+    }
     harness.advance(MINUTES_55).await;
 
     let (target, _) = harness.next_sent().expect("the open session is warmed");
     assert_eq!(String::from(target.session_id), "session-two");
-    assert!(harness.next_sent().is_none(), "the closed session is not");
+    assert!(
+        harness.next_sent().is_none(),
+        "only the open session is warmed"
+    );
     assert_eq!(harness.attempts(), 1);
 }
 

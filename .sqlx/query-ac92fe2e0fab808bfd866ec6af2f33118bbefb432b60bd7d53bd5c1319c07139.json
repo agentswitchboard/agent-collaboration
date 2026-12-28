@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions INDEXED BY actor_machine_sessions_closed_by_enrollment\nSET session_state = 'detached',\n    updated_at = ?\nWHERE current_machine_id = ?\n  AND current_enrollment_id = ?\n  AND session_state = 'closed'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ac92fe2e0fab808bfd866ec6af2f33118bbefb432b60bd7d53bd5c1319c07139"
+}

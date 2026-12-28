@@ -4,7 +4,9 @@ use crate::{
     direct_store_port::SettledReceiptOutcome,
     mail_write_failure::{DirectApplyFailure, require_one_affected_row},
     message_deadline::EXPIRED_24_HOURS,
-    wake_mail_settlement::{AppliedReceipt, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled},
+    wake_mail_settlement::{
+        AppliedReceipt, HeldWakeNotKnown, HeldWakeRefusal, SettledWakeOutcome, WakeMailSettled,
+    },
 };
 use central_engine_model::supported_time;
 use central_storage::StoreFailure;
@@ -104,6 +106,10 @@ enum IncomingReceipt {
         /// A wake's session hand-over time, written as `seen_completed_at`.
         seen_at: Option<Timestamp>,
     },
+    /// The Router reported that its session hand-over of a held wake ended without a known
+    /// outcome; Central leaves the mail row as `delivered` and lets the wake composer settle
+    /// the delivery in the same transaction.
+    NotKnown,
     /// Answered without reading or writing the message.
     Answer(ReceiptResult),
 }
@@ -137,6 +143,10 @@ impl IncomingReceipt {
                 refusal: None,
                 seen_at: Some(completed_at),
             },
+            ReceiptKind::NotKnown {} if !kind.records_hand_over() => {
+                Self::Answer(ReceiptResult::NotApplicable)
+            }
+            ReceiptKind::NotKnown {} => Self::NotKnown,
         })
     }
 }
@@ -261,15 +271,10 @@ where
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let (incoming, next_tag, refusal, seen_at) = match IncomingReceipt::classify(kind, receipt)? {
-        IncomingReceipt::Settle {
-            settlement,
-            next_tag,
-            refusal,
-            seen_at,
-        } => (settlement, next_tag, refusal, seen_at),
-        IncomingReceipt::Answer(result) => return Ok(SettledReceiptOutcome::Stop(result).into()),
-    };
+    let classified = IncomingReceipt::classify(kind, receipt)?;
+    if let IncomingReceipt::Answer(result) = classified {
+        return Ok(SettledReceiptOutcome::Stop(result).into());
+    }
     // Only a wake records its session hand-over, so only a wake's settlement is reported.
     let settled_wake = |outcome: SettledWakeOutcome| {
         kind.records_hand_over().then(|| WakeMailSettled {
@@ -285,6 +290,7 @@ where
         },
         settled_wake,
         held_wake_refusal: None,
+        held_wake_not_known: None,
     };
     macro_rules! bind_system_settlement_read {
         ($file:literal, $($arg:expr),+ $(,)?) => {
@@ -303,6 +309,36 @@ where
         return Ok(SettledReceiptOutcome::Stop(ReceiptResult::NoSuchMessage).into());
     };
     let settlement = stored.decode_settlement(kind)?;
+    let (incoming, next_tag, refusal, seen_at) = match classified {
+        IncomingReceipt::Settle {
+            settlement,
+            next_tag,
+            refusal,
+            seen_at,
+        } => (settlement, next_tag, refusal, seen_at),
+        IncomingReceipt::NotKnown => {
+            return Ok(match settlement {
+                SystemSettlement::Queued => {
+                    SettledReceiptOutcome::Stop(ReceiptResult::NotApplicable).into()
+                }
+                SystemSettlement::Delivered => AppliedReceipt {
+                    outcome: SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled),
+                    settled_wake: None,
+                    held_wake_refusal: None,
+                    held_wake_not_known: Some(HeldWakeNotKnown {
+                        message_id: message.clone(),
+                        settled_at: now,
+                    }),
+                },
+                SystemSettlement::Seen
+                | SystemSettlement::Refused(_)
+                | SystemSettlement::Cancelled => {
+                    SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled).into()
+                }
+            });
+        }
+        IncomingReceipt::Answer(result) => return Ok(SettledReceiptOutcome::Stop(result).into()),
+    };
     macro_rules! bind_system_settlement_write {
         ($file:literal, $($arg:expr),+ $(,)?) => {
             query::<T::Database>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($arg))+
@@ -341,6 +377,7 @@ where
                 reason,
                 refused_at: now,
             }),
+            held_wake_not_known: None,
         });
     }
     if settlement != SystemSettlement::Queued {
@@ -370,6 +407,7 @@ where
             outcome: SettledReceiptOutcome::Stop(ReceiptResult::AlreadySettled),
             settled_wake: settled_wake(SettledWakeOutcome::Expired),
             held_wake_refusal: None,
+            held_wake_not_known: None,
         });
     }
     let written = match seen_at {

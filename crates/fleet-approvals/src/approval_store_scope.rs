@@ -32,8 +32,16 @@ impl ApprovalRequestRowId {
 pub(crate) struct ApprovalDestinationRowId(RequestId);
 
 impl ApprovalDestinationRowId {
-    pub(crate) fn mint(ids: &mut dyn IdSource) -> Result<Self, StoreFailure> {
-        Self::parse(&ids.next_id().to_string())
+    /// The UUIDv7 timestamp follows the stored logical time even after a clock
+    /// rollback. Keep the source's version, variant and all random bits.
+    pub(crate) fn mint(
+        ids: &mut dyn IdSource,
+        saved_at: approval_request_protocol::CentralTime,
+    ) -> Result<Self, StoreFailure> {
+        const SUFFIX: u128 = (1 << 80) - 1;
+        let millis = u128::try_from(saved_at.timestamp_millis()).unwrap_or(0);
+        let id = uuid::Uuid::from_u128((millis << 80) | (ids.next_id().as_u128() & SUFFIX));
+        Self::parse(&id.to_string())
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self, StoreFailure> {

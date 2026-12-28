@@ -91,3 +91,58 @@ async fn stop_times_out_without_claiming_success_or_signalling_an_unresponsive_p
     assert!(error.to_string().contains("did not exit"), "{error}");
     assert!(output.is_empty());
 }
+
+tokio::task_local! {
+    pub(super) static EXIT_WAIT: std::sync::Arc<tokio::sync::Barrier>;
+}
+
+#[tokio::test]
+async fn operator_stop_late_accept_verifies_the_caller_until_the_command_ends() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let paths = HostCoordinationPaths::for_router_root(root.path());
+    let _owner = HostInstanceLock::acquire(&paths).unwrap();
+    let listener = tokio::net::UnixListener::bind(paths.operator_socket()).unwrap();
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let stop = EXIT_WAIT.scope(
+        barrier.clone(),
+        host_stop::stop_host(&paths, STATUS_REQUEST_DEADLINE),
+    );
+    tokio::pin!(stop);
+    // The command has already written and half-closed by the time it observes exit.
+    tokio::select! {
+        _ = barrier.wait() => {}
+        _ = &mut stop => panic!("command ended before observing the Host"),
+    }
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let credentials = peer
+        .peer_cred()
+        .expect("late accept must identify the caller");
+    assert_eq!(credentials.uid(), nix::unistd::getuid().as_raw());
+    assert_eq!(credentials.pid(), Some(nix::unistd::getpid().as_raw()));
+    let mut request = Vec::new();
+    peer.read_to_end(&mut request).await.unwrap();
+    assert_eq!(
+        codex_router_host::decode_operator_request(&request).unwrap(),
+        OperatorRequest::StopHost
+    );
+    // Linux can retain peer credentials even after close. A write proves that
+    // the read half still exists, independently of the credential result.
+    peer.write_all(b"probe")
+        .await
+        .expect("caller still connected");
+    let (result, _) = tokio::join!(&mut stop, barrier.wait());
+    assert!(matches!(result, Err(host_stop::HostStopError::Deadline)));
+    assert!(
+        peer.write_all(b"probe").await.is_err(),
+        "caller leaked its connection"
+    );
+}
+
+#[test]
+fn operator_stop_deadline_does_not_promise_that_an_unresponsive_host_will_exit() {
+    assert_eq!(
+        host_stop::HostStopError::Deadline.to_string(),
+        "The Host did not exit in time. No forced termination was sent. If `codex-router host status` still answers, retry `codex-router host stop`. Otherwise the Host may still be saving session records. Wait and check again."
+    );
+}

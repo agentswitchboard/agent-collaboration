@@ -116,6 +116,7 @@ fn repeated_preset_keeps_the_armed_owner_and_projection() {
                     .execute(&mut *tx).await.unwrap();
             }
             let batch = plan_workspace_drain_preset(&workspace, now, None).unwrap();
+            assert_eq!(batch.alarm, central_storage::AlarmUpdate::Engine(central_storage::EngineAlarmPlan::Recompute));
             for guarded in batch.statements {
                 let mut query = sqlx::query(guarded.statement.sql);
                 for value in guarded.statement.args {

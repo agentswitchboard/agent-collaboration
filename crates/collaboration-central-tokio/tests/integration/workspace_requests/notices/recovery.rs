@@ -380,24 +380,18 @@ async fn another_workspace_cannot_extend_a_pending_drain_deadline() {
             .timestamp_millis(),
         f.clock.utc_now().timestamp_millis() + 5_000
     );
-    // Kept, with the table's allowance: the clock sits inside the 30 s floor
-    // after the setup's due batch at this same held time, so the expected
-    // physical alarm is the backstop raised to that floor.
     assert_eq!(
         original_alarm.unix_millis(),
-        (f.clock.utc_now().timestamp_millis() + 5_000)
-            .max(f.clock.utc_now().timestamp_millis() + 30_000)
+        f.clock.utc_now().timestamp_millis() + 5_000
     );
     let completed = runtime.runtime().alarm_completion_count();
+    let start = f.clock.utc_now();
     for second in 1..=60 {
-        f.advance(Duration::from_secs(1)).await;
-        // Both 30 s floor backstop alarms (at 30 s and 60 s) fire while W1 is
-        // held. P5 change 6: each driver due batch skips W1, whose turn the
-        // held write holds, and completes instead of queueing behind it.
-        if second == 30 {
-            runtime.runtime().until_alarm_completed(completed + 1).await;
-        } else if second == 60 {
-            runtime.runtime().until_alarm_completed(completed + 2).await;
+        if second <= 5 {
+            f.advance(Duration::from_secs(1)).await;
+        } else {
+            // The alarm owns the test drive guard through its parked claim.
+            f.set_utc_while_a_batch_is_held(start + chrono::Duration::seconds(i64::from(second)));
         }
         let caller = f.fresh_caller(&f.caller).await;
         let other = call(
@@ -425,22 +419,19 @@ async fn another_workspace_cannot_extend_a_pending_drain_deadline() {
                 .rows,
             original.rows
         );
-        // Kept, oracle per Lead ruling: W2's writes never move W1's deadline
-        // beyond what the floor rule gives after the latest due batch.
-        let floor = runtime
+        let observed = runtime
             .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis
-            .map_or(i64::MIN, |start| start + 30_000);
-        assert_eq!(
-            runtime
-                .runtime()
-                .statement_host()
-                .alarm()
-                .map(|at| at.unix_millis()),
-            Some(original_alarm.unix_millis().max(floor)),
-            "W2 moved W1's retained alarm at second {second}"
-        );
+            .statement_host()
+            .alarm()
+            .unwrap()
+            .unix_millis();
+        let now = f.clock.utc_now().timestamp_millis();
+        let expected = if original_alarm.unix_millis() > now {
+            original_alarm.unix_millis()
+        } else {
+            (now.div_euclid(300_000) + 1) * 300_000
+        };
+        assert_eq!(observed, expected, "W2 moved W1's retained alarm");
     }
     let mut drained = runtime
         .runtime()
@@ -449,35 +440,15 @@ async fn another_workspace_cannot_extend_a_pending_drain_deadline() {
     pending.abort();
     let _ = pending.await;
     drop(held);
-    // P5 change 6: no due batch waited behind the held turn, and the aborted write
-    // never ran its own drain, so the next due batch (the published alarm) drains W1.
-    let next = runtime
-        .runtime()
-        .statement_host()
-        .alarm()
-        .expect("W1 drain keeps an alarm");
-    // Let the real native driver settle on the published deadline, then advance
-    // the one clock: the driver itself runs the due batch that drains W1.
-    f.clock.not_due_check_now(f.clock.wall_deadline(next)).await;
-    let before_driver = runtime.runtime().alarm_completion_count();
-    f.advance_to(next).await;
-    let driver_drained = tokio::select! {
-        () = drained.until_held() => true,
-        () = runtime.runtime().until_alarm_completed(before_driver + 1) => false,
-    };
-    assert!(
-        driver_drained,
-        "the native driver completed without reaching the due drain"
-    );
+    // Releasing the abandoned workspace turn resumes the same owner.
+    drained.until_held().await;
+    assert_eq!(f.clock.utc_now(), start + chrono::Duration::seconds(60));
     let after = runtime.runtime().statement_host().read(Statement { sql: "SELECT drained_through_position,drain_due_at FROM mail_workspace_drains WHERE workspace_id=?", args: vec![text(&f.workspace)] }).await.unwrap();
     assert_eq!(after.rows.len(), 1);
     assert!(matches!(&after.rows[0][0], SqlValue::Integer(position) if position.get() > 0));
     assert_eq!(after.rows[0][1], SqlValue::Null);
     drained.release();
-    runtime
-        .runtime()
-        .until_alarm_completed(before_driver + 1)
-        .await;
+    runtime.runtime().until_alarm_completed(completed + 1).await;
     f.host.close().await;
 }
 

@@ -35,6 +35,5 @@ fn hand_over_refusals_allow_take_back_of_the_exact_authorization() {
 #[test]
 fn an_absent_record_or_refused_cancel_reservation_finishes_the_authorization() {
     assert!(TakeBackRefusal::NoRecord.valid_moves().is_empty());
-    assert!(CancelReservationRefusal::Full.valid_moves().is_empty());
     assert!(CancelReservationRefusal::Stopped.valid_moves().is_empty());
 }

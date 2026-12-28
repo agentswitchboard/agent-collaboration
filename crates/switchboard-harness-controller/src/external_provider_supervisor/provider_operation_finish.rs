@@ -59,7 +59,7 @@ impl SupervisorInner {
             #[cfg(any(test, feature = "test-support"))]
             cell.fixture.hold_residue_read(operation).await;
             let observed = store.inspect(operation).await;
-            cell.preserve_residual(operation, live.target(), observed);
+            cell.preserve_residual(operation, live.kind(), live.target(), observed);
         }
     }
 

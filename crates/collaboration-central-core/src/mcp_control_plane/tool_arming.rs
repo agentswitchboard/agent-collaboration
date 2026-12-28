@@ -195,7 +195,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
                 operation_id: operation.id.clone(),
                 approval_id: approval.id.clone(),
                 central_poll_token: central_poll_token.to_owned(),
-                expires_at: approval.expires_at,
+                expires_at: approval.poll_deadline(),
             }),
             McpToolApprovalStatus::ApprovedUnconsumed { .. } => {
                 self.consume_and_arm(operation, approval, now).await
@@ -315,9 +315,10 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             status: armed_status,
             ..operation.clone()
         };
-        let mut statements = Vec::from(plan_tool_approval_change(&consumed, now)?);
+        let mut statements =
+            fleet_engine::DueWritePlan::from(Vec::from(plan_tool_approval_change(&consumed, now)?));
         statements.push(plan_operation_change(&operation, &armed.status, None, now)?);
-        statements.extend(plan_due_entry(
+        statements.append(plan_due_entry(
             DueKind::McpToolApproval,
             approval.id.as_str(),
             None,
@@ -361,19 +362,21 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         revisions: &AdmissionRevisions,
         (connector, attachment): (&ConnectorRow, &AttachmentRow),
         armed: &OperationRow,
-        writes: Vec<GuardedStatement>,
+        writes: fleet_engine::DueWritePlan,
         now: Timestamp,
     ) -> Result<Committed, StoreFailure> {
-        let mut statements = self.admission_guards(caller, revisions, connector, armed)?;
-        statements.extend(writes);
-        statements.extend(self.operation_due(armed, now)?);
+        let mut statements = fleet_engine::DueWritePlan::from(
+            self.admission_guards(caller, revisions, connector, armed)?,
+        );
+        statements.append(writes);
+        statements.append(self.operation_due(armed, now)?);
         let actor = if armed.approval.is_some() {
             McpAuditActorKind::System
         } else {
             McpAuditActorKind::Caller
         };
         statements.push(self.audit(armed, actor, None, attachment, McpAuditOutcome::Armed, now)?);
-        self.commit(statements, true).await
+        self.commit(statements).await
     }
 
     /// No-op guards that fail the arming batch unless every admission
@@ -499,7 +502,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             return Ok(());
         };
         let statements = vec![plan_operation_change(&operation, &closed, None, now)?];
-        self.commit(statements, false).await.map(|_| ())
+        self.commit(statements).await.map(|_| ())
     }
 
     /// Write an approval's end (decline, expiry) with its operation's close,
@@ -518,9 +521,9 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
         let Some(attachment) = read_attachment(self.host, &read.attachment).await? else {
             return Err(corrupt("mcp_tool_approval_details.attachment_id"));
         };
-        let mut statements = Vec::new();
+        let mut statements = fleet_engine::DueWritePlan::default();
         statements.extend(plan_tool_approval_change(&ended, now)?);
-        statements.extend(plan_due_entry(
+        statements.append(plan_due_entry(
             DueKind::McpToolApproval,
             read.id.as_str(),
             ended.due_at_ms(),
@@ -543,6 +546,6 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
             None => McpAuditOutcome::Approved,
         };
         statements.push(self.audit(&operation, actor_kind, actor, &attachment, outcome, now)?);
-        Ok(self.commit(statements, true).await? == Committed::Applied)
+        Ok(self.commit(statements).await? == Committed::Applied)
     }
 }

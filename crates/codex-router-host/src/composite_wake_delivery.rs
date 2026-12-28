@@ -6,6 +6,9 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use switchboard_coordination_ports::message_tools::{AdmittedLocalSession, MachineId};
+use switchboard_message_custody::recipient_sessions::{
+    DeliveryKind, RecipientSessionDirectory, SavedDelivery,
+};
 use switchboard_message_custody::wake_handover::{
     MessageRefusal, WakeDeliveryFuture, WakeDeliveryPort, WakeDeliveryRequest, WakeHandoverOutcome,
     WakeHandoverUncertain,
@@ -52,6 +55,7 @@ pub(crate) struct CompositeWakeDeliveryPort {
     fallback: Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
     machine: MachineId,
     proof_provider: Arc<dyn LocalSessionProofProvider>,
+    directory: Arc<dyn RecipientSessionDirectory>,
     tiers: WakeDeliveryTiers,
 }
 
@@ -66,12 +70,14 @@ impl CompositeWakeDeliveryPort {
     pub(crate) fn new(
         machine: MachineId,
         proof_provider: Arc<dyn LocalSessionProofProvider>,
+        directory: Arc<dyn RecipientSessionDirectory>,
         tiers: WakeDeliveryTiers,
     ) -> Self {
         Self {
             fallback: None,
             machine,
             proof_provider,
+            directory,
             tiers,
         }
     }
@@ -80,6 +86,20 @@ impl CompositeWakeDeliveryPort {
 impl WakeDeliveryPort for CompositeWakeDeliveryPort {
     fn deliver_wake(&self, request: WakeDeliveryRequest) -> WakeDeliveryFuture<'_> {
         Box::pin(async move {
+            if request.target.machine_id != self.machine {
+                return Ok(WakeHandoverOutcome::Refused(MessageRefusal::UnknownSession));
+            }
+            match self
+                .directory
+                .saved_delivery(&request.target.session_id, DeliveryKind::Wake)
+                .await
+            {
+                SavedDelivery::Closed => {
+                    return Ok(WakeHandoverOutcome::Refused(MessageRefusal::SessionClosed));
+                }
+                SavedDelivery::Unavailable => return Ok(WakeHandoverOutcome::Deferred),
+                SavedDelivery::Unrestricted => {}
+            }
             if let Err(outcome) =
                 check_generation(&self.machine, self.proof_provider.as_ref(), &request).await
             {
@@ -132,4 +152,4 @@ pub(crate) async fn check_generation(
 
 #[cfg(test)]
 #[path = "composite_wake_delivery_test.rs"]
-mod tests;
+pub(crate) mod tests;

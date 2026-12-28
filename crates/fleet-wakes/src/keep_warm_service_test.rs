@@ -162,7 +162,7 @@ async fn the_narrowest_stored_override_wins_and_clearing_it_falls_back() {
     let claude = subject(HarnessKind::Claude);
     let default = resolve(&mut connection, &claude).await;
     assert_eq!(default.source, KeepWarmSource::CompiledDefault);
-    assert_eq!(default.policy, warm(55, 4));
+    assert_eq!(default.policy, warm(55, 3));
 
     set(
         &mut connection,

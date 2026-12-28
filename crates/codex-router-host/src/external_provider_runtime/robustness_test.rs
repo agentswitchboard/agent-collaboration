@@ -170,7 +170,9 @@ async fn output_limit_cancels_and_settles_before_late_updates_can_reach_next_pro
     );
     let mut overflow =
         Box::pin(runtime.prompt("fixture-session".to_owned(), "overflow".to_owned()));
+    // The provider waits for the fence before replying. Both can be ready on the same poll.
     let cancel_processed = tokio::select! {
+        biased;
         checkpoint = ordered_checkpoint => matches!(checkpoint, Ok(Ok(()))),
         _result = &mut overflow => false,
         () = settled.cancelled() => false,

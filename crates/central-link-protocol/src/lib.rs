@@ -14,9 +14,11 @@ mod link_size;
 mod link_typed_calls;
 mod mac_call_address;
 mod mac_call_capabilities;
+mod mac_vocabulary;
 mod mac_work_call;
 pub mod machine_workspaces_rpc;
 pub mod mcp_control_plane_rpc;
+pub mod message_wait_rpc;
 pub mod organization_roster_rpc;
 #[cfg(test)]
 mod parent_session_rpc_test;
@@ -62,6 +64,7 @@ pub use mac_call_address::MacCallAddress;
 pub use mac_call_capabilities::{
     DuplicateMacCallKind, HandledMacCalls, MacCallKind, MacCapabilities,
 };
+pub use mac_vocabulary::{EgressReader, MAC_VOCABULARY_HEADER, MacVocabulary};
 pub use mac_work_call::{
     MacReplyExpectation, MacReplyMismatch, MacWorkCall, MacWorkReply, MacWorkRpc, NonMacWorkCall,
     WorkLinkEnrollment,

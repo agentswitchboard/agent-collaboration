@@ -130,6 +130,23 @@ impl AcpFixtureScript {
         self
     }
 
+    /// Refuse a request in the program's own words.
+    #[cfg(test)]
+    pub(crate) fn respond_error_saying(
+        mut self,
+        request_name: &str,
+        code: i32,
+        message: &str,
+    ) -> Self {
+        self.steps.push(json!({
+            "action": "respond_error",
+            "requestName": request_name,
+            "code": code,
+            "message": message,
+        }));
+        self
+    }
+
     /// Supply synthetic error data without changing the existing default error step.
     #[cfg(test)]
     pub(crate) fn respond_error_with_data(

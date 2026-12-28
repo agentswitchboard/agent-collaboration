@@ -22,7 +22,6 @@ pub(super) enum FlightOutcome {
     Unavailable(Option<Duration>),
     Invalid(LeaseConfigurationFault),
     OversizedReply,
-    OutcomeNotKnown,
     Recheck,
 }
 
@@ -32,16 +31,22 @@ pub(super) enum FlightPhase {
     Requesting,
     Writing,
     Reconciling,
-    BackingOff,
+    BackingOff(RetryTarget),
     Retiring(EnrollmentEnd),
     Finished(FlightOutcome),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RetryTarget {
+    Write,
+    ReadBack,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum WriteAdmission {
     Admitted,
     FencedOrStale,
-    BudgetElapsed,
+    LockTimedOut,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,7 +64,7 @@ impl StateTag for RenewalState {
                 FlightPhase::Requesting => "requesting",
                 FlightPhase::Writing => "writing",
                 FlightPhase::Reconciling => "reconciling",
-                FlightPhase::BackingOff => "backingOff",
+                FlightPhase::BackingOff(_) => "backingOff",
                 FlightPhase::Retiring(_) => "retiring",
                 FlightPhase::Finished(_) => "finished",
             },
@@ -97,7 +102,9 @@ pub(super) enum RenewalEvent<'observation> {
         previous: BindingGeneration,
         replacement: &'observation EnrollmentBinding,
     },
-    RetryElapsed,
+    RetryElapsed {
+        fenced: bool,
+    },
 }
 
 impl EventTag for RenewalEvent<'_> {
@@ -111,7 +118,7 @@ impl EventTag for RenewalEvent<'_> {
             Self::WriteAdmitted(_) => "writeAdmitted",
             Self::WriteReturned(_) => "writeReturned",
             Self::ReconciliationRead { .. } => "reconciliationRead",
-            Self::RetryElapsed => "retryElapsed",
+            Self::RetryElapsed { .. } => "retryElapsed",
         }
     }
 }
@@ -145,13 +152,15 @@ const TRANSITIONS: &[Transition] = &[
     edge("requesting", "remoteReturned", "finished", true),
     edge("writing", "writeAdmitted", "writing", false),
     edge("writing", "writeAdmitted", "finished", true),
-    edge("writing", "writeAdmitted", "retiring", true),
+    edge("writing", "writeAdmitted", "backingOff", false),
     edge("writing", "writeReturned", "finished", true),
     edge("writing", "writeReturned", "reconciling", false),
     edge("writing", "writeReturned", "backingOff", false),
     edge("reconciling", "reconciliationRead", "finished", true),
     edge("reconciling", "reconciliationRead", "backingOff", false),
     edge("backingOff", "retryElapsed", "writing", false),
+    edge("backingOff", "retryElapsed", "reconciling", false),
+    edge("backingOff", "retryElapsed", "finished", true),
 ];
 
 const fn edge(
@@ -218,15 +227,13 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
             (State::Flight(Phase::Writing), Event::WriteAdmitted(admission)) => match admission {
                 WriteAdmission::Admitted => Phase::Writing,
                 WriteAdmission::FencedOrStale => Phase::Finished(FlightOutcome::Recheck),
-                WriteAdmission::BudgetElapsed => {
-                    Phase::Retiring(EnrollmentEnd::LocalCredentialLost)
-                }
+                WriteAdmission::LockTimedOut => Phase::BackingOff(RetryTarget::Write),
             },
             (State::Flight(Phase::Writing), Event::WriteReturned(result)) => match result {
                 Some(Ok(ConditionalWrite::Applied)) => Phase::Finished(FlightOutcome::Committed),
                 Some(Ok(ConditionalWrite::Superseded)) => Phase::Finished(FlightOutcome::Recheck),
                 None | Some(Err(CredentialStoreError::OutcomeNotKnown)) => Phase::Reconciling,
-                Some(Err(_)) => Phase::BackingOff,
+                Some(Err(_)) => Phase::BackingOff(RetryTarget::Write),
             },
             (
                 State::Flight(Phase::Reconciling),
@@ -236,7 +243,16 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                     replacement,
                 },
             ) => reconcile(observed, previous, replacement),
-            (State::Flight(Phase::BackingOff), Event::RetryElapsed) => Phase::Writing,
+            (State::Flight(Phase::BackingOff(target)), Event::RetryElapsed { fenced }) => {
+                if fenced {
+                    Phase::Finished(FlightOutcome::Recheck)
+                } else {
+                    match target {
+                        RetryTarget::Write => Phase::Writing,
+                        RetryTarget::ReadBack => Phase::Reconciling,
+                    }
+                }
+            }
             (
                 State::Flight(Phase::Retiring(_) | Phase::Finished(_)),
                 Event::BindingChecked { .. }
@@ -247,7 +263,7 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                 | Event::WriteAdmitted(_)
                 | Event::WriteReturned(_)
                 | Event::ReconciliationRead { .. }
-                | Event::RetryElapsed,
+                | Event::RetryElapsed { .. },
             ) => return Err(TransitionError::Stale),
             (
                 State::Owner(_),
@@ -256,7 +272,7 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                 | Event::WriteAdmitted(_)
                 | Event::WriteReturned(_)
                 | Event::ReconciliationRead { .. }
-                | Event::RetryElapsed,
+                | Event::RetryElapsed { .. },
             )
             | (
                 State::Flight(Phase::Dispatch),
@@ -267,7 +283,7 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                 | Event::WriteAdmitted(_)
                 | Event::WriteReturned(_)
                 | Event::ReconciliationRead { .. }
-                | Event::RetryElapsed,
+                | Event::RetryElapsed { .. },
             )
             | (
                 State::Flight(Phase::Requesting),
@@ -278,7 +294,7 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                 | Event::WriteAdmitted(_)
                 | Event::WriteReturned(_)
                 | Event::ReconciliationRead { .. }
-                | Event::RetryElapsed,
+                | Event::RetryElapsed { .. },
             )
             | (
                 State::Flight(Phase::Writing),
@@ -288,7 +304,7 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                 | Event::DispatchChecked { .. }
                 | Event::RemoteReturned { .. }
                 | Event::ReconciliationRead { .. }
-                | Event::RetryElapsed,
+                | Event::RetryElapsed { .. },
             )
             | (
                 State::Flight(Phase::Reconciling),
@@ -299,10 +315,10 @@ impl<'observation> StateMachine for RenewalMachine<'observation> {
                 | Event::RemoteReturned { .. }
                 | Event::WriteAdmitted(_)
                 | Event::WriteReturned(_)
-                | Event::RetryElapsed,
+                | Event::RetryElapsed { .. },
             )
             | (
-                State::Flight(Phase::BackingOff),
+                State::Flight(Phase::BackingOff(_)),
                 Event::BindingChecked { .. }
                 | Event::LeaseRequested(_)
                 | Event::LeaseSettled(_)
@@ -366,12 +382,12 @@ fn reconcile(
             Phase::Finished(FlightOutcome::Committed)
         }
         Some(KeyedEnrollment::Snapshot(stored)) if stored.generation() == previous => {
-            Phase::BackingOff
+            Phase::BackingOff(RetryTarget::Write)
         }
         Some(KeyedEnrollment::Snapshot(_) | KeyedEnrollment::DifferentEnrollment) => {
             Phase::Finished(FlightOutcome::Recheck)
         }
-        None => Phase::Finished(FlightOutcome::OutcomeNotKnown),
+        None => Phase::BackingOff(RetryTarget::ReadBack),
     }
 }
 

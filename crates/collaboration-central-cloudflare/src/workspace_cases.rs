@@ -54,6 +54,12 @@ enum Point {
     BeforeCentralMailApplying,
     AfterWorkspaceExecute,
     EngineCompletionEntered,
+    BeforeDueContinuation,
+    BeforeDeferredDueWork,
+    BeforeLinkReplyWrite,
+    BeforePrivateReplySinkReads,
+    BeforeHeaderOnlyReplyTurn,
+    BeforeDueAlarmPublication,
     BeforeDrainCommit,
     AfterDrainCommit,
     BeforeTimerCommit,
@@ -115,6 +121,12 @@ impl From<Point> for PausePoint {
             Point::BeforeCentralMailApplying => Self::BeforeCentralMailApplying,
             Point::AfterWorkspaceExecute => Self::AfterWorkspaceExecute,
             Point::EngineCompletionEntered => Self::EngineCompletionEntered,
+            Point::BeforeDueContinuation => Self::BeforeDueContinuation,
+            Point::BeforeDeferredDueWork => Self::BeforeDeferredDueWork,
+            Point::BeforeLinkReplyWrite => Self::BeforeLinkReplyWrite,
+            Point::BeforePrivateReplySinkReads => Self::BeforePrivateReplySinkReads,
+            Point::BeforeHeaderOnlyReplyTurn => Self::BeforeHeaderOnlyReplyTurn,
+            Point::BeforeDueAlarmPublication => Self::BeforeDueAlarmPublication,
             Point::BeforeDrainCommit => Self::BeforeDrainCommit,
             Point::AfterDrainCommit => Self::AfterDrainCommit,
             Point::BeforeTimerCommit => Self::BeforeTimerCommit,
@@ -380,10 +392,7 @@ pub(super) async fn control(
                         policy.per_kind_cap,
                         central_engine_model::AlarmInputs {
                             now,
-                            last_batch_start: None,
-                            leftovers_beyond_cap: false,
                             earliest_on_grid_due: None,
-                            earliest_legacy_due: None,
                         },
                         &policy,
                     )
@@ -400,6 +409,30 @@ pub(super) async fn control(
                 .map_err(error)?;
             Response::from_json(&differences)
         }
+        "/test/indexed-alarm-reads" => {
+            let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = reads.clone();
+            let connection = sqlx_durable_object::DoConnection::new(object.state.storage())
+                .with_fetch_observer(move |sql, count| {
+                    if sql
+                        == include_str!(
+                            "../../fleet-engine/src/queries/read_indexed_alarm_inputs.sql"
+                        )
+                    {
+                        observed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(count);
+                    }
+                });
+            let times = statement_store::engine_alarm_inputs(&connection)
+                .await
+                .map_err(|failure| error(failure.to_string()))?;
+            let counts = reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Response::from_json(&(times.earliest_on_grid_due_unix_millis, counts.as_slice()))
+        }
         "/test/engine-alarm-inputs" => {
             use fleet_runtime_ports::CentralStore as _;
 
@@ -408,12 +441,31 @@ pub(super) async fn control(
                 .statement_host()
                 .engine_alarm_inputs()
                 .await;
-            Response::from_json(&inputs.map(|times| {
-                [
-                    times.earliest_on_grid_due_unix_millis,
-                    times.earliest_legacy_due_unix_millis,
-                ]
-            }))
+            Response::from_json(
+                &inputs.map(|times| [times.earliest_on_grid_due_unix_millis, None::<i64>]),
+            )
+        }
+        "/test/workspace-read-failure" => {
+            let (stage, failure) = request.json().await?;
+            runtime
+                .runtime()
+                .test_faults()
+                .arm_workspace_failure(stage, failure);
+            Response::from_json(&true)
+        }
+        "/test/display-read-counts" => {
+            let (writes, alarms) = object.controls.faults.batch_counts();
+            let (loan_writes, loan_alarms) = object
+                .controls
+                .approval_write_probe
+                .write_and_alarm_counts();
+            Response::from_json(&[
+                writes,
+                runtime.runtime().test_faults().standing_reads(),
+                alarms,
+                loan_writes,
+                loan_alarms,
+            ])
         }
         "/test/engine-completion-entries" => {
             Response::from_json(&runtime.runtime().engine_completion_entries())
@@ -442,8 +494,59 @@ pub(super) async fn control(
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Response::from_json(&true)
         }
+        "/test/notice-read-fault" => {
+            let (point, failure) = request.json().await?;
+            object.controls.faults.arm_notice_read(point, failure);
+            Response::from_json(&true)
+        }
+        "/test/notice-cutoff" => {
+            runtime
+                .runtime()
+                .test_faults()
+                .set_notice_cutoff(request.json().await?);
+            Response::from_json(&true)
+        }
+        "/test/notice-row-counts" => {
+            let (reads, writes) = object.controls.faults.row_counts();
+            Response::from_json(&(
+                reads + runtime.runtime().test_faults().row_counts().0,
+                writes,
+            ))
+        }
         "/test/legacy-unit-invocations" => {
             Response::from_json(&runtime.runtime().legacy_unit_invocations())
+        }
+        "/test/until-reply-drains-settle" => {
+            runtime.runtime().until_reply_drains_settle().await;
+            Response::from_json(&true)
+        }
+        "/test/discoveries-at-each-reply" => {
+            Response::from_json(&runtime.runtime().due_batches().discoveries_at_each_reply())
+        }
+        "/test/skip-next-due-host-yield" => {
+            runtime.runtime().test_faults().skip_next_due_host_yield();
+            Response::from_json(&true)
+        }
+        "/test/release-writer-when-due-pass-finishes" => {
+            let held = object
+                .controls
+                .central_holds
+                .borrow_mut()
+                .remove(&Point::BeforeLinkReplyWrite)
+                .ok_or_else(|| error("link reply writer is not held"))?;
+            runtime
+                .runtime()
+                .pause_points()
+                .release_reply_when_pass_finishes(held);
+            Response::from_json(&true)
+        }
+        "/test/cut-running-reply-due-work" => {
+            runtime.runtime().test_faults().cut_running_reply_drain();
+            Response::from_json(&true)
+        }
+        "/test/drop-reply-due-work" => {
+            runtime.runtime().test_faults().arm_deferred_due_work_drop();
+            Response::from_json(&true)
         }
         "/test/due-unit-starts" => Response::from_json(&runtime.runtime().due_unit_starts()),
         "/test/engine-commit-fault-pending" => {
@@ -459,6 +562,11 @@ pub(super) async fn control(
             runtime.fail_machine_restore_after(skip, failure);
             Response::from_json(&true)
         }
+        "/test/held-machine-restore-failure" => {
+            let (skip, failure) = request.json().await?;
+            runtime.fail_held_machine_restore_after(skip, failure);
+            Response::from_json(&true)
+        }
         "/test/fail-mail-offer" => {
             runtime.fail_next_mail_offer(request.json().await?);
             Response::from_json(&true)
@@ -469,6 +577,9 @@ pub(super) async fn control(
         }
         "/test/engine-probe-seed" => {
             Response::from_json(&runtime.seed_probe(request.json().await?).await)
+        }
+        "/test/engine-probe-selected-apply" => {
+            Response::from_json(&runtime.apply_selected_probe(request.json().await?).await)
         }
         "/test/engine-probe-request" => {
             #[derive(Deserialize)]
@@ -572,6 +683,7 @@ pub(super) async fn control(
         | "/test/store"
         | "/test/store-before-positions"
         | "/test/store-failing-upgrade"
+        | "/test/store-refused"
         | "/test/reset-store"
         | "/test/central-failing-upgrade"
         | "/test/lose-read"

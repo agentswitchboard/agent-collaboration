@@ -31,6 +31,7 @@ uuid.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 central-link-client.workspace = true
 fleet-rpc.workspace = true

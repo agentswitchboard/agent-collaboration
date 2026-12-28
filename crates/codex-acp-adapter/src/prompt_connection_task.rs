@@ -23,6 +23,17 @@ pub struct PromptTaskCompletion {
     pub cancellation_barrier: Option<crate::CancellationBarrier>,
 }
 pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompletion {
+    let session_released = inputs
+        .session
+        .admission_retirement()
+        .cloned()
+        .unwrap_or_default();
+    if session_released.is_cancelled() {
+        return PromptTaskCompletion {
+            terminal: Some(cancelled_response(&inputs.request_id, "notDispatched")),
+            ..Default::default()
+        };
+    }
     if inputs.retired.is_cancelled() {
         return PromptTaskCompletion::default();
     }
@@ -65,6 +76,11 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
             tokio::select! {
                 biased;
                 () = inputs.retired.cancelled() => return PromptTaskCompletion::default(),
+                () = session_released.cancelled() => return PromptTaskCompletion {
+                    cancellation_barrier: Some(crate::CancellationBarrier::UnknownTurn),
+                    binding: None,
+                    terminal: Some(cancelled_response(&inputs.request_id, "unknown")),
+                },
                 command = inputs.commands.recv(), if commands_open => match command {
                     Some(PromptCommand::Cancel) => return PromptTaskCompletion {
                         cancellation_barrier: Some(crate::CancellationBarrier::UnknownTurn),
@@ -115,6 +131,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                 tokio::select! {
                     biased;
                     _=inputs.retired.cancelled()=>break NextStep::Retired,
+                    _=session_released.cancelled()=>break NextStep::Cancel,
                     command=inputs.commands.recv(),if commands_open=>match command {
                         Some(PromptCommand::Cancel)=>break NextStep::Cancel,
                         None=>{
@@ -147,7 +164,11 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                     .then(|| pending.cancellation_barrier());
                 return PromptTaskCompletion {
                     cancellation_barrier,
-                    binding: pending.into_session().ok(),
+                    binding: if session_released.is_cancelled() {
+                        None
+                    } else {
+                        pending.into_session().ok()
+                    },
                     terminal,
                 };
             }
@@ -171,11 +192,13 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                 };
             }
             Ok(Some(PromptEvent::InteractionRefused {
+                log,
                 id,
                 response,
                 refusal,
                 interrupt_turn,
             })) => {
+                log.warn_before_reply(&id, refusal.code(), interrupt_turn);
                 if let Err(error) = pending.write_callback_refusal(id, response).await {
                     return PromptTaskCompletion {
                         cancellation_barrier: Some(pending.cancellation_barrier()),
@@ -210,7 +233,9 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
             Ok(Some(PromptEvent::NativeCallback(_))) => {
                 let _cancel = pending.cancel().await;
                 return PromptTaskCompletion {
-                    cancellation_barrier: frontend_detached.then(|| pending.cancellation_barrier()),
+                    cancellation_barrier: pending
+                        .blocks_next_prompt()
+                        .then(|| pending.cancellation_barrier()),
                     binding: None,
                     terminal: (!frontend_detached).then(|| {
                         failure(
@@ -224,7 +249,9 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                 let message = error.to_string();
                 let _cancel = pending.cancel().await;
                 return PromptTaskCompletion {
-                    cancellation_barrier: frontend_detached.then(|| pending.cancellation_barrier()),
+                    cancellation_barrier: pending
+                        .blocks_next_prompt()
+                        .then(|| pending.cancellation_barrier()),
                     binding: None,
                     terminal: (!frontend_detached).then(|| failure(&inputs.request_id, &message)),
                 };

@@ -22,6 +22,8 @@ mod flush_reanchor;
 mod generated_mark_histories;
 mod inbox_custody;
 mod inbox_expiry;
+mod inbox_read_is_seen;
+mod inbox_readability_histories;
 mod local_store_maintenance;
 mod mark_drain;
 mod mark_waits;
@@ -39,3 +41,23 @@ mod worker_turns;
 mod write_cutoff_faults;
 mod write_outcome_entries;
 mod write_selection_deadline;
+
+// SQLite commits on a separate thread. Nextest bounds a stalled case, since
+// the number of times this task yields says nothing about commit progress.
+async fn wait_for_stored_handoff<State: std::fmt::Debug + PartialEq>(
+    description: &str,
+    mut read: impl AsyncFnMut() -> State,
+    reached: impl Fn(&State) -> bool,
+) -> State {
+    let mut state = read().await;
+    eprintln!("Waiting for {description}. First observed {state:?}");
+    while !reached(&state) {
+        tokio::task::yield_now().await;
+        let next = read().await;
+        if next != state {
+            eprintln!("Waiting for {description}. State changed to {next:?}");
+        }
+        state = next;
+    }
+    state
+}

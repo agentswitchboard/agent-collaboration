@@ -11,10 +11,17 @@ use std::{
 };
 
 use switchboard_machine_core_store::{OutboxCancellation, OutboxCentralRefusal};
-use workspace_ids::RequestId;
-use workspace_model::central_mail::{
-    CentralMailRefusal, MessageOutcome, MessageRefusal, TimingRequirement,
+use workspace_ids::{MessageId, RequestId};
+use workspace_model::{
+    central_mail::{CentralMailRefusal, MessageOutcome, MessageRefusal, TimingRequirement},
+    message_wait::MessageWaitReason,
 };
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeliveryExplanation {
+    Pending(MessageId),
+    Checked(Option<MessageWaitReason>),
+}
 
 /// One settled outcome the sender is told about besides its accepted count.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +40,7 @@ pub enum WriteOutcomeEntry {
     DeliveryNotice {
         request_id: RequestId,
         outcome: MessageOutcome,
+        explanation: DeliveryExplanation,
     },
 }
 
@@ -84,15 +92,24 @@ impl WriteOutcomeEntry {
             Self::DeliveryNotice {
                 request_id,
                 outcome,
+                explanation,
             } => {
                 let words = match outcome {
                     MessageOutcome::Refused { reason } => {
                         format!("refused ({})", message_refusal_words(*reason))
                     }
                     MessageOutcome::DeliveryNotConfirmed => "not delivered, cancelled".to_owned(),
-                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => {
-                        "delivered, not confirmed seen".to_owned()
-                    }
+                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => match explanation {
+                        DeliveryExplanation::Checked(Some(reason)) => {
+                            format!(
+                                "delivered, not shown within 15 minutes: {}",
+                                reason.explanation()
+                            )
+                        }
+                        DeliveryExplanation::Pending(_) | DeliveryExplanation::Checked(None) => {
+                            "delivered, not confirmed seen".to_owned()
+                        }
+                    },
                 };
                 write!(text, "delivery {request_id}: {words}")
             }
@@ -147,6 +164,18 @@ impl WriteOutcomeSummary {
         }
     }
 
+    pub(crate) fn pending_explanations(
+        &mut self,
+    ) -> impl Iterator<Item = &mut DeliveryExplanation> {
+        self.entries.values_mut().filter_map(|entry| match entry {
+            WriteOutcomeEntry::DeliveryNotice {
+                explanation: pending @ DeliveryExplanation::Pending(_),
+                ..
+            } => Some(pending),
+            _ => None,
+        })
+    }
+
     /// The one short entry the session reads: the accepted count, then each other outcome
     /// with its request id and reason.
     #[must_use]
@@ -180,6 +209,7 @@ fn mail_refusal_words(reason: &CentralMailRefusal) -> &'static str {
         },
         CentralMailRefusal::Workspace(_) => "the workspace refused it",
         CentralMailRefusal::UnknownSession { .. } => "the recipient session is unknown",
+        CentralMailRefusal::RecipientSessionClosed { .. } => "recipient session closed",
         CentralMailRefusal::RecipientSessionEnded { .. } => "the recipient session has ended",
         CentralMailRefusal::NoOccurrence => "the schedule has no occurrence",
         CentralMailRefusal::InvalidInput { .. } => "invalid input",
@@ -192,6 +222,7 @@ fn mail_refusal_words(reason: &CentralMailRefusal) -> &'static str {
 
 fn message_refusal_words(reason: MessageRefusal) -> &'static str {
     match reason {
+        MessageRefusal::SessionClosed => "recipient session closed",
         MessageRefusal::UnknownSession => "the recipient's Mac does not know the session",
         MessageRefusal::AmbiguousSession => "the recipient session is ambiguous",
         MessageRefusal::CannotSteer => "the recipient was in a turn",

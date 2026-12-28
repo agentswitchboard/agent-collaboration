@@ -220,7 +220,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 result @ (WorkspaceResult::Done(_) | WorkspaceResult::NotFound { .. }),
             )) => {
                 let actors = self
-                    .presented_actor_views(&crate::workspace_item_reads::actor_ids(&result))
+                    .presented_actor_views(
+                        scope_workspace,
+                        fleet_contracts::ActorDisplaySurface::RequestStatus,
+                        crate::workspace_item_reads::actor_ids(&result),
+                    )
                     .await?;
                 RequestStatusAnswer::Answered(ReplyPayload::Workspace(WorkspaceReply {
                     result,

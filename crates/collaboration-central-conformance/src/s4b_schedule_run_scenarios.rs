@@ -415,65 +415,116 @@ pub async fn overlapping_running_schedule_records_a_miss(
     Ok(())
 }
 
+/// A one-shot schedule for the next mark, on the caller's own session.
+async fn one_shot(
+    fixture: &impl ArmedAlarmFixture,
+    socket: &mut WebSocket,
+    caller: &Caller,
+) -> Result<(AutomationId, i64)> {
+    let due = next_due(fixture);
+    let command = create(
+        &caller.address,
+        json!({"kind":"at","at":utc(due)?}),
+        "existingSession",
+        900,
+        0xb031,
+    );
+    let schedule = require_created(caller.command(socket, command).await?)?;
+    Ok((schedule.schedule_id().clone(), due))
+}
+
 pub async fn lost_start_reply_reoffers_the_same_attempt(
     fixture: &impl ArmedAlarmFixture,
 ) -> Result<()> {
     let (mut socket, caller) = start_socket(fixture).await?;
-    let due = next_due(fixture);
-    let schedule = require_created(
-        caller
-            .command(
-                &mut socket,
-                create(
-                    &caller.address,
-                    json!({"kind":"at","at":utc(due)?}),
-                    "existingSession",
-                    900,
-                    0xb031,
-                ),
-            )
-            .await?,
-    )?;
-    fixture
-        .advance(u64::try_from(due - fixture.now_seconds())?)
-        .await?;
+    let (schedule, due) = one_shot(fixture, &mut socket, &caller).await?;
+    let start = lost_reply_recovers(fixture, &mut socket, &caller, due).await?;
+    if start.schedule_id != schedule
+        || start.attempt != StartAttempt::AT_MARK
+        || start.due_at.timestamp() != due
+    {
+        return Err("the recovered start is not the first try of its mark".into());
+    }
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
 
+/// Owner, 7 September: "After machine downtime, catch up once for missed times." Central reaches
+/// the mark twenty minutes late, before the Mac is back. The run waits for its next retry like
+/// any other, starts there, and a lost reply is recovered.
+pub async fn a_mark_reached_late_starts_once_its_mac_is_back(
+    fixture: &impl ArmedAlarmFixture,
+) -> Result<()> {
+    let (mut socket, caller) = start_socket(fixture).await?;
+    let (schedule, due) = one_shot(fixture, &mut socket, &caller).await?;
+    socket.close(CloseCode::Normal, None).await?;
+
+    let back = due + 20 * 60 + 20;
+    fixture
+        .advance(u64::try_from(back - fixture.now_seconds())?)
+        .await?;
+    fixture.observe_due_alarm().await?;
+    let retry = due + 25 * 60;
+    if fixture.armed_alarm_millis().await? != Some(retry * 1000) {
+        return Err("a mark reached late did not arm the next five-minute retry".into());
+    }
+
+    let mut socket = fixture.connect_without_capabilities().await?;
+    announce_mac_calls(&mut socket, vec![MacCallKind::StartScheduleRun]).await?;
+    heartbeat(&mut socket).await?;
+    let start = lost_reply_recovers(fixture, &mut socket, &caller, retry).await?;
+    if start.schedule_id != schedule || start.attempt.get() != 1 || start.due_at.timestamp() != due
+    {
+        return Err("the catch-up start is not the first retry of the missed mark".into());
+    }
+    socket.close(CloseCode::Normal, None).await?;
+    Ok(())
+}
+
+/// The start due at `at` is sent, its reply is lost, and the same try is offered again one
+/// minute later and settles.
+async fn lost_reply_recovers(
+    fixture: &impl ArmedAlarmFixture,
+    socket: &mut WebSocket,
+    caller: &Caller,
+    at: i64,
+) -> Result<StartScheduleRun> {
+    fixture
+        .advance(u64::try_from(at - fixture.now_seconds())?)
+        .await?;
     let withhold_reply = async {
-        let (_, envelope) = offered_start(fixture, &mut socket).await?;
+        let (_, envelope) = offered_start(fixture, socket).await?;
         // The frame has been read, but Central gets no receipt before the five-second budget.
         fixture.advance(6).await?;
         Ok(envelope.body)
     };
     let ((), first) = futures_util::try_join!(fixture.observe_due_alarm(), withhold_reply)?;
-    let awaiting = caller.run(&mut socket, &first.run_id).await?;
-    if first.schedule_id != *schedule.schedule_id()
-        || first.attempt != StartAttempt::AT_MARK
-        || awaiting.state() != ScheduleRunStateKind::Starting
-        || fixture.armed_alarm_millis().await? != Some((due + 60) * 1000)
+    let awaiting = caller.run(socket, &first.run_id).await?;
+    if awaiting.state() != ScheduleRunStateKind::Starting
+        || fixture.armed_alarm_millis().await? != Some((at + 60) * 1000)
     {
         return Err("a lost receipt should leave the original start recoverable".into());
     }
-    let recovered = start_at(fixture, &mut socket, due + 60).await?;
+    let recovered = start_at(fixture, socket, at + 60).await?;
     if recovered != first {
         return Err("recovery changed the run or the attempt on the wire".into());
     }
     for report in [
         ScheduleRunOutcome::TurnAccepted {
-            accepted_at: utc(due)?,
+            accepted_at: utc(at)?,
         },
         ScheduleRunOutcome::TurnFinished {},
     ] {
-        if caller.report(&mut socket, &recovered, report).await?
+        if caller.report(socket, &recovered, report).await?
             != (ScheduleRunReportResult::Recorded {})
         {
             return Err("Central did not settle the recovered attempt".into());
         }
     }
-    if caller.run(&mut socket, &first.run_id).await?.state() != ScheduleRunStateKind::Finished {
+    if caller.run(socket, &first.run_id).await?.state() != ScheduleRunStateKind::Finished {
         return Err("the recovered run did not finish".into());
     }
-    socket.close(CloseCode::Normal, None).await?;
-    Ok(())
+    Ok(first)
 }
 
 pub async fn capacity_refusal_retries_on_next_mark(fixture: &impl ArmedAlarmFixture) -> Result<()> {

@@ -17,12 +17,14 @@ use switchboard_coordination_ports::schedule_tools::{ScheduleRunOutcome, StartSc
 use switchboard_message_system::schedule_run_port::{
     ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter,
 };
+use switchboard_session_store_contracts::SessionDesiredState;
 
 use crate::{
     ExternalProviderSupervisor, LiveSessionOwnershipCheck, ProviderPromptContentsRequest,
     external_provider_supervisor::PromptBusyPolicy,
     provider_acp_session_loading::{
         ProviderSessionLoadOutcome, ProviderSessionLoadRejection, ensure_provider_session_loaded,
+        saved_session_desired_state,
     },
     session_owner_calls::InputAcceptance,
     session_owner_notice::{NoticePlacement, NoticeRun},
@@ -99,6 +101,17 @@ struct ProviderBackend {
 }
 
 impl ScheduledSessionBackend for ProviderBackend {
+    fn saved_state<'call>(
+        &'call self,
+        session_id: &'call str,
+    ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>> {
+        Box::pin(async move {
+            saved_session_desired_state(&self.supervisor, &self.store, session_id)
+                .await
+                .map_err(|_| ScheduledSessionReadFailed)
+        })
+    }
+
     fn candidates(&self, session: &SessionId) -> Vec<SessionRef> {
         self.supervisor.schedule_targets(session.clone()).collect()
     }

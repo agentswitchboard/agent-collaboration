@@ -152,3 +152,6 @@ async fn the_agent_is_told_the_owner_only_for_the_local_owner_and_a_person_other
         "a ticket holder is never shown to the agent as the owner"
     );
 }
+
+#[path = "rebuilt_echo.rs"]
+mod rebuilt_echo;

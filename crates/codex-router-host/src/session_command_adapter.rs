@@ -15,13 +15,14 @@ use collaboration_protocol::{
     ProviderIdentity, SessionId, SessionRef, UuidIdentity,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+use provider_session_machines::session_owner::LastLiveTurn;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
+use session_event_model::{LocalCause, StopReason, TurnOutcome};
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandSender, ForkOutcome, ForkedChild, HubPlacement, PlacementOutcome,
-    PortCall, RestoreOutcome, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, CommandSender, ForkOutcome, ForkedChild,
+    HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
-use switchboard_session_events::RouterUserMessage;
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
@@ -34,6 +35,10 @@ use crate::external_provider_supervisor::{
 use crate::session_owner_calls::InputAcceptance;
 use crate::{ExternalProviderSupervisor, LiveSessionOwnershipCheck};
 use switchboard_session_command_service::TurnEndWatches;
+
+#[cfg(test)]
+#[path = "session_command_adapter_test.rs"]
+mod tests;
 
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
@@ -68,54 +73,148 @@ fn command_turn(turn: OwnerTurnId) -> Option<TurnId> {
 }
 
 /// How a prompt's admission ended, before the hub places its message.
+#[derive(Debug, PartialEq, Eq)]
 enum Taken {
     Into(OwnerTurnId),
     /// The provider started a new turn instead (R65); its id is read from the owner after.
     ProviderStarted,
+    NotNow(CommandRefusalCode),
     Refused(CommandRefusalCode),
     Lost,
 }
 
 fn taken(
     named: OwnerTurnId,
-    placement: Result<OwnerPromptPlacement, ConversationOperationFailure>,
+    placement: Result<Option<InputAcceptance>, ConversationOperationFailure>,
 ) -> Taken {
+    use collaboration_protocol::ProviderOperationEffect;
     match placement {
-        Ok(OwnerPromptPlacement {
-            acceptance: Some(InputAcceptance::Started | InputAcceptance::Steered { .. }),
-            ..
-        }) => Taken::Into(named),
-        Ok(OwnerPromptPlacement {
-            acceptance: Some(InputAcceptance::ProviderStarted),
-            ..
-        }) => Taken::ProviderStarted,
-        Ok(OwnerPromptPlacement {
-            acceptance: Some(InputAcceptance::Unsent { reason }),
-            ..
-        }) => Taken::Refused(unsent_reason(reason)),
-        // Queued by the owner, an answer that cannot be told, or an operation already on
-        // record: it may still take effect.
-        Ok(_) => Taken::Lost,
-        Err(failure) if failure.effect == collaboration_protocol::ProviderOperationEffect::None => {
-            Taken::Refused(CommandRefusalCode::TurnRunning)
-        }
-        Err(_) => Taken::Lost,
+        Ok(Some(InputAcceptance::Started | InputAcceptance::Steered { .. })) => Taken::Into(named),
+        Ok(Some(InputAcceptance::ProviderStarted)) => Taken::ProviderStarted,
+        Ok(Some(InputAcceptance::Unsent { reason })) => unsent_reason(reason),
+        // The owner may still act, including when the operation was already on record.
+        Ok(
+            None
+            | Some(
+                InputAcceptance::QueuePlanChanged
+                | InputAcceptance::Queued
+                | InputAcceptance::Unknown,
+            ),
+        ) => Taken::Lost,
+        Err(failure) => match failure.effect {
+            ProviderOperationEffect::None => unsent_failure(failure.kind),
+            ProviderOperationEffect::Applied | ProviderOperationEffect::Unknown => Taken::Lost,
+        },
     }
 }
 
-fn unsent_reason(
-    reason: Option<provider_session_machines::session_owner::RevokeReason>,
-) -> CommandRefusalCode {
-    use provider_session_machines::session_owner::RevokeReason;
+fn unsent_reason(reason: Option<provider_session_machines::session_owner::RevokeReason>) -> Taken {
+    use CommandRefusalCode as Code;
+    use provider_session_machines::session_owner::RevokeReason as Reason;
     match reason {
+        None => Taken::NotNow(Code::TurnRunning),
+        // Its turn runs on, waiting for the answer to one of its own asks.
+        Some(Reason::ProviderWaitsForAnswer) => Taken::NotNow(Code::TurnRunning),
+        Some(Reason::RecordingBehind(_)) => Taken::NotNow(Code::RecordingBehind),
+        Some(Reason::NotLoaded | Reason::RestoreDidNotActivate) => {
+            Taken::NotNow(Code::HistoryNotRestored)
+        }
         Some(
-            RevokeReason::TurnEnded
-            | RevokeReason::NamedSteerTurnChanged { .. }
-            | RevokeReason::NoActiveTurn,
-        ) => CommandRefusalCode::TurnEnded,
-        Some(RevokeReason::ProviderSteerRefused) => CommandRefusalCode::SteerUnsupported,
-        Some(RevokeReason::NotLoaded) => CommandRefusalCode::HistoryNotRestored,
-        _ => CommandRefusalCode::TurnRunning,
+            Reason::EarlierOutcomeUnknown { .. }
+            | Reason::EarlierSendInFlight { .. }
+            | Reason::RunReplaced
+            | Reason::NamedSteerRunReplaced
+            | Reason::QueueClosed
+            | Reason::QueueConnectionLost
+            | Reason::ConnectionLost
+            | Reason::Closed
+            | Reason::EnqueueExpired
+            | Reason::DeliveryEvidenceUnavailable
+            | Reason::SettingsUnresolved,
+        ) => Taken::NotNow(Code::SessionStateChanged),
+        Some(Reason::SkillSelectionChanged) => Taken::Refused(Code::ContentUnsupported),
+        Some(Reason::Cancelled | Reason::QueueCancelled) => {
+            Taken::Refused(Code::SessionStateChanged)
+        }
+        Some(Reason::TurnEnded | Reason::NamedSteerTurnChanged { .. } | Reason::NoActiveTurn) => {
+            Taken::Refused(Code::TurnEnded)
+        }
+        Some(Reason::ProviderSteerRefused | Reason::ProviderSteerNeedsPrompt) => {
+            Taken::Refused(Code::SteerUnsupported)
+        }
+    }
+}
+
+fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind) -> Taken {
+    use CommandRefusalCode as Code;
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    match kind {
+        Kind::Busy => Taken::NotNow(Code::TurnRunning),
+        Kind::SessionClosed => Taken::NotNow(Code::SessionClosed),
+        Kind::SessionArchived => Taken::NotNow(Code::SessionArchived),
+        Kind::NotFound | Kind::ProviderSessionNotFound => Taken::NotNow(Code::HistoryNotRestored),
+        Kind::Overloaded
+        | Kind::SettingsUnresolved
+        | Kind::StaleGeneration
+        | Kind::Unavailable
+        | Kind::ProtocolViolation
+        | Kind::OutcomeUnknown => Taken::NotNow(Code::SessionStateChanged),
+        Kind::CrossWorkspaceDelegateDenied
+        | Kind::MachineOwnerNotMember
+        | Kind::CreatorNotAllowed
+        | Kind::DefaultNotAllowed
+        | Kind::NoAllowedWorkspace
+        | Kind::AuthenticationRequired
+        | Kind::NotAuthorized
+        | Kind::PermissionRejected => Taken::Refused(Code::PermissionWithdrawn),
+        Kind::Ambiguous
+        | Kind::LegacySettingsSection
+        | Kind::InvalidRequest
+        | Kind::InvalidSetting
+        | Kind::UnsupportedCapability
+        | Kind::ProviderRejected => Taken::Refused(Code::ContentUnsupported),
+        Kind::CannotSteer => Taken::Refused(Code::SteerUnsupported),
+        Kind::NoActiveTurn => Taken::Refused(Code::NoRunningTurn),
+    }
+}
+
+fn agent_turn(turn: SessionTurn) -> AgentTurn {
+    match turn {
+        SessionTurn::Idle => AgentTurn::Idle,
+        SessionTurn::Running { turn } => {
+            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Running)
+        }
+        SessionTurn::Cancelling { turn } => {
+            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Stopping)
+        }
+    }
+}
+
+/// How the owner's last turn ended, for the queue behind it. The Router's own output limit
+/// also cancels a turn, and is nobody's stop. Any other end of a turn that was being
+/// cancelled counts as stopped, however the agent answered (D37).
+fn ending_of(ended: &LastLiveTurn) -> TurnEnding {
+    match &ended.outcome {
+        TurnOutcome::Ended {
+            local_cause: Some(LocalCause::OutputOverflow),
+            ..
+        } => TurnEnding::Failed,
+        _ if ended.cancel_requested => TurnEnding::Cancelled,
+        TurnOutcome::Ended {
+            stop_reason: StopReason::Cancelled,
+            ..
+        } => TurnEnding::Cancelled,
+        TurnOutcome::Ended { .. } => TurnEnding::Finished,
+        TurnOutcome::Lost { .. } => TurnEnding::Failed,
+    }
+}
+
+/// What the owner's refusal to cancel `target` means, from the turn it has now.
+fn refused_stop(now: Option<SessionTurn>, target: OwnerTurnId) -> StopOutcome {
+    if now == Some(SessionTurn::Cancelling { turn: target }) {
+        StopOutcome::AlreadyStopping
+    } else {
+        StopOutcome::TurnAlreadyEnded
     }
 }
 
@@ -148,8 +247,9 @@ impl HostSessionCommandAdapter {
         };
         let record = match self.store.session_record(&target).await {
             Ok(Some(record)) => record,
-            Ok(None) => return PlacementOutcome::Refused(CommandRefusalCode::HistoryNotRestored),
-            Err(_) => return PlacementOutcome::Lost,
+            // Nothing has gone to the agent yet, so a waiting prompt keeps its place.
+            Ok(None) => return PlacementOutcome::NotNow(CommandRefusalCode::HistoryNotRestored),
+            Err(_) => return PlacementOutcome::NotNow(CommandRefusalCode::SessionStateChanged),
         };
         let Ok(content) = session_event_model::PromptContent::text(prompt.text.clone()) else {
             return PlacementOutcome::Refused(CommandRefusalCode::ContentUnsupported);
@@ -170,7 +270,10 @@ impl HostSessionCommandAdapter {
             },
         };
         let placement = self.supervisor.owner_prompt_on_turn(request, named).await;
-        let into = match taken(named, placement) {
+        let into = match taken(
+            named,
+            placement.map(|OwnerPromptPlacement { acceptance, .. }| acceptance),
+        ) {
             Taken::Into(turn) => turn,
             Taken::ProviderStarted => match self
                 .supervisor
@@ -180,6 +283,7 @@ impl HostSessionCommandAdapter {
                 Some(SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }) => turn,
                 _ => return PlacementOutcome::Lost,
             },
+            Taken::NotNow(reason) => return PlacementOutcome::NotNow(reason),
             Taken::Refused(reason) => return PlacementOutcome::Refused(reason),
             Taken::Lost => return PlacementOutcome::Lost,
         };
@@ -189,38 +293,15 @@ impl HostSessionCommandAdapter {
         ) else {
             return PlacementOutcome::Lost;
         };
-        let message = &prompt.user_message;
-        // B1: the hub, the one owner of places, gives the user message its place, and the id
-        // and first sight it keeps: the prompt's, or those of the agent's echo placed before
-        // it (R25).
         let placed = self
             .hub
-            .place_router_user_message(
-                &board,
-                RouterUserMessage {
-                    item_id: prompt.item_id.clone(),
-                    turn: placed_turn.clone(),
-                    text: message.text.clone(),
-                    sender: message.sender.clone(),
-                    display_alias: message.display_alias.clone(),
-                    body_ref: message.body_ref.clone(),
-                    first_seen_at_ms: message.first_seen_at_ms,
-                    // The whole text the agent was sent, so its echo is recognised even
-                    // when the saved message is a cut preview.
-                    echo_match_text: prompt.text.clone(),
-                },
-            )
+            .place_router_user_message(&board, prompt.router_message(placed_turn.clone()))
             .await;
         match placed {
             Ok(placed) => {
                 // The session's history is in the hub now; its agent output is watched.
                 self.turn_ends.watch(session);
-                PlacementOutcome::Placed(HubPlacement {
-                    turn_id: placed_turn,
-                    place: placed.order,
-                    item_id: placed.id,
-                    first_seen_at_ms: placed.first_seen_at_ms,
-                })
+                PlacementOutcome::Placed(HubPlacement::from_hub(placed_turn, placed))
             }
             Err(_) => PlacementOutcome::Lost,
         }
@@ -228,6 +309,36 @@ impl HostSessionCommandAdapter {
 }
 
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn check_saved_state<'call>(
+        &'call self,
+        session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), CommandRefusalCode>> {
+        use switchboard_session_store_contracts::{SavedSessionCommand, SessionCommandRefusal};
+        Box::pin(async move {
+            let target = provider_session(session).ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            let slot = self.supervisor.registration_slot();
+            let state = if let Some(registrar) = slot.get() {
+                registrar
+                    .session_desired_state(&target)
+                    .await
+                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
+            } else {
+                self.store
+                    .session_record(&target)
+                    .await
+                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
+                    .map(|record| record.desired_state)
+            };
+            let state = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            state
+                .authorize(SavedSessionCommand::Prompt)
+                .map_err(|reason| match reason {
+                    SessionCommandRefusal::Closed => CommandRefusalCode::SessionClosed,
+                    SessionCommandRefusal::Archived => CommandRefusalCode::SessionArchived,
+                })
+        })
+    }
+
     fn live_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
@@ -243,17 +354,17 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             if snapshot.is_none() && !self.supervisor.has_binding(&target.endpoint) {
                 return None;
             }
-            let running_turn = snapshot.as_ref().and_then(|snapshot| match snapshot.turn {
-                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                    command_turn(turn)
-                }
-                SessionTurn::Idle => None,
-            });
             Some(AgentLiveState {
+                last_ended: snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.last_live_turn.as_ref())
+                    .and_then(|ended| Some((command_turn(ended.turn)?, ending_of(ended)))),
                 loaded: snapshot.as_ref().is_some_and(|snapshot| {
                     matches!(snapshot.lifecycle, SessionLifecycle::Live { .. })
                 }),
-                running_turn,
+                turn: snapshot
+                    .as_ref()
+                    .map_or(AgentTurn::Idle, |snapshot| agent_turn(snapshot.turn)),
                 capabilities: AgentCapabilities {
                     steer: capabilities.is_some_and(|report| report.steer),
                     // No agent this Router drives forks natively (R76).
@@ -305,7 +416,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             match owner.cancel_turn(generation, turn).await {
                 Ok(Ok(_drained)) => StopOutcome::Sent,
                 Ok(Err(_)) | Err(crate::session_owner_door::OwnerDoorError::Refused { .. }) => {
-                    StopOutcome::TurnAlreadyEnded
+                    let now = self.supervisor.owner_session_snapshot(&target);
+                    refused_stop(now.map(|snapshot| snapshot.turn), turn)
                 }
                 Err(_) => StopOutcome::Lost,
             }

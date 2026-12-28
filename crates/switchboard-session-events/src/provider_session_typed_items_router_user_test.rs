@@ -140,6 +140,7 @@ fn a_router_message_takes_its_place_between_agent_items() {
         PlacedRouterUserMessage {
             id: router_id.clone(),
             order: ItemOrder::from(2),
+            live_order: ItemOrder::from(2),
             first_seen_at_ms: FirstSeenAtMs::try_from(42_u64).expect("first seen"),
         },
         "placed first, the message keeps the caller's id and first sight"
@@ -320,6 +321,7 @@ fn an_echo_before_placement_becomes_the_router_message_under_its_first_id() {
         PlacedRouterUserMessage {
             id: echoed.id.clone(),
             order: ItemOrder::from(0),
+            live_order: ItemOrder::from(0),
             first_seen_at_ms: echoed.first_seen_at_ms,
         },
         "the id, place and first sight the echo was first given"
@@ -447,6 +449,7 @@ fn a_whole_body_echo_longer_than_the_saved_preview_binds_to_the_router_message()
             PlacedRouterUserMessage {
                 id: first_id.clone(),
                 order: ItemOrder::from(0),
+                live_order: ItemOrder::from(0),
                 first_seen_at_ms: FirstSeenAtMs::try_from(first_seen).expect("first seen"),
             },
             "echo first: {echo_first}"
@@ -497,6 +500,7 @@ async fn the_hub_places_a_router_message_once() {
         PlacedRouterUserMessage {
             id: message.item_id.clone(),
             order: ItemOrder::from(0),
+            live_order: ItemOrder::from(0),
             first_seen_at_ms: message.first_seen_at_ms,
         }
     );

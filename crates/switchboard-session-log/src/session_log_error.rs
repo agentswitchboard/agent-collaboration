@@ -54,6 +54,18 @@ impl SessionLogStoreError {
         }
     }
 
+    /// A field or category safe to log without any stored values or driver diagnostics.
+    #[must_use]
+    pub fn safe_log_detail(&self) -> &'static str {
+        match self {
+            Self::InvalidRow(field) => field,
+            Self::UnknownKind(kind) => kind.column,
+            Self::Decode(_) => "decode",
+            Self::Migration(_) => "migration",
+            Self::Store { .. } => "store",
+        }
+    }
+
     /// The trouble readers are told about; decode and row errors read as a damaged file.
     #[must_use]
     pub fn trouble(&self) -> SessionLogTrouble {
@@ -89,3 +101,7 @@ fn classify(error: &sqlx::Error) -> SessionLogTrouble {
         _ => SessionLogTrouble::Io,
     }
 }
+
+#[cfg(test)]
+#[path = "session_log_error_test.rs"]
+mod tests;

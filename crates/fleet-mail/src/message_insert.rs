@@ -41,7 +41,7 @@ fn system_mail_delivery_window(
 /// batch, so the message and the Engine's due entry for it commit together.
 pub fn plan_queued_system_message(
     message: &mail::MessageRecord,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     plan_queued_system_message_for_session(message, source_target(message).as_ref())
 }
 
@@ -58,7 +58,7 @@ fn source_target(message: &mail::MessageRecord) -> Option<CentralSessionId> {
 pub(crate) fn plan_queued_notice_message(
     message: &mail::MessageRecord,
     mint_item_id: &mut impl FnMut() -> Result<String, StoreFailure>,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     let (mail::MessageBody::Notice { items }, Some(source)) = (&message.body, &message.source)
     else {
         return Err(corrupt("mail_messages.source_change_id"));
@@ -100,7 +100,7 @@ pub(crate) fn plan_queued_notice_message(
 pub fn plan_queued_system_message_for_session(
     message: &mail::MessageRecord,
     target_session: Option<&CentralSessionId>,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     reject_unindexed_notice(message)?;
     plan_system_mail_with_expiry(message, target_session)
 }
@@ -108,14 +108,15 @@ pub fn plan_queued_system_message_for_session(
 fn plan_system_mail_with_expiry(
     message: &mail::MessageRecord,
     target_session: Option<&CentralSessionId>,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
-    let mut statements = vec![insert_system_mail_row(message, target_session)?];
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
+    let mut statements =
+        fleet_engine::DueWritePlan::from(vec![insert_system_mail_row(message, target_session)?]);
     if let Some(deadline) = system_mail_deadline(message)? {
         let key = DueItemKey {
             kind: DueKind::SystemMessageExpiry,
             subject: InstanceKey(message.message_id.to_string()),
         };
-        statements.extend(plan_due_table_change(
+        statements.append(plan_due_table_change(
             &DueTableChange::PublishInsertedItem(DueOwnerTiming::at(key, deadline)?),
             message.created_at,
         )?);

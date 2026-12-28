@@ -40,7 +40,11 @@ fn message_settlement_typescript_matches_the_serde_wire() {
             "missing message settlement wire root {root_name}"
         );
     }
-    for removed in ["notSeen", "sessionClosed", "WaitingReason", "waiting:"] {
+    assert!(
+        generated.contains("\"sessionClosed\""),
+        "D217 refusal is missing"
+    );
+    for removed in ["notSeen", "WaitingReason", "waiting:"] {
         assert!(!generated.contains(removed), "removed wire field {removed}");
     }
 

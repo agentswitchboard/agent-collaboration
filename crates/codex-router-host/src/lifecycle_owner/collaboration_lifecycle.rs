@@ -5,8 +5,10 @@ use crate::{
 };
 use router_clock::RuntimeClock as _;
 use std::{io, path::PathBuf, sync::Arc};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct CollaborationLifecycle {
+    agent_skills: Option<switchboard_agent_skill::AgentSkills>,
     owner_human_id: Option<message_board::HumanId>,
     directory: PathBuf,
     message_roots: Option<crate::collaboration_runtime::HostMessageStartup>,
@@ -25,10 +27,16 @@ pub(super) struct CollaborationLifecycle {
     router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
     clock: Arc<router_clock::SystemRuntimeClock>,
     runtime: Option<CollaborationRuntime>,
+    stop_requested: CancellationToken,
+    stop_now: CancellationToken,
     published_child: Option<u32>,
     schema_digest: Option<[u8; 32]>,
 }
 impl CollaborationLifecycle {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Runtime creation and retirement share the foreground Host's stop signals."
+    )]
     pub(super) async fn start(
         config: &HostConfig,
         instance: &HostInstance,
@@ -37,6 +45,7 @@ impl CollaborationLifecycle {
         router_executable_check: std::sync::Arc<dyn collaboration_mcp::RouterExecutableCheck>,
         clock: Arc<router_clock::SystemRuntimeClock>,
         session_read_facts: crate::collaboration_runtime::session_read_composition::SessionReadHostFacts,
+        stop_signals: &super::stop_signals::HostStopSignals,
     ) -> io::Result<Option<Self>> {
         let Some(directory) = config.collaboration_directory() else {
             return Ok(None);
@@ -45,7 +54,7 @@ impl CollaborationLifecycle {
         let router_secret_root = config.coordination_paths().router_secret_root();
         let external_provider_startups =
             crate::claude_provider_launch_environment::provider_launches_for_accounts_mode(
-                config.external_provider_startups().to_vec(),
+                config.provider_launches(),
                 config.harness_accounts_v2(),
                 config.router_endpoint(),
                 router_secret_root.as_deref(),
@@ -57,6 +66,7 @@ impl CollaborationLifecycle {
             clock.as_ref(),
         );
         let mut owner = Self {
+            agent_skills: config.agent_skills().cloned(),
             owner_human_id: config.owner_human_id().cloned(),
             directory: directory.to_owned(),
             message_roots: config
@@ -95,6 +105,8 @@ impl CollaborationLifecycle {
             router_executable_check,
             clock,
             runtime: None,
+            stop_requested: stop_signals.stop_requested.clone(),
+            stop_now: stop_signals.stop_now.clone(),
             published_child: None,
             schema_digest: None,
         };
@@ -142,6 +154,10 @@ impl CollaborationLifecycle {
             // a runtime; a changed native schema starts a new one.
             before_runtime_retirement();
             self.shutdown().await?;
+            // A stop during retirement must not start another set of agent programs.
+            if self.stop_requested.is_cancelled() {
+                return Ok(());
+            }
         }
         if self.runtime.is_none() {
             let inputs_started_at = self.clock.monotonic_now();
@@ -187,6 +203,7 @@ impl CollaborationLifecycle {
                 self.external_provider_startups.clone(),
                 std::sync::Arc::clone(&self.router_executable_check),
                 self.clock.clone(),
+                &self.stop_now,
                 #[cfg(test)]
                 None,
             )
@@ -196,6 +213,11 @@ impl CollaborationLifecycle {
                 std::sync::Arc::new(crate::LoggedScratchSweepEvents),
             ) {
                 tracing::warn!(%error, "scratch sweep not started; folders are kept");
+            }
+            if let Some(skills) = self.agent_skills.take() {
+                drop(crate::collaboration_runtime::agent_skill_startup::start(
+                    skills,
+                ));
             }
             self.runtime = Some(runtime);
             self.schema_digest = digest;
@@ -251,7 +273,7 @@ impl CollaborationLifecycle {
     pub(super) async fn shutdown(&mut self) -> io::Result<()> {
         self.published_child = None;
         if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown().await?;
+            runtime.shutdown_with_stop_now(&self.stop_now).await?;
         }
         Ok(())
     }

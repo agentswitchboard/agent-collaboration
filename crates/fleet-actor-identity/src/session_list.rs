@@ -99,6 +99,7 @@ pub struct ListSessionsRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListSessionsPage {
     pub sessions: Vec<RegisteredSessionRecord>,
+    pub skipped: fleet_runtime_ports::SkippedStoredRows,
     pub next_cursor: Option<SessionListCursor>,
 }
 

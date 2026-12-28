@@ -7,9 +7,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, CentralRefused, CentralSessionCommandPort,
-    CommandAgentPort, CommandLimits, CommandServiceParts, ForkOutcome, ForkedChild, NoCommandSteps,
-    PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService, StopOutcome,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
+    CentralSessionCommandPort, CommandAgentPort, CommandLimits, CommandServiceParts, ForkOutcome,
+    ForkedChild, NoCommandSteps, PlacementOutcome, PortCall, RestoreOutcome, SessionCommandService,
+    StopOutcome,
 };
 use switchboard_session_events::SessionLogKey;
 use switchboard_session_payloads::{ItemId, TurnId};
@@ -22,14 +23,22 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 struct AgentWithRunningTurn;
 
 impl CommandAgentPort for AgentWithRunningTurn {
+    fn check_saved_state<'call>(
+        &'call self,
+        _session: &'call SessionLogKey,
+    ) -> PortCall<'call, Result<(), switchboard_session_payloads::CommandRefusalCode>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn live_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,
     ) -> PortCall<'call, Option<AgentLiveState>> {
         Box::pin(async {
             Some(AgentLiveState {
+                last_ended: None,
                 loaded: true,
-                running_turn: "turn-running".parse::<TurnId>().ok(),
+                turn: AgentTurn::Running("turn-running".parse::<TurnId>().ok()?),
                 capabilities: AgentCapabilities::default(),
             })
         })

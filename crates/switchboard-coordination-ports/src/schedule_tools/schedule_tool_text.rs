@@ -323,6 +323,7 @@ fn missed_text(reason: MissedReason) -> &'static str {
         MissedReason::MacOffline => "Mac offline",
         MissedReason::SessionBusy => "session busy",
         MissedReason::SessionBlocked => "session blocked",
+        MissedReason::SessionClosed => "session closed",
         MissedReason::SessionGone => "session gone",
         MissedReason::PreviousRunStillRunning => "the previous run was still running",
         MissedReason::RetryWindowExpired => "taken up after its 15-minute retry window",
@@ -390,6 +391,9 @@ impl std::fmt::Display for ScheduleToolRefusal {
                 MessageCallerRefusal::CallerRequired => {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
+                MessageCallerRefusal::SessionClosed => {
+                    "Calling session closed. Use an open session for this operation."
+                }
                 MessageCallerRefusal::UnknownSession => {
                     return write!(
                         formatter,
@@ -435,6 +439,7 @@ impl std::fmt::Display for ScheduleToolRefusal {
             Self::AnswerLost(LostAnswer::Write { .. } | LostAnswer::Read {}) => {
                 "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
+            Self::CentralBusy => "Central is busy. Nothing was sent. Try again.",
             Self::TransportUnavailable => "The Router's schedule tool reply is unavailable.",
             Self::Operation(error) => {
                 return write!(formatter, "{error}.\n{}", next_action_text(error));

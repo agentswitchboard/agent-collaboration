@@ -33,6 +33,7 @@ use self::{
     resettable_read::{ReadProbe, ResettableRead},
     simulation_clock::ObservedClock,
     write_readiness::{HeldWriter, WriterGate},
+    write_times::WrittenAt,
 };
 
 pub(super) mod central_receive;
@@ -51,9 +52,11 @@ mod renewal_simulation_cases;
 mod renewal_status_witness;
 mod resettable_read;
 pub(super) mod simulation_clock;
+mod simulation_runner;
 mod transient_status_cases;
 mod welcomed_renewal_cases;
 mod write_readiness;
+mod write_times;
 
 const CENTRAL: &str = "central";
 const MAC: &str = "mac";
@@ -262,6 +265,7 @@ impl SimulatedLink {
                 let read_probe = read_probe.clone();
                 let prior_run = Arc::new(Mutex::new(prior_run));
                 let observed_clock = clock.clone();
+                let mac_writes = network.mac_writes.clone();
                 move || {
                     let breaker = breaker.clone();
                     let dial_finished = dial_finished.clone();
@@ -270,17 +274,15 @@ impl SimulatedLink {
                     let prior_run = prior_run.clone();
                     let sent = sent.clone();
                     let observed_clock = observed_clock.clone();
+                    let mac_writes = mac_writes.clone();
                     async move {
                         let connected = TcpStream::connect((CENTRAL, LINK_PORT)).await;
                         dial_finished.send(connected.is_ok()).unwrap();
                         let stream = connected?;
-                        let observer = sent.map(|trace| {
-                            SocketObserver::new(
-                                trace,
-                                stream.local_addr().unwrap().port(),
-                                observed_clock,
-                            )
-                        });
+                        let port = stream.local_addr().unwrap().port();
+                        let write_clock = observed_clock.clone();
+                        let observer =
+                            sent.map(|trace| SocketObserver::new(trace, port, observed_clock));
                         let (reader, writer) = stream.into_split();
                         let (cut, reset) = oneshot::channel();
                         breaker.send(cut).unwrap();
@@ -294,6 +296,9 @@ impl SimulatedLink {
                             HeldWriter {
                                 raw: writer,
                                 gate: writer_gate,
+                                on_written: Box::new(move |bytes| {
+                                    mac_writes.record(port, bytes, WrittenAt::now(&write_clock));
+                                }),
                                 observer,
                                 registration_preface: prior_run
                                     .lock()
@@ -477,12 +482,26 @@ impl LeaseSource<u8> for SimulatedLeases {
     fn end(&self, _binding: &u8, _cause: EnrollmentEnd) {}
 }
 
+const DEFAULT_SEED: u64 = 42;
+
+fn link_clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()))
+}
+
 fn run_link_case<Case, Running>(case: Case)
 where
     Case: FnOnce(SimulatedLink) -> Running + 'static,
     Running: Future<Output = ()> + 'static,
 {
-    run_link_case_with_network(PacketFlight::new(), case);
+    run_link_case_with_clock(link_clock(), case);
+}
+
+fn run_link_case_with_clock<Case, Running>(clock: Arc<ManualClock>, case: Case)
+where
+    Case: FnOnce(SimulatedLink) -> Running + 'static,
+    Running: Future<Output = ()> + 'static,
+{
+    run_link(clock, PacketFlight::new(), None, case);
 }
 
 fn run_link_case_with_handled_calls<Case, Running>(handled_calls: HandledMacCalls, case: Case)
@@ -519,9 +538,27 @@ fn run_link_case_with_trace<Case, Running>(
     Case: FnOnce(SimulatedLink) -> Running + 'static,
     Running: Future<Output = ()> + 'static,
 {
-    run_native_central_case(network, trace, |clock, network, fixture| async move {
-        case(SimulatedLink::start(clock, network, fixture).await).await;
-    });
+    run_link(link_clock(), network, trace, case);
+}
+
+fn run_link<Case, Running>(
+    clock: Arc<ManualClock>,
+    network: PacketFlight,
+    trace: Option<SocketFrameTrace>,
+    case: Case,
+) where
+    Case: FnOnce(SimulatedLink) -> Running + 'static,
+    Running: Future<Output = ()> + 'static,
+{
+    simulation_runner::run_simulation(
+        DEFAULT_SEED,
+        clock,
+        network,
+        trace,
+        |clock, network, fixture| async move {
+            case(SimulatedLink::start(clock, network, fixture).await).await;
+        },
+    );
 }
 
 fn run_native_central_case<Case, Running>(
@@ -532,7 +569,7 @@ fn run_native_central_case<Case, Running>(
     Case: FnOnce(Arc<ManualClock>, PacketFlight, Arc<MachineLinkFixture>) -> Running + 'static,
     Running: Future<Output = ()> + 'static,
 {
-    run_seeded_central_case(42, network, trace, case);
+    run_seeded_central_case(DEFAULT_SEED, network, trace, case);
 }
 
 /// Runs one case with Turmoil's own network randomness drawn from `seed`.
@@ -545,47 +582,5 @@ fn run_seeded_central_case<Case, Running>(
     Case: FnOnce(Arc<ManualClock>, PacketFlight, Arc<MachineLinkFixture>) -> Running + 'static,
     Running: Future<Output = ()> + 'static,
 {
-    let clock = Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()));
-    let mut simulation = turmoil::Builder::new()
-        .enable_tokio_io()
-        .rng_seed(seed)
-        .simulation_duration(Duration::from_secs(120))
-        .build();
-    let (ready, mut central) = watch::channel(None);
-    let (stop, stopped) = watch::channel(false);
-    let (closed, mut central_closed) = watch::channel(false);
-    simulation.host(CENTRAL, {
-        let clock = clock.clone();
-        move || {
-            serve_central(
-                clock.clone(),
-                trace.clone(),
-                ready.clone(),
-                stopped.clone(),
-                closed.clone(),
-            )
-        }
-    });
-    simulation.client(MAC, {
-        let clock = clock.clone();
-        let network = network.clone();
-        async move {
-            let fixture = central.wait_for(Option::is_some).await?.clone().unwrap();
-            case(clock, network, fixture).await;
-            stop.send_replace(true);
-            let _ = central_closed.wait_for(|closed| *closed).await?;
-            Ok(())
-        }
-    });
-    let outcome = network.run(&mut simulation, &clock);
-    assert!(
-        outcome.is_ok(),
-        "seed {seed}: {outcome:?} at {:?}, message wire: {:?}",
-        clock.monotonic_now(),
-        network
-            .frames()
-            .iter()
-            .map(|frame| (frame.kind, frame.connection_port, frame.sent_at))
-            .collect::<Vec<_>>()
-    );
+    simulation_runner::run_simulation(seed, link_clock(), network, trace, case);
 }

@@ -1,10 +1,8 @@
 //! `approvals/DEL-15` V14 (R51, R52) on Mac A's real shared link: real Tokio Central offers
 //! notices over the one machine socket, through Mac A's real link driver, `MacCallTable`, demux,
 //! notice lane and writer, to a hold in front of the real Host port. Eight stalled notices
-//! fill the notice cap; the ninth is refused at physical admission without closing the link
-//! and never reaches the Host; Central's `CreateSession` for this Mac still completes over the
-//! same socket while the eight wait; and once released the eight settle and the link serves the
-//! parent's next call. Every wait is on a count, never on time.
+//! fill the notice cap. The ninth waits upstream while a create completes.
+//! All nine settle on that socket and the parent can still list the requests.
 
 use central_link_protocol::session_create_rpc::CreateRemoteSessionReply;
 use serde_json::json;
@@ -19,7 +17,7 @@ const OWNER_HUMAN_ID: &str = "mac-a-real-owner";
 const NOTICE_CAP: u16 = 8;
 
 #[tokio::test]
-async fn eight_stalled_notices_refuse_the_ninth_and_leave_the_shared_link_serving_creates() {
+async fn eight_stalled_notices_queue_the_ninth_and_leave_the_shared_link_serving_creates() {
     // Arrange: a live parent on Mac A, its delegate child, and a closed hold at the Host port.
     let stack = TwoMacRemoteCreateStack::start().await;
     let (parent, _, bearer) = stack
@@ -45,11 +43,21 @@ async fn eight_stalled_notices_refuse_the_ninth_and_leave_the_shared_link_servin
         holder.raise(&child, ordinal).await;
         hold.until_arrived(usize::from(ordinal)).await;
     }
-    // The ninth is answered by the link itself.
-    holder.raise(&child, NOTICE_CAP + 1).await;
-    notices_answered(&stack, 1).await;
+    // Wait until Central has scheduled the ninth offer, with every slot still held.
+    let queued = holder.raise(&child, NOTICE_CAP + 1).await;
+    let runtime = stack
+        .central
+        .host
+        .central(&stack.central.organization_id)
+        .await
+        .unwrap();
+    runtime
+        .runtime()
+        .pause_points()
+        .until_central_count(fleet_runtime::PausePoint::BeforeMacNoticeOffer, 9)
+        .await;
 
-    // Assert (R51): only the ninth was answered, and it never reached the Host.
+    // Nothing reached a ninth Host slot.
     assert_eq!(hold.arrived(), usize::from(NOTICE_CAP));
 
     // Act / Assert (R51): another call kind still completes on the same socket meanwhile.
@@ -69,10 +77,12 @@ async fn eight_stalled_notices_refuse_the_ninth_and_leave_the_shared_link_servin
     assert_eq!(target.machine_id, stack.mac_a.machine_id);
     assert_eq!(hold.arrived(), usize::from(NOTICE_CAP));
 
-    // Act: the stalled notices are let through.
+    hold.release_one();
+    hold.until_arrived(usize::from(NOTICE_CAP) + 1).await;
+    assert_eq!(hold.host_asked().last().unwrap().as_str(), queued.as_str());
     hold.release();
 
-    // Assert: all eight settle on the live link, and it serves the parent's next call.
+    // Assert: all nine settle on the live link, and it serves the parent's next call.
     notices_answered(&stack, u64::from(NOTICE_CAP) + 1).await;
     let page = coordination(&stack, Some(&bearer), "approval_list", json!({})).await;
     assert_eq!(

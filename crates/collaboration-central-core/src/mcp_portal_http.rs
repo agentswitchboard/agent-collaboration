@@ -23,7 +23,7 @@ pub trait McpPortalPort: Send + Sync + 'static {
         &self,
         organization: OrganizationId,
         body: Bytes,
-    ) -> impl Future<Output = McpPortalEntryAnswer> + Send;
+    ) -> impl Future<Output = fleet_engine::Answer<McpPortalEntryAnswer>> + Send;
 }
 
 /// Mount the portal route; only a private listener may serve it.
@@ -44,9 +44,15 @@ async fn portal<Port: McpPortalPort>(State(port): State<Arc<Port>>, body: Bytes)
     let Ok(Addressed { organization_id }) = serde_json::from_slice(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match port.mcp_portal(organization_id, body).await {
+    let result = port.mcp_portal(organization_id.clone(), body).await;
+    let response = match result.answer {
         McpPortalEntryAnswer::Answered(reply) => (StatusCode::OK, Json(reply)).into_response(),
         McpPortalEntryAnswer::BadRequest => StatusCode::BAD_REQUEST.into_response(),
         McpPortalEntryAnswer::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+    };
+    crate::organization_signin_http::attach_after_reply(
+        response,
+        &organization_id,
+        result.after_reply,
+    )
 }

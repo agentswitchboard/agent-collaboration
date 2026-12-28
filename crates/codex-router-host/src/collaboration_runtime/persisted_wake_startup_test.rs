@@ -541,7 +541,7 @@ async fn wait_for_handoff(
             assert!(
                 !matches!(
                     row.handoff,
-                    WakeHandoff::NotKnown | WakeHandoff::Refused { .. }
+                    WakeHandoff::NotKnown { .. } | WakeHandoff::Refused { .. }
                 ),
                 "{:?}",
                 row.handoff

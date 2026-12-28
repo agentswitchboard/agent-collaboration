@@ -11,6 +11,7 @@ mod request_origin_guard;
 mod router_executable_check;
 mod session_read_admission;
 mod tool_call_registry;
+mod tool_hints;
 
 pub use mcp_server::{
     ReadConnectionPool, ReaderPoolLimits, SavedLoad, SavedSessionLoads, SessionReadServing,
@@ -35,6 +36,8 @@ pub mod request_slot_holder;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+#[cfg(test)]
+mod admitted_chat_http_tests;
 #[cfg(test)]
 mod api_test_harness;
 #[cfg(test)]

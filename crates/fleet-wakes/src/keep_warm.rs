@@ -16,17 +16,17 @@ pub const KEEP_WARM_EVERY_MINUTES: std::ops::RangeInclusive<u16> = 1..=1_440;
 pub const KEEP_WARM_FOR_HOURS: std::ops::RangeInclusive<u16> = 1..=168;
 
 /// Claude keeps its prompt cache warm by default: just inside its one-hour
-/// cache lifetime, for four hours after the last real turn.
+/// cache lifetime, for three hours after the last real turn.
 const CLAUDE_DEFAULT: KeepWarmCadence = KeepWarmCadence {
     every_minutes: 55,
-    for_hours: 4,
+    for_hours: 3,
 };
 
 /// Antigravity keeps its prompt cache warm by default inside its shorter
-/// cache lifetime, for four hours after the last real turn.
+/// cache lifetime, for three hours after the last real turn.
 const ANTIGRAVITY_DEFAULT: KeepWarmCadence = KeepWarmCadence {
     every_minutes: 25,
-    for_hours: 4,
+    for_hours: 3,
 };
 
 /// One warming prompt every `every_minutes` to an idle session, for

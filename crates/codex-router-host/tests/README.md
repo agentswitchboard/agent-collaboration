@@ -52,11 +52,16 @@ and two enrolled Macs. It checks the Central and `credentials.sqlite` rows,
 the private token files, local and cross-Mac delegates (including the CLI's
 `--target-machine-id` client path over the owner socket) and idempotent
 re-admission. It then checks that a restarted token registry keeps every
-admitted chat bearer-required, that bearerless HTTP calls naming a chat whose
-file was lost or shared are refused on `/mcp/coordination` and
-`/mcp/workspace`, that re-admission repairs a lost or refused token file, and
-that each refusal names the repair for the file, its directory or the Router
-root. `interactive_admission_guard_cases` checks the guards: a bearerless call
+admitted chat bearer-required, that a chat whose file was lost or shared still
+starts delegates over HTTP without a header, that re-admission repairs a lost or
+refused token file, and that each refusal names the repair for the file, its
+directory or the Router root. `admitted_chat_session_tools_cases` drives the
+session tools as an admitted chat's own MCP client does, without a header:
+create here and on the other Mac, create and prompt, prompt, both settings
+tools, close and reopen. `admitted_chat_refusal_cases` holds whom that listener
+doesn't believe: a Router session, also after an admit was tried for it, an
+undecided chat, one of an earlier enrollment, every chat before the stored
+admissions are read, a right ID under a wrong endpoint, and a person. `interactive_admission_guard_cases` checks the guards: a bearerless call
 running before admission holds the credential commit until it ends, a retired
 admission service writes and binds nothing, an unreadable `credentials.sqlite`
 keeps every interactive proof refused until a reload succeeds, and a credential
@@ -72,7 +77,9 @@ The operator-socket journey itself, through the lifecycle owner's dispatch into
 the shipping runtime, is the library case
 `collaboration_runtime::message_startup_cases::interactive_admission_startup`;
 it also reads Central's answer to the admitted Cursor chat's direct message and
-its `workspace_list` on `/mcp/workspace`.
+its `workspace_list` on `/mcp/workspace`. Beside it, `admitted_chat_mcp_startup`
+calls every coordination and workspace family of the shipping Host as an
+admitted chat, without a header, before and after a restart.
 The joined approval push case in `interactive_admission_cases::reconciliation`
 observes the Mac's wake receipt on the machine link, its saved session
 credential, and its private bearer file without advancing the fixture clock.
@@ -243,7 +250,45 @@ reload's replay. `live_session_items` follows the same live agent's session from
 turn that tells a reply and a tool call: every item the turn saved reaches the follower once
 opened and once finished at most, under the id and place the page holds, and search finds the
 reply under that id. Types-crate builds and schema round trips (V10 cases 5 and 6) are owned
-elsewhere; the live Claude exchange is the Verifier's journey.
+elsewhere.
+
+The read-only command case uses a grant signed by the active Central fixture key.
+It reads the page and body range, refuses rename and staging, and compares identical
+rename requests under read and drive permissions. A status query retires an
+unrecorded id, so the permission comparison uses its own fresh id.
+
+`v34_host_draft_kill` keeps Central and the enrolled root in the parent. A child
+runs the Host collaboration runtime with the streaming ACP fixture and no live
+credentials. The parent kills it with SIGKILL after two and three interval saves,
+checks the database before startup repair, then reopens the same enrollment.
+A fresh follow observes the unsaved tail without moving the draft clock.
+SQLite records the interrupted item and turn. The recovered page shows the
+same item and the exact saved prefix. This exercises process death on a
+manual clock. It supplies no power-loss or real-provider timing measurement.
+
+`whole_way` (T-0252) is ignored by default. An enrolled Host starts the installed Claude and the
+installed Codex, whose own settings hold the plain set of the Router's tools, and a stand-in for
+the model calls those tools. Nobody is signed in. A run that reaches the production Router's
+ports ends at once. Build and sign `codex-router` first, then name it and a folder for the raw
+output:
+
+```sh
+CODEX_ROUTER_BINARY="$PWD/target/debug/codex-router" WHOLE_WAY_OUTPUT="$PWD/tmp" cargo nextest run --locked -p codex-router-host --test integration --run-ignored only -E 'test(/::whole_way::/)'
+```
+
+`live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
+`V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
+`V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),
+`V10_LIVE_CLAUDE_PROXY_PORT`
+(free loopback port), `V10_LIVE_CLAUDE_ACP_ADAPTER` (JavaScript entry point)
+and `V10_LIVE_CLAUDE_EXECUTABLE` (Claude CLI). Paths must be absolute.
+`V10_LIVE_CLAUDE_MODEL` defaults to `haiku` and `V10_LIVE_CLAUDE_DEBUG_ROOT`
+defaults to the existing debug root. With that root locked, the test sends
+the first prompt through the Host supervisor. After reading the MCP follow
+baseline, it sends the second through the compiled CLI while the follow stays
+open. It compares the streamed reply with the MCP page, checks both
+assistant replies against the published contracts and prints a receipt without
+credentials. The normal V10 suite does not run this live exchange.
 
 `v32_session_commands` runs `session-stream/V32` (DEL-15) through the composed Host: the
 production command owner from `provider_test_support::compose_session_commands`, over the real
@@ -385,6 +430,10 @@ check each profile's prompt and child PID receipts.
 and a manual clock. It generates multi-account histories and holds replacement
 at explicit barriers to check hook installation, caller drop, early child exit
 and wake progress after reauthentication.
+Its `slow_start` cases hold an account's program start for up to 60 seconds of that
+clock on a session's first load, resume, prompt or create, and the account check
+of a create or a queued delivery for up to its own 12 seconds. Each request must still be
+admitted and reach the agent once.
 
 The `d136_admission` case requires a signed `CODEX_ROUTER_BINARY`. It observes the pending line before fixture owner approval, token issuance and same-chat recovery against a real enrolled test Mac and Tokio Central. `router_launch_faces` exercises the inherited channel for ACP and app-server clients.
 

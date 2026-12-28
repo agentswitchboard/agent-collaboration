@@ -189,14 +189,27 @@ impl JoinedBoardStack {
         case: u8,
         notice_port: impl FnOnce(Arc<ManualClock>) -> Option<Arc<dyn ManagedNoticePort>>,
     ) -> Self {
-        let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+        Self::start_at(case, EPOCH.parse().unwrap(), None, notice_port).await
+    }
+
+    pub(super) async fn start_at(
+        case: u8,
+        start: workspace_model::Timestamp,
+        fixed_machine: Option<workspace_ids::MachineId>,
+        notice_port: impl FnOnce(Arc<ManualClock>) -> Option<Arc<dyn ManagedNoticePort>>,
+    ) -> Self {
+        let clock = Arc::new(ManualClock::new(start));
         let central = start_production_link_fixture(clock.clone()).await.unwrap();
         let workspace = request(case, 1).as_str().parse().unwrap();
         seed_home_workspace(&central, &workspace).await;
         let approval = request(case, 0).to_string();
         let granted = std::sync::OnceLock::new();
-        let enrolled = EnrolledFixtureMac::enroll(
-            central.root_path(),
+        let root = EnrolledFixtureMac::create_root(central.root_path(), AUTHOR);
+        if let Some(machine) = &fixed_machine {
+            controls::seed_machine_identity(&root, &clock, machine).await;
+        }
+        let enrolled = EnrolledFixtureMac::enroll_in_root(
+            root,
             AUTHOR,
             clock.clone(),
             central.organization_id.as_str().parse().unwrap(),
@@ -220,8 +233,12 @@ impl JoinedBoardStack {
                     )
                 }
             },
+            None,
         )
         .await;
+        if let Some(machine) = fixed_machine {
+            assert_eq!(enrolled.address.machine_id, machine);
+        }
         let enrollment = granted.into_inner().unwrap();
         let link = central
             .url(central.organization_id.as_str())
@@ -380,6 +397,14 @@ impl JoinedBoardStack {
         );
     }
 
+    /// The active Central fixture, for observing the native alarm driver after a restart.
+    pub(super) fn central_fixture(&self) -> &MachineLinkFixture {
+        let Some(central) = self.central.as_ref() else {
+            panic!("Central was stopped");
+        };
+        central
+    }
+
     /// Reads Central's own organization store, for evidence no tool returns.
     pub(super) async fn read_central(
         &self,
@@ -468,12 +493,14 @@ impl JoinedBoardStack {
 
     /// Moves the clock to this Mac's wake for `mark` and answers the flush custody reports.
     pub(super) async fn flush_at(&mut self, mark: SyncTime) -> FlushReport {
+        self.wait_link_at_rest().await;
         let wake = wake_for_mark(
             self.anchor,
             mark,
             MachineFlushJitter::new(&self.author.address().machine_id).jitter_millis(mark),
         );
         self.clock.not_due_check_now(wake).await;
+        self.wait_link_at_rest().await;
         move_clock(&self.clock, wake);
         next_flush(&mut self.mac.events).await
     }
@@ -495,6 +522,7 @@ impl JoinedBoardStack {
 
 #[path = "stack_fixture_controls.rs"]
 mod controls;
+pub(crate) use controls::wait_mac_link_at_rest;
 
 pub(super) fn move_clock(clock: &ManualClock, deadline: ClockInstant) {
     clock

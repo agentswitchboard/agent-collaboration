@@ -26,9 +26,13 @@ pub use central_link_protocol::session_lifecycle_rpc::{
     AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc,
     RegisterFleetSessionRpc,
 };
-pub use central_observation::CentralObservation;
+pub use central_observation::{
+    ActorDisplayFailure, ActorDisplaySurface, ApprovalAnswerSaveCause, ApprovalDeliveryFaultKind,
+    ApprovalEndingKind, ApprovalOfferKind, ApprovalOfferMissCause, ApprovalOfferStage,
+    CentralObservation, StoredList, UnknownActorReason,
+};
 pub use client_id::ClientId;
-pub use event_completion::{AlarmNotPublished, AlarmResult, EventCompletion, EventCompletionHook};
+pub use event_completion::{AlarmNotPublished, AlarmResult, EventCompletion};
 pub use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId, SessionTitle};
 pub use issuer_refusals::{IssuerKeysUnavailable, IssuerSignatureRefusal};
 pub use machine_connection::{

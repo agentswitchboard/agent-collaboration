@@ -187,6 +187,7 @@ impl Ledger {
         };
         match state {
             SessionState::Missing => Self::Missing,
+            SessionState::Closed { .. } => panic!("no close in this campaign"),
             SessionState::Active(session) | SessionState::Detached { session, .. } => {
                 Self::Active(registration(session))
             }

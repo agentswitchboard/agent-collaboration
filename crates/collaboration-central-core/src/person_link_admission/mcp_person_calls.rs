@@ -20,6 +20,7 @@ use fleet_signin::mcp_connect_grant_token::McpConnectGrantRefusal;
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn handle_mcp_person(
         &self,
+        completed: &mut crate::person_event::PersonEvent,
         connection: &PersonSocketAttachment,
         correlation: CorrelationId,
         request: Envelope<OrganizationId, McpPersonOp>,
@@ -52,7 +53,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         self.prepare_signin_authority().await?;
         let take_turn = async || {
             if mutates {
-                Some(self.execution.take_central_turn().await)
+                Some(
+                    self.execution
+                        .take_central_turn()
+                        .await
+                        .before_reply(&completed.turns),
+                )
             } else {
                 None
             }
@@ -120,7 +126,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         .map(Box::new);
         drop(turn);
-        let _ = self.after_event().await;
+        completed.committed = true;
         if mutates {
             committed_write_reply::<McpPersonRpc>(correlation, target, answer)
         } else {

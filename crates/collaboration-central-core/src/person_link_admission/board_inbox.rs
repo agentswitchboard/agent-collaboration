@@ -6,12 +6,14 @@
 //! inbox.
 use super::board_reads::{integer, parsed, stored_millis, text};
 use super::board_reply_budget::fit_page;
+use crate::display_actors::DisplayFailures;
 use central_link_protocol::person_link_rpc::PersonBoardIdentity;
 use central_link_protocol::{
     CorrelationId,
     person_link_rpc::{FetchPersonInboxRpc, PersonInboxItem, PersonInboxPage},
 };
 use central_storage::{ReadOutcome, SqlValue, Statement, StoreFailure};
+use fleet_contracts::ActorDisplaySurface;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::FleetRuntime;
 use fleet_runtime_ports::{
@@ -212,25 +214,34 @@ pub(super) async fn read_person_inbox_page<Host: CentralStore, Stores: Workspace
         .iter()
         .map(|post| post.author.clone())
         .collect::<Vec<_>>();
-    let identities = access.display_actor_records(&author_ids).await?;
+    let mut failures = DisplayFailures::default();
+    let identities =
+        failures.identities(&author_ids, access.display_actor_records(&author_ids).await)?;
+    let workspace = posts
+        .first()
+        .map(|post| &post.workspace_id)
+        .filter(|first| posts.iter().all(|post| &post.workspace_id == *first));
+    failures.report(
+        execution.organization(),
+        workspace,
+        ActorDisplaySurface::WebInbox,
+        |event| execution.observe(event),
+    );
     let items = posts
         .into_iter()
-        .map(|post| {
-            Ok(PersonInboxItem {
-                author_identity: identities
-                    .get(&post.author)
-                    .map(inbox_identity)
-                    .ok_or_else(|| corrupt("workspace_posts.author"))?,
-                workspace_id: post.workspace_id,
-                thread_id: post.thread_id,
-                post_id: post.post_id,
-                author_actor_id: post.author,
-                body: post.body,
-                created_at_ms: post.created_at_ms,
-                read: post.read,
-            })
+        .map(|post| PersonInboxItem {
+            author_identity: identities
+                .get(&post.author)
+                .map_or(PersonBoardIdentity::Unknown {}, inbox_identity),
+            workspace_id: post.workspace_id,
+            thread_id: post.thread_id,
+            post_id: post.post_id,
+            author_actor_id: post.author,
+            body: post.body,
+            created_at_ms: post.created_at_ms,
+            read: post.read,
         })
-        .collect::<Result<Vec<_>, StoreFailure>>()?;
+        .collect();
     fit_page::<FetchPersonInboxRpc, _>(correlation, target, items, more, |items, more| {
         PersonInboxPage {
             next: more
@@ -249,7 +260,7 @@ fn inbox_identity(record: &DisplayActorRecord) -> PersonBoardIdentity {
         DisplayActorRecord::Person { person_id } => PersonBoardIdentity::Person {
             person_id: person_id.clone(),
         },
-        DisplayActorRecord::Unknown => PersonBoardIdentity::Unknown {},
+        DisplayActorRecord::Unknown(_) => PersonBoardIdentity::Unknown {},
     }
 }
 

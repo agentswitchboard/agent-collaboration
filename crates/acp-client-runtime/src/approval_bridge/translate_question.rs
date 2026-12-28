@@ -59,8 +59,16 @@ pub fn translate_cursor_question_request(
     cursor: &CursorAskQuestionWire,
 ) -> Result<(ProviderAskOffer, CursorQuestionReplyTable), UncarriableAsk> {
     let invalid = || UncarriableAsk::InvalidOffer(UncarriableShape::UnsupportedShape);
-    if cursor.questions.is_empty() || cursor.questions.len() > MAX_QUESTION_FIELDS {
-        return Err(invalid());
+    if cursor.questions.is_empty() {
+        return Err(UncarriableAsk::InvalidOffer(UncarriableShape::NoFields));
+    }
+    if cursor.questions.len() > MAX_QUESTION_FIELDS {
+        return Err(UncarriableAsk::InvalidOffer(
+            UncarriableShape::TooManyFields {
+                count: cursor.questions.len(),
+                maximum: MAX_QUESTION_FIELDS,
+            },
+        ));
     }
 
     let prompt = Description::new(
@@ -76,12 +84,30 @@ pub fn translate_cursor_question_request(
     let mut mappings = Vec::with_capacity(cursor.questions.len());
 
     for (q_idx, question) in cursor.questions.iter().enumerate() {
-        if question.id.is_empty()
-            || !seen_questions.insert(question.id.as_str())
-            || question.options.is_empty()
-            || question.options.len() > MAX_OFFERED_OPTIONS
-        {
-            return Err(invalid());
+        if question.id.is_empty() {
+            return Err(UncarriableAsk::InvalidOffer(
+                UncarriableShape::UnsupportedDetail {
+                    detail: "a question has an empty id".to_owned(),
+                },
+            ));
+        }
+        if !seen_questions.insert(question.id.as_str()) {
+            return Err(UncarriableAsk::InvalidOffer(
+                UncarriableShape::UnsupportedDetail {
+                    detail: format!("duplicate question id \"{}\"", question.id),
+                },
+            ));
+        }
+        if question.options.is_empty() {
+            return Err(UncarriableAsk::InvalidOffer(UncarriableShape::NoOptions));
+        }
+        if question.options.len() > MAX_OFFERED_OPTIONS {
+            return Err(UncarriableAsk::InvalidOffer(
+                UncarriableShape::TooManyOptions {
+                    count: question.options.len(),
+                    maximum: MAX_OFFERED_OPTIONS,
+                },
+            ));
         }
         let field_id = u8::try_from(q_idx + 1)
             .ok()
@@ -93,8 +119,19 @@ pub fn translate_cursor_question_request(
         let mut choice_options = Vec::with_capacity(question.options.len());
         let mut option_ids = Vec::with_capacity(question.options.len());
         for (opt_idx, option) in question.options.iter().enumerate() {
-            if option.id.is_empty() || !seen_options.insert(option.id.as_str()) {
-                return Err(invalid());
+            if option.id.is_empty() {
+                return Err(UncarriableAsk::InvalidOffer(
+                    UncarriableShape::UnsupportedDetail {
+                        detail: "an option has an empty id".to_owned(),
+                    },
+                ));
+            }
+            if !seen_options.insert(option.id.as_str()) {
+                return Err(UncarriableAsk::InvalidOffer(
+                    UncarriableShape::UnsupportedDetail {
+                        detail: format!("duplicate option id \"{}\"", option.id),
+                    },
+                ));
             }
             let option_id = u8::try_from(opt_idx + 1)
                 .ok()
@@ -137,10 +174,13 @@ pub fn translate_cursor_question_request(
     }
 
     let fields = QuestionFields::new(fields).map_err(|_| invalid())?;
+    let offer =
+        QuestionOffer::new(prompt, fields).map_err(|too_large| UncarriableAsk::TooLarge {
+            bytes: too_large.bytes,
+            maximum: too_large.maximum,
+        })?;
     Ok((
-        ProviderAskOffer::ProviderQuestion {
-            offer: QuestionOffer { prompt, fields },
-        },
+        ProviderAskOffer::ProviderQuestion { offer },
         CursorQuestionReplyTable {
             questions: mappings,
         },

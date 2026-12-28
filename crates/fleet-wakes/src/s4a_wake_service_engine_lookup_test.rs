@@ -44,9 +44,12 @@ async fn timer_wake_message(connection: &mut SqliteConnection, number: u32) -> M
         },
         at(5),
     );
-    fleet_engine::apply_guarded_statements(&mut lent(connection), offer(&record, None).unwrap())
-        .await
-        .unwrap();
+    fleet_engine::apply_guarded_statements(
+        &mut lent(connection),
+        offer(&record, None).unwrap().into_batch().statements,
+    )
+    .await
+    .unwrap();
     message
 }
 

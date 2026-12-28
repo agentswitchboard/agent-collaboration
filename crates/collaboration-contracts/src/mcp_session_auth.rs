@@ -7,9 +7,10 @@ use collaboration_protocol::{SessionId, SessionRef};
 /// Identity established by the MCP HTTP authentication layer before a tool runs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum McpAuthenticatedCaller {
-    /// Request presented a valid, bound Hop 1 bearer token for this exact session.
+    /// Request presented a valid, bound Hop 1 bearer token for this exact session, or named an
+    /// interactive chat admitted on this Mac over a listener that believes such chats.
     Session(SessionRef),
-    /// Request carried no Hop 1 bearer token.
+    /// Request proved no session.
     Unproven,
 }
 
@@ -126,8 +127,8 @@ pub struct BearerRequired;
 pub trait SessionMcpTokenAuthenticator: Send + Sync {
     fn authenticate(&self, bearer_token: &str) -> McpTokenAuthOutcome;
 
-    /// Returns `true` when `session_id` has an active bound Hop 1 bearer token, or is an
-    /// admitted session, and therefore MUST NOT be impersonated via bearerless HTTP calls.
+    /// Returns `true` when `session_id` has an active bound Hop 1 bearer token or is marked by
+    /// an admission, and therefore MUST NOT be named by a caller nobody has proven.
     fn session_requires_bearer_token(&self, session_id: &SessionId) -> bool;
 
     /// Begins one bearerless call naming `session_id`, or refuses it when the session
@@ -137,4 +138,12 @@ pub trait SessionMcpTokenAuthenticator: Send + Sync {
         &self,
         session_id: &SessionId,
     ) -> Result<BearerlessSessionCall, BearerRequired>;
+
+    /// The interactive chat `session_id` names, if its admission on this Mac is complete. A
+    /// listener for this Mac believes such a chat when it names itself, because its MCP client
+    /// has no token to send. A session the Router launched is never answered.
+    fn admitted_interactive_session(&self, session_id: &SessionId) -> Option<SessionRef>;
+
+    /// Whether the Router launched the session `session_id` and gave it a token.
+    fn is_router_launched(&self, session_id: &SessionId) -> bool;
 }

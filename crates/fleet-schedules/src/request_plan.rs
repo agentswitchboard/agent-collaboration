@@ -1,5 +1,5 @@
 use crate::stored_rows::decode_automations;
-use central_storage::{GuardedStatement, ReadOutcome, Statement, StoreFailure};
+use central_storage::{ReadOutcome, Statement, StoreFailure};
 use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_runtime_ports::guarded_statements::{exact, text};
 use fleet_runtime_ports::stored_values::{encode_json, format_utc_millis};
@@ -10,7 +10,7 @@ use workspace_model::{PostText, Timestamp, central_mail as mail};
 /// Storage failures are outer errors and retained refusals are inner results.
 /// The caller owns admission and commit.
 type SchedulePlan = Result<
-    Result<(Vec<GuardedStatement>, mail::CentralMailAnswer), mail::CentralMailRefusal>,
+    Result<(fleet_engine::DueWritePlan, mail::CentralMailAnswer), mail::CentralMailRefusal>,
     StoreFailure,
 >;
 
@@ -55,7 +55,7 @@ pub fn plan_set_automation(
         }));
     };
     let id: AutomationId = mint()?;
-    let mut statements = vec![exact(
+    let statements = vec![exact(
         "INSERT INTO automation_schedules(automation_id,target,timing_rule,anchor_at,expires_at,evaluated_through_at,text,next_due_at,state,created_at,updated_at) VALUES (?,?,?,?,?,NULL,?,?,'active',?,?)",
         vec![
             text(&id),
@@ -69,7 +69,8 @@ pub fn plan_set_automation(
             at(),
         ],
     )];
-    statements.extend(plan_due_table_change(
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::PublishItem(DueOwnerTiming::at(
             DueItemKey {
                 kind: DueKind::AutomationTimer,
@@ -127,7 +128,8 @@ pub fn plan_disable_automation(
             key: central_engine_model::InstanceKey(automation_id.to_string()),
         },
     ));
-    statements.extend(plan_due_table_change(
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::RemoveItem(DueItemKey {
             kind: DueKind::AutomationTimer,
             subject: central_engine_model::InstanceKey(automation_id.to_string()),

@@ -21,6 +21,7 @@ uuid.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 switchboard-approval-custody = { path = ".", features = ["test-support"] }
 router-clock = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true

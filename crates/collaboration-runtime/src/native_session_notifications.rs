@@ -5,7 +5,9 @@ use std::path::Path;
 
 pub(crate) fn render_thread_status(state: &SessionState) -> Value {
     match state {
-        SessionState::Unloaded | SessionState::Closed => json!({"type":"notLoaded"}),
+        SessionState::Unloaded | SessionState::Closed | SessionState::Archived => {
+            json!({"type":"notLoaded"})
+        }
         SessionState::Idle => json!({"type":"idle"}),
         SessionState::Running | SessionState::RequiresAction { .. } => {
             json!({"type":"active","activeFlags":[]})
@@ -18,7 +20,7 @@ pub(crate) fn state_notifications(thread_id: &str, state: &SessionState) -> Vec<
     let mut frames = vec![json!({"method":"thread/status/changed","params":{
         "threadId":thread_id,"status":render_thread_status(state)
     }})];
-    if matches!(state, SessionState::Closed) {
+    if matches!(state, SessionState::Closed | SessionState::Archived) {
         frames.push(json!({"method":"thread/closed","params":{"threadId":thread_id}}));
     }
     frames

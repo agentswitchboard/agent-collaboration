@@ -518,7 +518,8 @@ async fn node_tap_n1_handled_turn_interrupt_issues_interrupt_command_to_n4() {
             MessageFamily::SessionCommand,
             N4,
             "Interrupt",
-            whole_command(&SessionTargetCommand {
+            whole_command(&collaboration_contracts::CancelSessionCommand {
+                turn: collaboration_contracts::CancelTurn::Named("turn-1".into()),
                 target: literal_session(),
                 actor: literal_actor(),
             }),

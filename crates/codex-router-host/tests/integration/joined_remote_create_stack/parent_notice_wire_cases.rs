@@ -2,13 +2,9 @@
 //! dials real Tokio Central through a frame tap, so each case reads the exact `CallMac`
 //! correlations Central sent and the exact reply Mac A's real writer put on the socket.
 //!
-//! Eight notices stalled in front of the real Host port fill the notice cap; the ninth is
-//! answered `centralFault` under its own correlation, on the same physical connection, before
-//! any of the eight. Meanwhile every other call kind still completes over that socket: an
-//! owner's `CreateSession`, Central's `DeliverEnding` for a request Mac A holds, and a
-//! schedule's `StartScheduleRun`. And inversely, while a create occupies a call slot, eight
-//! notices are still admitted and the ninth is still refused the same way. Mac A never redials and
-//! registers its run once. Every wait is on the wire or a count, never on time.
+//! Eight held notices leave the ninth waiting at Central. A free slot admits
+//! that exact notice on the original connection. Endings, creates and schedules
+//! can still complete while all eight notice slots are occupied.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -100,17 +96,6 @@ impl LiveParent {
     }
 }
 
-/// Stalls `NOTICE_CAP` of `child`'s notices at Mac A's Host port, raises one more, and answers
-/// the correlations of the stalled ones and of the ninth, once the ninth is answered.
-async fn stall_the_cap_and_refuse_the_ninth(
-    stack: &TwoMacRemoteCreateStack,
-    holder: &mut ChildHolder,
-    child: &CentralSessionId,
-) -> (Vec<CorrelationId>, CorrelationId) {
-    stall_the_cap(stack, holder, child).await;
-    refuse_the_ninth(stack, holder, child).await
-}
-
 /// Stalls `NOTICE_CAP` of `child`'s notices at Mac A's Host port.
 async fn stall_the_cap(
     stack: &TwoMacRemoteCreateStack,
@@ -125,42 +110,63 @@ async fn stall_the_cap(
     }
 }
 
-/// With the cap stalled, raises one more of `child`'s notices; answers the correlations of
-/// the stalled ones and of the ninth, once the ninth is answered on the wire.
-async fn refuse_the_ninth(
+async fn queue_the_ninth(
     stack: &TwoMacRemoteCreateStack,
     holder: &mut ChildHolder,
     child: &CentralSessionId,
-) -> (Vec<CorrelationId>, CorrelationId) {
-    holder
+) -> (Vec<CorrelationId>, CentralApprovalRequestId) {
+    let ninth = holder
         .raise(child, u16::try_from(NOTICE_CAP + 1).unwrap())
         .await;
-    let wire = stack
-        .mac_a
-        .wire
-        .until(|log| {
-            log.mac_calls(MacCallKind::ApprovalNotice)
-                .get(NOTICE_CAP)
-                .is_some_and(|ninth| log.mac_reply(ninth).is_some())
-        })
+    let central = stack
+        .central
+        .host
+        .central(&stack.central.organization_id)
+        .await
+        .unwrap();
+    central
+        .runtime()
+        .pause_points()
+        .until_central_count(fleet_runtime::PausePoint::BeforeMacNoticeOffer, 9)
         .await;
-    let mut notices = wire.mac_calls(MacCallKind::ApprovalNotice);
-    assert_eq!(notices.len(), NOTICE_CAP + 1, "{notices:?}");
-    let ninth = notices.pop().unwrap();
-    (notices, ninth)
+    let wire = stack.mac_a.wire.log();
+    let held = wire.mac_calls(MacCallKind::ApprovalNotice);
+    assert_eq!(held.len(), NOTICE_CAP);
+    assert_still_waiting(&wire, &held);
+    (held, ninth)
 }
 
-/// The ninth notice's exact wire answer, and none for the stalled eight.
-fn assert_ninth_refused_alone(wire: &WireLog, stalled: &[CorrelationId], ninth: &CorrelationId) {
-    assert_eq!(
-        wire.mac_reply(ninth),
-        Some(TypedCallResult::Refused {
-            reason: LinkCallRefusal::CentralFault
-        })
-    );
-    for correlation in stalled {
-        assert_eq!(wire.mac_reply(correlation), None, "{correlation:?}");
+fn assert_still_waiting(wire: &WireLog, held: &[CorrelationId]) {
+    assert_eq!(wire.mac_calls(MacCallKind::ApprovalNotice), held);
+    for call in held {
+        assert_eq!(wire.mac_reply(call), None);
     }
+}
+
+async fn admit_ninth(
+    stack: &TwoMacRemoteCreateStack,
+    held: &[CorrelationId],
+    request: &CentralApprovalRequestId,
+) -> CorrelationId {
+    assert_still_waiting(&stack.mac_a.wire.log(), held);
+    stack.mac_a.notice_hold.release_one();
+    stack.mac_a.notice_hold.until_arrived(NOTICE_CAP + 1).await;
+    let wire = stack.mac_a.wire.log();
+    let calls = wire.mac_calls(MacCallKind::ApprovalNotice);
+    assert_eq!(calls.len(), NOTICE_CAP + 1);
+    let ninth = calls.last().unwrap();
+    assert_eq!(
+        wire.notice_request(ninth).unwrap().as_str(),
+        request.as_str()
+    );
+    assert_eq!(
+        held.iter()
+            .filter(|call| wire.mac_reply(call).is_some())
+            .count(),
+        1
+    );
+    assert_eq!(wire.mac_reply(ninth), None);
+    ninth.clone()
 }
 
 /// Each released notice settled on the wire exactly as the real Host port answered its
@@ -192,7 +198,9 @@ pub(super) fn assert_settled_as_the_host_answered(
                 }),
             ) => matches!(envelope.body, ApprovalNoticeReply::NotHere {}),
             (
-                ApprovalNoticeDelivery::Failed,
+                ApprovalNoticeDelivery::Failed
+                | ApprovalNoticeDelivery::Kept
+                | ApprovalNoticeDelivery::NotKnown,
                 Some(TypedCallResult::Refused {
                     reason: LinkCallRefusal::CentralFault,
                 }),
@@ -357,7 +365,7 @@ async fn fire_alarm_at(stack: &TwoMacRemoteCreateStack, mark: chrono::DateTime<c
 }
 
 #[tokio::test]
-async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_completes_on_one_socket() {
+async fn the_ninth_notice_waits_while_every_other_kind_completes_on_one_socket() {
     // Arrange: a live parent with a delegate, a schedule for the parent due at the next mark,
     // and a request Mac A itself holds. Mac A has one connection and one registration.
     let mut live = LiveParent::start().await;
@@ -392,11 +400,11 @@ async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_complete
     );
 
     // Act: a ninth notice arrives.
-    let (stalled, ninth) = refuse_the_ninth(&live.stack, &mut live.holder, &live.child).await;
+    let (stalled, ninth) = queue_the_ninth(&live.stack, &mut live.holder, &live.child).await;
 
-    // Assert (R51): the ninth alone is answered, `centralFault` under its own correlation.
+    // Assert (R51): the ninth remains off the wire.
     let stack = &live.stack;
-    assert_ninth_refused_alone(&stack.mac_a.wire.log(), &stalled, &ninth);
+    assert_still_waiting(&stack.mac_a.wire.log(), &stalled);
     assert_eq!(stack.mac_a.notice_hold.arrived(), NOTICE_CAP);
 
     // Act / Assert (R52): an owner's create completes over the same socket.
@@ -443,10 +451,10 @@ async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_complete
 
     // Assert: the eight still stall, unanswered, on the one connection.
     let wire = stack.mac_a.wire.log();
-    assert_ninth_refused_alone(&wire, &stalled, &ninth);
+    assert_still_waiting(&wire, &stalled);
     assert_one_connection(&wire);
 
-    // Act: the stalled notices are let through.
+    let ninth = admit_ninth(stack, &stalled, &ninth).await;
     stack.mac_a.notice_hold.release();
 
     // Assert: each of the eight settles exactly once, as the Host answered it, on the same
@@ -454,10 +462,18 @@ async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_complete
     let wire = stack
         .mac_a
         .wire
-        .until(|log| stalled.iter().all(|call| log.mac_reply(call).is_some()))
+        .until(|log| {
+            log.mac_reply(&ninth).is_some()
+                && stalled.iter().all(|call| log.mac_reply(call).is_some())
+        })
         .await;
     assert_settled_as_the_host_answered(&stack.mac_a.notice_hold.host_answers(), &wire, &stalled);
     assert_eq!(wire.mac_replies(&ninth).len(), 1);
+    assert_settled_as_the_host_answered(
+        &stack.mac_a.notice_hold.host_answers(),
+        &wire,
+        std::slice::from_ref(&ninth),
+    );
     assert_one_connection(&wire);
 
     drop(live.holder);
@@ -465,7 +481,7 @@ async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_complete
 }
 
 #[tokio::test]
-async fn with_a_create_holding_a_call_slot_eight_notices_are_admitted_and_the_ninth_refused() {
+async fn with_a_create_holding_a_call_slot_eight_notices_are_admitted_and_the_ninth_waits() {
     // Arrange: an owner's create for Mac A held in front of the real executor. (One person
     // client at a time: Central's sign-in refuses a second concurrent client's credential.)
     let LiveParent {
@@ -496,24 +512,28 @@ async fn with_a_create_holding_a_call_slot_eight_notices_are_admitted_and_the_ni
         assert_eq!(creates_on_wire.len(), 1);
 
         // Act: while the create occupies a slot, eight notices stall and a ninth arrives.
-        let (stalled, ninth) =
-            stall_the_cap_and_refuse_the_ninth(&stack, &mut holder, &child).await;
+        stall_the_cap(&stack, &mut holder, &child).await;
+        let (stalled, ninth) = queue_the_ninth(&stack, &mut holder, &child).await;
 
-        // Assert (R51): the eight were admitted; the ninth alone is refused, and no create
+        // Assert (R51): the eight were admitted; the ninth waits, and no create
         // is answered yet.
         let wire = stack.mac_a.wire.log();
-        assert_ninth_refused_alone(&wire, &stalled, &ninth);
+        assert_still_waiting(&wire, &stalled);
         assert_eq!(stack.mac_a.notice_hold.arrived(), NOTICE_CAP);
         for create in &creates_on_wire {
             assert_eq!(wire.mac_reply(create), None);
         }
 
         // Act: the notices go first, then the creates.
+        let ninth = admit_ninth(&stack, &stalled, &ninth).await;
         stack.mac_a.notice_hold.release();
         let wire = stack
             .mac_a
             .wire
-            .until(|log| stalled.iter().all(|call| log.mac_reply(call).is_some()))
+            .until(|log| {
+                log.mac_reply(&ninth).is_some()
+                    && stalled.iter().all(|call| log.mac_reply(call).is_some())
+            })
             .await;
         assert!(
             creates_on_wire
@@ -535,6 +555,11 @@ async fn with_a_create_holding_a_call_slot_eight_notices_are_admitted_and_the_ni
     // answered, on one socket.
     let wire = stack.mac_a.wire.log();
     assert_eq!(wire.mac_replies(&ninth).len(), 1);
+    assert_settled_as_the_host_answered(
+        &stack.mac_a.notice_hold.host_answers(),
+        &wire,
+        std::slice::from_ref(&ninth),
+    );
     assert_settled_as_the_host_answered(&stack.mac_a.notice_hold.host_answers(), &wire, &stalled);
     for create in &creates_on_wire {
         assert!(matches!(

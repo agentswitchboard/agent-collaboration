@@ -1,9 +1,9 @@
 //! One provider session's lifecycle on a connection, as a pure machine
 //! (D1 state machines, d1b specification §3.1, M3, M8; design note §12–§16).
 //!
-//! Close follows ACP: it cancels the running turn, then frees the session.
-//! It never deletes, so a closed session ends NotLoaded and can be loaded or
-//! resumed again. Each accepted create or load starts a new generation; a
+//! ACP close cancels the running turn and frees the run. Its lifecycle ends
+//! NotLoaded. The saved state decides whether a new load is admissible.
+//! Each accepted create or load starts a new generation; a
 //! result from an older generation is Stale and changes nothing (M4).
 
 use crate::SessionGeneration;

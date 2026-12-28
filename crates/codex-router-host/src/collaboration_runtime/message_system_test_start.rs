@@ -131,6 +131,7 @@ impl CollaborationRuntime {
             Some(startup),
             None,
             enforce_mcp_session_auth,
+            &tokio_util::sync::CancellationToken::new(),
         ))
         .await
     }

@@ -43,6 +43,7 @@ pub(super) async fn assert_no_wake_proof_or_command(
             .unwrap(),
     };
     let make_session = |name: &str| ProviderSessionRecord {
+        desired_state: Default::default(),
         antigravity_account_id: None,
         target: SessionRef {
             endpoint: legacy.endpoint.clone(),

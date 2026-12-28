@@ -30,12 +30,23 @@ use super::rig::{FixtureAgent, Rig, RigSession, user_text};
 const PROMPT: &str = "answer once you are let";
 const ANSWER: &str = "here is the answer";
 
+/// What a held-output agent does besides its one held turn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeldScript {
+    OnePrompt,
+    /// It records its prompts and answers two more at once.
+    Queue,
+    /// As `Queue`, and it first reads a stop of the held turn, which it then ends normally.
+    QueueAfterStop,
+}
+
 /// The scripted agent behind [`FixtureAgent::HeldOutput`]: it answers `initialize` and
 /// `session/new`, reads one `session/prompt`, echoes `echo_prompt` back if named, waits for a
 /// signal on `signal`, then sends its answer and ends the turn.
 pub(super) fn held_output_agent(
     signal: &Path,
     echo_prompt: Option<&str>,
+    script: HeldScript,
 ) -> codex_router_host::ExternalProviderLaunch {
     let update = |kind: &str, text: &str| -> Value {
         json!({"action": "send", "message": {
@@ -47,6 +58,16 @@ pub(super) fn held_output_agent(
             }},
         }})
     };
+    let prompt = || {
+        let mut step = json!({"action":"expect_request","requestName":"prompt","method":"session/prompt","params":{}});
+        if script != HeldScript::OnePrompt {
+            step.as_object_mut().expect("prompt step").insert(
+                "recordPath".into(),
+                json!(signal.with_file_name("prompts.jsonl")),
+            );
+        }
+        step
+    };
     let mut steps = vec![
         json!({"action": "expect_request", "requestName": "initialize", "method": "initialize", "params": {}}),
         json!({"action": "respond", "requestName": "initialize", "result": {
@@ -56,16 +77,55 @@ pub(super) fn held_output_agent(
         }}),
         json!({"action": "expect_request", "requestName": "new", "method": "session/new", "params": {}}),
         json!({"action": "respond", "requestName": "new", "result": {"sessionId": "fixture-session"}}),
-        json!({"action": "expect_request", "requestName": "prompt", "method": "session/prompt", "params": {}}),
+        prompt(),
     ];
     if let Some(echo) = echo_prompt {
         steps.push(update("user_message_chunk", echo));
+    }
+    if script == HeldScript::QueueAfterStop {
+        steps.push(json!({"action":"expect_message","message":{"method":"session/cancel"}}));
     }
     steps.extend([
         json!({"action": "wait_for_socket_signal", "socketPath": signal}),
         update("agent_message_chunk", ANSWER),
         json!({"action": "respond", "requestName": "prompt", "result": {"stopReason": "end_turn"}}),
     ]);
+    if script != HeldScript::OnePrompt {
+        for _ in 0..2 {
+            steps.push(prompt());
+            steps.push(json!({"action":"respond","requestName":"prompt","result":{"stopReason":"end_turn"}}));
+        }
+    }
+    scripted_launch(steps, signal)
+}
+
+/// The scripted agent behind [`FixtureAgent::AskOpen`]: it takes one prompt, refuses the next
+/// as agy 1.6.4 does while one of its asks is open, then ends its turn on `signal`.
+pub(super) fn ask_open_agent(signal: &Path) -> codex_router_host::ExternalProviderLaunch {
+    scripted_launch(
+        vec![
+            json!({"action": "expect_request", "requestName": "initialize", "method": "initialize", "params": {}}),
+            json!({"action": "respond", "requestName": "initialize", "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {},
+                "agentInfo": {"name": "ask-open-fixture", "version": "1"},
+            }}),
+            json!({"action": "expect_request", "requestName": "new", "method": "session/new", "params": {}}),
+            json!({"action": "respond", "requestName": "new", "result": {"sessionId": "fixture-session"}}),
+            json!({"action": "expect_request", "requestName": "prompt", "method": "session/prompt", "params": {}}),
+            json!({"action": "expect_request", "requestName": "steer", "method": "session/prompt", "params": {}}),
+            json!({"action": "respond_error", "requestName": "steer", "code": -32603, "message":
+                "Can't add this prompt to session fixture-session: the running prompt is waiting \
+                 for a permission or question answer; answer it or send session/cancel, then send \
+                 this prompt again"}),
+            json!({"action": "wait_for_socket_signal", "socketPath": signal}),
+            json!({"action": "respond", "requestName": "prompt", "result": {"stopReason": "end_turn"}}),
+        ],
+        signal,
+    )
+}
+
+fn scripted_launch(steps: Vec<Value>, signal: &Path) -> codex_router_host::ExternalProviderLaunch {
     let mut launch = crate::provider_fixture_launch::launch(
         "scripted-acp-agent.ts",
         vec![Value::Array(steps).to_string()],

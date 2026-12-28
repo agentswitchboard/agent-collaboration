@@ -194,11 +194,31 @@ impl PortableSessionFixture for TokioPortableFixture {
         bearer: &str,
         _capabilities: &[MacCallKind],
     ) -> Result<WebSocket> {
-        let mut socket = self
+        let current = central_link_protocol::MacVocabulary::CURRENT.header_value();
+        self.connect_machine_with_headers(
+            bearer,
+            &[(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                current.as_str(),
+            )],
+        )
+        .await
+    }
+
+    async fn connect_machine_with_headers(
+        &self,
+        bearer: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<WebSocket> {
+        let mut request = self
             .link
             .client()?
             .get(self.link.url(self.link.organization_id.as_str()))
-            .bearer_auth(bearer)
+            .bearer_auth(bearer);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut socket = request
             .upgrade()
             .send()
             .await
@@ -416,6 +436,28 @@ async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
     outcome
 }
 
+#[tokio::test]
+async fn tokio_unreadable_session_lists() -> Result<()> {
+    use collaboration_central_conformance::portable_session_scenarios::person_session_list::unreadable_session_lists::{check_skip_reports, run_unreadable_session_lists};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("session-list.log");
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&path)?)
+            .finish(),
+    );
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = run_unreadable_session_lists(&fixture).await;
+    fixture.close().await?;
+    let lines: Vec<_> = std::fs::read_to_string(path)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    check_skip_reports(&lines, &outcome?)
+}
+
 /// `sessions/DEL-22` V21 on Tokio.
 #[tokio::test]
 async fn tokio_person_session_list_parity_and_revocation() -> Result<()> {
@@ -448,6 +490,51 @@ async fn tokio_title_update_across_same_enrollment_replacement() -> Result<()> {
 async fn tokio_removed_manager_write_refusals() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_removed_manager_write_refusals(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_old_mac_closed_session_probes() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_old_mac_closed_session_probes(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_two_mac_vocabulary_downgrade_and_renewal() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_two_mac_vocabulary_scenario(
+        &fixture,
+        false,
+        || async { Ok(()) },
+    )
+    .await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_mac_vocabulary_header_table() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::header_table::run_mac_vocabulary_header_table(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_mac_without_vocabulary_header_closes_reopens_and_lists_closed() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_mac_without_vocabulary_header_closes_reopens_and_lists_closed(&fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_two_mac_tool_request_downgrade_and_pass_on() -> Result<()> {
+    let fixture = TokioPortableFixture::start().await?;
+    let outcome = collaboration_central_conformance::portable_session_scenarios::mac_vocabulary::run_two_mac_tool_request_scenario(&fixture).await;
     fixture.close().await?;
     outcome
 }

@@ -82,7 +82,8 @@ pub(crate) fn plan_approval_state_change(
             context.now,
         )]),
         (ApprovalState::Unraised, ApprovalState::Waiting { saved }) => {
-            let destination_id = ApprovalDestinationRowId::mint(context.ids)?;
+            let destination_id =
+                ApprovalDestinationRowId::mint(context.ids, saved.window.raised_at())?;
             let mut writes = vec![
                 plan_first_save(row_id, scope, saved)?,
                 plan_destination(
@@ -107,8 +108,8 @@ pub(crate) fn plan_approval_state_change(
             Ok(writes)
         }
         (ApprovalState::Waiting { saved }, ApprovalState::Waiting { saved: next }) => {
-            let destination_id = ApprovalDestinationRowId::mint(context.ids)?;
             let changed_at = context.now.max(saved.window.raised_at());
+            let destination_id = ApprovalDestinationRowId::mint(context.ids, changed_at)?;
             Ok(vec![
                 plan_forward_waiting(row_id, scope, saved, changed_at)?,
                 plan_destination(
@@ -151,7 +152,7 @@ pub(crate) fn plan_register_approval_deadline(
     row_id: &ApprovalRequestRowId,
     deadline: CentralTime,
     at: CentralTime,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     plan_approval_due(approval_due_key(row_id), deadline, at)
 }
 
@@ -159,7 +160,7 @@ pub(crate) fn plan_approval_due(
     key: DueItemKey,
     occurrence: CentralTime,
     at: CentralTime,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     let mark = approval_grid_mark(occurrence)?;
     plan_approval_due_at(key, occurrence, mark, at)
 }
@@ -178,7 +179,7 @@ pub(crate) fn plan_approval_due_at(
     occurrence: CentralTime,
     mark: CentralTime,
     at: CentralTime,
-) -> Result<Vec<GuardedStatement>, StoreFailure> {
+) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
     let mut timing = DueOwnerTiming::at(key, occurrence)?;
     timing.base_due = fleet_engine::DueMillis::try_from(mark.timestamp_millis())
         .map_err(|_| corrupt("approval_requests.due_mark"))?;

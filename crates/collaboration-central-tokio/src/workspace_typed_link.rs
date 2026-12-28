@@ -1,7 +1,8 @@
 //! Typed calls over the active Tokio socket, using the owning link's send and close paths.
+use super::MachineWriter;
 use super::{LinkWrites, Runtime, link_io::write_central_text};
 use crate::machine_call_queue::{MacCallReceiver, QueuedMacCall};
-use axum::extract::ws::{WebSocket, close_code};
+use axum::extract::ws::close_code;
 use central_link_protocol::{
     CentralCall, CorrelationId, DataFrame, LinkFrame, MachineLinkCloseCode, TypedCallResult,
     encode_central_egress,
@@ -36,12 +37,13 @@ pub(super) fn spawn_deferred_typed_call(
 ) {
     let stop = writes.stop.clone();
     let replaced = writes.replaced.clone();
+    let vocabulary = writes.mac_vocabulary();
     tasks.spawn(async move {
         let outcome = runtime
             .dispatch_typed_central_call(
                 connection.attachment_ref(),
                 Some(request),
-                TypedCallCarrier::Session,
+                TypedCallCarrier::Session { vocabulary },
                 || !replaced.is_cancelled() && !stop.is_cancelled(),
             )
             .await;
@@ -53,7 +55,7 @@ pub(super) fn spawn_deferred_typed_call(
 }
 
 pub(super) async fn finish_deferred_typed_call(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     calls: &MacCallReceiver,
     deferred: DeferredTypedCallOutcome,
@@ -81,7 +83,7 @@ pub(super) async fn finish_deferred_typed_call(
 }
 
 pub(super) async fn reply_to_typed_call(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -106,13 +108,19 @@ pub(super) async fn reply_to_typed_call(
         }
         (
             TypedCallCarrier::Approval {
+                vocabulary: writes.mac_vocabulary(),
                 registered_run: calls.registered_run(),
                 recover_after_registration: calls.should_recover_after_registration(),
             },
             turn,
         )
     } else {
-        (TypedCallCarrier::Session, None)
+        (
+            TypedCallCarrier::Session {
+                vocabulary: writes.mac_vocabulary(),
+            },
+            None,
+        )
     };
     let dispatched = match runtime
         .dispatch_typed_central_call(connection.attachment_ref(), request, carrier, || {
@@ -123,6 +131,7 @@ pub(super) async fn reply_to_typed_call(
         Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
         Ok(TypedCentralCallDispatch::RetiredCarrier) => return false,
         Err(_) => {
+            drop(turn);
             writes
                 .close(socket, close_code::ERROR, "central unavailable")
                 .await;
@@ -144,7 +153,7 @@ pub(super) async fn reply_to_typed_call(
 
 #[cfg(feature = "test-support")]
 pub(super) async fn reply_to_fixture_probe(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
@@ -186,7 +195,7 @@ pub(super) async fn reply_to_fixture_probe(
 }
 
 async fn send_central_call_result(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     correlation_id: CorrelationId,
     result: Box<TypedCallResult<central_link_protocol::CentralCallReply>>,
@@ -201,7 +210,7 @@ async fn send_central_call_result(
     });
     if let Some(cause) = lapsed {
         writes
-            .send_terminal_refusal_then_close(socket, Some(&reply), cause)
+            .send_terminal_refusal_then_close(socket, Some(&reply), cause, None)
             .await;
         return false;
     }
@@ -209,12 +218,13 @@ async fn send_central_call_result(
 }
 
 pub(super) async fn offer_mac_call(
-    socket: &mut WebSocket,
+    socket: &mut MachineWriter,
     writes: &LinkWrites<'_>,
     runtime: &Runtime,
     connection: &ValidatedMachineConnection,
     calls: &MacCallReceiver,
-    queued: QueuedMacCall,
+    mut queued: QueuedMacCall,
+    read_closed: &tokio_util::sync::CancellationToken,
 ) -> bool {
     #[cfg(feature = "test-support")]
     if queued.is_approval_ending() {
@@ -222,14 +232,6 @@ pub(super) async fn offer_mac_call(
             .runtime()
             .pause_points()
             .reached_central(fleet_runtime::PausePoint::BeforeApprovalEndingWrite)
-            .await;
-    }
-    #[cfg(feature = "test-support")]
-    if queued.approval_notice().is_some() {
-        runtime
-            .runtime()
-            .pause_points()
-            .reached_central(fleet_runtime::PausePoint::BeforeApprovalNoticeWrite)
             .await;
     }
     #[cfg(feature = "test-support")]
@@ -242,7 +244,9 @@ pub(super) async fn offer_mac_call(
     }
     #[cfg(feature = "test-support")]
     let is_notice = queued.approval_notice().is_some();
-    let deadline = queued.deadline();
+    let initial_deadline = queued.deadline();
+    let waits_for_write = queued.waits_for_write();
+    let mut deadline = initial_deadline;
     let prevented = queued.prewrite_cancellation();
     let attachment = connection.attachment();
     let waker = poll_fn(|context| Poll::Ready(context.waker().clone())).await;
@@ -256,7 +260,8 @@ pub(super) async fn offer_mac_call(
             () = writes.stop.cancelled() => break 'write WriteOutcome::LinkEnded,
             () = writes.replaced.cancelled() => break 'write WriteOutcome::LinkEnded,
             () = prevented.cancelled() => break 'write WriteOutcome::Skipped,
-            () = tokio::task::unconstrained(writes.clock.sleep_until(deadline)) => break 'write WriteOutcome::Skipped,
+            () = read_closed.cancelled() => break 'write WriteOutcome::Skipped,
+            () = tokio::task::unconstrained(writes.clock.sleep_until(initial_deadline)), if !waits_for_write => break 'write WriteOutcome::Skipped,
             first = async {
                 let _turn = runtime.runtime().take_central_turn_for_admission().await;
                 if let Err(cause) = runtime.restore_machine_in_held_turn(&attachment).await? {
@@ -265,12 +270,16 @@ pub(super) async fn offer_mac_call(
                 if let Some((holder, request)) = queued.committed_ending()
                     && !runtime.approval_ending_is_owed_in_held_turn(holder, request).await?
                 {
+                    queued.mark_settled();
                     return Ok(Ok(None));
                 }
                 if let Some(notice) = queued.approval_notice() {
                     match runtime.approval_notice_deadline_in_held_turn(notice).await {
                         Ok(Some(deadline)) if writes.clock.now().unix_millis() < deadline.timestamp_millis() => {}
-                        Ok(_) => return Ok(Ok(None)),
+                        Ok(_) => {
+                            queued.mark_settled();
+                            return Ok(Ok(None));
+                        }
                         Err(failure) => {
                             tracing::warn!(?failure, "could not validate queued approval notice");
                             return Ok(Ok(None));
@@ -290,11 +299,15 @@ pub(super) async fn offer_mac_call(
                 if writes.clock.now().unix_millis().div_euclid(1_000) >= connection.effective_expires_at().0 {
                     return Ok(Err(MachineLinkCloseCode::Expired));
                 }
-                let Ok(encoded) = encode_central_egress(&queued.frame_at(writes.clock.monotonic_now())) else {
+                let Ok(encoded) = encode_central_egress(
+                    &queued.frame_at(writes.clock.monotonic_now()),
+                    writes.reader,
+                ) else {
                     return Ok(Ok(None));
                 };
                 let mut send = Box::pin(write_central_text(socket, encoded));
                 let mut context = Context::from_waker(&waker);
+                deadline = queued.start_reply_budget(writes.clock);
                 let started = calls.start_write(queued, writes.clock, connection, || {
                     send.as_mut().poll(&mut context).map(|result| result.is_ok())
                 });

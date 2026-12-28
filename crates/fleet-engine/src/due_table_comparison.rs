@@ -445,6 +445,11 @@ where
             .await
             .map_err(|error| map_central_query_failure(error, "reference provisioning"))?
             .is_some();
+    if alarm.legacy_due.is_some() {
+        return Err(fleet_runtime_ports::workspace_decode_error::corrupt(
+            "legacy_due",
+        ));
+    }
     let reference = EngineAlarmTimes {
         earliest_on_grid_due_unix_millis: alarm
             .on_grid_due
@@ -453,7 +458,6 @@ where
             .chain(s4a_alarm.s4a_due_ms)
             .chain(s4b_alarm.filter(|_| s4b_provisioned))
             .min(),
-        earliest_legacy_due_unix_millis: alarm.legacy_due,
     };
     match read_alarm_inputs(transaction).await {
         Ok(projected) => {
@@ -531,9 +535,6 @@ fn alarm_decision(
 ) -> AlarmDecision {
     inputs.earliest_on_grid_due = times
         .earliest_on_grid_due_unix_millis
-        .and_then(EngineTime::from_timestamp_millis);
-    inputs.earliest_legacy_due = times
-        .earliest_legacy_due_unix_millis
         .and_then(EngineTime::from_timestamp_millis);
     next_alarm(&inputs, policy)
 }

@@ -365,6 +365,21 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
         stale_captured.is_empty(),
         "stale g1 receipt must not trigger any delivery frame: {stale_captured:?}"
     );
+    // A late inbox read from the old attachment cannot settle g3's delivery
+    // even when it names the same machine, enrollment and session.
+    let (stale_seen, captured) = send_receipt_capturing(
+        &mut sock_a,
+        &aba_mail_id,
+        ReceiptKind::Seen { completed_at: now },
+        Some(AttachmentGeneration::INITIAL),
+        0xd241,
+    )
+    .await?;
+    assert_eq!(stale_seen, ReceiptResult::NoSuchMessage);
+    assert!(
+        captured.is_empty(),
+        "stale Seen released a slot: {captured:?}"
+    );
     assert_no_pending_frames(&mut sock_a).await?;
     let still_queued = fixture
         .read(Statement {

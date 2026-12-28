@@ -484,6 +484,9 @@ impl std::fmt::Display for WakeToolRefusal {
                 MessageCallerRefusal::CallerRequired => {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
+                MessageCallerRefusal::SessionClosed => {
+                    "Calling session closed. Use an open session for this operation."
+                }
                 MessageCallerRefusal::UnknownSession => {
                     return write!(
                         formatter,
@@ -532,6 +535,7 @@ impl std::fmt::Display for WakeToolRefusal {
             Self::AnswerLost(LostAnswer::Write { .. } | LostAnswer::Read {}) => {
                 "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
+            Self::CentralBusy => "Central is busy. Nothing was sent. Try again.",
             Self::TransportUnavailable => "The Router's wake tool reply is unavailable.",
             Self::Operation(error) => return write!(formatter, "{error}"),
         };

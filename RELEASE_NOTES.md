@@ -1,5 +1,180 @@
 # Release Notes
 
+## 0.1.270
+
+- A session that could not be started no longer blocks later starts of the same program. Before, one refused start of Cursor held back every other one until Cursor's program was started again. This also holds for refused starts that an older version has stored.
+- When Cursor does not trust a folder yet, the answer says so and what to do: open the folder once in Cursor's own terminal program and trust it, then start the session again.
+- When a message has to wait because the end of earlier work on the session is unknown, the answer advises a reconcile only where that helps, and otherwise says what does.
+- When a session cannot be started on another Mac, the answer names the program and where to look there.
+
+## 0.1.269
+
+**The skill comes with the Router**
+
+- At each start the Router puts its skill `agent-collaboration` into Claude, Codex, Antigravity and Cursor, where you use them. Its text always fits the installed version. No plugin is needed for it.
+- A skill of this name that you wrote or changed stays as it is. `agent-collaboration skill status` and `codex-router doctor` show what stands where. `agent-collaboration skill remove` takes ours out, also for later updates; `skill setup` puts it in again.
+- The skill says now that a helper can start helpers of its own, one level further down.
+- If you have the plugin `sunstack-workflow-v2`, its own copy of this skill still shows up beside this one in Claude, until that plugin drops it.
+- Chats that are open keep the text that they have read.
+
+**No change** at Central or in stored data. To go back, run `agent-collaboration skill remove` first, then install the version before.
+
+## 0.1.268
+
+**Approvals**
+
+- An approval wakes a Lead that is asleep. When an agent asks for permission and its Lead is not loaded, for example after a restart of the Router, the Router loads the Lead and gives it one prompt with everything that waits. Before, the agent waited an hour and was refused. (#743)
+- A Lead that you closed or archived stays closed and is not asked. A Lead whose terminal window is closed, and a Codex thread that Codex has not loaded, cannot be started by the Router; open it again to answer. (#743)
+- When the Lead cannot be loaded at once, the Router tries again for up to an hour. (#743)
+- A Lead in a Claude terminal gets approval requests. Before, the Router asked Codex first, took its "I do not know this session" for a failure, and never asked the terminal. (#743)
+
+**Only for the Macs.** Nothing changes at Central, nothing stored changes. The order of installation of 0.1.259 still holds: Central and the website first.
+
+## 0.1.267
+
+**Questions from agents**
+
+- An agent can ask for a number, or for a text with a rule such as "at most 20 characters". You see the rule in words and answer. Before, the whole question was refused, nobody was asked, and the agent's turn was cancelled. (#746)
+- When your answer does not fit the rule, the agent gets the rule and your answer and can ask again. (#746)
+- When a question cannot be shown, the agent is told why and goes on working. (#746)
+
+**Only for the Macs.** Nothing changes at Central or on the website, nothing stored changes. The order of installation of 0.1.259 still holds.
+
+## 0.1.262
+
+**The Router's tools in sessions that the Router starts**
+
+- A Claude or Codex session that the Router starts sees the Router's tools once. Before, a session on a Mac whose own settings list the same servers saw them twice. The second set does not carry the session's proof, so its calls were refused with `authenticationRequired`. Your settings are only read; a server of your own under one of these names stays.
+- What you set for these servers in Codex, such as switched-off tools, also holds in such a session.
+- When a session still calls the wrong set, for example in Cursor or Antigravity, the refusal names the server to use.
+- The skill text says which names to use: `router-session`, `router-coordination` and `router-workspace` in a session that the Router started, the `agent-router-` names in a chat that you opened.
+- **Known limit:** a Codex session that has to be loaded again, for example after its Codex server restarted, gets only the set of your settings, as before.
+
+**No change** at Central or in stored data; to go back, install the version before.
+
+## 0.1.259
+
+**Before you install**
+
+- **Central and the website first, then the Macs.** An older Central closes the connection of a Router of this version when an agent asks for permission. An older website cannot show its list of approvals while that list holds a request from this version. (#734)
+- **Central cannot go back** below this version once it has stored such a request. (#734)
+
+**Approvals**
+
+- An approval shows the whole request. When an agent asks for permission to use a tool, you and an agent that approves get everything that decides what will run: the full input, every proposed change, texts and places. Before, long commands were cut and many arguments were left out. (#734)
+- A request over about 1 MB is put to nobody. It does not run, and the agent is told its size and to split it. (#734)
+- An agent can ask longer questions: labels and texts have no fixed limit of their own any more, and a question can have up to 255 fields, each with up to 255 choices. In all it can have up to about 900 KB, and its answer up to 128 KB. (#734)
+- An agent on a Mac with an older version gets a short notice in place of the request. It can decline it or pass it on, but not allow it. On such a Mac, `codex-router central approvals` cannot show the request until you update. (#734)
+
+## 0.1.258
+
+**The Router's tools in chats you open yourself**
+
+- A chat that you open yourself in Claude Code, Codex, Antigravity or Cursor, and admit, can use all of the Router's MCP tools at once: messages, boards, wakes, schedules, approvals, and its own delegates. Before, those tools worked only until the chat was admitted; then they answered `authenticationRequired` and pointed to the command line. The chat needs no token, no bridge and no restart. It names itself in each call, as the tools already ask.
+- Antigravity can use the Router's tools through the plain address. Before, a pattern in the tool descriptions stopped its turns, unless the address ended in `?schemaPatterns=re2`. Such an address keeps working.
+- The guide `docs/agent-guidance/agent-collaboration.md` says how to set up each of the four clients. A server that is switched off in a client's settings has to be switched on there.
+
+**With remote access through Tailscale**
+
+- Calls from other devices now reach the Router on a port of their own, behind the same address as before. There a session still needs its own token.
+
+**No change** for sessions that the Router starts, for the command line, or at Central. Nothing stored changes; to go back, install 0.1.257.
+
+## 0.1.257
+
+**Before you install**
+
+- **Central first, then the Macs.** An older Central closes the connection when a Router of this version tells it that the end of a wake is not known (#719). The Router then connects again and again.
+- **There is no simple way back to 0.1.256.** At its first start this version changes the Router's stores for sessions, session credentials and messages. No data is lost by the upgrade. To be able to go back, stop the Router with `codex-router host stop`, once, wait, and copy its databases, each with its `-wal` and `-shm` file if there is one, before the first start of this version.
+- **Restart everything that opens the Router's databases.** This version brings SQLite 3.51.3, which repairs a rare fault that can damage a database file. The repair holds once no older program has the files open. (#691)
+
+**Sessions**
+
+- A session that you close stays closed, also after a restart. It takes no prompt, message, wake or scheduled run, and loading or resuming it is refused, until it is opened again with `agent-collaboration conversation reopen` or the tool `conversation_reopen`. Only you or the session that started it can do that. Opening it does not load it: a script that closes a session and resumes it later now needs both steps. Messages that waited when it was closed can still be read. An archived session stays closed for good. (#715)
+- A Codex session can be forked while it is closed or archived; the original does not change. (#715)
+- A session that is loaded or resumed comes back in the permission mode it was saved with. Before, an Antigravity session in `auto` came back asking about every tool call. (#714)
+- Reading a session no longer waits for saves, and saving no longer waits for readers. (#712, #718)
+- The prompt cache of a Claude or Antigravity session is kept warm for 3 hours by default, not 4. For Codex and Cursor it stays off. A setting of your own stays. (#715)
+
+**Wakes and schedules**
+
+- A slow wake is no longer cut off when several wakes are due in the same minute, and one session that is slow to take its wake no longer holds up the others. (#719)
+- A repeating wake goes on after a wake whose end is not known. Before, it could stop for good, and nobody was told. Wakes that are stuck this way start again after the update. (#719)
+- A wake that a session could not take is always tried again at the next minute. (#723)
+- A Mac no longer refuses a scheduled run because eight others are going, and the result of a run is no longer lost when the disk is slow for a moment. (#721)
+- A scheduled run that was missed because Central was away starts when Central is back. (#717)
+
+**Approvals and messages**
+
+- An agent whose approval request nobody answered is told so, and that it may ask again. Before, it read that a person had refused. With Cursor's permission requests and custom agent programs it still reads "cancelled". (#716)
+- An answer to an approval reaches the waiting agent also when Central is busy or a message is lost on the way. (#698)
+- After a reconnect, agents hear faster about approval requests that wait for them. (#711)
+- When an agent reads a message in its inbox, the sender hears "seen", and the agent is not told about that message again. (#709)
+
+**Central**
+
+- Central answers first and does its due work, such as notices and wakes, afterwards, without the 30 seconds between two batches. (#696, #710)
+- A refused call between two parts of Central on Cloudflare no longer keeps Central awake. (#722)
+
+**Known limits**
+
+- If a session moves to another Mac within the moment before the first Mac's "delivered" has reached Central, a wake on its way can end as "not known" although the second Mac still has it.
+- An agent that never answers a wake keeps the other wakes of its own session waiting.
+- Direct messages to several sessions still share one minute at the handover to the agents.
+- A run is still missed when its Mac sleeps for more than fifteen minutes past the mark while Central is up.
+- One workspace that answers slowly can still hold up others at Central.
+- A missed approval answer can wait about nine minutes for its next try.
+
+**For the operator of Central.** Migrations `0041_session_closed_state.sql` (#715) and `0042_late_schedule_run_recovery_due.sql` (#717). An older Central refuses a store that has them. Once a Router of this version has connected, do not go back to an older Central.
+
+## 0.1.256
+
+**Before you install: there is no simple way back to 0.1.255.** At its first start this version changes two of the Router's databases, the session log and the message inbox. Once it has started, 0.1.255 no longer starts on that data. In addition, an older Router cannot read a session log in which a waiting prompt was handed back to its queue (#693). No data is lost by the upgrade. To be able to go back, stop the Router and copy its databases, each with its `-wal` and `-shm` file if there is one, before the first start of this version. Stop with `codex-router host stop`, once, and wait: since 0.1.255 a further SIGTERM gives up records that are not saved yet.
+
+**Waiting prompts**
+
+- A prompt that you queue behind a running turn stays in the queue until it reaches the agent or you remove it. Before, it could be dropped after about a minute, after five minutes, after a restart, after a lost link to Central or after a failed save, sometimes with its pasted text. (#693)
+- After a restart, "resume" and "send now" load the session first. When the link to Central comes back, the sender's rights are checked again and the queue goes on by itself. (#693)
+- A stop ends only the turn it names, and nothing that waits starts by itself afterwards. An uncertain handover reads "may have happened" and is never sent again. (#693)
+- One waiting entry that cannot be read no longer hides the others or closes the session. (#693)
+
+**Sessions**
+
+- The result of a finished tool call is saved at once and no longer only when its turn ends, so a crash in a long turn does not lose it. (#699)
+- Text that an agent was still writing survives a crash of the Router up to its last save, and the turn is recorded as interrupted. (#665)
+- Reading a long session no longer slows down as it grows. A page holds at most 64 items and 512 KiB. (#665)
+- Right after a restart, the first request to a session is no longer refused as "busy" because its agent program starts slowly. (#702)
+- One unreadable session record no longer hides the others. (#673)
+
+**Messages**
+
+- The sender of a message that is not shown yet hears why: the chat can't be reached from outside, the session is not open, it waits for an approval, or it can't take the message right now. This needs Central with this change; with an older Central the sender reads what they read before. (#703)
+- A message that could not be shown within fifteen minutes stays readable in the inbox for as long as it is kept, 60 days. Messages hidden until now come back. (#706)
+
+**Codex and other agents**
+
+- Codex agents that the Router starts get the Router's tools again: messages, sessions and workspace. (#692)
+- Every Router tool says whether it only reads. Codex no longer asks before reading, for example its inbox, and no longer loses its turn over it. (#688)
+- A stopped Codex turn is reported as cancelled, with the reason, and no longer as completed. `conversation prompt` then exits with 130. (#697)
+- After an error, a Codex session no longer runs two turns at once. The next prompt can be refused until the first turn has really ended; loading the session again clears that. (#705)
+- A tool call through the stdio bridge, which Antigravity uses, may take longer than five minutes. (#705)
+
+**Sign-in, enrollment and approvals**
+
+- `codex-router central login` shows an address and a code that work on any device. It no longer opens a port on the Mac. (#701)
+- A slow disk no longer ends this Mac's enrollment. (#704)
+- Central: a request to use a connected tool waits one hour for an answer, not 15 minutes, and a yes stays usable for its ten minutes, also after the hour. (#690, #700)
+
+**Known limits**
+
+- A waiting prompt whose sender's rights have changed holds up the prompts behind it, until the sender presses "resume" or "send now", or somebody deletes it.
+- Signing out on one device is not told to the Mac. A prompt queued from that device can still run while the person's rights are unchanged.
+- No client is told yet why a waiting prompt is held back; it reads "paused".
+- An agent's message is still recorded as finished only when its turn ends. After a crash its text is there up to the last save, but it reads as interrupted.
+- With the Claude adapter in use today, a message sent to a working agent can still cut off a running tool call.
+
+**For the operator of Central.** Migration `0040_message_wait_reason.sql` (#703) adds two empty columns to the message table; no row changes. An older Central refuses a store that has it. The Router works with a Central without it.
+
 ## 0.1.169
 
 - An agent can read a thread from Central again: the `thread_show` tool and `agent-collaboration thread show --workspace-id <id> <thread-id>`. Plain output states the thread's title, state, IDs, creator and the caller's own standing; `--json` prints the typed result. Only Central's answer to a found thread is a success; a refusal, a thread that is not found, an unreachable Central and a lost answer exit 3 and say what state the request is in and what to do next.

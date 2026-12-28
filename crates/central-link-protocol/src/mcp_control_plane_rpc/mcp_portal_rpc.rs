@@ -127,11 +127,12 @@ pub enum McpPortalReply {
     Armed {
         dispatch: Box<ArmedDispatch>,
     },
-    /// Waiting on a human; poll with the token until the deadline.
+    /// The caller can poll this operation with the token.
     Pending {
         operation_id: McpOperationId,
         approval_id: McpToolApprovalId,
         central_poll_token: String,
+        /// Poll until this deadline. The person's deadline to answer is separate.
         expires_at: Timestamp,
     },
     /// The operation already completed: its bounded result (Router reconnect).

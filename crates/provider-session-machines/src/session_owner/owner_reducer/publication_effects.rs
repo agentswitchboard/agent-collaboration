@@ -3,9 +3,9 @@ use crate::session_lifecycle_machine::RestoreVia;
 use crate::session_owner::{
     AuthorizationStatus, AuthorizedWork, BatchId, HistoryAvailability, InFlightSettingSnapshot,
     InputWait, ObservedSetting, OwnerDeadline, OwnerEffect, OwnerInput, PublicationBatch,
-    PublicationFact, PublicationGap, PublicationResult, PublicationStatus, QueueEntrySnapshot,
-    RestoreWait, RevokeReason, SessionDeadline, SessionOwnerState, SessionPublication,
-    SessionSnapshot, SettingWait, UnresolvedSettingSnapshot,
+    PublicationFact, PublicationResult, QueueEntrySnapshot, RestoreWait, RevokeReason,
+    SessionDeadline, SessionOwnerState, SessionPublication, SessionSnapshot, SettingWait,
+    UnresolvedSettingSnapshot,
 };
 use crate::session_turn_machine::SessionTurn;
 use std::time::Duration;
@@ -69,8 +69,7 @@ impl SessionOwnerState {
                         && matches!(pending.work, AuthorizedWork::Steer { .. })
                 })
             }
-            OwnerDeadline::Publication(id) => self.ports.awaiting_apply.contains(id),
-            OwnerDeadline::Rebase(id) => self.ports.rebase == Some(*id),
+            OwnerDeadline::Rebase(id) => self.ports.retry_rebase_for == Some(*id),
             OwnerDeadline::Create(_) | OwnerDeadline::CreateSetup(_) => {
                 self.ports
                     .create
@@ -165,7 +164,6 @@ impl SessionOwnerState {
             keep_fast_off: self.cell.keep_fast_off,
             settings_block_input: self.cell.settings_held(),
             setting_in_progress: self.setting.is_some(),
-            publication: self.ports.publication,
             history: self.ports.history,
             last_restore: self.ports.last_restore.clone(),
             last_live_turn: self.ports.last_live_turn.clone(),
@@ -277,8 +275,10 @@ impl OwnerTransition {
                 self.expire_cancel_confirmation(&authorization)
             }
             OwnerDeadline::SteerResult(authorization) => self.steer_expired(&authorization),
-            OwnerDeadline::Publication(id) => self.publication_gap(id, PublicationGap::Expired),
-            OwnerDeadline::Rebase(id) if self.next.ports.rebase == Some(id) => self.offer_rebase(),
+            OwnerDeadline::Rebase(id) if self.next.ports.retry_rebase_for == Some(id) => {
+                self.offer_rebase();
+                Ok(())
+            }
             OwnerDeadline::Rebase(_) => Err(OwnerRejection::IgnoredLate),
             create @ (OwnerDeadline::Create(operation) | OwnerDeadline::CreateSetup(operation)) => {
                 if self.next.has_pending_deadline(&create) {
@@ -291,14 +291,11 @@ impl OwnerTransition {
     }
 
     fn next_batch(&mut self) -> BatchId {
-        self.next.ports.next_batch += 1;
-        let id = BatchId {
+        self.next.ports.batch_sequence += 1;
+        BatchId {
             incarnation: self.next.ports.address.incarnation,
-            sequence: self.next.ports.next_batch,
-        };
-        self.next.ports.latest_batch = Some(id);
-        self.next.ports.awaiting_apply.insert(id);
-        id
+            sequence: self.next.ports.batch_sequence,
+        }
     }
 
     pub(super) fn publish_fact(&mut self, fact: SessionPublication) {
@@ -362,13 +359,12 @@ impl OwnerTransition {
         let id = self.next_batch();
         self.effects
             .push(OwnerEffect::Publish(PublicationBatch::Commit { id, facts }));
-        self.arm(OwnerDeadline::Publication(id), LOCAL_BUDGET);
     }
 
-    pub(super) fn offer_rebase(&mut self) -> OwnerResult {
-        self.next.ports.awaiting_apply.clear();
-        self.next.ports.rebase = None;
+    pub(super) fn offer_rebase(&mut self) {
         let id = self.next_batch();
+        self.next.ports.latest_rebase = Some(id);
+        self.next.ports.retry_rebase_for = None;
         let history = self.next.ports.history;
         let baseline = Box::new(self.next.snapshot());
         self.effects
@@ -377,43 +373,26 @@ impl OwnerTransition {
                 baseline,
                 history,
             }));
-        self.arm(OwnerDeadline::Publication(id), LOCAL_BUDGET);
-        Ok(())
     }
 
     pub(super) fn publication_result(&mut self, result: PublicationResult) -> OwnerResult {
-        match result {
-            PublicationResult::Applied(id) => {
-                if !self.next.ports.awaiting_apply.remove(&id) {
-                    return Err(OwnerRejection::IgnoredLate);
-                }
-                if self.next.ports.latest_batch == Some(id) {
-                    self.next.ports.publication = PublicationStatus::Current;
-                    self.next.ports.rebase = None;
-                    self.next.ports.awaiting_apply.clear();
-                }
-                Ok(())
-            }
-            PublicationResult::Refused(id) => self.publication_gap(id, PublicationGap::Refused),
-            PublicationResult::CapacityReturned if self.next.ports.rebase.is_some() => {
-                self.offer_rebase()
-            }
-            PublicationResult::CapacityReturned => Err(OwnerRejection::IgnoredLate),
-        }
-    }
-
-    fn publication_gap(&mut self, id: BatchId, reason: PublicationGap) -> OwnerResult {
-        if !self.next.ports.awaiting_apply.remove(&id) {
+        let (PublicationResult::Applied(id) | PublicationResult::Refused(id)) = result;
+        let ports = &mut self.next.ports;
+        if id.incarnation != ports.address.incarnation
+            || id.sequence > ports.batch_sequence
+            || ports
+                .latest_rebase
+                .is_none_or(|baseline| id.sequence < baseline.sequence)
+        {
             return Err(OwnerRejection::IgnoredLate);
         }
-        if self.next.ports.publication == PublicationStatus::Current {
-            self.next.ports.publication = PublicationStatus::Degraded { since: id, reason };
-        }
-        // A failed batch can leave a gap in retained history.
-        self.next.ports.history = HistoryAvailability::Unavailable;
-        if self.next.ports.rebase.is_none() {
-            self.next.ports.rebase = Some(id);
-            self.arm(OwnerDeadline::Rebase(id), LOCAL_BUDGET);
+        // A later commit reaching readers cannot repair an earlier reader gap.
+        if let PublicationResult::Refused(_) = result {
+            ports.history = HistoryAvailability::Unavailable;
+            if ports.retry_rebase_for.is_none() {
+                ports.retry_rebase_for = Some(id);
+                self.arm(OwnerDeadline::Rebase(id), LOCAL_BUDGET);
+            }
         }
         Ok(())
     }

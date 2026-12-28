@@ -193,7 +193,7 @@ async fn workspaces_list_prints_id_name_state_and_json_on_real_central() {
     fixture.close().await;
 }
 
-const SIGN_IN_ADDRESS: &str = "https://sign-in.example.invalid/sign-in?authorize=test";
+const SIGN_IN_ADDRESS: &str = "https://sign-in.example.invalid/device";
 
 #[derive(Clone, Default)]
 struct FlushTrackingOutput {
@@ -230,7 +230,6 @@ impl Write for FlushTrackingOutput {
 }
 
 struct StubLoginSession {
-    address: String,
     output_observer: FlushTrackingOutput,
     text_during_wait: Option<String>,
     flushes_during_wait: usize,
@@ -240,7 +239,6 @@ struct StubLoginSession {
 impl StubLoginSession {
     fn succeeding(output_observer: FlushTrackingOutput) -> Self {
         Self {
-            address: SIGN_IN_ADDRESS.to_owned(),
             output_observer,
             text_during_wait: None,
             flushes_during_wait: 0,
@@ -259,13 +257,22 @@ impl StubLoginSession {
 impl PersonLoginSession for StubLoginSession {
     async fn login(
         &mut self,
-        show_address: impl FnOnce(&str) -> io::Result<()>,
+        show_instructions: impl FnOnce(&DeviceLoginInstructions, std::time::Duration) -> io::Result<()>,
+        mut progress: impl FnMut(DeviceLoginProgress),
     ) -> Result<(), CentralCommandError> {
-        show_address(&self.address)?;
+        show_instructions(
+            &DeviceLoginInstructions {
+                verification_uri: SIGN_IN_ADDRESS.parse().unwrap(),
+                user_code: "TEST-ONLY".to_owned(),
+            },
+            std::time::Duration::from_secs(659),
+        )?;
+        progress(DeviceLoginProgress::Unavailable);
+        progress(DeviceLoginProgress::Recovered);
         self.text_during_wait = Some(self.output_observer.text());
         self.flushes_during_wait = self.output_observer.flush_count();
         if self.should_fail {
-            return Err(CentralCommandError::InvalidInput("callback failed"));
+            return Err(central_person_link_client::FleetLoginError::Denied.into());
         }
         Ok(())
     }
@@ -283,142 +290,81 @@ fn parse_login(extra: &[&str]) -> LoginArguments {
     }
 }
 
+const WAITING: &str = "Open this address in a browser, on any device:\n  https://sign-in.example.invalid/device\nand type this code:\n  TEST-ONLY\nThe code works for 10 minutes. Waiting for your approval...\n";
+
 #[tokio::test]
-async fn central_login_opens_browser_by_default_and_flushes_progress_before_callback() {
-    let mut stdout = FlushTrackingOutput::default();
-    let mut session = StubLoginSession::succeeding(stdout.clone());
-    let mut opened = Vec::new();
-
-    login_with_session(
-        &parse_login(&[]),
-        &mut session,
-        |address| {
-            opened.push(address.to_owned());
-            Ok(())
-        },
-        &mut stdout,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(opened, vec![SIGN_IN_ADDRESS.to_owned()]);
-    assert_eq!(session.flushes_during_wait, 1);
-    assert_eq!(
-        session.text_during_wait.as_deref(),
-        Some(
-            "Opening your browser to sign in...\n\
-             If it did not open, visit:\n\
-             https://sign-in.example.invalid/sign-in?authorize=test\n\
-             Waiting for sign-in callback...\n"
+async fn central_login_flushes_manual_instructions_and_opens_only_the_bare_uri_locally() {
+    for (flags, over_ssh, opener_fails, should_open) in [
+        (&[][..], false, false, true),
+        (&["--no-browser"][..], false, false, false),
+        (&[][..], true, false, false),
+        (&[][..], false, true, true),
+    ] {
+        let mut stdout = FlushTrackingOutput::default();
+        let mut session = StubLoginSession::succeeding(stdout.clone());
+        let mut stderr = Vec::new();
+        let mut opened = None;
+        login_with_session(
+            &parse_login(flags),
+            &mut session,
+            over_ssh,
+            |address| {
+                opened = Some(address.to_owned());
+                if opener_fails {
+                    Err(io::ErrorKind::NotFound.into())
+                } else {
+                    Ok(())
+                }
+            },
+            &mut stdout,
+            &mut stderr,
         )
-    );
-    assert_eq!(stdout.flush_count(), 2);
-    assert_eq!(
-        stdout.text(),
-        "Opening your browser to sign in...\n\
-         If it did not open, visit:\n\
-         https://sign-in.example.invalid/sign-in?authorize=test\n\
-         Waiting for sign-in callback...\n\
-         Central login saved.\n"
-    );
+        .await
+        .unwrap();
+
+        assert_eq!(opened.as_deref(), should_open.then_some(SIGN_IN_ADDRESS));
+        assert_eq!(session.flushes_during_wait, 1);
+        assert!(session.text_during_wait.as_deref() == Some(WAITING));
+        assert_eq!(stdout.flush_count(), 2);
+        assert!(stdout.text() == format!("{WAITING}Central login saved.\n"));
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            "Sign-in does not answer at the moment. Still trying until the code ends.\nSign-in is answering again.\n"
+        );
+    }
 }
 
 #[tokio::test]
-async fn central_login_with_no_browser_skips_opener_and_prints_manual_address() {
-    let mut stdout = FlushTrackingOutput::default();
-    let mut session = StubLoginSession::succeeding(stdout.clone());
-    let mut opener_called = false;
-
-    login_with_session(
-        &parse_login(&["--no-browser"]),
-        &mut session,
-        |_address| {
-            opener_called = true;
-            Ok(())
-        },
-        &mut stdout,
-    )
-    .await
-    .unwrap();
-
-    assert!(!opener_called, "--no-browser must never invoke opener");
-    assert_eq!(session.flushes_during_wait, 1);
-    assert_eq!(
-        session.text_during_wait.as_deref(),
-        Some(
-            "Open this address in your browser to sign in:\n\
-             https://sign-in.example.invalid/sign-in?authorize=test\n\
-             Waiting for sign-in callback...\n"
-        )
-    );
-    assert_eq!(stdout.flush_count(), 2);
-    assert_eq!(
-        stdout.text(),
-        "Open this address in your browser to sign in:\n\
-         https://sign-in.example.invalid/sign-in?authorize=test\n\
-         Waiting for sign-in callback...\n\
-         Central login saved.\n"
-    );
-}
-
-#[tokio::test]
-async fn central_login_falls_back_to_manual_address_when_browser_open_fails() {
-    let mut stdout = FlushTrackingOutput::default();
-    let mut session = StubLoginSession::succeeding(stdout.clone());
-    let mut opened = Vec::new();
-
-    login_with_session(
-        &parse_login(&[]),
-        &mut session,
-        |address| {
-            opened.push(address.to_owned());
-            Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "open binary missing",
-            ))
-        },
-        &mut stdout,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(opened, vec![SIGN_IN_ADDRESS.to_owned()]);
-    assert_eq!(session.flushes_during_wait, 1);
-    assert_eq!(
-        session.text_during_wait.as_deref(),
-        Some(
-            "Open this address in your browser to sign in:\n\
-             https://sign-in.example.invalid/sign-in?authorize=test\n\
-             Waiting for sign-in callback...\n"
-        )
-    );
-    assert_eq!(
-        stdout.text(),
-        "Open this address in your browser to sign in:\n\
-         https://sign-in.example.invalid/sign-in?authorize=test\n\
-         Waiting for sign-in callback...\n\
-         Central login saved.\n"
-    );
-}
-
-#[tokio::test]
-async fn central_login_does_not_print_saved_when_callback_fails() {
+async fn central_login_never_reports_success_after_denial() {
     let mut stdout = FlushTrackingOutput::default();
     let mut session = StubLoginSession::failing(stdout.clone());
-
     let error = login_with_session(
         &parse_login(&["--no-browser"]),
         &mut session,
+        false,
         |_| Ok(()),
         &mut stdout,
+        &mut Vec::new(),
     )
     .await
-    .expect_err("failing callback must propagate error");
+    .unwrap_err();
 
-    assert!(error.to_string().contains("callback failed"), "{error}");
-    assert!(
-        !stdout.text().contains("Central login saved."),
-        "{}",
-        stdout.text()
-    );
+    assert!(error.to_string().contains("denied"));
+    assert!(stdout.text() == WAITING);
+}
+
+#[test]
+fn keychain_retry_explains_approval_and_how_to_stop() {
+    let mut stderr = Vec::new();
+    show_login_progress(DeviceLoginProgress::RetryingSave, &mut stderr);
+    let message = String::from_utf8(stderr).unwrap();
+    for required in [
+        "approved",
+        "could not be saved",
+        "Unlock the Keychain",
+        "Retrying",
+        "Ctrl-C",
+    ] {
+        assert!(message.contains(required));
+    }
 }

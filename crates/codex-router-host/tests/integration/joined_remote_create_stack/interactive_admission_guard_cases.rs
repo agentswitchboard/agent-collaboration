@@ -170,6 +170,13 @@ async fn a_bearerless_call_running_before_admission_holds_the_credential_commit_
     assert!(holds_any_credential(mac_a, chat).await);
     let token = std::fs::read_to_string(&token_file).unwrap();
     assert_eq!(
+        mac_a
+            .mcp_tokens
+            .admitted_interactive_session(&session.session_id),
+        Some(session.clone()),
+        "once admitted, the chat may name itself without its token"
+    );
+    assert_eq!(
         mac_a.mcp_tokens.authenticate(&token),
         McpTokenAuthOutcome::Authenticated(session)
     );

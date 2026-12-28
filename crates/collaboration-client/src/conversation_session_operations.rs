@@ -235,7 +235,16 @@ impl ConversationClient {
                     )
                     .await?;
                 let stop_reason = match prompted.end {
-                    ConversationEnd::Completed => ConversationStopReason::Completed,
+                    ConversationEnd::Completed => {
+                        let result = prompted
+                            .result
+                            .as_ref()
+                            .ok_or(ClientError::Protocol("missing completed ACP prompt result"))?;
+                        match crate::acp_conversation::prompt_stop_reason(result)? {
+                            ProviderPromptStopReason::EndTurn => ConversationStopReason::Completed,
+                            other => provider_stop_reason(other),
+                        }
+                    }
                     ConversationEnd::TimedOut => ConversationStopReason::TimedOut,
                     ConversationEnd::Cancelled => ConversationStopReason::Cancelled,
                     ConversationEnd::Detached => {

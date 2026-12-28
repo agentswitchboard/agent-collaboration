@@ -86,7 +86,12 @@ async fn a_held_write_on_one_workspace_never_delays_another_requests_reply() {
     let start = f.clock.utc_now();
     f.set_utc(start + chrono::Duration::seconds(31)).await;
 
-    // Unrelated request B claims the due batch and completes while A is held.
+    // Unrelated request B is answered while A is held. The work after its reply drains the
+    // other workspace and then waits for A's turn.
+    let mut waiting_for_a = runtime
+        .runtime()
+        .pause_points()
+        .hold_engine(PausePoint::BeforeDueContinuation, "waiting_for_turn");
     let reply = f
         .host
         .request_central(
@@ -106,6 +111,7 @@ async fn a_held_write_on_one_workspace_never_delays_another_requests_reply() {
         .unwrap();
 
     assert!(matches!(reply, CentralMailResult::Done(_)), "{reply:?}");
+    waiting_for_a.until_held().await;
     assert_eq!(
         drain_due(&runtime, &f.workspace).await,
         w1_due,
@@ -130,6 +136,7 @@ async fn a_held_write_on_one_workspace_never_delays_another_requests_reply() {
         vec![vec![SqlValue::Integer(0.try_into().unwrap())]],
         "a skipped workspace is not a failure"
     );
+    waiting_for_a.release();
     held.release();
     assert!(matches!(
         pending.await.unwrap().result,
@@ -140,6 +147,7 @@ async fn a_held_write_on_one_workspace_never_delays_another_requests_reply() {
         SqlValue::Null,
         "A's own drain drains W1 once released"
     );
+    runtime.runtime().until_reply_drains_settle().await;
     super::super::engine_v2_support::assert_drain_parity(&f).await;
     f.host.close().await;
 }

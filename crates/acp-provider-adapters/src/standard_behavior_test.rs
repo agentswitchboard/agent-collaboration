@@ -45,3 +45,14 @@ fn standard_preserves_ordinary_content_and_refuses_unestablished_effects() {
         ))
     );
 }
+
+#[test]
+fn an_ask_nobody_answered_is_carried_as_this_program_can_hear_it() {
+    use acp_client_runtime::{NoAnswerCarrier, UnansweredAskKind};
+    let behavior = StandardAcpBehavior;
+    assert_eq!(
+        [UnansweredAskKind::Permission, UnansweredAskKind::Question]
+            .map(|ask| behavior.no_answer_carrier(ask)),
+        [NoAnswerCarrier::Cancelled, NoAnswerCarrier::Cancelled],
+    );
+}

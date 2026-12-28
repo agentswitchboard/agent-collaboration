@@ -17,6 +17,7 @@ pub enum SessionProofRefusal {
     NoSecret,
     NoSuchSession,
     SessionEnded,
+    SessionClosed,
     WrongSecret,
     WorkspaceNotAllowed,
 }
@@ -34,6 +35,7 @@ pub enum SessionRecipientStanding {
     Missing,
     Detached { session_id: CentralSessionId },
     Ended,
+    Closed { session_id: CentralSessionId },
     WorkspaceNotAllowed,
     Live { session_id: CentralSessionId },
 }

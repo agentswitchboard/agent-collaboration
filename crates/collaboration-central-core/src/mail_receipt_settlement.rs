@@ -21,12 +21,19 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: &MachineConnectionAttachment,
         receipts: &[Receipt],
-    ) -> Result<MailReceiptBatchSettlement, StoreFailure> {
+    ) -> fleet_engine::Answer<Result<MailReceiptBatchSettlement, StoreFailure>> {
         if receipts.is_empty() {
-            return Ok(MailReceiptBatchSettlement::Settled(Vec::new()));
+            return fleet_engine::Answer::plain(Ok(
+                MailReceiptBatchSettlement::Settled(Vec::new()),
+            ));
         }
         let mut progress = ReceiptProgress::default();
-        let turn = self.execution.take_central_turn().await;
+        let turns = fleet_runtime::ReplyTurns::default();
+        let turn = self
+            .execution
+            .take_central_turn()
+            .await
+            .before_reply(&turns);
         let attempt = self.write_receipts(connection, receipts, true).await;
         let result = match attempt {
             Ok(Err(failure)) if receipts.len() > 1 => {
@@ -63,13 +70,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .await;
         }
         // A lost commit can make every retry a no-op while still moving the alarm.
-        if progress.batch_answer_lost
+        let after_reply = if progress.batch_answer_lost
             || !progress.applied_ids.is_empty()
             || matches!(result, Err(StoreFailure::AnswerLost))
         {
-            let _ = self.after_event().await;
+            self.prepare_after_reply()
+                .await
+                .map(|work| work.with_turns(turns))
+        } else {
+            None
+        };
+        fleet_engine::Answer {
+            answer: result,
+            after_reply,
         }
-        result
     }
 
     async fn retry_receipts(

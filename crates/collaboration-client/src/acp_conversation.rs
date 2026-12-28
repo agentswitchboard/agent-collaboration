@@ -7,8 +7,10 @@ use crate::conversation_contract::{
 };
 use crate::{AcpTransportConnection, ClientError, ProviderPromptOutput};
 use collaboration_protocol::{
-    AcpSchemaCatalog, ConversationOutputUnavailableReason, EndpointId, EndpointRef, SessionRef,
+    AcpSchemaCatalog, ConversationOutputUnavailableReason, EndpointId, EndpointRef,
+    ProviderPromptStopReason, SessionRef,
 };
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 use tokio::{
@@ -365,12 +367,13 @@ impl AcpConversation {
                 continue;
             }
             let result = self.response(frame, &id, "PromptResponse")?;
+            let end = prompt_end(&result)?;
             emit(ConversationEvent::PromptResult {
                 target,
-                end: ConversationEnd::Completed,
+                end,
                 result,
             })?;
-            return Ok(ConversationEnd::Completed);
+            return Ok(end);
         }
     }
     /// Forwards caller text without an envelope, then waits for the ACP response.
@@ -570,6 +573,21 @@ impl AcpConversation {
             }
         }
     }
+}
+
+pub(crate) fn prompt_stop_reason(result: &Value) -> Result<ProviderPromptStopReason, ClientError> {
+    let reason = result
+        .get("stopReason")
+        .ok_or(ClientError::Protocol("missing ACP prompt stop reason"))?;
+    ProviderPromptStopReason::deserialize(reason)
+        .map_err(|_| ClientError::Protocol("invalid ACP prompt stop reason"))
+}
+
+fn prompt_end(result: &Value) -> Result<ConversationEnd, ClientError> {
+    Ok(match prompt_stop_reason(result)? {
+        ProviderPromptStopReason::Cancelled => ConversationEnd::Cancelled,
+        _ => ConversationEnd::Completed,
+    })
 }
 
 fn conversation_prompt_text(message: &PublicPromptContent) -> &str {

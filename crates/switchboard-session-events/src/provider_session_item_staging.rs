@@ -8,7 +8,7 @@
 //! save is submitted, so the Router's own user message can never be placed between an item's
 //! staging and the save that opens it.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use message_board::SessionRef;
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, SessionLogKey};
@@ -83,31 +83,14 @@ impl StagedSessionLock {
             undo: (plan.undo, allocator_undo),
         })
     }
-
-    /// Reverts both `log_record` and `TypedItemView` in reverse order while keeping the history
-    /// lock held (used at the atomic pre-submit cancellation cutoff, F4).
-    pub(crate) fn revert_in_place(&mut self, undos: Vec<StagedCommitUndo>) {
-        for (log_undo, allocator_undo) in undos.into_iter().rev() {
-            self.history.typed.log_record.revert(log_undo);
-            self.history.typed.revert_allocator(allocator_undo);
-        }
-    }
 }
 
-/// Nothing of the batch was staged, saved or shown: the session's history stayed held past the
-/// publisher's wait, or the view could not give an item a valid id or time.
+/// The allocator needs another place lookup or could not place a typed item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StagingRefused;
 
 impl ProviderSessionEventHub {
-    /// The session's history, once no one else holds it; `None` when it stays held past
-    /// `wait` on the writer's clock, as a full inbox refuses a batch after the same wait.
-    async fn owned_history_within(
-        &self,
-        session: &SessionRef,
-        writer: &SessionLogWriter,
-        wait: Duration,
-    ) -> Option<OwnedMutexGuard<SessionHistory>> {
+    async fn owned_history(&self, session: &SessionRef) -> OwnedMutexGuard<SessionHistory> {
         let history = self
             .histories
             .lock()
@@ -115,32 +98,22 @@ impl ProviderSessionEventHub {
             .entry(session.clone())
             .or_insert_with(|| Arc::new(Mutex::new(SessionHistory::new(self.subscriber_capacity))))
             .clone();
-        let clock = writer.clock();
-        let deadline = clock.monotonic_now().after(wait);
-        router_clock::timeout_at(clock.as_ref(), deadline, history.lock_owned())
-            .await
-            .ok()
+        history.lock_owned().await
     }
 
-    /// Acquires `SessionHistory` for staging a commit run and seeds the persisted place floor
-    /// if not yet known. Fails closed with [`StagingRefused`] before mutating the allocator if
-    /// `next_item_place` errors or the history lock stays held past `wait` (B5).
+    /// A failed place lookup leaves the allocator untouched. The driver retries after releasing the lock.
     pub(crate) async fn lock_staging_history(
         &self,
         session: &SessionRef,
         writer: &Arc<SessionLogWriter>,
         key: &SessionLogKey,
-        wait: Duration,
     ) -> Result<StagedSessionLock, StagingRefused> {
-        let mut history = self
-            .owned_history_within(session, writer, wait)
-            .await
-            .ok_or(StagingRefused)?;
+        let mut history = self.owned_history(session).await;
         if history.typed.needs_place_floor() {
             let next_place = writer.next_item_place(key).await.map_err(|error| {
                 tracing::warn!(
                     %error,
-                    "could not read session log's next item place; refusing batch staging"
+                    "could not read session log's next item place; waiting to stage the batch"
                 );
                 StagingRefused
             })?;
@@ -155,38 +128,18 @@ impl ProviderSessionEventHub {
         })
     }
 
-    /// Acquires `SessionHistory` to re-plan already-staged steps during individual replay after
-    /// a coalesced `LogRefused` rollback.
-    pub(crate) async fn lock_replan_history(
-        &self,
-        session: &SessionRef,
-    ) -> Option<StagedSessionLock> {
-        let history = self.histories.lock().await.get(session).cloned()?;
-        let history = history.lock_owned().await;
-        let observed_at_ms = u64::try_from(self.clock.utc_now().timestamp_millis()).unwrap_or(0);
-        Some(StagedSessionLock {
-            history,
-            observed_at_ms,
-        })
-    }
-
     /// Stages an owner rebase: the allocator starts again as the inbox will reset what readers
     /// are shown when it applies the rebase. Verifies `incarnation` and reads displacement
     /// atomically under the inbox lock after acquiring `SessionHistory` (G4). Refused when the
-    /// incarnation was superseded or history stays held past `wait`.
+    /// incarnation was superseded.
     pub(crate) async fn stage_owner_rebase(
         &self,
         session: &SessionRef,
         incarnation: Uuid,
         inbox: &HubSessionInbox,
         baseline: &HubPublicationBaseline,
-        writer: &SessionLogWriter,
-        wait: Duration,
     ) -> Result<(), StagingRefused> {
-        let mut history = self
-            .owned_history_within(session, writer, wait)
-            .await
-            .ok_or(StagingRefused)?;
+        let mut history = self.owned_history(session).await;
         inbox
             .with_current_incarnation_displacement(incarnation, |displaced| {
                 let replace_items =

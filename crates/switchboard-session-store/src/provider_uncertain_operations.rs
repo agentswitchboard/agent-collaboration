@@ -5,36 +5,17 @@ use super::{
 };
 use collaboration_protocol::{
     ConversationBindingIdentity, ProviderBindingIdentity, ProviderOperationEffect,
-    ProviderOperationKind, ProviderOperationStage, SessionRef,
+    ProviderOperationKind, ProviderOperationStage,
 };
-
-use switchboard_session_store_contracts::{
-    StoredUncertainOperation, StoredUncertainOperationsScan, decode_pin,
-};
-fn is_legacy_unpinned_antigravity_create(
-    binding: &ProviderBindingIdentity,
-    kind: ProviderOperationKind,
-    pin: Option<uuid::Uuid>,
-) -> bool {
-    pin.is_none()
-        && kind == ProviderOperationKind::ConversationCreate
-        && binding.runtime.provider == collaboration_protocol::ProviderKind::Antigravity
-}
+use switchboard_session_store_contracts::{StoredUncertainOperation, decode_pin};
 
 impl ProviderOperationStore {
+    /// The unknown outcomes that can hold other work back. The query lets some
+    /// starts through; `unknown_outcome_blocks` is the rule.
     pub async fn stored_uncertain_operations(
         &mut self,
         binding: &ProviderBindingIdentity,
     ) -> Result<Vec<StoredUncertainOperation>, ProviderOperationStoreError> {
-        self.stored_uncertain_operations_scan(binding)
-            .await
-            .map(|scan| scan.operations)
-    }
-
-    pub async fn stored_uncertain_operations_scan(
-        &mut self,
-        binding: &ProviderBindingIdentity,
-    ) -> Result<StoredUncertainOperationsScan, ProviderOperationStoreError> {
         let unknown = encode_enum(ProviderOperationEffect::Unknown)?;
         let candidates = sqlx::query!(
             "SELECT antigravity_account_id,operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id
@@ -50,57 +31,40 @@ impl ProviderOperationStore {
         .fetch_all(&mut self.connection)
         .await?;
         let mut rows = Vec::new();
-        let mut skipped_legacy_unpinned_creates = 0;
         for candidate in candidates {
-            let ConversationBindingIdentity::ExternalProvider { binding: stored } =
-                decode_binding(&candidate.binding_json)?
-            else {
-                continue;
-            };
-            if stored.endpoint != binding.endpoint
-                || stored.runtime.provider != binding.runtime.provider
-                || stored.generation != binding.generation
-            {
+            let kind: ProviderOperationKind = decode_enum(candidate.operation_kind)?;
+            if !kind.unknown_outcome_blocks() {
                 continue;
             }
-            let target = match (
+            let identity = decode_binding(&candidate.binding_json)?;
+            let of_this_program = match &identity {
+                ConversationBindingIdentity::CodexAcp { .. } => continue,
+                ConversationBindingIdentity::ExternalProvider { binding: stored }
+                    if stored.endpoint != binding.endpoint
+                        || stored.runtime.provider != binding.runtime.provider
+                        || stored.generation != binding.generation =>
+                {
+                    continue;
+                }
+                ConversationBindingIdentity::SavedSession { .. } => false,
+                ConversationBindingIdentity::ExternalProvider { .. } => true,
+            };
+            let target = super::decode_operation_target(
                 candidate.target_service_id,
                 candidate.target_endpoint_id,
                 candidate.target_session_id,
-            ) {
-                (None, None, None) => None,
-                (Some(service_id), Some(endpoint_id), Some(session_id)) => Some(SessionRef {
-                    endpoint: collaboration_protocol::EndpointRef {
-                        service_id: service_id
-                            .try_into()
-                            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                        endpoint_id: endpoint_id
-                            .try_into()
-                            .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                    },
-                    session_id: session_id
-                        .try_into()
-                        .map_err(|_| ProviderOperationStoreError::InvalidRecord)?,
-                }),
-                _ => return Err(ProviderOperationStoreError::InvalidRecord),
-            };
+            )?;
             let antigravity_account_id = decode_pin(candidate.antigravity_account_id)?;
-            let kind = decode_enum(candidate.operation_kind)?;
+            super::validate_create_pin(&identity, kind, antigravity_account_id)?;
+            if !of_this_program {
+                super::validate_saved_binding(&identity, kind, target.as_ref())?;
+                continue;
+            }
             let operation = candidate
                 .operation_id
                 .try_into()
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let stage = decode_enum(candidate.stage)?;
-            // An unpinned create cannot be routed. Never infer a profile or skip bad data.
-            if is_legacy_unpinned_antigravity_create(&stored, kind, antigravity_account_id) {
-                skipped_legacy_unpinned_creates += 1;
-                continue;
-            }
-            super::validate_create_pin(
-                &ConversationBindingIdentity::ExternalProvider { binding: stored },
-                kind,
-                antigravity_account_id,
-            )?;
             rows.push(StoredUncertainOperation {
                 antigravity_account_id,
                 operation,
@@ -109,10 +73,7 @@ impl ProviderOperationStore {
                 target,
             });
         }
-        Ok(StoredUncertainOperationsScan {
-            operations: rows,
-            skipped_legacy_unpinned_creates,
-        })
+        Ok(rows)
     }
 }
 

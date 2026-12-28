@@ -12,7 +12,7 @@ export type MessageId = string;
 export type MessageOutcome = { kind: "refused"; reason: MessageRefusal } | { kind: "deliveryNotConfirmed" } | { kind: "deliveredSeenNotConfirmed"; arrivedAt: string };
 
 /**  Why the recipient refused a message. */
-export type MessageRefusal =
+export type MessageRefusal = "sessionClosed" |
 /**  The receiving Router has no harness that owns this session. */
 "unknownSession" |
 /**  More than one local harness claims the same provider session id. */
@@ -37,7 +37,7 @@ export type ReceiptBatch_Deserialize = Receipt_Deserialize[];
 /**  Ordered, with duplicates allowed for idempotent settlement. */
 export type ReceiptBatch_Serialize = Receipt_Serialize[];
 
-export type ReceiptKind = { kind: "delivered"; arrivedAt: string } | { kind: "seen"; completedAt: string } | { kind: "refused"; reason: MessageRefusal };
+export type ReceiptKind = { kind: "delivered"; arrivedAt: string } | { kind: "seen"; completedAt: string } | { kind: "refused"; reason: MessageRefusal } | { kind: "notKnown" };
 
 export type ReceiptResult = "recorded" | "alreadySettled" | "notApplicable" | "noSuchMessage";
 

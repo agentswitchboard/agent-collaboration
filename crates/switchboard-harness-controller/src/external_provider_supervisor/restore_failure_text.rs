@@ -33,6 +33,7 @@ impl CodedRestoreFailure {
         };
 
         let explanation = match kind {
+            ProviderWireFailureKind::Recognized { explanation } => explanation,
             ProviderWireFailureKind::SessionNotFound => {
                 return Self::Rejected {
                     kind: RestoreRejectionKind::SessionNotFound,

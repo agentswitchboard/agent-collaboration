@@ -43,6 +43,9 @@ use switchboard_session_registration::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+#[path = "admit_directory_watcher.rs"]
+mod admit_directory_watcher;
+
 struct LinkReadiness {
     status: watch::Receiver<MessageSystemObservation>,
     calls: CentralWorkPort,
@@ -56,7 +59,9 @@ pub(super) struct LocalCentral {
     link: WorkspaceLink,
     address: DialAddress,
     organization: OrganizationId,
+    clock: Arc<dyn RuntimeClock>,
     readiness: Arc<OnceLock<LinkReadiness>>,
+    admit_watcher: OnceLock<tokio::task::JoinHandle<()>>,
 }
 impl LocalCentral {
     pub async fn start(run: &Path, clock: Arc<dyn RuntimeClock>) -> HostResult<Self> {
@@ -78,8 +83,12 @@ impl LocalCentral {
             ),
         };
         let host = Arc::new(
-            TokioWorkspaceHost::open_with_signin(&run.join("central-store/modern"), clock, trust)
-                .await?,
+            TokioWorkspaceHost::open_with_signin(
+                &run.join("central-store/modern"),
+                Arc::clone(&clock),
+                trust,
+            )
+            .await?,
         );
         let organization: OrganizationId = signed::ORGANIZATION.to_owned().try_into()?;
         let listener =
@@ -107,12 +116,17 @@ impl LocalCentral {
             link,
             address,
             organization,
+            clock,
             readiness: Arc::default(),
+            admit_watcher: OnceLock::new(),
         })
     }
     pub async fn close(self) -> HostResult<()> {
         self.link.begin_shutdown();
         self.stop.cancel();
+        if let Some(watcher) = self.admit_watcher.into_inner() {
+            let _ = watcher.await;
+        }
         let result = self.serving.await;
         self.link.shutdown().await;
         self.host.close().await;
@@ -357,6 +371,19 @@ impl LocalCentral {
         }
         if readiness.calls.registered_link().as_ref() != Ok(&link) {
             return Err("Central registration changed during parent admission".into());
+        }
+        if let Some(admit_directory) = options.admit_directory.clone() {
+            let watcher =
+                admit_directory_watcher::spawn(admit_directory_watcher::AdmitWatcherContext {
+                    admit_directory,
+                    workspace_id: record.workspace_id.clone(),
+                    organization: self.organization.clone(),
+                    host: Arc::clone(&self.host),
+                    service: Arc::clone(&service),
+                    clock: Arc::clone(&self.clock),
+                    stop: self.stop.clone(),
+                });
+            let _ = self.admit_watcher.set(watcher);
         }
         Ok(())
     }

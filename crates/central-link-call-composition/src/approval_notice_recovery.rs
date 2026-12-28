@@ -57,7 +57,7 @@ where
         let (_, owed) = commit_approval(
             self.application.transactions.clone(),
             scope.organization_id.clone(),
-            ApprovalAlarmPublication::AtDueBatchEnd,
+            ApprovalAlarmPublication::WithCommit,
             move |loan, commit| {
                 Box::pin(async move {
                     let time =
@@ -104,7 +104,7 @@ where
         let (_, deadline) = commit_approval(
             self.application.transactions.clone(),
             notice.target.organization_id.clone(),
-            ApprovalAlarmPublication::AtDueBatchEnd,
+            ApprovalAlarmPublication::WithCommit,
             move |loan, scope| {
                 Box::pin(async move {
                     let time =
@@ -151,42 +151,54 @@ where
         self,
         machine: ValidatedMachineConnection,
     ) -> LinkCallCompletion {
-        Box::pin(async move {
-            let mut cursor = None;
-            loop {
-                let organization = machine.organization_id().clone();
-                let connection = machine.clone();
-                let clock = self.application.clock.clone();
-                let ids = self.application.ids.clone();
-                let outcome = commit_approval(
-                    self.application.transactions.clone(),
-                    organization,
-                    ApprovalAlarmPublication::WithCommit,
-                    move |loan, scope| recover_page(loan, scope, connection, cursor, clock, ids),
-                )
-                .await;
-                let (proof, pending) = match outcome {
-                    Ok((_, None)) => return,
-                    Ok((proof, Some(pending))) => (proof, pending),
-                    Err(failure) => {
-                        tracing::warn!(?failure, "approval notice recovery failed");
-                        return;
-                    }
-                };
-                let (next, effects) = pending;
-                match effects.release(&proof) {
-                    Ok(effects) => self.offer_all(effects).await,
-                    Err(error) => {
-                        tracing::warn!(?error, "approval notice recovery lost its commit proof");
-                        return;
-                    }
+        self.recover_round(machine, None, true)
+    }
+
+    pub(crate) async fn collect_notice_pages(
+        &self,
+        machine: &ValidatedMachineConnection,
+        offers: &mut fleet_approvals::CommittedApprovalEffects,
+    ) {
+        let mut cursor = None;
+        loop {
+            let organization = machine.organization_id().clone();
+            let connection = machine.clone();
+            let clock = self.application.clock.clone();
+            let ids = self.application.ids.clone();
+            let outcome = commit_approval(
+                self.application.transactions.clone(),
+                organization,
+                ApprovalAlarmPublication::WithCommit,
+                move |loan, scope| recover_page(loan, scope, connection, cursor, clock, ids),
+            )
+            .await;
+            let (proof, pending) = match outcome {
+                Ok((_, None)) => return,
+                Ok((proof, Some(pending))) => (proof, pending),
+                Err(failure) => {
+                    tracing::warn!(?failure, "approval notice recovery failed");
+                    return;
                 }
-                cursor = next;
-                if cursor.is_none() {
+            };
+            let (next, effects) = pending;
+            match effects.release(&proof) {
+                Ok(mut effects) => {
+                    offers
+                        .settled_mac_calls
+                        .append(&mut effects.settled_mac_calls);
+                    offers.endings.append(&mut effects.endings);
+                    offers.notices.append(&mut effects.notices);
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "approval notice recovery lost its commit proof");
                     return;
                 }
             }
-        })
+            cursor = next;
+            if cursor.is_none() {
+                return;
+            }
+        }
     }
 }
 

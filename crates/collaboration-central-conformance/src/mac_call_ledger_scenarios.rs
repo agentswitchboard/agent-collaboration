@@ -8,19 +8,22 @@ use super::{
     provider_raise, raise, receive_frame, register_run, require_receipt, send_frame,
 };
 use crate::approval_link_scenarios::{
-    announce_mac_calls, answer_ending, exchange_direct_mail, next_ending, observe_received,
-    require_owed,
+    announce_mac_calls, answer_ending, next_ending, observe_received, require_owed,
 };
 use crate::fixture_link_reader::read_fixture_frame;
 use approval_request_protocol::{DeliverEndingReply, Raise};
 use central_link_protocol::{
-    MAX_SOCKET_MAC_CALL_ITEMS, MacCallKind,
+    MacCallKind,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeEnvelope},
 };
 use central_storage::SqlValue;
 use futures_util::future::{Either, select};
 use reqwest_websocket::{CloseCode, Message};
 use std::{future::Future, pin::pin};
+
+#[path = "mac_call_ledger_full_table.rs"]
+mod full_table;
+pub use full_table::full_mac_call_ledger_recovers_on_committed_read;
 
 #[derive(Clone, Copy)]
 pub enum MacDeliveryEvent {
@@ -29,6 +32,7 @@ pub enum MacDeliveryEvent {
     AfterEndingOffer,
     BeforeNoticeOffer,
     AfterNoticeOffer,
+    EndingRecoveryStarted,
     EndingRecoveryFinished,
     RegistrationRecoveryScheduled,
 }
@@ -41,6 +45,7 @@ impl MacDeliveryEvent {
             Self::AfterEndingOffer => "afterMacEndingOffer",
             Self::BeforeNoticeOffer => "beforeMacNoticeOffer",
             Self::AfterNoticeOffer => "afterMacNoticeOffer",
+            Self::EndingRecoveryStarted => "macEndingRecoveryStarted",
             Self::EndingRecoveryFinished => "macEndingRecoveryFinished",
             Self::RegistrationRecoveryScheduled => "macEndingRegistrationRecoveryScheduled",
         }
@@ -48,6 +53,15 @@ impl MacDeliveryEvent {
 }
 
 pub trait LedgerFixture: ApprovalLinkFixture {
+    fn seed_waiting_page(
+        &self,
+        batch: central_storage::StatementBatch,
+    ) -> impl Future<Output = Result<()>>;
+    fn decide_distinct(
+        &self,
+        request: &workspace_ids::ApprovalRequestId,
+        ordinal: u16,
+    ) -> impl Future<Output = Result<()>>;
     fn hold_mac_event(&self, event: MacDeliveryEvent) -> impl Future<Output = Result<()>>;
     fn wait_mac_event_hold(&self, event: MacDeliveryEvent) -> impl Future<Output = Result<()>>;
     fn release_mac_event(&self, event: MacDeliveryEvent) -> impl Future<Output = Result<()>>;
@@ -59,6 +73,15 @@ pub trait LedgerFixture: ApprovalLinkFixture {
     ) -> impl Future<Output = Result<()>>;
     fn hibernate_ledger_socket(&self) -> impl Future<Output = Result<()>> {
         async { Ok(()) }
+    }
+    fn hibernates_ledger_socket(&self) -> bool {
+        false
+    }
+    fn missed_offer_log_count(
+        &self,
+        _request_id: &workspace_ids::ApprovalRequestId,
+    ) -> Result<usize> {
+        Ok(0)
     }
     fn mac_timer_waits(&self) -> impl Future<Output = Result<u64>>;
 }
@@ -75,7 +98,7 @@ pub(crate) async fn wait_without_frame(
     }
 }
 
-async fn register(socket: &mut WebSocket, holder: &ApprovalHolderTarget) -> Result<()> {
+pub(super) async fn register(socket: &mut WebSocket, holder: &ApprovalHolderTarget) -> Result<()> {
     assert_eq!(
         register_run(socket, &holder.organization_id, &holder.router_run).await?,
         RegisterRunReply::Registered {},
@@ -122,7 +145,25 @@ pub async fn both_live_and_recovered_items_have_one_attempt(
     answer_ending(
         &mut socket,
         holder.clone(),
-        correlation,
+        correlation.clone(),
+        DeliverEndingReply::HolderNotReady {},
+    )
+    .await?;
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(MacDeliveryEvent::AfterEndingOffer, before + 2),
+    )
+    .await?;
+    require_owed(fixture, &ending).await?;
+    heartbeat(&mut socket).await?;
+    fixture.advance(1).await?;
+    let (second, retried) = next_ending(&mut socket, &holder).await?;
+    assert_ne!(second, correlation);
+    assert_eq!(retried, offered);
+    answer_ending(
+        &mut socket,
+        holder.clone(),
+        second,
         DeliverEndingReply::HolderNotReady {},
     )
     .await?;
@@ -141,13 +182,28 @@ pub async fn both_live_and_recovered_items_have_one_attempt(
         fixture
             .mac_event_count(MacDeliveryEvent::RegistrationRecoveryScheduled)
             .await?,
-        planned
+        planned + 1
     );
+    let (registered, reoffered) = next_ending(&mut socket, &holder).await?;
+    assert_eq!(reoffered, offered);
+    assert_ne!(registered, correlation);
+    answer_ending(
+        &mut socket,
+        holder.clone(),
+        registered,
+        DeliverEndingReply::StopOwed {},
+    )
+    .await?;
+    wait_without_frame(
+        &mut socket,
+        fixture.wait_mac_event_count(MacDeliveryEvent::EndingRecoveryFinished, 2),
+    )
+    .await?;
     assert_eq!(
         fixture
             .mac_event_count(MacDeliveryEvent::EndingRecoveryFinished)
             .await?,
-        1
+        2
     );
     heartbeat(&mut socket).await?;
     socket.close(CloseCode::Normal, None).await?;
@@ -254,64 +310,64 @@ pub async fn unsupported_mac_call_registers_no_wait(fixture: &impl LedgerFixture
     Ok(())
 }
 
-pub async fn full_mac_call_ledger_recovers_on_committed_read(
-    fixture: &impl LedgerFixture,
-) -> Result<()> {
+pub async fn last_page_notice(fixture: &impl LedgerFixture) -> Result<()> {
+    use central_storage::{
+        AlarmUpdate, GuardedStatement, RowExpectation, Statement, StatementBatch,
+    };
     let holder = fixture.target()?;
     let mut socket = fixture.connect_without_capabilities().await?;
     announce_mac_calls(&mut socket, vec![MacCallKind::ApprovalNotice]).await?;
     register(&mut socket, &holder).await?;
-    let (parent, child) = parent_and_child(&mut socket, &holder, 101).await?;
-    let mut first = None;
-    for index in 0..MAX_SOCKET_MAC_CALL_ITEMS {
-        let request = provider_raise(
-            &holder,
-            &child,
-            200 + u16::try_from(index)?,
-            ProviderAsk::Approval,
-        )?;
-        if first.is_none() {
-            first = Some(request.clone());
-        }
-        require_receipt(raise(&mut socket, &holder.organization_id, request.clone()).await?)?;
-        let (correlation, notice) = next_notice(&mut socket, request.request_id()).await?;
-        answer_notice(&mut socket, correlation, notice).await?;
-        wait_without_frame(
-            &mut socket,
-            fixture.wait_mac_event_count(
-                MacDeliveryEvent::AfterNoticeOffer,
-                u64::try_from(index)? + 1,
-            ),
-        )
-        .await?;
-    }
-    fixture.hibernate_ledger_socket().await?;
-    let previous_offers = fixture
+    let (parent, child) = parent_and_child(&mut socket, &holder, 201).await?;
+    let request = provider_raise(&holder, &child, 205, ProviderAsk::Approval)?;
+    let prior = fixture
         .mac_event_count(MacDeliveryEvent::AfterNoticeOffer)
         .await?;
-    let deferred = provider_raise(&holder, &child, 400, ProviderAsk::Approval)?;
-    require_receipt(raise(&mut socket, &holder.organization_id, deferred.clone()).await?)?;
+    require_receipt(raise(&mut socket, &holder.organization_id, request.clone()).await?)?;
+    let (first, _) = next_notice(&mut socket, request.request_id()).await?;
+    send_frame(
+        &mut socket,
+        LinkFrame::Data(DataFrame::MacCallReply {
+            correlation_id: first.clone(),
+            result: Box::new(TypedCallResult::Refused {
+                reason: central_link_protocol::LinkCallRefusal::CentralFault,
+            }),
+        }),
+    )
+    .await?;
     wait_without_frame(
         &mut socket,
-        fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, previous_offers + 1),
+        fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, prior + 1),
     )
     .await?;
-    assert_eq!(
-        first_read(fixture, &parent.session_id, deferred.request_id()).await?,
-        [[SqlValue::Null]]
-    );
-    exchange_direct_mail(fixture, &mut socket, &holder.machine_id, 61).await?;
-
-    commit_parent_read(
+    // Earlier waiting rows belong to other machines and have no destination here.
+    let statement = Statement {
+        sql: "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ids WHERE i < 999)
+            INSERT INTO approval_lifecycle_requests(approval_row_id,organization_id,machine_id,enrollment_id,router_run_id,request_id,contents_digest,record_state,deadline_ms,created_at,updated_at)
+            SELECT printf('019f0000-0000-7000-8001-%012x',i),organization_id,printf('019f0000-0000-7000-8002-%012x',i),enrollment_id,router_run_id,printf('019f0000-0000-7000-8003-%012x',i),contents_digest,'waiting',deadline_ms-1,created_at,updated_at
+            FROM approval_lifecycle_requests CROSS JOIN ids WHERE request_id=?1",
+        args: vec![SqlValue::Text(request.request_id().as_str().to_owned())],
+    };
+    fixture
+        .seed_waiting_page(StatementBatch {
+            statements: vec![GuardedStatement {
+                statement,
+                expect: RowExpectation::Exactly(999),
+            }],
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await?;
+    fixture.advance(60).await?;
+    crate::approval_link_scenarios::renew(&mut socket, fixture.refresh().await?).await?;
+    let (second, notice) = next_notice(&mut socket, request.request_id()).await?;
+    assert_ne!(first, second);
+    assert_eq!(notice.target.session_id, parent.session_id);
+    answer_notice(&mut socket, second, notice).await?;
+    wait_without_frame(
         &mut socket,
-        &holder,
-        &parent,
-        &first.ok_or("full ledger has a first row")?,
+        fixture.wait_mac_event_count(MacDeliveryEvent::AfterNoticeOffer, prior + 2),
     )
     .await?;
-
-    let (correlation, notice) = next_notice(&mut socket, deferred.request_id()).await?;
-    answer_notice(&mut socket, correlation, notice).await?;
     heartbeat(&mut socket).await?;
     socket.close(CloseCode::Normal, None).await?;
     Ok(())

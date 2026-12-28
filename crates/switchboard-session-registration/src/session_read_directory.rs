@@ -109,19 +109,14 @@ impl StoredSessionReadDirectory {
     }
 
     pub async fn subscribe_commits(&self) -> BindingChanges {
-        let (sessions, read_scope) = {
-            let store = self.sessions.lock().await;
-            (
-                store.subscribe_commits(),
-                store.subscribe_read_scope_changes(),
-            )
-        };
         let credentials = self.credentials.lock().await.subscribe_commits();
-        BindingChanges {
-            sessions,
+        let store = self.sessions.lock().await;
+        BindingChanges::new(
+            store.subscribe_commits(),
             credentials,
-            read_scope,
-        }
+            store.subscribe_read_scope_changes(),
+            store.session_row_writes(),
+        )
     }
 
     /// Read both sides under the same lock order as a guarded release.

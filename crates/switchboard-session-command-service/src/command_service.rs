@@ -62,7 +62,31 @@ impl SessionCommandService {
     pub async fn dispatch_waiting(&self, session: &SessionLogKey) {
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
-        self.core.dispatch_named(&mut state, session, None).await;
+        self.dispatch_waiting_locked(&mut state, session).await;
+    }
+
+    pub(crate) async fn dispatch_waiting_locked(
+        &self,
+        state: &mut OwnerState,
+        session: &SessionLogKey,
+    ) {
+        // A lagged watcher may have missed the fenced turn's end. Only a
+        // snapshot naming a different turn (or idle) proves it has settled.
+        if let Some(turn) = state.stop_fence.clone() {
+            if self
+                .core
+                .agent
+                .live_state(session)
+                .await
+                .is_some_and(|live| live.running_turn() != Some(&turn))
+            {
+                self.core.turn_ended(state, session, &turn).await;
+            }
+            return;
+        }
+        self.core
+            .dispatch_queue(state, session, crate::command_values::QueueTrigger::Next)
+            .await;
     }
 
     /// The agent's first output carrying `request_id` arrived (R62).
@@ -229,9 +253,11 @@ impl SessionCommandService {
             None => None,
         };
         Some(
-            saved_answer(&events, &waiting, pulled_back_parts).unwrap_or(CommandEnding::Received {
-                event_number: receipt.receipt_event_number,
-            }),
+            saved_answer(&events, &waiting.entries, pulled_back_parts).unwrap_or(
+                CommandEnding::Received {
+                    event_number: receipt.receipt_event_number,
+                },
+            ),
         )
     }
 
@@ -300,6 +326,17 @@ impl SessionCommandService {
         let digest = command_digest(&request);
         if let Some(answer) = self.repeat(state, admitted, &request_id, &digest).await {
             return answer;
+        }
+        // The Host command adapter has no native fork. Preserve its capability
+        // answer without loading or writing to the saved original (D217).
+        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+            return unrecorded(match (reason, &request.action) {
+                (
+                    CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived,
+                    CommandAction::ForkSession { .. },
+                ) => CommandRefusalCode::ForkUnsupported,
+                _ => reason,
+            });
         }
         let is_prompt = matches!(
             request.action,
@@ -525,6 +562,9 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
         }
+        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+            return command(unrecorded(reason));
+        }
         // R60: an open stage binds its request id to its sender and manifest. The same begin
         // again recovers it; any other is refused, and nothing is recorded before finalize.
         match self
@@ -575,11 +615,18 @@ impl SessionCommandPort for SessionCommandService {
         let request_id = state
             .stages
             .get(request.stage_id.as_str())
-            .and_then(|stage| stage.request_id().parse().ok());
+            .and_then(|stage| stage.request_id().parse::<workspace_ids::RequestId>().ok());
         let expires_at_ms = state
             .stages
             .get(request.stage_id.as_str())
             .map(crate::command_values::Stage::expires_at_ms);
+        if let Some(request_id) = request_id.as_ref()
+            && let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await
+        {
+            return StageResponse::Command {
+                response: answered(&request.address, request_id.clone(), unrecorded(reason)),
+            };
+        }
         match (
             self.core.append_piece(
                 &mut state,
@@ -661,6 +708,9 @@ impl SessionCommandPort for SessionCommandService {
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             self.core.take_stage(&mut state, request.stage_id.as_str());
             return answered(&request.address, request_id, answer);
+        }
+        if let Err(reason) = self.core.agent.check_saved_state(&admitted.log_key).await {
+            return answered(&request.address, request_id, unrecorded(reason));
         }
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             // Out of order keeps the stage, so the sender sends the missing prompt first and

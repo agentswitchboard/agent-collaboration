@@ -1,4 +1,6 @@
-use super::{plan_control_attempt_upsert, plan_guarded_attempt_upsert};
+use super::{
+    plan_control_attempt_upsert, plan_guarded_attempt_upsert, plan_observed_attempt_delete,
+};
 use central_engine_model::{
     EngineTime, FailureRecord, InstanceKey, ItemFailureClass, MachineKind, RetirementThreshold,
     after_failure,
@@ -121,6 +123,39 @@ async fn an_old_attempt_count_cannot_replace_the_newer_record() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_success_does_not_clear_a_failure_newer_than_the_one_it_saw() {
+    let mut connection = open_migrated_central_database().await;
+    let subject = make_attempt_subject("engine_source", "wake_timer");
+    let first = next_attempt_failure_record(None, 300_000);
+    execute_attempt_statement(
+        &mut connection,
+        plan_control_attempt_upsert(&subject, &first, None).unwrap(),
+    )
+    .await;
+    let seen = read_attempt_guard(&mut connection).await;
+    let second = next_attempt_failure_record(Some(&first), 600_000);
+    execute_attempt_statement(
+        &mut connection,
+        plan_control_attempt_upsert(&subject, &second, Some(&seen)).unwrap(),
+    )
+    .await;
+    let newer = read_attempt_guard(&mut connection).await;
+
+    let cleared_by_old = execute_attempt_statement(
+        &mut connection,
+        plan_observed_attempt_delete(&subject, &seen),
+    )
+    .await;
+    let cleared_by_current = execute_attempt_statement(
+        &mut connection,
+        plan_observed_attempt_delete(&subject, &newer),
+    )
+    .await;
+
+    assert_eq!((cleared_by_old, cleared_by_current), (0, 1));
 }
 
 #[tokio::test]

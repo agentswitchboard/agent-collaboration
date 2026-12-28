@@ -169,7 +169,7 @@ fn a_disabled_compiled_default_stays_off_whatever_the_toggle() {
     assert_eq!(
         paused.source,
         KeepWarmSource::SessionToggleOff {
-            inherited: KeepWarmCadence::new(25, 4).unwrap()
+            inherited: KeepWarmCadence::new(25, 3).unwrap()
         }
     );
 }

@@ -34,7 +34,10 @@ pub use crate::inventory_failures::{
 pub use crate::response_budget::{API_RESULT_BUDGET, RESULT_LIMIT_BYTES, ResultByteBudget};
 pub use session_native_control::NativeSessionControl;
 
-pub use conversation_operations::{ConversationFailure, ConversationOperations};
+pub use conversation_operations::{
+    ConversationFailure, ConversationOperations, SavedSessionChange, SavedSessionControl,
+    SavedSessionControlPort,
+};
 pub use observation_call_driver::ObservedEventSink;
 pub use observation_failure::ObservationFailure;
 pub use provider_observation_operations::ObservationOperations;

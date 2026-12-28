@@ -448,12 +448,8 @@ fn firing_emits_one_delivery_with_pre_minted_uuidv7_identities_and_the_whole_mes
 }
 
 #[test]
-fn r6_ticks_collapse_into_a_pending_or_uncertain_delivery() {
-    for view in [
-        DeliveryView::Undispatched,
-        DeliveryView::Dispatching,
-        DeliveryView::Uncertain,
-    ] {
+fn r6_ticks_collapse_into_a_pending_or_dispatching_delivery_while_uncertain_fires_anew() {
+    for view in [DeliveryView::Undispatched, DeliveryView::Dispatching] {
         let mut wake = fired(view);
         let first = wake.delivery.clone().unwrap();
         for minute in ["10:10", "10:15"] {
@@ -470,6 +466,30 @@ fn r6_ticks_collapse_into_a_pending_or_uncertain_delivery() {
         assert_eq!(link.covered_through_at, at("2026-12-02T10:15:00Z"));
         assert_eq!(wake.next_due_at, Some(at("2026-12-02T10:20:00Z")));
     }
+    let uncertain = fired(DeliveryView::Uncertain);
+    let old_delivery = delivery_id(&uncertain);
+    let (next, effects) = WakeMachine::transition(
+        &uncertain,
+        due("10:10"),
+        &mut context(at("2026-12-02T10:10:00Z"), &mut SequenceIds(0x600)),
+    )
+    .unwrap();
+    assert_eq!(
+        created(&effects).len(),
+        1,
+        "Uncertain frees the wake for a new delivery"
+    );
+    assert!(
+        effects.contains(&WakeEffect::StopDelivery {
+            delivery_id: old_delivery.clone(),
+        }),
+        "superseding an uncertain delivery marks it so a known failure discards it"
+    );
+    assert_ne!(delivery_id(&next), old_delivery);
+    assert_eq!(
+        next.delivery.as_ref().unwrap().view,
+        DeliveryView::Undispatched
+    );
     for view in [DeliveryView::Accepted, DeliveryView::NotDelivered] {
         let (_, effects) = ok(&fired(view), due("10:10"), "2026-12-02T10:10:00Z");
         assert_eq!(

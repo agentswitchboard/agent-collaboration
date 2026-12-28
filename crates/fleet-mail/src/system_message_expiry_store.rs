@@ -126,11 +126,14 @@ impl<R: EngineHost> MachineStoreAdapter<SystemMessageExpiry> for SystemMessageEx
         &self,
         key: &InstanceKey,
         effect: &Effect,
-    ) -> Result<Vec<GuardedStatement>, StoreFailure> {
+    ) -> Result<fleet_engine::DueWritePlan, StoreFailure> {
         match effect {
-            Effect::RetireMessageProjections => Ok(vec![
-                crate::queued_notices::delete_notice_items_for_message(&key.0),
-            ]),
+            Effect::RetireMessageProjections => {
+                Ok(vec![crate::queued_notices::delete_notice_items_for_message(
+                    &key.0,
+                )]
+                .into())
+            }
         }
     }
 

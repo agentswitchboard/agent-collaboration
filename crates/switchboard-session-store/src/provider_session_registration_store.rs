@@ -4,8 +4,9 @@ use super::{
     OneStatementWrite, ProviderOperationStore, ProviderOperationStoreError, ProviderSessionRecord,
     SessionRef, StoredProviderRegistration, StoredResumeInputs, encode_json,
 };
-use crate::provider_session_registration::{allows_session_read, validate_target};
-use collaboration_protocol::{EndpointId, EndpointRef, SessionId, UuidIdentity};
+use crate::provider_session_registration::{
+    allows_session_read, decode_provider_target, ends_for_good, validate_target,
+};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_store_contracts::{
     ProviderRegistrationAttachment, ProviderRegistrationLaunch, ProviderRegistrationRead,
@@ -280,34 +281,45 @@ impl ProviderOperationStore {
     pub async fn unsettled_provider_registrations(
         &mut self,
     ) -> Result<Vec<(SessionRef, ProviderRegistrationState)>, ProviderOperationStoreError> {
-        let rows = sqlx::query!(
-            "SELECT target_service_id,target_endpoint_id,target_session_id,
-                    registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_settlement_json
-             FROM provider_session_records
-             WHERE registration_phase IN ('launched','registered')
-             ORDER BY updated_at_ms,target_session_id"
-        )
-        .fetch_all(&mut self.connection)
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                let target = decode_provider_target(
-                    row.target_service_id,
-                    row.target_endpoint_id,
-                    row.target_session_id,
-                )?;
-                let state = StoredProviderRegistration {
-                    registration_phase: row.registration_phase,
-                    registration_attachment_json: row.registration_attachment_json,
-                    registration_launch_json: row.registration_launch_json,
-                    central_session_id: row.central_session_id,
-                    central_settlement_json: row.central_settlement_json,
+        let rows = sqlx::query_file!("src/queries/unsettled_provider_registrations.sql")
+            .fetch_all(&mut self.connection)
+            .await?;
+        let mut registrations = Vec::with_capacity(rows.len());
+        let mut skipped = std::collections::BTreeSet::new();
+        let mut programs = std::collections::BTreeSet::new();
+        for row in rows {
+            let stored = StoredProviderRegistration {
+                registration_phase: row.registration_phase,
+                registration_attachment_json: row.registration_attachment_json,
+                registration_launch_json: row.registration_launch_json,
+                central_session_id: row.central_session_id,
+                central_settlement_json: row.central_settlement_json,
+            };
+            let result = decode_provider_target(
+                row.target_service_id,
+                row.target_endpoint_id.clone(),
+                row.target_session_id.clone(),
+            )
+            .and_then(|target| stored.decode(&target).map(|state| (target, state)));
+            match result {
+                Ok(registration) => registrations.push(registration),
+                Err(
+                    ProviderOperationStoreError::InvalidRecord
+                    | ProviderOperationStoreError::InvalidIdentity,
+                ) => {
+                    programs.insert(row.target_endpoint_id);
+                    skipped.insert(row.target_session_id);
                 }
-                .decode(&target)?;
-                Ok((target, state))
-            })
-            .collect()
+                Err(error) => return Err(error),
+            }
+        }
+        // Sweeps revisit the same rows. Compare the full set, including IDs beyond the sample.
+        if skipped != self.reported_unreadable_registrations {
+            let skipped_ids = skipped.iter().take(20).collect::<Vec<_>>();
+            tracing::error!(agent_program = ?programs, count = skipped.len(), ?skipped_ids, "unreadable provider registrations changed");
+            self.reported_unreadable_registrations = skipped;
+        }
+        Ok(registrations)
     }
     pub async fn record_provider_launch(
         &mut self,
@@ -316,6 +328,9 @@ impl ProviderOperationStore {
         launch: &ProviderRegistrationLaunch,
     ) -> Result<(), ProviderOperationStoreError> {
         record.validate()?;
+        if record.desired_state != switchboard_session_store_contracts::SessionDesiredState::Open {
+            return Err(ProviderOperationStoreError::InvalidRecord);
+        }
         validate_target(launch, &record.target)?;
         let service_id = String::from(record.target.endpoint.service_id.clone());
         let endpoint_id = String::from(record.target.endpoint.endpoint_id.clone());
@@ -422,21 +437,6 @@ impl ProviderOperationStore {
     }
 }
 
-fn decode_provider_target(
-    service_id: String,
-    endpoint_id: String,
-    session_id: String,
-) -> Result<SessionRef, ProviderOperationStoreError> {
-    let invalid = |_| ProviderOperationStoreError::InvalidRecord;
-    Ok(SessionRef {
-        endpoint: EndpointRef {
-            service_id: UuidIdentity::try_from(service_id).map_err(invalid)?,
-            endpoint_id: EndpointId::try_from(endpoint_id).map_err(invalid)?,
-        },
-        session_id: SessionId::try_from(session_id).map_err(invalid)?,
-    })
-}
-
 async fn read_registration_state(
     connection: &mut SqliteConnection,
     target: &SessionRef,
@@ -531,6 +531,7 @@ impl ProviderOperationStore {
         let endpoint_id = String::from(target.endpoint.endpoint_id.clone());
         let agent_session_id = String::from(target.session_id.clone());
         let attachment = encode_json(attachment)?;
+        let archive = ends_for_good(ending);
         let (central_id, settlement) = match ending {
             ProviderSessionEnding::Unbound => (None, None),
             ProviderSessionEnding::EnrollmentEnded { central_session_id } => {
@@ -548,6 +549,8 @@ impl ProviderOperationStore {
             "UPDATE provider_session_records SET
                 registration_phase='ended',registration_launch_json=NULL,
                 central_session_id=?,central_settlement_json=?,
+                desired_state=CASE WHEN ? THEN 'archived' ELSE desired_state END,
+                closed_at_ms=CASE WHEN ? THEN NULL ELSE closed_at_ms END,
                 updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
                AND registration_attachment_json=?
@@ -555,6 +558,8 @@ impl ProviderOperationStore {
                     (registration_phase='registered' AND central_session_id=?))",
             central_id,
             settlement,
+            archive,
+            archive,
             now_ms,
             service_id,
             endpoint_id,

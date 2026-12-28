@@ -208,6 +208,9 @@ impl std::fmt::Display for ApprovalToolRefusal {
                 MessageCallerRefusal::CallerRequired => {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
+                MessageCallerRefusal::SessionClosed => {
+                    "Calling session closed. Use an open session for this operation."
+                }
                 MessageCallerRefusal::UnknownSession => {
                     return write!(
                         formatter,
@@ -256,6 +259,7 @@ impl std::fmt::Display for ApprovalToolRefusal {
             Self::AnswerLost(ApprovalLostAnswer::Write { .. } | ApprovalLostAnswer::Read {}) => {
                 "The answer was lost after the request left this Mac. Nothing was recorded for this read; ask again."
             }
+            Self::CentralBusy => "Central is busy. Nothing was sent. Try again.",
             Self::TransportUnavailable => "The Router's approval tool reply is unavailable.",
         };
         formatter.write_str(message)

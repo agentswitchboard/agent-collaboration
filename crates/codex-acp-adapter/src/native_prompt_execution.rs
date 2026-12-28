@@ -14,6 +14,7 @@ pub enum PromptEvent {
     /// The connection dispatcher must translate and correlate this callback; never auto-approve.
     NativeCallback(Value),
     InteractionRefused {
+        log: Box<crate::NativeRefusalLog>,
         id: Value,
         response: Value,
         refusal: ManagedInteractionRefusal,
@@ -197,6 +198,7 @@ impl PendingAcpPrompt {
                 return Ok(None);
             }
             return Ok(Some(PromptEvent::InteractionRefused {
+                log: Box::new(crate::NativeRefusalLog::from_callback(method, params)),
                 id: id.clone(),
                 response,
                 refusal,

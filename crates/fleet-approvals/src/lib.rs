@@ -13,6 +13,7 @@ mod approval_lifecycle_edges;
 mod approval_lifecycle_effects;
 mod approval_lifecycle_values;
 mod approval_lookup;
+pub mod approval_renewal_debt;
 mod approval_retention;
 mod approval_session_facts;
 mod approval_store_reads;
@@ -25,8 +26,9 @@ mod approval_workspace_scope;
 pub use actor_approval_session_facts::ActorApprovalSessionFacts;
 pub use approval_applying_store::{
     ApprovalApplyFailure, ApprovalApplyingStore, ApprovalHolderCommand, ApprovalHolderReply,
-    ApprovalNoticeCursor, ApprovalNoticeRecovery, ApprovalReadPage, PersonApprovalStoreOutput,
-    PersonApprovalStoreReply, SessionDecisionApply, SessionReadApply, apply_person_command,
+    ApprovalNoticeCursor, ApprovalNoticeRecovery, ApprovalReadPage, CallerOfferCompatibility,
+    PersonApprovalStoreOutput, PersonApprovalStoreReply, SessionDecisionApply, SessionReadApply,
+    apply_person_command,
 };
 pub use approval_collection_values::*;
 pub use approval_commit::{

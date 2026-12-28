@@ -11,8 +11,8 @@ use codex_router_host::{ExternalProviderLaunchBinding, HostCoordinationPaths, Ho
 use collaboration_client::{ConversationClientError, ConversationOperationResult};
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationOperationFailureKind, ConversationOperationSettlement,
-    ConversationOperationWaitOutput, OperationId, ProviderOperationEffect, ProviderOperationStage,
-    ProviderReconciliationState,
+    ConversationOperationWaitOutput, ConversationReopenRequest, OperationId,
+    ProviderOperationEffect, ProviderOperationStage, ProviderReconciliationState,
 };
 use router_clock::{ManualClock, RuntimeClock as _};
 use std::path::{Path, PathBuf};
@@ -196,6 +196,40 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
         .external_provider()
         .expect("original provider binding");
     assert_eq!(stored_binding.generation.service_epoch, first_epoch);
+
+    let closed = match successor
+        .prompt(
+            &target,
+            &owner,
+            OperationId::generate(),
+            "before reopen",
+            prompt_wait,
+        )
+        .await
+    {
+        Err(ConversationClientError::Client(error)) => conversation_failure(&error),
+        other => panic!("the saved close must survive the new epoch: {other:?}"),
+    };
+    assert_eq!(closed.kind, ConversationOperationFailureKind::SessionClosed);
+    assert_eq!(closed.effect, ProviderOperationEffect::None);
+    let reopen = OperationId::generate();
+    successor
+        .client
+        .reopen_provider_conversation(ConversationReopenRequest {
+            operation_id: reopen.clone(),
+            target: target.clone(),
+            generation: None,
+            requested_by: owner.clone(),
+            approver: owner.clone(),
+        })
+        .await
+        .expect("explicit reopen admitted in the new epoch");
+    assert!(matches!(
+        successor.wait(&reopen).await.expect("reopen settles").output,
+        ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::Reopened { target: reopened }
+        } if reopened == target
+    ));
 
     let refused = match successor
         .prompt(

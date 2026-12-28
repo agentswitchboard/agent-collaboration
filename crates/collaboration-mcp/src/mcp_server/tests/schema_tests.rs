@@ -239,7 +239,7 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         .collect::<std::collections::BTreeMap<_, _>>();
     // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
     // session command tools (mac-cutover/DEL-16).
-    assert_eq!(advertised.len(), 113);
+    assert_eq!(advertised.len(), 114);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -263,6 +263,8 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         "target":provider_target,"stage":"mayHaveDispatched","effect":"unknown",
         "reconciliation":"unresolved","admittedAt":"2026-09-27T00:00:00Z"
     });
+    let mut reopen_operation = provider_operation.clone();
+    reopen_operation["operation"] = serde_json::json!("conversationReopen");
     let mut close_operation = provider_operation.clone();
     close_operation["operation"] = serde_json::json!("conversationClose");
     let mut valid_instances = std::collections::BTreeMap::from([
@@ -312,6 +314,10 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
             "conversation_load",
             serde_json::json!({"kind":"pending","operationId":OperationId::generate(),
                 "target":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"codex-local"},"sessionId":"fixture"}}),
+        ),
+        (
+            "conversation_reopen",
+            serde_json::json!({"admission":"admitted","operation":reopen_operation}),
         ),
         (
             "conversation_close",
@@ -584,7 +590,7 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
     }
     // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
     // session command tools (mac-cutover/DEL-16).
-    assert_eq!(tools.len(), 113);
+    assert_eq!(tools.len(), 114);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()

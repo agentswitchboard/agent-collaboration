@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 autotests = false
 
+[features]
+test-support = []
+
 [dependencies]
 central-link-client.workspace = true
 central-link-protocol.workspace = true
@@ -19,6 +22,7 @@ workspace-ids.workspace = true
 workspace-model.workspace = true
 
 [dev-dependencies]
+switchboard-message-custody = { path = ".", features = ["test-support"] }
 chrono.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }

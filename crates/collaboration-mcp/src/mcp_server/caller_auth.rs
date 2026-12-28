@@ -1,14 +1,18 @@
 //! Hop 1 MCP caller extraction and `callerSessionId` anti-spoof enforcement.
+//!
+//! These checks run on the caller [`super::named_caller`] decided: an admitted chat that names
+//! itself on this Mac is already its session here, not `Unproven`.
 
 use collaboration_client::ConversationActor;
 use collaboration_contracts::{
     AuthenticatedSessionCreator, BearerlessSessionCall, McpAuthenticatedCaller,
     SessionMcpTokenAuthenticator,
 };
-use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId};
+use collaboration_protocol::{McpEndpoint, OperationId, ProviderIdentity, SessionId, SessionRef};
 use rmcp::model::CallToolResult;
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value};
+use switchboard_harness_baseline::RouterTools;
 
 use super::structured_tool_error;
 use crate::session_read_admission::VerifiedHttpCaller;
@@ -68,7 +72,7 @@ pub(crate) fn pending_token_rejected_result() -> CallToolResult {
 /// on the `0600` owner Unix socket, the local owner CLI invokes them without an
 /// agent's Hop 1 bearer token. `keep_warm_toggle` is not one of them: a live
 /// session turns its own keep-warm on or off under ordinary caller binding.
-fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
+pub(super) fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
     switchboard_coordination_ports::keep_warm_tools::KEEP_WARM_OWNER_SOCKET_TOOLS
         .contains(&tool_name)
 }
@@ -113,7 +117,7 @@ pub(super) fn enforce_bound_caller_session_id(
             return authenticator
                 .begin_bearerless_call(&session_id)
                 .map(Some)
-                .map_err(|_| Box::new(bearer_required_for_bound_session_error()));
+                .map_err(|_| Box::new(token_required_error(endpoint, authenticator, &session_id)));
         }
         return Ok(None);
     };
@@ -138,18 +142,73 @@ pub(super) fn enforce_bound_caller_session_id(
 /// proof lookup and before any Central call.
 pub(super) fn require_verified_session_caller(
     caller: &McpAuthenticatedCaller,
+    authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
+    arguments: Option<&Map<String, Value>>,
 ) -> Result<(), Box<CallToolResult>> {
     match caller {
         McpAuthenticatedCaller::Session(_) => Ok(()),
         McpAuthenticatedCaller::Unproven => {
+            let named = arguments
+                .and_then(|arguments| arguments.get("callerSessionId")?.as_str())
+                .and_then(|named| SessionId::try_from(named.to_owned()).ok());
+            if let Some(refused) = router_started_session_error(
+                McpEndpoint::Coordination,
+                authenticator,
+                named.as_ref(),
+                None,
+            ) {
+                return Err(Box::new(refused));
+            }
             Err(Box::new(structured_tool_error(serde_json::json!({
                 "kind": "authenticationRequired",
                 "stage": "authentication",
                 "effect": "none",
-                "message": "approval tools require the calling session's own Hop 1 bearer token",
+                "message": "approval tools require the calling session's own Hop 1 bearer token, or an admitted interactive chat that names itself in callerSessionId on its own Mac. To admit a chat its owner opened, run `codex-router session admit` in it.",
             }))))
         }
     }
+}
+
+fn token_required_error(
+    endpoint: McpEndpoint,
+    authenticator: &dyn SessionMcpTokenAuthenticator,
+    session_id: &SessionId,
+) -> CallToolResult {
+    router_started_session_error(endpoint, Some(authenticator), Some(session_id), None)
+        .unwrap_or_else(bearer_required_for_bound_session_error)
+}
+
+/// A session that the Router started has our tools from a server that sends its token. Another
+/// server of ours, from the person's own settings, sends none: the refusal then names the one
+/// to use. `None` when the call names no session that the Router started; the tool then keeps
+/// its own refusal.
+fn router_started_session_error(
+    endpoint: McpEndpoint,
+    authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
+    named: Option<&SessionId>,
+    operation_id: Option<&OperationId>,
+) -> Option<CallToolResult> {
+    if !authenticator?.is_router_launched(named?) {
+        return None;
+    }
+    let tools = match endpoint {
+        McpEndpoint::Session => RouterTools::Session,
+        McpEndpoint::Coordination => RouterTools::Coordination,
+        McpEndpoint::Workspace => RouterTools::Workspace,
+    };
+    let mut refusal = serde_json::json!({
+        "kind": "authenticationRequired",
+        "stage": "authentication",
+        "effect": "none",
+        "message": format!(
+            "The Router started this session, and this MCP server does not send the session's token. Use the same tool of `{}`.",
+            tools.session_server()
+        ),
+    });
+    if let (Some(operation_id), Some(fields)) = (operation_id, refusal.as_object_mut()) {
+        fields.insert("operationId".to_owned(), serde_json::json!(operation_id));
+    }
+    Some(structured_tool_error(refusal))
 }
 
 fn bearer_required_for_bound_session_error() -> CallToolResult {
@@ -157,7 +216,7 @@ fn bearer_required_for_bound_session_error() -> CallToolResult {
         "kind": "authenticationRequired",
         "stage": "authentication",
         "effect": "none",
-        "message": "session requires a Hop 1 bearer token; bearerless calls cannot impersonate a token-bound session. For an admitted interactive chat, use the equivalent agent-collaboration CLI command in this same chat. It automatically reads your private 0600 token on the default Router. Never paste the token.",
+        "message": "session requires a Hop 1 bearer token; bearerless calls cannot impersonate a token-bound session. A session the Router started sends the token its MCP configuration already holds. A chat its owner opened needs no token on its own Mac: run `codex-router session admit` in it, then name it by its exact session identity.",
     }))
 }
 
@@ -197,8 +256,14 @@ pub(super) fn enforce_settings_caller(
             }
         }
         McpAuthenticatedCaller::Unproven => {
-            if !owner_socket && authenticator.is_some() && claimed_session.is_some() {
-                return Err(Box::new(bearer_required_for_bound_session_error()));
+            if !owner_socket
+                && let (Some(authenticator), Some(claimed)) = (authenticator, claimed_session)
+            {
+                return Err(Box::new(token_required_error(
+                    McpEndpoint::Session,
+                    authenticator,
+                    &claimed.session_id,
+                )));
             }
             Ok(())
         }
@@ -222,13 +287,7 @@ pub(super) fn resolve_authenticated_create_caller(
     let Some(creator) = AuthenticatedSessionCreator::from_authenticated_caller(caller) else {
         return Ok(None);
     };
-    let claimed_session = match created_by {
-        ConversationActor::Session(session) => Some(session.clone()),
-        ConversationActor::Typed(identity) => ProviderIdentity::from_board_identity(identity)
-            .ok()
-            .and_then(|provider| provider.session().cloned()),
-    };
-    if claimed_session.as_ref() == Some(creator.session()) {
+    if conversation_actor_session(created_by).as_ref() == Some(creator.session()) {
         return Ok(Some(creator));
     }
     Err(Box::new(structured_tool_error(serde_json::json!({
@@ -238,4 +297,90 @@ pub(super) fn resolve_authenticated_create_caller(
         "message": "createdBy does not match the authenticated Hop 1 MCP session",
         "operationId": operation_id,
     }))))
+}
+
+/// The session `actor` names; `None` for a person and for an identity that names no session.
+pub(super) fn conversation_actor_session(actor: &ConversationActor) -> Option<SessionRef> {
+    match actor {
+        ConversationActor::Session(session) => Some(session.clone()),
+        ConversationActor::Typed(identity) => ProviderIdentity::from_board_identity(identity)
+            .ok()
+            .and_then(|provider| provider.session().cloned()),
+    }
+}
+
+/// The refusal of a create that no proven session asked for.
+pub(super) fn unproven_create_error(
+    authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
+    created_by: &ConversationActor,
+    operation_id: &OperationId,
+    message: &'static str,
+) -> CallToolResult {
+    let named = conversation_actor_session(created_by).map(|session| session.session_id);
+    router_started_session_error(
+        McpEndpoint::Session,
+        authenticator,
+        named.as_ref(),
+        Some(operation_id),
+    )
+    .unwrap_or_else(|| {
+        structured_tool_error(serde_json::json!({
+            "kind": "authenticationRequired",
+            "stage": "validation",
+            "effect": "none",
+            "message": message,
+            "operationId": operation_id,
+        }))
+    })
+}
+
+/// A bearer always acts as its bound session, including when sent over the owner socket.
+pub(super) fn enforce_session_control_caller(
+    owner_socket: bool,
+    caller: &McpAuthenticatedCaller,
+    authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
+    requested_by: &ProviderIdentity,
+    operation_id: &OperationId,
+) -> Result<(), Box<CallToolResult>> {
+    let verified = match caller {
+        McpAuthenticatedCaller::Session(bound) => requested_by.session() == Some(bound),
+        McpAuthenticatedCaller::Unproven => {
+            owner_socket && matches!(requested_by, ProviderIdentity::Human { .. })
+        }
+    };
+    if verified {
+        return Ok(());
+    }
+    if *caller == McpAuthenticatedCaller::Unproven
+        && let Some(refused) = router_started_session_error(
+            McpEndpoint::Session,
+            authenticator,
+            requested_by.session().map(|session| &session.session_id),
+            Some(operation_id),
+        )
+    {
+        return Err(Box::new(refused));
+    }
+    Err(Box::new(structured_tool_error(serde_json::json!({
+        "kind": "notAuthorized",
+        "stage": "validation",
+        "effect": "none",
+        "message": "Close and Reopen require the local owner socket or the starting session's own bearer and matching requestedBy",
+        "operationId": operation_id,
+    }))))
+}
+
+pub(super) fn saved_state_refusal(
+    kind: collaboration_protocol::ConversationOperationFailureKind,
+    operation_id: Option<&OperationId>,
+) -> CallToolResult {
+    use collaboration_protocol::ConversationOperationFailureKind as Kind;
+    let message = match kind {
+        Kind::SessionClosed => "session closed — reopen explicitly before loading or prompting",
+        Kind::SessionArchived => "session archived",
+        _ => "session state unavailable",
+    };
+    structured_tool_error(
+        serde_json::json!({"kind":kind,"stage":"admission","effect":"none","message":message,"operationId":operation_id}),
+    )
 }

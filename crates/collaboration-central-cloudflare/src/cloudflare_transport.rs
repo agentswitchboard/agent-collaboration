@@ -3,11 +3,23 @@
 use crate::object_location::ObjectAddress;
 use fleet_rpc::CallFailure;
 use serde::{Serialize, de::DeserializeOwned};
-use worker::{Env, Headers, Method, Request, RequestInit, Result, js_sys};
+use worker::{
+    Env, Headers, Method, Request, RequestInit, Response, ResponseBody, Result, js_sys,
+    wasm_bindgen_futures::JsFuture,
+};
 
 pub(crate) use crate::object_stub::stub;
 pub(crate) fn address_header(headers: &Headers, address: &ObjectAddress) -> Result<()> {
     headers.set("x-central-object-address", &serde_json::to_string(address)?)
+}
+
+/// Cancels an answer that nobody will read. When the other object refused before it read the
+/// request, an open answer holds this Durable Object until garbage collection. Errors while
+/// cancelling are ignored so callers keep their original error.
+pub(crate) async fn finish_unwanted_response(response: Response) {
+    if let (_, ResponseBody::Stream(stream)) = response.into_parts() {
+        let _ = JsFuture::from(stream.cancel()).await;
+    }
 }
 /// Carries one store call to a workspace's store object and returns its answer.
 ///
@@ -89,6 +101,7 @@ pub(super) async fn object_exchange<Body: Serialize, Reply: DeserializeOwned>(
         .await
         .map_err(|_| CallFailure::AnswerLost)?;
     if response.status_code() != 200 {
+        finish_unwanted_response(response).await;
         return Err(CallFailure::AnswerLost);
     }
     response
@@ -113,4 +126,13 @@ pub(crate) async fn call_failing_workspace_store(
     call: crate::store_wire::OwnedStoreCall,
 ) -> std::result::Result<central_storage::StoreReply, central_storage::StoreFailure> {
     store_call(env, workspace, call, Some("failingBusiness")).await
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) async fn call_refused_workspace_store(
+    env: &Env,
+    workspace: workspace_ids::WorkspaceId,
+    call: crate::store_wire::OwnedStoreCall,
+) -> std::result::Result<central_storage::StoreReply, central_storage::StoreFailure> {
+    store_call(env, workspace, call, Some("refused503")).await
 }

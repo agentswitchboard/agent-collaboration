@@ -30,7 +30,11 @@ fn observe_plan_in_live_run(state: &mut SessionOwnerState, generation: SessionGe
 fn an_ended_runs_live_settings_update_changes_nothing_of_the_newer_run() {
     let mut state = fresh();
     let ended = restore_live(&mut state, 1);
-    apply(&mut state, OwnerEvent::RunLost(ended.generation));
+    let lost = apply(&mut state, OwnerEvent::RunLost(ended.generation));
+    assert!(lost.contains(&OwnerEffect::RetireRoute(
+        ended.generation,
+        RouteRetirement::RunLost
+    )));
     let newer = restore_live(&mut state, 2);
     observe_plan_in_live_run(&mut state, newer.generation);
     let current = state.snapshot();
@@ -398,7 +402,11 @@ fn a_retired_tool_update_cannot_project_into_a_newer_idle_session() {
         tool_update(previous.generation, ToolObservation::Announcement),
     );
     let close = start_close(&mut state, previous.generation, 2);
-    apply(&mut state, close_reply(close, WireOutcome::Confirmed(())));
+    let closed = apply(&mut state, close_reply(close, WireOutcome::Confirmed(())));
+    assert!(closed.contains(&OwnerEffect::RetireRoute(
+        previous.generation,
+        RouteRetirement::Closed
+    )));
     let newer = restore_live(&mut state, 3);
 
     assert_late(
@@ -462,6 +470,23 @@ fn post_wire_prerequisite_failure_reports_the_remote_restore_and_ends_cold_auto(
 }
 
 #[test]
+fn disconnect_retires_both_loading_and_live_routes_as_connection_loss() {
+    for live in [false, true] {
+        let mut state = fresh();
+        let run = if live {
+            restore_live(&mut state, 1)
+        } else {
+            open_wire(&mut state, 1)
+        };
+        let effects = apply(&mut state, OwnerEvent::ConnectionLost);
+        assert!(effects.contains(&OwnerEffect::RetireRoute(
+            run.generation,
+            RouteRetirement::ConnectionLost
+        )));
+    }
+}
+
+#[test]
 fn failed_host_preparation_retires_exact_route_without_an_activation_batch() {
     let mut state = fresh();
     let run = open_wire(&mut state, 1);
@@ -469,7 +494,10 @@ fn failed_host_preparation_retires_exact_route_without_an_activation_batch() {
 
     let failed = apply(&mut state, failed_prepare(run));
     retired(&state, run.generation);
-    assert!(failed.contains(&OwnerEffect::RetireRoute(run.generation)));
+    assert!(failed.contains(&OwnerEffect::RetireRoute(
+        run.generation,
+        RouteRetirement::RestoreFailed
+    )));
     assert!(publication_for(run.generation, &failed).is_none());
     let replacement = restore_live(&mut state, 2);
     assert_late(&state, failed_prepare(run));
@@ -490,6 +518,10 @@ fn a_refused_close_cannot_reopen_a_restore_it_has_already_displaced() {
 
     let effects = apply(&mut state, close_reply(close, WireOutcome::Refused));
     retired(&state, restoring.generation);
+    assert!(effects.contains(&OwnerEffect::RetireRoute(
+        restoring.generation,
+        RouteRetirement::Closed
+    )));
     assert!(
         effects.contains(&OwnerEffect::Reply(SessionOwnerReply::CloseFinished {
             run: close,
@@ -668,7 +700,7 @@ fn close_winning_before_restore_commit_releases_no_idle_publication() {
 }
 
 #[test]
-fn stalled_host_work_expires_and_unapplied_committed_history_rebases_without_retirement() {
+fn stalled_host_work_expires_but_only_refused_history_rebases_without_retirement() {
     let mut state = fresh();
     let first = open_wire(&mut state, 1);
     apply(&mut state, restore_reply(first));
@@ -681,16 +713,116 @@ fn stalled_host_work_expires_and_unapplied_committed_history_rebases_without_ret
     apply(&mut state, restore_reply(newer));
     let commit = finish_preparation(&mut state, newer);
     let batch = publication_for(newer.generation, &commit).expect("commit batch");
-    let expired = deadline(&mut state, OwnerDeadline::Publication(batch));
+    assert!(!state.has_pending_deadline(&OwnerDeadline::Rebase(batch)));
+    let refused = apply(
+        &mut state,
+        OwnerEvent::Publication(PublicationResult::Refused(batch)),
+    );
     assert_eq!(
         state.snapshot().lifecycle,
         SessionLifecycle::Live {
             generation: newer.generation
         }
     );
-    assert!(expired.iter().any(|effect| matches!(effect, OwnerEffect::Arm { deadline: OwnerDeadline::Rebase(id), .. } if *id == batch)));
+    assert!(refused.iter().any(|effect| matches!(effect, OwnerEffect::Arm { deadline: OwnerDeadline::Rebase(id), .. } if *id == batch)));
     let rebase = deadline(&mut state, OwnerDeadline::Rebase(batch));
     assert!(rebase.iter().any(|effect| matches!(effect, OwnerEffect::Publish(PublicationBatch::Rebase { baseline, .. }) if baseline.lifecycle == state.snapshot().lifecycle)));
+}
+
+#[test]
+fn newer_receipts_never_erase_an_earlier_reader_gap() {
+    for newer_first in [false, true] {
+        let mut state = fresh();
+        let run = restore_live(&mut state, 1);
+        let publish = |state: &mut SessionOwnerState| {
+            let effects = apply(
+                state,
+                OwnerEvent::Stream {
+                    run: run.generation,
+                    expected_turn: None,
+                    event: session_event_model::SessionEvent::CapabilitiesChanged {
+                        capabilities: session_event_model::CapabilityReport::default(),
+                    },
+                },
+            );
+            let [OwnerEffect::Publish(PublicationBatch::Commit { id, .. })] = effects.as_slice()
+            else {
+                panic!("expected just the live update, without an expiry: {effects:?}");
+            };
+            *id
+        };
+        let first = publish(&mut state);
+        let second = publish(&mut state);
+        let applied = OwnerEvent::Publication(PublicationResult::Applied(second));
+        if newer_first {
+            apply(&mut state, applied.clone());
+        }
+        let refused = apply(
+            &mut state,
+            OwnerEvent::Publication(PublicationResult::Refused(first)),
+        );
+        let retry = OwnerDeadline::Rebase(first);
+        assert_eq!(
+            refused,
+            [OwnerEffect::Arm {
+                deadline: retry.clone(),
+                budget: std::time::Duration::from_secs(10),
+            }]
+        );
+        if !newer_first {
+            apply(&mut state, applied);
+        }
+        assert!(
+            state.has_pending_deadline(&retry),
+            "a newer successful offer cannot repair the gap"
+        );
+        let third = publish(&mut state);
+        assert!(
+            apply(
+                &mut state,
+                OwnerEvent::Publication(PublicationResult::Refused(third))
+            )
+            .is_empty(),
+            "a second refusal must not restart or duplicate the timer"
+        );
+        let effects = deadline(&mut state, retry.clone());
+        assert!(!state.has_pending_deadline(&retry));
+        assert_late(&state, OwnerEvent::Deadline(retry));
+        let [OwnerEffect::Publish(PublicationBatch::Rebase { id, .. })] = effects.as_slice() else {
+            panic!("expected just the next reader baseline, without an expiry: {effects:?}");
+        };
+        let rebase = *id;
+        assert_late(
+            &state,
+            OwnerEvent::Publication(PublicationResult::Refused(second)),
+        );
+        for stale in [
+            BatchId {
+                incarnation: OwnerIncarnation(uuid(777)),
+                ..rebase
+            },
+            BatchId {
+                sequence: rebase.sequence + 1,
+                ..rebase
+            },
+        ] {
+            assert_late(
+                &state,
+                OwnerEvent::Publication(PublicationResult::Refused(stale)),
+            );
+        }
+        let again = apply(
+            &mut state,
+            OwnerEvent::Publication(PublicationResult::Refused(rebase)),
+        );
+        assert_eq!(
+            again,
+            [OwnerEffect::Arm {
+                deadline: OwnerDeadline::Rebase(rebase),
+                budget: std::time::Duration::from_secs(10),
+            }]
+        );
+    }
 }
 
 #[test]

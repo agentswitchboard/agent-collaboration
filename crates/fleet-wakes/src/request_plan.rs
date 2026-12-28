@@ -1,5 +1,5 @@
 use crate::timing::FreshWakeCommand;
-use central_storage::{GuardedStatement, ReadOutcome, Statement, StoreFailure};
+use central_storage::{ReadOutcome, Statement, StoreFailure};
 use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, plan_due_table_change};
 use fleet_runtime_ports::stored_values::string;
 use fleet_runtime_ports::stored_values::{encode_json, format_utc_millis};
@@ -13,7 +13,7 @@ use workspace_model::{Timestamp, central_mail as mail};
 /// Storage failures are outer errors and retained refusals are inner results.
 /// The caller owns commit.
 type WakePlan = Result<
-    Result<(Vec<GuardedStatement>, mail::CentralMailAnswer), mail::CentralMailRefusal>,
+    Result<(fleet_engine::DueWritePlan, mail::CentralMailAnswer), mail::CentralMailRefusal>,
     StoreFailure,
 >;
 
@@ -25,7 +25,7 @@ pub fn plan_set_wake(
     let admitted_at = command.admitted_at();
     let at = || text(format_utc_millis(admitted_at));
     let id: WakeId = mint()?;
-    let mut statements = vec![exact(
+    let statements = vec![exact(
         "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at) VALUES (?,?,?,?,'active',?,?)",
         vec![
             text(&id),
@@ -36,7 +36,8 @@ pub fn plan_set_wake(
             at(),
         ],
     )];
-    statements.extend(plan_due_table_change(
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::PublishItem(DueOwnerTiming::at(
             DueItemKey {
                 kind: DueKind::WakeTimer,
@@ -94,7 +95,8 @@ pub fn plan_cancel_wake(wake_id: &WakeId, now: Timestamp, rows: &ReadOutcome) ->
             key: central_engine_model::InstanceKey(wake_id.to_string()),
         },
     ));
-    statements.extend(plan_due_table_change(
+    let mut statements = fleet_engine::DueWritePlan::from(statements);
+    statements.append(plan_due_table_change(
         &DueTableChange::RemoveItem(DueItemKey {
             kind: DueKind::WakeTimer,
             subject: central_engine_model::InstanceKey(wake_id.to_string()),

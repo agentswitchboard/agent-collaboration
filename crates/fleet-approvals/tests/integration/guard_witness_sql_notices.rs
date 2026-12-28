@@ -5,13 +5,57 @@
 use super::guard_witness_sql_seed::{
     Bind::{self, Integer, Null, Text},
     ENROLLMENT, MACHINE, ORGANIZATION, OTHER_ENROLLMENT, OTHER_MACHINE, OTHER_ORGANIZATION,
-    SeededApprovalDatabase, SeededDestination, SeededDueEntry, SeededRequest, destination_id,
-    row_id,
+    OTHER_SESSION, SESSION, SeededApprovalDatabase, SeededDestination, SeededDueEntry,
+    SeededRequest, destination_id, row_id,
 };
 
 const NOTICES: &str = include_str!("../../src/queries/read_approval_notices.sql");
 const DUE_OCCURRENCE: &str = include_str!("../../src/queries/read_approval_due_occurrence.sql");
 const OCCURRENCE_MS: i64 = 1_795_000_300_000;
+
+/// The admission term under test is now the current session address. Keep
+/// both enrollments live, even when one field of the second address differs.
+async fn seed_notice_sessions(database: &SeededApprovalDatabase, other: &SeededDestination) {
+    for (machine, enrollment) in [(MACHINE, ENROLLMENT), (OTHER_MACHINE, OTHER_ENROLLMENT)] {
+        database.execute(
+            "INSERT INTO login_machines(machine_id,label,state,enrollment_generation,created_at,updated_at)
+             VALUES (?1,'fixture','enrolled',1,'1970-01-01','1970-01-01')",
+            &[Text(machine)],
+        ).await.unwrap();
+        database.execute(
+            "INSERT INTO login_machine_approvals(approval_id,request_id,machine_id,label,allowed_workspaces,
+             state,approved_by_person_id,permission_checked,base_generation,code_expires_at,created_at,updated_at)
+             VALUES (?1,?1,?2,'fixture','[]','enrolled',?2,'machine:enroll',0,'1970-01-01','1970-01-01','1970-01-01')",
+            &[Text(enrollment),Text(machine)],
+        ).await.unwrap();
+    }
+    for (session, machine, enrollment) in [
+        (SESSION, MACHINE, ENROLLMENT),
+        (
+            OTHER_SESSION,
+            other.machine.unwrap(),
+            other.enrollment.unwrap(),
+        ),
+    ] {
+        database
+            .execute(
+                "INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at)
+            VALUES (?1,'session','1970-01-01','1970-01-01')",
+                &[Text(session)],
+            )
+            .await
+            .unwrap();
+        database.execute(
+            "INSERT INTO actor_machine_sessions(central_session_id,launch_machine_id,launch_enrollment_id,
+             launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,
+             workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,
+             session_state,registered_at,created_at,updated_at)
+             VALUES (?1,?2,?3,?1,?2,?3,?1,?4,'codex','ordinary','operator','fixture','unconfirmed',
+             'active','1970-01-01','1970-01-01','1970-01-01')",
+            &[Text(session),Text(machine),Text(enrollment),Text(super::native_approval_store::FIXTURE_WORKSPACE)],
+        ).await.unwrap();
+    }
+}
 
 /// Seeds request 1 with its parent destination 1 as the notice the read must list, then
 /// `request` and `destination`, and lists the fixed machine's notices after `cursor`.
@@ -21,12 +65,18 @@ async fn notices_beside(
     cursor: Bind<'_>,
 ) -> Result<Vec<String>, String> {
     let database = SeededApprovalDatabase::open().await;
+    seed_notice_sessions(&database, &destination).await;
     database.insert_request(SeededRequest::waiting(1)).await;
     database
         .insert_destination(SeededDestination::parent(1, 1))
         .await;
     database.insert_request(request).await;
-    database.insert_destination(destination).await;
+    database
+        .insert_destination(SeededDestination {
+            session: Some(OTHER_SESSION),
+            ..destination
+        })
+        .await;
     database
         .read_first_column(
             NOTICES,
@@ -34,11 +84,40 @@ async fn notices_beside(
                 Text(ORGANIZATION),
                 Text(MACHINE),
                 Text(ENROLLMENT),
+                Integer(25 * super::fixtures::HOUR),
                 cursor,
                 Integer(10),
             ],
         )
         .await
+}
+
+#[tokio::test]
+async fn a_destination_without_a_current_session_cannot_route_to_the_stored_address() {
+    let database = SeededApprovalDatabase::open().await;
+    let destination = SeededDestination::parent(1, 1);
+    seed_notice_sessions(&database, &destination).await;
+    database.insert_request(SeededRequest::waiting(1)).await;
+    database
+        .insert_destination(SeededDestination {
+            session: Some("019b5000-0000-7000-8000-00000000e003"),
+            ..destination
+        })
+        .await;
+    let found = database
+        .read_first_column(
+            NOTICES,
+            &[
+                Text(ORGANIZATION),
+                Text(MACHINE),
+                Text(ENROLLMENT),
+                Integer(25 * super::fixtures::HOUR),
+                Null,
+                Integer(10),
+            ],
+        )
+        .await;
+    assert_eq!(found, Ok(vec![]));
 }
 
 /// Seeds `entry`, then reads whether row 1's item is due at `OCCURRENCE_MS`.

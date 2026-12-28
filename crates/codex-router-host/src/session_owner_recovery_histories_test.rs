@@ -509,7 +509,7 @@ pub(super) fn peer_catalogue(values: &BTreeMap<Kind, &str>) -> Value {
 }
 
 pub(super) async fn exhaust_close_executor(old: &SessionOwnerAddress) {
-    let capacity = old.hold_completion_capacity();
+    let failure_guard = old.fail_next_effect_reservation();
     let id = Uuid::now_v7();
     let run = RunAttempt {
         generation: generation(old),
@@ -525,7 +525,7 @@ pub(super) async fn exhaust_close_executor(old: &SessionOwnerAddress) {
         )
         .await
         .unwrap();
-    drop(capacity);
+    drop(failure_guard);
     assert_eq!(
         result.reply,
         Reply::CloseFinished {

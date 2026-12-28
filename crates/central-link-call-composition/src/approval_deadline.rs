@@ -64,6 +64,7 @@ where
         self,
         organization: OrganizationId,
         row: DueRow,
+        _pass: &fleet_engine::RunningPass,
     ) -> Pin<Box<dyn Future<Output = Result<AppliedApprovalDeadline, CheckedDueFailure>> + Send>>
     {
         Box::pin(async move {

@@ -45,7 +45,7 @@ pub(in super::super) async fn enroll_mac(
     (enrolled, machine)
 }
 
-async fn enroll_mac_with_refresh(
+pub(in super::super) async fn enroll_mac_with_refresh(
     central: &MachineLinkFixture,
     parent: &Path,
     clock: Arc<ManualClock>,

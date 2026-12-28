@@ -323,35 +323,29 @@ pub async fn erase_batches_isolate_corruption_and_retain_only_live_markers(
     .await?;
     let first_mark = cutoff + (-cutoff).rem_euclid(FIVE_MINUTES);
     fixture
-        .advance(u64::try_from(first_mark - fixture.now_seconds())?)
+        .observe_approval_passes(
+            u64::try_from(first_mark - fixture.now_seconds())?,
+            async |pass| {
+                let (kept, erased) = match pass {
+                    1 => (2, 249),
+                    2 => (1, 250),
+                    other => return Err(format!("unexpected erasure pass {other}").into()),
+                };
+                assert_count(
+                    fixture,
+                    "SELECT count(*) FROM approval_lifecycle_requests",
+                    kept,
+                )
+                .await?;
+                assert_count(
+                    fixture,
+                    "SELECT count(*) FROM approval_erased_requests",
+                    erased,
+                )
+                .await
+            },
+        )
         .await?;
-    fixture.observe_due_alarm().await?;
-    assert_count(
-        fixture,
-        "SELECT count(*) FROM approval_lifecycle_requests",
-        2,
-    )
-    .await?;
-    assert_count(
-        fixture,
-        "SELECT count(*) FROM approval_erased_requests",
-        249,
-    )
-    .await?;
-
-    advance_to_next_grid(fixture).await?;
-    assert_count(
-        fixture,
-        "SELECT count(*) FROM approval_lifecycle_requests",
-        1,
-    )
-    .await?;
-    assert_count(
-        fixture,
-        "SELECT count(*) FROM approval_erased_requests",
-        250,
-    )
-    .await?;
     let unresolved = fixture
         .read(Statement {
             sql: "SELECT request_id FROM approval_lifecycle_requests",

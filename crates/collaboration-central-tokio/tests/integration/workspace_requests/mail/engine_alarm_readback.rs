@@ -21,26 +21,15 @@ fn ms(time: Time) -> Option<i64> {
 fn bulk_wake_id(number: usize) -> String {
     format!("01890f2e-7b4c-7cc0-98c4-{:012}", 30_599 - number)
 }
-/// Publishes the alarm at `time` without a due batch (the request path's own
-/// recompute), with the last batch start far enough back that its 30 s floor
-/// is already past; the claim snapshot proves no batch started.
+/// A pure recomputation cannot start a pass.
 async fn publish_without_a_batch_at(fixture: &Fixture, runtime: &Runtime, time: Time) {
-    let before = runtime
-        .runtime()
-        .due_batch_snapshot()
-        .last_start_unix_millis;
-    assert!(
-        before.is_some_and(|start| time.timestamp_millis() - start >= 30_000),
-        "the last batch floor must already be past: {before:?}"
-    );
+    let before = runtime.runtime().due_batch_starts();
+
     driver_settled(fixture, runtime).await;
     fixture.set_utc(time).await;
     runtime.recompute_alarm().await.unwrap();
     assert_eq!(
-        runtime
-            .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis,
+        runtime.runtime().due_batch_starts(),
         before,
         "no due batch started"
     );
@@ -65,7 +54,7 @@ async fn done_wakes_due_by(runtime: &Runtime, through: Time) -> i64 {
 }
 
 #[tokio::test]
-async fn six_hundred_due_wakes_drain_earliest_first_in_capped_batches_thirty_seconds_apart() {
+async fn six_hundred_due_wakes_drain_earliest_first_in_consecutive_capped_passes() {
     let fixture = Fixture::new().await;
     let runtime = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
@@ -111,25 +100,27 @@ async fn six_hundred_due_wakes_drain_earliest_first_in_capped_batches_thirty_sec
         600
     );
 
-    due_batch_at(&fixture, &runtime, at(start, 5, 0)).await;
-    assert_eq!(done_wakes(&runtime).await, 250);
-    assert_eq!(
-        done_wakes_due_by(&runtime, due(249)).await,
-        250,
-        "earliest first"
-    );
-    assert_eq!(alarm_ms(&runtime), ms(at(start, 5, 30)), "continuation");
-
-    due_batch_at(&fixture, &runtime, at(start, 5, 30)).await;
-    assert_eq!(done_wakes(&runtime).await, 500);
-    assert_eq!(
-        done_wakes_due_by(&runtime, due(499)).await,
-        500,
-        "earliest first"
-    );
-    assert_eq!(alarm_ms(&runtime), ms(at(start, 6, 0)));
-
-    due_batch_at(&fixture, &runtime, at(start, 6, 0)).await;
+    super::engine_event_support::observe_passes(
+        &runtime,
+        3,
+        due_batch_at(&fixture, &runtime, at(start, 5, 0)),
+        async |pass| {
+            let expected = [250, 500, 600][pass - 1];
+            assert_eq!(done_wakes(&runtime).await, expected);
+            let last = usize::try_from(expected - 1).unwrap();
+            assert_eq!(
+                done_wakes_due_by(&runtime, due(last)).await,
+                expected,
+                "earliest first"
+            );
+            assert_eq!(
+                alarm_ms(&runtime),
+                ms(at(start, 10, 0)),
+                "stored fallback throughout the drive"
+            );
+        },
+    )
+    .await;
     assert_eq!(done_wakes(&runtime).await, 600);
     assert_eq!(
         count(
@@ -155,15 +146,9 @@ async fn an_out_of_band_due_edit_keeps_the_projected_mark_until_load_detects_cor
     let runtime = runtime(&fixture).await;
     let start = fixture.clock.utc_now();
     fixture.set_utc(at(start, 1, 30)).await;
-    // The request's own due batch starts at 10:01:30.
+    let before = runtime.runtime().due_batch_starts();
     let wake = set_wake(&fixture, 14100, at(start, 15, 0), "unreadable").await;
-    assert_eq!(
-        runtime
-            .runtime()
-            .due_batch_snapshot()
-            .last_start_unix_millis,
-        ms(at(start, 1, 30))
-    );
+    assert_eq!(runtime.runtime().due_batch_starts(), before);
     assert_eq!(alarm_ms(&runtime), ms(at(start, 15, 0)));
     raw(
         &runtime,

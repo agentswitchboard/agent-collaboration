@@ -109,10 +109,11 @@ pub struct CentralObject {
     kek_floor_sync: Arc<crate::kek_ledger_object::OrgKekFloorSyncGate>,
     migrated: Mutex<MigrateGateState>,
     stamped_organization: Mutex<StampedOrgCacheState>,
-    runtime: Mutex<Option<Arc<OrgRuntime>>>,
+    runtime: Arc<Mutex<Option<Arc<OrgRuntime>>>>,
     clock: WorkspaceClock,
     link_ids: Arc<ClockIds<WorkspaceClock>>,
     pending_mac_calls: workspace_pending_mac_calls::PendingMacCalls,
+    alarm_owner: fleet_engine::AlarmOwner,
     due_batches: Arc<fleet_runtime::DueBatchState>,
     mail_retirements: Arc<std::sync::Mutex<std::collections::BTreeSet<workspace_ids::MachineId>>>,
     mail_backlogs: Arc<
@@ -124,6 +125,8 @@ pub struct CentralObject {
     mail_offers: workspace_machine_link_io::WorkerMailOffers,
     #[cfg(feature = "test-support")]
     controls: workspace_cases::Controls,
+    #[cfg(feature = "test-support")]
+    reply_due_activity: Arc<workspace_reply_due_work::ReplyDueActivity>,
     #[cfg(feature = "test-support")]
     witnesses: workspace_link_witness::PendingWitnesses,
     #[cfg(feature = "test-support")]
@@ -194,7 +197,7 @@ impl CentralObject {
             connection: Arc::new(SendWrapper::new(connection)),
             state: self.state.clone(),
             clock: self.clock.clone(),
-            decide_alarm: fleet_runtime::engine_alarm_decider(self.due_batches.clone()),
+            decide_alarm: fleet_runtime::engine_alarm_decider(),
         })
     }
     async fn migrate(&self) -> std::result::Result<(), StoreFailure> {
@@ -308,10 +311,11 @@ impl DurableObject for CentralObject {
             stamped_organization: Mutex::default(),
             state,
             env,
-            runtime: Mutex::new(None),
+            runtime: Arc::new(Mutex::new(None)),
             link_ids,
             clock,
             pending_mac_calls,
+            alarm_owner: Default::default(),
             due_batches: Arc::new(fleet_runtime::DueBatchState::default()),
             mail_pushes: Default::default(),
             mail_backlogs: Default::default(),
@@ -319,6 +323,8 @@ impl DurableObject for CentralObject {
             mail_offers: Default::default(),
             #[cfg(feature = "test-support")]
             controls: workspace_cases::Controls::default(),
+            #[cfg(feature = "test-support")]
+            reply_due_activity: Default::default(),
             #[cfg(feature = "test-support")]
             witnesses: workspace_link_witness::PendingWitnesses::default(),
             #[cfg(feature = "test-support")]
@@ -421,11 +427,14 @@ impl DurableObject for CentralObject {
                 }
             };
             use tower_service::Service;
-            let response = collaboration_central_core::organization_signin_router(runtime.clone())
-                .call(http::Request::from_parts(parts, body))
-                .await?;
+            let mut response =
+                collaboration_central_core::organization_signin_router(runtime.clone())
+                    .call(http::Request::from_parts(parts, body))
+                    .await?;
             self.flush_ready_mail(&runtime).await;
-            return response.try_into();
+            let after = collaboration_central_core::take_http_after_reply(&mut response)
+                .map(|(_, after)| after);
+            return self.write_http_reply(response.try_into()?, runtime, after);
         }
         if let Some((route, _)) = upgrade_route {
             return match route.client_type() {
@@ -491,10 +500,14 @@ mod signin_launcher_controls;
 #[path = "workspace_machine_link.rs"]
 mod workspace_machine_link;
 
+#[path = "worker_due_yield.rs"]
+mod worker_due_yield;
 #[path = "workspace_machine_link_io.rs"]
 mod workspace_machine_link_io;
 #[path = "workspace_mcp_portal.rs"]
 mod workspace_mcp_portal;
+#[path = "workspace_reply_due_work.rs"]
+mod workspace_reply_due_work;
 #[path = "workspace_welcome_pump.rs"]
 mod workspace_welcome_pump;
 

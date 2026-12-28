@@ -4,7 +4,13 @@ use switchboard_session_ports::{
 use switchboard_session_read_service::ReleaseFence;
 use workspace_ids::TicketAuthoritySyncId;
 
-use super::{queued_authority, restored_fence};
+use super::queued_authority;
+use switchboard_session_read_service::{RevocationGate, WaitingPermission};
+fn gate() -> RevocationGate {
+    RevocationGate::new(std::sync::Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+}
 
 fn id<Parsed: std::str::FromStr>(suffix: u32) -> Parsed
 where
@@ -39,20 +45,25 @@ fn ticketed(feed_epoch: TicketAuthoritySyncId) -> ReleaseFence {
 }
 
 #[test]
-fn a_kept_ticket_fence_is_rebound_to_the_feed_session_ready_now_and_nothing_else_changes() {
-    let admitted = ticketed(id(10));
-    let kept = queued_authority(&admitted);
-    assert_eq!(
-        restored_fence(&kept, Some(id(11))),
-        Some(ticketed(id(11))),
-        "every kept value returns; only the feed session is the one ready now"
-    );
-}
-
-#[test]
-fn a_kept_ticket_fence_has_no_fence_while_no_feed_session_is_ready() {
+fn a_kept_ticket_needs_the_whole_current_snapshot_but_no_rebinding() {
     let kept = queued_authority(&ticketed(id(10)));
-    assert_eq!(restored_fence(&kept, None), None);
+    let gate = gate();
+    assert!(matches!(
+        gate.waiting_permission(&kept),
+        WaitingPermission::Unknown { .. }
+    ));
+    gate.record_organization(4, Some(true));
+    gate.record_person(&id(1), 7, Some(true));
+    gate.record_membership(&id(1), &id(3), 2, Some(true));
+    gate.record_allowance(&id(3), 5, Some(true));
+    gate.ticket_key_published(id(2));
+    gate.authority_ready(id(11));
+    assert_eq!(gate.waiting_permission(&kept), WaitingPermission::Deliver);
+    gate.record_person(&id(1), 6, Some(false));
+    assert_eq!(gate.waiting_permission(&kept), WaitingPermission::Deliver);
+    gate.record_person(&id(1), 8, Some(false));
+    gate.record_person(&id(1), 7, Some(true));
+    assert_eq!(gate.waiting_permission(&kept), WaitingPermission::Withdrawn);
 }
 
 #[test]
@@ -63,7 +74,10 @@ fn the_local_owner_without_a_ticket_needs_no_feed_session() {
         ticket: None,
         workspaces: Vec::new(),
     };
-    assert_eq!(restored_fence(&queued_authority(&owner), None), Some(owner));
+    assert_eq!(
+        gate().waiting_permission(&queued_authority(&owner)),
+        WaitingPermission::Deliver
+    );
 }
 
 #[test]

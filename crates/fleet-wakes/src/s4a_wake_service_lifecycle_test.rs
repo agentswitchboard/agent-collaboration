@@ -474,7 +474,11 @@ async fn the_legacy_timer_cancel_and_timer_transitions_never_reach_an_s4a_wake()
     let Ok((statements, _)) = crate::plan_cancel_wake(&wake_id, at(1), &forced).unwrap() else {
         panic!("an active timer wake is cancelled");
     };
-    let disabled = legacy_rows(&mut connection, &statements[0].statement).await;
+    let disabled = legacy_rows(
+        &mut connection,
+        &statements.into_batch().statements[0].statement,
+    )
+    .await;
     let timer_read = sqlx::query(include_str!("queries/read_wake.sql"))
         .bind(wake_id.as_str())
         .fetch_all(&mut connection)

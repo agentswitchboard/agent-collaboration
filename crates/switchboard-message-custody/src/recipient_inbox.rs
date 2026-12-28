@@ -63,8 +63,7 @@ enum PreparedKeep<'inbox> {
 }
 
 impl OfferLookup {
-    async fn resolve(self) -> RecipientSessionAnswer {
-        let deadline = self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
+    async fn resolve(self, deadline: router_clock::ClockInstant) -> RecipientSessionAnswer {
         self.directory
             .query_until(&self.session.session_id, self.clock.as_ref(), deadline)
             .await
@@ -329,7 +328,8 @@ impl RecipientInbox {
                 PriorOffer::NeedsLookup => inbox.offer_lookup(offer),
             }
         };
-        let answer = lookup.resolve().await;
+        let deadline = lookup.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
+        let answer = lookup.resolve(deadline).await;
         let mut inbox = inbox.lock().await;
         match inbox.prior_decision_for_offer(offer).await? {
             PriorOffer::Decided(decided) => Ok(PreparedKeep::AlreadyDecided(decided)),
@@ -337,7 +337,26 @@ impl RecipientInbox {
                 inbox,
                 answer: RecipientSessionAnswer::KnownOnce,
             }),
-            PriorOffer::NeedsLookup => Ok(PreparedKeep::Write { inbox, answer }),
+            PriorOffer::NeedsLookup => {
+                // Close may have drained notices while the inventory lookup was
+                // running. Check again under the inbox lock before a new keep,
+                // within the original budget and the worker's cancellation fence.
+                let answer = if answer == RecipientSessionAnswer::KnownOnce {
+                    use crate::recipient_sessions::{DeliveryKind, SavedDelivery};
+                    tokio::select! {
+                        biased;
+                        state = inbox.directory.saved_delivery(&offer.target_session().session_id, DeliveryKind::Message) => match state {
+                            SavedDelivery::Closed => RecipientSessionAnswer::SessionClosed,
+                            SavedDelivery::Unavailable => RecipientSessionAnswer::CouldNotTell,
+                            SavedDelivery::Unrestricted => answer,
+                        },
+                        () = inbox.clock.sleep_until(deadline) => RecipientSessionAnswer::CouldNotTell,
+                    }
+                } else {
+                    answer
+                };
+                Ok(PreparedKeep::Write { inbox, answer })
+            }
         }
     }
 
@@ -350,120 +369,6 @@ impl RecipientInbox {
         let mut waiting = inbox_scan(scan, &mut self.operator_events);
         waiting.retain(|message| &message.target == session);
         Ok(waiting)
-    }
-
-    pub(crate) fn recipient_directory(&self) -> Arc<dyn RecipientSessionDirectory> {
-        self.directory.clone()
-    }
-
-    pub(crate) async fn direct_handoffs(
-        &mut self,
-    ) -> Result<Vec<switchboard_machine_core_store::DirectHandoffRow>, InboxCustodyError> {
-        let scan = self.store.scan_direct_handoffs().await?;
-        Ok(inbox_scan(scan, &mut self.operator_events))
-    }
-
-    pub(crate) async fn waiting_notice_handoffs(
-        &mut self,
-    ) -> Result<Vec<switchboard_machine_core_store::DirectHandoffRow>, InboxCustodyError> {
-        let scan = self.store.scan_waiting_notice_handoffs().await?;
-        Ok(inbox_scan(scan, &mut self.operator_events))
-    }
-
-    pub(crate) async fn commit_direct_handoffs(
-        &mut self,
-        target: &SessionRef,
-        changes: &[switchboard_machine_core_store::DirectHandoffChange],
-    ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
-        Ok(self
-            .store
-            .compare_and_set_direct_handoffs(target, changes, self.clock.utc_now())
-            .await?)
-    }
-
-    /// Kept board notices that have not finished their handover. A damaged row becomes an
-    /// operator event and every healthy notice is still returned.
-    pub(crate) async fn board_notice_handoffs(
-        &mut self,
-    ) -> Result<Vec<switchboard_machine_core_store::BoardNoticeHandoffRow>, InboxCustodyError> {
-        let scan = self.store.scan_board_notice_handoffs().await?;
-        Ok(inbox_scan(scan, &mut self.operator_events))
-    }
-
-    /// Commits one session's board-notice steps together or not at all, as a claim needs.
-    pub(crate) async fn commit_board_notice_handoffs(
-        &mut self,
-        target: &SessionRef,
-        changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
-    ) -> Result<switchboard_machine_core_store::HandoffCommit, InboxCustodyError> {
-        #[cfg(test)]
-        self.scripted_board_fault()?;
-        Ok(self
-            .store
-            .compare_and_set_board_notice_handoffs(target, changes, self.clock.utc_now())
-            .await?)
-    }
-
-    /// Settles one session's claimed board notices row by row; a row pruned or changed since
-    /// its claim is skipped and every other row still settles.
-    pub(crate) async fn settle_board_notice_handoffs(
-        &mut self,
-        target: &SessionRef,
-        changes: &[switchboard_machine_core_store::BoardNoticeHandoffChange],
-    ) -> Result<switchboard_machine_core_store::BoardNoticeSettlement, InboxCustodyError> {
-        #[cfg(test)]
-        self.scripted_board_fault()?;
-        Ok(self
-            .store
-            .settle_board_notice_handoffs(target, changes, self.clock.utc_now())
-            .await?)
-    }
-
-    #[cfg(test)]
-    fn scripted_board_fault(&mut self) -> Result<(), InboxCustodyError> {
-        if let Some(left) = self.board_commits_before_fault.as_mut() {
-            if *left == 0 {
-                self.board_commits_before_fault = None;
-                return Err(InboxCustodyError::Store(
-                    switchboard_machine_core_store::InboxStoreError::Corrupt {
-                        message_id: "scripted store fault".to_owned(),
-                        field: "board-notice commit",
-                    },
-                ));
-            }
-            *left -= 1;
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn read_inbox(
-        &mut self,
-        session: &crate::inbox_read::AdmittedLocalSession,
-        read: crate::inbox_read::InboxRead,
-    ) -> Result<crate::inbox_read::RecipientInboxPage, crate::inbox_read::InboxReadError> {
-        let target = session.address();
-        let now = self.clock.utc_now();
-        let messages = match read {
-            crate::inbox_read::InboxRead::Recent { limit } => {
-                let scan = self
-                    .store
-                    .direct_inbox_messages(target, limit, now)
-                    .await
-                    .map_err(InboxCustodyError::from)?;
-                inbox_scan(scan, &mut self.operator_events)
-            }
-            crate::inbox_read::InboxRead::Exact { message_id } => {
-                let scan = self
-                    .store
-                    .direct_inbox_message(target, &message_id, now)
-                    .await
-                    .map_err(InboxCustodyError::from)?;
-                inbox_scan(scan, &mut self.operator_events)
-                    .into_iter()
-                    .collect()
-            }
-        };
-        Ok(crate::inbox_read::RecipientInboxPage::new(messages))
     }
 
     pub(crate) async fn pending_sender_notices(
@@ -549,7 +454,8 @@ impl RecipientInbox {
                     .await
             }
             Ok(PriorOffer::NeedsLookup) => {
-                let answer = self.offer_lookup(&offer).resolve().await;
+                let deadline = self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
+                let answer = self.offer_lookup(&offer).resolve(deadline).await;
                 self.commit_offer(&offer, answer).await
             }
             Err(error) => Err(error),
@@ -602,6 +508,9 @@ impl RecipientInbox {
         let message_id = offer.message_id();
         let decision = match answer {
             RecipientSessionAnswer::KnownOnce => InboxDecision::Accepted,
+            RecipientSessionAnswer::SessionClosed => InboxDecision::Refused {
+                reason: InboxRefusalReason::SessionClosed,
+            },
             RecipientSessionAnswer::UnknownSession => InboxDecision::Refused {
                 reason: InboxRefusalReason::UnknownSession,
             },
@@ -693,3 +602,6 @@ impl RecipientInbox {
         })
     }
 }
+
+#[path = "recipient_handoffs.rs"]
+mod recipient_handoffs;

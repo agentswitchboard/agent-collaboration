@@ -79,7 +79,7 @@ async fn a_success_deletes_the_record_in_its_batch_and_a_failed_success_batch_ch
     );
 
     // The retry succeeds: the record is gone in the success's own batch.
-    set_now(&fixture, due + minutes(5) + chrono::Duration::seconds(30));
+    set_now(&fixture, due + minutes(5));
     runtime.after_event().await.unwrap();
     dump(&runtime, TEST, "after the successful retry").await;
     assert_eq!(

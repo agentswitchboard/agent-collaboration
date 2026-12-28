@@ -128,6 +128,7 @@ async fn command_port_rig(fixture: AgentFixture) -> CommandPortRig {
         .lock()
         .await
         .record_session(&ProviderSessionRecord {
+            desired_state: Default::default(),
             antigravity_account_id: None,
             target: target.clone(),
             working_directory: ProviderWorkingDirectory::try_from(
@@ -468,7 +469,8 @@ async fn node_tap_cancel_command_reaches_the_acp_client_for_the_held_turn() {
     })
     .await;
     let held_input = InputId::generate();
-    rig.port
+    let running = rig
+        .port
         .prompt(PromptSessionCommand {
             target: rig.board_target.clone(),
             input_id: held_input,
@@ -484,7 +486,8 @@ async fn node_tap_cancel_command_reaches_the_acp_client_for_the_held_turn() {
         "cancel_active_turn",
         "N4: Session command (cancel) -> cancel to N6",
     );
-    let command = SessionTargetCommand {
+    let command = collaboration_contracts::CancelSessionCommand {
+        turn: collaboration_contracts::CancelTurn::Named(running.turn_id),
         target: rig.board_target.clone(),
         actor: rig.actor.clone(),
     };

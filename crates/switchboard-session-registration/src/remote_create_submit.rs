@@ -14,7 +14,7 @@ use collaboration_protocol::{
 };
 use fleet_identity_protocol::HarnessKind;
 use router_clock::RuntimeClock;
-use switchboard_message_system::{CentralWorkOutcome, CentralWorkPort};
+use switchboard_message_system::{CallNotReached, CentralWorkOutcome, CentralWorkPort};
 use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::{
@@ -77,14 +77,20 @@ impl ProviderSessionRegistration {
         let op_id = request.operation_id.clone();
         let endpoint = request.endpoint.clone();
         let endpoint_str = String::from(endpoint.endpoint_id.clone());
-        let agent_program = match ProviderKind::from_canonical_endpoint_id(&endpoint_str) {
-            Some(ProviderKind::ClaudeCode) => HarnessKind::Claude,
-            Some(ProviderKind::Cursor) => HarnessKind::Cursor,
-            Some(ProviderKind::Antigravity) => HarnessKind::Antigravity,
+        let (agent_program, program_name) = match ProviderKind::from_canonical_endpoint_id(
+            &endpoint_str,
+        ) {
+            Some(ProviderKind::ClaudeCode) => (HarnessKind::Claude, "Claude"),
+            Some(ProviderKind::Cursor) => (HarnessKind::Cursor, "Cursor"),
+            Some(ProviderKind::Antigravity) => (HarnessKind::Antigravity, "Antigravity"),
             None => {
                 return Err(remote_failure(
                     ConversationOperationFailureKind::UnsupportedCapability,
-                    "remote session creation supports Claude, Cursor, and Antigravity provider endpoints",
+                    if endpoint_str == CODEX_ENDPOINT {
+                        "Codex sessions cannot be started from another Mac"
+                    } else {
+                        "remote session creation supports Claude, Cursor, and Antigravity provider endpoints"
+                    },
                     op_id,
                     endpoint,
                 ));
@@ -235,7 +241,7 @@ impl ProviderSessionRegistration {
                 })
             }
             CentralWorkOutcome::Answered(CreateRemoteSessionReply::Refused { reason }) => {
-                Err(map_remote_refusal(reason, op_id, endpoint))
+                Err(map_remote_refusal(reason, program_name, op_id, endpoint))
             }
             CentralWorkOutcome::RefusedByCentral(reason) => Err(remote_failure(
                 ConversationOperationFailureKind::AuthenticationRequired,
@@ -249,20 +255,31 @@ impl ProviderSessionRegistration {
                 op_id,
                 endpoint,
             )),
-            CentralWorkOutcome::RefusedByLink(_) | CentralWorkOutcome::NotReached(_) => {
-                Err(remote_failure(
-                    ConversationOperationFailureKind::Unavailable,
-                    "Central link unavailable while creating remote session",
-                    op_id,
-                    endpoint,
-                ))
-            }
+            CentralWorkOutcome::NotReached(CallNotReached::LaneFull) => Err(remote_failure(
+                ConversationOperationFailureKind::Unavailable,
+                "Central is busy. Nothing was sent. Try again.",
+                op_id,
+                endpoint,
+            )),
+            CentralWorkOutcome::RefusedByLink(_)
+            | CentralWorkOutcome::NotReached(
+                CallNotReached::InvalidFrame | CallNotReached::Ended(_),
+            ) => Err(remote_failure(
+                ConversationOperationFailureKind::Unavailable,
+                "Central link unavailable while creating remote session",
+                op_id,
+                endpoint,
+            )),
         }
     }
 }
 
+/// The endpoint of the owner's own Codex, which no other Mac can start sessions on.
+const CODEX_ENDPOINT: &str = "codex-local";
+
 fn map_remote_refusal(
     reason: CreateRemoteSessionRefusal,
+    program: &str,
     operation_id: OperationId,
     endpoint: EndpointRef,
 ) -> ConversationOperationFailure {
@@ -335,7 +352,9 @@ fn map_remote_refusal(
         ),
         CreateRemoteSessionRefusal::UnsupportedProgram {} => (
             ConversationOperationFailureKind::UnsupportedCapability,
-            "the target Mac does not support the requested agent program".to_owned(),
+            format!(
+                "{program} is not ready on that Mac: not installed, switched off, or not signed in. `codex-router doctor` there says whether it is installed and switched on"
+            ),
         ),
         CreateRemoteSessionRefusal::ExecutionFailed { message } => {
             (ConversationOperationFailureKind::Unavailable, message)
@@ -384,3 +403,7 @@ fn remote_failure(
         availability: None,
     }
 }
+
+#[cfg(test)]
+#[path = "remote_create_submit_test.rs"]
+mod tests;

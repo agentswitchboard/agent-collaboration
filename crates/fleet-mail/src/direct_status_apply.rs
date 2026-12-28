@@ -30,7 +30,9 @@ where
         + for<'row> Decode<'row, Transaction::Database>,
     for<'row> &'row str: ColumnIndex<<Transaction::Database as Database>::Row>,
 {
-    let Some(stored) = read_owned_direct_state(transaction, &command).await? else {
+    let Some(stored) =
+        read_owned_direct_state(transaction, &command.message_id, &command.sender).await?
+    else {
         return Ok(DirectWriteOutcome::without_alarm_recompute(
             AppliedDirectStatus {
                 status: MessageStatus::NotFound {},

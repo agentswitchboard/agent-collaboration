@@ -38,6 +38,9 @@ pub struct RestoreSettingPlan {
 }
 
 impl OwnerOpenedSession {
+    /// What a restore still has to set. A session in the agent's fallback mode
+    /// is asked for its saved mode again: agents reopen a session in their
+    /// starting mode, which can be that same fallback.
     #[must_use]
     pub fn restore_setting_plan(&self, requested_mode: Option<&str>) -> RestoreSettingPlan {
         let current = self.catalog.effective_settings().mode;
@@ -51,19 +54,13 @@ impl OwnerOpenedSession {
                     mode,
                     accepted_fallback,
                     ..
-                }) if current.as_deref() != Some(mode.as_str())
-                    && !accepted_fallback
-                        .as_ref()
-                        .is_some_and(|fallback| current.as_ref() == Some(fallback)) =>
-                {
-                    (
-                        RestoredMode::Reapply {
-                            application: SettingApplication(Uuid::now_v7()),
-                            value: SettingValueId(mode),
-                        },
-                        accepted_fallback,
-                    )
-                }
+                }) if current.as_deref() != Some(mode.as_str()) => (
+                    RestoredMode::Reapply {
+                        application: SettingApplication(Uuid::now_v7()),
+                        value: SettingValueId(mode),
+                    },
+                    accepted_fallback,
+                ),
                 Ok(PermissionModePlan::Set { .. }) => (RestoredMode::Observed, None),
                 Ok(PermissionModePlan::Keep { .. }) | Err(_) => (
                     RestoredMode::NotOffered {

@@ -3,10 +3,9 @@ use super::*;
 use hegel::generators as gs;
 use reach_test_support::ReachTracker;
 
-const LABELS: [&str; 10] = [
+const LABELS: [&str; 9] = [
     "begin_absent_to_pending",
     "begin_pending_replace",
-    "begin_refused_full",
     "begin_refused_stopped",
     "take_pending_drained",
     "take_pending_expired_with_responses",
@@ -24,9 +23,9 @@ fn run_case(case: &hegel::TestCase, reach: &mut ReachTracker) {
     let mut table = CancelWaitTable::<FakePendingDrain>::new();
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(50)) {
         let auth = &keys[case.draw(gs::integers::<usize>().max_value(2))];
-        let step = case.draw(gs::integers::<u8>().max_value(7));
+        let step = case.draw(gs::integers::<u8>().max_value(6));
         let label = match step {
-            0..=4 => {
+            0..=3 => {
                 let responses: Vec<_> = (0..case.draw(gs::integers::<u8>().max_value(8)))
                     .map(|_| PendingTurnResponse {
                         method: if case.draw(gs::booleans()) {
@@ -39,8 +38,7 @@ fn run_case(case: &hegel::TestCase, reach: &mut ReachTracker) {
                     .collect();
                 let (reserved, rx) = reservation();
                 let mut admission = Some(match step {
-                    3 => ReplyAdmission::Refused(WriterState::Full),
-                    4 => ReplyAdmission::Refused(WriterState::Stopped),
+                    3 => ReplyAdmission::OwnerStopped,
                     _ => reserved,
                 });
                 let result = table.begin(
@@ -50,10 +48,7 @@ fn run_case(case: &hegel::TestCase, reach: &mut ReachTracker) {
                 );
                 assert!(admission.is_none());
                 match (step, result) {
-                    (3, CancelWaitBegin::Refused(CancelReservationRefusal::Full)) => {
-                        "begin_refused_full"
-                    }
-                    (4, CancelWaitBegin::Refused(CancelReservationRefusal::Stopped)) => {
+                    (3, CancelWaitBegin::Refused(CancelReservationRefusal::Stopped)) => {
                         "begin_refused_stopped"
                     }
                     (0..=2, CancelWaitBegin::Waiting { completion, drain }) => {
@@ -69,8 +64,8 @@ fn run_case(case: &hegel::TestCase, reach: &mut ReachTracker) {
                     _ => panic!("reservation result disagrees with step {step}"),
                 }
             }
-            5 | 6 => {
-                let expired = step == 6;
+            4 | 5 => {
+                let expired = step == 5;
                 let previous = model.remove(auth);
                 let mut read = false;
                 let report = table.take_report(

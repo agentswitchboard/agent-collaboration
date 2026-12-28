@@ -28,8 +28,14 @@ impl HostStopOutcome {
 
 #[derive(Debug, Error)]
 pub enum HostStopError {
-    #[error("Host did not exit within its shutdown deadline; no forced termination was sent")]
+    #[error(
+        "The Host did not exit in time. No forced termination was sent. If `codex-router host status` still answers, retry `codex-router host stop`. Otherwise the Host may still be saving session records. Wait and check again."
+    )]
     Deadline,
+    #[error(
+        "The stop request timed out before delivery was confirmed. No forced termination was sent."
+    )]
+    RequestDeadline,
     #[error("Host lock is still held; shutdown could not be confirmed")]
     LockHeld,
     #[error("Host operator peer has no verifiable same-owner process identity")]
@@ -47,7 +53,7 @@ pub(super) async fn stop_host(
     deadline: Duration,
 ) -> Result<HostStopOutcome, HostStopError> {
     let deadline_at = std::time::Instant::now() + deadline;
-    let exit = tokio::time::timeout(deadline, async {
+    let pending_stop = tokio::time::timeout(deadline, async {
         match require_released_lock(paths.instance_lock()) {
             Ok(()) => return Ok(None),
             Err(HostStopError::LockHeld) => {}
@@ -85,11 +91,13 @@ pub(super) async fn stop_host(
             .write_all(&encode_operator_request(&OperatorRequest::StopHost)?)
             .await?;
         stream.shutdown().await?;
-        Ok(Some(exit))
+        Ok(Some((exit, stream)))
     })
     .await
-    .map_err(|_| HostStopError::Deadline)??;
-    let Some(exit) = exit else {
+    .map_err(|_| HostStopError::RequestDeadline)??;
+    // macOS needs the peer to remain connected for a late accept to verify
+    // the caller. EOF above ends the request, but keep the read half alive.
+    let Some((exit, _connection)) = pending_stop else {
         return Ok(HostStopOutcome::NotRunning);
     };
     exit.wait(deadline_at).await.map_err(|error| {

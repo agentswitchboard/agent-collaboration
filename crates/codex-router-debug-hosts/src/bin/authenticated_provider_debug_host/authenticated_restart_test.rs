@@ -7,6 +7,7 @@ use serde_json::Value;
 async fn call(
     manifest: &ServiceManifest,
     token: Option<&str>,
+    expect_error: bool,
     name: &str,
     arguments: Value,
 ) -> HostResult<Value> {
@@ -28,21 +29,21 @@ async fn call(
     let body = request.send().await?.error_for_status()?.text().await?;
     let result: Value = serde_json::from_str(&body)?;
     let reply = &result["result"];
-    if token.is_some() {
-        if reply["isError"] != false {
-            let failure = &reply["structuredContent"];
-            return Err(format!(
-                "authenticated {name} refused (kind={}, stage={}, effect={}, message={}, reason={})",
-                failure["kind"],
-                failure["stage"],
-                failure["effect"],
-                failure["message"],
-                failure["reason"]
-            )
-            .into());
+    if expect_error {
+        if reply["isError"] != true {
+            return Err(format!("expected {name} to be refused").into());
         }
-    } else if reply["isError"] != true {
-        return Err("bearerless create was not refused".into());
+    } else if reply["isError"] != false {
+        let failure = &reply["structuredContent"];
+        return Err(format!(
+            "{name} refused (kind={}, stage={}, effect={}, message={}, reason={})",
+            failure["kind"],
+            failure["stage"],
+            failure["effect"],
+            failure["message"],
+            failure["reason"]
+        )
+        .into());
     }
     Ok(reply["structuredContent"].clone())
 }
@@ -87,10 +88,11 @@ async fn run_lifetime(
             "operationId":operation,"target":child,"requestedBy":parent,"approver":parent,
             "workingDirectory":cwd,"access":"write-restricted","timeoutSeconds":15
         });
-        call(&manifest, Some(&token), "conversation_load", load).await?;
+        call(&manifest, Some(&token), false, "conversation_load", load).await?;
         let waited = call(
             &manifest,
             Some(&token),
+            false,
             "conversation_operation_wait",
             json!({"operationId":operation,"timeoutSeconds":15}),
         )
@@ -100,9 +102,10 @@ async fn run_lifetime(
         assert_eq!(&settlement["target"], child);
         child.clone()
     } else {
-        let create = |operation: &str| {
+        let unadmitted = json!({"endpoint":endpoint,"sessionId":"route-a-unadmitted"});
+        let create = |operation: &str, actor: &Value| {
             json!({
-                "operationId":operation,"endpoint":endpoint,"createdBy":parent,"approver":parent,
+                "operationId":operation,"endpoint":endpoint,"createdBy":actor,"approver":actor,
                 "workingDirectory":cwd,"access":"write-restricted","mode":"plan","timeoutSeconds":15
             })
         };
@@ -110,8 +113,9 @@ async fn run_lifetime(
         let refusal = call(
             &manifest,
             None,
+            true,
             "conversation_create",
-            create("019f0000-0000-7000-8000-000000000101"),
+            create("019f0000-0000-7000-8000-000000000101", &unadmitted),
         )
         .await?;
         assert_eq!(refusal["kind"], "authenticationRequired");
@@ -120,13 +124,28 @@ async fn run_lifetime(
         assert_eq!(registered_sessions(&central).await?, before);
         let created = call(
             &manifest,
-            Some(&token),
+            None,
+            false,
             "conversation_create",
-            create("019f0000-0000-7000-8000-000000000102"),
+            create("019f0000-0000-7000-8000-000000000102", &parent),
         )
         .await?;
         assert_eq!(created["kind"], "created");
         assert_eq!(created["target"]["endpoint"], endpoint);
+        let bearer_created = call(
+            &manifest,
+            Some(&token),
+            false,
+            "conversation_create",
+            create("019f0000-0000-7000-8000-000000000104", &parent),
+        )
+        .await?;
+        assert_eq!(bearer_created["kind"], "created");
+        assert_eq!(bearer_created["target"]["endpoint"], endpoint);
+        assert_ne!(
+            bearer_created["target"]["sessionId"],
+            created["target"]["sessionId"]
+        );
         created["target"].clone()
     };
     let rows = registered_sessions(&central).await?;
@@ -164,6 +183,7 @@ async fn authenticated_create_and_child_load_survive_central_and_host_restart() 
     let run = directory.path().canonicalize()?.join("r");
     let mut options = LaunchOptions {
         mode: LaunchMode::Fresh,
+        admit_directory: None,
         provider: ProviderCommand {
             executable: node_test_fixture::node_executable()?,
             arguments: vec![

@@ -285,6 +285,84 @@ async fn managed_native_mcp_elicitation_refuses_forms_urls_and_tool_approvals() 
 }
 
 #[tokio::test]
+async fn refusal_warning_identifies_only_the_request_and_its_disposition() {
+    use std::io::Seek as _;
+
+    for (method, params, expected_reply, tool) in [
+        (
+            "item/commandExecution/requestApproval",
+            json!({"command":"private-command","cwd":"/private-path","reason":"private-reason"}),
+            json!({"decision":"cancel"}),
+            None,
+        ),
+        (
+            "mcpServer/elicitation/request",
+            tool_approval("another-server", "other_tool"),
+            json!({"action":"cancel"}),
+            Some(("another-server", "other_tool")),
+        ),
+        (
+            "mcpServer/elicitation/request",
+            tool_approval("agent-router-coordination", "message_send"),
+            json!({"action":"cancel"}),
+            Some(("agent-router-coordination", "message_send")),
+        ),
+        (
+            "mcpServer/elicitation/request",
+            json!({"turnId":null,"mode":"form","serverName":"fixture","message":"private-form",
+                "requestedSchema":{"type":"object","properties":{}}}),
+            json!({"action":"cancel"}),
+            None,
+        ),
+    ] {
+        let standalone = params.get("turnId") == Some(&Value::Null);
+        let output = Arc::new(tempfile::tempfile().unwrap());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(output.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        exercise_refusal(method, params, expected_reply, false, false, false).await;
+
+        let mut reader = output.as_ref();
+        reader.rewind().unwrap();
+        let log = std::io::read_to_string(reader).unwrap();
+        assert!(!log.contains("private-"));
+        assert_eq!(log.lines().count(), 1);
+        let event: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(event["level"], "WARN");
+        let mut fields = json!({
+            "message":"native Codex request refused",
+            "thread_id":THREAD,
+            "turn_id": if standalone { "none" } else { "refused-turn" },
+            "method":method,
+            "request_id":"901",
+            "reason":"approvalsUnavailableOnBuild",
+            "interrupt_turn":!standalone,
+        });
+        if let Some((server, name)) = tool {
+            fields["server_name"] = json!(server);
+            fields["tool_name"] = json!(name);
+        } else if standalone {
+            fields["server_name"] = json!("fixture");
+        }
+        assert_eq!(event["fields"], fields);
+    }
+}
+
+fn tool_approval(server: &str, tool: &str) -> Value {
+    json!({
+        "serverName":server, "mode":"form", "message":"private-message",
+        "_meta":{"codex_approval_kind":"mcp_tool_call", "tool_name":tool,
+            "tool_params":{"body":"private-arguments"}, "tool_description":"private-description"},
+        "requestedSchema":{"type":"object","properties":{}}
+    })
+}
+
+#[tokio::test]
 async fn frontend_cancel_cannot_drop_a_native_refusal_write_already_in_flight() {
     tokio::time::timeout(
         std::time::Duration::from_secs(10),

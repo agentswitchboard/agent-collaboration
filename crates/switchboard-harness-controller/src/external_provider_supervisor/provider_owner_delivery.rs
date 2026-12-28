@@ -240,9 +240,20 @@ impl ExternalProviderSupervisor {
     ) -> Result<crate::session_owner_calls::InputAcceptance, ObservedRunSubmissionError> {
         use crate::session_owner_calls::InputAcceptance;
 
-        let deadline = self.admission_deadline();
         let target = request.target.clone();
         let operation = request.operation_id.clone();
+        if self
+            .replay_before_dispatch(
+                self.admission_deadline(),
+                &operation,
+                ProviderOperationKind::ConversationPrompt,
+                &target,
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(InputAcceptance::Unknown);
+        }
         let Some(admission::DeliveryDoor {
             runtime,
             owner,
@@ -253,6 +264,7 @@ impl ExternalProviderSupervisor {
                 reason: Some(provider_session_machines::session_owner::RevokeReason::NotLoaded),
             });
         };
+        let deadline = self.admission_deadline();
         let binding = runtime.identity.clone();
         let snapshot = owner.snapshots().borrow().clone();
         let stale_named_run = matches!(admission,

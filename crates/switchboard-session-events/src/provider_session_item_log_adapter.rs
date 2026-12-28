@@ -95,6 +95,11 @@ struct BatchPlanner<'record> {
 }
 
 impl SessionLogItemRecord {
+    /// The log's item retains its original place and first sight across view rebuilds.
+    pub(super) fn saved_item(&self, id: &ItemId) -> Option<&Item> {
+        self.items.get(id).map(|logged| &logged.latest)
+    }
+
     /// Whether the adapter has already finished `id` in the session log.
     pub(crate) fn is_finished(&self, id: &ItemId) -> bool {
         self.items
@@ -242,7 +247,7 @@ impl BatchPlanner<'_> {
         }
     }
 
-    fn body(&mut self, item: Item, correlation: &ItemCorrelation) {
+    fn body(&mut self, mut item: Item, correlation: &ItemCorrelation) {
         let id = item.id.clone();
         if self.record.adopted_by_router.contains(&id) {
             return;
@@ -261,6 +266,16 @@ impl BatchPlanner<'_> {
             }
             return;
         };
+        // A replay or projection reset can place the same named item again. Its first
+        // save fixes its position and origin in the log, even while it is still open.
+        item.order = logged.latest.order;
+        item.turn.clone_from(&logged.latest.turn);
+        item.first_seen_at_ms = logged.latest.first_seen_at_ms;
+        if let (ItemBody::Assistant { group, .. }, ItemBody::Assistant { group: saved, .. }) =
+            (&mut item.body, &logged.latest.body)
+        {
+            group.clone_from(saved);
+        }
         match logged.state {
             LoggedState::Finished => {
                 if logged.latest != item {

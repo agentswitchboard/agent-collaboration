@@ -97,32 +97,16 @@ async fn an_unpublishable_due_time_never_stops_the_alarm_or_another_window() {
         )
         .await;
 
-    // Act: a healthy write commits and publishes the alarm; then the pass runs.
+    // Act: healthy writes commit; the first of them already runs A's damaged entry.
     let other = engine.thread().await;
     let c = engine.observer_session(&other, "o2-recipient-c").await;
     engine.post(&other).await;
-    let (_, due_c) = window_of(&engine, &c).await.unwrap();
-    let alarm = engine.alarm_ms().await.expect("the alarm is published");
-    engine.set(pair.due);
-    engine.after_event().await;
+    engine.settle_reply_drains().await;
 
-    // Assert: A's damaged entry wakes Central at once and fails alone on its own
-    // record; its due time is then its next try, a time an alarm can carry.
-    assert!(
-        alarm <= pair.due.timestamp_millis(),
-        "A's damaged time wakes Central no later than its window: {alarm}"
-    );
+    // Assert: A fails alone on its own record; its due time is then its next try, a
+    // time an alarm can carry.
     let record = engine.record(WINDOW, &pair.window_a).await;
     assert_eq!(record[0][..2], [text("failing"), integer(1)]);
-    assert_eq!(
-        notices(&engine, &pair.b).await,
-        1,
-        "B fires in the same pass"
-    );
-    assert!(
-        source_record(&engine).await.is_empty(),
-        "the source is never charged"
-    );
     let healed = engine
         .rows(
             "SELECT effective_due_ms FROM engine_due_entries WHERE work_kind='notice_window' AND subject_key=?",
@@ -130,8 +114,42 @@ async fn an_unpublishable_due_time_never_stops_the_alarm_or_another_window() {
         )
         .await;
     assert!(
-        matches!(&healed[0][0], SqlValue::Integer(due) if due.get() > pair.due.timestamp_millis()),
+        matches!(&healed[0][0], SqlValue::Integer(due) if due.get() > engine.now().timestamp_millis()),
         "A's next try replaces the damaged time: {healed:?}"
+    );
+    assert!(
+        source_record(&engine).await.is_empty(),
+        "the source is never charged"
+    );
+
+    // Act: the pass at both windows' due time runs.
+    let (_, due_c) = window_of(&engine, &c).await.unwrap();
+    let alarm = engine.alarm_ms().await.expect("the alarm is published");
+    engine.set(pair.due);
+    engine.after_event().await;
+
+    // Assert: A's next try succeeds beside B, and A's record goes.
+    assert!(
+        alarm <= pair.due.timestamp_millis(),
+        "A's next try wakes Central no later than its window: {alarm}"
+    );
+    assert_eq!(
+        notices(&engine, &pair.a).await,
+        1,
+        "A fires once at its next try"
+    );
+    assert_eq!(
+        notices(&engine, &pair.b).await,
+        1,
+        "B fires in the same pass"
+    );
+    assert!(
+        engine.record(WINDOW, &pair.window_a).await.is_empty(),
+        "A's success clears its record"
+    );
+    assert!(
+        source_record(&engine).await.is_empty(),
+        "the source is never charged"
     );
     assert!(
         engine.alarm_ms().await.is_some(),

@@ -6,8 +6,7 @@
 //! fenced against the live link first: its organization, enrollment and physical connection
 //! must be the ones this lane serves, or it is refused `WrongTarget` and the Host is never
 //! asked. A fenced notice goes to the Host's [`ApprovalNoticeDeliveryPort`], which answers
-//! `Received` only once the session's exact run accepted the id-only prompt or kept the id in
-//! its busy queue, and `NotHere` for a session this Mac does not hold live.
+//! `Received` only once the session's exact run accepted the id-only prompt on its live link, and `NotHere` for a session this Mac does not hold live.
 //!
 //! The fence is taken again under the gate, right before the Host is asked, so a registration
 //! withdrawn or replaced while the delivery waited to run is refused `WrongTarget` too.
@@ -40,9 +39,12 @@ use tokio::sync::{RwLock, watch};
 /// What the Host did with one notice for one session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApprovalNoticeDelivery {
-    /// The session's exact live run accepted the id-only prompt, or kept the id in its
-    /// bounded busy queue.
+    /// The session took the prompt.
     Received,
+    /// The busy queue has not yet submitted this prompt.
+    Kept,
+    /// Submission might have reached the session.
+    NotKnown,
     /// No live run of that session is on this Mac: unknown, cold, closed or ended.
     NotHere,
     /// The live run could not take the notice; Central keeps it pullable.
@@ -197,7 +199,9 @@ pub(crate) async fn deliver_through_gate(
     let settled = match port.deliver_notice(session, request_id).await {
         ApprovalNoticeDelivery::Received => Ok(ApprovalNoticeReply::Received {}),
         ApprovalNoticeDelivery::NotHere => Ok(ApprovalNoticeReply::NotHere {}),
-        ApprovalNoticeDelivery::Failed => Err(LinkCallRefusal::CentralFault),
+        ApprovalNoticeDelivery::Failed
+        | ApprovalNoticeDelivery::Kept
+        | ApprovalNoticeDelivery::NotKnown => Err(LinkCallRefusal::CentralFault),
     };
     settle(settled);
     drop(shut);

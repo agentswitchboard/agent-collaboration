@@ -33,3 +33,6 @@ mod storage_guards;
 
 #[cfg(test)]
 mod statement_observer;
+
+#[cfg(test)]
+mod saved_session_states;
