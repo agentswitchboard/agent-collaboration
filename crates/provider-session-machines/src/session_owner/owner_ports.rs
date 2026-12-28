@@ -44,6 +44,8 @@ pub enum OwnerEvent {
     ConnectionAttached,
     ConnectionLost,
     RunLost(SessionGeneration),
+    /// Central has permanently ended the session for this local run.
+    SessionSettled(SessionGeneration),
     Create(CreateProgress),
     Wire(SessionWireResult),
     Dispatch(DispatchResult),
