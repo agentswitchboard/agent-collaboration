@@ -321,11 +321,8 @@ impl MachineLinkFixture {
         Ok(())
     }
 
-    /// Restarts Central from disk, as a process restart would: the machine link and the private
-    /// sign-in listener stop, the host closes its runtime and every store, and a new host opens
-    /// over the same SQLite files and serves the link again at the same address. Nothing held
-    /// in the old host's memory survives.
-    pub async fn restart_host(&mut self) -> Result<()> {
+    /// Reopens Central over the same SQLite files without binding either listener.
+    async fn reopen_host(&mut self) -> Result<()> {
         if let Some(served) = self.served.take() {
             served.stop().await?;
         }
@@ -333,21 +330,43 @@ impl MachineLinkFixture {
             signin.shutdown().await?;
         }
         self.host.close().await;
-        let host = open_host(
+        self.host = open_host(
             self._root.path(),
             self.clock.clone(),
             &self.keys,
             self.fixture_link_calls,
         )
         .await?;
+        Ok(())
+    }
+
+    async fn start_listeners(&mut self, bind_address: std::net::SocketAddr) -> Result<()> {
+        let listener = tokio::net::TcpListener::bind(bind_address).await?;
+        self.address = listener.local_addr()?;
         self.signin_link = Some(OrganizationSignInLink::start(
-            host.clone(),
+            self.host.clone(),
             &self.signin_socket,
         )?);
-        let listener = tokio::net::TcpListener::bind(self.address).await?;
-        self.served = Some(ServedLink::serve(host.clone(), listener));
-        self.host = host;
+        self.served = Some(ServedLink::serve(self.host.clone(), listener));
         Ok(())
+    }
+
+    /// Restarts Central from disk, as a process restart would: the machine link and the private
+    /// sign-in listener stop, the host closes its runtime and every store, and a new host opens
+    /// over the same SQLite files and serves the link again at the same address. Nothing held
+    /// in the old host's memory survives.
+    pub async fn restart_host(&mut self) -> Result<()> {
+        self.reopen_host().await?;
+        self.start_listeners(self.address).await
+    }
+
+    /// Restarts Central from disk on a fresh loopback port (`127.0.0.1:0`), updating
+    /// [`Self::origin`] and [`Self::url`] to the bound address. Used when stores were released
+    /// earlier and another test running alongside may have taken the old port in the meantime.
+    pub async fn restart_host_at_a_free_port(&mut self) -> Result<()> {
+        self.reopen_host().await?;
+        self.start_listeners(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
     }
 
     pub async fn close(mut self) -> Result<()> {

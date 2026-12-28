@@ -1,17 +1,11 @@
 use std::{
     future::Future,
-    io,
-    net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use axum::serve::Listener;
 use central_link_client::{AdmittedConnection, EnrollmentEnd, ReadyLinkLane};
-use collaboration_central_tokio::{
-    WorkspaceLink,
-    test_support::{MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_session_link_fixture},
-};
+use collaboration_central_tokio::test_support::{MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture};
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use switchboard_central_link::{
     DialAddress,
@@ -24,11 +18,11 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
-use turmoil::net::{TcpListener, TcpStream};
+use turmoil::net::TcpStream;
 use workspace_ids::{MachineId, RouterRunId};
 
 use self::{
-    central_receive::{ObservedCentralStream, SocketFrameTrace, SocketObserver},
+    central_receive::{SocketFrameTrace, SocketObserver},
     packet_flight::PacketFlight,
     resettable_read::{ReadProbe, ResettableRead},
     simulation_clock::ObservedClock,
@@ -61,63 +55,6 @@ mod write_times;
 const CENTRAL: &str = "central";
 const MAC: &str = "mac";
 const LINK_PORT: u16 = 7789;
-
-struct SimulatedListener {
-    listener: TcpListener,
-    trace: Option<SocketFrameTrace>,
-    clock: Arc<ManualClock>,
-}
-
-impl Listener for SimulatedListener {
-    type Io = ObservedCentralStream<TcpStream>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        let (socket, remote) = self.listener.accept().await.unwrap();
-        (
-            ObservedCentralStream::new(
-                socket,
-                self.trace.clone(),
-                remote.port(),
-                self.clock.clone(),
-            ),
-            remote,
-        )
-    }
-
-    fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.listener.local_addr()
-    }
-}
-
-async fn serve_central(
-    clock: Arc<ManualClock>,
-    trace: Option<SocketFrameTrace>,
-    ready: watch::Sender<Option<Arc<MachineLinkFixture>>>,
-    mut stop: watch::Receiver<bool>,
-    closed: watch::Sender<bool>,
-) -> turmoil::Result {
-    let fixture = Arc::new(start_session_link_fixture(clock.clone()).await.unwrap());
-    let link = Arc::new(WorkspaceLink::new(fixture.host.clone()));
-    let stopping_link = link.clone();
-    let listener = SimulatedListener {
-        listener: TcpListener::bind(("0.0.0.0", LINK_PORT)).await?,
-        trace,
-        clock,
-    };
-    ready.send_replace(Some(fixture.clone()));
-    axum::serve(listener, link.router())
-        .with_graceful_shutdown(async move {
-            let _ = stop.wait_for(|stop| *stop).await;
-            stopping_link.begin_shutdown();
-        })
-        .await?;
-    link.shutdown().await;
-    drop(ready.send_replace(None));
-    Arc::into_inner(fixture).unwrap().close().await.unwrap();
-    closed.send_replace(true);
-    Ok(())
-}
 
 #[test]
 fn real_central_welcomes_the_mac_over_simulated_tcp() {
