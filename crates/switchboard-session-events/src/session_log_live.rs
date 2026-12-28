@@ -192,8 +192,9 @@ impl SessionLive {
             _ => None,
         };
         self.send(SessionLiveChange::Saved(Box::new(event)));
-        if let Some(item_id) = opened {
-            self.opened_items.insert(item_id.clone());
+        if let Some(item_id) = opened
+            && self.opened_items.insert(item_id.clone())
+        {
             self.reveal_held_parts(&item_id, drafts);
         }
         if let Some(item_id) = finished {

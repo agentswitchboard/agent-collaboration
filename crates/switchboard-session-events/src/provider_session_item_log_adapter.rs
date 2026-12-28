@@ -4,7 +4,7 @@
 //! lasting turn facts, in their order, into the log's events and the live text of open parts.
 //! An item placed and finished in the same batch is saved once, finished. An item still being
 //! written is opened with its streamed text empty and that text told as live text; its updates
-//! add live text only, and its finish saves the whole item. A finished item that changes again
+//! add live text, and its finish saves the whole item. A finished item that changes again
 //! is corrected. When a turn ends, every item of it still open is finished, or interrupted
 //! when the turn was lost before the agent finished it.
 //!
@@ -14,11 +14,13 @@
 //! adopted it, and the command owner finishes it, or it is the agent's and is finished here.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use session_event_model::{ItemCorrelation, ItemFamily, SourceItemKey};
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, TurnEndOutcome};
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, Item, ItemBody, ItemId, PartId, ToolState, UserBody,
+    AssistantBody, BoundedText, Item, ItemBody, ItemId, PartId, RawInput, ToolAction, ToolCall,
+    ToolState, UserBody,
 };
 
 use super::{
@@ -67,6 +69,7 @@ struct PartCursor {
 #[derive(Clone, Debug)]
 struct LoggedItem {
     state: LoggedState,
+    tool: Option<SavedTool>,
     latest: Item,
     completed: bool,
     context: SessionLogEventContext,
@@ -94,7 +97,159 @@ struct BatchPlanner<'record> {
     pending: HashMap<ItemId, (Item, SessionLogEventContext)>,
 }
 
+// The initial opening and at most one refresh at each of three boundaries.
+// Never retain an extra copy of the tool's output.
+#[derive(Clone, Debug)]
+struct SavedTool {
+    description: Arc<ToolCall>,
+    input_seen: bool,
+    approval_seen: bool,
+    running_seen: bool,
+}
+
+enum Checkpoint {
+    Update { started: bool },
+    Approval,
+}
+
+fn call_of(item: &Item) -> Option<&ToolCall> {
+    match &item.body {
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { call },
+            ..
+        } => Some(call),
+        _ => None,
+    }
+}
+
+fn running(item: &Item) -> bool {
+    call_of(item).is_some_and(|call| matches!(call.state, ToolState::Running { .. }))
+}
+
+fn has_input(call: &ToolCall) -> bool {
+    match &call.action {
+        ToolAction::NotReported
+        | ToolAction::Other {
+            input: RawInput::NotReported,
+        } => false,
+        ToolAction::Other {
+            input: RawInput::Value { value },
+        } => match value {
+            serde_json::Value::Null => false,
+            serde_json::Value::Object(fields) => !fields.is_empty(),
+            serde_json::Value::Array(items) => !items.is_empty(),
+            serde_json::Value::String(text) => !text.is_empty(),
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+fn description(call: &ToolCall) -> Arc<ToolCall> {
+    Arc::new(ToolCall {
+        state: ToolState::Pending,
+        ..call.clone()
+    })
+}
+
+impl SavedTool {
+    fn initial(item: &Item) -> Option<Self> {
+        let call = call_of(item)?;
+        Some(Self {
+            description: description(call),
+            input_seen: has_input(call),
+            approval_seen: false,
+            running_seen: running(item),
+        })
+    }
+}
+
+impl LoggedItem {
+    fn description_change(
+        &mut self,
+        checkpoint: Checkpoint,
+    ) -> Option<(SessionLogEventPayload, SessionLogEventContext)> {
+        let saved = self.tool.as_mut()?;
+        let call = call_of(&self.latest)?;
+        if !self.parts.is_empty()
+            || !matches!(call.state, ToolState::Pending | ToolState::Running { .. })
+        {
+            return None;
+        }
+        let due = match checkpoint {
+            Checkpoint::Approval => !std::mem::replace(&mut saved.approval_seen, true),
+            Checkpoint::Update { started } => {
+                let input = !saved.input_seen && has_input(call);
+                let run = started && !saved.running_seen;
+                saved.input_seen |= input;
+                saved.running_seen |= run;
+                input || run
+            }
+        };
+        if !due {
+            return None;
+        }
+        let next = description(call);
+        if saved.description == next {
+            return None;
+        }
+        saved.description = next;
+        Some((
+            SessionLogEventPayload::ItemOpened {
+                item: without_streamed_text(&self.latest),
+            },
+            self.context.clone(),
+        ))
+    }
+}
+
+/// A failed wait save can undo just its checkpoint, without rolling back later text.
+pub(crate) struct ApprovalUndo {
+    item: ItemId,
+    prior: Arc<ToolCall>,
+    proposed: Arc<ToolCall>,
+}
+
 impl SessionLogItemRecord {
+    pub(crate) fn undo_approval(&mut self, undo: ApprovalUndo) {
+        if let Some(saved) = self
+            .items
+            .get_mut(&undo.item)
+            .and_then(|logged| logged.tool.as_mut())
+            && Arc::ptr_eq(&saved.description, &undo.proposed)
+        {
+            saved.description = undo.prior;
+            saved.approval_seen = false;
+        }
+    }
+
+    pub(crate) fn approval_description(
+        &mut self,
+        wait: &SessionLogEventPayload,
+    ) -> Option<(SessionLogEventPayload, SessionLogEventContext, ApprovalUndo)> {
+        let SessionLogEventPayload::ApprovalWaitOpened {
+            turn_id: Some(turn),
+            item_id: Some(id),
+            ..
+        } = wait
+        else {
+            return None;
+        };
+        let item = self.items.values_mut().find(|logged| {
+            logged.state == LoggedState::Open
+                && logged.latest.turn.as_ref() == Some(turn)
+                && logged.context.agent_tool_call_id.as_deref() == Some(id.as_str())
+        })?;
+        let prior = item.tool.as_ref()?.description.clone();
+        let (payload, context) = item.description_change(Checkpoint::Approval)?;
+        let undo = ApprovalUndo {
+            item: item.latest.id.clone(),
+            prior,
+            proposed: item.tool.as_ref()?.description.clone(),
+        };
+        Some((payload, context, undo))
+    }
+
     /// The log's item retains its original place and first sight across view rebuilds.
     pub(super) fn saved_item(&self, id: &ItemId) -> Option<&Item> {
         self.items.get(id).map(|logged| &logged.latest)
@@ -202,6 +357,7 @@ impl BatchPlanner<'_> {
                 let lost = *outcome == TurnEndOutcome::Lost;
                 if let Some(logged) = self.record.items.get_mut(&id) {
                     logged.state = LoggedState::Finished;
+                    logged.tool = None;
                     logged.parts.clear();
                     let item = logged.latest.clone();
                     let close = if logged.completed || !lost {
@@ -285,8 +441,15 @@ impl BatchPlanner<'_> {
                 }
             }
             LoggedState::Open => {
-                let steps = tell_parts(&item, &mut logged.parts);
+                // Decide before advancing the live cursor. A joint input/output update
+                // publishes the new description before the first output byte.
+                let started = running(&item) && !running(&logged.latest);
                 logged.latest = item;
+                let update = logged.description_change(Checkpoint::Update { started });
+                let steps = tell_parts(&logged.latest, &mut logged.parts);
+                if let Some((payload, context)) = update {
+                    self.save(payload, context);
+                }
                 self.record_live(steps);
             }
         }
@@ -306,6 +469,7 @@ impl BatchPlanner<'_> {
             item.id.clone(),
             LoggedItem {
                 state: LoggedState::Open,
+                tool: SavedTool::initial(&item),
                 latest: item,
                 completed: false,
                 context,
@@ -324,6 +488,7 @@ impl BatchPlanner<'_> {
             item.id.clone(),
             LoggedItem {
                 state: LoggedState::Finished,
+                tool: None,
                 latest: item,
                 completed,
                 context,
@@ -349,6 +514,7 @@ impl BatchPlanner<'_> {
             return;
         }
         logged.state = LoggedState::Finished;
+        logged.tool = None;
         logged.parts.clear();
         let item = logged.latest.clone();
         let context = logged.context.clone();

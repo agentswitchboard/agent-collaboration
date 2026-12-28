@@ -176,6 +176,7 @@ async fn save_repair(
         context: SessionLogEventContext::default(),
     };
     let mut writer = MemberWriter {
+        codec: scope.codec,
         connection: &mut transaction,
         ids: scope.ids,
         at_ms,
@@ -318,6 +319,7 @@ async fn repair_history(
     .map_err(SessionLogStoreError::from_sqlx)?;
     let mut number = stored_count(newest, "newest_event_number")?;
     let mut writer = MemberWriter {
+        codec: scope.codec,
         connection: &mut transaction,
         ids: scope.ids,
         at_ms,

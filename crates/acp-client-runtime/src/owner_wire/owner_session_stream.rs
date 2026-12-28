@@ -602,6 +602,14 @@ fn project_update(
     let kind = raw_update
         .and_then(|raw| raw.get("sessionUpdate"))
         .and_then(serde_json::Value::as_str);
+    if kind == Some("usage_update") {
+        if let Err(crate::provider_item_projection::ItemProjectionError::SinkClosed) =
+            projection.observe_usage(params)
+        {
+            return Err(ExternalProviderRuntimeError::SinkClosed);
+        }
+        return Ok(None);
+    }
     if let Some(kind) = kind
         && !is_known_update_kind(kind)
     {
