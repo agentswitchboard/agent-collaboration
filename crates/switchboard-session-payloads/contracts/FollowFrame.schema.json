@@ -1194,6 +1194,62 @@
             "title"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The saved turn boundary. A normal end has no outcome field.",
+          "properties": {
+            "kind": {
+              "const": "turnChanged",
+              "type": "string"
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "$ref": "#/$defs/TurnState"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "turnId",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Re-read the authorized approvals list. A wait need not belong to a turn.",
+          "properties": {
+            "kind": {
+              "const": "approvalsChanged",
+              "type": "string"
+            },
+            "turnId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1760,6 +1816,20 @@
       "type": "string",
       "x-maxUtf8Bytes": 256
     },
+    "TurnOutcome": {
+      "enum": [
+        "lost"
+      ],
+      "type": "string"
+    },
+    "TurnState": {
+      "enum": [
+        "running",
+        "ended",
+        "interrupted"
+      ],
+      "type": "string"
+    },
     "UnavailableReason": {
       "description": "Why an authorized read cannot be answered now; the reader may retry later.",
       "oneOf": [
@@ -2084,6 +2154,16 @@
         "kind": {
           "const": "baseline",
           "type": "string"
+        },
+        "openTurnId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "ordinal": {
           "$ref": "#/$defs/FrameOrdinal"

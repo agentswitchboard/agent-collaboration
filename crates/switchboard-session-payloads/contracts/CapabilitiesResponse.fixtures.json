@@ -1,4 +1,4 @@
 {"examples":[
 {"name":"reader","value":{"agentProgram":"claude","attachments":{"maxBytes":10485760,"maxCount":32,"measured":false,"mediaTypes":[]},"can":{"attach":{"no":"notDriver"},"changeSettings":{"no":"notDriver"},"compact":{"no":"notDriver"},"findFiles":{"no":"notDriver"},"fork":{"no":"notDriver"}},"commands":[],"current":{"mode":"plan"},"models":[],"modes":[],"skills":[],"state":"notLoaded","workingDirectory":"/project"}},
 {"name":"nativeCodex","value":{"agentProgram":"codex","attachments":{"maxBytes":10485760,"maxCount":32,"measured":false,"mediaTypes":[]},"can":{"attach":{"no":"routerNotConnected"},"changeSettings":{"no":"routerNotConnected"},"compact":{"no":"routerNotConnected"},"findFiles":{"no":"routerNotConnected"},"fork":{"no":"routerNotConnected"}},"commands":[],"current":{},"models":[],"modes":[],"skills":[],"state":"notLoaded"}}
-],"revision":"session-read-contract-v1-r10"}
+],"revision":"session-read-contract-v1-r11"}

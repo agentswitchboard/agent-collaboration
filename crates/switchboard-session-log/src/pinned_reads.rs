@@ -3,7 +3,7 @@
 //! read here. The store's reads call these on its one connection.
 
 use sqlx::{Row, SqliteConnection};
-use switchboard_session_payloads::Item;
+use switchboard_session_payloads::{Item, TurnId};
 
 use crate::{
     SessionLogCodec, SessionLogHistoryId, SessionLogKey, SessionLogStoreError,
@@ -107,6 +107,38 @@ fn item_statement() -> String {
            AND events.event_number <= ? AND events.event_kind IN {ITEM_EVENT_KINDS} \
          ORDER BY events.event_number DESC LIMIT 1"
     )
+}
+
+// The last boundary at the cut describes the session's turn, even when no
+// item was opened or a later event has already closed the turn.
+const TURN_AT_CUT: &str = "SELECT format_version, encoding, event_kind, request_id, body
+    FROM session_events INDEXED BY session_events_by_turn_boundary
+    WHERE history_id = ? AND event_number <= ?
+      AND event_kind IN ('turnStarted', 'turnEnded', 'turnInterrupted')
+    ORDER BY event_number DESC LIMIT 1";
+
+pub(crate) async fn open_turn_as_of(
+    connection: &mut SqliteConnection,
+    codec: &SessionLogCodec,
+    history_id: &SessionLogHistoryId,
+    as_of: u64,
+) -> Result<Option<TurnId>, SessionLogStoreError> {
+    let row = sqlx::query(TURN_AT_CUT)
+        .bind(history_id.as_str())
+        .bind(stored_number(as_of))
+        .fetch_optional(connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+    let Some(row) = row else { return Ok(None) };
+    let record = codec
+        .decode(row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+        .map_err(SessionLogStoreError::Decode)?;
+    match record.payload {
+        crate::SessionLogEventPayload::TurnStarted { turn_id } => Ok(Some(turn_id)),
+        crate::SessionLogEventPayload::TurnEnded { .. }
+        | crate::SessionLogEventPayload::TurnInterrupted { .. } => Ok(None),
+        _ => Err(SessionLogStoreError::InvalidRow("turn boundary")),
+    }
 }
 
 /// Only versions saved by the requested event are visible, even with a later place bound.

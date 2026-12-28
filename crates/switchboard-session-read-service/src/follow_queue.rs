@@ -34,6 +34,7 @@ pub(crate) enum FrameBody {
     Baseline {
         history_id: HistoryId,
         as_of: u64,
+        open_turn_id: Option<switchboard_session_payloads::TurnId>,
         items: Vec<switchboard_session_payloads::Item>,
     },
     OpenText {

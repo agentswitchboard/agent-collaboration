@@ -172,12 +172,14 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
         pin_id: PIN_ID.parse().unwrap(),
         history_id: HISTORY_ID.parse().unwrap(),
         as_of: 41.into(),
+        open_turn_id: Some("turn-a".parse().unwrap()),
         items: vec![item()],
         older: PageEdge::More { from: 7.into() },
         newer: PageEdge::Exhausted,
         hit: None,
     };
     let around = PageBody {
+        open_turn_id: None,
         hit: Some(HitMatch::Changed),
         newer: PageEdge::More { from: 7.into() },
         ..page.clone()
@@ -275,6 +277,15 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
         "payload": {"kind": "item", "item": serde_json::from_str::<Value>(ITEM).unwrap()},
     }))
     .unwrap();
+    let event = |number, payload| FollowFrame::Event {
+        ordinal: ordinal(number - 41),
+        position: saved(number),
+        record: SessionEventRecord {
+            payload,
+            ..record.clone()
+        },
+    };
+    use switchboard_session_payloads::{SessionEventPayload, TurnState};
     let ended_success = FollowEnd::Ended {
         ending: AuthorizedSessionEnding::Success { address: address() },
         last_position: None,
@@ -330,8 +341,28 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
                     FollowFrame::Event {
                         ordinal: ordinal(1),
                         position: saved(42),
-                        record,
+                        record: record.clone(),
                     },
+                ),
+                (
+                    "approvals-changed",
+                    event(
+                        43,
+                        SessionEventPayload::ApprovalsChanged {
+                            turn_id: Some("turn-a".parse().unwrap()),
+                        },
+                    ),
+                ),
+                (
+                    "turn-ended",
+                    event(
+                        44,
+                        SessionEventPayload::TurnChanged {
+                            turn_id: "turn-a".parse().unwrap(),
+                            state: TurnState::Ended,
+                            outcome: None,
+                        },
+                    ),
                 ),
                 (
                     "baseline",
@@ -339,6 +370,7 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
                         ordinal: ordinal(1),
                         history_id: HISTORY_ID.parse().unwrap(),
                         as_of: 41.into(),
+                        open_turn_id: Some("turn-a".parse().unwrap()),
                         items: vec![item()],
                     },
                 ),

@@ -257,6 +257,19 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
     let head = store.head(&key).await.expect("head").expect("session");
     let history = head.history_id;
     let explain = |sql: &str| sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+    for (name, at) in [("newest page", 5_000_i64), ("middle baseline", 2_500)] {
+        let plan = explain(super::TURN_AT_CUT)
+            .bind(history.as_str())
+            .bind(at)
+            .fetch_all(store.connection.get().await.expect("writer connection"))
+            .await
+            .expect("turn plan");
+        eprintln!("turn at {name}");
+        check_plan(
+            &plan,
+            &["session_events_by_turn_boundary (history_id=? AND event_number"],
+        );
+    }
     let head_plan = explain(crate::session_log_store::HEAD_SQL)
         .bind(key.as_str())
         .fetch_all(store.connection.get().await.expect("writer connection"))
@@ -625,6 +638,19 @@ async fn measure_reads(
             assert_eq!(current.newest_event_number, as_of + added_after_pin);
             steps.swap(0, Ordering::Relaxed)
         };
+        if matches!(window, PlaceWindow::Older { before: None, .. }) {
+            assert!(
+                super::open_turn_as_of(
+                    store.connection.get().await.expect("connection"),
+                    &store.codec,
+                    &pin.history_id,
+                    pin.cut.event_number
+                )
+                .await
+                .expect("turn")
+                .is_none()
+            );
+        }
         let page = store
             .items_as_of(&pin.history_id, pin.cut, window)
             .await
@@ -702,3 +728,125 @@ mod follow_cost;
 
 #[path = "request_events_cost_test.rs"]
 mod request_events_cost;
+
+#[tokio::test]
+async fn turn_boundary_seeks_and_writes_are_bounded() {
+    use crate::{SessionLogEventPayload as E, TurnEndOutcome};
+    let mut samples = Vec::new();
+    for size in [100_u64, 5000] {
+        let (_folder, mut store, key) = store_with_session("turns").await;
+        let history = store
+            .head(&key)
+            .await
+            .expect("head")
+            .expect("session")
+            .history_id;
+        let mut events = Vec::new();
+        for i in 0..size / 2 {
+            let turn_id: switchboard_session_payloads::TurnId =
+                format!("turn-{i}").parse().expect("turn");
+            events.push(event(
+                &store,
+                E::TurnStarted {
+                    turn_id: turn_id.clone(),
+                },
+            ));
+            events.push(event(
+                &store,
+                E::TurnEnded {
+                    turn_id,
+                    outcome: TurnEndOutcome::Ended,
+                },
+            ));
+        }
+        crate::session_log_test_support::save_commands(&mut store, &key, events).await;
+        let steps = count_steps(&mut store).await;
+        let mut sample = Vec::new();
+        for at in [0, size / 2 + 1, size - 1, size] {
+            let turn = super::open_turn_as_of(
+                store.connection.get().await.expect("db"),
+                &store.codec,
+                &history,
+                at,
+            )
+            .await
+            .expect("turn");
+            sample.push(steps.swap(0, Ordering::Relaxed));
+            assert_eq!(
+                turn.map(|id| id.as_str().to_owned()),
+                (at % 2 == 1).then(|| format!("turn-{}", at / 2))
+            );
+        }
+        stop_counting(&mut store).await;
+        samples.push(sample);
+    }
+    eprintln!("turn lookup VM steps [miss, middle, late open, newest closed] 100/5000 {samples:?}");
+    for (small, large) in samples[0].iter().zip(&samples[1]) {
+        assert!(*small > 0 && *large > 0 && *large < 2 * small);
+    }
+
+    let mut writes = Vec::new();
+    for indexed in [false, true] {
+        let migrations = sqlx::migrate::Migrator::with_migrations(
+            crate::schema::MIGRATOR
+                .iter()
+                .filter(|m| indexed || m.version <= 20261226000003)
+                .cloned()
+                .collect(),
+        );
+        let folder = tempfile::tempdir().expect("directory");
+        let mut store = SessionLogStore::open_with_migrator(
+            &folder.path().join(crate::SESSION_LOG_FILE_NAME),
+            &migrations,
+        )
+        .await
+        .expect("open");
+        let key = SessionLogKey::new("write-cost");
+        store
+            .ensure_session(
+                &SessionLogSessionInput {
+                    session_key: key.clone(),
+                    agent_kind: None,
+                    agent_session_id: None,
+                },
+                AT_MS,
+            )
+            .await
+            .expect("session");
+        let turn_id: switchboard_session_payloads::TurnId = "turn-1".parse().expect("turn");
+        let mut counts = Vec::new();
+        for payload in [
+            E::TurnStarted {
+                turn_id: turn_id.clone(),
+            },
+            E::ItemFinished {
+                item: assistant_message("a", 1, "ok"),
+            },
+            E::TurnEnded {
+                turn_id,
+                outcome: TurnEndOutcome::Ended,
+            },
+        ] {
+            let before: i64 = sqlx::query_scalar("SELECT total_changes()")
+                .fetch_one(store.connection.get().await.expect("db"))
+                .await
+                .expect("before");
+            let steps = count_steps(&mut store).await;
+            commit(&mut store, &key, payload).await;
+            stop_counting(&mut store).await;
+            let after: i64 = sqlx::query_scalar("SELECT total_changes()")
+                .fetch_one(store.connection.get().await.expect("db"))
+                .await
+                .expect("after");
+            counts.push(after - before);
+            eprintln!(
+                "turn index={indexed} changed rows={} VM steps={}",
+                after - before,
+                steps.load(Ordering::Relaxed)
+            );
+        }
+        assert!(counts.iter().all(|n| *n > 0));
+        writes.push(counts);
+    }
+    assert_eq!(writes[0], writes[1]);
+}

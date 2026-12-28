@@ -551,6 +551,7 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
         .force_wait_open(input, wait(), RUN.to_owned())
         .await
         .expect("wait opened");
+    assert_wait_hint(&mut follow, opened + 1).await;
     assert_eq!(
         next_within_turns(&mut follow, PROMPT_TURNS).await,
         None,
@@ -560,6 +561,7 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
         .record_wait_closed(wait())
         .await
         .expect("wait closed");
+    assert_wait_hint(&mut follow, opened + 2).await;
     assert_eq!(
         next_within_turns(&mut follow, PROMPT_TURNS).await,
         None,
@@ -594,5 +596,23 @@ async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_ca
     assert_eq!(
         view.additions, 2,
         "one send at the deadline, one at the finish"
+    );
+}
+
+async fn assert_wait_hint(follow: &mut ReadFollow, position: u64) {
+    let FollowFrame::Event {
+        position: SessionPosition::SavedHistory { event, .. },
+        record,
+        ..
+    } = follow.next_frame().await.expect("saved wait change")
+    else {
+        panic!("expected wait change before text deadline")
+    };
+    assert_eq!(event.get(), position);
+    assert_eq!(
+        record.payload,
+        SessionEventPayload::ApprovalsChanged {
+            turn_id: Some("turn-1".parse().expect("turn")),
+        }
     );
 }

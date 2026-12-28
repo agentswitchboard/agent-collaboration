@@ -397,3 +397,101 @@ async fn a_store_filled_under_0_1_256_and_0_1_257_migrations_keeps_every_row_aft
     );
     reopened.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn open_turns_at_release_positions_survive_the_0_1_271_upgrade() {
+    use crate::{SessionLogReader, SessionLogSessionInput, TurnEndOutcome};
+    let folder = tempfile::tempdir().expect("log directory");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let release = Migrator::with_migrations(
+        super::MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 20261226000001)
+            .cloned()
+            .collect(),
+    );
+    assert_eq!(
+        release.iter().map(|m| m.version).collect::<Vec<_>>(),
+        [RELEASE_VERSIONS.as_slice(), &[20261226000001]].concat()
+    );
+    let mut store = SessionLogStore::open_with_migrator(&path, &release)
+        .await
+        .expect("release log");
+    let key = SessionLogKey::new("filled");
+    let head = store
+        .ensure_session(
+            &SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            },
+            AT_MS,
+        )
+        .await
+        .expect("session");
+    let first: switchboard_session_payloads::TurnId = "turn-1".parse().expect("first");
+    let second: switchboard_session_payloads::TurnId = "turn-2".parse().expect("second");
+    let item = assistant_message("answer", 1, "saved before upgrade");
+    let events = [
+        Payload::TurnStarted {
+            turn_id: first.clone(),
+        },
+        Payload::ItemFinished { item: item.clone() },
+        Payload::TurnEnded {
+            turn_id: first.clone(),
+            outcome: TurnEndOutcome::Ended,
+        },
+        Payload::TurnStarted {
+            turn_id: second.clone(),
+        },
+    ]
+    .into_iter()
+    .map(|p| event(&store, p))
+    .collect();
+    save_commands(&mut store, &key, events).await;
+    let before = store
+        .events_after(&head.history_id, 0, 5)
+        .await
+        .expect("before");
+    assert_eq!(before.len(), 4);
+    store.close().await.expect("close release");
+    let mut store = SessionLogStore::open(&path).await.expect("upgrade");
+    assert_eq!(
+        store
+            .events_after(&head.history_id, 0, 5)
+            .await
+            .expect("after"),
+        before
+    );
+    let reader = SessionLogReader::open(&store).await.expect("read pool");
+    for (event_number, expected) in [
+        (0, None),
+        (1, Some(&first)),
+        (2, Some(&first)),
+        (3, None),
+        (4, Some(&second)),
+    ] {
+        let (items, turn) = reader
+            .items_and_turn_as_of(
+                &head.history_id,
+                ItemCut {
+                    event_number,
+                    last_item_place: 1,
+                },
+                PlaceWindow::Older {
+                    before: None,
+                    limit: 10,
+                },
+            )
+            .await
+            .expect("cut");
+        assert_eq!(turn.as_ref(), expected);
+        if event_number < 2 {
+            assert!(items.is_empty());
+        } else {
+            assert!(matches!(items.as_slice(), [read] if read.item == item));
+        }
+    }
+    reader.close().await;
+    store.close().await.expect("close upgraded");
+}
