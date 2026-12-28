@@ -5,7 +5,7 @@ use super::{
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
-fn id(n: u32) -> String {
+pub(super) fn id(n: u32) -> String {
     format!("019f0000-0000-7000-8000-{n:012x}")
 }
 const SENDER: &str = "019f0000-0000-7000-8000-0000000000aa";
@@ -17,7 +17,7 @@ fn queued(order: u32) -> Value {
       "authority":{"personId":SENDER,"workspaces":[]}})
 }
 
-async fn history(
+pub(super) async fn history(
     db: &mut SqliteConnection,
     base: u32,
     name: &str,

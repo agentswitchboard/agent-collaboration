@@ -900,6 +900,7 @@ impl OwnerTransition {
         cause: RouteRetirement,
     ) -> OwnerResult {
         self.next.ports.unattributed_running = false;
+        self.own_turn_lost();
         self.retire_previous_prompts(generation);
         self.finish_retired_store_work(generation)?;
         self.retire_queued_settings(generation);

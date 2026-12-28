@@ -49,7 +49,10 @@ impl SessionOwnerState {
                     PendingInteractions::new(projection.pending.values().cloned().collect());
                 if let Some(pending) = pending {
                     SessionState::RequiresAction { pending }
-                } else if turn == SessionTurn::Idle && !self.ports.unattributed_running {
+                } else if turn == SessionTurn::Idle
+                    && !self.ports.unattributed_running
+                    && self.running_own_turn().is_none()
+                {
                     SessionState::Idle
                 } else {
                     SessionState::Running
@@ -69,6 +72,7 @@ impl SessionOwnerState {
 impl OwnerTransition {
     pub(super) fn shows_unattributed_running_event(&self) -> bool {
         self.next.published_turn() == SessionTurn::Idle
+            && self.next.running_own_turn().is_none()
             && self.next.ports.projection.pending.is_empty()
     }
 

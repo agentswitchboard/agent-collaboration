@@ -205,6 +205,12 @@ impl SessionCommandPort for HostSessionCommandPort {
                 .attach(command.target.clone())
                 .await
                 .map_err(|_| CommandFailure::SessionNotFound)?;
+            // The agent works by itself. Its turn takes no steer, so the message goes as a prompt.
+            if command.intent == SessionSteerIntent::Auto
+                && self.is_own_turn(&target, &command.expected_turn_id)
+            {
+                return Ok(SessionSteerOutcome::PromptRequired);
+            }
             let placement = self.sample_steer_target(&command, &target, &attachment)?;
             let actor = provider_actor(&command.actor)?;
             let operation = OperationId::generate();

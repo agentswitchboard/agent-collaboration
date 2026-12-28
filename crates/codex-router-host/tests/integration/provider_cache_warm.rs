@@ -109,6 +109,36 @@ async fn session_created_after_startup_arms_itself() {
     assert_eq!(recorded(receipt, "session/cancel"), 0, "no cancel");
 }
 
+/// T-0244: when Claude works by itself after a turn, the 55 minutes count from the end of that
+/// work. The timer that was armed at the end of the real turn sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agents_own_turn_moves_the_warm_prompt_to_its_own_end() {
+    // Arrange: a real turn ends, and thirty minutes later the agent works by itself for ten.
+    let host = CacheWarmHost::start(&["own-turns"]).await;
+    host.release("release");
+    let session = host.create().await;
+    let real = host.prompt(&session, "real work").await;
+    host.until_warm_timer_armed().await;
+    host.advance(minutes(30));
+    host.release("own-turn-1");
+    host.advance(minutes(10));
+
+    // Act: that work ends, and a timer is armed 55 minutes from this instant.
+    host.release("own-turn-end-1");
+    host.until_warm_timer_armed().await;
+    let before_the_step = warm_prompts(&host.receipt);
+    host.advance(FIFTY_FIVE_MINUTES);
+    host.until_warm_prompts_to(&session, 1).await;
+    let stopped = host.shutdown().await;
+
+    // Assert
+    stopped.assert_stopped();
+    assert_eq!(send_end(&real), SendEnd::Prompted, "{real:?}");
+    assert_eq!(before_the_step, 0, "nothing before the clock moves");
+    assert_eq!(warm_prompts(&stopped.receipt), 1, "one timer, not two");
+    assert_eq!(recorded(&stopped.receipt, "session/cancel"), 0, "no cancel");
+}
+
 /// Oracle: V29 — "a real message steered into a warm turn resets the 8-hour
 /// limit". The warm turn at 55 minutes is held while the owner's message is
 /// steered into it, and ends at 7h30. A warm prompt is then due at 8h25: past

@@ -4,6 +4,8 @@
 
 #[path = "helper_turn_ended_notices_observe.rs"]
 mod observe;
+#[path = "helper_own_turn_notice.rs"]
+mod own_turn;
 #[path = "helper_turn_ended_notices_support.rs"]
 mod support;
 

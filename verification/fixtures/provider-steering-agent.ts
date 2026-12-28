@@ -37,6 +37,12 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 //   first-effort-change-unconfirmed: sessions offer an effort setting; the
 //     first change to it is answered without any options, so nobody knows its
 //     effort, and later changes apply at once.
+//   own-turns: the agent also works by itself, as Claude does when a command it
+//     moved to the background ends. When <receipt>.own-turn-<n> exists it sends
+//     what is no work (a result of nothing, a plan, a title, commands, a late
+//     change of an old tool) and then "own answer <n>"; when
+//     <receipt>.own-turn-end-<n> exists it sends the result of that work. When
+//     <receipt>.own-turn-exit exists the agent's process ends.
 const sendRaceBehaviourNames = [
   "no-steering",
   "cursor-login",
@@ -50,6 +56,7 @@ const sendRaceBehaviourNames = [
   "replay-on-load",
   "resumes",
   "first-effort-change-unconfirmed",
+  "own-turns",
 ] as const;
 type SendRaceBehaviour = (typeof sendRaceBehaviourNames)[number];
 
@@ -99,6 +106,38 @@ function replayOldTurn(agent: AcpExchange, request: Record<string, unknown>): vo
   ])
     agent.update({ sessionUpdate, content: { type: "text", text } }, sessionId);
   agent.respond(request, {});
+}
+
+/** What claude-agent-acp sends with the result of work that no prompt asked for. */
+const ownWorkResult = {
+  sessionUpdate: "usage_update",
+  used: 1000,
+  size: 200000,
+  cost: { amount: 0.01, currency: "USD" },
+  _meta: { "_claude/origin": { kind: "task-notification" } },
+};
+
+/** own-turns: works by itself each time a test lets it. */
+async function workByItself(agent: AcpExchange, receiptPath: string): Promise<void> {
+  void fileAppears(`${receiptPath}.own-turn-exit`).then((): never => process.exit(1));
+  for (let turn = 1; ; turn += 1) {
+    await fileAppears(`${receiptPath}.own-turn-${turn}`);
+    agent.update(ownWorkResult);
+    agent.update({ sessionUpdate: "plan", entries: [] });
+    agent.update({ sessionUpdate: "session_info_update", title: "A title" });
+    agent.update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tool-of-an-older-turn",
+      status: "completed",
+    });
+    agent.update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `own answer ${turn}` },
+    });
+    await fileAppears(`${receiptPath}.own-turn-end-${turn}`);
+    agent.update(ownWorkResult);
+  }
 }
 
 /** Answers a load or a resume as the behaviours say. */
@@ -173,6 +212,7 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
     writeReceipt(receiptPath, frames);
   });
   await initializeSendRace(agent, behaviours);
+  if (behaviours.has("own-turns")) void workByItself(agent, receiptPath);
   const offersEffort =
     behaviours.has("hold-effort-change") || behaviours.has("first-effort-change-unconfirmed");
   let sessions = 0;
