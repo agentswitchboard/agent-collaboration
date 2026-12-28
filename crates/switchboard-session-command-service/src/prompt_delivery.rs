@@ -8,7 +8,7 @@ use switchboard_session_log::{
     QueuePauseReason, SessionLogEventPayload, SessionLogKey,
 };
 use switchboard_session_payloads::{
-    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, UserBody,
+    CommandRefusalCode, FirstSeenAtMs, Item, ItemBody, ItemId, UserBody, WaitingReason,
 };
 use switchboard_session_read_service::WaitingPermission;
 
@@ -22,6 +22,61 @@ use crate::command_values::{
 };
 use crate::content_digest::sha256_hex;
 
+enum BodyReadFailure {
+    Unavailable,
+    Damaged,
+}
+
+enum UnsentWait {
+    Hold(WaitingReason),
+    Return(Option<QueuePauseReason>),
+}
+
+fn waiting_refusal(code: CommandRefusalCode, repeated: bool) -> UnsentWait {
+    use CommandRefusalCode as Code;
+    use UnsentWait::{Hold, Return};
+    match code {
+        Code::TurnRunning | Code::SessionStateChanged | Code::RecordingBehind if !repeated => {
+            Return(None)
+        }
+        Code::SessionArchived | Code::SessionEnded => Return(None),
+        Code::SessionClosed => Return(Some(QueuePauseReason::SessionClosed)),
+        Code::TurnRunning
+        | Code::SessionStateChanged
+        | Code::RecordingBehind
+        | Code::HistoryNotRestored => Return(Some(QueuePauseReason::AgentUnavailable)),
+        Code::PermissionWithdrawn => Hold(WaitingReason::SenderMayNotDrive),
+        Code::BodyHashMismatch => Hold(WaitingReason::TextDamaged),
+        Code::ContentUnsupported => Hold(WaitingReason::ContentUnsupported),
+        Code::RequestIdConflict
+        | Code::RequestRetired
+        | Code::RequestExpired
+        | Code::OutOfOrder
+        | Code::StateExpired
+        | Code::NoRunningTurn
+        | Code::TurnEnded
+        | Code::SteerUnsupported
+        | Code::QueueFull
+        | Code::VersionMismatch
+        | Code::TurnAlreadyEnded
+        | Code::StopNotSettled
+        | Code::ForkUnsupported
+        | Code::CompactUnsupported
+        | Code::ForkUnavailable
+        | Code::ForkRefused
+        | Code::RewindUnsupported
+        | Code::EmptyTitle
+        | Code::AgentRenameUnsupported
+        | Code::PromptTooLarge
+        | Code::StageRetired
+        | Code::StageMismatch
+        | Code::UnknownEntry => {
+            tracing::warn!(?code, "unexpected refusal while starting a waiting prompt");
+            Return(Some(QueuePauseReason::AgentUnavailable))
+        }
+    }
+}
+
 impl CommandCore {
     pub(crate) async fn deliver(&self, delivery: Delivery<'_>) -> Delivered {
         let request_id = delivery.request_id.as_str();
@@ -34,10 +89,20 @@ impl CommandCore {
         let text = match self.whole_text(&delivery.log_key, &delivery.prompt).await {
             Ok(text) => text,
             // The queue owns the only copy. Retry a failed read before claiming it.
-            Err(reason @ CommandRefusalCode::RecordingBehind) if !immediate => {
-                return Delivered::Answered(unrecorded(reason));
+            Err(BodyReadFailure::Unavailable) if !immediate => {
+                return Delivered::TextUnreadable;
             }
-            Err(reason) => {
+            Err(BodyReadFailure::Damaged) if !immediate => {
+                return Delivered::Hold {
+                    reason: WaitingReason::TextDamaged,
+                    hand_back: None,
+                };
+            }
+            Err(failure) => {
+                let reason = match failure {
+                    BodyReadFailure::Unavailable => CommandRefusalCode::RecordingBehind,
+                    BodyReadFailure::Damaged => CommandRefusalCode::BodyHashMismatch,
+                };
                 let mut events = Vec::new();
                 if let DeliveryOrigin::Immediate(receipt, _) = delivery.origin {
                     events.push(command(CommandEvent::Received {
@@ -156,27 +221,36 @@ impl CommandCore {
                 .await
         };
         self.step(CommandStep::AgentAnswered);
-        if let PlacementOutcome::NotNow(reason) = outcome
-            && let DeliveryOrigin::Waiting {
-                order,
-                version,
-                retrying,
-                ..
-            } = delivery.origin
+        if let DeliveryOrigin::Waiting {
+            order,
+            version,
+            retried,
+            ..
+        } = delivery.origin
         {
-            let pause = if !retrying
-                && matches!(
-                    reason,
-                    CommandRefusalCode::TurnRunning | CommandRefusalCode::RecordingBehind
-                ) {
-                None
-            } else {
-                Some(QueuePauseReason::AgentUnavailable)
+            let unsent = match &outcome {
+                PlacementOutcome::AgentSignInRequired => Some((
+                    CommandRefusalCode::PermissionWithdrawn,
+                    UnsentWait::Return(Some(QueuePauseReason::AgentUnavailable)),
+                )),
+                PlacementOutcome::Refused(code) | PlacementOutcome::NotNow(code) => {
+                    Some((*code, waiting_refusal(*code, retried.contains(code))))
+                }
+                PlacementOutcome::Lost | PlacementOutcome::Placed(_) => None,
             };
-            return self
-                .hand_back(&delivery, order, version, reason, pause)
-                .await;
+            if let Some((code, wait)) = unsent {
+                return match wait {
+                    UnsentWait::Return(pause) => {
+                        self.hand_back(&delivery, order, version, code, pause).await
+                    }
+                    UnsentWait::Hold(reason) => Delivered::Hold {
+                        reason,
+                        hand_back: Some(code),
+                    },
+                };
+            }
         }
+        // The immediate command contract predates provider-specific sign-in failures.
         Delivered::Answered(match outcome {
             PlacementOutcome::Placed(placed) => {
                 let steered = steered_into(&delivery.prompt.verb, &placed.turn_id);
@@ -188,26 +262,38 @@ impl CommandCore {
                     .into_steer_if(steered)
             }
             PlacementOutcome::NotNow(reason) | PlacementOutcome::Refused(reason) => {
-                let saved = self
-                    .save(
-                        &delivery.log_key,
-                        request_id,
-                        vec![command(CommandEvent::Ended {
-                            outcome: CommandEndOutcome::FailedBeforeEffect { reason },
-                        })],
-                    )
-                    .await;
-                CommandEnding::Refused {
-                    reason,
-                    next: next_move(reason),
-                    event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
-                    expected_sequence: None,
-                }
+                self.refused_placement(&delivery, reason).await
+            }
+            PlacementOutcome::AgentSignInRequired => {
+                self.refused_placement(&delivery, CommandRefusalCode::PermissionWithdrawn)
+                    .await
             }
             PlacementOutcome::Lost => CommandEnding::MayHaveHappened {
                 event_number: claim_number,
             },
         })
+    }
+
+    async fn refused_placement(
+        &self,
+        delivery: &Delivery<'_>,
+        reason: CommandRefusalCode,
+    ) -> CommandEnding {
+        let saved = self
+            .save(
+                &delivery.log_key,
+                &delivery.request_id,
+                vec![command(CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                })],
+            )
+            .await;
+        CommandEnding::Refused {
+            reason,
+            next: next_move(reason),
+            event_number: saved.ok().and_then(|numbers| numbers.last().copied()),
+            expected_sequence: None,
+        }
     }
 
     async fn hand_back(
@@ -230,14 +316,17 @@ impl CommandCore {
             if entry_version == u32::MAX {
                 return Delivered::Answered(unrecorded(CommandRefusalCode::RecordingBehind));
             }
-            events.push(command(CommandEvent::QueuePaused { reason }));
+            events.push(command(CommandEvent::QueuePaused {
+                reason,
+                waiting_reason: reason.waiting_reason(),
+            }));
         }
         if self
-            .save(&delivery.log_key, &delivery.request_id, events)
+            .save(&delivery.log_key, &delivery.request_id, events.clone())
             .await
             .is_err()
         {
-            return Delivered::Answered(unrecorded(reason));
+            return Delivered::HandBackOwed(events);
         }
         self.step(CommandStep::QueueChangeFlushed);
         Delivered::HandedBack {
@@ -319,8 +408,7 @@ impl CommandCore {
         })
     }
 
-    /// Before the claim an authority pause is owed. After it the claim and
-    /// the queue must go back to waiting in the same save.
+    /// A claim and any required confirmation pause go back in the same save.
     async fn stop_unless_effect_allowed(
         &self,
         delivery: &Delivery<'_>,
@@ -337,12 +425,18 @@ impl CommandCore {
                 let retry_after = match permission {
                     WaitingPermission::Deliver => return None,
                     WaitingPermission::Unknown { ready_count } => Some(ready_count),
-                    WaitingPermission::Changed | WaitingPermission::Withdrawn => None,
+                    WaitingPermission::Changed => None,
+                    WaitingPermission::Withdrawn => {
+                        return Some(Delivered::Hold {
+                            reason: WaitingReason::SenderMayNotDrive,
+                            hand_back: claimed.then_some(CommandRefusalCode::PermissionWithdrawn),
+                        });
+                    }
                 };
                 tracing::warn!(
                     ?permission,
                     claimed,
-                    "waiting prompt paused by authority check"
+                    "waiting prompt blocked by authority check"
                 );
                 if claimed {
                     let result = self
@@ -351,7 +445,9 @@ impl CommandCore {
                             order,
                             version,
                             CommandRefusalCode::SessionStateChanged,
-                            Some(QueuePauseReason::AuthorityUnavailable),
+                            retry_after
+                                .is_none()
+                                .then_some(QueuePauseReason::ConfirmationNeeded),
                         )
                         .await;
                     if !matches!(result, Delivered::HandedBack { .. }) {
@@ -400,7 +496,7 @@ impl CommandCore {
         &self,
         log_key: &SessionLogKey,
         prompt: &AdmittedPrompt,
-    ) -> Result<String, CommandRefusalCode> {
+    ) -> Result<String, BodyReadFailure> {
         let mut text = String::new();
         for part in &prompt.parts {
             match part {
@@ -410,12 +506,12 @@ impl CommandCore {
                         .writer
                         .read_body_blob(log_key, &body_ref.blob_id, 0, None)
                         .await
-                        .map_err(|_| CommandRefusalCode::RecordingBehind)?;
+                        .map_err(|_| BodyReadFailure::Unavailable)?;
                     let BodyBlobRead::Bytes { bytes, .. } = read else {
-                        return Err(CommandRefusalCode::BodyHashMismatch);
+                        return Err(BodyReadFailure::Damaged);
                     };
                     if sha256_hex(&bytes) != body_ref.sha256_hex {
-                        return Err(CommandRefusalCode::BodyHashMismatch);
+                        return Err(BodyReadFailure::Damaged);
                     }
                     text.push_str(&String::from_utf8_lossy(&bytes));
                 }

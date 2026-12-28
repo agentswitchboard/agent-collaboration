@@ -28,7 +28,7 @@ async fn waits(
             WaitingApprovalsRequest {
                 address: session.address.clone(),
                 pin_id,
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

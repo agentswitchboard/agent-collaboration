@@ -18,12 +18,48 @@ use switchboard_session_store_contracts::{
 };
 use tokio_util::task::TaskTracker;
 
+pub type SavedProviderClose =
+    dyn Fn(SessionRef) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync;
+
 #[derive(Clone, Copy)]
 pub enum SavedSessionChange {
     Close,
     Reopen,
 }
 impl SavedSessionChange {
+    /// Both callers run this entire sequence in a tracked task. Losing the
+    /// caller cannot interrupt the local mirror after Central has accepted.
+    pub async fn save_and_publish<SaveError>(
+        self,
+        target: &SessionRef,
+        save: impl Future<Output = Result<(), SaveError>>,
+        release_codex: impl FnOnce(&SessionRef),
+        close_provider: Option<&SavedProviderClose>,
+        hub: Option<&switchboard_session_events::ProviderSessionEventHub>,
+    ) -> Result<(), SaveError> {
+        use session_event_model::SessionState;
+        save.await?;
+        let state = match self {
+            Self::Close => {
+                release_codex(target);
+                // A worker could have loaded during the save. The reconciliation
+                // callback rechecks the binding and owns publication after release.
+                if let Some(close) = close_provider {
+                    close(target.clone()).await;
+                    return Ok(());
+                }
+                SessionState::Closed
+            }
+            Self::Reopen => SessionState::Unloaded,
+        };
+        if let Some(hub) = hub
+            && let Err(error) = hub.publish_saved_state(target, state).await
+        {
+            tracing::warn!(?error, "saved session state publication failed");
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn kind(self) -> ProviderOperationKind {
         match self {
@@ -53,6 +89,7 @@ pub trait SavedSessionControlPort: Send + Sync {
 #[derive(Clone)]
 pub struct SavedSessionControl {
     pub port: Arc<dyn SavedSessionControlPort>,
+    pub close_provider: Option<Arc<SavedProviderClose>>,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
     pub tasks: TaskTracker,
     pub hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
@@ -273,25 +310,17 @@ impl ConversationOperations {
                         ));
                     }
                 }
-                let result = control
-                    .port
-                    .change(change, pending.clone(), target.clone(), requested_by)
+                let result = change
+                    .save_and_publish(
+                        &target,
+                        control
+                            .port
+                            .change(change, pending.clone(), target.clone(), requested_by),
+                        |target| control.port.release(target),
+                        control.close_provider.as_deref(),
+                        control.hub.as_deref(),
+                    )
                     .await;
-                if result.is_ok() {
-                    use session_event_model::SessionState;
-                    let state = match change {
-                        SavedSessionChange::Close => {
-                            control.port.release(&target);
-                            SessionState::Closed
-                        }
-                        SavedSessionChange::Reopen => SessionState::Unloaded,
-                    };
-                    if let Some(hub) = &control.hub
-                        && let Err(error) = hub.publish_saved_state(&target, state).await
-                    {
-                        tracing::warn!(?error, "saved session state publication failed");
-                    }
-                }
                 let (effect, reconciliation) = match &result {
                     Ok(()) => (
                         ProviderOperationEffect::Applied,

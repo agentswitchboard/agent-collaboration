@@ -129,7 +129,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         }
         let (reply, result) = tokio::sync::oneshot::channel();
         self.commands
-            .send(ProviderCommand { cwd, reply })
+            .send(ProviderCommand::List { cwd, reply })
             .await
             .map_err(|_| self.retired_operation_error())?;
         result.await.map_err(|_| self.retired_operation_error())?

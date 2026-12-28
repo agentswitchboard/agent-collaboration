@@ -6,6 +6,8 @@
 
 mod approval_view;
 mod body_blobs;
+#[cfg(test)]
+mod command_cost_test;
 mod command_events;
 mod command_projection;
 mod command_store;

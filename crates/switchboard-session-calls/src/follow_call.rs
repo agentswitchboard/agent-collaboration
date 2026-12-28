@@ -85,6 +85,8 @@ wire_enum! {
             from_byte: u32,
             text: String,
         },
+        /// Re-read the waiting list. This live hint never advances the saved position.
+        WaitingListChanged { ordinal: FrameOrdinal },
         /// The stream's last frame.
         End { ordinal: FrameOrdinal, end: FollowEnd },
     }

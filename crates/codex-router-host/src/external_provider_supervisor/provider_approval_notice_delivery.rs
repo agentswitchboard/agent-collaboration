@@ -109,6 +109,9 @@ pub trait NoticeDeliveryPauses: Send + Sync {
         settlement: DrainSettlement,
     ) -> BoxFuture<'static, ()>;
 
+    /// The batch is retained and the wake has chosen a retry.
+    fn wake_retry_scheduled(&self, _session: &CentralSessionId) {}
+
     /// Before a sleeping parent's wake runs load attempt `attempt`.
     fn before_wake_load(
         &self,

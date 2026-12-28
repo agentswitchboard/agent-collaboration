@@ -258,6 +258,7 @@ impl SessionEventHub for ScriptedProviderBackend {
                 sequence: 1,
                 event: SessionEvent::CapabilitiesChanged {
                     capabilities: CapabilityReport {
+                        fork: false,
                         load: true,
                         resume: true,
                         steer: true,

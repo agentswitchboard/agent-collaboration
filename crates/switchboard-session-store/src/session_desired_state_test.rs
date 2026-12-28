@@ -20,6 +20,10 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
             "provider_session_target_id",
         ),
         (
+            include_str!("queries/session_state_for_target.sql"),
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
             include_str!("queries/read_desired_state_for_update.sql"),
             "sqlite_autoindex_provider_session_records_1",
         ),
@@ -61,7 +65,7 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     }
 }
 
-async fn measure_provider_work(count: i64) -> [usize; 8] {
+async fn measure_provider_work(count: i64) -> [usize; 10] {
     let temp = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
         .await
@@ -165,6 +169,11 @@ async fn measure_provider_work(count: i64) -> [usize; 8] {
         Some(closed)
     );
     let lookup = measured();
+    assert_eq!(
+        store.session_state_for_target(&target).await.unwrap(),
+        Some((closed, 1))
+    );
+    let exact = measured();
     let absent = "unknown-target".parse().unwrap();
     assert_eq!(
         store.session_desired_state_by_id(&absent).await.unwrap(),
@@ -173,6 +182,11 @@ async fn measure_provider_work(count: i64) -> [usize; 8] {
     let miss = measured();
     let mut unknown = target.clone();
     unknown.session_id = "unknown-target".to_owned().try_into().unwrap();
+    assert_eq!(
+        store.session_state_for_target(&unknown).await.unwrap(),
+        None
+    );
+    let exact_miss = measured();
     assert!(
         !store
             .set_session_desired_state(&unknown, closed, 12)
@@ -201,10 +215,10 @@ async fn measure_provider_work(count: i64) -> [usize; 8] {
         .unwrap()
         .remove_progress_handler();
     let results = [
-        unsettled, list, close, lookup, miss, close_miss, catch_up, reopen,
+        unsettled, list, close, lookup, exact, miss, exact_miss, close_miss, catch_up, reopen,
     ];
     eprintln!(
-        "provider rows={count} steps [unsettled,list,close,lookup,miss,close_miss,catch_up,reopen] = {results:?}"
+        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen] = {results:?}"
     );
     results
 }

@@ -314,7 +314,7 @@ async fn v34_host_draft_kill_child() {
         },
         start: FollowStart::BaselineAsOf { as_of: None },
         max_bytes: (1_u32 << 20).try_into().expect("limit"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow");
     submit_prompt(
@@ -548,7 +548,7 @@ async fn kill_and_restart(extra: bool) {
         selector: PageSelector::Newest,
         limit: 64.try_into().expect("limit"),
         max_bytes: (512_u32 * 1024).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request");
     let answer = stack

@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.1.274
+## 0.1.278
 
 **Helpers**
 
@@ -11,6 +11,27 @@
 - A Codex helper is reported for prompts and schedules of the Router, not for turns that a message started, and not after a crash of the Router. (#747)
 
 **Only for the Macs.** Nothing changes at Central. At its first start the Mac's store of outgoing messages gets one new column; what is in it stays. After that an older Router no longer starts on this store, so if you want a way back, stop the Router first and copy its databases, together with any `-wal` and `-shm` files. The order of installation of 0.1.259 still holds.
+
+## 0.1.272
+
+**Waiting prompts**
+
+- A prompt that waits says why it has not been sent, and it stays in the list until a person sends, takes back or deletes it. Before, one that could not be sent was dropped with its text. (#726)
+- After a stop, a close or a restart of the Router, waiting prompts are held with the reason and go on when a person resumes them.
+- When it is not known whether a prompt was sent, it says so and is never sent a second time by itself.
+
+**Stored data** gets a new column when the Router starts; nothing is removed.
+
+## 0.1.271
+
+**Sessions**
+
+- The terminal client can now copy, compact, close, reopen and archive a session through the same call that sends a prompt. (#669)
+- A copy also works from a closed and from an archived session. The original is neither loaded nor changed.
+- A closed or archived session stays that way after a restart of the Router. An archived one can still be read and copied; everything else is refused with the reason.
+- After a reopen nothing starts by itself: prompts that waited go on when a person resumes them.
+
+**Stored data** gets new columns when the Router starts; nothing is removed.
 
 ## 0.1.270
 

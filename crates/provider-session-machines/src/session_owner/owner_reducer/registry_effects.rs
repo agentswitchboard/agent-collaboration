@@ -244,6 +244,23 @@ impl OwnerTransition {
         Ok(())
     }
 
+    pub(super) fn session_settled(&mut self, run: SessionGeneration) -> OwnerResult {
+        match self.next.lifecycle() {
+            SessionLifecycle::Live { generation } if generation == run => {
+                self.run_lost(run, RouteRetirement::RunLost)
+            }
+            SessionLifecycle::Loading { generation, .. } if generation == run => {
+                let pending = self.next.restore.ok_or(OwnerRejection::IgnoredLate)?;
+                self.fail_loading(
+                    pending.run(),
+                    super::super::RestoreFailureStage::Closed,
+                    pending.remote(),
+                )
+            }
+            _ => Err(OwnerRejection::IgnoredLate),
+        }
+    }
+
     pub(super) fn run_lost(
         &mut self,
         generation: SessionGeneration,

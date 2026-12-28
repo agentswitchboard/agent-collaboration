@@ -92,7 +92,7 @@ async fn a_withdrawn_sender_gets_the_generic_refusal_for_anything_new_and_nothin
 }
 
 #[tokio::test]
-async fn a_queued_prompt_pauses_when_the_authority_cannot_be_asked() {
+async fn a_queued_prompt_waits_when_the_authority_cannot_be_asked() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig.add_session("unreachable", Some(&shared)).await;
@@ -113,7 +113,7 @@ async fn a_queued_prompt_pauses_when_the_authority_cannot_be_asked() {
     assert_eq!(waiting.len(), 1);
     assert_eq!(
         waiting.first().map(|entry| entry.state),
-        Some(WaitingState::Paused)
+        Some(WaitingState::Queued)
     );
     assert_eq!(waiting, rig.rebuilt(&session).await);
     let receipt = rig
@@ -124,6 +124,6 @@ async fn a_queued_prompt_pauses_when_the_authority_cannot_be_asked() {
         .expect("on record");
     assert_eq!(
         RequestStanding::from_receipt(receipt.state),
-        RequestStanding::Paused
+        RequestStanding::Queued
     );
 }
