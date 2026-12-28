@@ -63,6 +63,7 @@ fn item(seed: u16, body: &str, flush_at: i64) -> NewOutboxItem {
         caller: caller(1),
         payload: thread_post(&request, body),
         flush_at_ms: flush_at,
+        notify_sender: true,
     }
 }
 
@@ -129,6 +130,7 @@ async fn a_write_moves_in_outbox_sent_accepted_and_survives_a_reopen() {
             caller: write.caller.clone(),
             payload: write.payload.clone(),
             sent_at: chrono::DateTime::from_timestamp_millis(MARK - 20_000).unwrap(),
+            notify_sender: true,
         }]
     );
     assert_eq!(after_send, OutboxRequestStatus::Sent);

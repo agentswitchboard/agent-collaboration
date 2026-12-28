@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { pbkdf2 } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { AcpExchange } from "../../../../verification/fixtures/acp-exchange.ts";
@@ -40,6 +40,7 @@ await agent.initialize("behavior-fixture", {
   agentCapabilities: {
     loadSession: true,
     ...(lifecycleProfile ? { sessionCapabilities: { resume: {}, close: {} } } : {}),
+    ...(process.env.BEHAVIOR_MCP_HTTP === "1" ? { mcpCapabilities: { http: true } } : {}),
     ...(dailyCommands
       ? {
           mcpCapabilities: { http: true },
@@ -100,7 +101,24 @@ interface KnownFixtureSession {
   phase: "open" | "closed";
   readonly history: RecordedMessage[];
 }
+const persistSessions = process.env.BEHAVIOR_PERSIST_SESSIONS === "1";
+const persistedSessionsPath = `${receipt}.sessions.json`;
 const knownSessions = new Map<string, KnownFixtureSession>();
+if (persistSessions && existsSync(persistedSessionsPath)) {
+  const saved = JSON.parse(readFileSync(persistedSessionsPath, "utf8")) as {
+    sequence: number;
+    sessions: Record<string, KnownFixtureSession>;
+  };
+  sequence = saved.sequence;
+  for (const [id, entry] of Object.entries(saved.sessions)) knownSessions.set(id, entry);
+}
+function saveKnownSessions(): void {
+  if (!persistSessions) return;
+  writeFileSync(
+    persistedSessionsPath,
+    JSON.stringify({ sequence, sessions: Object.fromEntries(knownSessions) }),
+  );
+}
 function publishOffers(sessionId: string): void {
   publishUpdate(
     {
@@ -138,6 +156,7 @@ function publishUpdate(update: Readonly<Record<string, unknown>>, sessionId: str
     const session = knownSessions.get(sessionId);
     if (session === undefined) throw new Error("observed message has no known Session");
     session.history.push({ sessionUpdate, content: update.content });
+    saveKnownSessions();
   }
   agent.update(update, sessionId);
 }
@@ -328,6 +347,7 @@ for (;;) {
       }
       if (request.method === "session/close") {
         session.phase = "closed";
+        saveKnownSessions();
         agent.respond(request, {});
       }
       continue;
@@ -344,6 +364,7 @@ for (;;) {
         continue;
       }
       session.phase = "open";
+      saveKnownSessions();
       // Replay only this Session's actual messages; replay itself is not new history.
       if (request.method === "session/load") replayRecordedMessages(session, sessionId);
       if (clientOffers) publishOffers(sessionId);
@@ -445,7 +466,10 @@ for (;;) {
     }
     sequence += 1;
     const sessionId = `session-${sequence}`;
-    if (cwd !== undefined) knownSessions.set(sessionId, { cwd, phase: "open", history: [] });
+    if (cwd !== undefined) {
+      knownSessions.set(sessionId, { cwd, phase: "open", history: [] });
+      saveKnownSessions();
+    }
     savePrimaryEnterState();
     agent.respond(request, {
       sessionId,

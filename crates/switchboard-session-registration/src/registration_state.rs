@@ -226,6 +226,15 @@ impl StartupReadCustody {
             ReadScope::Loaded { waiting } if !waiting.contains(target))
     }
 
+    pub(super) fn is_session_waiting(&self, session_id: &str) -> bool {
+        match &self.0.read().unwrap_or_else(PoisonError::into_inner).scope {
+            ReadScope::Pending { .. } => true,
+            ReadScope::Loaded { waiting } => waiting
+                .iter()
+                .any(|target| String::from(target.session_id.clone()) == session_id),
+        }
+    }
+
     pub(super) fn checked(&self, target: &SessionRef) {
         let mut inner = self.0.write().unwrap_or_else(PoisonError::into_inner);
         if let ReadScope::Loaded { waiting } = &mut inner.scope

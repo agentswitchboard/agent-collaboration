@@ -6,6 +6,7 @@ use crate::{
     external_provider_supervisor::PromptBusyPolicy, session_owner_calls::InputAcceptance,
 };
 use collaboration_protocol::{OperationId, SessionRef};
+use collaboration_runtime::helper_turn_notifier::HelperTurnNotifier;
 use collaboration_runtime::provider_cache_warm::{
     WARM_PROMPT_TEXT, WarmModelFence, WarmPromptFuture, WarmPromptRefused, WarmPromptSubmitter,
     WarmRun,
@@ -32,6 +33,7 @@ pub trait WarmAccountPinGate: Send + Sync {
 /// cycle and would keep the store owned after Host shutdown.
 pub(crate) struct SupervisorWarmPromptSubmitter {
     gate: Option<WarmGateSlot>,
+    helper_turn_notifier: Option<HelperTurnNotifier>,
     supervisor: Weak<ExternalProviderSupervisor>,
     store: Weak<Mutex<ProviderOperationStore>>,
 }
@@ -42,12 +44,21 @@ impl SupervisorWarmPromptSubmitter {
         self
     }
 
+    pub(crate) fn with_helper_turn_notifier(
+        mut self,
+        notifier: Option<HelperTurnNotifier>,
+    ) -> Self {
+        self.helper_turn_notifier = notifier;
+        self
+    }
+
     pub(crate) fn new(
         supervisor: Arc<ExternalProviderSupervisor>,
         store: Arc<Mutex<ProviderOperationStore>>,
     ) -> Self {
         Self {
             gate: None,
+            helper_turn_notifier: None,
             supervisor: Arc::downgrade(&supervisor),
             store: Arc::downgrade(&store),
         }
@@ -99,6 +110,7 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
             };
             let content = session_event_model::PromptContent::text(WARM_PROMPT_TEXT.to_owned())
                 .map_err(|_| WarmPromptRefused)?;
+            let quiet_input_id = input_id.clone();
             let request = ProviderPromptContentsRequest {
                 operation_id: OperationId::generate(),
                 input_id,
@@ -113,12 +125,21 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
             if fence.is_cancelled() {
                 return Err(WarmPromptRefused);
             }
+            if let Some(notifier) = &self.helper_turn_notifier {
+                notifier.register_quiet_input(quiet_input_id.clone());
+            }
             match supervisor
                 .submit_warm_owner_prompt(request, run, fence, model)
                 .await
             {
                 Ok(InputAcceptance::Started) => Ok(()),
-                _ => Err(WarmPromptRefused),
+                Ok(InputAcceptance::Unknown) => Err(WarmPromptRefused),
+                _ => {
+                    if let Some(notifier) = &self.helper_turn_notifier {
+                        notifier.forget_quiet_input(quiet_input_id);
+                    }
+                    Err(WarmPromptRefused)
+                }
             }
         })
     }

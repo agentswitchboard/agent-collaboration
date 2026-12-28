@@ -82,7 +82,7 @@ impl OwnerTransition {
                 SentOutcome::Applied,
                 Some(TurnOutcome::Ended {
                     stop_reason: session_event_model::StopReason::Unknown(
-                        "provider_started_next_turn".to_owned(),
+                        session_event_model::StopReason::PROVIDER_STARTED_NEXT_TURN.to_owned(),
                     ),
                     local_cause: None,
                 }),

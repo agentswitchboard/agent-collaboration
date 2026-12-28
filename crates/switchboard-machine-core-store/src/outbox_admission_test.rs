@@ -131,6 +131,7 @@ async fn incompatible_results_and_authority_loss_leave_the_claim_recoverable() {
             .unwrap(),
         },
         flush_at_ms: MARK,
+        notify_sender: true,
     };
     let mut outbox = MacOutbox::new(&mut database);
     outbox.insert(&write, MARK - 1000).await.unwrap();

@@ -221,6 +221,7 @@ impl MacOutbox<'_> {
                 target: content.target,
                 deadline_ms: row.deadline_ms,
                 payload: write,
+                notify_sender: row.notify_sender,
             });
         }
         claims.sort_unstable_by(|first, second| first.key.request_id.cmp(&second.key.request_id));

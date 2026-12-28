@@ -422,6 +422,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
         proof_provider: Arc::new(ScriptedProof::None),
         directory: unrestricted_directory(),
         clock: clock.clone(),
+        helper_turn_notifier: None,
     };
     let notice_port = push.notice_port(&machine);
     let wake_port = push.wake_port(&machine);

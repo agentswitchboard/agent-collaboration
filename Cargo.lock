@@ -2280,6 +2280,7 @@ dependencies = [
  "serde",
  "serde_json",
  "session-event-model",
+ "sha2 0.10.9",
  "sqlite-storage-maintenance",
  "switchboard-session-events",
  "switchboard-session-store",
@@ -7171,6 +7172,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "workspace-ids",
 ]

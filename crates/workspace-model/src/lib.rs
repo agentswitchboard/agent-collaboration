@@ -39,6 +39,6 @@ pub use workspace_ids::{
     ActorIdentityId, ApprovalRequestId, AreaId, BacklogItemId, BotSessionId, ChangeId,
     DeliverableId, DeliverableRoleId, DependencyId, InitiativeId, IssueId, LinkId, MachineId,
     MessageId, PersonId, PostAddresseeId, PostId, ProjectId, ProjectRoleId, ReadMarkId,
-    ReferenceId, RequestId, ThreadId, ThreadMemberId, WorkLogEntryId, WorkLogTagId, WorkspaceBotId,
-    WorkspaceCollaborationId, WorkspaceId,
+    ReferenceId, RequestId, SessionId, SessionRef, ThreadId, ThreadMemberId, WorkLogEntryId,
+    WorkLogTagId, WorkspaceBotId, WorkspaceCollaborationId, WorkspaceId,
 };

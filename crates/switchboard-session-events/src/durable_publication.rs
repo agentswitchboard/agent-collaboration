@@ -273,6 +273,9 @@ impl DurablePublisher {
                 Ok(ticket) => ticket.await.unwrap_or(DurablePublicationOutcome::NotShown),
                 Err((mut turn, facts)) => {
                     turn.wait().await;
+                    if let Some(hub) = registration.hub() {
+                        hub.tell_turn_facts(registration.session(), &facts, None);
+                    }
                     let publication = HubPublication::Commit {
                         stamp,
                         facts,

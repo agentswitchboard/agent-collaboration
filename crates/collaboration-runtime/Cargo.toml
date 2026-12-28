@@ -34,6 +34,7 @@ rustls.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true

@@ -147,13 +147,16 @@ fn settled_report(caller: &SessionRef, write: u8, settled: Settled) -> FlushRepo
     let answer = |reply| FlushedWriteAnswer {
         request: request(write),
         caller: Caller::Session(caller.clone()),
+        target: Some(OutboxWriteTarget::Session { to: session(9) }),
         reply,
+        notify_sender: true,
     };
     let ended = |reason| EndedWrite {
         caller: Caller::Session(caller.clone()),
         request_id: request(write),
         target: OutboxWriteTarget::Session { to: session(9) },
         reason,
+        notify_sender: true,
     };
     let delivery = |outcome| AppliedSenderNotice {
         caller: Caller::Session(caller.clone()),
@@ -164,6 +167,7 @@ fn settled_report(caller: &SessionRef, write: u8, settled: Settled) -> FlushRepo
             outcome,
             reported_at: chrono::DateTime::from_timestamp_millis(1_893_456_000_000).unwrap(),
         },
+        notify_sender: true,
     };
     let mut report = FlushReport::default();
     match settled {

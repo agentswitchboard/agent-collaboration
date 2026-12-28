@@ -22,6 +22,7 @@ mod permission_translation;
 mod prompt_connection_task;
 mod prompt_content_translation;
 mod prompt_settlement;
+mod prompt_turn_observer;
 mod queued_frame_budget;
 mod scratch_scope_register;
 mod session_connection_registry;
@@ -43,6 +44,7 @@ pub use lazy_codex_session_route::{
 };
 pub use prompt_connection_task::{
     PromptCommand, PromptTaskCompletion, PromptTaskInputs, run_prompt_task,
+    run_prompt_task_with_observer,
 };
 pub use queued_frame_budget::{AcpOutputSender, QueuedAcpFrame, bounded_acp_output};
 pub use router_thread_servers::RouterThreadServers;
@@ -68,6 +70,9 @@ pub use prompt_content_translation::{
     PromptContentError, TranslatedPrompt, translate_prompt_content,
 };
 pub use prompt_settlement::{NativeInterruptionState, NativePromptTerminal, PromptSettlement};
+pub use prompt_turn_observer::{
+    CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome,
+};
 pub use session_creation::{AcpSessionBinding, SessionSetupError, SessionSetupInputs};
 mod session_presence;
 pub use session_presence::CodexSessionPresence;

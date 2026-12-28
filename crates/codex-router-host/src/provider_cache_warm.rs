@@ -185,6 +185,7 @@ impl ProviderCacheWarm {
 pub(crate) fn compose_provider_cache_warms(
     endpoints: Vec<(ProviderKind, EndpointRef, Option<CacheWarmSetting>)>,
     gate: Option<supervisor_submitter::WarmGateSlot>,
+    helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
     has_central: bool,
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
     store: Option<&Arc<tokio::sync::Mutex<switchboard_session_store::ProviderOperationStore>>>,
@@ -198,7 +199,8 @@ pub(crate) fn compose_provider_cache_warms(
     for (provider, endpoint, setting) in endpoints {
         let submitter = Arc::new(
             SupervisorWarmPromptSubmitter::new(Arc::clone(supervisor), Arc::clone(store))
-                .with_account_pin_gate(gate.clone()),
+                .with_account_pin_gate(gate.clone())
+                .with_helper_turn_notifier(helper_turn_notifier.clone()),
         );
         let warm = if has_central {
             ProviderCacheWarm::for_managed_provider(

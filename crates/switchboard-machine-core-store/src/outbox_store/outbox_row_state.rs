@@ -17,6 +17,7 @@ pub(super) struct OutboxRowState {
     pub(super) flush_at_ms: i64,
     pub(super) deadline_ms: i64,
     pub(super) updated_at_ms: i64,
+    pub(super) notify_sender: bool,
     pub(super) phase: OutboxPhase,
 }
 

@@ -1,6 +1,9 @@
 //! One prompt actor keeps frontend cancellation responsive while native work is pending.
-use crate::{AcpSchemaCatalog, AcpSessionBinding, PendingAcpPrompt, PromptEvent};
+use crate::{
+    AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnObserver, PendingAcpPrompt, PromptEvent,
+};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +25,14 @@ pub struct PromptTaskCompletion {
     pub terminal: Option<Value>,
     pub cancellation_barrier: Option<crate::CancellationBarrier>,
 }
-pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompletion {
+pub async fn run_prompt_task(inputs: PromptTaskInputs) -> PromptTaskCompletion {
+    run_prompt_task_with_observer(inputs, None).await
+}
+
+pub async fn run_prompt_task_with_observer(
+    mut inputs: PromptTaskInputs,
+    turn_observer: Option<Arc<dyn CodexPromptTurnObserver>>,
+) -> PromptTaskCompletion {
     let session_released = inputs
         .session
         .admission_retirement()
@@ -100,7 +110,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
         }
     };
     let mut pending = match pending {
-        Ok(pending) => pending,
+        Ok(pending) => pending.with_turn_observer(turn_observer),
         Err(error) => {
             let message = error.to_string();
             return PromptTaskCompletion {
@@ -231,7 +241,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
                 };
             }
             Ok(Some(PromptEvent::NativeCallback(_))) => {
-                let _cancel = pending.cancel().await;
+                let _cancel = pending.cancel_for_failure().await;
                 return PromptTaskCompletion {
                     cancellation_barrier: pending
                         .blocks_next_prompt()
@@ -247,7 +257,7 @@ pub async fn run_prompt_task(mut inputs: PromptTaskInputs) -> PromptTaskCompleti
             }
             Err(error) => {
                 let message = error.to_string();
-                let _cancel = pending.cancel().await;
+                let _cancel = pending.cancel_for_failure().await;
                 return PromptTaskCompletion {
                     cancellation_barrier: pending
                         .blocks_next_prompt()
