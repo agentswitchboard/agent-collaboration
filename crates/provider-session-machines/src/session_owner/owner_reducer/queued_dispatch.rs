@@ -8,15 +8,8 @@ use crate::session_owner::{
 
 impl OwnerTransition {
     pub(super) fn drive_prompt_line(&mut self) -> OwnerResult {
-        if !self.next.ports.connection_alive
-            || self.prompt_in_progress()
-            || self.next.cell.settings_held()
-            || self.next.setting.is_some()
-        {
-            return Ok(());
-        }
         while let Some((&sequence, pending)) = self.next.prompts.first_key_value() {
-            if pending.parked_mark.is_some() || !self.is_live(pending.input.generation) {
+            if pending.parked_mark.is_some() || !self.line_can_start(pending.input.generation) {
                 return Ok(());
             }
             let input = pending.input.clone();

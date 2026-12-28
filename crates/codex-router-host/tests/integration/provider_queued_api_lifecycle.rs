@@ -10,6 +10,7 @@ mod installed_program_loads;
 mod lifecycle_host;
 mod permission_refusal;
 mod prompt_loads_session;
+mod prompt_while_cancelling;
 mod recording_behind;
 mod restart_stages;
 mod router_side_close;

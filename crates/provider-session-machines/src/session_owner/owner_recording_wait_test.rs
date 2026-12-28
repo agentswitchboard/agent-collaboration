@@ -36,6 +36,8 @@ enum Step {
     /// The undo's time is over.
     UndoDeadline,
     TurnEnds,
+    /// The running turn is asked to stop; it goes on until it ends.
+    CancelTurn,
     /// Of the prompts that have not ended, counted from the first.
     Cancel(usize),
     Close,
@@ -112,6 +114,12 @@ impl Line {
             for effect in decision.effects.effects {
                 events.extend(self.execute(effect));
             }
+            // As the owner's task does after each step: an alarm that nothing waits for is dropped.
+            let owner = &self.owner;
+            self.undo_armed.retain(|input| {
+                let input = input.clone();
+                owner.has_pending_deadline(&OwnerDeadline::UndoStore { input })
+            });
         }
     }
 
@@ -157,6 +165,15 @@ impl Line {
                 authorization,
                 work: AuthorizedWork::Prompt(input),
             } => Some(self.offer(authorization, &input)),
+            OwnerEffect::DrainCancel(authorization) => Some(OwnerEvent::Dispatch(
+                DispatchResult::CancelDrainFinished(authorization),
+            )),
+            OwnerEffect::TakeCancel { authorization, .. } => {
+                Some(OwnerEvent::Dispatch(DispatchResult::CancelTaken {
+                    authorization,
+                    drain: CancelDrainReport::Drained,
+                }))
+            }
             OwnerEffect::Wire(SessionWireRequest::Close(run)) => {
                 Some(close_reply(run, WireOutcome::Confirmed(())))
             }
@@ -222,10 +239,10 @@ impl Line {
             && self.marked.contains(&operation)
     }
 
-    fn apply(&mut self, step: Step, reach: Option<&Mutex<ReachTracker>>) {
+    fn apply(&mut self, step: Step, reached: Option<&Mutex<BTreeSet<&'static str>>>) {
         let mark = |label| {
-            if let Some(reach) = reach {
-                reach.lock().unwrap().mark(label);
+            if let Some(reached) = reached {
+                reached.lock().unwrap().insert(label);
             }
         };
         match step {
@@ -234,6 +251,9 @@ impl Line {
                     return;
                 }
                 let admission = if matches!(step, Step::AutoPrompt) {
+                    if matches!(self.owner.snapshot().turn, SessionTurn::Cancelling { .. }) {
+                        mark("auto while a turn is cancelled");
+                    }
                     if self.parked.is_some() {
                         mark("auto behind a parked prompt");
                     }
@@ -305,6 +325,14 @@ impl Line {
                             local_cause: None,
                             response: String::new(),
                         }),
+                    }));
+                }
+            }
+            Step::CancelTurn => {
+                if let SessionTurn::Running { turn } = self.owner.snapshot().turn {
+                    self.deliver(OwnerEvent::Command(SessionOwnerCommand::CancelTurn {
+                        generation: self.generation,
+                        turn,
                     }));
                 }
             }
@@ -409,7 +437,7 @@ impl Line {
     }
 
     /// The log is current, the store answers and every turn ends: nothing may be left over.
-    fn let_everything_end(&mut self, reach: Option<&Mutex<ReachTracker>>) {
+    fn let_everything_end(&mut self) {
         for _ in 0..1_000 {
             if self.open_prompts().is_empty() {
                 return;
@@ -420,7 +448,7 @@ impl Line {
                 Step::UndoDeadline,
                 Step::TurnEnds,
             ] {
-                self.apply(step, reach);
+                self.apply(step, None);
             }
         }
         panic!("prompts never end: {:?}", self.owner.snapshot().queue);
@@ -437,6 +465,7 @@ fn a_line_keeps_its_prompts_while_the_log_is_behind() {
         "auto behind a parked prompt",
         "auto behind one on its way back",
         "direct refused behind a parked prompt",
+        "auto while a turn is cancelled",
         "parked before the mark",
         "behind between the mark and the send",
         "undo failed",
@@ -464,23 +493,40 @@ fn a_line_keeps_its_prompts_while_the_log_is_behind() {
             gs::just(Step::LogBehind),
             gs::just(Step::LogBehind),
             gs::just(Step::LogCaughtUp),
+            gs::just(Step::LogCaughtUp),
+            // A prompt that was put back is sent after four answers of the store, in this order.
+            answer().map(Step::StoreAnswers),
+            answer().map(Step::StoreAnswers),
+            answer().map(Step::StoreAnswers),
             answer().map(Step::StoreAnswers),
             answer().map(Step::StoreAnswers),
             answer().map(Step::StoreAnswers),
             gs::just(Step::UndoDeadline),
             gs::just(Step::TurnEnds),
+            gs::just(Step::TurnEnds),
+            gs::just(Step::CancelTurn),
             // The first prompt is the one that can be on its way back.
             gs::just(Step::Cancel(0)),
             gs::just(Step::Cancel(0)),
             gs::integers::<usize>().max_value(2).map(Step::Cancel),
-            gs::just(Step::Close),
         );
-        let steps = case.draw(gs::vecs(step).max_size(50));
-        let mut line = Line::new();
-        for step in steps {
-            line.apply(step, Some(&reach));
+        // Long enough that a prompt can be put back, wait and be sent, and trouble can follow.
+        let mut steps = case.draw(gs::vecs(step).min_size(30).max_size(60));
+        // A close ends the line for good, so it comes at most once, and in about half of them.
+        let close = case.draw(gs::integers::<usize>().max_value(90));
+        if close < steps.len() {
+            steps.insert(close, Step::Close);
         }
-        line.let_everything_end(Some(&reach));
+        let mut line = Line::new();
+        let reached = Mutex::default();
+        for step in steps {
+            line.apply(step, Some(&reached));
+        }
+        // Counted once for each history, and before the phase that lets everything end.
+        for label in reached.into_inner().unwrap() {
+            reach.lock().unwrap().mark(label);
+        }
+        line.let_everything_end();
         let place = |operation: &Uuid| {
             line.submitted
                 .iter()
@@ -494,7 +540,9 @@ fn a_line_keeps_its_prompts_while_the_log_is_behind() {
     })
     .settings(hegel::Settings::new().test_cases(3_000).database(None))
     .run();
-    reach.lock().unwrap().assert_all_reached();
+    let reach = reach.lock().unwrap();
+    println!("{reach:#?}");
+    reach.assert_all_reached();
 }
 
 /// The exact moment: the mark is written, and then the log falls behind.
@@ -526,6 +574,33 @@ fn a_prompt_that_was_marked_goes_back_to_its_place_and_says_why_it_waits() {
     line.apply(Step::StoreAnswers(Answer::Applied), None);
     line.apply(Step::StoreAnswers(Answer::Applied), None);
     assert_eq!(line.sent, [first_two[0].operation]);
+}
+
+/// An undo that takes long is waited for, never sent beside itself: its late answer would be taken
+/// for the end of a cancel that comes after the prompt was marked again.
+#[test]
+fn a_late_undo_is_not_sent_twice_and_does_not_answer_a_later_cancel() {
+    let mut line = Line::new();
+    line.apply(Step::Prompt, None);
+    line.apply(Step::LogBehind, None);
+    line.apply(Step::StoreAnswers(Answer::Applied), None);
+    line.apply(Step::UndoDeadline, None);
+    assert_eq!(line.lane.len(), 1, "one undo is on its way");
+
+    // Late and refused: now it is sent again at once, and only now.
+    line.apply(Step::StoreAnswers(Answer::Failed), None);
+    assert_eq!(line.lane.len(), 1);
+    line.apply(Step::StoreAnswers(Answer::Applied), None);
+    line.apply(Step::LogCaughtUp, None);
+    line.apply(Step::Cancel(0), None);
+    line.let_everything_end();
+
+    let operation = line.submitted[0].operation;
+    assert_eq!(
+        line.ended.get(&operation),
+        Some(&End::NotSent(RevokeReason::QueueCancelled))
+    );
+    assert_eq!(line.sent, Vec::<Uuid>::new());
 }
 
 /// D41: a session that is idle takes no new prompt while the log is behind.
@@ -625,7 +700,7 @@ fn a_prompt_behind_a_waiting_one_takes_its_place_and_its_caller_hears_why() {
 
         line.submitted.push(behind.clone());
         line.answered.insert(behind.operation);
-        line.let_everything_end(None);
+        line.let_everything_end();
         assert_eq!(line.sent, [ahead.operation, behind.operation]);
     }
 }

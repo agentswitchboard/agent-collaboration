@@ -654,8 +654,20 @@ pub(in crate::session_owner) enum PendingRestore {
     },
 }
 
+/// How far the undo of a prompt that goes back to its place is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::session_owner) enum UndoProgress {
+    /// On its way.
+    Asked,
+    /// It failed, or nobody knows. It is sent again when its time is over.
+    Refused,
+    /// Its time is over and it is still on its way.
+    Overdue,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) struct PendingPrompt {
+    undo: UndoProgress,
     input: OwnerInput,
     wait: InputWait,
     choose_steer_if_a_turn_starts: bool,

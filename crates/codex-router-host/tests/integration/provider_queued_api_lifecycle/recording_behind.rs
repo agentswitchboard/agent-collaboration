@@ -27,6 +27,23 @@ async fn pass_time(host: &LifecycleHost, clock: &ManualClock, step: Duration) {
     clock.advance(step).expect("the injected clock goes on");
 }
 
+/// Lets time pass until `work` is done.
+pub(super) async fn while_time_passes<T>(
+    host: &LifecycleHost,
+    clock: &ManualClock,
+    step: Duration,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = pass_time(host, clock, step) => {}
+        }
+    }
+}
+
 struct Behind {
     host: LifecycleHost,
     clock: Arc<ManualClock>,
@@ -142,16 +159,8 @@ impl Behind {
             .expect("unlock the log");
     }
 
-    /// Lets time pass until `work` is done.
     async fn while_time_passes<T>(&self, step: Duration, work: impl Future<Output = T>) -> T {
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-                biased;
-                done = &mut work => return done,
-                () = pass_time(&self.host, &self.clock, step) => {}
-            }
-        }
+        while_time_passes(&self.host, &self.clock, step, work).await
     }
 }
 
