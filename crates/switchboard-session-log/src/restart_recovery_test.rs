@@ -24,7 +24,7 @@ async fn open_turn_item_and_wait(store: &mut SessionLogStore, key: &SessionLogKe
         event_id: SessionLogEventId::mint(store.ids(), AT_MS),
         request_id: String::new(),
         payload: SessionLogEventPayload::ApprovalWaitOpened {
-            private_ref: "wait-ref-1".to_owned(),
+            private_ref: format!("wait-{}", key.as_str()),
             turn_id: Some("turn-1".parse().expect("turn id")),
             item_id: Some("item-1".parse().expect("item id")),
         },
@@ -63,6 +63,29 @@ async fn open_turn_item_and_wait(store: &mut SessionLogStore, key: &SessionLogKe
         )
         .await
         .expect("open work");
+}
+
+async fn add_session(store: &mut SessionLogStore, name: &str) -> SessionLogKey {
+    let key = SessionLogKey::new(name);
+    store
+        .ensure_session(
+            &crate::SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: Some("claude".to_owned()),
+                agent_session_id: None,
+            },
+            AT_MS,
+        )
+        .await
+        .expect("session");
+    key
+}
+
+/// A session an earlier run left with an open turn, item, draft and approval wait.
+async fn with_open_work(store: &mut SessionLogStore, name: &str) -> SessionLogKey {
+    let key = add_session(store, name).await;
+    open_turn_item_and_wait(store, &key).await;
+    key
 }
 
 #[tokio::test]
@@ -107,7 +130,7 @@ async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_
     assert_eq!(
         events.first().map(|event| &event.record.payload),
         Some(&SessionLogEventPayload::ApprovalWaitClosed {
-            private_ref: "wait-ref-1".to_owned(),
+            private_ref: "wait-repair".to_owned(),
             turn_id: Some("turn-1".parse().expect("turn id")),
             item_id: Some("item-1".parse().expect("item id")),
             local_state: WaitCloseState::Interrupted,
@@ -332,20 +355,22 @@ async fn damaged_notice_columns_never_block_or_panic_repair_and_good_turns_are_s
     assert!(!second.closed_anything());
     assert!(second.closed_turns.is_empty());
 
-    // A damaged `turn_id` column (which repair itself needs) must return an error via
-    // `SessionLogStoreError::from_sqlx`, never panic.
+    // A turn whose own ID cannot be read stays open and is named. Nobody is told that it ended,
+    // and the healthy turn after it is closed and reported all the same.
     let (bad_id_folder, mut bad_id_store, bad_id_key) = store_with_session("damaged-turn-id").await;
-    let bad_turn = event(
-        &bad_id_store,
-        SessionLogEventPayload::TurnStarted {
-            turn_id: "turn-corrupt-id".parse().expect("turn id"),
-        },
-    );
+    let turns = ["turn-corrupt-id", "turn-healthy"].map(|turn_id| {
+        event(
+            &bad_id_store,
+            SessionLogEventPayload::TurnStarted {
+                turn_id: turn_id.parse().expect("turn id"),
+            },
+        )
+    });
     bad_id_store
         .commit_group(
             &[SessionLogGroupMember::Events {
-                session_key: bad_id_key,
-                events: vec![bad_turn],
+                session_key: bad_id_key.clone(),
+                events: turns.to_vec(),
             }],
             AT_MS,
         )
@@ -367,12 +392,26 @@ async fn damaged_notice_columns_never_block_or_panic_repair_and_good_turns_are_s
         assert_eq!(updated, 1);
         conn.close().await.expect("close raw sqlite connection");
     }
-    let error = bad_id_store
+    let report = bad_id_store
         .repair_open_work(AT_MS + 11_000)
         .await
-        .expect_err("damaged turn_id must return an error without panicking");
-    assert!(
-        matches!(error, crate::SessionLogStoreError::Store { .. }),
-        "expected SQLite store error for damaged turn_id, got: {error:?}"
+        .expect("a damaged row does not end the start");
+    assert_eq!(
+        report.closed_turns,
+        [crate::RepairedTurn {
+            session: bad_id_key.clone(),
+            turn_id: "turn-healthy".parse().expect("turn id"),
+            started_at_ms: AT_MS,
+        }]
     );
+    assert_eq!(report.turns, 1);
+    let left: Vec<_> = report
+        .unreadable
+        .iter()
+        .map(|row| (row.session.clone(), row.table))
+        .collect();
+    assert_eq!(left, [(Some(bad_id_key), "session_turns")]);
 }
+
+#[path = "restart_row_faults_test.rs"]
+mod row_faults;

@@ -323,6 +323,12 @@ pub enum ConversationOperationSettlement {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_approver: Option<crate::ProviderIdentity>,
     },
+    /// The agent answered a steer by starting a turn of its own (D1 R10). The turn is still
+    /// running: this says which one, and neither that it finished nor what it replied.
+    SteerStartedTurn {
+        target: SessionRef,
+        turn_id: NonEmptyText,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]

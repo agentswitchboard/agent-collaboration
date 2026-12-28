@@ -30,6 +30,11 @@ pub fn reported_prompt_failure(reply: &SessionOwnerReply) -> Option<OperationFai
                 {
                     Some(OperationFailureCause::CompactionUnconfirmed)
                 }
+                Some(session_event_model::LocalCause::Other(cause))
+                    if cause == "outputNotCaptured" =>
+                {
+                    Some(OperationFailureCause::OutputNotCaptured)
+                }
                 Some(session_event_model::LocalCause::OutputOverflow) => {
                     Some(OperationFailureCause::PromptOutputLimitExceeded)
                 }

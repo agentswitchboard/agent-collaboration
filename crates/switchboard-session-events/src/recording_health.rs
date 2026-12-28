@@ -2,7 +2,10 @@
 //! into a new turn's admission. The writer owns one [`HealthState`] and reports each force's
 //! start and outcome to it; session owners ask through the writer.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use router_clock::ClockInstant;
 use switchboard_session_log::{SessionLogKey, SessionLogTrouble};
@@ -105,6 +108,10 @@ struct UnansweredWork {
 #[derive(Default)]
 pub(crate) struct HealthState {
     store_trouble: Option<RecordingBehindReason>,
+    /// Sessions whose waiting prompts this start could not pause (T-0077). Nothing takes one out
+    /// while this Router runs: a later save in the session says nothing about the pause, and a
+    /// turn there would let a prompt of the earlier run start by itself.
+    held_until_restart: BTreeSet<SessionLogKey>,
     /// Each session's work in the writer, queued or in a force, not yet answered: how many
     /// requests carry work whose oldest change was taken at each instant. Answered work, saved
     /// or not, leaves it; a session with none here has nothing unsaved for `Overdue` to wait on.
@@ -121,8 +128,9 @@ impl HealthState {
             .is_some_and(|since| now.saturating_duration_since(since) > FORCE_STALL_ALLOWANCE)
     }
 
-    /// A ready log's health for `session` at `now`: the file's trouble first, then a force
-    /// stalled past A19's allowance, then the session's own failed work or age limit.
+    /// A ready log's health for `session` at `now`: the file's trouble first, then a hold from
+    /// the start, then a force stalled past A19's allowance, then the session's own failed work
+    /// or age limit.
     pub(crate) fn of_session(
         &self,
         session: &SessionLogKey,
@@ -131,6 +139,9 @@ impl HealthState {
     ) -> RecordingHealth {
         if let Some(trouble) = self.store_trouble {
             return RecordingHealth::Behind(trouble);
+        }
+        if self.held_until_restart.contains(session) {
+            return RecordingHealth::Behind(RecordingBehindReason::Damaged);
         }
         if self.force_is_stalled(now) {
             return RecordingHealth::Behind(RecordingBehindReason::Stalled);
@@ -148,6 +159,11 @@ impl HealthState {
             return RecordingHealth::Behind(RecordingBehindReason::Overdue);
         }
         RecordingHealth::Current
+    }
+
+    /// Holds `sessions` back from new turns for as long as this Router runs.
+    pub(crate) fn hold_until_restart(&mut self, sessions: &BTreeSet<SessionLogKey>) {
+        self.held_until_restart.extend(sessions.iter().cloned());
     }
 
     /// Every save handed to the writer is answered and no force is in flight.

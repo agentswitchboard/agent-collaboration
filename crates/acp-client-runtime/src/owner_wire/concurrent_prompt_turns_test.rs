@@ -11,7 +11,7 @@ use provider_session_machines::{
     SessionGeneration,
     session_owner::{AuthorizationTarget, OwnerIncarnation, PromptCompletion},
 };
-use session_event_model::StopReason;
+use session_event_model::{LocalCause, StopReason};
 use switchboard_harness_contracts::InputId;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -111,12 +111,13 @@ fn steer_outcome(authorization: DispatchAuthorization, outcome: WireOutcome<()>)
     })
 }
 
+/// The turn's own end. These turns have no reader, so the missing reply text is named (T-0169).
 fn turn_finished(authorization: DispatchAuthorization, stop_reason: StopReason) -> WorkReply {
     WorkReply::Dispatch(DispatchResult::PromptFinished {
         authorization,
         outcome: WireOutcome::Confirmed(PromptCompletion {
             stop_reason,
-            local_cause: None,
+            local_cause: Some(LocalCause::Other("outputNotCaptured".to_owned())),
             response: String::new(),
         }),
     })

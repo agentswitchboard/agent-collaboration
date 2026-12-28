@@ -34,6 +34,7 @@ mod session_log_test_support;
 mod session_rows;
 mod session_title_store;
 mod waiting_list;
+mod waiting_rows;
 mod writer_connection;
 
 pub use approval_view::{
@@ -55,7 +56,9 @@ pub use event_codec::{
     TurnEndOutcome, WaitCloseState,
 };
 pub use pinned_reads::{CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow};
-pub use restart_recovery::{RepairedTurn, SessionLogRepairReport, with_saved_text};
+pub use restart_recovery::{
+    RepairedTurn, SessionLogRepairReport, UnreadableLogRow, with_saved_text,
+};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
     SessionLogDurability, TurnState, WaitLocalState,
@@ -65,7 +68,9 @@ pub use session_log_commit::{
     NewSessionLogEvent, SavedSessionLogEvent, SessionLogEventContext, SessionLogEventRefusal,
     SessionLogGroupError, SessionLogGroupMember, SessionLogMemberOutcome,
 };
-pub use session_log_error::{SessionLogStoreError, SessionLogTrouble, UnknownStoredKind};
+pub use session_log_error::{
+    SessionLogFault, SessionLogStoreError, SessionLogTrouble, UnknownStoredKind,
+};
 pub use session_log_ids::{
     SessionLogEventId, SessionLogHistoryId, SessionLogIdMint, SessionLogKey,
 };

@@ -111,15 +111,15 @@ async fn measure_follow(growth: HistoryGrowth, size: u64) -> (usize, usize) {
         after: 0,
         limit: u32::MAX,
     };
-    let page = super::super::page_statement(window, cut.last_item_place).expect("places");
+    let page = crate::pinned_reads::page_statement(window, cut.last_item_place).expect("places");
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
         "EXPLAIN QUERY PLAN {}",
         page.sql
     )))
     .bind(history.as_str())
+    .bind(i64::try_from(event_number).expect("event"))
     .bind(page.after)
     .bind(page.through)
-    .bind(i64::try_from(event_number).expect("event"))
     .bind(i64::from(page.limit))
     .fetch_all(store.connection.get().await.expect("writer connection"))
     .await

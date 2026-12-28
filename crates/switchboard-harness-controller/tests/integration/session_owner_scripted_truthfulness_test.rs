@@ -571,3 +571,5 @@ fn assert_unattributed_running(snapshot: &SessionSnapshot) {
 
 #[path = "session_owner_scripted_credit_test.rs"]
 mod session_owner_scripted_credit;
+#[path = "session_owner_scripted_uncaptured_reply_test.rs"]
+mod session_owner_scripted_uncaptured_reply;

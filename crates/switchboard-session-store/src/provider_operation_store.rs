@@ -44,6 +44,8 @@ pub struct ProviderOperationStore {
     pub(crate) database_path: PathBuf,
     commits: CommitSignal,
     pub(crate) reported_unreadable_registrations: std::collections::BTreeSet<String>,
+    /// The due read and the prune pass the same unreadable rows; they are logged once.
+    reported_invalid_retention_ids: bool,
     session_row_writes: Arc<AtomicU64>,
     #[cfg(feature = "test-support")]
     refuse_next_statement: bool,
@@ -139,6 +141,7 @@ impl ProviderOperationStore {
             connection,
             database_path: path.to_owned(),
             commits: CommitSignal::new(),
+            reported_invalid_retention_ids: false,
             session_row_writes,
             #[cfg(feature = "test-support")]
             refuse_next_statement: false,
