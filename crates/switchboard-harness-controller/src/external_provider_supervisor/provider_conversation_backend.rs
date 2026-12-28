@@ -229,6 +229,9 @@ impl ExternalProviderSupervisor {
                     .map_err(|message| snapshot_failure(request.operation_id, message))?;
                 return Ok(existing_submission(snapshot));
             }
+            if let Some(prompt) = backend.prompt_before_load(&request) {
+                return backend.cancel_prompt_before_load(request, prompt).await;
+            }
             backend
                 .hydrate_dispatch_pin(&target, &request.operation_id)
                 .await?;
@@ -330,7 +333,11 @@ impl ExternalProviderSupervisor {
                                 !entry.started && Some(entry.input.operation) == operation
                             })
                         });
-                    if let Some(queued) = owner_queue {
+                    if self.waits_for_session_load(&request.operation_id) {
+                        snapshot.queue_state = Some(
+                            collaboration_protocol::ConversationOperationQueueState::RouterQueued,
+                        );
+                    } else if let Some(queued) = owner_queue {
                         snapshot.queue_state = Some(
                             collaboration_protocol::ConversationOperationQueueState::RouterQueued,
                         );

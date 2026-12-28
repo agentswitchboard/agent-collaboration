@@ -22,7 +22,9 @@ pub enum ClaudePoolError {
     /// The account controller's own refusal.
     #[error("{0}")]
     Accounts(String),
-    #[error("this Claude session is not loaded on its account's worker; load it first")]
+    #[error(
+        "this Claude session is not loaded on its account's worker; send it a prompt to load it"
+    )]
     NotLoaded,
     #[error("this Claude session is already being loaded")]
     LoadInProgress,

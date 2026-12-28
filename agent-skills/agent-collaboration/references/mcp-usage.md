@@ -20,7 +20,7 @@ Discover with `installation_show`, `endpoints_list`, `sessions_list` and `provid
 
 The provider endpoint selects Codex (`codex-local`), Claude Code (`claude-local`), Cursor (`cursor-local`) or Antigravity (`antigravity-local`). They share one conversation interface. Check capabilities before selecting an operation.
 
-- Start or continue with `conversation_create`, `conversation_prompt` or `conversation_create_and_prompt`.
+- Start or continue with `conversation_create`, `conversation_prompt` or `conversation_create_and_prompt`. A prompt to an open session that is not loaded loads it first; it needs no `conversation_load` or `conversation_resume`.
 - Manage a binding with `conversation_load`, `conversation_resume`, `conversation_close` or `conversation_cancel`. Use `conversation_settings_set` and `conversation_settings_accept` for settings.
 - Inspect pending work with `conversation_operation_show`, `conversation_operation_wait` or `conversation_operation_reconcile`. Retain the create operation's caller-supplied UUIDv7. External provider prompt and load operations need their own IDs. Omit those IDs for Codex prompt and load, which are not inspectable operations.
 

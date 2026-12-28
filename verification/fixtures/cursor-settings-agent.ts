@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { AcpStdio, requestParameters, requireArgument, wireJson } from "./acp-stdio.ts";
 import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 
@@ -159,6 +159,7 @@ async function serveSharedSettings(peer: {
 //     a test can tell that turn's end from any later turn's.
 //   hold-load: session/load is answered only once the file
 //     <receipt>.release-load exists; other requests are answered meanwhile.
+//   refuse-load: session/load is refused while the file <receipt>.refuse-load exists.
 //   saved-history: replay one user update and one agent update on session/load.
 //   malformed-saved-update and opaque-saved-update: insert one such update between them.
 //   reader-projection-error: after the first load, wait for .release-reader-error
@@ -187,6 +188,7 @@ const reactiveBehaviourNames = [
   "permission-after-steer",
   "held-turn-ends-max-tokens",
   "hold-load",
+  "refuse-load",
   "saved-history",
   "malformed-saved-update",
   "opaque-saved-update",
@@ -250,6 +252,8 @@ interface ReactivePeer {
   readonly behaviours: ReadonlySet<ReactiveBehaviour>;
   /** The file whose appearance ends a held first prompt's turn. */
   readonly releasePath: string;
+  /** While this file exists, loads are refused (refuse-load). */
+  readonly refuseLoadPath: string;
   readonly sendCreatedUpdate: (sessionId: string) => void;
   /** The file whose appearance ends the agent (exit-on-stop-file). */
   readonly stopPath: string;
@@ -457,6 +461,10 @@ function answerReactiveLoad(
   request: Record<string, unknown>,
   sessions: Map<string, ReactiveSession>,
 ): void {
+  if (peer.behaviours.has("refuse-load") && existsSync(peer.refuseLoadPath)) {
+    peer.refuse(request, "load refused");
+    return;
+  }
   // A restarted agent loads a stored session at its defaults.
   const sessionId = String(requestParameters(request).sessionId);
   const firstLoad = !sessions.has(sessionId);
@@ -667,6 +675,7 @@ function reactivePeer(
     behaviours: reactiveBehaviours(process.argv.slice(4)),
     releasePath: `${requireArgument(3)}.release`,
     stopPath: `${requireArgument(3)}.stop`,
+    refuseLoadPath: `${requireArgument(3)}.refuse-load`,
     sendCreatedUpdate: (sessionId: string): void => {
       void fileAppears(`${requireArgument(3)}.release-created-update`).then((): void => {
         io.send({

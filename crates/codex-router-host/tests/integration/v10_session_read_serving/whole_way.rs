@@ -6,7 +6,7 @@
 //! whole Host program seals session secrets with a key in the login Keychain. This test starts
 //! Codex's app server with the arguments that the Host gives it. And both programs get an
 //! environment of their own instead of the Host's.
-mod connection_guard;
+pub(crate) mod connection_guard;
 
 use std::{
     os::unix::fs::PermissionsExt as _,
@@ -63,7 +63,7 @@ fn declared(name: &str) -> PathBuf {
     path
 }
 
-fn installed(program: &str) -> PathBuf {
+pub(crate) fn installed(program: &str) -> PathBuf {
     let path = std::env::var_os("PATH").expect("search path");
     std::env::split_paths(&path)
         .map(|folder| folder.join(program))
@@ -120,7 +120,7 @@ fn write_personal_settings(home: &Path, router: &str, model: &str) {
 }
 
 /// The surroundings of both programs: nothing of this process's own.
-fn surroundings(home: &Path) -> Vec<(String, String)> {
+pub(crate) fn surroundings(home: &Path) -> Vec<(String, String)> {
     let folders = [installed("node"), installed("claude"), installed("codex")];
     let own = folders.iter().filter_map(|program| program.parent());
     let path = std::env::join_paths(own.chain([Path::new("/usr/bin"), Path::new("/bin")]))

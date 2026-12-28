@@ -5,8 +5,11 @@
 //! records every request the agent received.
 
 mod conversation_cancel_door;
+mod installed_program_loads;
 mod lifecycle_host;
 mod permission_refusal;
+mod prompt_load_histories;
+mod prompt_loads_session;
 mod restart_stages;
 mod router_side_close;
 

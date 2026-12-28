@@ -105,6 +105,7 @@ pub use provider_acp_delivery_route::{
     ProviderQueueAdmissionError, ProviderSteerContentsError,
 };
 use switchboard_harness_controller::external_provider_approval_context;
+mod prompt_session_loader;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;

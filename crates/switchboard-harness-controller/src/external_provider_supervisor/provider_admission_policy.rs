@@ -39,6 +39,8 @@ pub struct AdmissionMode {
     pub(crate) mark: DispatchMark,
     pub(crate) class: AdmissionClass,
     pub(crate) cancel_target: Option<uuid::Uuid>,
+    /// It loads the session first, so what a load may pass does not hold it.
+    pub(crate) loads_session: bool,
 }
 
 impl AdmissionMode {
@@ -47,6 +49,7 @@ impl AdmissionMode {
         class: AdmissionClass::Independent,
         cancel_target: None,
         account: None,
+        loads_session: false,
     };
 
     pub const fn deferred(class: AdmissionClass) -> Self {
@@ -55,6 +58,7 @@ impl AdmissionMode {
             class,
             cancel_target: None,
             account: None,
+            loads_session: false,
         }
     }
 

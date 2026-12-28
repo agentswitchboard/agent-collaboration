@@ -123,6 +123,12 @@ impl ExternalProviderSupervisor {
                     acceptance: None,
                 });
             }
+            if named_turn.is_none() {
+                backend.refuse_steer_without_run(&request).await?;
+                if let Some(loader) = backend.loader_before_prompt(&request) {
+                    return backend.place_prompt_after_load(request, loader).await;
+                }
+            }
             let lease = backend.fence_prompt(&target, &request.operation_id).await?;
             let deadline = backend.admission_deadline();
             let (binding, runtime) = backend.runtime_binding(
@@ -210,35 +216,16 @@ impl ExternalProviderSupervisor {
                                 | InputAcceptance::Unknown
                                 | InputAcceptance::QueuePlanChanged => {}
                             }
-                            #[cfg(any(test, feature = "test-support"))]
                             let owner_backend = backend.clone();
                             backend.spawn_operation(operation.clone(), live, async move {
-                                let settled = receipt.terminal.await;
-                                #[cfg(any(test, feature = "test-support"))]
-                                if settled.as_ref().is_ok_and(|settled| {
-                                    matches!(
-                                        settled.reply,
-                                        SessionOwnerReply::InputFinished {
-                                            remote: RemoteEffect::Applied,
-                                            ..
-                                        } | SessionOwnerReply::SteerStarted { .. }
-                                    )
-                                }) {
-                                    wait_at_steer_fixture(
-                                        &owner_backend.inner.steer_reply_test_pause,
-                                    )
-                                    .await;
-                                }
-                                match settled {
-                                    Ok(settled) => retained_profile_prompt(
-                                        &runtime, operation, target, settled,
-                                    ),
-                                    Err(_) => ProviderOperationCompletion::Failure(owner_failure(
+                                owner_backend
+                                    .started_prompt_end(
+                                        &runtime,
+                                        receipt.terminal,
                                         operation,
                                         target,
-                                        crate::session_owner_door::OwnerDoorError::OwnerStopped,
-                                    )),
-                                }
+                                    )
+                                    .await
                             });
                             Ok(OwnerPromptPlacement {
                                 submission: admitted_submission(snapshot),
@@ -266,6 +253,37 @@ impl ExternalProviderSupervisor {
         }
     }
 
+    /// Waits for the end of a prompt that the owner took.
+    pub(super) async fn started_prompt_end(
+        &self,
+        runtime: &super::RuntimeBinding,
+        terminal: tokio::sync::oneshot::Receiver<crate::session_owner_calls::OwnedSettlement>,
+        operation: OperationId,
+        target: SessionRef,
+    ) -> ProviderOperationCompletion {
+        let settled = terminal.await;
+        #[cfg(any(test, feature = "test-support"))]
+        if settled.as_ref().is_ok_and(|settled| {
+            matches!(
+                settled.reply,
+                SessionOwnerReply::InputFinished {
+                    remote: RemoteEffect::Applied,
+                    ..
+                } | SessionOwnerReply::SteerStarted { .. }
+            )
+        }) {
+            wait_at_steer_fixture(&self.inner.steer_reply_test_pause).await;
+        }
+        match settled {
+            Ok(settled) => retained_profile_prompt(runtime, operation, target, settled),
+            Err(_) => ProviderOperationCompletion::Failure(owner_failure(
+                operation,
+                target,
+                crate::session_owner_door::OwnerDoorError::OwnerStopped,
+            )),
+        }
+    }
+
     /// Starts an admitted prompt on the owner. `named_turn`, when given, is the turn the
     /// command owner minted for a start or named for a steer; the owner refuses a named steer
     /// whose turn is no longer the running one.
@@ -273,7 +291,7 @@ impl ExternalProviderSupervisor {
         clippy::result_large_err,
         reason = "Keeps the operation's typed refusal."
     )]
-    async fn start_admitted_prompt(
+    pub(super) async fn start_admitted_prompt(
         &self,
         request: ProviderPromptContentsRequest,
         binding: &collaboration_protocol::ProviderBindingIdentity,

@@ -18,11 +18,14 @@ pub(super) enum Agent {
     /// resets at `RATE_LIMIT_RESET_SECONDS`.
     RejectsUsage,
     HoldsUsageReport,
+    /// Serves sessions; each load waits until the test releases it.
+    HoldsLoads,
 }
 
 /// The reset the usage agent reports: 201 s, 200.9 s after the fixture clock's start.
 const RATE_LIMIT_RESET_SECONDS: i64 = 201;
 const HELD_REPORT: &str = "held-usage-report";
+pub(super) const HELD_LOADS: &str = "held-loads";
 
 /// A Host's directories and clock, which outlive any one run of it.
 pub(super) struct HostHome {
@@ -106,6 +109,13 @@ fn recording_agent(root: &Path, agent: Agent) -> PathBuf {
             serde_json::json!({
                 "resetsAt": RATE_LIMIT_RESET_SECONDS,
                 "holdReport": root.join(HELD_REPORT),
+            }),
+        ),
+        Agent::HoldsLoads => (
+            "claude-usage-agent.ts",
+            serde_json::json!({
+                "resetsAt": RATE_LIMIT_RESET_SECONDS,
+                "holdLoad": root.join(HELD_LOADS),
             }),
         ),
     };

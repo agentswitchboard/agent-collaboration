@@ -31,6 +31,7 @@ use state_machine_core::StateMachine;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use tokio::sync::{Mutex, Notify};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 pub struct LiveOperations {
@@ -65,9 +66,35 @@ pub struct LiveOperation {
     target: StdMutex<Option<SessionRef>>,
     lifecycle: Arc<OperationLifecycle>,
     cancel_target: Option<uuid::Uuid>,
+    /// Held while a prompt waits for its session's load; taken once, by the load's end or
+    /// by a cancel.
+    session_load: StdMutex<Option<CancellationToken>>,
 }
 
 impl LiveOperation {
+    pub(crate) fn wait_for_session_load(&self) -> CancellationToken {
+        let cancelled = CancellationToken::new();
+        *lock(&self.session_load) = Some(cancelled.clone());
+        cancelled
+    }
+
+    pub(crate) fn waits_for_session_load(&self) -> bool {
+        lock(&self.session_load).is_some()
+    }
+
+    /// `false` when a cancel came first.
+    pub(crate) fn end_session_load(&self) -> bool {
+        lock(&self.session_load).take().is_some()
+    }
+
+    /// `false` when the load ended first.
+    pub(crate) fn cancel_session_load(&self) -> bool {
+        lock(&self.session_load).take().is_some_and(|cancelled| {
+            cancelled.cancel();
+            true
+        })
+    }
+
     /// An operation held live with no binding, as a test does.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending() -> Self {
@@ -136,6 +163,7 @@ impl LiveOperation {
             target: StdMutex::new(target),
             lifecycle: Arc::new(OperationLifecycle::new(record, changed)),
             cancel_target: mode.cancel_target,
+            session_load: StdMutex::default(),
         }
     }
 

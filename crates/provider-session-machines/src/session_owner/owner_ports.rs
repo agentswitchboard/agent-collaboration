@@ -225,9 +225,9 @@ impl RevokeReason {
             Self::EarlierOutcomeUnknown { .. } => "not sent: an earlier outcome is unknown",
             Self::EarlierSendInFlight { .. } => EARLIER_SEND_IN_FLIGHT,
             Self::RestoreDidNotActivate => {
-                "the restore did not activate; load or resume this session and retry the input"
+                "the session could not be loaded; send it again to try once more"
             }
-            Self::NotLoaded => "session is not loaded; load it or resume it",
+            Self::NotLoaded => "session is not loaded; send a prompt to load it",
             Self::QueueCancelled => "not sent: cancelled from the queue",
             Self::QueueClosed => "not sent: session closed",
             Self::QueueConnectionLost => "not sent: provider connection closed",
@@ -452,7 +452,7 @@ impl RestoreFailure {
             Self::LocalPrerequisite { .. } => {
                 "retry the restore when the Router can prepare the session"
             }
-            Self::Closed => "load or resume the session again if still needed",
+            Self::Closed => "the session was closed; reopen it if it is still needed",
         }
     }
 }

@@ -8,13 +8,13 @@ use tokio::{process::Command, sync::watch};
 const PRODUCTION_PORTS: [u16; 3] = [19741, 19742, 19743];
 const BETWEEN_LOOKS: Duration = Duration::from_millis(250);
 
-pub(super) struct ConnectionGuard {
+pub(crate) struct ConnectionGuard {
     seen: watch::Receiver<BTreeSet<u16>>,
     _watching: tokio_util::task::AbortOnDropHandle<()>,
 }
 
 impl ConnectionGuard {
-    pub(super) fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let (found, seen) = watch::channel(BTreeSet::new());
         let watching = tokio::spawn(async move {
             let clock = SystemRuntimeClock::new();
@@ -31,7 +31,7 @@ impl ConnectionGuard {
     }
 
     /// Answers `work`, unless a program connects to the production Router first.
-    pub(super) async fn during<T>(&self, work: impl Future<Output = T>) -> T {
+    pub(crate) async fn during<T>(&self, work: impl Future<Output = T>) -> T {
         let mut seen = self.seen.clone();
         tokio::select! {
             done = work => done,
@@ -42,7 +42,7 @@ impl ConnectionGuard {
     }
 
     /// Every loopback port that a program below this process, or this process, was connected to.
-    pub(super) fn seen(&self) -> BTreeSet<u16> {
+    pub(crate) fn seen(&self) -> BTreeSet<u16> {
         self.seen.borrow().clone()
     }
 }

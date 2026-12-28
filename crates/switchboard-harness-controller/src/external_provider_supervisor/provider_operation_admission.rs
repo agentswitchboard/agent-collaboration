@@ -268,6 +268,7 @@ impl ExternalProviderSupervisor {
         }
         let cell = self.inner.binding_uncertainty(binding).await?;
         let can_recover_close = request.kind.is_restore()
+            || request.mode.loads_session
             || matches!(
                 request.kind,
                 ProviderOperationKind::ConversationClose
