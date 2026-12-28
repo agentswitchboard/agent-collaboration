@@ -330,10 +330,10 @@ pub(super) async fn load_session(stack: &V10Stack, target: &HubSessionRef, opera
 }
 
 pub(super) fn cut_off_notice(helper: &HubSessionRef) -> String {
-    let helper_id = String::from(helper.session_id.clone());
+    let target = serde_json::to_string(helper).expect("helper SessionRef serializes");
     format!(
-        "Router notice: your helper (session {helper_id}) was cut off because the Router stopped. \
-         To go on, load it if it is not loaded, and send it the next prompt."
+        "Router notice: your helper was cut off because the Router stopped. \
+         To go on, load it if it is not loaded, and send it the next prompt, target {target}."
     )
 }
 
@@ -341,7 +341,8 @@ pub(super) fn finished_notice(helper: &HubSessionRef) -> String {
     let target = serde_json::to_string(helper).expect("helper SessionRef serializes");
     format!(
         "Router notice: your helper finished its turn. \
-         Read what it said with events_observe, target {target}, or send it the next prompt."
+         Read what it said with events_observe, target {target} \
+         (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt."
     )
 }
 
@@ -391,13 +392,32 @@ pub(super) fn parse_notice_observe_call(notice: &str) -> (&str, Value) {
         .split_once(", target ")
         .expect("notice must include `, target <json>` arguments for the observe tool");
     let target_json = rest
-        .split_once(", or send it the next prompt.")
-        .expect("notice must end with `, or send it the next prompt.`")
+        .split_once(
+            " (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt.",
+        )
+        .expect(
+            "notice must end with ` (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt.`",
+        )
         .0;
     let target: Value = serde_json::from_str(target_json).unwrap_or_else(|error| {
         panic!("notice target must be valid JSON ({error}): {target_json}")
     });
     (tool, target)
+}
+
+/// Parses the exact `HubSessionRef` target out of a Router-stopped cut-off notice so the joined
+/// Host test loads and prompts the helper using the exact target carried in the message.
+pub(super) fn parse_cut_off_notice_target(notice: &str) -> HubSessionRef {
+    let after_target = notice
+        .split_once("To go on, load it if it is not loaded, and send it the next prompt, target ")
+        .expect("cut-off notice must include load/prompt target")
+        .1;
+    let target_json = after_target
+        .strip_suffix('.')
+        .expect("cut-off notice must end with a period");
+    serde_json::from_str(target_json).unwrap_or_else(|error| {
+        panic!("cut-off notice target must deserialize as SessionRef ({error}): {target_json}")
+    })
 }
 
 /// Calls the served MCP tool extracted from the notice as the parent's session and returns the

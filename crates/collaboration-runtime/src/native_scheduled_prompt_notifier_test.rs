@@ -160,6 +160,20 @@ impl HelperTurnNoticePorts for RecordingPorts {
     }
 }
 
+fn expected_codex_target_json() -> String {
+    serde_json::to_string(&collaboration_protocol::SessionRef {
+        endpoint: collaboration_protocol::EndpointRef {
+            service_id: "019f0000-0000-7000-8000-000000000099"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+        },
+        session_id: THREAD.to_owned().try_into().unwrap(),
+    })
+    .unwrap()
+}
+
 fn completion(status: &str) -> Value {
     json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":TURN,"status":status}}})
 }
@@ -201,11 +215,12 @@ async fn scheduled_codex_run_reports_start_and_end_to_helper_turn_notifier() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].helper.session_id.as_str(), THREAD);
     assert_eq!(sent[0].parent.session_id.as_str(), "lead-session");
+    let target = expected_codex_target_json();
     assert_eq!(
         sent[0].body.as_str(),
         format!(
-            "Router notice: your helper (session {THREAD}) finished its turn. \
-             Ask it for its result with the next prompt; load it first if it is not loaded."
+            "Router notice: your helper finished its turn. \
+             Ask it for its result with the next prompt, target {target}; load it first if it is not loaded."
         )
     );
     assert!(!sent[0].body.as_str().contains("events_observe"));
@@ -265,11 +280,12 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
 
         let sent = ports.sent.lock().unwrap();
         assert_eq!(sent.len(), 1, "case={case}");
+        let target = expected_codex_target_json();
         assert_eq!(
             sent[0].body.as_str(),
             format!(
-                "Router notice: your helper (session {THREAD}) {expected_phrase}. \
-                 Ask it for its result with the next prompt; load it first if it is not loaded."
+                "Router notice: your helper {expected_phrase}. \
+                 Ask it for its result with the next prompt, target {target}; load it first if it is not loaded."
             ),
             "case={case}"
         );
@@ -313,11 +329,12 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
 
         let sent = ports.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
+        let target = expected_codex_target_json();
         assert_eq!(
             sent[0].body.as_str(),
             format!(
-                "Router notice: your helper (session {THREAD}) was cut off because the Router stopped. \
-                 To go on, load it if it is not loaded, and send it the next prompt."
+                "Router notice: your helper was cut off because the Router stopped. \
+                 To go on, load it if it is not loaded, and send it the next prompt, target {target}."
             )
         );
         assert!(!sent[0].body.as_str().contains("events_observe"));
@@ -438,11 +455,12 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
 
         let sent = ports.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
+        let target = expected_codex_target_json();
         assert_eq!(
             sent[0].body.as_str(),
             format!(
-                "Router notice: your helper (session {THREAD}) was cut off because the Router stopped. \
-                 To go on, load it if it is not loaded, and send it the next prompt."
+                "Router notice: your helper was cut off because the Router stopped. \
+                 To go on, load it if it is not loaded, and send it the next prompt, target {target}."
             )
         );
         assert!(!sent[0].body.as_str().contains("events_observe"));

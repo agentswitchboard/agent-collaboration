@@ -22,10 +22,10 @@ use super::live_session::{prompt, submit_prompt};
 use support::{
     DELIVERY_POLL_ATTEMPTS, call_served_observe_as_parent, cut_off_notice, finished_notice,
     load_session, message_address, move_clock, parent_session_authorization,
-    parse_notice_observe_call, prompts_sent_to_session, read_direct_inbox_bodies,
-    restart_and_inspect, start_runtime_and_inspect, start_stack_with_parent_and_helper,
-    step_mark_expecting_flush, step_minute_marks, wait_for_direct_inbox_nonempty,
-    wait_for_open_helper_turn,
+    parse_cut_off_notice_target, parse_notice_observe_call, prompts_sent_to_session,
+    read_direct_inbox_bodies, restart_and_inspect, start_runtime_and_inspect,
+    start_stack_with_parent_and_helper, step_mark_expecting_flush, step_minute_marks,
+    wait_for_direct_inbox_nonempty, wait_for_open_helper_turn,
 };
 
 /// Joined Host, injected clock (`DESIGN-2.md` §10):
@@ -296,13 +296,19 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
     );
 
     // Verify what the cut-off notice says ("To go on, load it if it is not loaded, and send it
-    // the next prompt."): loading the helper and sending the next prompt after restart works,
-    // completes a turn, and produces a live finished notice whose `events_observe` target now
-    // returns the helper's words.
-    load_session(&stack, &helper, "019f0000-0000-7000-8000-00000000e305").await;
+    // the next prompt, target <JSON>."): take the exact target out of the message, load the
+    // helper with it, send the next prompt with it, and confirm the helper completes a turn and
+    // produces a live finished notice whose `events_observe` target now returns its words.
+    let target_from_notice = parse_cut_off_notice_target(&inbox_after_second[0]);
+    load_session(
+        &stack,
+        &target_from_notice,
+        "019f0000-0000-7000-8000-00000000e305",
+    )
+    .await;
     prompt(
         &stack,
-        &helper,
+        &target_from_notice,
         "019f0000-0000-7000-8000-00000000e306",
         "continue after restart",
     )

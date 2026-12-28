@@ -128,8 +128,8 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
     ];
 
     // 1. Provider helpers (Claude, Cursor, Antigravity): every non-RouterStopped end names
-    //    `events_observe, target <Serde JSON>`; RouterStopped never names the tool and always
-    //    includes `(session <id>)`.
+    //    `events_observe, target <Serde JSON> (it also needs timeoutSeconds, maxEvents and maxBytes)`;
+    //    RouterStopped never names the tool and still carries `target <Serde JSON>` for loading/prompting.
     for endpoint_id in ["claude-local", "cursor-local", "antigravity-local"] {
         let target = observe_target_on(endpoint_id, "helper-1");
         let target_json = serde_json::to_string(&target).unwrap();
@@ -140,11 +140,11 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
                     .unwrap();
             let expected = if matches!(outcome, HelperTurnOutcome::RouterStopped) {
                 format!(
-                    "Router notice: your helper \"Code Reviewer\" (session helper-1) {expected_phrase}. To go on, load it if it is not loaded, and send it the next prompt."
+                    "Router notice: your helper \"Code Reviewer\" {expected_phrase}. To go on, load it if it is not loaded, and send it the next prompt, target {target_json}."
                 )
             } else {
                 format!(
-                    "Router notice: your helper \"Code Reviewer\" {expected_phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+                    "Router notice: your helper \"Code Reviewer\" {expected_phrase}. Read what it said with events_observe, target {target_json} (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt."
                 )
             };
             assert_eq!(with_title, expected, "endpoint={endpoint_id}");
@@ -158,27 +158,34 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
                 .unwrap();
         assert_eq!(
             stopped_no_title,
-            "Router notice: your helper (session helper-1) was cut off because the Router stopped. To go on, load it if it is not loaded, and send it the next prompt."
+            format!(
+                "Router notice: your helper was cut off because the Router stopped. To go on, load it if it is not loaded, and send it the next prompt, target {target_json}."
+            )
         );
     }
 
-    // 2. Codex helpers (`codex-local`): never name `events_observe`, always include
-    //    `(session <id>)`, ask with the next prompt (loading first if not loaded) for ordinary
-    //    ends and load-then-prompt on Router stop.
+    // 2. Codex helpers (`codex-local`): never name `events_observe`, always carry `target <Serde JSON>`,
+    //    ask with the next prompt (loading first if not loaded) for ordinary ends and load-then-prompt
+    //    on Router stop.
     let codex_target = observe_target_on("codex-local", "helper-1");
+    let codex_target_json = serde_json::to_string(&codex_target).unwrap();
     for (outcome, expected_phrase) in &cases {
         let with_title =
             format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &codex_target, outcome)
                 .unwrap();
         let expected_tail = if matches!(outcome, HelperTurnOutcome::RouterStopped) {
-            "To go on, load it if it is not loaded, and send it the next prompt."
+            format!(
+                "To go on, load it if it is not loaded, and send it the next prompt, target {codex_target_json}."
+            )
         } else {
-            "Ask it for its result with the next prompt; load it first if it is not loaded."
+            format!(
+                "Ask it for its result with the next prompt, target {codex_target_json}; load it first if it is not loaded."
+            )
         };
         assert_eq!(
             with_title,
             format!(
-                "Router notice: your helper \"Code Reviewer\" (session helper-1) {expected_phrase}. {expected_tail}"
+                "Router notice: your helper \"Code Reviewer\" {expected_phrase}. {expected_tail}"
             )
         );
         assert!(!with_title.contains("events_observe"));
@@ -188,9 +195,7 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
             format_helper_turn_notice(None, "helper-1", &codex_target, outcome).unwrap();
         assert_eq!(
             without_title,
-            format!(
-                "Router notice: your helper (session helper-1) {expected_phrase}. {expected_tail}"
-            )
+            format!("Router notice: your helper {expected_phrase}. {expected_tail}")
         );
         assert!(!without_title.contains("events_observe"));
     }
@@ -202,7 +207,7 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
     assert_eq!(
         without_title,
         format!(
-            "Router notice: your helper finished its turn. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+            "Router notice: your helper finished its turn. Read what it said with events_observe, target {target_json} (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt."
         )
     );
     let blank_title =
@@ -210,7 +215,7 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
     assert_eq!(blank_title, without_title);
 
     // When the message session id differs from the observe target's session id, it appears once
-    // more in the prose as `(session <id>)`.
+    // more in the prose as `(session <id>)` in all three forms.
     let differing = format_helper_turn_notice(
         Some("Code Reviewer"),
         "central-id-1",
@@ -221,7 +226,33 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
     assert_eq!(
         differing,
         format!(
-            "Router notice: your helper \"Code Reviewer\" (session central-id-1) finished its turn. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+            "Router notice: your helper \"Code Reviewer\" (session central-id-1) finished its turn. Read what it said with events_observe, target {target_json} (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt."
+        )
+    );
+    let differing_codex = format_helper_turn_notice(
+        Some("Code Reviewer"),
+        "central-id-1",
+        &codex_target,
+        &normal_end(),
+    )
+    .unwrap();
+    assert_eq!(
+        differing_codex,
+        format!(
+            "Router notice: your helper \"Code Reviewer\" (session central-id-1) finished its turn. Ask it for its result with the next prompt, target {codex_target_json}; load it first if it is not loaded."
+        )
+    );
+    let differing_stopped = format_helper_turn_notice(
+        None,
+        "central-id-1",
+        &target,
+        &HelperTurnOutcome::RouterStopped,
+    )
+    .unwrap();
+    assert_eq!(
+        differing_stopped,
+        format!(
+            "Router notice: your helper (session central-id-1) was cut off because the Router stopped. To go on, load it if it is not loaded, and send it the next prompt, target {target_json}."
         )
     );
 }

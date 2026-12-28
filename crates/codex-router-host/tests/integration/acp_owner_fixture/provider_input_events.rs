@@ -738,7 +738,8 @@ async fn steer_started_turn_ending_on_provider_idle_notifies_parent_with_finishe
         sent[0].body.as_str(),
         format!(
             "Router notice: your helper finished its turn. \
-             Read what it said with events_observe, target {expected_target}, or send it the next prompt."
+             Read what it said with events_observe, target {expected_target} \
+             (it also needs timeoutSeconds, maxEvents and maxBytes), or send it the next prompt."
         )
     );
 }
