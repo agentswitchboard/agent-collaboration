@@ -1,4 +1,9 @@
-//! Transport and store-seeding harness for `approval_saturation_hegel_test.rs`.
+//! Transport harness for `approval_saturation_hegel_test.rs`.
+
+#[path = "approval_saturation_hegel_store.rs"]
+mod store;
+
+pub(super) use self::store::{EndSessionLoan, FaultyStoreTx, SeedBurstLoan};
 
 use std::{
     future::Future,
@@ -9,105 +14,23 @@ use std::{
     },
 };
 
-use approval_request_protocol::{
-    ApprovalOffer, DeliverEndingReply, DeliverEndingRequest, Label, OfferedOption, OfferedOptionId,
-    OfferedOptions, OptionEffect, OptionLifetime, ProviderHolder, Raise, RouterRunId, Title,
-};
+use approval_request_protocol::{DeliverEndingReply, DeliverEndingRequest, RouterRunId};
 use central_link_protocol::{
     HandledMacCalls, MAX_PENDING_TYPED_CALLS, MacCallAddress, MacCallDeliveryKey, MacCallKind,
     MacCallSkip, SocketMacCallState, TypedCallResult,
     approval_rpc::{ApprovalHolderTarget, ApprovalNoticeReply},
 };
 use collaboration_central_core::{LinkCallCompletion, ValidatedMachineConnection};
-use fleet_approvals::{
-    ActorApprovalSessionFacts, ApprovalApplyingStore, ApprovalEnrollment, ApprovalHolderAdmission,
-    ApprovalSession, CommittedApprovalNotice,
-};
+use fleet_approvals::CommittedApprovalNotice;
 use fleet_rpc::{CallFailure, Envelope};
 use tokio::sync::{Notify, oneshot};
-use workspace_ids::{ApprovalRequestId, CentralSessionId};
+use workspace_ids::ApprovalRequestId;
 
 use crate::{
-    ApprovalAlarmPublication, ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall,
-    ApprovalMacCallSkip, ApprovalTransactionFailure, ApprovalTransactionFuture, ApprovalTry,
-    CommittedApprovalApply, EndingSendOutcome, NoticeAnswer, OrganizationApprovalTransactions,
-    SelectedApprovalSocket, SocketApprovalRounds,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalMacCallSkip,
+    ApprovalTry, EndingSendOutcome, NoticeAnswer, SelectedApprovalSocket, SocketApprovalRounds,
     approval_delivery::ApprovalDelivery,
-    approval_dispatch::{ApprovalApplyingClock, ApprovalApplyingIds},
-    composition_test_store::{CompositionStore, CountingIds, TestLoan},
 };
-
-pub(super) struct FaultyStoreTx {
-    store: Arc<CompositionStore>,
-    calls: AtomicUsize,
-    fail_on_call: AtomicUsize,
-    pub(super) saw_read_failure: AtomicBool,
-}
-
-impl FaultyStoreTx {
-    pub(super) fn no_fault(store: Arc<CompositionStore>) -> Self {
-        Self {
-            store,
-            calls: AtomicUsize::new(0),
-            fail_on_call: AtomicUsize::new(0),
-            saw_read_failure: AtomicBool::new(false),
-        }
-    }
-
-    pub(super) fn arm_single_failure(&self, on_call: usize) {
-        self.calls.store(0, Ordering::SeqCst);
-        self.fail_on_call.store(on_call, Ordering::SeqCst);
-    }
-
-    pub(super) fn disarm_failure(&self) {
-        self.fail_on_call.store(0, Ordering::SeqCst);
-    }
-}
-
-impl OrganizationApprovalTransactions for FaultyStoreTx {
-    type Transaction<'connection> = TestLoan;
-
-    fn apply_approval<Output: Send + 'static>(
-        &self,
-        _organization: fleet_identity_protocol::OrganizationId,
-        _alarm: ApprovalAlarmPublication,
-        apply: impl for<'loan, 'connection> FnOnce(
-            &'loan mut Self::Transaction<'connection>,
-        ) -> ApprovalTransactionFuture<'loan, Output>
-        + Send
-        + 'static,
-    ) -> impl Future<Output = Result<CommittedApprovalApply<Output>, ApprovalTransactionFailure>> + Send
-    {
-        let store = Arc::clone(&self.store);
-        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let target = self.fail_on_call.load(Ordering::SeqCst);
-        let should_fail = target != 0
-            && call == target
-            && self
-                .fail_on_call
-                .compare_exchange(target, 0, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok();
-        if should_fail {
-            self.saw_read_failure.store(true, Ordering::SeqCst);
-        }
-        async move {
-            if should_fail {
-                return Err(ApprovalTransactionFailure::Store(
-                    central_storage::StoreFailure::Unavailable,
-                ));
-            }
-            let mut loan = store.loan().await;
-            let output = apply(&mut loan)
-                .await
-                .map_err(ApprovalTransactionFailure::RolledBack)?;
-            loan.commit().await;
-            Ok(CommittedApprovalApply {
-                output,
-                publication_failure: None,
-            })
-        }
-    }
-}
 
 enum PendingMacCall {
     Ending {
@@ -174,10 +97,15 @@ pub(super) struct HegelLedgerTransport {
     driver_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     active_socket_tasks: Arc<AtomicUsize>,
     active_driver_tasks: Arc<AtomicUsize>,
+    finished_attempts: AtomicUsize,
+    recovery_starts: AtomicUsize,
+    recovery_progress: AtomicUsize,
     events: Arc<Notify>,
     pub(super) delivery: OnceLock<ApprovalDelivery<FaultyStoreTx>>,
     pub(super) saw_saturation: AtomicBool,
     pub(super) saw_typed_call_cap: AtomicBool,
+    pub(super) saw_recovery_saturation_96: AtomicBool,
+    pub(super) saw_recovery_typed_call_cap_64: AtomicBool,
     pub(super) saw_deferred_recovery: AtomicBool,
 }
 
@@ -194,12 +122,33 @@ impl HegelLedgerTransport {
             driver_tasks: Mutex::new(Vec::new()),
             active_socket_tasks: Arc::new(AtomicUsize::new(0)),
             active_driver_tasks: Arc::new(AtomicUsize::new(0)),
+            finished_attempts: AtomicUsize::new(0),
+            recovery_starts: AtomicUsize::new(0),
+            recovery_progress: AtomicUsize::new(0),
             events: Arc::new(Notify::new()),
             delivery: OnceLock::new(),
             saw_saturation: AtomicBool::new(false),
             saw_typed_call_cap: AtomicBool::new(false),
+            saw_recovery_saturation_96: AtomicBool::new(false),
+            saw_recovery_typed_call_cap_64: AtomicBool::new(false),
             saw_deferred_recovery: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn finished_attempts(&self) -> usize {
+        self.finished_attempts.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn recovery_starts(&self) -> usize {
+        self.recovery_starts.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn recovery_progress(&self) -> usize {
+        self.recovery_progress.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn active_socket_tasks(&self) -> usize {
+        self.active_socket_tasks.load(Ordering::SeqCst)
     }
 
     pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
@@ -341,6 +290,7 @@ impl HegelLedgerTransport {
         };
         let machine = self.machine.clone();
         let run = self.run.clone();
+        self.recovery_starts.fetch_add(1, Ordering::SeqCst);
         self.spawn_socket_task(delivery.recover_round(machine, Some(run), true));
     }
 
@@ -536,6 +486,8 @@ impl TestAttempt {
         if resume {
             transport.schedule_socket_recovery();
         }
+        transport.finished_attempts.fetch_add(1, Ordering::SeqCst);
+        transport.notify_event();
     }
 }
 
@@ -590,6 +542,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
     ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<NoticeAnswer>, CallFailure>> + Send>>
     {
         let inner = Arc::clone(&self.0);
+        let is_recovery = attempt != ApprovalTry::New;
         let (_, destination, request_id) = notice.into_destination();
         let item = MacCallDeliveryKey::Notice(request_id, destination.session_id);
         let claimed_rounds = {
@@ -601,6 +554,12 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                 Ok(()) => Ok(live.rounds.clone()),
                 Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated) => {
                     inner.saw_saturation.store(true, Ordering::SeqCst);
+                    if is_recovery {
+                        inner
+                            .saw_recovery_saturation_96
+                            .store(true, Ordering::SeqCst);
+                        inner.recovery_progress.fetch_add(1, Ordering::SeqCst);
+                    }
                     inner.notify_event();
                     Err(ApprovalMacCallSkip::LedgerFull)
                 }
@@ -627,6 +586,12 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             if queue.len() >= MAX_PENDING_TYPED_CALLS {
                 drop(queue);
                 inner.saw_typed_call_cap.store(true, Ordering::SeqCst);
+                if is_recovery {
+                    inner
+                        .saw_recovery_typed_call_cap_64
+                        .store(true, Ordering::SeqCst);
+                    inner.recovery_progress.fetch_add(1, Ordering::SeqCst);
+                }
                 inner.notify_event();
                 attempt_guard.finish(ApprovalAttemptEnd::Deferred);
                 return Box::pin(async {
@@ -634,6 +599,9 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                 });
             }
             queue.push(PendingMacCall::Notice { reply: tx });
+        }
+        if is_recovery {
+            inner.recovery_progress.fetch_add(1, Ordering::SeqCst);
         }
         inner.notify_event();
         Box::pin(async move {
@@ -664,6 +632,7 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
         >,
     > {
         let inner = Arc::clone(&self.0);
+        let is_recovery = attempt != ApprovalTry::New;
         let item = MacCallDeliveryKey::Ending(request_id.clone(), target.router_run.clone());
         let claimed_rounds = {
             let mut guard = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -674,6 +643,12 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                 Ok(()) => Ok(live.rounds.clone()),
                 Err(MacCallSkip::FirstSaturation { .. } | MacCallSkip::Saturated) => {
                     inner.saw_saturation.store(true, Ordering::SeqCst);
+                    if is_recovery {
+                        inner
+                            .saw_recovery_saturation_96
+                            .store(true, Ordering::SeqCst);
+                        inner.recovery_progress.fetch_add(1, Ordering::SeqCst);
+                    }
                     inner.notify_event();
                     Err(ApprovalMacCallSkip::LedgerFull)
                 }
@@ -718,6 +693,12 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                     if queue.len() >= MAX_PENDING_TYPED_CALLS {
                         drop(queue);
                         send_inner.saw_typed_call_cap.store(true, Ordering::SeqCst);
+                        if is_recovery {
+                            send_inner
+                                .saw_recovery_typed_call_cap_64
+                                .store(true, Ordering::SeqCst);
+                            send_inner.recovery_progress.fetch_add(1, Ordering::SeqCst);
+                        }
                         send_inner.notify_event();
                         return Box::pin(async { Ok(EndingSendOutcome::LedgerFull) })
                             as Pin<
@@ -732,6 +713,9 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
                         target: send_target,
                         reply: tx,
                     });
+                }
+                if is_recovery {
+                    send_inner.recovery_progress.fetch_add(1, Ordering::SeqCst);
                 }
                 send_inner.notify_event();
                 Box::pin(async move {
@@ -780,145 +764,5 @@ impl ApprovalDeliveryTransport for SharedLedgerTransport {
             self.0.schedule_socket_recovery();
         }
         Box::pin(async {})
-    }
-}
-
-pub(super) struct SeedBurstLoan<'a> {
-    pub(super) loan: &'a mut crate::composition_test_store::TestLoan,
-    pub(super) machine: ValidatedMachineConnection,
-    pub(super) run: RouterRunId,
-    pub(super) ending_session: CentralSessionId,
-    pub(super) notice_session: CentralSessionId,
-    pub(super) ending_count: usize,
-    pub(super) notice_count: usize,
-}
-
-impl<'a> fleet_approvals::ApprovalCommitOwner<Vec<ApprovalRequestId>> for SeedBurstLoan<'a> {
-    type Error = fleet_approvals::ApprovalApplyFailure;
-    type Commit = Pin<
-        Box<
-            dyn Future<
-                    Output = Result<Vec<ApprovalRequestId>, fleet_approvals::ApprovalApplyFailure>,
-                > + 'a,
-        >,
-    >;
-
-    fn apply_and_commit(self, scope: fleet_approvals::ApprovalCommitScope) -> Self::Commit {
-        Box::pin(async move {
-            let ids = CountingIds::default();
-            let clock =
-                ApprovalApplyingClock(fleet_runtime_ports::SyncTime::from_unix_millis(3_000));
-            let mut row_ids = ApprovalApplyingIds(&ids);
-            let mut store = ApprovalApplyingStore::new(
-                &scope,
-                self.loan,
-                &ActorApprovalSessionFacts,
-                &clock,
-                &mut row_ids,
-            );
-            let holder = ApprovalHolderAdmission::for_connection(&self.machine, self.run.clone());
-            let mut expected = Vec::with_capacity(self.ending_count);
-            for ordinal in 1..=u16::try_from(self.ending_count).unwrap() {
-                let req_id: ApprovalRequestId =
-                    format!("019ac19f-aa00-7000-8000-00000003{ordinal:04x}")
-                        .parse()
-                        .unwrap();
-                expected.push(req_id.clone());
-                let raise = small_raise(req_id, &self.ending_session, &self.run, "Burst ending");
-                let _ = store.raise_from_holder(&holder, Box::new(raise)).await?;
-            }
-            for ordinal in 1..=u16::try_from(self.notice_count).unwrap() {
-                let req_id: ApprovalRequestId =
-                    format!("019ac19f-aa00-7000-8000-00000004{ordinal:04x}")
-                        .parse()
-                        .unwrap();
-                let raise = small_raise(
-                    req_id,
-                    &self.notice_session,
-                    &self.run,
-                    "Interleaved notice",
-                );
-                let _ = store.raise_from_holder(&holder, Box::new(raise)).await?;
-            }
-            let _ = store.finish_effects();
-            Ok(expected)
-        })
-    }
-}
-
-fn small_raise(
-    request_id: ApprovalRequestId,
-    session_id: &CentralSessionId,
-    run: &RouterRunId,
-    title: &str,
-) -> Raise {
-    Raise::ProviderApproval {
-        request_id,
-        holder: ProviderHolder {
-            session_id: session_id.clone(),
-            router_run: run.clone(),
-        },
-        offer: ApprovalOffer::new(
-            Title::new(title).unwrap(),
-            None,
-            None,
-            OfferedOptions::new(vec![OfferedOption {
-                id: OfferedOptionId::new(1).unwrap(),
-                label: Label::new("Allow").unwrap(),
-                effect: OptionEffect::Allow,
-                lasts: OptionLifetime::ThisRequest {},
-            }])
-            .unwrap(),
-        )
-        .unwrap(),
-    }
-}
-
-pub(super) struct EndSessionLoan<'a> {
-    pub(super) loan: &'a mut crate::composition_test_store::TestLoan,
-    pub(super) machine: ValidatedMachineConnection,
-    pub(super) ending_session: CentralSessionId,
-}
-
-impl<'a> fleet_approvals::ApprovalCommitOwner<fleet_approvals::PendingApprovalEffects>
-    for EndSessionLoan<'a>
-{
-    type Error = fleet_approvals::ApprovalApplyFailure;
-    type Commit = Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        fleet_approvals::PendingApprovalEffects,
-                        fleet_approvals::ApprovalApplyFailure,
-                    >,
-                > + 'a,
-        >,
-    >;
-
-    fn apply_and_commit(self, scope: fleet_approvals::ApprovalCommitScope) -> Self::Commit {
-        Box::pin(async move {
-            let ids = CountingIds::default();
-            let clock =
-                ApprovalApplyingClock(fleet_runtime_ports::SyncTime::from_unix_millis(4_000));
-            let mut row_ids = ApprovalApplyingIds(&ids);
-            let mut store = ApprovalApplyingStore::new(
-                &scope,
-                self.loan,
-                &ActorApprovalSessionFacts,
-                &clock,
-                &mut row_ids,
-            );
-            let session = ApprovalSession {
-                enrollment: ApprovalEnrollment {
-                    machine_id: self.machine.machine_id().clone(),
-                    enrollment_id: self.machine.enrollment_id().clone(),
-                },
-                session_id: self.ending_session,
-            };
-            let _ = store
-                .end_approval_session(self.machine.organization_id(), &session)
-                .await?;
-            Ok(store.finish_effects())
-        })
     }
 }

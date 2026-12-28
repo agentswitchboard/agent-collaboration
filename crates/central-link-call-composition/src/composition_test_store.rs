@@ -77,7 +77,7 @@ pub(crate) fn organization() -> OrganizationId {
 }
 
 pub(crate) struct CompositionStore {
-    directory: PathBuf,
+    directory: Option<PathBuf>,
     pool: SqlitePool,
 }
 
@@ -103,7 +103,32 @@ impl CompositionStore {
             .await
             .unwrap();
         sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
-        Self { directory, pool }
+        Self {
+            directory: Some(directory),
+            pool,
+        }
+    }
+
+    /// Real migrated SQLite in memory (same schema, foreign keys, and transactions, without
+    /// per-commit filesystem fsync) for high-iteration property and stress tests.
+    pub(crate) async fn open_in_memory() -> Self {
+        let options = SqliteConnectOptions::new()
+            .in_memory(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        fleet_storage_schema::workspace_migrations::central_migrator()
+            .run(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
+        Self {
+            directory: None,
+            pool,
+        }
     }
 
     /// The seeded machine's connection, restored against its enrollment rows at the epoch.
@@ -353,7 +378,9 @@ impl crate::EngineAlarmMarking for TestLoan {
 
 impl Drop for CompositionStore {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        if let Some(directory) = &self.directory {
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 }
 
