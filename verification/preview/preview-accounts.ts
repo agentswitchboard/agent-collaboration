@@ -70,7 +70,7 @@ export function requireSeparatePlace(requested: string, ownerHome = realOwnerHom
   return place;
 }
 
-function requireOutsideRepositories(place: string): void {
+export function requireOutsideRepositories(place: string): void {
   for (let folder = place; ; folder = dirname(folder)) {
     if (existsSync(join(folder, ".git")))
       throw new Error(`${place} lies in the Git checkout ${folder}`);
@@ -80,7 +80,7 @@ function requireOutsideRepositories(place: string): void {
 
 interface ProviderSettings {
   readonly enabled: boolean;
-  readonly executable: null;
+  readonly executable: string | null;
   readonly arguments: readonly string[];
   readonly cacheWarm: {
     readonly enabled: false;
@@ -90,7 +90,12 @@ interface ProviderSettings {
 }
 
 /** `settings.jsonc`: the programs on or off, no turns of the Router's own, no owner folders. */
-export function routerSettings(enabled: boolean): string {
+export function routerSettings(
+  enabled: boolean,
+  folder?: string,
+  adapter?: string,
+  antigravity = false,
+): string {
   const program = (args: readonly string[]): ProviderSettings => ({
     enabled,
     executable: null,
@@ -100,11 +105,11 @@ export function routerSettings(enabled: boolean): string {
   const providers = {
     version: 1,
     providers: {
-      claude: program([]),
+      claude: { ...program([]), enabled: enabled || !!adapter, executable: adapter ?? null },
       cursor: program(["acp", "--model", "grok-4.7-low"]),
-      antigravity: program(["acp"]),
+      antigravity: { ...program(["acp"]), enabled: enabled || antigravity },
     },
-    workRoots: [],
+    workRoots: folder === undefined ? [] : [folder],
   };
   return `// A preview Mac. Test accounts only.\n${JSON.stringify({ providers }, null, 2)}\n`;
 }

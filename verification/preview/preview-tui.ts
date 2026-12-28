@@ -52,10 +52,16 @@ export function requireNoEntitlements(executable: string, run: RunCommand = runB
 const stagedManifest = z.looseObject({ commit: commitSchema });
 
 /** Prebuilt programs must say which commit they are, and it must be the checkout's. */
-function requireSameCommit(directory: string, commit: string): void {
+export function manifestCheckout(directory: string, commit?: string): Checkout {
   const manifest = readJson(join(directory, "manifest.json"), stagedManifest);
-  if (manifest.commit !== commit)
+  if (commit !== undefined && manifest.commit !== commit)
     throw new Error(`${directory} was built from ${manifest.commit}, not from ${commit}`);
+  return {
+    directory,
+    commit: manifest.commit,
+    dirty: false,
+    note: "prebuilt signed binaries from manifest",
+  };
 }
 
 /** Builds as the app's own staging does: debug, with the peer and bearer files a preview needs. */
@@ -109,19 +115,23 @@ function buildPrograms(tuiDir: string, out: string, run: RunCommand): void {
 }
 
 export function prepareTui(options: {
-  readonly tuiDir: string;
+  readonly tuiDir: string | undefined;
   readonly binDir: string | undefined;
   readonly stateDirectory: string;
   readonly allowDirty: boolean;
   readonly run?: RunCommand;
 }): TuiBuild {
   const { tuiDir, binDir, stateDirectory, allowDirty, run = runBuildCommand } = options;
-  const { commit, dirty } = checkout(tuiDir, run);
+  const directory = binDir ?? join(stateDirectory, "tui-bin");
+  if (tuiDir === undefined && binDir === undefined) throw new Error("missing app directory");
+  const source = tuiDir === undefined ? manifestCheckout(directory) : checkout(tuiDir, run);
+  const { commit, dirty } = source;
   if (dirty && !allowDirty)
     throw new Error("the app checkout has uncommitted changes; pass --allow-dirty");
-  const directory = binDir ?? join(stateDirectory, "tui-bin");
-  if (binDir === undefined) buildPrograms(tuiDir, directory, run);
-  else requireSameCommit(directory, commit);
+  if (tuiDir !== undefined) {
+    if (binDir === undefined) buildPrograms(tuiDir, directory, run);
+    else manifestCheckout(directory, commit);
+  }
   const program = (name: TuiProgram): Binary => {
     const binary = signedBinary(join(directory, name));
     if (withoutEntitlements.includes(name)) requireNoEntitlements(binary.path, run);
@@ -129,7 +139,8 @@ export function prepareTui(options: {
   };
   return {
     checkout: {
-      directory: tuiDir,
+      directory: tuiDir ?? directory,
+      ...("note" in source && typeof source.note === "string" ? { note: source.note } : {}),
       commit,
       dirty,
       ...(binDir !== undefined && dirty ? { note: "prebuilt from the commit alone" } : {}),
@@ -167,6 +178,7 @@ export function daemonIsReady(log: string): boolean {
 }
 
 export interface TuiRequest {
+  readonly centralRoot?: string;
   readonly stateDirectory: string;
   readonly build: TuiBuild;
   readonly mac: MacAddress;
@@ -228,7 +240,7 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
     );
   };
   const bridge = writeConfig(join(folder, "bridge.json"), {
-    stateDirectory: request.stateDirectory,
+    stateDirectory: request.centralRoot ?? request.stateDirectory,
     signInOrigin: request.signInOrigin,
     organizationId: request.organizationId,
     personLinkPort: request.personLinkPort,

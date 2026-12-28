@@ -12,7 +12,7 @@ export const protectedPorts: readonly number[] = [8787, 8788, 18787, 18788, 1974
 
 const absolutePath = z.string().refine(isAbsolute, "absolute path required");
 const digest = z.string().regex(/^[0-9a-f]{128}$/u);
-const port = z
+export const port = z
   .int()
   .min(1)
   .max(65535)
@@ -102,6 +102,9 @@ export const addressesSchema = z.strictObject({
   workspaceId: uuid,
   areaId: z.string().min(1),
   callerSessionId: uuid,
+  otherCallerSessionId: uuid.optional(),
+  liveClaude: z.boolean().optional(),
+  liveAntigravity: z.boolean().optional(),
   macs: z.tuple([macAddressSchema, macAddressSchema]),
   tui: tuiAddressSchema.optional(),
 });
@@ -119,6 +122,7 @@ export type IsolationProof = z.infer<typeof isolationProofSchema>;
 const stateBase = {
   schemaVersion: z.literal(1),
   stateDirectory: absolutePath,
+  centralRoot: absolutePath.optional(),
   startedAt: z.iso.datetime(),
   production: productionSnapshotSchema,
   processes: z.array(processRecordSchema),
@@ -180,6 +184,7 @@ const featureRow = {
 };
 export const previewRowSchema = z.union([
   z.strictObject({ feature: featureNameSchema, ...featureRow }),
+  z.strictObject({ feature: z.literal("live"), ...featureRow, durationMs: z.number().optional() }),
   personRowSchema,
 ]);
 export type PreviewRow = z.infer<typeof previewRowSchema>;
@@ -212,6 +217,10 @@ export const previewReportSchema = z.strictObject({
   counts: z.strictObject({ passed: z.int(), failed: z.int(), notRun: z.int() }),
   failedRows: z.array(z.strictObject({ row: z.string(), observed: z.string() })),
   times: z.strictObject({
+    up_s: z.number(),
+    total_s: z.number(),
+    claude_prompt_s: z.number().nullable(),
+    antigravity_prompt_s: z.number().nullable(),
     start_to_chat_list_s: z.number().nullable(),
     chat_switch_roundtrip_s: z.number().nullable(),
   }),

@@ -68,6 +68,12 @@ function rowName(row: PreviewRow | WalkRow): string {
 
 export function buildReport(input: ReportInput): PreviewReport {
   const { state } = input;
+  const duration = (name: string): number | null => {
+    const row = input.rows.find((item) => item.check === name);
+    if (!row || !("durationMs" in row) || row.durationMs === undefined) return null;
+    return row.durationMs / 1000;
+  };
+  const started = Date.parse(state.startedAt);
   const walk = completeWalk(input.walk);
   const all = [...input.rows, ...walk.rows];
   const count = (status: PreviewRow["status"]): number =>
@@ -80,6 +86,10 @@ export function buildReport(input: ReportInput): PreviewReport {
       .filter((row) => row.status === "failed")
       .map((row) => ({ row: rowName(row), observed: row.observed })),
     times: {
+      up_s: (Date.parse(state.readyAt) - started) / 1000,
+      total_s: (Date.parse(input.createdAt) - started) / 1000,
+      claude_prompt_s: duration("claude-live-prompt"),
+      antigravity_prompt_s: duration("antigravity-live-prompt"),
       start_to_chat_list_s: walk.startToChatListSeconds,
       chat_switch_roundtrip_s: walk.chatSwitchRoundtripSeconds,
     },
@@ -149,6 +159,10 @@ export function renderPreviewReport(report: PreviewReport): string {
     "",
     "## Times",
     "",
+    `- up_s: ${seconds(times.up_s)}`,
+    `- claude_prompt_s: ${seconds(times.claude_prompt_s)}`,
+    `- antigravity_prompt_s: ${seconds(times.antigravity_prompt_s)}`,
+    `- total_s: ${seconds(times.total_s)}`,
     `- Start until the chats are listed: ${seconds(times.start_to_chat_list_s)}`,
     `- To another chat and back: ${seconds(times.chat_switch_roundtrip_s)}`,
     "",

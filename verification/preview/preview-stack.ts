@@ -15,6 +15,8 @@ import {
   realOwnerHome,
   type MacPlan,
 } from "./preview-accounts.ts";
+import type { warmCentralAt } from "./preview-central-root.ts";
+import { configureProviders, type LiveProviders } from "./preview-providers.ts";
 import { requireSigned } from "./preview-build.ts";
 import {
   approveDeviceCode,
@@ -24,7 +26,8 @@ import {
   listOrganizationMachines,
   millisecondsUntilTickets,
   readSigningKeys,
-  type PreviewOwner,
+  PreviewOwner,
+  createWorkspace,
   startServers,
   type OwnerAndWorkspace,
 } from "./preview-central-signin.ts";
@@ -363,11 +366,14 @@ export interface PreviewPorts {
   readonly app: readonly [number, number] | undefined;
 }
 
-export async function choosePorts(withApp: boolean): Promise<PreviewPorts> {
-  const ports = await reservePorts(withApp ? 8 : 6);
+export async function choosePorts(
+  withApp: boolean,
+  fixedSignInPort?: number,
+): Promise<PreviewPorts> {
+  const ports = await reservePorts(withApp ? 8 : 6, fixedSignInPort);
   const [
-    central = 0,
     signIn = 0,
+    central = 0,
     proxyA = 0,
     toolsA = 0,
     proxyB = 0,
@@ -396,6 +402,8 @@ async function bothOf<Value>(
 
 /** What the build found and made: the programs that the stack starts. */
 export interface StackRequest {
+  readonly warm: ReturnType<typeof warmCentralAt> | undefined;
+  readonly providers: LiveProviders;
   readonly signInHost: string;
   readonly tui: TuiBuild | undefined;
   readonly lastingRoots: Readonly<Record<"mac-a" | "mac-b", string | undefined>>;
@@ -403,10 +411,9 @@ export interface StackRequest {
   readonly say: (message: string) => void;
 }
 
-/** Starts everything in order. The caller takes down what `run` recorded when this fails. */
-export async function bringUp(run: PreviewRun, request: StackRequest): Promise<ReadyState> {
-  const { ports, say } = request;
+function preparePlans(run: PreviewRun, request: StackRequest): readonly [MacPlan, MacPlan] {
   const { stateDirectory, binaries } = run.state;
+  const { ports } = request;
   const codexRelease = installedCodexRelease();
   const plan = (name: "mac-a" | "mac-b", index: 0 | 1): MacPlan =>
     prepareMac({
@@ -417,11 +424,49 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
       mcpPort: ports.tools[index],
       codexRelease,
     });
-  const plans = [plan("mac-a", 0), plan("mac-b", 1)] as const;
+  const first = configureProviders(plan("mac-a", 0), stateDirectory, request.providers);
+  const plans = [first, plan("mac-b", 1)] as const;
+  if (request.providers.profile) {
+    try {
+      routerText(
+        binaries.codexRouter.path,
+        [
+          "account",
+          "antigravity",
+          "add",
+          "--router-root",
+          first.routerRoot,
+          "--label",
+          "preview-agy",
+          "--profile-home",
+          request.providers.profile,
+        ],
+        macEnvironment(first),
+        first.folder,
+      );
+    } catch (error) {
+      if (
+        first.accounts.kind !== "lasting" ||
+        !(error instanceof Error && error.message.includes("already registered"))
+      )
+        throw error;
+    }
+  }
+  return plans;
+}
+
+/** Starts everything in order. The caller takes down what `run` recorded when this fails. */
+export async function bringUp(run: PreviewRun, request: StackRequest): Promise<ReadyState> {
+  const { ports, say } = request;
+  const { stateDirectory, binaries } = run.state;
+  const plans = preparePlans(run, request);
+  const { warm } = request;
+  const storage = warm?.storage;
   say("starting Central and the website");
   const origins = await startServers(
     {
       stateDirectory,
+      ...warm,
       centralPort: ports.central,
       signInPort: ports.signIn,
       codexRouter: binaries.codexRouter.path,
@@ -430,7 +475,13 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
     },
     run.record,
   );
-  const owned = await createOwnerWorkspace(stateDirectory, origins);
+  const owned = warm
+    ? await createWorkspace(
+        await PreviewOwner.signIn(warm.storage, origins.signIn),
+        warm.organizationId,
+        `Preview ${requestIdentity()}`,
+      )
+    : await createOwnerWorkspace(stateDirectory, origins);
   const { owner, link, workspaceId } = owned;
   try {
     say("starting two Macs and approving them");
@@ -446,6 +497,7 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
       });
     const macs = await bothOf([start(plans[0]), start(plans[1])]);
     const callerSessionId = await admitCaller(run, plans[0], owned);
+    const otherCallerSessionId = await admitCaller(run, plans[1], owned);
     const areaId = createArea(run, plans[0], workspaceId, callerSessionId);
     await requireConnected(link, macs, binaries.codexRouter.path);
     if (request.tui !== undefined) await waitForTickets(run, link, say);
@@ -454,6 +506,7 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
         ? undefined
         : await startTui({
             stateDirectory,
+            ...(storage ? { centralRoot: storage } : {}),
             build: request.tui,
             mac: macs[0],
             signInOrigin: origins.signIn,
@@ -474,6 +527,9 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
       workspaceId,
       areaId,
       callerSessionId,
+      otherCallerSessionId,
+      liveClaude: !!request.providers.claude,
+      liveAntigravity: !!request.providers.profile,
       macs,
       ...(tui === undefined ? {} : { tui }),
     };

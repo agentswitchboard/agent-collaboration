@@ -18,9 +18,12 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { runtimeClock } from "../observations/runtime/runtime-plan.ts";
 import { readJson, sha512 } from "../release/release-schemas.ts";
+import { openCentralRoot, unlockCentral } from "./preview-central-root.ts";
+import { restoreSettings } from "./preview-providers.ts";
 import { requireSigned } from "./preview-build.ts";
 import {
   previewStateSchema,
+  port as previewPort,
   protectedPorts,
   stateSentinelName,
   type PreviewState,
@@ -185,22 +188,21 @@ export async function awaitFrom<Found>(
 }
 
 /** Free loopback ports, all held at once so no two are the same. */
-export async function reservePorts(count: number): Promise<number[]> {
+export async function reservePorts(count: number, fixedFirst?: number): Promise<number[]> {
+  const first = fixedFirst === undefined ? 0 : previewPort.parse(fixedFirst);
   const servers = Array.from({ length: count }, () => createServer());
   try {
-    const ports = await Promise.all(
-      servers.map(
-        (server) =>
-          new Promise<number>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen(0, "127.0.0.1", () => {
-              const address = server.address();
-              if (address === null || typeof address === "string") reject(new Error("no port"));
-              else resolve(address.port);
-            });
-          }),
-      ),
-    );
+    // Bind the signed issuer's port before the OS chooses any ephemeral port.
+    const ports: number[] = [];
+    for (const server of servers) {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(ports.length === 0 ? first : 0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("no port");
+      ports.push(address.port);
+    }
     if (ports.some((port) => protectedPorts.includes(port)))
       throw new Error("the system offered a protected port; run the command again");
     return ports;
@@ -328,7 +330,9 @@ function signal(record: ProcessRecord, name: "SIGTERM" | "SIGKILL"): void {
 }
 
 /** Signals one recorded process, but only while it still is that process. */
-async function stopRecorded(record: ProcessRecord): Promise<"stopped" | "leftAlone" | "running"> {
+export async function stopRecorded(
+  record: ProcessRecord,
+): Promise<"stopped" | "leftAlone" | "running"> {
   if (livingRecords([record]).length === 0) return "leftAlone";
   for (const [name, seconds] of [
     ["SIGTERM", stopSeconds],
@@ -378,7 +382,11 @@ export async function takeDown(
   );
   const clean = outcomes.running.length === 0 && openPorts.length === 0;
   // What still runs keeps its files, and the state that names it.
-  if (clean) removeStateDirectory(state.stateDirectory);
+  if (clean) {
+    restoreSettings(state.stateDirectory);
+    if (state.centralRoot) unlockCentral(openCentralRoot(state.centralRoot), state.stateDirectory);
+    removeStateDirectory(state.stateDirectory);
+  }
   return {
     stopped: outcomes.stopped,
     leftAlone: outcomes.leftAlone,

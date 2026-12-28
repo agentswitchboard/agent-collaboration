@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { requestIdentity } from "../clients/request-identity.ts";
-import { featureNameSchema, type FeatureName } from "../observations/features/report.ts";
+import { featureNameSchema } from "../observations/features/report.ts";
 import { runtimeClock } from "../observations/runtime/runtime-plan.ts";
 import { runFeatures } from "../release/release-run-features.ts";
 import {
@@ -14,6 +14,15 @@ import {
 } from "../release/release-schemas.ts";
 import { initializeRoot, signInInstructions } from "./preview-accounts.ts";
 import { buildRouter, findWebsite, saveBuildReceipt } from "./preview-build.ts";
+import {
+  lockCentral,
+  newCentralRoot,
+  unlockCentral,
+  warmCentralAt,
+} from "./preview-central-root.ts";
+import { initializeCentral } from "./preview-central-warm.ts";
+import { liveProviders } from "./preview-providers.ts";
+import { liveChecks } from "./preview-live-check.ts";
 import { CentralLink, PreviewOwner } from "./preview-central-signin.ts";
 import {
   connectionsTo,
@@ -66,6 +75,9 @@ const USAGE = `usage: node verification/preview/preview.ts COMMAND [options]
             [--tui-walk-cmd CMD] [--allow-dirty]
   down      --state-dir DIR [--json]
   run       the options of up and check, without --state-dir; [--keep-up]
+  init-central --root DIR --switchboard-dir PATH [--router-dir PATH] [--reuse-built] [--wait]
+  up/run    [--central-root DIR] [--claude-proxy-port PORT --claude-token-file PATH]
+            [--antigravity-profile-home PATH]
   init-root --root DIR [--router-dir PATH]
 
   --tui-bin-dir DIR  signed app programs with a manifest.json that names their commit
@@ -93,6 +105,11 @@ const optionTypes = {
   "tui-walk-cmd": text,
   "keep-up": flag,
   root: text,
+  wait: flag,
+  "central-root": text,
+  "claude-proxy-port": text,
+  "claude-token-file": text,
+  "antigravity-profile-home": text,
   help: { ...flag, short: "h" },
 } as const;
 type Options = ReturnType<typeof readOptions>["values"];
@@ -121,13 +138,11 @@ function prepareCandidate(options: Options, stateDirectory: string): Candidate {
   });
   const tuiDir = options["tui-dir"];
   const binDir = options["tui-bin-dir"];
-  if (tuiDir === undefined && binDir !== undefined)
-    throw new Error("--tui-bin-dir needs --tui-dir");
   const tui =
-    tuiDir === undefined
+    tuiDir === undefined && binDir === undefined
       ? undefined
       : prepareTui({
-          tuiDir: resolve(tuiDir),
+          tuiDir: tuiDir === undefined ? undefined : resolve(tuiDir),
           binDir: binDir === undefined ? undefined : resolve(binDir),
           stateDirectory,
           allowDirty,
@@ -166,31 +181,48 @@ async function untilInterrupted<Value>(work: Promise<Value>): Promise<Value> {
 }
 
 async function up(options: Options, requested: string): Promise<ReadyState> {
+  const startedAt = new Date(runtimeClock.wallNow()).toISOString();
+  const providers = liveProviders(options);
+  const root = options["central-root"];
+  const warm = root === undefined ? undefined : warmCentralAt(root);
+  const centralRoot = warm?.storage;
   const production = snapshotProduction();
   const stateDirectory = createStateDirectory(resolve(requested));
   let candidate: Candidate;
   let ports: PreviewPorts;
   try {
     candidate = prepareCandidate(options, stateDirectory);
-    ports = await choosePorts(candidate.tui !== undefined);
+    ports = await choosePorts(candidate.tui !== undefined, warm?.signInPort);
+    if (centralRoot) lockCentral(centralRoot, stateDirectory);
   } catch (error) {
     removeStateDirectory(stateDirectory);
     throw error;
   }
-  const run = new PreviewRun({
+  const starting: PreviewState = {
     schemaVersion: 1,
     phase: "starting",
     stateDirectory,
-    startedAt: new Date(runtimeClock.wallNow()).toISOString(),
+    startedAt,
+    centralRoot,
     production,
     processes: [],
     ports: [ports.central, ports.signIn, ...ports.proxies, ...ports.tools, ...(ports.app ?? [])],
     checkouts: candidate.checkouts,
     binaries: candidate.binaries,
-  });
+  };
+  let run: PreviewRun;
+  try {
+    run = new PreviewRun(starting);
+  } catch (error) {
+    if (centralRoot) unlockCentral(centralRoot, stateDirectory);
+    removeStateDirectory(stateDirectory);
+    throw error;
+  }
   try {
     return await untilInterrupted(
       bringUp(run, {
+        warm,
+        providers,
         signInHost: candidate.signInHost,
         tui: candidate.tui,
         lastingRoots: { "mac-a": options["mac-a-root"], "mac-b": options["mac-b-root"] },
@@ -226,7 +258,8 @@ function printReady(state: ReadyState, json: boolean): void {
 
 async function macLinksNow(state: ReadyState): Promise<MacLink[]> {
   const { signInOrigin, organizationId, macs } = state.addresses;
-  const owner = await PreviewOwner.signIn(state.stateDirectory, signInOrigin);
+  const storage = state.centralRoot ?? state.stateDirectory;
+  const owner = await PreviewOwner.signIn(storage, signInOrigin);
   const link = await CentralLink.open(owner, organizationId);
   try {
     return await readMacLinks(link, macs, state.binaries.codexRouter.path);
@@ -297,15 +330,8 @@ async function down(options: Options): Promise<TeardownReceipt> {
   return receipt;
 }
 
-function chosenFeatures(options: Options, state: ReadyState): FeatureName[] {
-  if (options.features !== undefined)
-    return z.array(featureNameSchema).min(1).parse(options.features.split(","));
-  const signedIn = state.addresses.macs[0].accounts.kind === "lasting";
-  return signedIn ? ["tools", "sessions", "approvals", "time", "board"] : ["board"];
-}
-
 function walkTheApp(options: Options, state: ReadyState, evidence: string): WalkReport {
-  if (state.addresses.tui === undefined) return walkNotRun("no --tui-dir was given");
+  if (state.addresses.tui === undefined) return walkNotRun("no app configured");
   if (options["skip-tui-walk"] === true) return walkNotRun("--skip-tui-walk was given");
   const command = options["tui-walk-cmd"];
   if (command === undefined) return walkNotRun("no walk was given with --tui-walk-cmd");
@@ -323,9 +349,11 @@ interface CheckResult {
   readonly walk: WalkReport;
 }
 
-function check(options: Options, state: ReadyState, evidence: string): CheckResult {
+async function check(options: Options, state: ReadyState, evidence: string): Promise<CheckResult> {
   const { stateDirectory, addresses, checkouts } = state;
   mkdirSync(evidence, { recursive: true, mode: 0o700 });
+  if (options.features === undefined)
+    return { rows: await liveChecks(state), walk: walkTheApp(options, state, evidence) };
   const features = join(evidence, "router-features");
   const website = [
     process.execPath,
@@ -335,7 +363,7 @@ function check(options: Options, state: ReadyState, evidence: string): CheckResu
     stateDirectory,
   ];
   runFeatures([
-    ...chosenFeatures(options, state),
+    ...z.array(featureNameSchema).min(1).parse(options.features.split(",")),
     ...flagList({
       "--build-receipt": join(stateDirectory, "build-receipt.json"),
       "--target": join(stateDirectory, "target.json"),
@@ -427,7 +455,7 @@ async function runAll(options: Options): Promise<boolean> {
   printReady(state, false);
   let result: CheckResult;
   try {
-    result = check(options, state, evidence);
+    result = await check(options, state, evidence);
   } catch (error) {
     if (options["keep-up"] !== true) say(renderTeardown(await takeDown(state)));
     throw error;
@@ -457,12 +485,35 @@ async function main(args: readonly string[]): Promise<boolean> {
       const evidence = requireFreshEvidence(required(values.evidence, "evidence"));
       if (dirname(evidence).startsWith(state.stateDirectory))
         throw new Error("--evidence must lie outside --state-dir, which `down` removes");
-      return report(state, evidence, check(values, state, evidence));
+      return report(state, evidence, await check(values, state, evidence));
     }
     case "down":
       return teardownSucceeded(await down(values));
     case "run":
       return runAll(values);
+    case "init-central": {
+      const root = newCentralRoot(required(values.root, "root"));
+      const candidate = prepareCandidate(values, root);
+      const controller = new AbortController();
+      const stop = (): void => controller.abort();
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      try {
+        process.stdout.write(
+          await initializeCentral(
+            root,
+            candidate.binaries.codexRouter.path,
+            candidate.signInHost,
+            values.wait === true,
+            controller.signal,
+          ),
+        );
+      } finally {
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
+      }
+      return true;
+    }
     case "init-root": {
       const made = initializeRoot(resolve(required(values.root, "root")));
       const routerDir = resolve(values["router-dir"] ?? defaultRouterDir);

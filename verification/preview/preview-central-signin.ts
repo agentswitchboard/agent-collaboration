@@ -11,11 +11,14 @@ import { awaitFrom, launchProcess } from "./preview-down.ts";
 import type { ProcessRecord } from "./preview-schemas.ts";
 
 const answerSeconds = 20;
-const ownerEmail = "owner@preview.invalid";
+export const ownerEmail = "owner@preview.invalid";
 const audience = (name: string): string => `https://central.preview.invalid/${name}`;
 const routerClientId = "22222222-2222-7222-8222-222222222222";
 
 export interface ServerPlan {
+  readonly serviceId?: string;
+  readonly storage?: string;
+  readonly organizationId?: string;
   readonly stateDirectory: string;
   readonly centralPort: number;
   readonly signInPort: number;
@@ -53,12 +56,12 @@ export function serverSettings(plan: ServerPlan): {
   readonly signIn: Record<string, unknown>;
 } {
   const origins = serverOrigins(plan);
-  const centralRoot = join(plan.stateDirectory, "central");
+  const centralRoot = join(plan.storage ?? plan.stateDirectory, "central");
   return {
     central: {
       listen: `127.0.0.1:${plan.centralPort}`,
       root: centralRoot,
-      ticketSigningKekFile: ticketKeyFile(plan.stateDirectory),
+      ticketSigningKekFile: ticketKeyFile(plan.storage ?? plan.stateDirectory),
       signIn: {
         issuer: origins.signIn,
         allowedWebOrigin: origins.signIn,
@@ -69,13 +72,13 @@ export function serverSettings(plan: ServerPlan): {
         cliLinkAudience: audience("cli-link"),
         machineAudience: audience("machine"),
         jwksUrl: `${origins.signIn}/api/auth/jwks`,
-        serviceId: requestIdentity(),
+        serviceId: plan.serviceId ?? requestIdentity(),
       },
     },
     signIn: {
-      stateDirectory: join(plan.stateDirectory, "sign-in", "state"),
+      stateDirectory: join(plan.storage ?? plan.stateDirectory, "sign-in", "state"),
       centralSocketPath: join(centralRoot, "signin.sock"),
-      secretsFile: secretsFile(plan.stateDirectory),
+      secretsFile: secretsFile(plan.storage ?? plan.stateDirectory),
       hostname: "127.0.0.1",
       port: plan.signInPort,
       configuration: {
@@ -95,7 +98,7 @@ export function serverSettings(plan: ServerPlan): {
         ownerCliClientId: "preview-owner-cli",
         ownerCliRedirectUri: "http://127.0.0.1/callback",
         organizationStatementLifetimeSeconds: 10_368_000,
-        organizationIds: [requestIdentity()],
+        organizationIds: [plan.organizationId ?? requestIdentity()],
         turnstile: { kind: "disabled-for-staging" },
         stagingVerificationEntry: { kind: "enabled" },
         machineLogin: {
@@ -113,23 +116,26 @@ export function serverSettings(plan: ServerPlan): {
 
 function writeServerFiles(plan: ServerPlan): { central: string; signIn: string } {
   const settings = serverSettings(plan);
-  for (const folder of ["central", "central-keys", "sign-in", join("sign-in", "state")])
-    mkdirSync(join(plan.stateDirectory, folder), { recursive: true, mode: 0o700 });
   const write = (file: string, value: unknown): string => {
     writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     return file;
   };
-  const secret = (): string => randomBytes(32).toString("base64url");
-  write(secretsFile(plan.stateDirectory), {
-    secret: secret(),
-    stagingVerificationSecret: secret(),
-    google: { clientSecret: "preview" },
-    github: { clientSecret: "preview" },
-  });
-  // This run's own key. Central seals the organization's ticket signing keys with it.
-  write(ticketKeyFile(plan.stateDirectory), [
-    { kek_id: requestIdentity(), generation: 1, key_b64url: secret(), role: "write" },
-  ]);
+  if (plan.organizationId === undefined) {
+    const storage = plan.storage ?? plan.stateDirectory;
+    for (const folder of ["central", "central-keys", "sign-in", join("sign-in", "state")])
+      mkdirSync(join(storage, folder), { recursive: true, mode: 0o700 });
+    const secret = (): string => randomBytes(32).toString("base64url");
+    write(secretsFile(plan.storage ?? plan.stateDirectory), {
+      secret: secret(),
+      stagingVerificationSecret: secret(),
+      google: { clientSecret: "preview" },
+      github: { clientSecret: "preview" },
+    });
+    // This run's own key. Central seals the organization's ticket signing keys with it.
+    write(ticketKeyFile(plan.storage ?? plan.stateDirectory), [
+      { kek_id: requestIdentity(), generation: 1, key_b64url: secret(), role: "write" },
+    ]);
+  }
   return {
     central: write(join(plan.stateDirectory, "central.jsonc"), settings.central),
     signIn: write(join(plan.stateDirectory, "sign-in.jsonc"), settings.signIn),
@@ -447,13 +453,27 @@ export async function createOwnerWorkspace(
   );
   const owner = await PreviewOwner.signIn(stateDirectory, origins.signIn);
   if (owner.organizationId !== id) throw new Error("the new organization is not the owner's");
+  return createWorkspace(owner, id, "Preview");
+}
+
+export async function createWorkspace(
+  owner: PreviewOwner,
+  id: string,
+  name: string,
+): Promise<OwnerAndWorkspace> {
+  if (owner.organizationId !== id) throw new Error("unexpected preview organization");
   const link = await CentralLink.open(owner, id);
-  const { workspace } = await link.call(
-    "createOrganizationWorkspace",
-    { operationId: requestIdentity(), name: "Preview", description: "One preview run." },
-    createdWorkspaceSchema,
-  );
-  return { owner, link, workspaceId: workspace.workspaceId };
+  try {
+    const { workspace } = await link.call(
+      "createOrganizationWorkspace",
+      { operationId: requestIdentity(), name, description: "One preview run." },
+      createdWorkspaceSchema,
+    );
+    return { owner, link, workspaceId: workspace.workspaceId };
+  } catch (error) {
+    link.close();
+    throw error;
+  }
 }
 
 export async function approveDeviceCode(
