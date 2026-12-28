@@ -69,6 +69,7 @@ mod queued_prompt_submission;
 pub use switchboard_harness_controller::session_close_evidence;
 mod session_authority_adapters;
 mod session_command_adapter;
+mod session_file_search;
 mod session_mcp_token_adapter;
 use switchboard_harness_controller::session_mcp_token_port;
 pub use switchboard_harness_controller::session_owner_calls;

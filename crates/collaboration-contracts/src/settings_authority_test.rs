@@ -224,3 +224,57 @@ fn full_access_mode_recognizes_only_claude_bypass_permissions() {
         "bypassPermissions"
     ));
 }
+
+#[test]
+fn ticket_owner_never_spends_an_approval_or_borrows_session_authority() {
+    let owner = HumanId::try_from("mac-owner".to_owned()).unwrap();
+    let human = ProviderIdentity::Human {
+        human_id: owner.clone(),
+    };
+    let other = ProviderIdentity::try_human("other".into()).unwrap();
+    let target = session_ref("delegate");
+    let parent = ProviderIdentity::Session(session_ref("parent"));
+    for approval in [
+        FullAccessApproval::Presented,
+        FullAccessApproval::NotPresented,
+    ] {
+        for (setting, value, safe) in [
+            (ProviderSettingName::Mode, "bypassPermissions", false),
+            (ProviderSettingName::Mode, "plan", true),
+            (ProviderSettingName::Model, "model", true),
+            (ProviderSettingName::Effort, "medium", true),
+        ] {
+            for configured in [None, Some(&owner)] {
+                for actor in [
+                    &human,
+                    &other,
+                    &parent,
+                    &ProviderIdentity::Session(target.clone()),
+                ] {
+                    let decision = authorize_running_session_setting(
+                        SettingsTransportAuthority::WorkspaceTicketOwner,
+                        configured,
+                        Some(ProviderKind::ClaudeCode),
+                        &target,
+                        &parent,
+                        &parent,
+                        actor,
+                        Some((setting, value)),
+                        approval,
+                    );
+                    if safe && configured.is_some() && actor == &human {
+                        assert_eq!(
+                            decision,
+                            Ok(SettingsDecision::Apply(SettingsAuthorityRole::Owner))
+                        );
+                    } else {
+                        assert_eq!(
+                            decision.unwrap_err().kind,
+                            ProviderSettingsFailureKind::WrongActor
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

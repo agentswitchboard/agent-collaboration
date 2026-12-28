@@ -373,6 +373,7 @@ async fn a_staged_prompt_whose_sender_is_withdrawn_while_its_body_is_read_is_nev
                 expires_at_ms: rig.now_ms() + 3_600_000,
                 verb: StagedVerb::Auto,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("len"))
                     .expect("positive"),
                 sha256_hex: sha256_hex(body.as_bytes()),

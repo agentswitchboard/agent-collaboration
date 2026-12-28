@@ -19,6 +19,7 @@ use crate::read_endings::UnavailableReason;
 wire_enum! {
     /// The reply to a command.
     pub enum CommandResponse {
+        AttachmentStored {attachment_id:switchboard_session_payloads::AttachmentId, bytes:u64, expires_at_ms:u64},
         /// The command was decided for this session.
         Answered { address: SessionReadAddress, request_id: RequestId, ending: CommandEnding },
         /// The one refusal: says nothing about the session (R70).
@@ -115,6 +116,7 @@ wire_enum! {
 wire_enum! {
     /// One part of a pulled-back prompt, in order, as it was admitted (R67, R78).
     pub enum PulledBackPart {
+        Attachment {attachment_id:switchboard_session_payloads::AttachmentId, media_type:String,name:String,bytes:u64},
         /// Text the prompt carried inline.
         Text { text: String },
         /// A body kept in the log's body store: its preview and the reference that reads the

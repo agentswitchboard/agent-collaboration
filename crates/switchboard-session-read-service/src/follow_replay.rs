@@ -35,17 +35,19 @@ impl FollowRun {
         };
         match self
             .writer
-            .items_as_of(
+            .items_with_turn(
                 &self.history_id,
                 cut,
                 PlaceWindow::Newer {
                     after: 0,
                     limit: u32::MAX,
                 },
+                self.receipt_detail.shows_turns(),
             )
             .await
         {
-            Ok(items) => FrameBody::Baseline {
+            Ok((items, open_turn_id)) => FrameBody::Baseline {
+                open_turn_id,
                 history_id: self.wire_history.clone(),
                 as_of,
                 items: items.into_iter().map(|read| read.item).collect(),

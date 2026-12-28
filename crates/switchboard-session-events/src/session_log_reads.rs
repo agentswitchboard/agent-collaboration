@@ -44,6 +44,13 @@ impl SessionLogWriter {
         Ok(())
     }
 
+    pub async fn recent_session_keys(
+        &self,
+        workspace: &workspace_ids::WorkspaceId,
+    ) -> Result<Vec<SessionLogKey>, SessionLogReadError> {
+        Ok(self.reader()?.recent_session_keys(workspace).await?)
+    }
+
     pub async fn saved_head(
         &self,
         session: &SessionLogKey,
@@ -203,6 +210,25 @@ impl SessionLogWriter {
             );
         }
         Ok(capture)
+    }
+
+    /// Newest pages and follow baselines need the turn at the items' cut.
+    pub async fn items_with_turn(
+        &self,
+        history: &SessionLogHistoryId,
+        cut: ItemCut,
+        window: PlaceWindow,
+        include_open_turn: bool,
+    ) -> Result<(Vec<ItemAsOf>, Option<switchboard_session_payloads::TurnId>), SessionLogReadError>
+    {
+        if include_open_turn {
+            Ok(self
+                .reader()?
+                .items_and_turn_as_of(history, cut, window)
+                .await?)
+        } else {
+            Ok((self.items_as_of(history, cut, window).await?, None))
+        }
     }
 
     /// The items of `history_id` at `cut`, inside `window`.

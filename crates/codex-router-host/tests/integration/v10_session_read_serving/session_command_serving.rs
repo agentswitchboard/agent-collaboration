@@ -175,6 +175,7 @@ async fn a_read_only_ticket_is_refused_commands_and_reads_a_body_range_through_t
             expires_at_ms: u64::MAX,
             verb: StagedVerb::Queue,
             settings: PromptSettings::unchanged(),
+            attachments: Vec::new(),
             encoded_len: 1.try_into().expect("length"),
             sha256_hex: "0".repeat(64).parse().expect("digest"),
             media_type: "text/plain".into(),

@@ -649,3 +649,6 @@ fn the_debug_drop_control_withholds_the_input() {
 
 #[path = "provider_finished_tool_test.rs"]
 mod finished_tool;
+
+#[path = "provider_usage_test.rs"]
+mod usage;

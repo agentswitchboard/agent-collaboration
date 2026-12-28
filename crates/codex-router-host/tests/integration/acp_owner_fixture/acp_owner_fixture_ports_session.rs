@@ -171,7 +171,8 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
                     Some(opened) => self
                         .attach_reader(address, run.generation, opened.opened, completions)
                         .map(|()| {
-                            self.restored_skills = opened.replay.skills.map(|skills| (run, skills))
+                            self.restored_skills =
+                                opened.replay.skills.map(|offers| (run, offers.skills))
                         }),
                     None => Err(ActivationRefusal::OpeningNotHeld),
                 };

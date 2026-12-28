@@ -7,7 +7,7 @@
 //! reconciled by looking for the exact event ids (R48).
 
 use sqlx::{Row, SqliteConnection};
-use switchboard_session_payloads::Item;
+use switchboard_session_payloads::{AssistantBody, Item, ItemBody};
 
 use crate::{
     DraftBounds, DraftRefusal, DraftRowInput, DraftSaved, SessionLogCodec, SessionLogEventId,
@@ -29,6 +29,9 @@ use crate::{
 pub struct SessionLogEventContext {
     pub agent_message_id: Option<String>,
     pub agent_tool_call_id: Option<String>,
+    /// A description checkpoint may update an open tool but never create one.
+    /// This precondition is local to the save and is not stored in the event.
+    pub refresh_open_tool: bool,
     pub agent_turn_id: Option<String>,
     /// The Router run that saw an approval wait open.
     pub router_run_id: Option<String>,
@@ -198,6 +201,7 @@ pub(crate) async fn commit_group(
                 events,
             } => {
                 let mut writer = MemberWriter {
+                    codec: scope.codec,
                     connection: &mut transaction,
                     ids: scope.ids,
                     at_ms,
@@ -262,8 +266,19 @@ async fn savepoint(
         .map_err(|error| SessionLogGroupError::NotSaved(SessionLogStoreError::from_sqlx(error)))
 }
 
+fn is_tool(item: &Item) -> bool {
+    matches!(
+        item.body,
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { .. },
+            ..
+        }
+    )
+}
+
 /// Writes one member's events inside the open transaction.
 pub(crate) struct MemberWriter<'connection> {
+    pub(crate) codec: &'connection SessionLogCodec,
     pub(crate) connection: &'connection mut SqliteConnection,
     pub(crate) ids: &'connection SessionLogIdMint,
     pub(crate) at_ms: i64,
@@ -404,10 +419,18 @@ impl MemberWriter<'_> {
             }
             Payload::ItemOpened { item } => {
                 match self.item_state_and_place(history_id, item).await? {
-                    None => Ok(()),
-                    Some((ItemState::Open | ItemState::Finished | ItemState::Interrupted, _)) => {
-                        Err(SessionLogEventRefusal::ItemAlreadyOpen)
+                    None if event.context.refresh_open_tool => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
                     }
+                    None => Ok(()),
+                    Some((ItemState::Open, place)) if is_tool(item) => {
+                        if self.open_tool_matches(history_id, item).await? {
+                            same_place(item, place)
+                        } else {
+                            Err(SessionLogEventRefusal::ItemAlreadyOpen)
+                        }
+                    }
+                    Some(_) => Err(SessionLogEventRefusal::ItemAlreadyOpen),
                 }
             }
             Payload::ItemFinished { item } => {
@@ -475,6 +498,7 @@ impl MemberWriter<'_> {
                     history_id,
                     event,
                     command,
+                    self.at_ms,
                 )
                 .await;
             }
@@ -695,6 +719,36 @@ impl MemberWriter<'_> {
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         state.as_deref().map(decode_kind).transpose()
+    }
+
+    async fn open_tool_matches(
+        &mut self,
+        history_id: &str,
+        item: &Item,
+    ) -> Result<bool, SessionLogStoreError> {
+        let row = sqlx::query(
+            "SELECT e.format_version, e.encoding, e.event_kind, e.request_id, e.body \
+             FROM session_items i JOIN session_events e ON e.event_id = i.latest_event_id \
+             WHERE i.history_id = ? AND i.item_id = ?",
+        )
+        .bind(history_id)
+        .bind(item.id.as_str())
+        .fetch_one(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let prior = self
+            .codec
+            .decode(row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+            .map_err(SessionLogStoreError::Decode)?;
+        let SessionLogEventPayload::ItemOpened { item: previous } = prior.payload else {
+            return Ok(false);
+        };
+        Ok(previous.id == item.id
+            && previous.turn == item.turn
+            && previous.first_seen_at_ms == item.first_seen_at_ms
+            && matches!((&previous.body,&item.body),(
+               ItemBody::Assistant {group: original,body: AssistantBody::ToolCall {..}},
+               ItemBody::Assistant {group,..}) if group == original))
     }
 
     async fn item_state_and_place(

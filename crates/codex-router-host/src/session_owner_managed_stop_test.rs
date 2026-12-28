@@ -313,7 +313,7 @@ async fn review_674_stop_does_not_wait_for_a_reader_only_offer_behind_history() 
             .unwrap()
             .send(SessionLifecycleFact::SkillView {
                 run: generation,
-                view: SkillView::Unknown,
+                view: SkillView::Unknown.into(),
             })
             .await
             .unwrap();

@@ -54,6 +54,8 @@ pub enum SettingsTransportAuthority {
     /// Request arrived over the OS-protected (`0600`) local Owner Unix socket
     /// or another Host-trusted local owner interface.
     OwnerSocket,
+    /// Drive ticket whose person matched the enrolled Mac owner. Never conveys elevation.
+    WorkspaceTicketOwner,
     /// Request arrived over an unauthenticated model-facing TCP listener or
     /// any caller without Owner transport authentication.
     ModelTcp,
@@ -93,8 +95,8 @@ pub const fn full_access_mode(provider: ProviderKind) -> Option<&'static str> {
 
 /// Evaluates D76 running-session settings authority before any provider RPC is dispatched.
 ///
-/// - `ProviderIdentity::Human { human_id }` is authorized ONLY as `Owner`, and ONLY when the
-///   request arrived over `SettingsTransportAuthority::OwnerSocket` AND `human_id` matches the
+/// - A workspace ticket may change safe settings only for its verified Mac owner.
+/// - A human on the Owner socket is authorized when `human_id` matches the
 ///   Host's configured `configured_owner`. Unauthenticated `ModelTcp` callers and distinct
 ///   humans (even if named in `created_by` or `approver`) are refused with `WrongActor`.
 /// - `ProviderIdentity::Session(caller)` is authorized as `ParentOrDelegate` when `actor` is
@@ -126,6 +128,28 @@ pub fn authorize_running_session_setting(
     setting: Option<(ProviderSettingName, &str)>,
     approval: FullAccessApproval,
 ) -> Result<SettingsDecision, ProviderSettingsFailure> {
+    if transport == SettingsTransportAuthority::WorkspaceTicketOwner {
+        if !matches!(actor, ProviderIdentity::Human { human_id } if configured_owner == Some(human_id))
+        {
+            return Err(wrong_actor_failure(
+                target,
+                "workspace ticket must belong to the configured Mac owner",
+                None,
+                None,
+            ));
+        }
+        if let Some((ProviderSettingName::Mode, mode)) = setting
+            && provider.is_none_or(|kind| is_full_access_mode(kind, mode))
+        {
+            return Err(wrong_actor_failure(
+                target,
+                "full access needs approval in Switchboard",
+                Some(ProviderSettingName::Mode),
+                Some(mode.to_owned()),
+            ));
+        }
+        return Ok(SettingsDecision::Apply(SettingsAuthorityRole::Owner));
+    }
     let role = match actor {
         ProviderIdentity::Human { human_id } => {
             if transport == SettingsTransportAuthority::OwnerSocket

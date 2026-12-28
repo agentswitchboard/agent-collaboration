@@ -40,6 +40,12 @@ pub(crate) fn replay_queued_session_updates(
             .get("update")
             .and_then(|update| update.get("sessionUpdate"))
             .and_then(serde_json::Value::as_str);
+        if kind == Some("usage_update") {
+            projection
+                .observe_usage(params)
+                .map_err(replay_projection_error)?;
+            continue;
+        }
         if let Some(kind) = kind
             && !is_known_update_kind(kind)
         {

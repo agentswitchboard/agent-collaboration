@@ -4,7 +4,7 @@ use crate::{
     SessionLogEventPayload, SessionLogKey, SessionLogStore, SessionLogStoreError,
     WaitingEntryChange, WaitingState,
     session_log_test_support::{
-        AT_MS, assistant_message, command_event, event, queued_command, save_commands,
+        AT_MS, assistant_message, command_event, event, queued_command, save_commands, shell_call,
         store_with_session,
     },
 };
@@ -96,6 +96,7 @@ fn pinned_waiting_entries_match_the_event_fold_at_every_cut_through_restart() {
         "hand back",
         "skip",
         "correct",
+        "opened again",
     ] {
         assert!(counts.contains_key(path), "missed {path}");
     }
@@ -271,6 +272,39 @@ async fn run_history(
         check_capture(&mut store, &key, number, highest).await;
     }
     reached.push("correct");
+    let history = store.head(&key).await.unwrap().unwrap().history_id;
+    let original = shell_call(
+        "tool",
+        place - 1,
+        "pwd",
+        switchboard_session_payloads::ToolState::Pending,
+    );
+    let updated = shell_call(
+        "tool",
+        place - 1,
+        "pwd -P",
+        switchboard_session_payloads::ToolState::Pending,
+    );
+    for item in [original.clone(), updated.clone()] {
+        let opened = event(&store, SessionLogEventPayload::ItemOpened { item });
+        save_commands(&mut store, &key, vec![opened]).await;
+        number += 1;
+        check_capture(&mut store, &key, number, highest).await;
+    }
+    for (cut, expected) in [(number - 1, original), (number, updated)] {
+        let observed = store
+            .item_as_of(&history, "tool", cut)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.item, expected);
+        assert_eq!(observed.event_number, cut);
+    }
+    assert_eq!(
+        store.view(&history).await.unwrap(),
+        store.rebuild_view_from_log(&history).await.unwrap()
+    );
+    reached.push("opened again");
     let queued = command_event(
         &store,
         &store.ids().mint_text(AT_MS),

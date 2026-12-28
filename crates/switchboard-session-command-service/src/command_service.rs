@@ -28,6 +28,7 @@ use crate::saved_answer::{pulled_back_target, queued_parts, saved_answer};
 #[derive(Clone)]
 pub struct SessionCommandService {
     pub(crate) core: Arc<CommandCore>,
+    pub(crate) searches: Arc<crate::file_searches::FileSearches>,
 }
 
 /// The checks every new request meets before it is decided (R60, R69, D41).
@@ -54,6 +55,7 @@ impl SessionCommandService {
     ) -> Self {
         Self {
             core: Arc::new(CommandCore::new(parts, shutdown.child_token())),
+            searches: Default::default(),
         }
     }
 
@@ -286,8 +288,18 @@ impl SessionCommandService {
         };
         self.core
             .purge_expired_stages(&mut state, &admitted.log_key);
+        if let Some(reply) = self.core.repeated_upload(&admitted, &request).await {
+            return reply.unwrap_or_else(|reason| command(unrecorded(reason)));
+        }
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
+        }
+        if matches!(
+            request.verb,
+            switchboard_session_calls::StagedVerb::Attachment
+        ) && self.core.agent.is_codex_session(&admitted.log_key)
+        {
+            return command(unrecorded(CommandRefusalCode::ContentUnsupported));
         }
         if let Err(reason) = self
             .core
@@ -317,6 +329,18 @@ impl SessionCommandService {
         if let Some(refused) = self.admit_new(&admitted, &new).await {
             return command(refused);
         }
+        if matches!(
+            request.verb,
+            switchboard_session_calls::StagedVerb::Attachment
+        ) && let Err(reason) = self.core.prepare_upload(&admitted, &request).await
+        {
+            return command(unrecorded(reason));
+        }
+        if !self.core.gate.holds(&admitted.fence) {
+            return StageResponse::Command {
+                response: CommandResponse::Refused,
+            };
+        }
         match self
             .core
             .begin_stage(&mut state, &admitted, request, digest)
@@ -344,6 +368,11 @@ impl SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
+        if crate::attachment_upload::old_stage(&state, &request.stage_id, request.read_version) {
+            return StageResponse::Command {
+                response: CommandResponse::Refused,
+            };
+        }
         let request_id = state
             .stages
             .get(request.stage_id.as_str())
@@ -410,6 +439,9 @@ impl SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
+        if crate::attachment_upload::old_stage(&state, &request.stage_id, request.read_version) {
+            return CommandResponse::Refused;
+        }
         let Some(stage) = state.stages.get(request.stage_id.as_str()) else {
             return CommandResponse::Refused;
         };
@@ -471,6 +503,29 @@ impl SessionCommandService {
             }
             return answered(&request.address, request_id, refused);
         }
+        if state
+            .stages
+            .get(request.stage_id.as_str())
+            .is_some_and(|s| {
+                matches!(
+                    s.manifest.verb,
+                    switchboard_session_calls::StagedVerb::Attachment
+                )
+            })
+        {
+            return match self
+                .core
+                .finish_attachment(&mut state, &admitted, &request.stage_id)
+                .await
+            {
+                Ok(row) => CommandResponse::AttachmentStored {
+                    attachment_id: row.id,
+                    bytes: row.bytes,
+                    expires_at_ms: row.expires_at_ms,
+                },
+                Err(reason) => answered(&request.address, request_id, unrecorded(reason)),
+            };
+        }
         let ending = match self
             .core
             .finalize_stage(&mut state, &admitted, &request.stage_id, closed_count)
@@ -500,6 +555,11 @@ impl SessionCommandService {
         };
         let owner = self.core.owner(&admitted.log_key);
         let mut state = owner.lock().await;
+        if crate::attachment_upload::old_stage(&state, &request.stage_id, request.read_version) {
+            return StageResponse::Command {
+                response: CommandResponse::Refused,
+            };
+        }
         if self
             .core
             .cancel_stage(&mut state, &admitted, &request.stage_id)
@@ -553,7 +613,9 @@ impl SessionCommandService {
 fn stage_command(verb: &switchboard_session_calls::StagedVerb) -> crate::SavedSessionCommand {
     use switchboard_session_calls::StagedVerb;
     match verb {
-        StagedVerb::Auto | StagedVerb::ExplicitStart { .. } => crate::SavedSessionCommand::Prompt,
+        StagedVerb::Attachment | StagedVerb::Auto | StagedVerb::ExplicitStart { .. } => {
+            crate::SavedSessionCommand::Prompt
+        }
         StagedVerb::ExplicitSteer { .. } => crate::SavedSessionCommand::Steer,
         StagedVerb::Queue => crate::SavedSessionCommand::Queue,
     }

@@ -135,6 +135,7 @@ fn waiting_part_bytes(parts: &[AdmittedPart]) -> usize {
     parts
         .iter()
         .map(|part| match part {
+            AdmittedPart::Attachment { .. } => 0,
             AdmittedPart::Text { text } => text.len(),
             AdmittedPart::ByReference { body_ref, .. } => {
                 usize::try_from(body_ref.full_bytes.get()).unwrap_or(usize::MAX)
