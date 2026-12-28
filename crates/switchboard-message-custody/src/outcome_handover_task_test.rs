@@ -343,7 +343,7 @@ async fn a_proven_non_write_reuses_the_sender_explanation_without_another_lookup
     assert_eq!(
         first,
         [format!(
-            "Outbox outcomes: 0 accepted; delivery {}: delivered, not shown within 15 minutes: the session can't take it right now.",
+            "Outbox outcomes: 0 accepted; delivery {}: delivered, not shown by 2030-01-01 00:15 UTC: the session can't take it right now; still readable in its inbox.",
             request(1)
         )]
     );

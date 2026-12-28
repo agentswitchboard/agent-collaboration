@@ -8,7 +8,7 @@ use central_engine_test_support::sqlite::{database, key};
 use sqlx::{SqliteConnection, migrate::Migrator};
 use workspace_model::{
     Timestamp,
-    central_mail::{MessageSender, MessageStatus},
+    central_mail::{MessageRefusal, MessageSender, MessageStatus},
     message_wait::{MessageWait, MessageWaitReason, MessageWaitReport},
 };
 
@@ -79,7 +79,24 @@ async fn upgrade_preserves_every_status_and_does_not_invent_wait_evidence() {
             .collect(),
     );
     let mut db = filled_store(&shipped).await;
-    let previous = statuses(&mut db).await;
+    // Today's reader names columns that release did not have, so the rows it
+    // filled are the expected answers.
+    let arrived_at = at(1);
+    let previous = vec![
+        MessageStatus::Delivered {
+            arrived_at,
+            deadline_passed: false,
+        },
+        MessageStatus::Sent {
+            deadline_passed: false,
+        },
+        MessageStatus::Seen {
+            completed_at: at(2),
+        },
+        MessageStatus::Refused {
+            reason: MessageRefusal::CannotSteer,
+        },
+    ];
     current.run(&mut db).await.unwrap();
     assert_eq!(statuses(&mut db).await, previous);
     for (id, old) in (4..=7).zip(previous) {

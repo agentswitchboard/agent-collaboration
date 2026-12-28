@@ -9,6 +9,9 @@ session and reoffers across reconnects and restarts. `direct_message_sigkill`
 kills the writer before and after the durable claim, reads SQLite before recovery
 and checks whether the restarted worker offers the message again.
 
+`direct_message_load` keeps a week-long message for seventy sessions that never answer and
+checks that a healthy session is still told within the same minute mark.
+
 `inbox_read_is_seen` walks every handover state a message can be in when its own session reads
 it: an unsettled one becomes Seen and owes its receipt, a settled one or one whose notice is
 being written stays, and another session's or an abandoned read changes nothing.

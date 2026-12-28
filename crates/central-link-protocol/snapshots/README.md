@@ -11,6 +11,9 @@ Each `mac-vocabulary-<N>.json` file records the canonical JSON Schema of every
   words and `closeSession` / `reopenSession` / `listClosedMachineSessions`
   replies). `v0.1.257` itself does not send the header yet, so Central treats
   it as `0`; the first release that sends `1` is the one after it.
+- `mac-vocabulary-3.json`: what Macs read once a direct message waits seven
+  days (adds the `stillWaiting` outcome). The longer `timeLeft` is a reader
+  limit the schema cannot show; older Macs get at most 900,000 ms.
 
 ## When `mac_vocabulary_snapshot_matches_current_code` fails
 

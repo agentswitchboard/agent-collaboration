@@ -17,7 +17,8 @@ use central_link_protocol::ReplyPayload;
 use switchboard_machine_core_store::OutboxCentralRefusal;
 use workspace_ids::SessionRef;
 use workspace_model::{
-    Caller, RefusalReason, WorkspaceReply, WorkspaceResult, central_mail::CentralMailResult,
+    Caller, RefusalReason, WorkspaceReply, WorkspaceResult,
+    central_mail::{CentralMailResult, MessageOutcome},
 };
 
 use crate::custody_link::outbox_driver::FlushReport;
@@ -60,13 +61,17 @@ impl OutcomeDigest {
             if let Some(summary) = self.summary_for(&applied.caller) {
                 use crate::outcome_summary::DeliveryExplanation;
                 let explanation = match applied.notice.outcome {
-                    workspace_model::central_mail::MessageOutcome::DeliveredSeenNotConfirmed {
+                    // The recipient's Mac holds these two, so it can say why it waits.
+                    MessageOutcome::DeliveredSeenNotConfirmed { .. }
+                    | MessageOutcome::StillWaiting {
+                        arrived_at: Some(_),
                         ..
                     } => DeliveryExplanation::Pending(applied.notice.message_id.clone()),
-                    workspace_model::central_mail::MessageOutcome::Refused { .. }
-                    | workspace_model::central_mail::MessageOutcome::DeliveryNotConfirmed => {
-                        DeliveryExplanation::Checked(None)
-                    }
+                    MessageOutcome::Refused { .. }
+                    | MessageOutcome::DeliveryNotConfirmed
+                    | MessageOutcome::StillWaiting {
+                        arrived_at: None, ..
+                    } => DeliveryExplanation::Checked(None),
                 };
                 summary.record(WriteOutcomeEntry::DeliveryNotice {
                     explanation,

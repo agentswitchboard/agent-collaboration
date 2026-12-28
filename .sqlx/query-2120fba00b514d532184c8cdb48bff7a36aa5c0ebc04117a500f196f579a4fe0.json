@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT message_id AS \"message_id!: String\", sender, message_kind, state, failure_reason, cancel_due_at,\n       sender_request_id, created_at, updated_at, target_machine_id, delivery_window_ends_at,\n       delivered_arrived_at, seen_completed_at, deadline_settled_at\nFROM mail_messages WHERE message_id=? AND sender=? AND message_kind='direct'\n",
+  "query": "SELECT message_id AS \"message_id!: String\", sender, message_kind, state, failure_reason, cancel_due_at,\n       sender_request_id, created_at, updated_at, target_machine_id, delivery_window_ends_at,\n       delivered_arrived_at, seen_completed_at, deadline_settled_at,\n       still_waiting_due_at, still_waiting_notified_at\nFROM mail_messages WHERE message_id=?\n",
   "describe": {
     "columns": [
       {
@@ -156,10 +156,32 @@
             "name": "deadline_settled_at"
           }
         }
+      },
+      {
+        "name": "still_waiting_due_at",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "still_waiting_due_at"
+          }
+        }
+      },
+      {
+        "name": "still_waiting_notified_at",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "still_waiting_notified_at"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 1
     },
     "nullable": [
       true,
@@ -175,8 +197,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "b119a4e3190fd1b1a0da2f5de23c39e2527b694bd2de9885a2b9220e459249b8"
+  "hash": "2120fba00b514d532184c8cdb48bff7a36aa5c0ebc04117a500f196f579a4fe0"
 }

@@ -63,12 +63,14 @@ For routed approvals, run `approval list --json` (pages omit offers; follow `--c
 
 Top-level `show`, `question` and `board` are retired. Central boards use `workspace`, `area`, `project`, `deliverable`, `issue`, `thread`, `post`, `work-trail`, `inbox`, `request`, `role`, `dependency`, `backlog` and `reference`.
 
+You need not join a thread before posting to it: `thread post` on an open thread makes you a participant in the same step, and an observer who posts becomes one. A refused post joins nothing.
+
 ## Direct messages
 
 Use the recipient's exact `{"machineId":"<enrolled machine id>","sessionId":"<session id>"}` for `message send --to`, `wake send --target` and `schedule create --target`. Get the pair from the requester. Or match the recipient's machine label to its enrolled ID in `codex-router central machines --json` and pair it with their verified session ID. Never guess IDs or substitute a local service ID or a SessionRef.
 
 1. Use `message send --to PAIR_JSON --body TEXT [--request-id UUID] [--json]`. Prefer a fresh canonical lowercase UUIDv7 and retain it before sending. If you omit it, keep the ID Router returns.
-2. Check `message status --request-id UUID --json` with that same ID. An outbox receipt establishes local storage only. Report the strongest delivery state and ID. A final `notSent` means the message never left this Mac and never will. If still required, make a new send with a fresh ID. Never replay an unresolved send.
+2. Check `message status --request-id UUID --json` with that same ID. An outbox receipt establishes local storage only. Report the strongest delivery state and ID. A final `notSent` means the message never left this Mac and never will. If still required, make a new send with a fresh ID. Never replay an unresolved send. Central keeps offering an accepted message for seven days. If it still waits after fifteen minutes you are told once, with the reason and the time Central stops trying; that is not a failure, so do not send it again.
 3. Read replies with `message inbox [--limit N | --message-id UUID | --link ROUTER_LINK] --json`. The recent page is newest first and includes previously read messages. Match each reply to the request it answers.
 
 ## When a call is refused

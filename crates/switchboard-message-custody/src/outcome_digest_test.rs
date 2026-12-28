@@ -14,10 +14,14 @@ use workspace_model::{
     central_mail::{
         CentralMailAnswer, CentralMailRefusal, CentralMailResult, MessageOutcome, MessageRefusal,
     },
+    message_wait::MessageWaitReason,
 };
 
 use super::{OutcomeDigest, WriteOutcomeEntry, WriteOutcomeSummary};
-use crate::custody_link::outbox_driver::{AppliedSenderNotice, FlushReport, FlushedWriteAnswer};
+use crate::{
+    custody_link::outbox_driver::{AppliedSenderNotice, FlushReport, FlushedWriteAnswer},
+    outcome_summary::{CheckedWait, DeliveryExplanation},
+};
 
 fn machine() -> MachineId {
     "019f0000-0000-7000-8000-0000000000bb".parse().unwrap()
@@ -185,6 +189,83 @@ fn a_delivered_message_central_never_saw_read_is_worded_delivered_not_confirmed_
         digest.take_all()[&sender].format_text(),
         "Outbox outcomes: 0 accepted; delivery 019f0000-0000-7000-8000-000000000108: \
          delivered, not confirmed seen."
+    );
+}
+
+#[test]
+fn a_message_that_still_waits_names_its_own_cutoff_and_why() {
+    // Arrange: one message its Mac has not taken, one its Mac holds.
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let still_waiting = |arrived_at| MessageOutcome::StillWaiting {
+        arrived_at,
+        cutoff: "2030-01-08T09:30:00Z".parse().unwrap(),
+    };
+    digest.record_flush_report(&FlushReport {
+        sender_notices: vec![
+            delivery(&sender, 8, still_waiting(None)),
+            delivery(
+                &sender,
+                9,
+                still_waiting(Some("2030-01-01T09:31:00Z".parse().unwrap())),
+            ),
+        ],
+        ..FlushReport::default()
+    });
+    let mut summary = digest.take_all().remove(&sender).unwrap();
+
+    // Act: only the message its Mac holds has a stored reason to ask for.
+    let asked: Vec<_> = summary.pending_explanations().collect();
+    let [explanation] = asked.as_slice() else {
+        panic!("expected one question: {asked:?}")
+    };
+    assert_eq!(**explanation, DeliveryExplanation::Pending(message(9)));
+    let unexplained = summary.format_text();
+    for explanation in summary.pending_explanations() {
+        *explanation = DeliveryExplanation::Checked(Some(CheckedWait {
+            reason: MessageWaitReason::NotOpen,
+            cutoff: "2030-01-08T09:30:00Z".parse().unwrap(),
+        }));
+    }
+
+    // Assert
+    let away = format!(
+        "Outbox outcomes: 0 accepted; delivery {}: still waiting (trying until 2030-01-08 09:30 UTC); its Mac is away; delivery {}: still waiting (trying until 2030-01-08 09:30 UTC); ",
+        request(8),
+        request(9)
+    );
+    assert_eq!(unexplained, format!("{away}delivered, not confirmed seen."));
+    assert_eq!(
+        summary.format_text(),
+        format!("{away}the session is not open.")
+    );
+}
+
+#[test]
+fn an_ending_replaces_the_still_waiting_line_for_the_same_message() {
+    // Arrange
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let waiting = MessageOutcome::StillWaiting {
+        arrived_at: None,
+        cutoff: "2030-01-08T09:30:00Z".parse().unwrap(),
+    };
+
+    // Act
+    for outcome in [waiting, MessageOutcome::DeliveryNotConfirmed] {
+        digest.record_flush_report(&FlushReport {
+            sender_notices: vec![delivery(&sender, 8, outcome)],
+            ..FlushReport::default()
+        });
+    }
+
+    // Assert
+    assert_eq!(
+        digest.take_all()[&sender].format_text(),
+        format!(
+            "Outbox outcomes: 0 accepted; delivery {}: not delivered, cancelled.",
+            request(8)
+        )
     );
 }
 

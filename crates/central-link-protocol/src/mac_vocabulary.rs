@@ -47,7 +47,7 @@ impl MacVocabulary {
     /// What `v0.1.257` Macs can read (adds closed-session words and replies).
     pub const V1: Self = Self(1);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(2);
+    pub const CURRENT: Self = Self(3);
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]

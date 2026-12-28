@@ -2,6 +2,7 @@ WITH candidates AS (
     SELECT message_id, sender, target_machine_id, target_session, message_kind, body, state,
            failure_reason, source_change_id, recipient_actor, source_workspace_id, source_thread_id,
            created_at, updated_at, delivery_window_ends_at, cancel_due_at, deadline_settled_at,
+           still_waiting_due_at, still_waiting_notified_at,
            target_central_session_id, resolved_machine_id, resolved_agent_session_id,
            resolved_attachment_generation
     FROM (
@@ -9,6 +10,7 @@ WITH candidates AS (
                m.body, m.state, m.failure_reason, m.source_change_id, m.recipient_actor,
                m.source_workspace_id, m.source_thread_id, m.created_at, m.updated_at,
                m.delivery_window_ends_at, m.cancel_due_at, m.deadline_settled_at,
+               m.still_waiting_due_at, m.still_waiting_notified_at,
                m.target_central_session_id,
                ts.current_machine_id AS resolved_machine_id,
                ts.current_agent_session_id AS resolved_agent_session_id,
@@ -32,6 +34,7 @@ WITH candidates AS (
     SELECT message_id, sender, target_machine_id, target_session, message_kind, body, state,
            failure_reason, source_change_id, recipient_actor, source_workspace_id, source_thread_id,
            created_at, updated_at, delivery_window_ends_at, cancel_due_at, deadline_settled_at,
+           still_waiting_due_at, still_waiting_notified_at,
            target_central_session_id, resolved_machine_id, resolved_agent_session_id,
            resolved_attachment_generation
     FROM (
@@ -39,6 +42,7 @@ WITH candidates AS (
                m.body, m.state, m.failure_reason, m.source_change_id, m.recipient_actor,
                m.source_workspace_id, m.source_thread_id, m.created_at, m.updated_at,
                m.delivery_window_ends_at, m.cancel_due_at, m.deadline_settled_at,
+               m.still_waiting_due_at, m.still_waiting_notified_at,
                m.target_central_session_id,
                NULL AS resolved_machine_id,
                NULL AS resolved_agent_session_id,
@@ -57,6 +61,7 @@ WITH candidates AS (
 SELECT message_id AS "message_id!: String", sender, target_machine_id, target_session, message_kind, body, state,
        failure_reason, source_change_id, recipient_actor, source_workspace_id, source_thread_id,
        created_at, updated_at, delivery_window_ends_at, cancel_due_at, deadline_settled_at,
+           still_waiting_due_at, still_waiting_notified_at,
        target_central_session_id, resolved_machine_id AS "resolved_machine_id?: String",
        resolved_agent_session_id AS "resolved_agent_session_id?: String",
        resolved_attachment_generation AS "resolved_attachment_generation?: i64"

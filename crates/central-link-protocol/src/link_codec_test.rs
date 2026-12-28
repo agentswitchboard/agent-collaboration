@@ -386,7 +386,8 @@ fn offer_time_is_positive_whole_milliseconds_and_cannot_revive_an_initial_zero()
         .parse::<workspace_model::Timestamp>()
         .unwrap();
     for (now, expected) in [
-        ("2029-12-31T23:50:00Z", Some(900_000)),
+        ("2029-12-24T00:00:00Z", Some(604_800_000)),
+        ("2029-12-31T23:50:00Z", Some(1_500_000)),
         ("2030-01-01T00:14:59.998900Z", Some(1)),
         ("2030-01-01T00:14:59.999900Z", None),
         ("2030-01-01T00:15:00Z", None),
@@ -398,7 +399,7 @@ fn offer_time_is_positive_whole_milliseconds_and_cannot_revive_an_initial_zero()
         );
         assert_eq!(TimeLeft::at_handoff(accepted, accepted, now), None);
     }
-    for bad in ["0", "-1", "900001", "1.5"] {
+    for bad in ["0", "-1", "604800001", "1.5"] {
         assert!(serde_json::from_str::<TimeLeft>(bad).is_err());
     }
 }

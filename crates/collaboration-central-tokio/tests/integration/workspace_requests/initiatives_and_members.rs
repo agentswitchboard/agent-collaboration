@@ -130,7 +130,7 @@ async fn closed_initiative_guards_reopening_and_references_never_move_projects()
     f.host.close().await;
 }
 #[tokio::test]
-async fn only_creator_adds_or_promotes_members_and_posts_require_active_participation() {
+async fn only_creator_adds_or_promotes_members_and_a_post_makes_its_author_a_participant() {
     let f = Fixture::new().await;
     let area = f.area(530).await;
     let thread = f.thread(531, area.clone()).await;
@@ -187,19 +187,15 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
         body: "Post".to_owned().try_into().unwrap(),
         addressees: vec![],
     };
-    assert_eq!(
+    created(
         call(
             &f.host,
             &other,
             Some(f.workspace.clone()),
             533,
-            post.clone()
+            post.clone(),
         )
-        .await
-        .result,
-        m::WorkspaceResult::Refused(m::RefusalReason::NotParticipant {
-            thread_id: thread.clone()
-        })
+        .await,
     );
     let runtime = f.host.central(f.caller.organization_id()).await.unwrap();
     let actors = runtime
@@ -278,14 +274,7 @@ async fn only_creator_adds_or_promotes_members_and_posts_require_active_particip
         },
     )
     .await;
-    assert_eq!(
-        call(&f.host, &other, Some(f.workspace.clone()), 539, post)
-            .await
-            .result,
-        m::WorkspaceResult::Refused(m::RefusalReason::NotMember {
-            thread_id: thread.clone()
-        })
-    );
+    created(call(&f.host, &other, Some(f.workspace.clone()), 539, post).await);
     assert_eq!(
         f.call(
             540,

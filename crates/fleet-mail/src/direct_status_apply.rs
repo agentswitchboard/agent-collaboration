@@ -3,9 +3,9 @@ use crate::{
     AppliedDirectStatus, OwnedDirectStatus,
     direct_message::{DirectLifecycle, DirectMessageEvent},
     direct_store_reads::read_owned_direct_state,
-    direct_store_writes::{
-        AppliedTransition, DirectApplyFailure, DirectWriteOutcome, apply_direct_transition,
-    },
+    direct_store_writes::DirectWriteOutcome,
+    direct_transition_apply::{AppliedTransition, apply_direct_transition},
+    mail_write_failure::DirectApplyFailure,
 };
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
@@ -48,8 +48,9 @@ where
     let now = Timestamp::from_timestamp_millis(command.clock.now().unix_millis())
         .ok_or_else(|| corrupt("clock"))?;
     let status = row.lifecycle.project_message_status(now >= row.cutoff);
+    let mark = row.active_mark;
     if row.deadline_settled_at.is_some()
-        || now < row.mark
+        || now < mark
         || matches!(row.lifecycle, DirectLifecycle::Final { .. })
     {
         return Ok(DirectWriteOutcome::without_alarm_recompute(
@@ -65,9 +66,7 @@ where
         transaction,
         &stored,
         None,
-        DirectMessageEvent::Due {
-            occurrence: row.mark,
-        },
+        DirectMessageEvent::Due { occurrence: mark },
         now,
         command.ids.as_ref(),
     )

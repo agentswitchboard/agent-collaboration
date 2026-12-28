@@ -52,6 +52,8 @@ fn corrupt_tail_keeps_exact_sql_key_after_the_last_decodable_row() {
         delivery_window_ends_at: Some("2026-12-16T00:00:00Z".into()),
         cancel_due_at: None,
         deadline_settled_at: None,
+        still_waiting_due_at: None,
+        still_waiting_notified_at: None,
         target_central_session_id: None,
         resolved_machine_id: None,
         resolved_agent_session_id: None,

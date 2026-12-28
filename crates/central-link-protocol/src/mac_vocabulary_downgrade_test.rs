@@ -42,9 +42,10 @@ use crate::{
     decode_text, encode_central_egress, encode_text,
 };
 
-const TOTAL_VARIANTS: usize = 59;
+const TOTAL_VARIANTS: usize = 62;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
+const FIRST_V3_DOWNGRADE_VARIANT: usize = 59;
 
 /// Call replies introduced in a newer vocabulary are never replaced with a
 /// refusal: an answer goes only to the Mac that made the call (for instance
@@ -219,6 +220,21 @@ fn assert_expected_v0_translation(label: &str, decoded: &LinkFrame) {
                     )
             ));
         }
+        "downgrade:v3_still_waiting_undelivered" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::Deliver { message, .. })
+                if matches!(message.as_ref(), DeliveryMessage::System(record) if matches!(record.body, MessageBody::DeliveryOutcome { outcome: MessageOutcome::DeliveryNotConfirmed, .. }))
+        )),
+        "downgrade:v3_still_waiting_delivered" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::Deliver { message, .. })
+                if matches!(message.as_ref(), DeliveryMessage::System(record) if matches!(record.body, MessageBody::DeliveryOutcome { outcome: MessageOutcome::DeliveredSeenNotConfirmed { .. }, .. }))
+        )),
+        "downgrade:v3_seven_days_left" => assert!(matches!(
+            decoded,
+            LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. })
+                if matches!(message.as_ref(), DeliveryMessage::Direct(_)) && u32::from(*time_left) == 900_000
+        )),
         _ => {}
     }
 }
@@ -330,7 +346,7 @@ fn downgrade_step_below_one_keeps_every_v1_word_and_answer_for_explicit_number_o
 #[test]
 fn downgrade_step_below_two_keeps_every_v2_offer_for_two_and_adapts_zero_and_one() {
     let ids = SampleIds::fixed();
-    for variant in FIRST_V2_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+    for variant in FIRST_V2_DOWNGRADE_VARIANT..FIRST_V3_DOWNGRADE_VARIANT {
         let (label, frame) = sample_frame_with_ids(&ids, variant);
         assert_eq!(
             adapt_link_frame_for_number(&frame, 2),
@@ -338,6 +354,24 @@ fn downgrade_step_below_two_keeps_every_v2_offer_for_two_and_adapts_zero_and_one
             "explicit vocabulary 2 must keep `{label}` untouched"
         );
         for older in [0u16, 1u16] {
+            let downgraded = adapt_link_frame_for_number(&frame, older)
+                .unwrap_or_else(|| panic!("vocabulary {older} must downgrade `{label}`"));
+            assert_expected_v0_translation(label, &downgraded);
+        }
+    }
+}
+
+#[test]
+fn every_mac_below_the_still_waiting_vocabulary_gets_fifteen_minutes_and_an_older_word() {
+    let ids = SampleIds::fixed();
+    for variant in FIRST_V3_DOWNGRADE_VARIANT..TOTAL_VARIANTS {
+        let (label, frame) = sample_frame_with_ids(&ids, variant);
+        assert_eq!(
+            adapt_link_frame_for_number(&frame, 3),
+            None,
+            "explicit vocabulary 3 must keep `{label}` untouched"
+        );
+        for older in 0..3 {
             let downgraded = adapt_link_frame_for_number(&frame, older)
                 .unwrap_or_else(|| panic!("vocabulary {older} must downgrade `{label}`"));
             assert_expected_v0_translation(label, &downgraded);

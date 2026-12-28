@@ -106,8 +106,11 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
         outcome = immediate_outcome;
     }
     if order & 2 == 0 {
+        // Nothing is owed before the first mark; the later jump then passes both.
+        let first_mark =
+            fleet_mail::message_deadline::direct_still_waiting_mark(sent_at, sent_at).unwrap();
         fixture.clock.0.store(
-            (mark - chrono::Duration::minutes(1)).timestamp_millis(),
+            (first_mark - chrono::Duration::minutes(1)).timestamp_millis(),
             Ordering::SeqCst,
         );
         central.after_event().await.unwrap();
@@ -325,6 +328,10 @@ async fn submit_receipt(
         fixture.caller.enrollment_id.clone().try_into().unwrap(),
         fleet_identity_protocol::UnixSeconds(fixture.clock.0.load(Ordering::SeqCst) / 1000 + 600),
     );
+    // The control carries no time of its own, so move the Worker to the fixture's.
+    let _: bool = central
+        .control("clock", &fixture.clock.0.load(Ordering::SeqCst))
+        .await?;
     central
         .control("direct-receipt-fixture", &(authority, message, receipt))
         .await
