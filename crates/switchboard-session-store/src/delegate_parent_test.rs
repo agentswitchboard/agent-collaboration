@@ -47,8 +47,11 @@ async fn delegate_resolution_work_is_independent_of_session_history() {
             workspace_id: key(5).parse().unwrap(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Codex,
-            session_kind: StoredSessionKind::Ordinary {},
+            session_kind: StoredSessionKind::Delegate {
+                parent: key(6).parse().unwrap(),
+            },
             creator: ProviderRegistrationCreator::Session {
                 central_session_id: key(6).parse().unwrap(),
             },
@@ -97,10 +100,12 @@ async fn delegate_resolution_work_is_independent_of_session_history() {
                 .unwrap();
             assert_eq!(actual.as_ref(), hit.then_some(&target));
             if let Some(row) = actual {
-                assert!(matches!(
+                assert_eq!(
                     store.delegate_parent(&row).await.unwrap(),
-                    Some(StoredDelegateParent::RemoteCentralSession(_))
-                ));
+                    Some(StoredDelegateParent::RemoteCentralSession(
+                        key(6).parse().unwrap()
+                    ))
+                );
                 assert_eq!(store.account_profile_pin(&row).await.unwrap(), None);
             }
             work.push(steps.swap(0, Ordering::Relaxed));
@@ -116,5 +121,74 @@ async fn delegate_resolution_work_is_independent_of_session_history() {
     }
     for (small, large) in costs[0].iter().zip(&costs[1]) {
         assert!(*small > 0 && *large > 0 && *large < 2 * small)
+    }
+}
+
+#[tokio::test]
+async fn ordinary_start_by_a_session_has_no_delegate_parent_after_registration_and_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sessions.sqlite");
+    let id = |n: u32| format!("019abcde-f001-7a23-8b45-{n:012x}");
+    let target = SessionRef {
+        endpoint: collaboration_protocol::EndpointRef {
+            service_id: id(1).try_into().unwrap(),
+            endpoint_id: "codex-local".to_owned().try_into().unwrap(),
+        },
+        session_id: "ordinary".to_owned().try_into().unwrap(),
+    };
+    let creator = ProviderIdentity::try_human(format!("central-session:{}", id(6))).unwrap();
+    let record = ProviderSessionRecord {
+        target: target.clone(),
+        desired_state: Default::default(),
+        antigravity_account_id: None,
+        working_directory: "/fixture".to_owned().try_into().unwrap(),
+        requested_policy: ProviderRequestedPolicy {
+            access: RouterAccess::WriteRestricted,
+        },
+        created_by: creator.clone(),
+        approver: creator.clone(),
+        updated_at_ms: 1,
+        resume: Default::default(),
+    };
+    let attachment = ProviderRegistrationAttachment {
+        machine_id: id(2).parse().unwrap(),
+        organization_id: id(3).parse().unwrap(),
+        enrollment_id: id(4).parse().unwrap(),
+        workspace_id: id(5).parse().unwrap(),
+    };
+    let launch = ProviderRegistrationLaunch {
+        central_grant_origin: false,
+        agent_program: StoredHarness::Codex,
+        session_kind: StoredSessionKind::Ordinary {},
+        creator: ProviderRegistrationCreator::Session {
+            central_session_id: id(6).parse().unwrap(),
+        },
+    };
+    let binding = ProviderSessionBinding::new(id(7).parse().unwrap());
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    store
+        .record_provider_launch(&record, &attachment, &launch)
+        .await
+        .unwrap();
+    store
+        .save_provider_registration(&target, &attachment, &binding, 2)
+        .await
+        .unwrap();
+
+    for reopened in [false, true] {
+        if reopened {
+            drop(store);
+            store = ProviderOperationStore::open(&path).await.unwrap();
+        }
+        let row: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT registration_launch_json, parent_central_session_id FROM provider_session_records WHERE central_session_id=?",
+        ).bind(id(7)).fetch_one(&mut store.connection).await.unwrap();
+        assert_eq!(row, (None, None));
+        assert_eq!(
+            store.delegate_parent(&target).await.unwrap(),
+            Some(StoredDelegateParent::Human {
+                human_id: format!("central-session:{}", id(6)).try_into().unwrap()
+            })
+        );
     }
 }

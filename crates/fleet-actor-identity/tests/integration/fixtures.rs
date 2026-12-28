@@ -582,34 +582,9 @@ impl SessionStoreFixture {
         let ControlFlow::Continue(record) = result?;
         Ok(record)
     }
-
-    pub async fn list_sessions(
-        &self,
-        organization_id: &OrganizationId,
-        request: ListSessionsRequest,
-        at: i64,
-    ) -> Result<ListSessionsPage, SessionListError> {
-        let store = self.open_tokio_store().await;
-        let result = store
-            .run_transaction(async |connection| {
-                let mut lent = SqliteTransaction {
-                    connection,
-                    organization: &self.organization,
-                    reads: self.reads.clone(),
-                };
-                let page = SessionService::in_transaction(&mut lent)
-                    .list_sessions(organization_id, request, time(at))
-                    .await;
-                Ok(match page {
-                    Ok(page) => ControlFlow::Continue(page),
-                    Err(error) => ControlFlow::Break(error),
-                })
-            })
-            .await;
-        store.close().await;
-        match result? {
-            ControlFlow::Continue(page) => Ok(page),
-            ControlFlow::Break(error) => Err(error),
-        }
-    }
 }
+#[path = "workspace_listing_cost.rs"]
+mod workspace_listing_cost;
+
+#[path = "remote_authority_campaign.rs"]
+mod remote_authority_campaign;

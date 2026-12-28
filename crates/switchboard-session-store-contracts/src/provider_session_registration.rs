@@ -33,6 +33,8 @@ pub enum ProviderRegistrationCreator {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRegistrationLaunch {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub central_grant_origin: bool,
     pub agent_program: StoredHarness,
     pub session_kind: StoredSessionKind,
     pub creator: ProviderRegistrationCreator,

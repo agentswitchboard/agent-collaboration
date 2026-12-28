@@ -327,6 +327,10 @@ impl CentralObject {
         else {
             return Ok(());
         };
+        if let Some(recover) = runtime.recover_session_controls(machine.clone()) {
+            self.pending_mac_calls
+                .run_socket_completion(&self.state, socket, recover);
+        }
         let rounds = self.pending_mac_calls.rounds_for(tag);
         let (wake, ready) = futures_channel::oneshot::channel();
         if rounds.defer_renewal(move || {

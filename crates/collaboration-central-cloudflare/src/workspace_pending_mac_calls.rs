@@ -142,7 +142,14 @@ impl PendingMacCalls {
             request,
         });
         let encoded = encode_central_egress(&frame, EgressReader::Mac(attachment.mac_vocabulary))
-            .map_err(|_| BeginMacCallError::Failed(CallFailure::NeverReached))?;
+            .map_err(|error| {
+            BeginMacCallError::Failed(match error {
+                central_link_protocol::ProtocolError::VocabularyTooOld { .. } => {
+                    CallFailure::VocabularyTooOld
+                }
+                _ => CallFailure::NeverReached,
+            })
+        })?;
         let written = self.register(socket_tag, correlation, address, deadline)?;
         if clock.now() >= deadline {
             return Err(BeginMacCallError::Failed(CallFailure::NeverReached));

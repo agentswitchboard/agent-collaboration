@@ -232,6 +232,7 @@ impl RegistrationFixture {
                 },
                 &self.attachment,
                 &ProviderRegistrationLaunch {
+                    central_grant_origin: false,
                     agent_program: StoredHarness::Claude,
                     creator,
                     session_kind,
@@ -405,6 +406,7 @@ pub(super) fn parent_creator() -> ProviderRegistrationCreator {
 pub(super) fn create_request() -> ConversationCreateRequest {
     let owner = ProviderIdentity::try_human("fixture-owner".to_owned()).unwrap();
     ConversationCreateRequest {
+        session_kind: None,
         operation_id: OTHER_ID.to_owned().try_into().unwrap(),
         endpoint: parent().endpoint,
         working_directory: "/fixture/project".to_owned().try_into().unwrap(),

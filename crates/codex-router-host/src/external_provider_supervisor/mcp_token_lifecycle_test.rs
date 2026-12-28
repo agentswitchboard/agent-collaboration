@@ -193,6 +193,7 @@ fn create_request(
 ) -> ConversationCreateRequest {
     let caller = caller_identity();
     ConversationCreateRequest {
+        session_kind: None,
         operation_id: OperationId::try_from(operation_uuid.to_owned()).expect("operation id"),
         endpoint,
         generation: None,

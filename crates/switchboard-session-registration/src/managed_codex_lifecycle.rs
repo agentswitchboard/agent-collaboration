@@ -172,7 +172,7 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         &self,
         request: ConversationCreateRequest,
         authority: Option<(SessionRef, Option<WorkspaceId>)>,
-        mut launch: impl ManagedCodexLaunchPort,
+        launch: impl ManagedCodexLaunchPort,
     ) -> Result<ConversationCreateOutcome, ManagedCodexFailure> {
         let operation = request.operation_id.clone();
         let Some((creator, workspace)) = authority else {
@@ -190,6 +190,17 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
             "Codex does not support full-access starts",
         )
         .map_err(|failure| ManagedCodexFailure::Admission(Box::new(failure)))?;
+        self.create_admitted(admitted, launch).await
+    }
+
+    /// Local authority and single-use grants converge before operation admission and bearer minting.
+    pub async fn create_admitted(
+        &self,
+        admitted: crate::AdmittedProviderStart,
+        mut launch: impl ManagedCodexLaunchPort,
+    ) -> Result<ConversationCreateOutcome, ManagedCodexFailure> {
+        let operation = admitted.operation_id().clone();
+        let registrar = self.registration.get();
         let failed = |failure: RegistrationFailure, target: Option<SessionRef>| {
             let mut refusal =
                 validation_failure(failure.failure_kind(), failure.message(), operation.clone());

@@ -206,6 +206,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
     let parent_op =
         OperationId::try_from("019c0000-0000-7000-8000-00000000b001".to_owned()).expect("op");
     let parent_req = ConversationCreateRequest {
+        session_kind: None,
         operation_id: parent_op.clone(),
         endpoint: binding.endpoint.clone(),
         generation: None,

@@ -28,6 +28,7 @@ fn delayed_snapshot_excludes_live_launches_from_crash_recovery() {
             workspace_id: "019abcde-f001-7a23-8b45-6789abcdef24".parse().unwrap(),
         },
         launch: ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Claude,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

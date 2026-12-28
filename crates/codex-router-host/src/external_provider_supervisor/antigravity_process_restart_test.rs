@@ -118,6 +118,7 @@ impl SupervisorRig {
     fn request(&self, id: OperationId, root: &Path) -> ConversationCreateRequest {
         let caller = crate::external_provider_supervisor::tests::requester();
         ConversationCreateRequest {
+            session_kind: None,
             operation_id: id,
             endpoint: self.binding.endpoint.clone(),
             generation: None,

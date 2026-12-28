@@ -172,6 +172,9 @@ pub(super) async fn recover_after_renewal(
     renewed: ValidatedMachineConnection,
     inbox: crate::machine_call_queue::MacReplyInbox,
 ) {
+    if let Some(recovery) = runtime.recover_session_controls(renewed.clone()) {
+        recovery.await;
+    }
     let owner = runtime.runtime();
     if !inbox.renewal_turn().await {
         return;

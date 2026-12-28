@@ -86,6 +86,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
             },
             &attachment,
             &ProviderRegistrationLaunch {
+                central_grant_origin: false,
                 agent_program: switchboard_session_store_contracts::StoredHarness::Claude,
                 session_kind: switchboard_session_store_contracts::StoredSessionKind::Ordinary {},
                 creator: ProviderRegistrationCreator::RouterOperator,
@@ -220,9 +221,18 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
         }
         changed.changed().await.unwrap();
     }
-    let archived = host.store.lock().await.session_record(&target).await.unwrap()
+    let archived = host
+        .store
+        .lock()
+        .await
+        .session_record(&target)
+        .await
+        .unwrap()
         .expect("a permanent ending preserves readable history");
-    assert_eq!(archived.desired_state, switchboard_session_store_contracts::SessionDesiredState::Archived);
+    assert_eq!(
+        archived.desired_state,
+        switchboard_session_store_contracts::SessionDesiredState::Archived
+    );
     host.supervisor.shutdown().await.unwrap();
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     central.close().await.unwrap();

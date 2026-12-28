@@ -380,7 +380,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                                     "answer": 1
                                 }
                             },
-                            "endedAt": ts,
+                            "endedAt": format!("2030-01-01T00:{}", ts.get(14..).expect("fixture RFC3339 timestamp includes minutes")),
                             "delivery": { "kind": "receivedByHolder" }
                         },
                         "window": {

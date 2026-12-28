@@ -135,7 +135,7 @@ where
             Err(failure) => {
                 let retry = failure == CallFailure::NeverReached;
                 let (stage, cause) = match failure {
-                    CallFailure::NeverReached => (
+                    CallFailure::NeverReached | CallFailure::VocabularyTooOld => (
                         fleet_contracts::ApprovalOfferStage::Write,
                         fleet_contracts::ApprovalOfferMissCause::NeverReached,
                     ),

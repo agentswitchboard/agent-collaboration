@@ -193,7 +193,9 @@ impl<T: Transport<WorkspaceServiceProtocol>> WorkspaceServiceRpc for WorkspaceSe
             .exchange_message(WorkspaceRequest::ReadRequestStatus(request))
             .await
             .map_err(|failure| match failure {
-                CallFailure::NeverReached => CallError::NeverReached,
+                CallFailure::NeverReached | CallFailure::VocabularyTooOld => {
+                    CallError::NeverReached
+                }
                 CallFailure::AnswerLost => CallError::AnswerLost,
             })? {
             WorkspaceResponse::ReadRequestStatus(reply) => reply.map_err(CallError::Service),

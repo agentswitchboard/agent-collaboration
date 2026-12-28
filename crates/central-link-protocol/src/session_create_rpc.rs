@@ -4,8 +4,8 @@
 //!
 //! Two callers can initiate [`CreateSessionRpc`]:
 //! - a signed-in Owner over the Person WebSocket (`caller_session: None`, `delegate: false`),
-//! - an authenticated live non-delegate Parent session over a Machine Link
-//!   (`caller_session: Some(proof)`, `delegate: true`).
+//! - an authenticated live session over a Machine Link
+//!   (`caller_session: Some(proof)`, `delegate` selects the kind).
 //!
 //! Central verifies authority and forwards [`ExecuteCreateSessionRpc`] over `CallMac` to the
 //! target Mac carrying a single-use [`SessionCreateGrant`]. The Parent's `SessionSecret` is
@@ -171,6 +171,7 @@ pub enum CreateRemoteSessionRefusal {
     ParentIsDelegate {},
     FullAccessForbidden {},
     MachineOffline {},
+    MachineRequiresUpdate { machine_label: String },
     MachineDoesNotHandleCreate {},
     UnsupportedProgram {},
     ExecutionFailed { message: String },
@@ -278,6 +279,9 @@ pub enum RemoteCreateCreator {
     /// (`data-and-access-spec` DA-R5). The target records this person, never
     /// its own configured Owner.
     Person { person_id: PersonId },
+    OrdinarySessionCreator {
+        creator_central_session_id: CentralSessionId,
+    },
     ParentSession {
         parent_central_session_id: CentralSessionId,
     },

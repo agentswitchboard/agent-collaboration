@@ -191,6 +191,90 @@ where
         .map_err(store_error)
     }
 
+    pub(crate) async fn list_workspace_first(
+        &mut self,
+        workspace: &workspace_ids::WorkspaceId,
+        registered_since: &str,
+        limit: i64,
+    ) -> Result<Vec<ListedRow<SessionState>>, StoreFailure> {
+        read_many!(
+            page StoredSessionRow, "registered_at",
+            "src/queries/list_workspace_first.sql",
+            workspace.as_str().to_owned(),
+            registered_since.to_owned(),
+            limit
+        )
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(store_error)
+    }
+
+    pub(crate) async fn list_workspace_after(
+        &mut self,
+        workspace: &workspace_ids::WorkspaceId,
+        registered_since: &str,
+        cursor_registered_at: &str,
+        cursor_session_id: &str,
+        limit: i64,
+    ) -> Result<Vec<ListedRow<SessionState>>, StoreFailure> {
+        read_many!(
+            page StoredSessionRow, "registered_at",
+            "src/queries/list_workspace_after.sql",
+            workspace.as_str().to_owned(),
+            registered_since.to_owned(),
+            cursor_registered_at.to_owned(),
+            cursor_session_id.to_owned(),
+            limit
+        )
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(store_error)
+    }
+
+    pub(crate) async fn list_workspace_machine_first(
+        &mut self,
+        workspace: &workspace_ids::WorkspaceId,
+        machine: &MachineId,
+        registered_since: &str,
+        limit: i64,
+    ) -> Result<Vec<ListedRow<SessionState>>, StoreFailure> {
+        read_many!(
+            page StoredSessionRow, "registered_at",
+            "src/queries/list_workspace_machine_first.sql",
+            workspace.as_str().to_owned(),
+            machine.as_str().to_owned(),
+            registered_since.to_owned(),
+            limit
+        )
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(store_error)
+    }
+
+    pub(crate) async fn list_workspace_machine_after(
+        &mut self,
+        workspace: &workspace_ids::WorkspaceId,
+        machine: &MachineId,
+        registered_since: &str,
+        cursor_registered_at: &str,
+        cursor_session_id: &str,
+        limit: i64,
+    ) -> Result<Vec<ListedRow<SessionState>>, StoreFailure> {
+        read_many!(
+            page StoredSessionRow, "registered_at",
+            "src/queries/list_workspace_machine_after.sql",
+            workspace.as_str().to_owned(),
+            machine.as_str().to_owned(),
+            registered_since.to_owned(),
+            cursor_registered_at.to_owned(),
+            cursor_session_id.to_owned(),
+            limit
+        )
+        .fetch_all(self.tx.executor())
+        .await
+        .map_err(store_error)
+    }
+
     /// Stored endings of the machine's sessions in `(settled time, central
     /// id)` order, from `since` or after `(since, after)`.
     pub(crate) async fn ended_since(

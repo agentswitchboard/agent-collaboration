@@ -149,6 +149,7 @@ async fn exercise_refusal(
     let (mut session, _) = AcpSessionBinding::load_existing(
         &mut AcpSchemaCatalog::load().unwrap(),
         SessionSetupInputs {
+            actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: scratch_scopes.clone(),
             operation_id: None,
             recorder: Arc::new(AcceptingConversationRecorder),

@@ -55,6 +55,10 @@ async fn an_admitted_chat_that_names_itself_passes_on_the_local_listener_and_the
 
     for api in [&local, &owner] {
         for (tool, arguments) in [
+            (
+                "workspace_sessions_list",
+                json!({"callerSessionId": chat.session_id}),
+            ),
             ("approval_list", json!({"callerSessionId": chat.session_id})),
             ("message_inbox", json!({"callerSessionId": chat.session_id})),
             (
@@ -156,6 +160,11 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
     };
     let policy = json!({"access": "workspace-write"});
     vec![
+        (
+            "workspace_sessions_list",
+            true,
+            json!({"callerSessionId": actor.session_id}),
+        ),
         ("conversation_create", true, create("claude-local")),
         ("conversation_create", true, remote),
         (
@@ -290,7 +299,9 @@ async fn a_session_of_the_routers_is_told_which_server_sends_its_token() {
         let refusal = refusal_of(&api, McpEndpoint::Session, tool, arguments).await;
         if wants_proof {
             names_the_server(&refusal, tool, "router-session");
-            if !tool.starts_with("conversation_settings_") {
+            if tool == "workspace_sessions_list" {
+                assert!(refusal.get("operationId").is_none());
+            } else if !tool.starts_with("conversation_settings_") {
                 assert_eq!(refusal["operationId"], OPERATION, "{tool}");
             }
         } else {
@@ -328,7 +339,9 @@ async fn a_chat_that_a_person_opened_keeps_the_refusals_of_the_session_tools() {
                 "notAuthorized",
                 "Close and Reopen require the local owner socket",
             ),
-            "conversation_settings_set" | "conversation_settings_accept" => {
+            "workspace_sessions_list"
+            | "conversation_settings_set"
+            | "conversation_settings_accept" => {
                 ("authenticationRequired", "`codex-router session admit`")
             }
             _ if is_remote => (
@@ -349,6 +362,6 @@ async fn a_chat_that_a_person_opened_keeps_the_refusals_of_the_session_tools() {
         );
         refused += 1;
     }
-    assert_eq!(refused, 7);
+    assert_eq!(refused, 8);
     api.stop().await;
 }

@@ -26,7 +26,7 @@ use collaboration_central_core::{
 };
 use fleet_actor_identity::{
     AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority,
-    DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, OwnerCreateCaller, OwnerCreateWitness,
+    DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, GrantedSessionKind, OwnerCreateCaller, OwnerCreateWitness,
     PendingCreateGrantBinding, RemoteCreateAuthorizationRefusal, SessionService,
 };
 use fleet_identity_protocol::{
@@ -45,6 +45,39 @@ use std::{
 };
 use workspace_ids::WorkspaceId;
 use zeroize::Zeroizing;
+
+enum CreateCallerKind {
+    MacSession { target_machine_label: String },
+    PersonOwner,
+}
+
+impl CreateCallerKind {
+    fn requires_update(&self) -> CreateRemoteSessionRefusal {
+        match self {
+            Self::PersonOwner => CreateRemoteSessionRefusal::UnsupportedProgram {},
+            Self::MacSession {
+                target_machine_label,
+            } => CreateRemoteSessionRefusal::MachineRequiresUpdate {
+                machine_label: target_machine_label.clone(),
+            },
+        }
+    }
+
+    fn refusal(&self, error: RemoteCreateTransportError) -> CreateRemoteSessionRefusal {
+        match error {
+            RemoteCreateTransportError::TargetRequiresUpdate => self.requires_update(),
+            RemoteCreateTransportError::MachineOffline => {
+                CreateRemoteSessionRefusal::MachineOffline {}
+            }
+            RemoteCreateTransportError::MachineDoesNotHandleCreate => {
+                CreateRemoteSessionRefusal::MachineDoesNotHandleCreate {}
+            }
+            RemoteCreateTransportError::CallFailed(message) => {
+                CreateRemoteSessionRefusal::execution_failed(message)
+            }
+        }
+    }
+}
 
 enum ParentPrecheckOutcome {
     Authorized {
@@ -102,11 +135,14 @@ where
                 .into()
             };
 
-            if !request.delegate {
-                return Ok(answer_reply(CreateRemoteSessionReply::Refused {
-                    reason: CreateRemoteSessionRefusal::CallerMismatch {},
-                }));
-            }
+            // Temporary rule (Owner, 2 Nov 2026, sessions/R49): for now, any proven live ordinary
+            // session may create an ordinary session in its own workspace on any enrolled machine
+            // allowed in that workspace without an approval step. Do not assume this policy is permanent.
+            let requested_kind = if request.delegate {
+                GrantedSessionKind::Delegate
+            } else {
+                GrantedSessionKind::Ordinary
+            };
             let Some(proof) = request.caller_session.clone() else {
                 return Ok(answer_reply(CreateRemoteSessionReply::Refused {
                     reason: CreateRemoteSessionRefusal::AuthenticationRequired {},
@@ -159,6 +195,7 @@ where
                                 &presented,
                                 &target_machine_id,
                                 requested_workspace,
+                                requested_kind,
                                 &mut context,
                             )
                             .await
@@ -220,10 +257,16 @@ where
                     request,
                     parent.resolved_workspace_id,
                     CentralCreateGrantAuthority::ParentSession {
+                        requested_kind,
                         parent_central_session_id: parent.parent_central_session_id,
                         parent_attachment: parent.parent_attachment,
                     },
-                    parent.target_enrollment_id,
+                    (
+                        parent.target_enrollment_id,
+                        CreateCallerKind::MacSession {
+                            target_machine_label: parent.target_machine_label.as_str().to_owned(),
+                        },
+                    ),
                     now,
                 )
                 .await?;
@@ -334,7 +377,7 @@ where
                     request,
                     workspace_id.clone(),
                     CentralCreateGrantAuthority::Owner(witness),
-                    enrollment_id,
+                    (enrollment_id, CreateCallerKind::PersonOwner),
                     now,
                 )
                 .await?;
@@ -363,10 +406,10 @@ where
         request: CreateRemoteSessionRequest,
         workspace_id: WorkspaceId,
         authority: CentralCreateGrantAuthority,
-        authorized_enrollment_id: EnrollmentId,
+        (authorized_enrollment_id, caller): (EnrollmentId, CreateCallerKind),
         now: EngineTime,
     ) -> Result<CreateRemoteSessionReply, StoreFailure> {
-        let target_enrollment_id = match self
+        let (target_enrollment_id, vocabulary) = match self
             .remote_create_transport
             .target_enrollment_for_create(organization, &request.target_machine_id)
             .await
@@ -374,7 +417,7 @@ where
             Ok(enrollment_id) => enrollment_id,
             Err(error) => {
                 return Ok(CreateRemoteSessionReply::Refused {
-                    reason: map_transport_error(error),
+                    reason: caller.refusal(error),
                 });
             }
         };
@@ -384,7 +427,28 @@ where
                 reason: CreateRemoteSessionRefusal::MachineOffline {},
             });
         }
+        if vocabulary < central_link_protocol::MacVocabulary::V3
+            && (request.agent_program == fleet_identity_protocol::HarnessKind::Codex
+                || matches!(
+                    authority,
+                    CentralCreateGrantAuthority::ParentSession {
+                        requested_kind: GrantedSessionKind::Ordinary,
+                        ..
+                    }
+                ))
+        {
+            return Ok(CreateRemoteSessionReply::Refused {
+                reason: caller.requires_update(),
+            });
+        }
         let creator = match &authority {
+            CentralCreateGrantAuthority::ParentSession {
+                requested_kind: GrantedSessionKind::Ordinary,
+                parent_central_session_id,
+                ..
+            } => RemoteCreateCreator::OrdinarySessionCreator {
+                creator_central_session_id: parent_central_session_id.clone(),
+            },
             CentralCreateGrantAuthority::Owner(witness) => RemoteCreateCreator::Person {
                 person_id: witness.person_id.clone(),
             },
@@ -480,7 +544,7 @@ where
                 Ok(CreateRemoteSessionReply::Refused { reason })
             }
             Err(error) => Ok(CreateRemoteSessionReply::Refused {
-                reason: map_transport_error(error),
+                reason: caller.refusal(error),
             }),
         }
     }
@@ -526,18 +590,6 @@ fn map_auth_refusal(refusal: RemoteCreateAuthorizationRefusal) -> CreateRemoteSe
         }
         RemoteCreateAuthorizationRefusal::CrossWorkspaceDelegateDenied => {
             CreateRemoteSessionRefusal::CrossWorkspaceDelegateDenied {}
-        }
-    }
-}
-
-fn map_transport_error(error: RemoteCreateTransportError) -> CreateRemoteSessionRefusal {
-    match error {
-        RemoteCreateTransportError::MachineOffline => CreateRemoteSessionRefusal::MachineOffline {},
-        RemoteCreateTransportError::MachineDoesNotHandleCreate => {
-            CreateRemoteSessionRefusal::MachineDoesNotHandleCreate {}
-        }
-        RemoteCreateTransportError::CallFailed(message) => {
-            CreateRemoteSessionRefusal::execution_failed(message)
         }
     }
 }

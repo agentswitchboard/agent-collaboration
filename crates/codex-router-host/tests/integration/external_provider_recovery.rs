@@ -222,6 +222,7 @@ async fn crash_child_records_durable_boundary() -> TestResult {
     if mode == "create" {
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),
@@ -440,6 +441,7 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
     let duplicate = if mode == "create" {
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),
@@ -504,6 +506,7 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
     let fresh = if mode == "create" {
         backend
             .create(ConversationCreateRequest {
+                session_kind: None,
                 work_roots: Vec::new(),
                 settings: Some(collaboration_protocol::ProviderRequestedSettings {
                     mode: Some("auto".into()),

@@ -196,6 +196,7 @@ async fn saved_session_fork_stays_unsupported_for_every_external_provider_withou
             workspace_id: "019f0000-0000-7000-8000-00000000c404".parse().unwrap(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: ManagedEndpoint::Provider(provider).expected_harness(),
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

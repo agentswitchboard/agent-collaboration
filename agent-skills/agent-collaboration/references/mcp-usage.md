@@ -22,13 +22,18 @@ Discover with `installation_show`, `endpoints_list`, `sessions_list` and `provid
 
 The provider endpoint selects Codex (`codex-local`), Claude Code (`claude-local`), Cursor (`cursor-local`) or Antigravity (`antigravity-local`). They share one conversation interface. Check capabilities before selecting an operation.
 
+- To find sessions on enrolled Macs, call `workspace_sessions_list` with your own `callerSessionId`. Optionally pass `machineId` or `mode: "all"`. Keep the filters unchanged when following `nextCursor` as `cursor`.
+- For remote starts pass `targetMachineId` to `conversation_create` or `conversation_create_and_prompt`. Put `sessionKind` on the create input. Use separate UUIDv7 IDs for the create and prompt on every harness. On `afterCreate` keep the returned address and retry only the prompt after checking the failure.
+- For remote `conversation_prompt`, `conversation_close` and `conversation_reopen`, copy `machineId` and `sessionId` into `targetMachineId` and `targetSessionId`. Keep `requestedBy` bound to your own session. A remote prompt needs an `operationId` even on Codex. Reuse it with the same input after `remotePending`. Report `remoteSteered` as input accepted into the running turn and preserve any `turnApprover`. Use `message_send` for interactive targets.
 - Start or continue with `conversation_create`, `conversation_prompt` or `conversation_create_and_prompt`.
 - Manage a binding with `conversation_load`, `conversation_resume`, `conversation_close`, `conversation_reopen` or `conversation_cancel`. Use `conversation_settings_set` and `conversation_settings_accept` for settings.
-- Inspect pending work with `conversation_operation_show`, `conversation_operation_wait` or `conversation_operation_reconcile`. Retain the create operation's caller-supplied UUIDv7. External provider prompt and load operations need their own IDs. Omit those IDs for Codex prompt and load, which are not inspectable operations.
+- Inspect pending work with `conversation_operation_show`, `conversation_operation_wait` or `conversation_operation_reconcile`. Retain the create operation's caller-supplied UUIDv7. External provider prompt and load operations need their own IDs. Omit those IDs for local Codex prompt and load, which are not inspectable operations.
+
+A terminal client with a verified read principal can use `session_capabilities` and `session_start_options` to check models and modes, `session_files_find` to find files, and `session_settings_change` to apply settings. Check supported actions before submitting a fork, compact, close, reopen or archive through `session_command_submit`. For a waiting prompt, read `session_command_status` and its waiting reason before deciding to resume or change the queue. An agent bearer alone cannot authorize those client commands.
 
 ### Coordination
 
-Use `message_address` for your own Central pair. The other `message_*` tools are `message_send`, `message_status` and `message_inbox`. Use `notice_cadence_set` for board notices, `wake_*` and `schedule_*` for timed work, and `keep_warm_*` for prompt-cache policy.
+Use `message_address` for your own Central pair. For a session sender in `message_inbox`, use the returned `resolvedSenders[messageId].session` pair for replies. The other `message_*` tools are `message_send`, `message_status` and `message_inbox`. Use `notice_cadence_set` for board notices, `wake_*` and `schedule_*` for timed work, and `keep_warm_*` for prompt-cache policy.
 
 The `approval_*` tools act as the session that received the request. Inspect it with `approval_list` and `approval_read`. Use `approval_decide` only within your authority. Use `approval_pass_on` when a person must answer.
 

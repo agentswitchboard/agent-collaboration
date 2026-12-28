@@ -256,16 +256,15 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 #[test]
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
-    // 99 MCP library tools, the seven session read tools (mac-cutover/DEL-15) and the seven
-    // session command tools (mac-cutover/DEL-16), plus four v2 client tools.
-    assert_eq!(tools.len(), 118);
+    // Includes workspace_sessions_list on the session endpoint.
+    assert_eq!(tools.len(), 119);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 118);
+    assert_eq!(names.len(), 119);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
@@ -334,6 +333,7 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     assert!(names.contains(&"installation_show"));
     assert!(names.contains(&"conversation_close"));
     assert!(names.contains(&"conversation_reopen"));
+    assert!(names.contains(&"workspace_sessions_list"));
     assert!(names.contains(&"provider_sessions_list"));
     assert!(names.contains(&"provider_session_inspect"));
     for tool in tools {
@@ -383,4 +383,45 @@ fn representative_catalog_descriptions_explain_operation_specific_behavior() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn real_tools_list_reports_input_and_output_bytes_separately() {
+    use crate::api_test_harness::{ServedApi, api_config, test_identity};
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = api_config((test_identity()).build(), directory.path());
+    let api = ServedApi::tcp(&config).await;
+    let mut tools = Vec::new();
+    for endpoint in collaboration_protocol::McpEndpoint::ALL {
+        let (status, response) = api
+            .post_to(
+                endpoint,
+                &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+            )
+            .await;
+        assert!(status.is_success());
+        tools.extend(
+            response
+                .pointer("/result/tools")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .clone(),
+        );
+    }
+    let mut input_bytes = 0;
+    let mut output_bytes = 0;
+    for tool in &tools {
+        let input_size = serde_json::to_vec(&tool["inputSchema"]).unwrap().len();
+        input_bytes += input_size;
+        output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
+        jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
+    }
+    assert_eq!(tools.len(), 119);
+    println!(
+        "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
+        tools.len()
+    );
+    api.stop().await;
 }

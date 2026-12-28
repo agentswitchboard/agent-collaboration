@@ -44,23 +44,36 @@ pub fn message_inbox_text(result: &MessageToolResult<MessageInboxPage>) -> Strin
     // breaks between messages belong to the page.
     page.messages
         .iter()
-        .filter_map(|message| match &message.body {
-            MessageBody::Direct { body, .. } => Some(format!(
-                "{} · {}\n{}",
-                message.created_at.to_rfc3339(),
-                message.message_id,
-                body.as_str()
-            )),
-            MessageBody::Wake { wake_id, text, .. } => Some(format!(
-                "{} · {} · wake {}\n{}",
-                message.created_at.to_rfc3339(),
-                message.message_id,
-                wake_id,
-                text.as_str()
-            )),
-            MessageBody::Notice { .. }
-            | MessageBody::Automation { .. }
-            | MessageBody::DeliveryOutcome { .. } => None,
+        .filter_map(|message| {
+            let sender = match page.resolved_senders.get(&message.message_id) {
+                Some(workspace_model::ResolvedSender::Session { session, .. }) => format!(
+                    "From: machineId {}, sessionId {}\n",
+                    session.machine_id, session.session_id
+                ),
+                Some(
+                    workspace_model::ResolvedSender::Person { .. }
+                    | workspace_model::ResolvedSender::Central {},
+                )
+                | None => String::new(),
+            };
+            match &message.body {
+                MessageBody::Direct { body, .. } => Some(format!(
+                    "{} · {}\n{sender}{}",
+                    message.created_at.to_rfc3339(),
+                    message.message_id,
+                    body.as_str()
+                )),
+                MessageBody::Wake { wake_id, text, .. } => Some(format!(
+                    "{} · {} · wake {}\n{sender}{}",
+                    message.created_at.to_rfc3339(),
+                    message.message_id,
+                    wake_id,
+                    text.as_str()
+                )),
+                MessageBody::Notice { .. }
+                | MessageBody::Automation { .. }
+                | MessageBody::DeliveryOutcome { .. } => None,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

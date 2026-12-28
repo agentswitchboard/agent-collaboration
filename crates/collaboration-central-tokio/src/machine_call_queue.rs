@@ -43,44 +43,9 @@ impl ConnectionCalls {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-enum WritePhase {
-    #[default]
-    Queued,
-    Started,
-    Prevented,
-}
-
-#[derive(Default)]
-struct AttemptWrite {
-    phase: Mutex<WritePhase>,
-    prevented: CancellationToken,
-}
-
-impl AttemptWrite {
-    fn start(&self, clock: &dyn RuntimeClock, deadline: ClockInstant) -> bool {
-        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
-        if !matches!(*phase, WritePhase::Queued) || clock.monotonic_now() >= deadline {
-            return false;
-        }
-        *phase = WritePhase::Started;
-        true
-    }
-
-    fn prevent_or_classify(&self) -> CallFailure {
-        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
-        match *phase {
-            WritePhase::Started => CallFailure::AnswerLost,
-            WritePhase::Queued => {
-                *phase = WritePhase::Prevented;
-                drop(phase);
-                self.prevented.cancel();
-                CallFailure::NeverReached
-            }
-            WritePhase::Prevented => CallFailure::NeverReached,
-        }
-    }
-}
+#[path = "machine_call_write.rs"]
+mod machine_call_write;
+use machine_call_write::AttemptWrite;
 
 struct ReplyWaiter {
     address: MacCallAddress,
@@ -319,6 +284,10 @@ impl MacCallSender {
             .filter(|_| state.delivery.handles(MacCallKind::DeliverEnding))
             .cloned();
         (holder, state.delivery.handles(MacCallKind::ApprovalNotice))
+    }
+
+    pub(crate) fn with_delivery<T>(&self, update: impl FnOnce(&mut SocketMacCallState) -> T) -> T {
+        update(&mut self.calls.state().delivery)
     }
 
     pub(crate) fn supports_schedule_start(&self) -> bool {

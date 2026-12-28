@@ -5,15 +5,19 @@ use crate::provider_conversations::{
     CompositeAnswer, LocalProviderOperations, ProviderConversations, composite_arguments,
     composite_call,
 };
-use crate::{ClientError, CollaborationAccess, CollaborationClient};
+use crate::{
+    ClientError, CollaborationAccess, CollaborationClient, ConversationCreatePromptInput,
+    RemoteCreatePromptResult,
+};
 use collaboration_protocol::{
     ConversationCreateOutcome, ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, ConversationOperationSettlement,
-    ConversationOperationWaitOutput, ConversationOperationWaitRequest, EndpointRef, NonEmptyText,
-    OperationId, PositiveSeconds, ProviderOperationEffect, ProviderOperationStage,
+    ConversationOperationWaitOutput, ConversationOperationWaitRequest, EndpointRef, McpEndpoint,
+    NonEmptyText, OperationId, PositiveSeconds, ProviderOperationEffect, ProviderOperationStage,
     ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
-    SessionRef, UuidIdentity,
+    SessionRef, UuidIdentity, remote_sessions::MachineId,
 };
+use serde_json::json;
 use std::time::Duration;
 
 impl ConversationClient {
@@ -82,6 +86,33 @@ impl ConversationClient {
         create_through_api(&client, arguments, timeout, operation_id).await
     }
 
+    pub async fn create_and_prompt_on_machine(
+        client: &CollaborationClient,
+        machine: &MachineId,
+        input: &ConversationCreatePromptInput,
+        timeout: Duration,
+    ) -> Result<RemoteCreatePromptResult, ClientError> {
+        let mut arguments = json!(input);
+        let fields = arguments
+            .as_object_mut()
+            .ok_or(ClientError::InvalidRequest("invalid create arguments"))?;
+        fields.insert("targetMachineId".into(), json!(machine));
+        fields.insert("timeoutSeconds".into(), json!(timeout.as_secs()));
+        let value = client
+            .connection
+            .call_with_timeout(
+                McpEndpoint::Session,
+                "conversation_create_and_prompt",
+                arguments,
+                timeout
+                    .saturating_mul(2)
+                    .saturating_add(Duration::from_secs(30)),
+            )
+            .await?;
+        serde_json::from_value(value)
+            .map_err(|_| ClientError::Protocol("invalid remote create and prompt result"))
+    }
+
     pub async fn create(
         mut self,
         input: ConversationCreateInput,
@@ -102,6 +133,7 @@ impl ConversationClient {
                     return create_through_api(client, arguments, timeout, operation_id).await;
                 }
                 let request = crate::ConversationCreateRequest {
+                    session_kind: input.session_kind,
                     operation_id: operation_id.clone(),
                     endpoint: input.endpoint,
                     cwd: input.working_directory,
@@ -196,6 +228,7 @@ impl ConversationClient {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let request = collaboration_protocol::ConversationCreateRequest {
+                    session_kind: input.session_kind,
                     work_roots,
                     full_access_approval_id: input.full_access_approval_id,
                     operation_id: operation_id.clone(),

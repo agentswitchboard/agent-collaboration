@@ -72,6 +72,7 @@ impl ControlFixture {
         let create = OperationId::generate();
         supervisor
             .create(ConversationCreateRequest {
+                session_kind: None,
                 operation_id: create.clone(),
                 endpoint: endpoint(),
                 generation: None,

@@ -244,10 +244,18 @@ pub(super) async fn raise_on_mac_a(
     session: &CentralSessionId,
     ordinal: u16,
 ) -> CentralApprovalRequestId {
-    let calls = stack.mac_a.mac.system.central_calls();
+    raise_on_mac(&stack.mac_a, session, ordinal).await
+}
+
+pub(super) async fn raise_on_mac(
+    mac: &super::fixture::MacNode,
+    session: &CentralSessionId,
+    ordinal: u16,
+) -> CentralApprovalRequestId {
+    let calls = mac.mac.system.central_calls();
     let enrollment = calls.registered_link().unwrap().enrollment().clone();
     let router_run: RouterRunId = loop {
-        if let Some(run) = stack.mac_a.kinds.approval_link.current_router_run() {
+        if let Some(run) = mac.kinds.approval_link.current_router_run() {
             break run;
         }
         tokio::task::yield_now().await;
@@ -266,7 +274,7 @@ pub(super) async fn raise_on_mac_a(
                 organization_id: enrollment.organization_id,
             },
             raise,
-            stack.clock.monotonic_now().after(Duration::from_secs(30)),
+            mac.clock.monotonic_now().after(Duration::from_secs(30)),
         )
         .await;
     assert!(
@@ -274,7 +282,7 @@ pub(super) async fn raise_on_mac_a(
             reply,
             CentralWorkOutcome::Answered(RaiseReply::Receipt { .. })
         ),
-        "Mac A's own raise was not received"
+        "the provider approval was not received"
     );
     request_id
 }
