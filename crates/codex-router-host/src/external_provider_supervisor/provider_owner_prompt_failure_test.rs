@@ -156,6 +156,15 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
             "explicit compaction was not confirmed",
         ),
         (
+            completed(Some(LocalCause::Other("outputNotCaptured".to_owned()))),
+            OperationFailureCause::OutputNotCaptured,
+            ConversationOperationFailureKind::ProviderRejected,
+            ConversationOperationFailureStage::Settlement,
+            ProviderOperationEffect::Applied,
+            None,
+            "provider turn completed, but its reply text could not be captured",
+        ),
+        (
             completed(Some(LocalCause::OutputOverflow)),
             OperationFailureCause::PromptOutputLimitExceeded,
             ConversationOperationFailureKind::OutcomeUnknown,

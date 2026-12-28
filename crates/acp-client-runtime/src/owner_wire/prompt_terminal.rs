@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use switchboard_harness_contracts::{ReservedWorkReply, WorkReply};
 use tokio::sync::mpsc;
 
+/// The turn ended as its stop reason says, but its reply text could not be captured.
+const OUTPUT_NOT_CAPTURED: &str = "outputNotCaptured";
+
 pub(crate) struct PromptTerminal {
     pub(crate) turn: TurnId,
     pub(crate) compact: bool,
@@ -54,7 +57,7 @@ impl PromptTerminal {
         if let Some(reader) = reader {
             reader.send_or_finish(self);
         } else {
-            self.finish(String::new(), None);
+            self.finish_uncaptured();
         }
     }
 
@@ -89,6 +92,8 @@ impl PromptTerminal {
         }
     }
 
+    /// The reader took everything the turn sent. An empty `response` is then the turn's own: it
+    /// wrote no text.
     pub(crate) fn finish(mut self, response: String, local_cause: Option<LocalCause>) {
         if let Some(reply) = self.owned_reply.take() {
             reply.finish(response, local_cause);
@@ -96,10 +101,19 @@ impl PromptTerminal {
     }
 }
 
+impl PromptTerminal {
+    /// Nobody is left to read what the turn sent, so its text is missing, not empty.
+    fn finish_uncaptured(mut self) {
+        if let Some(reply) = self.owned_reply.take() {
+            reply.finish_uncaptured();
+        }
+    }
+}
+
 impl Drop for PromptTerminal {
     fn drop(&mut self) {
         if let Some(reply) = self.owned_reply.take() {
-            reply.finish(String::new(), None);
+            reply.finish_uncaptured();
         }
     }
 }
@@ -141,6 +155,21 @@ impl PromptReply {
             }
         }
         self.finish_observed(response, local_cause);
+    }
+    /// How the turn ended is still what the agent answered. That its text is missing travels beside
+    /// it, and says nothing about the quota: an empty text is no evidence to inspect.
+    fn finish_uncaptured(mut self) {
+        if let Some(turn) = self.quota.take()
+            && let Some(Err(error)) = &self.wire_result
+            && super::turn_quota::coded_exhaustion(error)
+        {
+            self.reject(turn.inspector.coded_exhaustion(&turn.session));
+            return;
+        }
+        self.finish_observed(
+            String::new(),
+            Some(LocalCause::Other(OUTPUT_NOT_CAPTURED.to_owned())),
+        );
     }
     fn finish_observed(self, response: String, local_cause: Option<LocalCause>) {
         if let Some(Err(error)) = &self.wire_result
@@ -230,7 +259,7 @@ impl PromptTerminalSender {
             observer.report(turn, outcome);
         }
         if let Err(undelivered) = result {
-            undelivered.into_inner().finish(String::new(), None);
+            undelivered.into_inner().finish_uncaptured();
         }
     }
 

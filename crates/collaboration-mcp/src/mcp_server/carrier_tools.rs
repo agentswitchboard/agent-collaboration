@@ -12,7 +12,8 @@ use super::{
     ConversationLoadToolRequest, ConversationOperationResult, ConversationOperationSubmission,
     ConversationPromptToolRequest, Duration, McpToolOutput, OperationEffect, Parameters,
     conversation_call_cancelled, conversation_create_tool_result, conversation_tool_result,
-    failure, operation_error_result, structured_result, tool, tool_router,
+    conversation_tool_results::conversation_prompt_tool_result, failure, operation_error_result,
+    structured_result, tool, tool_router,
 };
 use router_clock::{ClockInstant, RuntimeClock};
 
@@ -160,7 +161,7 @@ impl CollaborationMcpServer {
         conversation_tool_result(result, operation_id)
     }
 
-    #[tool(name = "conversation_prompt", description = "Prompts one conversation through its advertised client. External providers require a caller UUIDv7 operation ID; Codex prompt must omit it because it is not inspectable. A wait deadline or caller cancellation detaches from a running Codex turn without interrupting it. The result records a completed turn, a running Codex turn, or a pending provider operation.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationResult>>())]
+    #[tool(name = "conversation_prompt", description = "Prompts one conversation through its advertised client. External providers require a caller UUIDv7 operation ID; Codex prompt must omit it because it is not inspectable. A wait deadline or caller cancellation detaches from a running Codex turn without interrupting it. The result records a completed turn, a running Codex turn, a steer that joined the running turn or started a new one, or a pending provider operation.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationResult>>())]
     pub(super) async fn conversation_prompt(
         &self,
         Parameters(request): Parameters<ConversationPromptToolRequest>,
@@ -223,7 +224,7 @@ impl CollaborationMcpServer {
         } else {
             client.prompt(request.prompt, timeout, context.ct).await
         };
-        conversation_tool_result(result, operation_id)
+        conversation_prompt_tool_result(result, operation_id)
     }
 
     #[tool(name = "conversation_cancel", description = "Requests cancellation of one exact conversation operation. Requires a new operation ID and the target operation, conversation, and requester; accepted cancellation is distinct from confirmed cessation. Codex ACP reports unsupportedCapability with a turn interrupt fix.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ConversationOperationSubmission>>())]

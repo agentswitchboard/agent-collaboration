@@ -25,6 +25,7 @@ workspace-ids.workspace = true
 
 [dev-dependencies]
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+reach-test-support.workspace = true
 switchboard-session-log = { path = ".", features = ["test-support"] }
 tempfile = "3.27.0"
 

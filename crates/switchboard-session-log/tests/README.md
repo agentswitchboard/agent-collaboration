@@ -12,6 +12,9 @@ mixed-width Append case is checked as saved and as recovered after a
 restart), the refusal of a stored id with version 7 but not the RFC 4122
 variant, one forced group's atomicity,
 restart repair (which recovers a cut draft as cut, with its full size),
+the pieces a restart cannot read (each broken link, and drawn mixes of whole and
+damaged sessions with a reach count for each kind), the notice a page shows in
+an unreadable item's place,
 the approval view merger, and the title reads: one session's title and the
 titles owed to Central cost the same SQLite steps beside 100 or 5,000 others,
 the owed ones are read through their partial index, and a damaged title row,
@@ -62,6 +65,10 @@ The store's public API on real SQLite files. Shared builders live in
   never a deleted entry; a waiting row whose queued event is not a queued
   prompt is refused, not counted; the restart sweep keeps a pulled-back
   prompt's body readable and releases a cancelled one's.
+- `stored_values_of_another_type`: every column of every table of a filled log
+  takes bytes, text and a negative number in turn. Every read answers or blames
+  one row, the next saves do too, another session keeps saving, and the log
+  still starts.
 
 ## `e2e` (`tests/e2e/main.rs`)
 

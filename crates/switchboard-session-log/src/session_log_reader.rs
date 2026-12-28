@@ -185,7 +185,14 @@ impl SessionLogReader {
         item: &str,
         at: u64,
     ) -> Result<Option<ItemAsOf>, SessionLogStoreError> {
-        pinned_reads::item_as_of(&mut *self.acquire().await?, &self.codec, history, item, at).await
+        pinned_reads::displayed_item_as_of(
+            &mut *self.acquire().await?,
+            &self.codec,
+            history,
+            item,
+            at,
+        )
+        .await
     }
 
     pub async fn history_standing(

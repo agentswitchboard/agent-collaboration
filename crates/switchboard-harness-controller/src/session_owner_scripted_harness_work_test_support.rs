@@ -313,9 +313,21 @@ impl ScriptedHarness {
 }
 
 pub(super) fn finish_prompt(authorization: DispatchAuthorization, reply: ReservedWorkReply) {
+    finish_prompt_as(
+        authorization,
+        reply,
+        WireOutcome::Confirmed(prompt_completion()),
+    );
+}
+
+pub(super) fn finish_prompt_as(
+    authorization: DispatchAuthorization,
+    reply: ReservedWorkReply,
+    outcome: WireOutcome<PromptCompletion>,
+) {
     reply.send(WorkReply::Dispatch(DispatchResult::PromptFinished {
         authorization,
-        outcome: WireOutcome::Confirmed(prompt_completion()),
+        outcome,
     }));
 }
 

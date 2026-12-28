@@ -4,26 +4,46 @@
 //! Each history is repaired in one forced transaction, so a kill during repair leaves that
 //! history either wholly repaired or untouched, and the next start repairs only what is still
 //! open. A history with nothing open gets no event.
+//!
+//! Each piece closes in a savepoint of its own (T-0076). A piece that cannot be read stays
+//! exactly as it is stored, so a Router that can read it closes it on its next start; the
+//! report names it. Trouble with the file itself still ends the start.
 
-use sqlx::Row;
+use std::collections::BTreeSet;
+
+use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteRow};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, DecimalCount, Item, ItemBody, ToolState, UserBody,
 };
 
 use crate::{
-    SessionLogEventId, SessionLogEventPayload, SessionLogStoreError,
+    SessionLogCodec, SessionLogEventId, SessionLogEventPayload, SessionLogFault, SessionLogKey,
+    SessionLogStoreError,
     body_blobs::{BodySweepReport, sweep_bodies},
-    command_events::{CommandEvent, QueuePauseReason},
     draft_journal::{DraftText, item_draft_texts},
     event_codec::WaitCloseState,
     schema::DraftPart,
     session_log_commit::{MemberWriter, NewSessionLogEvent, SaveScope, SessionLogEventContext},
     session_log_probe::SessionLogFaultPoint,
-    session_rows::stored_count,
+    session_rows::{reported_row_id, stored_count, stored_event},
 };
 
-/// What one repair closed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[path = "restart_pause.rs"]
+mod restart_pause;
+
+/// One stored row a start left as it was because it cannot be read or closed. It names the row
+/// and never quotes what the row holds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnreadableLogRow {
+    /// `None` when the row no longer leads to a session.
+    pub session: Option<SessionLogKey>,
+    pub table: &'static str,
+    pub row_id: String,
+    pub reason: &'static str,
+}
+
+/// What one repair closed, and what it had to leave.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionLogRepairReport {
     pub histories: u64,
     pub items: u64,
@@ -32,12 +52,38 @@ pub struct SessionLogRepairReport {
     /// Sessions whose waiting prompts were paused by this restart (D35).
     pub paused_sessions: u64,
     pub bodies: BodySweepReport,
+    pub unreadable: Vec<UnreadableLogRow>,
+    /// Sessions whose waiting prompts could not be paused. Until a later start pauses them, no
+    /// turn may begin there, or a prompt of the earlier run would run by itself.
+    pub unpaused_sessions: BTreeSet<SessionLogKey>,
 }
 
 impl SessionLogRepairReport {
     #[must_use]
     pub const fn closed_anything(&self) -> bool {
         self.items > 0 || self.turns > 0 || self.waits > 0
+    }
+
+    /// Notes a row the repair leaves as it is; trouble with the file comes back as the error.
+    fn leave(
+        &mut self,
+        session: Option<&SessionLogKey>,
+        table: &'static str,
+        row_id: String,
+        error: SessionLogStoreError,
+    ) -> Result<(), SessionLogStoreError> {
+        match error.fault() {
+            SessionLogFault::File => Err(error),
+            SessionLogFault::Row => {
+                self.unreadable.push(UnreadableLogRow {
+                    session: session.cloned(),
+                    table,
+                    row_id,
+                    reason: error.safe_log_detail(),
+                });
+                Ok(())
+            }
+        }
     }
 }
 
@@ -46,99 +92,53 @@ pub(crate) async fn repair_open_work(
     mut scope: SaveScope<'_>,
     at_ms: i64,
 ) -> Result<SessionLogRepairReport, SessionLogStoreError> {
-    let histories: Vec<String> = sqlx::query_scalar(
-        "SELECT history_id FROM session_turns WHERE turn_state = 'open' \
-         UNION SELECT history_id FROM session_items WHERE item_state = 'open' \
-         UNION SELECT history_id FROM approval_waits WHERE local_state = 'open' \
-         ORDER BY 1",
+    let histories = sqlx::query(
+        "SELECT open_work.history_id, headers.session_key FROM ( \
+           SELECT history_id FROM session_turns WHERE turn_state = 'open' \
+           UNION SELECT history_id FROM session_items WHERE item_state = 'open' \
+           UNION SELECT history_id FROM approval_waits WHERE local_state = 'open') AS open_work \
+         LEFT JOIN session_histories AS histories ON histories.history_id = open_work.history_id \
+         LEFT JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
+         ORDER BY open_work.history_id",
     )
     .fetch_all(&mut *scope.connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    .await?;
     let mut report = SessionLogRepairReport::default();
-    for history_id in histories {
-        let closed = repair_history(&mut scope, &history_id, at_ms).await?;
-        report.histories = report.histories.saturating_add(1);
-        report.items = report.items.saturating_add(closed.items);
-        report.turns = report.turns.saturating_add(closed.turns);
-        report.waits = report.waits.saturating_add(closed.waits);
+    for row in &histories {
+        let session = session_of(row);
+        let repaired = match row.try_get::<&str, _>("history_id") {
+            Ok(history_id) => repair_history(&mut scope, session.as_ref(), history_id, at_ms).await,
+            Err(error) => Err(error.into()),
+        };
+        match repaired {
+            Ok(closed) => {
+                report.histories = report
+                    .histories
+                    .saturating_add(u64::from(closed.closed_anything()));
+                report.items = report.items.saturating_add(closed.items);
+                report.turns = report.turns.saturating_add(closed.turns);
+                report.waits = report.waits.saturating_add(closed.waits);
+                report.unreadable.extend(closed.unreadable);
+            }
+            Err(error) => report.leave(
+                session.as_ref(),
+                "session_histories",
+                reported_row_id(row, "history_id"),
+                error,
+            )?,
+        }
     }
-    report.paused_sessions = pause_waiting_prompts(&mut scope, at_ms).await?;
+    restart_pause::pause_waiting_prompts(&mut scope, at_ms, &mut report).await?;
     report.bodies = sweep_body_store(&mut scope, at_ms).await?;
     Ok(report)
 }
 
-/// D35: every prompt still waiting to run is paused until someone acts, by one "paused" event
-/// per session, each in its own forced save, before anything is served. A claimed entry is
-/// not waiting, so it never comes back. A session already wholly paused gets no event, so a
-/// second repair after a kill writes nothing more.
-async fn pause_waiting_prompts(
-    scope: &mut SaveScope<'_>,
-    at_ms: i64,
-) -> Result<u64, SessionLogStoreError> {
-    let sessions: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT session_log_id FROM session_waiting_prompts WHERE paused = 0 ORDER BY 1",
-    )
-    .fetch_all(&mut *scope.connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
-    for session_log_id in &sessions {
-        let mut transaction =
-            sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
-                .await
-                .map_err(SessionLogStoreError::from_sqlx)?;
-        let row = sqlx::query(
-            "SELECT histories.history_id, histories.newest_event_number FROM session_headers AS headers \
-             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
-             WHERE headers.session_log_id = ?",
-        )
-        .bind(session_log_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        let history_id: String = row.get(0);
-        let number = stored_count(row.get(1), "newest_event_number")?.saturating_add(1);
-        let event = NewSessionLogEvent {
-            event_id: SessionLogEventId::mint(scope.ids, at_ms),
-            request_id: String::new(),
-            payload: SessionLogEventPayload::Command {
-                command: CommandEvent::QueuePaused {
-                    reason: QueuePauseReason::Restart,
-                },
-            },
-            context: SessionLogEventContext::default(),
-        };
-        let mut writer = MemberWriter {
-            connection: &mut transaction,
-            ids: scope.ids,
-            at_ms,
-            #[cfg(feature = "test-support")]
-            probe: scope.probe,
-        };
-        if writer
-            .append_one(&history_id, number, &event)
-            .await?
-            .is_err()
-        {
-            return Err(SessionLogStoreError::InvalidRow("restart pause refused"));
-        }
-        sqlx::query(
-            "UPDATE session_histories SET newest_event_number = ?, updated_at = ? WHERE history_id = ?",
-        )
-        .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
-        .bind(at_ms)
-        .bind(&history_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        #[cfg(feature = "test-support")]
-        crate::session_log_probe::hit(scope.probe, SessionLogFaultPoint::RestartPauseBeforeCommit);
-        transaction
-            .commit()
-            .await
-            .map_err(SessionLogStoreError::from_sqlx)?;
-    }
-    Ok(u64::try_from(sessions.len()).unwrap_or(u64::MAX))
+/// The session a report's row leads to, when its header is there and can be read.
+fn session_of(row: &SqliteRow) -> Option<SessionLogKey> {
+    row.try_get::<Option<String>, _>("session_key")
+        .ok()
+        .flatten()
+        .map(SessionLogKey::new)
 }
 
 /// R78's startup sweep, in one forced save.
@@ -146,108 +146,83 @@ async fn sweep_body_store(
     scope: &mut SaveScope<'_>,
     at_ms: i64,
 ) -> Result<BodySweepReport, SessionLogStoreError> {
-    let mut transaction = sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+    let mut transaction = scope.connection.begin_with("BEGIN IMMEDIATE").await?;
     let report = sweep_bodies(&mut transaction, at_ms).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+    transaction.commit().await?;
     Ok(report)
+}
+
+/// The number the history's next event takes. A stored number below one already used is
+/// refused: another event would land on it.
+async fn next_event_number(
+    connection: &mut SqliteConnection,
+    history_id: &str,
+) -> Result<u64, SessionLogStoreError> {
+    let row = sqlx::query(
+        "SELECT newest_event_number, \
+                (SELECT MAX(event_number) FROM session_events WHERE history_id = ?1) AS last_saved \
+         FROM session_histories WHERE history_id = ?1",
+    )
+    .bind(history_id)
+    .fetch_one(connection)
+    .await?;
+    let newest = stored_count(row.try_get("newest_event_number")?, "newest_event_number")?;
+    let last_saved = row.try_get::<Option<i64>, _>("last_saved")?.unwrap_or(0);
+    if stored_count(last_saved, "event_number")? > newest {
+        return Err(SessionLogStoreError::InvalidRow("newest_event_number"));
+    }
+    Ok(newest.saturating_add(1))
+}
+
+/// Appends one event the repair itself makes, which no request caused.
+async fn append_repair_event(
+    writer: &mut MemberWriter<'_>,
+    history_id: &str,
+    number: u64,
+    payload: SessionLogEventPayload,
+) -> Result<(), SessionLogStoreError> {
+    let event = NewSessionLogEvent {
+        event_id: SessionLogEventId::mint(writer.ids, writer.at_ms),
+        request_id: String::new(),
+        payload,
+        context: SessionLogEventContext::default(),
+    };
+    writer
+        .append_one(history_id, number, &event)
+        .await?
+        .map_err(|_refused| SessionLogStoreError::InvalidRow("repair event refused"))
+}
+
+async fn move_newest_event_number(
+    connection: &mut SqliteConnection,
+    history_id: &str,
+    newest: u64,
+    at_ms: i64,
+) -> Result<(), SessionLogStoreError> {
+    sqlx::query(
+        "UPDATE session_histories SET newest_event_number = ?, updated_at = ? WHERE history_id = ?",
+    )
+    .bind(i64::try_from(newest).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
+    .bind(at_ms)
+    .bind(history_id)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 async fn repair_history(
     scope: &mut SaveScope<'_>,
+    session: Option<&SessionLogKey>,
     history_id: &str,
     at_ms: i64,
 ) -> Result<SessionLogRepairReport, SessionLogStoreError> {
-    let mut transaction = sqlx::Connection::begin_with(&mut *scope.connection, "BEGIN IMMEDIATE")
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+    let mut transaction = scope.connection.begin_with("BEGIN IMMEDIATE").await?;
     #[cfg(feature = "test-support")]
     let probe = scope.probe;
     #[cfg(feature = "test-support")]
     crate::session_log_probe::hit(probe, SessionLogFaultPoint::RepairBegun);
-    let mut events = Vec::new();
-    let waits = sqlx::query(
-        "SELECT private_ref, turn_id, item_id FROM approval_waits \
-         WHERE history_id = ? AND local_state = 'open' ORDER BY wait_row_id",
-    )
-    .bind(history_id)
-    .fetch_all(&mut *transaction)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
-    for wait in &waits {
-        // The close names the same turn and item its open named (R49).
-        let turn_id: Option<String> = wait.get(1);
-        let item_id: Option<String> = wait.get(2);
-        events.push(SessionLogEventPayload::ApprovalWaitClosed {
-            private_ref: wait.get(0),
-            turn_id: turn_id
-                .map(|id| id.parse())
-                .transpose()
-                .map_err(|_| SessionLogStoreError::InvalidRow("approval wait turn_id"))?,
-            item_id: item_id
-                .map(|id| id.parse())
-                .transpose()
-                .map_err(|_| SessionLogStoreError::InvalidRow("approval wait item_id"))?,
-            local_state: WaitCloseState::Interrupted,
-        });
-    }
-    let open_items = sqlx::query(
-            "SELECT items.item_id, events.format_version, events.encoding, events.event_kind, \
-                    events.request_id, events.body \
-             FROM session_items AS items \
-             JOIN session_events AS events ON events.event_id = items.latest_event_id \
-             WHERE items.history_id = ? AND items.item_state = 'open' ORDER BY items.place, items.item_id",
-        )
-        .bind(history_id)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-    let item_count = u64::try_from(open_items.len()).unwrap_or(u64::MAX);
-    for row in open_items {
-        let item_id: String = row.get(0);
-        let record = scope
-            .codec
-            .decode(row.get(1), row.get(2), row.get(3), row.get(4), row.get(5))
-            .map_err(SessionLogStoreError::Decode)?;
-        let item = record
-            .payload
-            .item()
-            .cloned()
-            .ok_or(SessionLogStoreError::InvalidRow(
-                "open item without an item event",
-            ))?;
-        let drafts = item_draft_texts(&mut transaction, history_id, &item_id).await?;
-        events.push(SessionLogEventPayload::ItemInterrupted {
-            item: with_saved_text(item, &drafts),
-        });
-    }
-    let turns: Vec<String> = sqlx::query_scalar(
-        "SELECT turn_id FROM session_turns WHERE history_id = ? AND turn_state = 'open' \
-             ORDER BY turn_row_id",
-    )
-    .bind(history_id)
-    .fetch_all(&mut *transaction)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
-    for turn_id in &turns {
-        events.push(SessionLogEventPayload::TurnInterrupted {
-            turn_id: turn_id
-                .parse()
-                .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?,
-        });
-    }
-    let newest: i64 = sqlx::query_scalar(
-        "SELECT newest_event_number FROM session_histories WHERE history_id = ?",
-    )
-    .bind(history_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
-    let mut number = stored_count(newest, "newest_event_number")?;
+    let mut number = next_event_number(&mut transaction, history_id).await?;
+    let mut report = SessionLogRepairReport::default();
     let mut writer = MemberWriter {
         connection: &mut transaction,
         ids: scope.ids,
@@ -255,47 +230,187 @@ async fn repair_history(
         #[cfg(feature = "test-support")]
         probe,
     };
-    for payload in events {
-        number = number.saturating_add(1);
-        let event = NewSessionLogEvent {
-            event_id: SessionLogEventId::mint(scope.ids, at_ms),
-            request_id: String::new(),
-            payload,
-            context: SessionLogEventContext::default(),
-        };
-        if writer
-            .append_one(history_id, number, &event)
-            .await?
-            .is_err()
-        {
-            return Err(SessionLogStoreError::InvalidRow("repair event refused"));
+    for piece in [OpenPiece::Wait, OpenPiece::Item, OpenPiece::Turn] {
+        let rows = sqlx::query(piece.query())
+            .bind(history_id)
+            .fetch_all(&mut *writer.connection)
+            .await?;
+        for row in &rows {
+            sqlx::query("SAVEPOINT repair_piece")
+                .execute(&mut *writer.connection)
+                .await?;
+            match close_piece(&mut writer, scope.codec, piece, history_id, number, row).await {
+                Ok(()) => {
+                    number = number.saturating_add(1);
+                    let closed = piece.count(&mut report);
+                    *closed = closed.saturating_add(1);
+                    #[cfg(feature = "test-support")]
+                    crate::session_log_probe::hit(probe, SessionLogFaultPoint::RepairEventInserted);
+                }
+                Err(kept) => {
+                    report.leave(session, kept.table, kept.row_id, kept.error)?;
+                    sqlx::query("ROLLBACK TO repair_piece")
+                        .execute(&mut *writer.connection)
+                        .await?;
+                }
+            }
+            sqlx::query("RELEASE repair_piece")
+                .execute(&mut *writer.connection)
+                .await?;
         }
-        #[cfg(feature = "test-support")]
-        crate::session_log_probe::hit(probe, SessionLogFaultPoint::RepairEventInserted);
     }
-    sqlx::query(
-        "UPDATE session_histories SET newest_event_number = ?, updated_at = ? WHERE history_id = ?",
-    )
-    .bind(i64::try_from(number).map_err(|_| SessionLogStoreError::InvalidRow("event_number"))?)
-    .bind(at_ms)
-    .bind(history_id)
-    .execute(&mut *transaction)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
+    if report.closed_anything() {
+        move_newest_event_number(
+            &mut transaction,
+            history_id,
+            number.saturating_sub(1),
+            at_ms,
+        )
+        .await?;
+    }
     #[cfg(feature = "test-support")]
     crate::session_log_probe::hit(probe, SessionLogFaultPoint::RepairBeforeCommit);
-    transaction
-        .commit()
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
+    transaction.commit().await?;
     scope.hit(SessionLogFaultPoint::RepairAfterCommit);
-    Ok(SessionLogRepairReport {
-        histories: 1,
-        items: item_count,
-        turns: u64::try_from(turns.len()).unwrap_or(u64::MAX),
-        waits: u64::try_from(waits.len()).unwrap_or(u64::MAX),
-        ..SessionLogRepairReport::default()
+    Ok(report)
+}
+
+/// A piece that could not be closed, by the row that stopped it.
+struct KeptPiece {
+    table: &'static str,
+    row_id: String,
+    error: SessionLogStoreError,
+}
+
+/// Closes the piece in `row` with one event at `number`.
+async fn close_piece(
+    writer: &mut MemberWriter<'_>,
+    codec: &SessionLogCodec,
+    piece: OpenPiece,
+    history_id: &str,
+    number: u64,
+    row: &SqliteRow,
+) -> Result<(), KeptPiece> {
+    let kept = |error| KeptPiece {
+        table: piece.table(),
+        row_id: reported_row_id(row, "row_id"),
+        error,
+    };
+    let payload = match piece {
+        OpenPiece::Wait => interrupted_wait(row).map_err(kept)?,
+        OpenPiece::Turn => interrupted_turn(row).map_err(kept)?,
+        OpenPiece::Item => {
+            let item = open_item(codec, row).map_err(kept)?;
+            let drafts = item_draft_texts(writer.connection, history_id, item.id.as_str())
+                .await
+                .map_err(|failure| match failure.draft_row_id {
+                    Some(row_id) => KeptPiece {
+                        table: "session_drafts",
+                        row_id,
+                        error: failure.error,
+                    },
+                    None => kept(failure.error),
+                })?;
+            SessionLogEventPayload::ItemInterrupted {
+                item: with_saved_text(item, &drafts),
+            }
+        }
+    };
+    append_repair_event(writer, history_id, number, payload)
+        .await
+        .map_err(kept)
+}
+
+/// The kinds of work a stopped Router leaves open, in the order a repair closes them.
+#[derive(Clone, Copy)]
+enum OpenPiece {
+    Wait,
+    Item,
+    Turn,
+}
+
+impl OpenPiece {
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Wait => "approval_waits",
+            Self::Item => "session_items",
+            Self::Turn => "session_turns",
+        }
+    }
+
+    /// The history's open rows of this kind. An item whose saved event is gone still comes
+    /// back, so it is reported and never passed over in silence.
+    const fn query(self) -> &'static str {
+        match self {
+            Self::Wait => {
+                "SELECT wait_row_id AS row_id, private_ref, turn_id, item_id FROM approval_waits \
+                 WHERE history_id = ? AND local_state = 'open' ORDER BY wait_row_id"
+            }
+            Self::Item => {
+                "SELECT events.format_version, events.encoding, events.event_kind, \
+                        events.request_id, events.body, events.event_id, \
+                        items.item_row_id AS row_id, items.item_id \
+                 FROM session_items AS items \
+                 LEFT JOIN session_events AS events ON events.event_id = items.latest_event_id \
+                 WHERE items.history_id = ? AND items.item_state = 'open' \
+                 ORDER BY items.place, items.item_id"
+            }
+            Self::Turn => {
+                "SELECT turn_row_id AS row_id, turn_id FROM session_turns \
+                 WHERE history_id = ? AND turn_state = 'open' ORDER BY turn_row_id"
+            }
+        }
+    }
+
+    const fn count(self, report: &mut SessionLogRepairReport) -> &mut u64 {
+        match self {
+            Self::Wait => &mut report.waits,
+            Self::Item => &mut report.items,
+            Self::Turn => &mut report.turns,
+        }
+    }
+}
+
+/// The close names the same turn and item its open named (R49).
+fn interrupted_wait(row: &SqliteRow) -> Result<SessionLogEventPayload, SessionLogStoreError> {
+    Ok(SessionLogEventPayload::ApprovalWaitClosed {
+        private_ref: row.try_get("private_ref")?,
+        turn_id: row
+            .try_get::<Option<&str>, _>("turn_id")?
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| SessionLogStoreError::InvalidRow("approval wait turn_id"))?,
+        item_id: row
+            .try_get::<Option<&str>, _>("item_id")?
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| SessionLogStoreError::InvalidRow("approval wait item_id"))?,
+        local_state: WaitCloseState::Interrupted,
     })
+}
+
+fn interrupted_turn(row: &SqliteRow) -> Result<SessionLogEventPayload, SessionLogStoreError> {
+    Ok(SessionLogEventPayload::TurnInterrupted {
+        turn_id: row
+            .try_get::<&str, _>("turn_id")?
+            .parse()
+            .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?,
+    })
+}
+
+/// The open item as its latest event saved it. An event about another item would close that one
+/// instead, so it is this row's fault.
+fn open_item(codec: &SessionLogCodec, row: &SqliteRow) -> Result<Item, SessionLogStoreError> {
+    if row.try_get::<Option<&str>, _>("event_id")?.is_none() {
+        return Err(SessionLogStoreError::InvalidRow("missing item event"));
+    }
+    let item = stored_event(codec, row, 0)?.payload.item().cloned().ok_or(
+        SessionLogStoreError::InvalidRow("open item without an item event"),
+    )?;
+    if item.id.as_str() != row.try_get::<&str, _>("item_id")? {
+        return Err(SessionLogStoreError::InvalidRow("item_id"));
+    }
+    Ok(item)
 }
 
 /// The item as it reads after a restart: its last saved draft text in place of its body's

@@ -7069,6 +7069,7 @@ dependencies = [
  "futures-util",
  "hegeltest",
  "message-board",
+ "reach-test-support",
  "router-clock",
  "serde",
  "serde_json",
@@ -7091,6 +7092,7 @@ name = "switchboard-session-log"
 version = "0.1.270"
 dependencies = [
  "hegeltest",
+ "reach-test-support",
  "serde",
  "serde_json",
  "sqlx",
@@ -7198,6 +7200,7 @@ dependencies = [
  "codex-router-secret-store",
  "collaboration-protocol",
  "hegeltest",
+ "reach-test-support",
  "serde",
  "serde_json",
  "sqlite-storage-maintenance",

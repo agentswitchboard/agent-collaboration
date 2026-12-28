@@ -35,7 +35,9 @@ in `conversation_cancel_door`, by conversation cancel), provider stop,
 retention, in `permission_refusal` a queued and an unqueued permission
 refusal and its message, and in
 `restart_stages` the clean-shutdown and hard-stop restart stages, the latter
-through a relaunched child), `provider_acp_busy_prompt` (the Router's ACP socket
+through a relaunched child, and in `steer_started_turn` a steer the agent
+answers by starting a turn, told by the client and the MCP tool and followed on
+`events_observe`), `provider_acp_busy_prompt` (the Router's ACP socket
 steering, queueing and not-sent answers), `provider_cache_warm` (Claude's
 idle cache warm on the Host's injected clock), `provider_full_access_refusal`
 (full-access modes refused at start and on settings set) and

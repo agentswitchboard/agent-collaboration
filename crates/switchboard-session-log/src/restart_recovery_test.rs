@@ -24,7 +24,7 @@ async fn open_turn_item_and_wait(store: &mut SessionLogStore, key: &SessionLogKe
         event_id: SessionLogEventId::mint(store.ids(), AT_MS),
         request_id: String::new(),
         payload: SessionLogEventPayload::ApprovalWaitOpened {
-            private_ref: "wait-ref-1".to_owned(),
+            private_ref: format!("wait-{}", key.as_str()),
             turn_id: Some("turn-1".parse().expect("turn id")),
             item_id: Some("item-1".parse().expect("item id")),
         },
@@ -65,6 +65,29 @@ async fn open_turn_item_and_wait(store: &mut SessionLogStore, key: &SessionLogKe
         .expect("open work");
 }
 
+async fn add_session(store: &mut SessionLogStore, name: &str) -> SessionLogKey {
+    let key = SessionLogKey::new(name);
+    store
+        .ensure_session(
+            &crate::SessionLogSessionInput {
+                session_key: key.clone(),
+                agent_kind: Some("claude".to_owned()),
+                agent_session_id: None,
+            },
+            AT_MS,
+        )
+        .await
+        .expect("session");
+    key
+}
+
+/// A session an earlier run left with an open turn, item, draft and approval wait.
+async fn with_open_work(store: &mut SessionLogStore, name: &str) -> SessionLogKey {
+    let key = add_session(store, name).await;
+    open_turn_item_and_wait(store, &key).await;
+    key
+}
+
 #[tokio::test]
 async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_text() {
     let (_folder, mut store, key) = store_with_session("repair").await;
@@ -95,7 +118,7 @@ async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_
     assert_eq!(
         events.first().map(|event| &event.record.payload),
         Some(&SessionLogEventPayload::ApprovalWaitClosed {
-            private_ref: "wait-ref-1".to_owned(),
+            private_ref: "wait-repair".to_owned(),
             turn_id: Some("turn-1".parse().expect("turn id")),
             item_id: Some("item-1".parse().expect("item id")),
             local_state: WaitCloseState::Interrupted,
@@ -141,3 +164,6 @@ async fn an_idle_session_gets_no_new_event_on_restart() {
     assert!(!report.closed_anything());
     assert_eq!(head.newest_event_number, 1);
 }
+
+#[path = "restart_row_faults_test.rs"]
+mod row_faults;

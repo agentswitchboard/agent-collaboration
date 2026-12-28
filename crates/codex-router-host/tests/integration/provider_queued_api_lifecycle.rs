@@ -2,13 +2,15 @@
 //! supervisor path (D1 spec R12, R14; V26, V27): the line's bound, its
 //! refusals, close, provider stop, queue cancel, Host restart and retention.
 //! Each case starts a real Host with the Cursor ACP fixture, whose receipt
-//! records every request the agent received.
+//! records every request the agent received. `steer_started_turn` is the prompt that
+//! never queued: the agent answered its steer by starting a turn.
 
 mod conversation_cancel_door;
 mod lifecycle_host;
 mod permission_refusal;
 mod restart_stages;
 mod router_side_close;
+mod steer_started_turn;
 
 use collaboration_client::{
     ConversationOperationResult, ConversationSettlementDetail, ProviderPromptOutput,

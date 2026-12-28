@@ -1,8 +1,9 @@
 //! Read the queue and head through the same connection and snapshot.
-use super::{CAPTURE_WAITING_SQL, WaitingRowFault, damaged_request_id};
 use crate::{
     CapturedPosition, ItemCut, MAX_WAITING_ENTRIES, SessionLogCodec, SessionLogKey,
-    SessionLogStore, SessionLogStoreError,
+    SessionLogStoreError,
+    session_rows::reported_row_id,
+    waiting_rows::{CAPTURE_WAITING_SQL, WaitingRowFault, waiting_entry},
 };
 
 pub(crate) async fn capture_position_on(
@@ -30,7 +31,7 @@ pub(crate) async fn capture_position_on(
     let mut unreadable_request_ids = Vec::new();
     let mut previous = 0;
     for row in &rows {
-        match SessionLogStore::waiting_entry(codec, row) {
+        match waiting_entry(codec, row) {
             Ok(entry)
                 if entry.order > previous
                     && (1..=head.newest_event_number).contains(&entry.queued_event_number) =>
@@ -39,7 +40,7 @@ pub(crate) async fn capture_position_on(
                 waiting.push(entry);
             }
             Ok(_) | Err(WaitingRowFault::Damaged) => {
-                unreadable_request_ids.push(damaged_request_id(row)?);
+                unreadable_request_ids.push(reported_row_id(row, "request_id"));
             }
             Err(WaitingRowFault::Read(error)) => return Err(error),
         }

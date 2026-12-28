@@ -1,10 +1,8 @@
 //! Structured results and caller-detach evidence for the shared conversation tools.
-#[cfg(test)]
-use super::ConversationOperationResult;
 use super::{
     CallToolResult, ClientError, ConversationClientError, ConversationCreateOutcome,
-    OperationEffect, OperationId, failure, operation_error_result, structured_result,
-    structured_tool_error, validation_failure,
+    ConversationOperationResult, OperationEffect, OperationId, failure, operation_error_result,
+    structured_result, structured_tool_error, validation_failure,
 };
 use serde::Serialize;
 
@@ -24,6 +22,25 @@ pub(super) fn conversation_create_tool_result(
     operation_id: OperationId,
 ) -> CallToolResult {
     conversation_tool_result(result, Some(operation_id))
+}
+
+/// A prompt's result. A steer that started a new turn is also told in words, because its settled
+/// operation would otherwise read as a finished turn.
+pub(super) fn conversation_prompt_tool_result(
+    result: Result<ConversationOperationResult, ConversationClientError>,
+    operation_id: Option<OperationId>,
+) -> CallToolResult {
+    let receipt = result
+        .as_ref()
+        .ok()
+        .and_then(ConversationOperationResult::started_turn_receipt);
+    let mut answer = conversation_tool_result(result, operation_id);
+    if let Some(receipt) = receipt {
+        answer
+            .content
+            .push(rmcp::model::ContentBlock::text(receipt));
+    }
+    answer
 }
 
 pub(super) fn conversation_tool_result<TValue: Serialize>(
