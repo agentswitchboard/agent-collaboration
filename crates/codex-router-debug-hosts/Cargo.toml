@@ -27,10 +27,15 @@ local-central-debug-host = [
     "dep:switchboard-session-registration",
     "dep:interactive-session-token-file",
     "dep:switchboard-machine-enrollment",
+    "switchboard-machine-enrollment/test-support",
     "dep:switchboard-machine-enrollment-store",
     "dep:switchboard-credentials-store",
     "dep:workspace-ids",
     "dep:tokio-util",
+    "dep:nix",
+    "dep:reqwest",
+    "dep:switchboard-agent-skill",
+    "dep:switchboard-harness-setup",
 ]
 signin-test-support = [
     "dep:collaboration-central-core",
@@ -111,6 +116,15 @@ required-features = ["local-central-debug-host"]
 test = true
 bench = false
 
+# One isolated preview Mac against a loopback Central and Sign-in (staging/DEL-11). It is the
+# whole Host, enrolled by the real device login; verification/preview/preview.ts starts two.
+[[bin]]
+name = "preview-router-host"
+path = "src/bin/preview-router-host.rs"
+required-features = ["local-central-debug-host"]
+test = true
+bench = false
+
 [dependencies]
 central-storage = { workspace = true, optional = true }
 central-link-protocol = { workspace = true, optional = true }
@@ -126,6 +140,10 @@ switchboard-machine-enrollment-store = { path = "../switchboard-machine-enrollme
 switchboard-credentials-store = { workspace = true, optional = true }
 workspace-ids = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
+nix = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+switchboard-agent-skill = { workspace = true, optional = true }
+switchboard-harness-setup = { workspace = true, optional = true }
 codex-account-adapter.workspace = true
 switchboard-account-contracts.workspace = true
 switchboard-account-controller.workspace = true

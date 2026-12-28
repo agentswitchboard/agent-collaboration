@@ -81,6 +81,8 @@ impl CollaborationLifecycle {
                     .with_session_read_facts(session_read_facts);
                     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
                     let startup = startup.with_fixture(config.message_system_fixture());
+                    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+                    let startup = with_configured_session_custody(startup, config);
                     startup
                 }),
             codex_home: config
@@ -278,6 +280,18 @@ impl CollaborationLifecycle {
         Ok(())
     }
 }
+/// Hands a debug launcher's custody to the message services in place of the login Keychain's.
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+fn with_configured_session_custody(
+    startup: crate::collaboration_runtime::HostMessageStartup,
+    config: &HostConfig,
+) -> crate::collaboration_runtime::HostMessageStartup {
+    match config.session_key_custody_fixture() {
+        Some(fixture) => startup.with_session_key_custody_fixture(fixture.custody()),
+        None => startup,
+    }
+}
+
 pub(super) async fn wait_failure(
     owner: &mut Option<CollaborationLifecycle>,
 ) -> crate::CollaborationFailure {

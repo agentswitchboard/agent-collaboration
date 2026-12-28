@@ -35,6 +35,8 @@ pub enum CentralCommandError {
     Server(#[from] collaboration_central_tokio::TokioWorkspaceServerError),
     #[error(transparent)]
     ServeConfiguration(#[from] serve_configuration::ServeConfigurationError),
+    #[error(transparent)]
+    TicketSigningKey(#[from] collaboration_central_tokio::KekFileError),
     #[error("central local task failed")]
     LocalTask,
     #[error(transparent)]
@@ -222,10 +224,11 @@ pub(crate) async fn run_central_command(
             }
         }
         CentralCommand::Serve(arguments) => {
-            let (config, _root_lock) = tokio::task::spawn_blocking(move || {
+            let (config, ticket_keys, _root_lock) = tokio::task::spawn_blocking(move || {
                 let config = serve_configuration::ServeConfiguration::read(&arguments.config)?;
+                let ticket_keys = config.ticket_keys()?;
                 let root_lock = root_lock::lock_root(&config.root)?;
-                Ok::<_, CentralCommandError>((config, root_lock))
+                Ok::<_, CentralCommandError>((config, ticket_keys, root_lock))
             })
             .await
             .map_err(|_| CentralCommandError::LocalTask)??;
@@ -237,6 +240,7 @@ pub(crate) async fn run_central_command(
                 config.sign_in,
                 Arc::new(router_clock::SystemRuntimeClock::new()),
                 nix::unistd::geteuid().as_raw(),
+                ticket_keys,
             )
             .await?;
             let running = async {

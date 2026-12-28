@@ -3,7 +3,7 @@ use crate::{
     OrganizationSignInLink, OrganizationSignInLinkError, TokioWorkspaceHost, WorkspaceLink,
 };
 use central_storage::StoreFailure;
-use collaboration_central_core::SignInTrustSettings;
+use collaboration_central_core::{SignInTrustSettings, ticket_key_envelope::KekDocument};
 use router_clock::RuntimeClock;
 use std::{
     io,
@@ -38,12 +38,17 @@ pub struct TokioWorkspaceServer {
 
 impl TokioWorkspaceServer {
     /// The caller holds the lock on its private root through startup and shutdown.
+    ///
+    /// `ticket_keys` seals the organizations' ticket signing keys. It is installed before either
+    /// listener answers, because an organization's first stamp stages its first key. Without it
+    /// this Central issues no ticket and opens no ticket feed.
     pub async fn start(
         root: &Path,
         listen: SocketAddr,
         sign_in: SignInTrustSettings,
         clock: Arc<dyn RuntimeClock>,
         owner_uid: u32,
+        ticket_keys: Option<KekDocument>,
     ) -> Result<Self, TokioWorkspaceServerError> {
         let sign_in_socket = root.join("signin.sock");
         OrganizationSignInLink::clear_stale_owned_socket(&sign_in_socket, owner_uid)
@@ -51,6 +56,9 @@ impl TokioWorkspaceServer {
         let listener = tokio::net::TcpListener::bind(listen).await?;
         let address = listener.local_addr()?;
         let host = Arc::new(TokioWorkspaceHost::open_with_signin(root, clock, sign_in).await?);
+        if let Some(document) = ticket_keys {
+            host.install_ticket_key_document(document);
+        }
         let sign_in = match OrganizationSignInLink::start(host.clone(), &sign_in_socket) {
             Ok(link) => link,
             Err(error) => {
@@ -120,3 +128,7 @@ impl Drop for TokioWorkspaceServer {
         self.stop.cancel();
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_server_test.rs"]
+mod tests;

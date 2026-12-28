@@ -162,6 +162,81 @@ fn normal_consumers_cannot_enable_the_plaintext_fixture() {
     }
 }
 
+type Mutation<'case> = (&'case str, &'case dyn Fn(&mut Value));
+
+/// The debug-hosts crate as it declares its preview launcher.
+fn preview_launcher() -> Value {
+    let mut metadata = fixture();
+    metadata["packages"][4]["name"] = json!("codex-router-debug-hosts");
+    metadata["packages"][4]["features"] = json!({
+        "local-central-debug-host": [
+            "runtime-test-support",
+            format!("dep:{ENROLLMENT}"),
+            format!("{ENROLLMENT}/test-support"),
+        ],
+        "runtime-test-support": ["codex-router-host/runtime-test-support"],
+    });
+    metadata["packages"][4]["dependencies"] = json!([{
+        "name": ENROLLMENT, "kind": null, "path": "/workspace/enrollment",
+        "source": null, "features": [], "uses_default_features": true
+    }]);
+    metadata
+}
+
+#[test]
+fn only_the_gated_preview_launcher_reaches_the_plaintext_fixture() {
+    check_declared(&decode(preview_launcher())).expect("the preview launcher's one feature");
+
+    let gate = "local-central-debug-host";
+    let activation = format!("dep:{ENROLLMENT}");
+    let fixture_feature = format!("{ENROLLMENT}/test-support");
+    let mutations: [Mutation<'_>; 9] = [
+        ("another crate", &|consumer| {
+            consumer["name"] = json!("codex-router-host");
+        }),
+        ("another feature of the crate", &|consumer| {
+            consumer["features"]["runtime-test-support"] = json!([fixture_feature.clone()]);
+        }),
+        ("a weak forward in another feature", &|consumer| {
+            consumer["features"]["runtime-test-support"] =
+                json!([format!("{ENROLLMENT}?/test-support")]);
+        }),
+        ("a default feature", &|consumer| {
+            consumer["features"]["default"] = json!([gate]);
+        }),
+        ("a feature that turns the gate on", &|consumer| {
+            consumer["features"]["runtime-test-support"] = json!([gate]);
+        }),
+        ("a dependency that is always there", &|consumer| {
+            consumer["features"][gate] = json!([fixture_feature.clone()]);
+        }),
+        ("another feature of enrollment", &|consumer| {
+            consumer["features"][gate] = json!([
+                activation.clone(),
+                fixture_feature.clone(),
+                format!("{ENROLLMENT}/other"),
+            ]);
+        }),
+        ("a feature on the dependency itself", &|consumer| {
+            consumer["dependencies"][0]["features"] = json!(["test-support"]);
+        }),
+        ("a renamed dependency", &|consumer| {
+            consumer["dependencies"][0]["rename"] = json!("enrollment");
+            consumer["features"][gate] = json!(["dep:enrollment", "enrollment/test-support"]);
+        }),
+    ];
+    for (name, mutate) in mutations {
+        let mut metadata = preview_launcher();
+        mutate(&mut metadata["packages"][4]);
+        assert!(
+            violation(check_declared(&decode(metadata))).is_some_and(|error| {
+                error.ends_with("enables an enrollment feature on a shipping dependency")
+            }),
+            "{name} was accepted"
+        );
+    }
+}
+
 #[test]
 fn enrollment_feature_alias_cannot_reach_the_plaintext_constructor() {
     let mut input = fixture();

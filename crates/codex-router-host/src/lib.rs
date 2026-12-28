@@ -208,6 +208,8 @@ pub use host_configuration::HostCoordinationPaths;
 pub use host_configuration::HostDeadlineError;
 pub use host_configuration::HostDeadlineInputs;
 pub use host_configuration::HostDeadlines;
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+pub use host_configuration::HostSessionKeyCustodyFixture;
 pub use host_configuration::router_collaboration_directory;
 pub use host_singleton_authority::HostInstance;
 pub use host_singleton_authority::HostInstanceLock;
