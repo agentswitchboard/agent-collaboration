@@ -2,6 +2,12 @@
 
 ## 0.1.279
 
+**Codex sessions can ask**
+
+- **A Codex session that needs permission asks its parent, and waits for the answer.** Commands, file changes, wider permissions, tools of other servers, questions and forms arrive with the parent's other approvals, whole and not shortened. Before, the Router refused each one and the turn ended without a word.
+- A "no" goes back to Codex and its turn goes on. When nobody answers, Codex hears that the request failed, not that a person refused. Codex's two permanent permissions are not offered.
+- Known limit: a request that Codex reserves for a human is refused by Codex itself.
+
 **Answers and prompts that were lost**
 
 - **Claude's own answers.** When a command that Claude left in the background ends and Claude answers by itself, that answer is now saved and shown. Before, it was lost. An answer that was cut off this way earlier shows after the first start of this version.
