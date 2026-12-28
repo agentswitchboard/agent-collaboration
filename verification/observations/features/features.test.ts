@@ -415,16 +415,30 @@ void test("Router approvals match the Codex thread even when Central lists a dif
   }
 });
 
-void test("Cursor titles identify Router tools only without a conflicting tool", async (context) => {
-  const mark = "parent-1234";
-  const offer = { title: "router-coordination: message_send", texts: [mark], options };
-  for (const candidate of [
-    { title: "third-party: message_send" },
-    { title: "router-workspace-extra: thread_post" },
-    { tool: "third-party/evil", title: "Run router-coordination/message_send" },
-  ]) {
-    assert.equal(isRouterMcpToolOffer({ ...offer, ...candidate }), false);
+void test("explicit tool names take precedence and Cursor titles stay unmatched", async (context) => {
+  const scope = { marks: ["mark"] };
+  const offer = { title: "Run router-coordination/message_send", texts: ["mark"], options };
+  const spoofed = { ...offer, tool: "third-party/evil" };
+  assert.equal(isRouterMcpToolOffer(spoofed), false);
+  assert.equal(matchesScopedRouterToolOffer(spoofed, scope, "other"), false);
+
+  // Track 0 Option B excludes Cursor titles from automatic approval, even with a mark.
+  const cursorOffers: ApprovalOfferView[] = [
+    {
+      title: "router-session-endpoints_list: endpoints_list",
+      tool: null,
+      input: { kind: "notReported" },
+      texts: ["```json\n{}\n```"],
+      options,
+    },
+    { title: "router-coordination: message_send", texts: ["mark"], options },
+  ];
+  for (const candidate of cursorOffers) {
+    assert.equal(isRouterMcpToolOffer(candidate), false);
+    assert.equal(matchesScopedRouterToolOffer(candidate, scope, "mine"), false);
   }
+  assert.equal(isRouterMcpToolOffer(offer), true);
+  assert.equal(matchesScopedRouterToolOffer(offer, scope, "mine"), true);
   const finished = Promise.withResolvers<string>();
   context.mock.method(runtimeClock, "delay", (): Promise<void> => {
     finished.resolve("done");
@@ -438,7 +452,7 @@ void test("Cursor titles identify Router tools only without a conflicting tool",
     assert.deepEqual(args, ["approval", "decide", "new", "--option", "0"]);
     return {};
   });
-  assert.deepEqual(await withRouterToolApprovals(cli, { marks: [mark] }, () => finished.promise), {
+  assert.deepEqual(await withRouterToolApprovals(cli, scope, () => finished.promise), {
     value: "done",
     answeredCount: 1,
     matchedSessionIds: ["central-parent-1"],

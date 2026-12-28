@@ -98,7 +98,7 @@ export function findAllowOnceAndDecline(
 
 const ROUTER_SERVER = "(?:agent-)?router-(?:session|coordination|workspace)(?:_[0-9a-f]{8})?";
 const ROUTER_TOOL_RE = new RegExp(`^${ROUTER_SERVER}/\\S+$`, "u");
-const ROUTER_TITLE_RE = new RegExp(`^(?:Run ${ROUTER_SERVER}/|${ROUTER_SERVER}:\\s+)\\S`, "u");
+const ROUTER_TITLE_RE = new RegExp(`^Run ${ROUTER_SERVER}/\\S+$`, "u");
 
 export function isRouterMcpToolOffer(offer: ApprovalOfferView): boolean {
   if (offer.tool != null && offer.tool !== "") {
