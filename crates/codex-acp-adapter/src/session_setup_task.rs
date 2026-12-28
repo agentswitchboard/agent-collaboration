@@ -21,6 +21,22 @@ pub(crate) struct SetupTaskInputs {
     pub scratch_scopes: Arc<dyn crate::ScratchScopeRegister>,
     pub generation_retirement: tokio_util::sync::CancellationToken,
     pub session_presence: Option<crate::CodexSessionPresence>,
+    pub managed_access: Option<Arc<dyn crate::CodexSessionAccess>>,
+}
+/// Codex does not remember a thread's servers, so a load gives them again.
+async fn thread_servers(
+    access: Option<Arc<dyn crate::CodexSessionAccess>>,
+    session: Option<String>,
+) -> Result<Option<crate::RouterThreadServers>, SessionSetupError> {
+    match (access, session) {
+        (Some(access), Some(session)) => access.thread_servers(&session).await.map_err(|error| {
+            tracing::warn!(session, %error, "a session was not loaded: it cannot have its tools");
+            SessionSetupError::ToolServersUnavailable {
+                reason: error.to_string(),
+            }
+        }),
+        _ => Ok(None),
+    }
 }
 pub(crate) type SetupOutcome = Result<(Vec<Value>, Value), SessionSetupError>;
 
@@ -50,9 +66,30 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
             };
         }
     };
+    let tool_servers = if inputs.create_new {
+        Ok(None)
+    } else {
+        let session = inputs.params.get("sessionId").and_then(Value::as_str);
+        thread_servers(inputs.managed_access.clone(), session.map(str::to_owned)).await
+    };
     if let Some(mut session) = inputs.known_session {
+        let tool_servers = match tool_servers {
+            Ok(servers) => servers,
+            // Nothing was sent, so the session stays as it is.
+            Err(error) => {
+                return SetupTaskOutput {
+                    binding: Some(session),
+                    outcome: Err(error),
+                };
+            }
+        };
         let outcome = match session
-            .resume_with_receipt(&mut catalog, &inputs.generation, &inputs.params)
+            .resume_with_receipt(
+                &mut catalog,
+                &inputs.generation,
+                &inputs.params,
+                tool_servers.as_ref(),
+            )
             .await
         {
             Ok(response)
@@ -121,6 +158,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
         }
     }
     let outcome = async {
+        let tool_servers = tool_servers?;
         let connection = NativeProtocolConnection::connect(&inputs.backend_path)
             .await
             .map_err(|_| SessionSetupError::Unavailable)?;
@@ -160,6 +198,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                 &mut catalog,
                 setup,
                 inputs.cancellation_barrier.as_ref(),
+                tool_servers.as_ref(),
             )
             .await?;
             let session_id = SessionId::try_from(session.session_id().to_owned())
@@ -188,6 +227,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                     | SessionSetupError::AccessMismatch { .. }
                     | SessionSetupError::NativeRejected
                     | SessionSetupError::SchemaUnavailable
+                    | SessionSetupError::ToolServersUnavailable { .. }
                     | SessionSetupError::HostLocationsUnavailable { .. }
             );
             let error = if let Some(operation_id) = operation_id.as_ref() {
@@ -377,6 +417,7 @@ mod tests {
             scratch_scopes: Arc::new(IgnoredScratchScopes),
             generation_retirement: tokio_util::sync::CancellationToken::new(),
             session_presence: None,
+            managed_access: None,
             known_session: Some(binding),
             backend_path: PathBuf::new(),
             schemas: Arc::clone(&schemas),

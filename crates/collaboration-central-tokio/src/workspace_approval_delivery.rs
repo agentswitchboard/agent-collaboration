@@ -1,12 +1,12 @@
 use super::TokioWorkspaceStores;
 use crate::{
-    machine_call_queue::{MacCallSender, PendingApprovalOutcome},
+    machine_call_queue::{EnqueueApprovalError, MacCallSender, PendingApprovalOutcome},
     machine_push_registry::MachinePushRegistry,
     object_storage::ObjectStorage,
 };
 use central_link_call_composition::{
-    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalTry, EndingSendOutcome,
-    SelectedApprovalSocket, SocketApprovalRounds,
+    ApprovalAttemptEnd, ApprovalDeliveryTransport, ApprovalMacCall, ApprovalMacCallSkip,
+    ApprovalTry, EndingSendOutcome, SelectedApprovalSocket, SocketApprovalRounds,
 };
 use central_link_protocol::{
     FreshCorrelationId, MacCallAddress, MacCallDeliveryKey, MacCallSkip, MacLinkRpc,
@@ -122,6 +122,20 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         socket.approval_rounds(first_key)
     }
 
+    fn rounds_for_machine(
+        &self,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Option<Arc<SocketApprovalRounds>> {
+        self.registry.approval_rounds_for_machine(machine)
+    }
+
+    fn excluded_from_recovery_pass(
+        &self,
+        machine: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Vec<MacCallDeliveryKey> {
+        self.registry.excluded_from_recovery_pass(machine)
+    }
+
     fn wait_for_retry(&self) -> LinkCallCompletion {
         let clock = self.clock.clone();
         let due = clock
@@ -159,9 +173,17 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         Box::pin(async move {
             let (attachment, socket, ended) =
                 registry.select_delivery_socket(&target.organization_id, &address)?;
-            let approval_attempt = match claim_attempt(&socket, item.clone(), attempt) {
-                Some(attempt) => attempt,
-                None => return Ok(ApprovalMacCall::Skipped),
+            let starter = NativeRecoveryStarter {
+                runtime: runtime.as_ref().map(Arc::downgrade),
+                registry: registry.clone(),
+                clock: clock.clone(),
+                address: address.clone(),
+                attachment,
+                ended: ended.clone(),
+            };
+            let approval_attempt = match claim_attempt(&socket, item.clone(), attempt, starter) {
+                Ok(attempt) => attempt,
+                Err(skip) => return Ok(ApprovalMacCall::Skipped(skip)),
             };
             #[cfg(feature = "test-support")]
             if let Some(runtime) = &runtime {
@@ -175,12 +197,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                     () = paused => false,
                 };
                 if cancelled {
-                    if approval_attempt.finish(ApprovalAttemptEnd::Missed) {
-                        resume_socket_recovery(
-                            runtime, &registry, &socket, &address, attachment, ended,
-                        )
-                        .await;
-                    }
+                    approval_attempt.finish(ApprovalAttemptEnd::Missed);
                     return Err(CallFailure::NeverReached);
                 }
             }
@@ -198,20 +215,17 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             let result = match pending {
                 Ok(pending) => match pending.wait_approval(clock.as_ref()).await {
                     Ok(PendingApprovalOutcome::Settled) => {
-                        if approval_attempt.finish(ApprovalAttemptEnd::Settled)
-                            && let Some(runtime) = runtime
-                        {
-                            resume_socket_recovery(
-                                &runtime, &registry, &socket, &address, attachment, ended,
-                            )
-                            .await;
-                        }
+                        approval_attempt.finish(ApprovalAttemptEnd::Settled);
                         return Ok(ApprovalMacCall::Settled);
                     }
                     Ok(PendingApprovalOutcome::Replied(frame)) => Ok(frame),
                     Err(failure) => Err(failure),
                 },
-                Err(failure) => Err(failure),
+                Err(EnqueueApprovalError::CapacityFull) => {
+                    approval_attempt.finish(ApprovalAttemptEnd::Deferred);
+                    return Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::LedgerFull));
+                }
+                Err(EnqueueApprovalError::Failed(failure)) => Err(failure),
             };
             let reply =
                 result.and_then(|frame| finish_mac_call::<ApprovalNoticeRpc>(&target, frame));
@@ -226,12 +240,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                 }) => ApprovalAttemptEnd::Done,
                 _ => ApprovalAttemptEnd::Missed,
             };
-            if approval_attempt.finish(outcome)
-                && let Some(runtime) = runtime
-            {
-                resume_socket_recovery(&runtime, &registry, &socket, &address, attachment, ended)
-                    .await;
-            }
+            approval_attempt.finish(outcome);
             match reply? {
                 TypedCallResult::Answered { reply } => {
                     Ok(ApprovalMacCall::Attempted(Ok(reply.body)))
@@ -248,6 +257,7 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
     ) -> LinkCallCompletion {
         let registry = self.registry.clone();
         let runtime = self.runtime.get().and_then(Weak::upgrade);
+        let clock = self.clock.clone();
         Box::pin(async move {
             let Some(organization) = address.organization_id() else {
                 return;
@@ -260,8 +270,9 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             if socket.reclaim_settled_item(&item)
                 && let Some(runtime) = runtime
             {
-                resume_socket_recovery(&runtime, &registry, &socket, &address, attachment, ended)
-                    .await;
+                schedule_socket_recovery(
+                    runtime, registry, clock, socket, address, attachment, ended,
+                );
             }
         })
     }
@@ -328,8 +339,17 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
         let clock = self.clock.clone();
         Box::pin(async move {
             let (attachment, sender, ended) = registry.select_approval_socket(&target)?;
-            let Some(approval_attempt) = claim_attempt(&sender, item.clone(), attempt) else {
-                return Ok(ApprovalMacCall::Skipped);
+            let starter = NativeRecoveryStarter {
+                runtime: runtime.as_ref().map(Arc::downgrade),
+                registry: registry.clone(),
+                clock: clock.clone(),
+                address: MacCallAddress::DeliverEnding(target.clone()),
+                attachment: attachment.clone(),
+                ended: ended.clone(),
+            };
+            let approval_attempt = match claim_attempt(&sender, item.clone(), attempt, starter) {
+                Ok(attempt) => attempt,
+                Err(skip) => return Ok(ApprovalMacCall::Skipped(skip)),
             };
             let runtime = runtime.ok_or(CallFailure::NeverReached)?;
             let Ok(MachineLinkRequestAuthority::Admitted(machine)) =
@@ -337,12 +357,6 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
             else {
                 return Err(CallFailure::NeverReached);
             };
-            let finish_runtime = runtime.clone();
-            let finish_sender = sender.clone();
-            let finish_address = MacCallAddress::DeliverEnding(target.clone());
-            let send_attachment = attachment;
-            let send_ended = ended.clone();
-            let send_registry = registry.clone();
             let answer_runtime = runtime.clone();
             let answer_target = target.clone();
             let answer_sender = sender.clone();
@@ -369,19 +383,8 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                     })
                 }),
                 finish: Box::new(move |outcome| {
-                    Box::pin(async move {
-                        if approval_attempt.finish(outcome) {
-                            resume_socket_recovery(
-                                &finish_runtime,
-                                &send_registry,
-                                &finish_sender,
-                                &finish_address,
-                                send_attachment,
-                                send_ended,
-                            )
-                            .await;
-                        }
-                    })
+                    approval_attempt.finish(outcome);
+                    Box::pin(async {})
                 }),
                 send: Box::new(move |request| {
                     Box::pin(async move {
@@ -406,7 +409,10 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
                             item,
                         ) {
                             Ok(pending) => pending.wait_approval(clock.as_ref()).await,
-                            Err(failure) => Err(failure),
+                            Err(EnqueueApprovalError::CapacityFull) => {
+                                return Ok(EndingSendOutcome::LedgerFull);
+                            }
+                            Err(EnqueueApprovalError::Failed(failure)) => Err(failure),
                         };
                         #[cfg(feature = "test-support")]
                         if matches!(response, Err(CallFailure::NeverReached)) {
@@ -435,88 +441,141 @@ impl ApprovalDeliveryTransport for NativeApprovalDelivery {
     }
 }
 
+struct NativeRecoveryStarter {
+    runtime: Option<Weak<Runtime>>,
+    registry: MachinePushRegistry,
+    clock: Arc<dyn RuntimeClock>,
+    address: MacCallAddress,
+    attachment: fleet_contracts::MachineConnectionAttachment,
+    ended: tokio_util::sync::CancellationToken,
+}
+
 struct NativeApprovalAttempt {
     socket: MacCallSender,
     item: Option<MacCallDeliveryKey>,
+    starter: Option<NativeRecoveryStarter>,
 }
 
 fn claim_attempt(
     socket: &MacCallSender,
     item: MacCallDeliveryKey,
     attempt: ApprovalTry,
-) -> Option<NativeApprovalAttempt> {
+    starter: NativeRecoveryStarter,
+) -> Result<NativeApprovalAttempt, ApprovalMacCallSkip> {
     match socket.claim_approval_item(item.clone(), attempt) {
-        Ok(()) => Some(NativeApprovalAttempt {
+        Ok(()) => Ok(NativeApprovalAttempt {
             socket: socket.clone(),
             item: Some(item),
+            starter: Some(starter),
         }),
         Err(MacCallSkip::FirstSaturation { capacity }) => {
             crate::native_logging::observe(
                 fleet_contracts::CentralObservation::MacCallLedgerSaturated { capacity },
             );
-            None
+            Err(ApprovalMacCallSkip::LedgerFull)
         }
-        Err(
-            MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered | MacCallSkip::Saturated,
-        ) => None,
+        Err(MacCallSkip::Saturated) => Err(ApprovalMacCallSkip::LedgerFull),
+        Err(MacCallSkip::KindNotAdvertised | MacCallSkip::AlreadyOffered) => {
+            Err(ApprovalMacCallSkip::NotNeeded)
+        }
     }
 }
 
 impl NativeApprovalAttempt {
-    fn finish(mut self, outcome: ApprovalAttemptEnd) -> bool {
-        self.item.take().is_some_and(|item| match outcome {
+    fn finish(mut self, outcome: ApprovalAttemptEnd) {
+        self.finish_item(outcome);
+    }
+
+    fn finish_item(&mut self, outcome: ApprovalAttemptEnd) {
+        let Some(item) = self.item.take() else {
+            return;
+        };
+        let resume = match outcome {
             ApprovalAttemptEnd::Done => self.socket.complete_approval_item(&item),
             ApprovalAttemptEnd::Settled => self.socket.settle_approval_item(&item),
             ApprovalAttemptEnd::Missed => self.socket.finish_approval_item(&item),
-        })
+            ApprovalAttemptEnd::Deferred => self.socket.defer_approval_item(&item),
+        };
+        if resume
+            && let Some(starter) = self.starter.take()
+            && let Some(runtime) = starter.runtime.and_then(|weak| weak.upgrade())
+        {
+            schedule_socket_recovery(
+                runtime,
+                starter.registry,
+                starter.clock,
+                self.socket.clone(),
+                starter.address,
+                starter.attachment,
+                starter.ended,
+            );
+        }
     }
 }
 
 impl Drop for NativeApprovalAttempt {
     fn drop(&mut self) {
-        if let Some(item) = self.item.take() {
-            self.socket.finish_approval_item(&item);
-        }
+        self.finish_item(ApprovalAttemptEnd::Missed);
     }
 }
 
-async fn resume_socket_recovery(
-    runtime: &Runtime,
-    registry: &MachinePushRegistry,
-    socket: &MacCallSender,
-    address: &MacCallAddress,
+fn schedule_socket_recovery(
+    runtime: Arc<Runtime>,
+    registry: MachinePushRegistry,
+    clock: Arc<dyn RuntimeClock>,
+    socket: MacCallSender,
+    address: MacCallAddress,
     attachment: fleet_contracts::MachineConnectionAttachment,
     ended: tokio_util::sync::CancellationToken,
 ) {
-    let recovery = async {
+    let (holder_run, notices) = socket.recovery_kinds();
+    if holder_run.is_none() && !notices {
+        return;
+    }
+    if socket
+        .approval_rounds(None)
+        .is_some_and(|rounds| rounds.mark_recovery_due_if_active(holder_run.clone(), notices))
+    {
+        return;
+    }
+    let spawn_registry = registry.clone();
+    spawn_registry.spawn_socket_completion(ended, async move {
         let Some(organization) = address.organization_id() else {
             return;
         };
-        let Ok((current, selected, _)) = registry.select_delivery_socket(organization, address)
-        else {
-            return;
-        };
-        if !socket.same_socket(&selected) || current != attachment {
-            return;
+        let mut machine = None;
+        for attempt in 0..2_u8 {
+            if attempt > 0 {
+                let due = clock
+                    .monotonic_now()
+                    .after(std::time::Duration::from_secs(1));
+                clock.sleep_until(due).await;
+            }
+            let Ok((current, selected, _)) =
+                registry.select_delivery_socket(organization, &address)
+            else {
+                return;
+            };
+            if !socket.same_socket(&selected) || current != attachment {
+                return;
+            }
+            match runtime.restore_machine_link_request(&current).await {
+                Ok(MachineLinkRequestAuthority::Admitted(admitted)) => {
+                    machine = Some(admitted);
+                    break;
+                }
+                Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) => continue,
+                Ok(MachineLinkRequestAuthority::Refused(_)) | Err(_) => return,
+            }
         }
-        let Ok(MachineLinkRequestAuthority::Admitted(machine)) =
-            runtime.restore_machine_link_request(&current).await
-        else {
+        let Some(machine) = machine else {
             return;
         };
         let (holder_run, notices) = socket.recovery_kinds();
-        if let Some(run) = holder_run
-            && let Some(recovery) = runtime.recover_approval_endings(machine.clone(), run)
+        if (holder_run.is_some() || notices)
+            && let Some(recovery) = runtime.recover_approval_round(machine, holder_run, notices)
         {
             recovery.await;
         }
-        if notices && let Some(recovery) = runtime.recover_approval_notices(machine) {
-            recovery.await;
-        }
-    };
-    tokio::select! {
-        biased;
-        () = ended.cancelled() => {}
-        () = recovery => {}
-    }
+    });
 }

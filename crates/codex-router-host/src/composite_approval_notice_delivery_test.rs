@@ -16,6 +16,9 @@ use std::{
 };
 use switchboard_message_system::approval_notice_driver::deliver_then_shut_for_test;
 
+#[path = "composite_approval_notice_slow_rex_test.rs"]
+mod slow_rex;
+
 struct Managed {
     live: Answer,
     wake: Answer,

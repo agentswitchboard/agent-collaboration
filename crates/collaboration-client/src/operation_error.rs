@@ -159,7 +159,8 @@ pub fn operation_failure_from_client_error(
         ClientError::Overloaded { .. } => OperationEffect::None,
         ClientError::Rejected { data, .. }
             if native_control_rejection_has_no_effect(data.as_ref())
-                || decided_mail_refusal_has_no_effect(data.as_ref()) =>
+                || decided_mail_refusal_has_no_effect(data.as_ref())
+                || refused_at_admission_without_effect(data.as_ref()) =>
         {
             OperationEffect::None
         }
@@ -202,6 +203,13 @@ fn decided_mail_refusal_has_no_effect(data: Option<&Value>) -> bool {
             data.get("kind").and_then(Value::as_str),
             Some("itemConflict" | "invalidShape" | "mailboxFull" | "tooOld")
         )
+}
+
+/// The service itself says that nothing happened, as for a Codex thread that cannot have its
+/// tools.
+fn refused_at_admission_without_effect(data: Option<&Value>) -> bool {
+    let says = |name| data.and_then(|data| data.get(name)).and_then(Value::as_str);
+    says("stage") == Some("admission") && says("effect") == Some("none")
 }
 
 fn native_control_rejection_has_no_effect(data: Option<&Value>) -> bool {

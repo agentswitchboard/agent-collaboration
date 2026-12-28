@@ -8,6 +8,7 @@ use super::{ApprovalApplyFailure, ApprovalApplyingStore, ApprovalTransitionOutpu
 use crate::{
     ApprovalEvent, ApprovalReplyAddress, ApprovalSession, ApprovalSessionFacts,
     PendingApprovalReply,
+    approval_lookup::observe_owed_cutoff,
     approval_store_reads::{
         read_approval_by_row_id, read_approval_run, read_last_approval_run,
         read_outstanding_approval_rows, read_waiting_approval_session_rows,
@@ -166,21 +167,33 @@ where
         {
             return Ok(ApprovalTransitionOutput::with_reply(()));
         }
-        let records =
-            read_waiting_approval_session_rows(self.transaction, organization, session).await?;
         let at = self.sample_applying_time()?;
         let mut offers = Vec::new();
-        for record in records {
-            let applied = self
-                .apply_request_event(
-                    Some(&record.row_id),
-                    &record.scope,
-                    &record.state,
-                    ApprovalEvent::SessionEnded,
-                    at,
-                )
-                .await?;
-            offers.extend(applied.ending_offers);
+        loop {
+            let records =
+                read_waiting_approval_session_rows(self.transaction, organization, session).await?;
+            if records.is_empty() {
+                break;
+            }
+            let mut settled = 0usize;
+            for record in records {
+                let (applied, changed) = self
+                    .apply_request_event_changed(
+                        Some(&record.row_id),
+                        &record.scope,
+                        &record.state,
+                        ApprovalEvent::SessionEnded,
+                        at,
+                    )
+                    .await?;
+                if changed {
+                    settled += 1;
+                }
+                offers.extend(applied.ending_offers);
+            }
+            if settled == 0 {
+                return Err(corrupt("approval_store.session_end_stalled").into());
+            }
         }
         Ok(ApprovalTransitionOutput {
             reply: (),
@@ -262,23 +275,36 @@ where
         event: ApprovalEvent,
         at: CentralTime,
     ) -> Result<(), ApprovalApplyFailure> {
-        let outstanding = read_outstanding_approval_rows(self.transaction, scope, at).await?;
+        observe_owed_cutoff(self.transaction, scope, at).await?;
         self.execute_guarded_write(plan_retire_approval_run(scope, at))
             .await?;
         self.publish_retired_marker_cleanup(&scope.run.router_run, at)
             .await?;
-        for record in outstanding {
-            let applied = self
-                .apply_request_event(
-                    Some(&record.row_id),
-                    &record.scope,
-                    &record.state,
-                    event.clone(),
-                    at,
-                )
-                .await?;
-            if !applied.ending_offers.is_empty() || applied.reply.is_some() {
-                return Err(corrupt("approval_store.retirement_output").into());
+        loop {
+            let outstanding = read_outstanding_approval_rows(self.transaction, scope, at).await?;
+            if outstanding.is_empty() {
+                break;
+            }
+            let mut settled = 0usize;
+            for record in outstanding {
+                let (applied, changed) = self
+                    .apply_request_event_changed(
+                        Some(&record.row_id),
+                        &record.scope,
+                        &record.state,
+                        event.clone(),
+                        at,
+                    )
+                    .await?;
+                if !applied.ending_offers.is_empty() || applied.reply.is_some() {
+                    return Err(corrupt("approval_store.retirement_output").into());
+                }
+                if changed {
+                    settled += 1;
+                }
+            }
+            if settled == 0 {
+                return Err(corrupt("approval_store.retirement_stalled").into());
             }
         }
         Ok(())

@@ -50,7 +50,7 @@ pub use person_application::{
 #[path = "approval_store_run_commands.rs"]
 mod run_commands;
 
-pub use holder_commands::{ApprovalHolderCommand, ApprovalHolderReply};
+pub use holder_commands::{ApprovalEndingCursor, ApprovalHolderCommand, ApprovalHolderReply};
 
 #[derive(Debug)]
 pub enum ApprovalApplyFailure {
@@ -158,6 +158,21 @@ where
         event: ApprovalEvent,
         at: CentralTime,
     ) -> Result<ApprovalTransitionOutput<Option<ApprovalReceipt>>, ApprovalApplyFailure> {
+        Ok(self
+            .apply_request_event_with_workspace(row_id, scope, prior, event, at, None)
+            .await?
+            .0)
+    }
+
+    async fn apply_request_event_changed(
+        &mut self,
+        row_id: Option<&ApprovalRequestRowId>,
+        scope: &ApprovalHolderScope,
+        prior: &ApprovalState,
+        event: ApprovalEvent,
+        at: CentralTime,
+    ) -> Result<(ApprovalTransitionOutput<Option<ApprovalReceipt>>, bool), ApprovalApplyFailure>
+    {
         self.apply_request_event_with_workspace(row_id, scope, prior, event, at, None)
             .await
     }
@@ -170,14 +185,17 @@ where
         event: ApprovalEvent,
         at: CentralTime,
         workspace: Option<&WorkspaceId>,
-    ) -> Result<ApprovalTransitionOutput<Option<ApprovalReceipt>>, ApprovalApplyFailure> {
+    ) -> Result<(ApprovalTransitionOutput<Option<ApprovalReceipt>>, bool), ApprovalApplyFailure>
+    {
         let mut context = Context {
             now: at,
             ids: &mut *self.row_ids,
         };
         let (next, effects) = match ApprovalLifecycle::transition(prior, event, &mut context) {
             Ok(transition) => transition,
-            Err(TransitionError::Stale) => return Ok(ApprovalTransitionOutput::with_reply(None)),
+            Err(TransitionError::Stale) => {
+                return Ok((ApprovalTransitionOutput::with_reply(None), false));
+            }
             Err(TransitionError::Domain(refusal)) => {
                 return Err(ApprovalApplyFailure::Lifecycle(refusal));
             }
@@ -188,7 +206,8 @@ where
 
         let mut output = ApprovalTransitionOutput::with_reply(None);
         let mut due_writes = fleet_engine::DueWritePlan::default();
-        let new_row_id = if prior != &next && row_id.is_none() {
+        let changed = prior != &next;
+        let new_row_id = if changed && row_id.is_none() {
             Some(ApprovalRequestRowId::mint(context.ids)?)
         } else {
             None
@@ -254,7 +273,7 @@ where
             self.execute_due_writes(due_writes).await?;
         }
         self.record_settled_mac_calls(scope, prior, &next);
-        Ok(output)
+        Ok((output, changed))
     }
 
     fn record_settled_mac_calls(

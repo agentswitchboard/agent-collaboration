@@ -22,7 +22,6 @@ pub use ports::{
     RecordedEndingConflict,
 };
 pub use service::ApprovalCustodyService;
-pub use state::MAX_OUTSTANDING_WAITS;
 pub use wait_log::{
     ApprovalWaitForceCallbacks, ApprovalWaitLogPort, WaitForceOutcome, WaitLogClose, WaitLogLink,
     WaitLogOpen,

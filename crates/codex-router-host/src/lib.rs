@@ -171,10 +171,12 @@ pub type ProviderSteeringOutcome = acp_client_runtime::ProviderSteeringOutcome<
 >;
 mod recipient_antigravity_inventory;
 mod recipient_codex_inventory;
+mod recipient_inventory_readability;
 pub mod recipient_session_inventory;
 mod recipient_terminal_inventory;
 mod router_compatibility;
 mod router_executable_observation;
+mod saved_session_program;
 mod session_message_route_composition;
 
 pub use app_server_endpoint_guard::AppServerEndpointError;
@@ -248,6 +250,7 @@ pub use operator_messages::decode_operator_frame;
 pub use operator_messages::decode_operator_request;
 pub use operator_messages::encode_operator_frame;
 pub use operator_messages::encode_operator_request;
+pub use operator_messages::{RexChatReport, RexPaneReport, RexPanesReport, RexTryReport};
 pub use owned_router::ROUTER_SHUTDOWN_TIMEOUT;
 pub use owned_router::RouterChild;
 pub use owned_router::RouterOwnership;

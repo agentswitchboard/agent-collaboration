@@ -2,10 +2,11 @@
 use crate::{
     composer_probe::probe_composer,
     domain::{
-        ComposerState, RexInstanceId, RexInteractiveHarness, RexNudgeKind, RexSessionId,
-        RexUnavailableReason as Error, VerifiedRexTarget,
+        ComposerState, Foreground, RexInstanceId, RexInteractiveHarness, RexKeys, RexServerUri,
+        RexSessionId, RexUnavailableReason as Error, VerifiedRexTarget,
     },
-    ports::{Foreground, RexDeliveryPort, RexResult, RexSessionClient, TerminalState},
+    ports::{RexDeliveryPort, RexResult, RexSessionClient, TerminalState},
+    styled_screen::MAX_SCREEN_BYTES,
 };
 use router_clock::{RuntimeClock, timeout};
 use rustix::process::geteuid;
@@ -20,6 +21,10 @@ use std::{
 
 const APP: &str = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 const USER_APP: &str = "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+/// The first Rex whose blocks have the `input` method, which types a paste and Enter in one step.
+const OLDEST_API_REVISION: u64 = 41;
+/// How the Rex program ends when the pane or the session it was asked for does not exist.
+const NOT_FOUND_EXIT: i32 = 3;
 fn allowed_directory(path: &Path, mode: u32, uid: u32, bundle: bool) -> bool {
     mode & 0o002 == 0
         && (mode & 0o020 == 0 || (bundle && uid == 0 && path == Path::new("/Applications")))
@@ -104,14 +109,15 @@ impl CliRexDeliveryAdapter {
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::ServerUnreachable)?;
         if !output.status.success() {
-            if args.starts_with(&["block", "inspect"])
-                && String::from_utf8_lossy(&output.stderr).contains("not_found")
-            {
-                return Err(Error::BlockClosed);
-            }
-            return Err(Error::ServerUnreachable);
+            return Err(match output.status.code() {
+                Some(NOT_FOUND_EXIT) => Error::BlockClosed,
+                _ if String::from_utf8_lossy(&output.stderr).contains("server is not running") => {
+                    Error::ServerUnreachable
+                }
+                _ => Error::ProtocolError("error reply"),
+            });
         }
-        serde_json::from_slice(&output.stdout).map_err(|_| Error::ProtocolError)
+        serde_json::from_slice(&output.stdout).map_err(|_| Error::ProtocolError("reply"))
     }
     async fn call(
         &self,
@@ -150,37 +156,37 @@ impl CliRexDeliveryAdapter {
         .await
     }
 }
-fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, Error> {
-    v.get(key)
-        .ok_or(Error::ProtocolError)?
+type Field = &'static str;
+fn field(value: &Value, key: Field) -> Result<&Value, Error> {
+    value.get(key).ok_or(Error::ProtocolError(key))
+}
+fn string(value: &Value, key: Field) -> Result<&str, Error> {
+    field(value, key)?
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or(Error::ProtocolError)
+        .ok_or(Error::ProtocolError(key))
 }
-fn boolean(v: &Value, key: &str) -> Result<bool, Error> {
-    v.get(key)
-        .ok_or(Error::ProtocolError)?
+fn boolean(value: &Value, key: Field) -> Result<bool, Error> {
+    field(value, key)?
         .as_bool()
-        .ok_or(Error::ProtocolError)
+        .ok_or(Error::ProtocolError(key))
 }
-fn list<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, Error> {
-    v.get(key)
-        .ok_or(Error::ProtocolError)?
+fn list(value: &Value, key: Field) -> Result<&Vec<Value>, Error> {
+    field(value, key)?
         .as_array()
-        .ok_or(Error::ProtocolError)
+        .ok_or(Error::ProtocolError(key))
 }
-fn number<T: TryFrom<u64>>(v: &Value, key: &str) -> Result<T, Error> {
-    v.get(key)
-        .ok_or(Error::ProtocolError)?
+fn number<T: TryFrom<u64>>(value: &Value, key: Field) -> Result<T, Error> {
+    field(value, key)?
         .as_u64()
         .and_then(|n| T::try_from(n).ok())
-        .ok_or(Error::ProtocolError)
+        .ok_or(Error::ProtocolError(key))
 }
-fn optional<'a>(v: &'a Value, key: &str) -> Result<Option<&'a str>, Error> {
-    if v.get(key).is_none_or(Value::is_null) {
+fn optional(value: &Value, key: Field) -> Result<Option<&str>, Error> {
+    if value.get(key).is_none_or(Value::is_null) {
         Ok(None)
     } else {
-        string(v, key).map(Some)
+        string(value, key).map(Some)
     }
 }
 
@@ -191,10 +197,24 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
     ) -> RexResult<'a, (RexInstanceId, u32)> {
         Box::pin(async move {
             let status = self.invoke(t, &["server", "status", "--json"]).await?;
-            let uid = number::<u32>(status.get("you").ok_or(Error::ProtocolError)?, "uid")?;
-            if uid != geteuid().as_raw()
-                || string(&status, "transport")? != "unix"
-                || string(&status, "admission")? != "peer_credentials"
+            if number::<u64>(&status, "api_revision")? < OLDEST_API_REVISION {
+                return Err(Error::RexTooOld);
+            }
+            let caller = field(&status, "you")?;
+            let uid = number::<u32>(caller, "uid")?;
+            if uid != geteuid().as_raw() || string(caller, "transport")? != "unix" {
+                return Err(Error::InvalidPeer);
+            }
+            let mut called = None;
+            for listener in list(&status, "listeners")? {
+                let endpoint = RexServerUri::parse(string(listener, "endpoint")?);
+                if endpoint.is_some_and(|endpoint| endpoint.path == t.server.path) {
+                    called = Some(listener);
+                }
+            }
+            let called = called.ok_or(Error::ProtocolError("listeners"))?;
+            if string(called, "transport")? != "unix"
+                || string(called, "admission")? != "peer_credentials"
             {
                 return Err(Error::InvalidPeer);
             }
@@ -202,7 +222,7 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
                 RexInstanceId(
                     string(&status, "instance_id")?
                         .parse()
-                        .map_err(|_| Error::ProtocolError)?,
+                        .map_err(|_| Error::ProtocolError("instance_id"))?,
                 ),
                 uid,
             ))
@@ -213,14 +233,14 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
             let reply = self
                 .invoke(t, &["block", "inspect", t.block().as_str(), "--json"])
                 .await?;
-            let block = reply.get("block").ok_or(Error::ProtocolError)?;
+            let block = field(&reply, "block")?;
             if string(block, "creator_name")? != "com.superlogical.terminal" {
                 return Err(Error::NonTerminalBlock);
             }
             if string(block, "block_id")? != t.block().as_str() {
                 return Err(Error::BlockClosed);
             }
-            Ok(RexSessionId(string(block, "session_id")?.to_owned()))
+            Ok(RexSessionId(string(&reply, "session_id")?.to_owned()))
         })
     }
     fn terminal_state<'a>(&'a self, t: &'a VerifiedRexTarget) -> RexResult<'a, TerminalState> {
@@ -229,24 +249,16 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
             let modes = self.call(t, "modes", json!({})).await?;
             let mut keyboard_disabled = false;
             for mode in list(&modes, "modes")? {
-                let disabled = match optional(mode, "name")? {
-                    Some(name) => name == "disable_keyboard",
-                    None => number::<u32>(mode, "mode")? == 2,
-                };
-                if disabled && boolean(mode, "set")? {
-                    keyboard_disabled = true;
+                if string(mode, "name")? == "disable_keyboard" {
+                    keyboard_disabled = boolean(mode, "set")?;
                 }
             }
             let status = self.call(t, "program_status", json!({})).await?;
             let mut statuses = Vec::new();
             for record in list(&status, "records")? {
-                let pid = if record.get("owner").is_none_or(Value::is_null) {
-                    None
-                } else {
-                    Some(number(
-                        record.get("owner").ok_or(Error::ProtocolError)?,
-                        "pid",
-                    )?)
+                let pid = match record.get("owner") {
+                    None | Some(Value::Null) => None,
+                    Some(owner) => Some(number(owner, "pid")?),
                 };
                 statuses.push((pid, string(record, "state")?.to_owned()));
             }
@@ -267,7 +279,7 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
         Box::pin(async move {
             let view = self.api(t, "session.view", sid).await?;
             if string(&view, "session_id")? != sid.0 {
-                return Err(Error::ProtocolError);
+                return Err(Error::ProtocolError("session_id"));
             }
             let Some(active) = optional(&view, "active_window_id")? else {
                 return Ok(false);
@@ -277,7 +289,7 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
                     return Ok(optional(window, "focused_block_id")? == Some(t.block().as_str()));
                 }
             }
-            Err(Error::ProtocolError)
+            Err(Error::ProtocolError("active_window_id"))
         })
     }
     fn clients<'a>(
@@ -291,12 +303,11 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
                 .iter()
                 .map(|client| {
                     if !client.is_object() {
-                        return Err(Error::ProtocolError);
+                        return Err(Error::ProtocolError("clients"));
                     }
                     Ok(RexSessionClient {
                         connection_state: optional(client, "connection_state")?.map(str::to_owned),
-                        kind: optional(client.get("info").unwrap_or(&Value::Null), "kind")?
-                            .map(str::to_owned),
+                        kind: optional(field(client, "info")?, "kind")?.map(str::to_owned),
                     })
                 })
                 .collect()
@@ -307,19 +318,7 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
         t: &'a VerifiedRexTarget,
         harness: RexInteractiveHarness,
     ) -> RexResult<'a, ComposerState> {
-        Box::pin(async move {
-            let params = json!({
-                "format":"text",
-                "area":{"from":{"tag":"active","x":0,"y":0}},
-                "trim":true,
-                "max_bytes":65536
-            });
-            let reply = self.call(t, "format", params).await?;
-            if reply.get("id").is_some_and(|id| !id.is_null()) {
-                return Ok(ComposerState::Unrecognized);
-            }
-            Ok(probe_composer(harness, string(&reply, "content")?))
-        })
+        Box::pin(async move { Ok(probe_composer(harness, &self.styled_screen(t).await?)) })
     }
     fn process<'a>(&'a self, t: &'a VerifiedRexTarget) -> RexResult<'a, Option<Foreground>> {
         Box::pin(async move {
@@ -327,33 +326,49 @@ impl RexDeliveryPort for CliRexDeliveryAdapter {
             if reply.get("last_exit").is_some_and(|exit| !exit.is_null()) {
                 return Ok(None);
             }
-            let fg = reply.get("foreground").ok_or(Error::ProtocolError)?;
+            let fg = field(&reply, "foreground")?;
             Ok(Some(Foreground {
                 pid: number(fg, "pid")?,
                 user_id: number(fg, "user_id")?,
                 name: string(fg, "name")?.to_owned(),
+                path: optional(fg, "path")?.map(str::to_owned),
                 script: optional(fg, "script")?.map(str::to_owned),
             }))
         })
     }
-    fn send_atomic_nudge<'a>(
-        &'a self,
-        t: &'a VerifiedRexTarget,
-        kind: RexNudgeKind,
-    ) -> RexResult<'a, ()> {
+    fn type_keys<'a>(&'a self, t: &'a VerifiedRexTarget, keys: RexKeys) -> RexResult<'a, ()> {
         Box::pin(async move {
-            let reply = self
-                .call(
-                    t,
-                    "input",
-                    json!({"parts":[{"paste":kind.text()},{"key":"enter"}]}),
-                )
-                .await?;
-            if !reply.is_object() || reply.get("error").is_some() {
-                return Err(Error::ProtocolError);
-            }
-            Ok(())
+            let enter = json!({"key":"enter"});
+            let parts = match keys {
+                RexKeys::LineAndEnter(kind) => json!([{"paste":kind.text()}, enter]),
+                RexKeys::Line(kind) => json!([{"paste":kind.text()}]),
+                RexKeys::Enter => json!([enter]),
+            };
+            let reply = self.call(t, "input", json!({"parts":parts})).await?;
+            number::<u64>(&reply, "bytes_written").map(|_| ())
         })
+    }
+}
+
+impl CliRexDeliveryAdapter {
+    async fn styled_screen(&self, t: &VerifiedRexTarget) -> Result<String, Error> {
+        let params = json!({
+            "format":"vt",
+            "area":{"from":{"tag":"active","x":0,"y":0}},
+            "trim":true,
+            "extra_cursor":true,
+            "max_bytes":MAX_SCREEN_BYTES
+        });
+        let reply = self.call(t, "format", params).await?;
+        if reply.get("id").is_some_and(|id| !id.is_null()) {
+            // The rest stayed with Rex. A cut screen has no cursor, so it reads as not recognised.
+            return Ok(String::new());
+        }
+        // A blank screen has empty content, so only a missing or odd field is an error.
+        field(&reply, "content")?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(Error::ProtocolError("content"))
     }
 }
 

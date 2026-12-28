@@ -60,6 +60,8 @@ pub fn session_command_help() -> String {
 }
 
 mod caller_token;
+mod rex_pane_commands;
+pub use rex_pane_commands::{announce_rex_pane, named_router_root};
 mod current_session_identity;
 mod message_commands;
 pub use message_commands::{is_message_command, run_message_command};
