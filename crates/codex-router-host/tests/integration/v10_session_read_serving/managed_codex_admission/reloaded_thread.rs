@@ -16,16 +16,12 @@ async fn newest_config(stack: &ManagedCodexStack, method: &str, session: &str) -
     newest.expect("the request reached Codex")["params"]["config"].clone()
 }
 
-/// The thread has our set once, the person's plain set off, and its servers call as itself.
-async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
-    let config = newest_config(stack, "thread/resume", FIRST_MANAGED_CHAT).await;
-    let servers = &config["mcp_servers"];
-    let names: std::collections::BTreeSet<_> = servers
+/// Our three servers, and the person's plain ones switched off.
+pub(super) fn assert_has_our_set_once(config: &Value) {
+    let servers = config["mcp_servers"]
         .as_object()
-        .expect("the thread's servers")
-        .keys()
-        .map(String::as_str)
-        .collect();
+        .expect("the thread's servers");
+    let names: std::collections::BTreeSet<_> = servers.keys().map(String::as_str).collect();
     assert_eq!(
         names,
         std::collections::BTreeSet::from([
@@ -39,6 +35,15 @@ async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
     );
     for tools in ["session", "coordination", "workspace"] {
         assert_eq!(servers[&format!("agent-router-{tools}")]["enabled"], false);
+    }
+}
+
+/// The thread has our set once, the person's plain set off, and its servers call as itself.
+async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
+    let config = newest_config(stack, "thread/resume", FIRST_MANAGED_CHAT).await;
+    assert_has_our_set_once(&config);
+    let servers = &config["mcp_servers"];
+    for tools in ["session", "coordination", "workspace"] {
         let (given, first) = (
             &servers[&format!("router-{tools}")],
             &first_day["mcp_servers"][&format!("router-{tools}")],
@@ -59,29 +64,50 @@ async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
         .await;
 }
 
+/// A chat that a person opened, which the Router lets create sessions, and its token.
+pub(super) async fn lead_with_token(
+    stack: &ManagedCodexStack,
+    runtime: &CollaborationRuntime,
+) -> (SessionRef, zeroize::Zeroizing<String>) {
+    stack.registration_hold.release.cancel();
+    let (lead, _) = admit_lead(stack, runtime).await;
+    let token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
+        .read(INTERACTIVE_LEAD)
+        .expect("interactive file")
+        .expect("interactive bearer");
+    (lead, token)
+}
+
 /// A session that the Lead had the Router create in Codex.
-struct Created {
-    lead: SessionRef,
-    lead_token: zeroize::Zeroizing<String>,
-    target: SessionRef,
+pub(super) struct Created {
+    pub(super) lead: SessionRef,
+    pub(super) lead_token: zeroize::Zeroizing<String>,
+    pub(super) target: SessionRef,
     /// What Codex was given with the new thread.
     first_day: Value,
 }
 
 impl Created {
-    async fn by_a_lead(stack: &ManagedCodexStack, runtime: &CollaborationRuntime) -> Self {
-        stack.registration_hold.release.cancel();
-        let (lead, _) = admit_lead(stack, runtime).await;
-        let lead_token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
-            .read(INTERACTIVE_LEAD)
-            .expect("interactive file")
-            .expect("interactive bearer");
+    pub(super) async fn by_a_lead(
+        stack: &ManagedCodexStack,
+        runtime: &CollaborationRuntime,
+    ) -> Self {
+        let (lead, lead_token) = lead_with_token(stack, runtime).await;
+        Self::by(stack, lead, lead_token, CREATE_FIRST).await
+    }
+
+    pub(super) async fn by(
+        stack: &ManagedCodexStack,
+        lead: SessionRef,
+        lead_token: zeroize::Zeroizing<String>,
+        operation: &str,
+    ) -> Self {
         let access = CollaborationAccess::api_with_bearer_token(&stack.service, lead_token.clone());
         let created = ConversationClient::connect(&access, &lead.endpoint)
             .await
             .expect("Codex endpoint")
             .create(
-                create_input(&lead, &stack.workspace, CREATE_FIRST),
+                create_input(&lead, &stack.workspace, operation),
                 CALL_BUDGET,
             )
             .await
@@ -104,6 +130,14 @@ impl Created {
         load(&access, target.clone(), &self.lead, &stack.workspace).await;
     }
 
+    /// What the file with the session's name holds.
+    pub(super) fn credential(&self, stack: &ManagedCodexStack) -> Option<String> {
+        ManagedSessionTokenFiles::new(&stack.service)
+            .read(&String::from(self.target.session_id.clone()))
+            .expect("token folder")
+            .map(|token| token.to_string())
+    }
+
     async fn parent(&self, stack: &ManagedCodexStack) -> CollaborationClient {
         CollaborationClient::connect_fixture(&stack.service, "reload", stack.clock.clone())
             .await
@@ -111,7 +145,7 @@ impl Created {
             .with_bearer_token(self.lead_token.clone())
     }
 
-    async fn close(&self, stack: &ManagedCodexStack) {
+    pub(super) async fn close(&self, stack: &ManagedCodexStack) {
         self.parent(stack)
             .await
             .close_provider_conversation(ConversationCloseRequest {
@@ -125,7 +159,7 @@ impl Created {
             .expect("closed");
     }
 
-    async fn reopen(&self, stack: &ManagedCodexStack) {
+    pub(super) async fn reopen(&self, stack: &ManagedCodexStack) {
         self.parent(stack)
             .await
             .reopen_provider_conversation(ConversationReopenRequest {
@@ -141,7 +175,7 @@ impl Created {
 }
 
 /// The bridge that Codex starts for one server of a thread, with the arguments it was given.
-struct RunningBridge {
+pub(super) struct RunningBridge {
     input: tokio::io::DuplexStream,
     replies: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
     task: tokio::task::JoinHandle<
@@ -151,7 +185,7 @@ struct RunningBridge {
 }
 
 impl RunningBridge {
-    async fn start(stack: &ManagedCodexStack, server: &Value) -> Self {
+    pub(super) async fn start(stack: &ManagedCodexStack, server: &Value) -> Self {
         use collaboration_client::mcp_stdio_bridge::{
             RouterMcpEndpointUrl, ToolSchemaPatterns, load_bearer_token_file,
             run_mcp_stdio_bridge_with_bearer_token,
@@ -203,7 +237,7 @@ impl RunningBridge {
         reply
     }
 
-    async fn list_workspaces(&mut self) -> Value {
+    pub(super) async fn list_workspaces(&mut self) -> Value {
         self.request(
             "tools/call",
             json!({"name": "workspace_list", "arguments": {
@@ -216,7 +250,7 @@ impl RunningBridge {
         .await
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         drop(self.input);
         self.task
             .await
@@ -225,7 +259,7 @@ impl RunningBridge {
     }
 }
 
-async fn stop(stack: ManagedCodexStack, runtime: CollaborationRuntime) {
+pub(super) async fn stop(stack: ManagedCodexStack, runtime: CollaborationRuntime) {
     runtime.shutdown().await.expect("Host shutdown");
     stack.native.close().await;
     stack.central.close().await.expect("Central shutdown");
@@ -263,7 +297,11 @@ async fn a_thread_that_is_loaded_again_has_the_routers_tools_once_and_calls_as_i
 }
 
 /// Codex keeps a loaded thread and its bridges through a close, and ignores the servers of a
-/// later resume. So the bridges of the first day have to work after it, with their own token.
+/// later resume. So a close revokes nothing: the bridges of the first day call as before once the
+/// session is open again. Until then the session is refused, not the credential.
+///
+/// A credential ends with its Host. No bridge outlives that: the Host ends its Codex server with
+/// itself, and does not start next to one that still runs (`process_lifecycle`).
 #[tokio::test]
 async fn a_bridge_that_already_runs_calls_again_after_its_session_was_closed_and_reopened() {
     let stack = ManagedCodexStack::start().await;
@@ -271,10 +309,16 @@ async fn a_bridge_that_already_runs_calls_again_after_its_session_was_closed_and
     let session = Created::by_a_lead(&stack, &runtime).await;
     let workspace_server = &session.first_day["mcp_servers"]["router-workspace"];
     let mut bridge = RunningBridge::start(&stack, workspace_server).await;
+    let first_day = session.credential(&stack).expect("the credential");
+    let own_file = workspace_server["args"][4].as_str().expect("its file");
+    let of_the_bridge = std::fs::read_to_string(own_file).expect("the bridge's file");
+    assert_eq!(of_the_bridge.trim(), first_day, "two files, one credential");
     let first = bridge.list_workspaces().await;
     assert!(first.to_string().contains(SESSION_WORKSPACE), "{first}");
 
     session.close(&stack).await;
+    assert_eq!(session.credential(&stack).as_ref(), Some(&first_day));
+    assert!(Path::new(own_file).exists());
     let closed = bridge.list_workspaces().await;
     assert_eq!(
         closed["result"]["structuredContent"]["result"]["code"]["reason"], "sessionClosed",
@@ -286,7 +330,52 @@ async fn a_bridge_that_already_runs_calls_again_after_its_session_was_closed_and
 
     let again = bridge.list_workspaces().await;
     assert!(again.to_string().contains(SESSION_WORKSPACE), "{again}");
-
+    assert_eq!(session.credential(&stack).as_ref(), Some(&first_day));
     bridge.stop().await;
+
+    runtime.shutdown().await.expect("first Host shutdown");
+    assert_eq!(session.credential(&stack), None);
+    assert!(!Path::new(own_file).exists());
+    let runtime = stack.start_host().await;
+    session.load(&stack, &session.target).await;
+    assert_ne!(session.credential(&stack), Some(first_day));
+    stop(stack, runtime).await;
+}
+
+/// Two sessions that are loaded again each get the credential of their own, also when the
+/// person's settings cannot be read then.
+#[tokio::test]
+async fn two_sessions_that_are_loaded_again_each_call_as_themselves() {
+    let stack = ManagedCodexStack::start().await;
+    let runtime = stack.start_host().await;
+    let first = Created::by_a_lead(&stack, &runtime).await;
+    let second = Created::by(
+        &stack,
+        first.lead.clone(),
+        first.lead_token.clone(),
+        CREATE_SECOND,
+    )
+    .await;
+    let codex_home = stack.enrolled.root().join("codex");
+    std::fs::create_dir_all(&codex_home).expect("Codex home");
+    std::fs::write(codex_home.join("config.toml"), "[mcp_servers").expect("settings");
+    runtime.shutdown().await.expect("first Host shutdown");
+    let runtime = stack.start_host().await;
+
+    let mut files = std::collections::BTreeSet::new();
+    for session in [&first, &second] {
+        let id = String::from(session.target.session_id.clone());
+        first.load(&stack, &session.target).await;
+        let config = newest_config(&stack, "thread/resume", &id).await;
+        let file = config["mcp_servers"]["router-session"]["args"][4]
+            .as_str()
+            .expect("the credential's file")
+            .to_owned();
+        let token = std::fs::read_to_string(&file).expect("the bridge can read it");
+        stack.assert_workspace_call(&id, token.trim()).await;
+        files.insert(file);
+    }
+
+    assert_eq!(files.len(), 2);
     stop(stack, runtime).await;
 }

@@ -97,7 +97,7 @@ fn a_wait_whose_record_could_not_be_saved_is_never_forwarded_and_is_refused_loca
         submissions
             .iter()
             .all(|submission| submission.waiting_request == wait
-                && submission.reply == ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom))
+                && submission.reply == ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved))
     );
 }
 

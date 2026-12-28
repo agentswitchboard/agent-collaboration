@@ -16,7 +16,7 @@ async fn opaque_messages_keep_native_ids_and_reverse_requests() {
     let back = WebSocketStream::from_raw_socket(back, Role::Client, None).await;
     let mut native = WebSocketStream::from_raw_socket(native, Role::Server, None).await;
     let stop = CancellationToken::new();
-    let task = tokio::spawn(relay_native_channels(front, back, stop.clone()));
+    let task = tokio::spawn(relay_native_channels(front, back, stop.clone(), None));
     // Act / Assert: preserve whitespace, integer precision and dialect exactly.
     let request =
         Message::Text("{  \"id\":9223372036854775807, \"method\":\"thread/read\" }".into());

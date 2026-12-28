@@ -70,6 +70,12 @@ impl CredentialsStore {
             if updated.rows_affected() != 1 {
                 return Err(Error::TransitionConflict);
             }
+            // No message reaches a chat that is not open, so the Router need not know its pane.
+            if desired_state != StoredCredentialState::Open {
+                sqlx::query_file!("src/queries/remove_rex_pane_of_chat.sql", id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         Self::commit_session_credential(tx, commits).await?;
         Ok(true)

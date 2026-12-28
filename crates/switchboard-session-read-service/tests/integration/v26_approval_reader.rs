@@ -170,3 +170,61 @@ async fn waits_of_a_workspace_the_caller_cannot_read_are_refused_like_anything_e
          another connection starts again"
     );
 }
+
+#[tokio::test]
+async fn a_wait_without_a_turn_sends_only_the_hint_to_a_bystander() {
+    use crate::v22_pages_against_live_writer::{follow_from, next_frame_without_time};
+    use switchboard_session_calls::{FollowFrame, FollowStart, SessionPosition};
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("unbound-wait", Some(&w), true).await;
+    let reader = ticket_reader(person(2), &[&w]);
+    let connection = rig.connect();
+    let page = body_of(newest_page(&connection, &reader, &session, 1).await);
+    let mut stream = follow_from(
+        &connection,
+        &reader,
+        &session,
+        FollowStart::AfterPage {
+            history_id: page.history_id,
+            as_of: page.as_of,
+        },
+        1 << 20,
+    )
+    .await;
+    let wait = || ApprovalWaitRecord {
+        private_ref: "private".into(),
+        turn_id: None,
+        item_id: None,
+    };
+    rig.writer
+        .force_wait_open(
+            SessionLogSessionInput {
+                session_key: session.key.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            },
+            wait(),
+            crate::support::RUN.into(),
+        )
+        .await
+        .expect("open");
+    rig.writer.record_wait_closed(wait()).await.expect("close");
+    for n in 1..=2 {
+        let FollowFrame::Event {
+            position: SessionPosition::SavedHistory { event, .. },
+            record,
+            ..
+        } = next_frame_without_time(&mut stream).await
+        else {
+            panic!("missing wait hint")
+        };
+        assert_eq!(event.get(), n);
+        assert_eq!(
+            serde_json::to_value(record).expect("record"),
+            serde_json::json!({
+                "formatVersion":1,"encoding":"plainJson","requestId":"","payload":{"kind":"approvalsChanged"}
+            })
+        );
+    }
+}

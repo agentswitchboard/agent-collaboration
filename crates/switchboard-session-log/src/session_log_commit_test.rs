@@ -444,3 +444,104 @@ async fn captures_keep_the_highest_place_even_when_items_arrive_out_of_order() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_repeated_open_only_updates_the_same_open_tool_in_place() {
+    use SessionLogEventPayload::{ItemFinished, ItemOpened};
+    let (_folder, mut store, key) = store_with_session("tool").await;
+    let call = shell_call("a", 1, "pwd", ToolState::Pending);
+    let message = assistant_message("b", 2, "");
+    assert!(matches!(
+        commit(
+            &mut store,
+            &key,
+            vec![
+                ItemOpened { item: call.clone() },
+                ItemOpened { item: message }
+            ]
+        )
+        .await,
+        SessionLogMemberOutcome::EventsSaved { .. }
+    ));
+    let mut changed_turn = call.clone();
+    changed_turn.turn = None;
+    let mut changed_time = call.clone();
+    changed_time.first_seen_at_ms = 2_u64.try_into().unwrap();
+    let mut changed_group = call.clone();
+    let switchboard_session_payloads::ItemBody::Assistant { group, .. } = &mut changed_group.body
+    else {
+        panic!("assistant")
+    };
+    group.id = "another".parse().unwrap();
+    for item in [
+        assistant_message("a", 1, ""),
+        shell_call("b", 2, "pwd", ToolState::Pending),
+        changed_turn,
+        changed_time,
+        changed_group,
+    ] {
+        assert_eq!(
+            commit(&mut store, &key, vec![ItemOpened { item }]).await,
+            SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::ItemAlreadyOpen)
+        );
+    }
+    let mut moved = call.clone();
+    moved.order = 3_u64.into();
+    assert_eq!(
+        commit(&mut store, &key, vec![ItemOpened { item: moved }]).await,
+        SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::ItemPlaceChanged)
+    );
+    assert!(matches!(
+        commit(&mut store, &key, vec![ItemFinished { item: call.clone() }]).await,
+        SessionLogMemberOutcome::EventsSaved { .. }
+    ));
+    assert_eq!(
+        commit(&mut store, &key, vec![ItemOpened { item: call }]).await,
+        SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::ItemAlreadyOpen)
+    );
+}
+
+#[tokio::test]
+async fn a_tool_refresh_prepared_before_replacement_cannot_open_an_item_in_the_new_history() {
+    use SessionLogEventPayload::ItemOpened;
+    let (_folder, mut store, key) = store_with_session("refresh").await;
+    let item = shell_call("run", 1, "p", ToolState::Pending);
+    assert!(matches!(
+        commit(&mut store, &key, vec![ItemOpened { item }]).await,
+        SessionLogMemberOutcome::EventsSaved { .. }
+    ));
+    let mut refresh = event(
+        &store,
+        ItemOpened {
+            item: shell_call("run", 1, "pwd", ToolState::Pending),
+        },
+    );
+    refresh.context.refresh_open_tool = true;
+    let history = store
+        .replace_history(&key, false, AT_MS)
+        .await
+        .expect("replace");
+    let answer = store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events: vec![refresh],
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit");
+    assert_eq!(
+        answer,
+        [SessionLogMemberOutcome::EventsRefused(
+            SessionLogEventRefusal::ItemNotOpen
+        )]
+    );
+    assert!(
+        store
+            .events_after(&history, 0, 1)
+            .await
+            .expect("read")
+            .is_empty()
+    );
+}

@@ -251,7 +251,7 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     assert_eq!(release.kind(), WaitReleaseKind::ReleasedWithoutReply);
     let late = harness.submit_started_reply(custody_values.started_reply_submission(
         waits[0].clone(),
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom),
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved),
     ));
     assert_eq!(late.kind(), ReplySubmissionKind::SlotGoneBeforeSubmission);
 

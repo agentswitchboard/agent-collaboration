@@ -15,18 +15,18 @@ async fn recovery_rolls_back_timing_out_a_waiting_approval() {
     fixture.clock.set_millis(HOUR);
 
     let recovered = assert_rollback_each_write(&fixture, 3, async |store| {
-        store.recover_owed_approval_endings(&admission).await
+        store.recover_owed_approval_endings(&admission, None).await
     })
     .await;
 
-    assert_eq!(recovered.reply, Ok(()));
+    assert_eq!(recovered.reply, Ok(None));
     let [offer] = recovered.ending_offers.as_slice() else {
         panic!("the Waiting request must yield one committed ending");
     };
     assert_eq!(offer.request.request_id(), raise.request_id());
     let (repeated, evidence) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     assert_eq!(repeated.unwrap().ending_offers.len(), 1);
@@ -40,7 +40,7 @@ async fn not_held_rolls_back_closing_delivery_until_the_answer_commits() {
     fixture.clock.set_millis(HOUR);
     let (ending, _) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     let [offer] = ending.unwrap().ending_offers.try_into().unwrap();

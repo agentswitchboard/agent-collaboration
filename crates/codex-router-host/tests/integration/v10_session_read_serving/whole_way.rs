@@ -6,6 +6,7 @@
 //! whole Host program seals session secrets with a key in the login Keychain. This test starts
 //! Codex's app server with the arguments that the Host gives it. And both programs get an
 //! environment of their own instead of the Host's.
+mod codex_prompts;
 pub(crate) mod connection_guard;
 
 use std::{
@@ -23,8 +24,9 @@ use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use codex_router_test_support::stand_in_model::{LIST_CODEX_TOOLS, StandInModel};
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_client::{
-    CollaborationAccess, ConversationClient, ConversationCreateInput, ConversationLoadInput,
-    ConversationOperationResult, ConversationPromptInput, PublicPromptContent,
+    CollaborationAccess, ConversationClient, ConversationClientError, ConversationCreateInput,
+    ConversationLoadInput, ConversationOperationResult, ConversationPromptInput,
+    PublicPromptContent,
 };
 use collaboration_protocol::{
     ConversationCreateOutcome, EndpointRef, OperationId, RouterAccess, SessionRef,
@@ -161,6 +163,26 @@ fn ready_at() -> collaboration_protocol::ObservationTimestamp {
         .expect("backend timestamp")
 }
 
+/// Codex passes on what the bridges write to their stderr.
+const CODEX_LOG: &str = "warn,codex_mcp=info,codex_rmcp_client=info";
+
+/// The name of the test that runs, for the files that it leaves to its reader.
+fn case() -> String {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or_default();
+    name.rsplit("::").next().unwrap_or_default().to_owned()
+}
+
+/// A program that fails says why there. Each start adds to the file.
+fn kept_stderr(program: &str) -> std::fs::File {
+    let file = declared("WHOLE_WAY_OUTPUT").join(format!("{}.{program}.stderr", case()));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .expect("the program's stderr is kept")
+}
+
 /// Codex's app server with the arguments that the Host gives it.
 fn app_server(program: &Path, home: &Path, work: &Path, socket: &Path) -> Child {
     let mut arguments = Vec::new();
@@ -177,7 +199,8 @@ fn app_server(program: &Path, home: &Path, work: &Path, socket: &Path) -> Child 
         .current_dir(work)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .env("RUST_LOG", CODEX_LOG)
+        .stderr(kept_stderr("codex"))
         .kill_on_drop(true)
         .spawn()
         .expect("installed Codex starts")
@@ -238,7 +261,11 @@ struct Turn {
 
 impl WholeWay {
     async fn start(plain_set: PlainSet) -> Self {
-        let bridge = declared("CODEX_ROUTER_BINARY");
+        Self::start_with(plain_set, declared("CODEX_ROUTER_BINARY")).await
+    }
+
+    /// `bridge` is the program that Codex starts for each of the Router's servers.
+    async fn start_with(plain_set: PlainSet, bridge: PathBuf) -> Self {
         let clock: Arc<dyn RuntimeClock> = Arc::new(SystemRuntimeClock::new());
         let central_clock = Arc::new(ManualClock::new(clock.utc_now()));
         let central = central_with_ticket_key(central_clock.clone()).await;
@@ -365,6 +392,16 @@ impl WholeWay {
 
     /// `conversation_create` of the Host's own tool server, called by the Lead.
     async fn create(&self, program: &str) -> SessionRef {
+        match self.try_create(program).await {
+            Ok(ConversationCreateOutcome::Created { target, .. }) => target,
+            other => panic!("{program} did not start: {other:?}"),
+        }
+    }
+
+    async fn try_create(
+        &self,
+        program: &str,
+    ) -> Result<ConversationCreateOutcome, ConversationClientError> {
         let is_codex = program == "codex";
         let endpoint = self.endpoint(program);
         let input = ConversationCreateInput {
@@ -390,12 +427,8 @@ impl WholeWay {
                 .expect("endpoint is served")
                 .create(input, STEP)
                 .await
-                .unwrap_or_else(|error| panic!("{program} does not start: {error:?}"))
         };
-        match self.guard.during(create).await {
-            ConversationCreateOutcome::Created { target, .. } => target,
-            other => panic!("{program} did not start: {other:?}"),
-        }
+        self.guard.during(create).await
     }
 
     /// Codex's server ends and another one starts, which has no thread loaded.
@@ -497,11 +530,7 @@ impl WholeWay {
             String::from(target.session_id.clone())
         );
         let folder = declared("WHOLE_WAY_OUTPUT");
-        let case = std::thread::current()
-            .name()
-            .map_or_else(String::new, |name| {
-                name.rsplit("::").next().unwrap_or_default().to_owned()
-            });
+        let case = case();
         let requests: String = self
             .model
             .requests()

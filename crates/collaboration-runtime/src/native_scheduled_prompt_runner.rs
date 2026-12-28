@@ -9,7 +9,7 @@ use std::{
 use codex_acp_adapter::{HeldBindingCheckout, NativeRefusalLog, UnmaterializedBindingStore};
 use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
-    NativeProtocolConnection as Connection,
+    NativeProtocolConnection as Connection, required_tool_server_failure,
 };
 use futures_util::{FutureExt, future::BoxFuture};
 use provider_session_machines::native_scheduled_prompt::{
@@ -213,6 +213,15 @@ impl NativeScheduledPromptRunner {
                 let resume = attempt
                     .request(&mut connection, Op::ResumeThread, params)
                     .await;
+                if resume.is_err()
+                    && let Some(reason) = connection
+                        .take_last_rejection()
+                        .as_ref()
+                        .and_then(required_tool_server_failure)
+                {
+                    tracing::warn!(thread, reason, "a scheduled thread cannot have its tools");
+                    return Err(Refusal::SessionBlocked);
+                }
                 machine.on_resume_thread(resume_status(resume, &thread))?;
                 attempt
                     .submit(&mut connection, machine, instruction)

@@ -207,6 +207,7 @@ async fn open_stage(
                 expires_at_ms: rig.now_ms() + 60_000,
                 verb: StagedVerb::Auto,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
                     .expect("length"),
                 sha256_hex: sha256_hex(body.as_bytes()),

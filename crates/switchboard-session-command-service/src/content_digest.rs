@@ -43,7 +43,7 @@ pub fn command_digest(request: &CommandRequest) -> Sha256Hex {
 /// The digest of a staged prompt's manifest: its body by hash, its verb and settings.
 #[must_use]
 pub fn manifest_digest(request: &BeginStageRequest) -> Sha256Hex {
-    digest_of(serde_json::json!({
+    let mut manifest = serde_json::json!({
         "session": request.address.session_id.as_str(),
         "verb": serde_json::to_value(&request.verb).unwrap_or_default(),
         "settings": serde_json::to_value(&request.settings).unwrap_or_default(),
@@ -54,5 +54,11 @@ pub fn manifest_digest(request: &BeginStageRequest) -> Sha256Hex {
         "isText": request.is_text,
         "displayAlias": request.display_alias,
         "senderSequence": request.sender_sequence.map(std::num::NonZeroU64::get),
-    }))
+    });
+    if !request.attachments.is_empty()
+        && let Some(fields) = manifest.as_object_mut()
+    {
+        fields.insert("attachments".into(), serde_json::json!(request.attachments));
+    }
+    digest_of(manifest)
 }

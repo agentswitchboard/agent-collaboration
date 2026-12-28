@@ -138,6 +138,12 @@ impl HandoverRunner {
         )
     }
 
+    /// Half of what this visit has left for recipient lookup, leaving the other half for
+    /// readiness and delivery.
+    fn lookup_deadline(&self, visit_deadline: ClockInstant) -> ClockInstant {
+        lookup_share_deadline(self.clock.monotonic_now(), visit_deadline)
+    }
+
     pub(super) async fn run(mut self, mut report: impl FnMut(HandoverError) + Send) {
         let mut mark = self.first_mark;
         self.recover_writing(&mut report).await;
@@ -330,7 +336,13 @@ impl HandoverRunner {
             expiry.timestamp_millis().min(end.unix_millis()),
         ));
         let visit_deadline = self.probe_deadline(end, latest, pass.waiting);
-        let lookup = directory.query_until(&target.session_id, self.clock.as_ref(), visit_deadline);
+        let lookup_deadline = self.lookup_deadline(visit_deadline);
+        let lookup = directory.query_until_or_known(
+            &target.session_id,
+            self.clock.as_ref(),
+            lookup_deadline,
+            visit_deadline,
+        );
         let recipient = tokio::select! {
             biased;
             () = wait_for_stop(&mut self.stop) => return Ok(RecipientTurn::Stopped),
@@ -478,6 +490,13 @@ fn share_deadline(
     let left = end.saturating_duration_since(now);
     let share = left / u32::try_from(waiting.max(1)).unwrap_or(u32::MAX);
     now.after(share).min(latest)
+}
+
+/// Half of the remaining visit budget `[now, visit_deadline]` for recipient lookup, leaving the
+/// other half for readiness and delivery.
+fn lookup_share_deadline(now: ClockInstant, visit_deadline: ClockInstant) -> ClockInstant {
+    let left = visit_deadline.saturating_duration_since(now);
+    now.after(left / 2)
 }
 
 /// One of a mark's three passes.

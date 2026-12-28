@@ -179,6 +179,7 @@ pub(crate) async fn check_command(
     history_id: &str,
     event: &NewSessionLogEvent,
     command: &CommandEvent,
+    now: i64,
 ) -> Result<Result<(), SessionLogEventRefusal>, SessionLogStoreError> {
     let session_log_id = session_of_history(connection, history_id).await?;
     let request_id = event.request_id.as_str();
@@ -233,6 +234,18 @@ pub(crate) async fn check_command(
         return Ok(Ok(()));
     }
     if command.opens_record() {
+        if state.is_none()
+            && !crate::session_attachments::claim_files(
+                connection,
+                &session_log_id,
+                request_id,
+                command,
+                now,
+            )
+            .await?
+        {
+            return Ok(Err(SessionLogEventRefusal::NotClaimable));
+        }
         return Ok(match state {
             None => Ok(()),
             Some(_) => Err(SessionLogEventRefusal::RequestOnRecord),
@@ -314,6 +327,14 @@ pub(crate) async fn apply_command_indexes(
     };
     match &event.payload {
         SessionLogEventPayload::Command { command } => {
+            crate::session_attachments::project_command(
+                scope.connection,
+                &session_log_id,
+                request_id,
+                command,
+                at_ms,
+            )
+            .await?;
             apply_command(scope, request_id, command).await
         }
         SessionLogEventPayload::TitleChanged { title } => {

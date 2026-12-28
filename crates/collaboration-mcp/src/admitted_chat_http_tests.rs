@@ -201,7 +201,7 @@ fn session_tools_that_name_their_caller(actor: &SessionRef) -> Vec<(&'static str
 
 /// The tools of the session server in which nobody says who calls. No proof of a session is
 /// missing there; the reads and commands of the clients take credentials of their own.
-const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 26] = [
+const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 30] = [
     "conversation_operation_reconcile",
     "conversation_operation_show",
     "conversation_operation_wait",
@@ -210,6 +210,7 @@ const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 26] = [
     "installation_show",
     "provider_session_inspect",
     "provider_sessions_list",
+    "session_capabilities",
     "session_command_body_range",
     "session_command_stage_append",
     "session_command_stage_begin",
@@ -217,6 +218,7 @@ const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 26] = [
     "session_command_stage_finalize",
     "session_command_status",
     "session_command_submit",
+    "session_files_find",
     "session_inspect",
     "session_read_follow",
     "session_read_inspect",
@@ -226,6 +228,8 @@ const SESSION_TOOLS_WITHOUT_A_CALLER: [&str; 26] = [
     "session_read_search",
     "session_read_waiting_approvals",
     "session_rename",
+    "session_settings_change",
+    "session_start_options",
     "sessions_list",
     "turn_interrupt",
 ];

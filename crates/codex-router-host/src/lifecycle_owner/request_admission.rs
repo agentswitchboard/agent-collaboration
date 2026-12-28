@@ -44,6 +44,7 @@ const fn classify_operator_request(
         | OperatorRequest::StopHost
         | OperatorRequest::SessionWorkspace { .. }
         | OperatorRequest::BindRexSurface { .. }
+        | OperatorRequest::RexPanes
         | OperatorRequest::AdmitSession { .. }
         | OperatorRequest::CheckSessionApproval { .. }
         | OperatorRequest::RequestFullAccess { .. }
@@ -251,6 +252,14 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                     snapshot,
                     work.response,
                 ));
+        }
+        request @ OperatorRequest::RexPanes => {
+            let answer = super::session_admission_work::list_rex_panes(
+                context.rex_binding.as_ref(),
+                request,
+                snapshot,
+            );
+            let _sent = work.response.try_send(OperatorFrame::terminal(answer));
         }
         request @ OperatorRequest::SessionWorkspace { .. } => {
             let Some(admission) = context.interactive_admission else {

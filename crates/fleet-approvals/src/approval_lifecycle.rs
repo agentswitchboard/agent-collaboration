@@ -19,8 +19,6 @@ use crate::{
     StopMarkerCause,
 };
 
-pub const MAX_OUTSTANDING_PER_RUN: usize = 256;
-
 /// Reduces one request within the applying authority's guarded scope.
 pub struct ApprovalLifecycle;
 
@@ -133,12 +131,6 @@ fn apply_raise(
                 ProviderSessionAvailability::NotAvailable => {
                     return reply(state, ApprovalReceipt::Raise(RaiseReply::SessionEnded {}));
                 }
-            }
-            if admission.outstanding >= MAX_OUTSTANDING_PER_RUN {
-                return reply(
-                    state,
-                    ApprovalReceipt::Raise(RaiseReply::TooManyOutstanding {}),
-                );
             }
             if !supported_time(now) {
                 return Err(TransitionError::Domain(

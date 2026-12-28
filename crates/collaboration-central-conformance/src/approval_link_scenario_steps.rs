@@ -1,13 +1,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Assertions for approval link retirement and capacity.
+//! Assertions for approval link retirement.
 
 use super::{
-    ApprovalHolderTarget, ApprovalLinkFixture, DeliverEndingRequest, Raise, RaiseReply, Result,
-    RouterRunId, SqlValue, Statement, StopReceiptEnding, WebSocket, provider_ask, raise, snapshot,
-    text,
+    ApprovalLinkFixture, DeliverEndingRequest, Raise, Result, RouterRunId, SqlValue, Statement,
+    StopReceiptEnding, snapshot, text,
 };
-use workspace_ids::CentralSessionId;
 
 pub(super) async fn run_outstanding(
     fixture: &impl ApprovalLinkFixture,
@@ -130,27 +128,6 @@ pub(super) fn require_retired_requests(
     Ok(())
 }
 
-pub(super) async fn require_joined_capacity_refusal(
-    fixture: &impl ApprovalLinkFixture,
-    socket: &mut WebSocket,
-    target: &ApprovalHolderTarget,
-    provider: &CentralSessionId,
-    ordinal: u16,
-) -> Result<()> {
-    let before = retirement_snapshot(fixture).await?;
-    assert_eq!(
-        raise(
-            socket,
-            &target.organization_id,
-            provider_ask(&target.router_run, provider, ordinal)?
-        )
-        .await?,
-        RaiseReply::TooManyOutstanding {},
-    );
-    assert_eq!(retirement_snapshot(fixture).await?, before);
-    Ok(())
-}
-
 pub(super) async fn retirement_snapshot(
     fixture: &impl ApprovalLinkFixture,
 ) -> Result<Vec<Vec<Vec<SqlValue>>>> {
@@ -163,26 +140,4 @@ pub(super) async fn retirement_snapshot(
         rows.push(fixture.read(Statement { sql, args: vec![] }).await?.rows);
     }
     Ok(rows)
-}
-
-pub(super) async fn require_capacity_refusal(
-    fixture: &impl ApprovalLinkFixture,
-    socket: &mut WebSocket,
-    target: &ApprovalHolderTarget,
-    provider: &CentralSessionId,
-) -> Result<()> {
-    let before = snapshot(fixture).await?;
-    let reply = raise(
-        socket,
-        &target.organization_id,
-        provider_ask(&target.router_run, provider, 256)?,
-    )
-    .await?;
-    if reply != (RaiseReply::TooManyOutstanding {}) {
-        return Err(format!("the 257th Raise returned {reply:?}").into());
-    }
-    if snapshot(fixture).await? != before {
-        return Err("the refused 257th Raise changed stored approval requests".into());
-    }
-    Ok(())
 }

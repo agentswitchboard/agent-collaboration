@@ -5,6 +5,10 @@
       "minimum": 1,
       "type": "integer"
     },
+    "AttachmentId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "CommandAction": {
       "description": "What the command asks the session to do.",
       "oneOf": [
@@ -388,6 +392,23 @@
     "PromptPart": {
       "description": "One part of a prompt, in order.",
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attachmentId": {
+              "$ref": "#/$defs/AttachmentId"
+            },
+            "kind": {
+              "const": "attachment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "attachmentId"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {

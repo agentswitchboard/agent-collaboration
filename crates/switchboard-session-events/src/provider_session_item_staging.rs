@@ -75,7 +75,9 @@ impl StagedSessionLock {
                 return Err(err);
             }
         };
-        let plan = self.history.typed.log_record.plan_batch(steps);
+        let record = &mut self.history.typed.log_record;
+        let mut plan = record.plan_batch(steps);
+        record.defer_tool_refreshes(&mut plan.undo);
         Ok(PlannedCommit {
             facts,
             events: plan.events,
@@ -88,6 +90,61 @@ impl StagedSessionLock {
 /// The allocator needs another place lookup or could not place a typed item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StagingRefused;
+
+impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
+    fn history_replaced(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.lock().await.typed.log_record.replace_history();
+        })
+    }
+
+    fn submit_wait<'a>(
+        &'a self,
+        writer: &'a SessionLogWriter,
+        session: switchboard_session_log::SessionLogSessionInput,
+        wait: switchboard_session_log::NewSessionLogEvent,
+    ) -> crate::session_log_writer::WaitSubmission<'a> {
+        Box::pin(async move {
+            let (receipt, fallback) = {
+                let mut history = self.lock().await;
+                let mut events = Vec::new();
+                let fallback = history
+                    .typed
+                    .log_record
+                    .approval_description(&wait.payload)
+                    .map(|(payload, context, undo)| {
+                        let mut refresh = writer.new_event(payload);
+                        refresh.context = context;
+                        events.push(refresh);
+                        (undo, session.clone(), wait.clone())
+                    });
+                events.push(wait);
+                (
+                    writer.submit_events(session.session_key.clone(), Some(session), events),
+                    fallback,
+                )
+            };
+            let result = match receipt {
+                Ok(receiver) => receiver
+                    .await
+                    .unwrap_or(Err(crate::SessionLogCommitFailure::WriterStopped)),
+                Err(error) => Err(error),
+            };
+            if let (Err(error), Some((undo, session, wait))) = (&result, fallback) {
+                self.lock().await.typed.log_record.undo_approval(undo);
+                // Only a refused savepoint guarantees neither event landed.
+                // Preserve the wait's identity and leave uncertainty to the writer.
+                if matches!(error, crate::SessionLogCommitFailure::Refused(_)) {
+                    return writer
+                        .commit_events(session.session_key.clone(), Some(session), vec![wait])
+                        .await
+                        .map(|_| ());
+                }
+            }
+            result.map(|_| ())
+        })
+    }
+}
 
 impl ProviderSessionEventHub {
     async fn owned_history(&self, session: &SessionRef) -> OwnedMutexGuard<SessionHistory> {
@@ -109,6 +166,7 @@ impl ProviderSessionEventHub {
         key: &SessionLogKey,
     ) -> Result<StagedSessionLock, StagingRefused> {
         let mut history = self.owned_history(session).await;
+        writer.register_tool_waits(key, OwnedMutexGuard::mutex(&history).clone());
         if history.typed.needs_place_floor() {
             let next_place = writer.next_item_place(key).await.map_err(|error| {
                 tracing::warn!(
@@ -211,7 +269,7 @@ fn stage_facts(
                 staged_facts.push(HubPublicationFact::ReplayedEvent(event));
             }
             HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
-                history.typed.reset_allocator(true, None, false);
+                steps.extend(history.typed.reset_allocator_impl(true, None, false));
                 staged_facts.push(fact);
             }
             HubPublicationFact::PreviousTurnEnded { .. }

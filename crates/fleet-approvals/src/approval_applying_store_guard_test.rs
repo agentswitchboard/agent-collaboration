@@ -109,7 +109,6 @@ fn owed_timeout(key: &ApprovalRequestKey) -> ApprovalState {
             routing: ApprovalRouting::Owner,
             admission: RaiseAdmission {
                 provider_session: ProviderSessionAvailability::Live,
-                outstanding: 0,
             },
         },
         0,

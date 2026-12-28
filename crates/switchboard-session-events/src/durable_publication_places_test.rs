@@ -443,3 +443,183 @@ async fn wait_for_settings_observes_a_setting_batch_queued_behind_an_item_save()
         "already-applied settings return immediately"
     );
 }
+
+fn pending_tool(command: &str) -> HubPublicationFact {
+    use session_event_model::DraftItemBody;
+    use switchboard_session_payloads::{AssistantBody, ToolAction, ToolState};
+    let DraftItemBody::Assistant(AssistantBody::ToolCall { mut call }) = super::tool_output("")
+    else {
+        panic!("tool")
+    };
+    call.state = ToolState::Pending;
+    call.action = ToolAction::Shell {
+        command: BoundedText::whole(command),
+        folder: None,
+    };
+    drafted(
+        &named(ItemFamily::ToolCall, "agent-call"),
+        DraftItemBody::Assistant(AssistantBody::ToolCall { call }),
+    )
+}
+
+async fn open_tool_wait(
+    fixture: &super::ClosureFixture,
+) -> switchboard_session_log::SessionLogEventId {
+    fixture
+        .writer
+        .force_wait_open(
+            crate::session_log_input(&fixture.session),
+            crate::ApprovalWaitRecord {
+                private_ref: "wait".into(),
+                turn_id: Some("turn-1".parse().expect("turn")),
+                item_id: Some("agent-call".parse().expect("agent id")),
+            },
+            "run".into(),
+        )
+        .await
+        .expect("approval wait")
+}
+
+#[tokio::test]
+async fn a_tool_wait_never_reopens_a_tool_after_replacement_or_replay() {
+    use std::sync::atomic::Ordering;
+    use switchboard_session_log::SessionLogEventPayload as Saved;
+    enum Reset {
+        Continuing,
+        Replay,
+        Unload,
+        Replace,
+    }
+    for reset in [
+        Reset::Continuing,
+        Reset::Replay,
+        Reset::Unload,
+        Reset::Replace,
+    ] {
+        let fixture = super::ClosureFixture::new(972).await;
+        fixture.rebase_and_start("turn-1").await;
+        fixture
+            .commit_applied(3, vec![pending_tool("p"), pending_tool("pwd")])
+            .await;
+        let first = fixture.read_events().await;
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first[1].record.payload, Saved::ItemOpened { .. }));
+        match reset {
+            Reset::Continuing => {
+                assert_eq!(
+                    fixture
+                        .publisher
+                        .publish_rebase(fixture.stamp(4), super::running_baseline("turn-1"))
+                        .await,
+                    DurablePublicationOutcome::Shown
+                );
+            }
+            Reset::Replay => {
+                fixture
+                    .commit_applied(4, vec![HubPublicationFact::ReplayBoundary])
+                    .await
+            }
+            Reset::Unload => {
+                fixture
+                    .hub
+                    .publish(
+                        fixture.session.clone(),
+                        session_event_model::SessionEvent::StateChanged {
+                            state: session_event_model::SessionState::Unloaded,
+                        },
+                    )
+                    .await
+                    .expect("direct hub unload");
+            }
+            Reset::Replace => {
+                fixture
+                    .writer
+                    .replace_history(&fixture.key, false)
+                    .await
+                    .expect("replace");
+            }
+        }
+        let before = fixture.group_begun_count.load(Ordering::SeqCst);
+        let wait = open_tool_wait(&fixture).await;
+        let events = fixture.read_events().await;
+        assert_eq!(
+            fixture.group_begun_count.load(Ordering::SeqCst) - before,
+            1,
+            "no stale refresh was submitted"
+        );
+        let saved = events.last().expect("wait");
+        assert_eq!(saved.event_id, wait);
+        assert!(
+            matches!(&saved.record.payload, Saved::ApprovalWaitOpened {private_ref,..} if private_ref=="wait")
+        );
+        match reset {
+            Reset::Continuing => {
+                assert_eq!(events.len(), 4);
+                assert!(
+                    matches!(&events[2].record.payload,Saved::ItemOpened{item} if item.id == first[1].record.payload.item().expect("tool").id)
+                );
+            }
+            Reset::Replay | Reset::Unload => assert_eq!(events.len(), 3),
+            Reset::Replace => {
+                assert_ne!(saved.history_id, first[1].history_id);
+                assert_eq!(events.len(), 1);
+                assert_eq!(saved.event_number, 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_approval_queued_behind_a_refused_opening_survives_without_a_phantom_tool() {
+    use super::super::closure::{ClosureFixture, wait_gate};
+    use switchboard_session_log::SessionLogEventPayload as Saved;
+    for already_open in [false, true] {
+        let fixture = ClosureFixture::with_isolated_writer(973).await;
+        fixture.rebase_and_start("turn-1").await;
+        let mut facts = Vec::new();
+        if already_open {
+            fixture.commit_applied(3, vec![pending_tool("p")]).await;
+        } else {
+            facts.push(pending_tool("p"));
+        }
+        let before = fixture.read_events().await;
+        facts.push(pending_tool("pwd"));
+        facts.push(super::finished("never-started"));
+        let (entered, release) = fixture.arm_group_begun();
+        // The invalid turn end rolls back the tool in the same member savepoint.
+        let batch = tokio::spawn(fixture.publisher.publish_commit(
+            fixture.stamp(if already_open { 4 } else { 3 }),
+            facts,
+            0,
+        ));
+        wait_gate(entered).await;
+        let wait = open_tool_wait(&fixture);
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("wait completed before writer release"),
+            () = std::future::ready(()) => {}
+        }
+        let queued = fixture.writer.queued_requests_for_test();
+        release.send(()).expect("release writer");
+        assert_eq!(
+            queued, 1,
+            "wait was enqueued while the owner still awaited confirmation"
+        );
+        assert_eq!(
+            batch.await.expect("batch"),
+            DurablePublicationOutcome::NotShown
+        );
+        let wait_id = wait.await;
+        let events = fixture.read_events().await;
+        let (wait, prefix) = events.split_last().expect("wait");
+        assert_eq!(
+            prefix, before,
+            "failed batch must leave no description behind"
+        );
+        assert_eq!(wait.event_id, wait_id);
+        assert!(
+            matches!(&wait.record.payload,Saved::ApprovalWaitOpened{private_ref,..} if private_ref=="wait")
+        );
+    }
+}

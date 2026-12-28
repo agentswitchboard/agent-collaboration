@@ -209,6 +209,17 @@ pub(crate) fn composer_parts(parts: &[AdmittedPart]) -> Vec<PulledBackPart> {
     parts
         .iter()
         .map(|part| match part {
+            AdmittedPart::Attachment {
+                attachment_id,
+                media_type,
+                name,
+                bytes,
+            } => PulledBackPart::Attachment {
+                attachment_id: attachment_id.clone(),
+                media_type: media_type.clone(),
+                name: name.clone(),
+                bytes: *bytes,
+            },
             AdmittedPart::Text { text } => PulledBackPart::Text { text: text.clone() },
             AdmittedPart::ByReference { preview, body_ref } => PulledBackPart::ByReference {
                 preview: preview.clone(),

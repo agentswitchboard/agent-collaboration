@@ -94,17 +94,18 @@ impl ApprovalHistory {
         else {
             return false;
         };
-        entry.insert(now + Duration::from_secs(900));
+        entry.insert(now + Duration::from_secs(3600));
         true
     }
     pub(super) fn observe(&mut self, id: ApprovalRequestId) {
         self.pending_approvals.remove(&id);
         self.observed_approvals.insert(id);
     }
-    pub(super) fn record_delivery(&mut self, now: ClockInstant) {
+    /// A left-over line was typed for an earlier request, so it may name none that waits now.
+    pub(super) fn record_delivery(&mut self, now: ClockInstant, left_over: bool) {
         self.pending_approvals.retain(|_, expires| *expires > now);
         assert!(
-            !self.pending_approvals.is_empty(),
+            left_over || !self.pending_approvals.is_empty(),
             "approval nudge without an unobserved, unnudged request"
         );
         for id in std::mem::take(&mut self.pending_approvals).into_keys() {
@@ -120,6 +121,9 @@ pub(super) struct CampaignReach {
     cooldown_suppressed: AtomicUsize,
     combined: AtomicUsize,
     invalidated_and_rebound: AtomicUsize,
+    left_over_line: AtomicUsize,
+    binding_kept: AtomicUsize,
+    binding_kept_when_asked: AtomicUsize,
 }
 impl CampaignReach {
     pub(super) fn focused(&self) {
@@ -134,11 +138,26 @@ impl CampaignReach {
     pub(super) fn rebound(&self) {
         self.invalidated_and_rebound.fetch_add(1, Ordering::Relaxed);
     }
+    pub(super) fn kept_over_restart(&self) {
+        self.binding_kept.fetch_add(1, Ordering::Relaxed);
+    }
+    pub(super) fn kept_when_asked_again(&self) {
+        self.binding_kept_when_asked.fetch_add(1, Ordering::Relaxed);
+    }
+    pub(super) fn left_over(&self) {
+        self.left_over_line.fetch_add(1, Ordering::Relaxed);
+    }
     pub(super) fn assert_exercised(&self) {
         for (rule, counter) in [
             ("focused quiet delivery", &self.focused_quiet),
             ("cooldown suppression", &self.cooldown_suppressed),
             ("combined delivery", &self.combined),
+            ("left-over line submitted", &self.left_over_line),
+            ("binding kept over a Router restart", &self.binding_kept),
+            (
+                "binding kept when the chat asked again",
+                &self.binding_kept_when_asked,
+            ),
             (
                 "restart invalidation and rebind",
                 &self.invalidated_and_rebound,

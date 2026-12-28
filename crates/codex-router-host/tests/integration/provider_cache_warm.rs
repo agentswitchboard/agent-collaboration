@@ -241,8 +241,8 @@ async fn replayed_history_neither_arms_nor_counts() {
 }
 
 /// Oracle: V29 — "a session with settings held or an unknown earlier outcome
-/// gets no warm prompt". One session's effort change is answered without the
-/// change (its settings are held); another's steer is answered with an
+/// gets no warm prompt". One session's effort change is answered without any
+/// options (its settings are held); another's steer is answered with an
 /// outcome nobody knows (its outcome stays unknown). Both ended a real turn,
 /// as did a third whose warm prompt, due in the same clock step, is sent.
 /// Once the held setting is confirmed, that session's next real turn arms its

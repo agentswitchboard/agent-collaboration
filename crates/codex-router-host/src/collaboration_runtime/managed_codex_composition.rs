@@ -120,7 +120,7 @@ impl CodexSessionAccess for CodexAccess {
                 .ensure_bearer_if_registered(&target)
                 .await
                 .map(|_| ())
-                .map_err(|failure| io::Error::other(failure.message()))
+                .map_err(io::Error::other)
         })
     }
 
@@ -133,7 +133,7 @@ impl CodexSessionAccess for CodexAccess {
                 .lifecycle
                 .ensure_bearer_if_registered(&self.target(session_id)?)
                 .await
-                .map_err(|failure| io::Error::other(failure.message()))?;
+                .map_err(io::Error::other)?;
             let Some(token_file) = token_file else {
                 return Ok(None);
             };

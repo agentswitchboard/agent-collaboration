@@ -50,7 +50,7 @@ struct TypedTextDraft {
 /// byte-for-byte as before, and into typed item changes for the hub (M11).
 pub(crate) struct ProviderItemProjection {
     behavior: Arc<dyn crate::ProviderBehavior>,
-    skill_view: session_event_model::SkillView,
+    offers: session_event_model::ProviderOffers,
     compaction_hints: HashMap<String, crate::ProviderCompactionHint>,
     invalid_compaction: bool,
     session_id: String,
@@ -67,6 +67,7 @@ pub(crate) struct ProviderItemProjection {
     /// Names items the agent did not name; unique for this projection's run.
     next_local_handle: u64,
     tool_input: ToolInputReport,
+    last_usage: Option<crate::provider_usage::ReportedUsage>,
 }
 
 impl ProviderItemProjection {
@@ -137,10 +138,14 @@ impl ProviderItemProjection {
                     if let session_event_model::SkillView::Available { errors, .. } = &mut view {
                         errors.extend(row_errors);
                     }
-                    if self.skill_view != view {
+                    let view = session_event_model::ProviderOffers {
+                        skills: view,
+                        offered_commands: facts.offered_commands,
+                    };
+                    if self.offers != view {
                         self.event_sink
-                            .publish_skill_view(&self.session_id, view.clone())?;
-                        self.skill_view = view;
+                            .publish_offers(&self.session_id, view.clone())?;
+                        self.offers = view;
                     }
                 }
                 if let Some(hint) = facts.compaction {
@@ -149,12 +154,14 @@ impl ProviderItemProjection {
             }
             Err(_) if tool_update => self.invalid_compaction = true,
             Err(_) => {
-                let view = session_event_model::SkillView::Unavailable(
-                    session_event_model::SkillSourceError::MalformedMetadata,
+                let view = session_event_model::ProviderOffers::from(
+                    session_event_model::SkillView::Unavailable(
+                        session_event_model::SkillSourceError::MalformedMetadata,
+                    ),
                 );
                 self.event_sink
-                    .publish_skill_view(&self.session_id, view.clone())?;
-                self.skill_view = view;
+                    .publish_offers(&self.session_id, view.clone())?;
+                self.offers = view;
             }
         }
         Ok(())
@@ -173,12 +180,14 @@ impl ProviderItemProjection {
                         .get("availableCommands")
                         .and_then(serde_json::Value::as_array)
                     else {
-                        let view = session_event_model::SkillView::Unavailable(
-                            session_event_model::SkillSourceError::MalformedMetadata,
+                        let view = session_event_model::ProviderOffers::from(
+                            session_event_model::SkillView::Unavailable(
+                                session_event_model::SkillSourceError::MalformedMetadata,
+                            ),
                         );
                         self.event_sink
-                            .publish_skill_view(&self.session_id, view.clone())?;
-                        self.skill_view = view;
+                            .publish_offers(&self.session_id, view.clone())?;
+                        self.offers = view;
                         return Ok(());
                     };
                     rows.iter().filter_map(|raw_row| {
@@ -242,7 +251,7 @@ impl ProviderItemProjection {
     ) -> Self {
         Self {
             behavior,
-            skill_view: session_event_model::SkillView::Unknown,
+            offers: session_event_model::SkillView::Unknown.into(),
             compaction_hints: HashMap::new(),
             invalid_compaction: false,
             session_id,
@@ -256,6 +265,7 @@ impl ProviderItemProjection {
             plan_correlation: None,
             next_local_handle: 0,
             tool_input: ToolInputReport::from_debug_control(),
+            last_usage: None,
         }
     }
 
@@ -355,10 +365,10 @@ impl ProviderItemProjection {
                 SessionItemKind::SessionInfo,
                 serde_json::to_string(info).unwrap_or_default(),
             ),
-            SessionUpdate::UsageUpdate(usage) => self.emit_once(
-                SessionItemKind::Usage,
-                serde_json::to_string(usage).unwrap_or_default(),
-            ),
+            SessionUpdate::UsageUpdate(usage) => {
+                let text = serde_json::to_string(usage).unwrap_or_default();
+                self.emit_usage(&text, &text)
+            }
             SessionUpdate::AvailableCommandsUpdate(commands) => self.emit_once(
                 SessionItemKind::Notice,
                 serde_json::to_string(commands).unwrap_or_default(),
@@ -686,6 +696,51 @@ impl ProviderItemProjection {
         )
     }
 
+    pub(crate) fn observe_usage(
+        &mut self,
+        params: &serde_json::Value,
+    ) -> Result<(), ItemProjectionError> {
+        let text = crate::provider_usage::usage_text(params);
+        // Preserve the existing flat payload used by the account health observer.
+        // Only the original decimal spelling feeds the session log.
+        let flat = serde_json::from_value::<SessionUpdate>(params["update"].clone())
+            .ok()
+            .and_then(|update| match update {
+                SessionUpdate::UsageUpdate(usage) => serde_json::to_string(&usage).ok(),
+                _ => None,
+            });
+        self.emit_usage(&text, flat.as_deref().unwrap_or(&text))
+    }
+
+    fn emit_usage(&mut self, text: &str, flat: &str) -> Result<(), ItemProjectionError> {
+        self.finish_text()?;
+        if text.len() > MAX_PROMPT_OUTPUT_BYTES {
+            return Err(ItemProjectionError::OutputLimit);
+        }
+        let usage = crate::provider_usage::ReportedUsage::parse(text);
+        let item = SessionItem {
+            item_id: uuid::Uuid::now_v7().to_string(),
+            kind: SessionItemKind::Usage,
+            text: Some(flat.to_owned()),
+        };
+        self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
+        self.emit(SessionEvent::ItemCompleted {
+            item_id: item.item_id,
+        })?;
+        // Identical readings can still carry new account metadata on the flat stream.
+        if self.last_usage.as_ref() == Some(&usage) {
+            return Ok(());
+        }
+        for body in usage.bodies() {
+            self.emit_typed_once(
+                ItemFamily::SessionNote,
+                session_event_model::DraftItemBody::Session(body),
+            )?;
+        }
+        self.last_usage = Some(usage);
+        Ok(())
+    }
+
     fn emit_once(
         &mut self,
         kind: SessionItemKind,
@@ -700,7 +755,6 @@ impl ProviderItemProjection {
                 SessionNoteKind::SettingChange
             }
             SessionItemKind::SessionInfo => SessionNoteKind::Other("sessionInfo"),
-            SessionItemKind::Usage => SessionNoteKind::Other("usage"),
             _ => SessionNoteKind::Notice,
         };
         let body = session_body(note, text.clone());

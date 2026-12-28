@@ -172,7 +172,7 @@ async fn a_delivery_planned_from_another_delivery_state_changes_no_row() {
     fixture.clock.set_millis(HOUR);
     let (ending, _) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     let [offer] = ending.unwrap().ending_offers.try_into().unwrap();
