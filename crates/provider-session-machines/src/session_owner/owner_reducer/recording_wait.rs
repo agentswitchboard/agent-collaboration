@@ -6,7 +6,7 @@ use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_cell_machine::SessionCellEvent;
 use crate::session_owner::{
     AuthorizationStatus, AuthorizedWork, DispatchAuthorization, EffectOutcome, InputWait,
-    OwnerEffect, OwnerInput, RecordingWait, TurnMembership,
+    OwnerEffect, OwnerInput, RecordingWait, TurnMembership, UndoProgress,
 };
 use crate::session_turn_machine::SessionTurn;
 
@@ -54,7 +54,8 @@ impl OwnerTransition {
     }
 
     /// The store answered an undo. One that failed, or whose outcome is unknown, leaves a prompt
-    /// that goes back to its place where it is: the undo is sent again at its deadline.
+    /// that goes back to its place where it is, and the undo is sent again when its time is over.
+    /// Never are two on their way: the answer to the second would be taken for a later one.
     pub(super) fn undo_answered(
         &mut self,
         input: &OwnerInput,
@@ -64,7 +65,13 @@ impl OwnerTransition {
             return self.dispatch_unmarked(input, outcome);
         };
         if outcome != EffectOutcome::Applied {
-            return Ok(());
+            return match self.undo_progress(sequence)? {
+                UndoProgress::Overdue => self.undo_again(sequence),
+                progress @ (UndoProgress::Asked | UndoProgress::Refused) => {
+                    *progress = UndoProgress::Refused;
+                    Ok(())
+                }
+            };
         }
         self.cell_move(SessionCellEvent::UnmarkCommitted { sequence })?;
         let pending = self
@@ -77,11 +84,29 @@ impl OwnerTransition {
         self.drive_prompt_line()
     }
 
-    /// Undoing a mark twice is the same as once, and the store takes them in order.
+    /// Its time is over. The store always answers, so an undo without an answer is waited for.
     pub(super) fn undo_expired(&mut self, input: &OwnerInput) -> OwnerResult {
         let Some(sequence) = self.returning(input) else {
             return self.dispatch_unmarked(input, EffectOutcome::Unknown);
         };
+        match self.undo_progress(sequence)? {
+            UndoProgress::Refused => self.undo_again(sequence),
+            progress @ (UndoProgress::Asked | UndoProgress::Overdue) => {
+                *progress = UndoProgress::Overdue;
+                Ok(())
+            }
+        }
+    }
+
+    fn undo_progress(&mut self, sequence: u64) -> OwnerResult<&mut UndoProgress> {
+        self.next
+            .prompts
+            .get_mut(&sequence)
+            .map(|pending| &mut pending.undo)
+            .ok_or(OwnerRejection::IgnoredLate)
+    }
+
+    fn undo_again(&mut self, sequence: u64) -> OwnerResult {
         let again = self.cell_move(SessionCellEvent::UnmarkFailed { sequence })?;
         self.apply_entry_effects(again)
     }

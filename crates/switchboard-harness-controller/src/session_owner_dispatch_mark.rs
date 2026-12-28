@@ -37,9 +37,14 @@ impl SessionOwnerStorage {
         completions: &OwnerCompletionPort,
     ) -> Result<OwnerEvent, OwnerTaskError> {
         let completion = completions.reserve(address)?;
-        let attempt = uuid::Uuid::now_v7();
-        let cancelled = self.park(&input);
         let clock = self.lane.dispatch_clock();
+        let now = clock.utc_now();
+        let attempt = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            u64::try_from(now.timestamp()).unwrap_or_default(),
+            now.timestamp_subsec_nanos(),
+        ));
+        let cancelled = self.park(&input);
         let ready_input = input.clone();
         self.tasks.spawn(async move {
             let began = clock.monotonic_now();

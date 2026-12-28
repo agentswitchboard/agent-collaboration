@@ -1,4 +1,4 @@
-//! A `session/prompt` while Claude works by itself (T-0244). The session looks busy to the ACP
+//! A `session/prompt` while Claude works by itself. The session looks busy to the ACP
 //! client, but there is no turn of a prompt that could take a steer: the message has to reach
 //! the agent as a prompt, once.
 

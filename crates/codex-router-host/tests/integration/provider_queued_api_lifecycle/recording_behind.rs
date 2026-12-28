@@ -27,6 +27,23 @@ async fn pass_time(host: &LifecycleHost, clock: &ManualClock, step: Duration) {
     clock.advance(step).expect("the injected clock goes on");
 }
 
+/// Lets time pass until `work` is done.
+pub(super) async fn while_time_passes<T>(
+    host: &LifecycleHost,
+    clock: &ManualClock,
+    step: Duration,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = pass_time(host, clock, step) => {}
+        }
+    }
+}
+
 struct Behind {
     host: LifecycleHost,
     clock: Arc<ManualClock>,
@@ -142,16 +159,8 @@ impl Behind {
             .expect("unlock the log");
     }
 
-    /// Lets time pass until `work` is done.
     async fn while_time_passes<T>(&self, step: Duration, work: impl Future<Output = T>) -> T {
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-                biased;
-                done = &mut work => return done,
-                () = pass_time(&self.host, &self.clock, step) => {}
-            }
-        }
+        while_time_passes(&self.host, &self.clock, step, work).await
     }
 }
 
@@ -349,23 +358,38 @@ async fn a_session_held_until_the_next_start_keeps_the_prompt_and_tells_the_call
         )
         .await;
     let shown = host.show(&held).await.expect("the prompt is on record");
-    let cancelled = cancel(&host, &target, &owner, &held).await;
+    // A prompt that names no delivery comes after it, and its caller hears the same.
+    let behind = OperationId::generate();
+    let told_behind = host
+        .prompt(
+            &target,
+            &owner,
+            behind.clone(),
+            "behind",
+            Duration::from_secs(3_600),
+        )
+        .await;
+    let shown_behind = host.show(&behind).await.expect("the prompt is on record");
+    let cancelled = cancel(&host, &target, &owner, &held).await
+        && cancel(&host, &target, &owner, &behind).await;
     let end = host.wait(&held).await;
     let sent = prompt_texts(&receipt);
     let (_root, stopped) = host.stop().await;
 
-    let Ok(ConversationOperationResult::Queued { follow_up, .. }) = told else {
-        panic!("the prompt keeps waiting: {told:?}")
-    };
-    assert!(follow_up.contains("damaged"), "{follow_up}");
-    assert!(
-        matches!(
-            &shown.queue_state,
-            Some(ConversationOperationQueueState::RouterQueued { waiting: Some(waiting) })
-                if waiting.reason.contains("damaged") && waiting.since.is_none()
-        ),
-        "{shown:?}"
-    );
+    for (told, shown) in [(told, shown), (told_behind, shown_behind)] {
+        let Ok(ConversationOperationResult::Queued { follow_up, .. }) = told else {
+            panic!("the prompt keeps waiting: {told:?}")
+        };
+        assert!(follow_up.contains("damaged"), "{follow_up}");
+        assert!(
+            matches!(
+                &shown.queue_state,
+                Some(ConversationOperationQueueState::RouterQueued { waiting: Some(waiting) })
+                    if waiting.reason.contains("damaged") && waiting.since.is_none()
+            ),
+            "{shown:?}"
+        );
+    }
     assert!(cancelled);
     assert_eq!(
         not_sent_reason(&end),

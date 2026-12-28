@@ -504,4 +504,5 @@ pub mod prompt_failure_mapping;
 #[path = "settled_prompt_completion.rs"]
 mod settled_prompt_completion;
 pub(crate) use settled_prompt_completion::retained_profile_prompt;
+#[cfg(any(test, feature = "test-support"))]
 pub use settled_prompt_completion::retained_prompt;

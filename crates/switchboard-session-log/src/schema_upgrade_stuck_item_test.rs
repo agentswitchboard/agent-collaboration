@@ -1,4 +1,4 @@
-//! T-0244: Claude answered by itself after its turn, and a Router up to 0.1.258 opened that item
+//! Claude answered by itself after its turn, and a Router up to 0.1.258 opened that item
 //! and never finished it. Its words lay only in the draft. The first start after the upgrade
 //! finishes it, with its words, at its own place.
 use super::{open_release_store, release_rows};

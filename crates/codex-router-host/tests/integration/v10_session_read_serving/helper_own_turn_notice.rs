@@ -1,4 +1,4 @@
-//! The Advisor's case of 28 December (T-0244): a helper leaves a command in the background, its
+//! The Advisor's case of 28 December: a helper leaves a command in the background, its
 //! turn ends, the command ends, and Claude answers by itself. The answer is saved and shown
 //! like any other, and the Lead hears of it once.
 

@@ -1,4 +1,4 @@
-//! T-0244: a turn the program runs by itself is only shown. Two owners live through the same
+//! A turn the program runs by itself is only shown. Two owners live through the same
 //! history, one of them with own turns; what they ask of the program and of the store is the
 //! same, step by step.
 use super::*;
