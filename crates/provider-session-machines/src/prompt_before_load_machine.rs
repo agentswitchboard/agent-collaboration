@@ -1,8 +1,9 @@
 //! A prompt that waits for its session to be loaded, up to the moment the session's owner has
 //! it, as a pure machine.
 //!
-//! Until it is on record only a close can end it. Then exactly one of three takes it from Waiting: a cancel, a close, or the handover to the owner.
-//! During the handover nobody else can have it, and its answer says where a cancel belongs.
+//! Until it is on record only a close can end it. Then exactly one of three takes it from
+//! Waiting: a cancel, a close, or the handover to the owner. During the handover nobody else can
+//! have it, and its answer says where a cancel belongs.
 
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,

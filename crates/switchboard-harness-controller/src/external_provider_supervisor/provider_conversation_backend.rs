@@ -117,10 +117,13 @@ impl ExternalProviderSupervisor {
             {
                 return Ok(existing);
             }
-            let Some(turn) = backend.free_session_load_turn(&target) else {
-                return backend
-                    .join_running_load(request.operation_id, target, RestoreVia::Load)
-                    .await;
+            let turn = match backend.free_session_load_turn(&target) {
+                Ok(turn) => turn,
+                Err(running) => {
+                    return backend
+                        .join_running_load(running, request.operation_id, target, RestoreVia::Load)
+                        .await;
+                }
             };
             let (lease, claude_load) = backend.fence_load(&target, &request.operation_id).await?;
             let deadline = backend.admission_deadline();

@@ -170,15 +170,11 @@ impl PromptsBeforeLoad {
         operation: &OperationId,
     ) -> Option<Arc<WaitingPrompt>> {
         loop {
-            let moved = Arc::clone(&self.lines().get(target)?.moved);
-            let changed = moved.notified();
-            {
+            let changed = {
                 let lines = self.lines();
+                let line = lines.get(target)?;
                 let same = || {
-                    let places = lines
-                        .get(target)
-                        .into_iter()
-                        .flat_map(|line| line.places.values());
+                    let places = line.places.values();
                     places.filter(|prompt| &prompt.operation == operation)
                 };
                 if let Some(prompt) = same().find(|prompt| prompt.is_before_owner()) {
@@ -187,7 +183,10 @@ impl PromptsBeforeLoad {
                 if !same().any(|prompt| *prompt.state.borrow() == State::Joined) {
                     return None;
                 }
-            }
+                // Under the same lock as what was read, so the line cannot be emptied, and its
+                // last signal given, between the two.
+                Arc::clone(&line.moved).notified_owned()
+            };
             changed.await;
         }
     }

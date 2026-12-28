@@ -13,25 +13,43 @@ use super::{
 use collaboration_protocol::{ProviderHistoryAvailability, SessionRef};
 use provider_session_machines::session_lifecycle_machine::RestoreVia;
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex as StdMutex, PoisonError, Weak},
+    collections::{HashMap, hash_map::Entry},
+    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
 };
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::watch;
 
 /// How a load ended, for whoever asked for one while it ran.
 pub type SessionLoadEnd = Result<(), PromptSessionLoadFailure>;
 
-/// Held for a whole load, with the confirmation of an account's worker.
-pub struct SessionLoadTurn(OwnedMutexGuard<Option<SessionLoadEnd>>);
+/// Held for a whole load, with the confirmation of an account's worker. It is over when this is
+/// dropped.
+pub struct SessionLoadTurn {
+    turns: SessionLoadTurns,
+    target: SessionRef,
+    end: watch::Sender<Option<SessionLoadEnd>>,
+}
 
 impl SessionLoadTurn {
-    fn begin(mut turn: OwnedMutexGuard<Option<SessionLoadEnd>>) -> Self {
-        *turn = None;
-        Self(turn)
+    pub fn end(self, end: Option<SessionLoadEnd>) {
+        self.end.send_replace(end);
     }
+}
 
-    pub fn end(mut self, end: Option<SessionLoadEnd>) {
-        *self.0 = end;
+impl Drop for SessionLoadTurn {
+    fn drop(&mut self) {
+        // Before its waiters are told, which is when the sender goes: whoever comes from here on
+        // finds no load running.
+        self.turns.running().remove(&self.target);
+    }
+}
+
+/// One load that another one holds. It keeps how exactly that load ends, however late it is asked.
+pub(super) struct RunningLoad(watch::Receiver<Option<SessionLoadEnd>>);
+
+impl RunningLoad {
+    async fn ended(mut self) -> Option<SessionLoadEnd> {
+        while self.0.changed().await.is_ok() {}
+        self.0.borrow().clone()
     }
 }
 
@@ -60,23 +78,42 @@ pub(super) fn end_of(completion: &ProviderOperationCompletion) -> Option<Session
     }
 }
 
-type Turn = Mutex<Option<SessionLoadEnd>>;
-
-#[derive(Default)]
+/// The loads that run, one for a session.
+#[derive(Clone, Default)]
 pub(crate) struct SessionLoadTurns {
-    sessions: StdMutex<HashMap<SessionRef, Weak<Turn>>>,
+    running: Arc<StdMutex<HashMap<SessionRef, watch::Receiver<Option<SessionLoadEnd>>>>>,
 }
 
 impl SessionLoadTurns {
-    fn of(&self, target: &SessionRef) -> Arc<Turn> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(turn) = sessions.get(target).and_then(Weak::upgrade) {
-            return turn;
+    fn running(
+        &self,
+    ) -> MutexGuard<'_, HashMap<SessionRef, watch::Receiver<Option<SessionLoadEnd>>>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The turn, or the load that has it: decided in one step.
+    fn begin(&self, target: &SessionRef) -> Result<SessionLoadTurn, RunningLoad> {
+        match self.running().entry(target.clone()) {
+            Entry::Occupied(running) => Err(RunningLoad(running.get().clone())),
+            Entry::Vacant(free) => {
+                let (end, running) = watch::channel(None);
+                free.insert(running);
+                Ok(SessionLoadTurn {
+                    turns: self.clone(),
+                    target: target.clone(),
+                    end,
+                })
+            }
         }
-        sessions.retain(|_, turn| turn.strong_count() > 0);
-        let turn = Arc::new(Mutex::new(None));
-        sessions.insert(target.clone(), Arc::downgrade(&turn));
-        turn
+    }
+
+    async fn wait_and_begin(&self, target: &SessionRef) -> SessionLoadTurn {
+        loop {
+            match self.begin(target) {
+                Ok(turn) => return turn,
+                Err(running) => drop(running.ended().await),
+            }
+        }
     }
 }
 
@@ -84,18 +121,16 @@ impl ExternalProviderSupervisor {
     /// Waits until no other load of this session runs. For whoever only needs it loaded: a
     /// prompt, a message or a wake.
     pub async fn session_load_turn(&self, target: &SessionRef) -> SessionLoadTurn {
-        SessionLoadTurn::begin(self.inner.session_load_turns.of(target).lock_owned().await)
+        self.inner.session_load_turns.wait_and_begin(target).await
     }
 
-    /// For an explicit load or resume. While another load runs it is `None`, and the caller joins
-    /// that one: [`Self::join_running_load`].
-    pub(super) fn free_session_load_turn(&self, target: &SessionRef) -> Option<SessionLoadTurn> {
-        self.inner
-            .session_load_turns
-            .of(target)
-            .try_lock_owned()
-            .ok()
-            .map(SessionLoadTurn::begin)
+    /// For an explicit load or resume. While another load runs, the caller joins that one:
+    /// [`Self::join_running_load`].
+    pub(super) fn free_session_load_turn(
+        &self,
+        target: &SessionRef,
+    ) -> Result<SessionLoadTurn, RunningLoad> {
+        self.inner.session_load_turns.begin(target)
     }
 
     /// An explicit load or resume that comes while another load of the session runs. It is on
@@ -106,6 +141,7 @@ impl ExternalProviderSupervisor {
     )]
     pub(super) async fn join_running_load(
         &self,
+        running: RunningLoad,
         operation: OperationId,
         target: SessionRef,
         via: RestoreVia,
@@ -140,10 +176,7 @@ impl ExternalProviderSupervisor {
         };
         let backend = self.clone();
         self.spawn_operation(operation.clone(), live, async move {
-            let end = {
-                let turn = backend.inner.session_load_turns.of(&target);
-                turn.lock_owned().await.clone()
-            };
+            let end = running.ended().await;
             match backend.joined_load_end(&operation, &target, via, end).await {
                 Ok(settlement) => ProviderOperationCompletion::Success {
                     settlement,
@@ -207,3 +240,7 @@ impl ExternalProviderSupervisor {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "session_load_turns_test.rs"]
+mod tests;

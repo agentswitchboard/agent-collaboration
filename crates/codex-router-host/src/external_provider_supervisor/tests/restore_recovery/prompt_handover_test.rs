@@ -40,12 +40,16 @@ async fn host_with_loader(
 ) -> Arc<ExternalProviderSupervisor> {
     rig.seed_session().await;
     let host = Arc::new(rig.open_host("restored-in-auto").await);
+    install_loader(&host, ownership);
+    host
+}
+
+fn install_loader(host: &Arc<ExternalProviderSupervisor>, ownership: Arc<NotLiveElsewhere>) {
     crate::prompt_session_loader::SavedSessionPromptLoader::install(
-        &host,
+        host,
         host.services.fixture_store.clone(),
         ownership,
     );
-    host
 }
 
 /// The load has ended and the owner has not been asked yet. A cancel used to be told "not
@@ -303,4 +307,68 @@ async fn a_cancel_beside_two_calls_with_one_id_reaches_the_admitted_one() {
     host.shutdown().await.expect("fixture shutdown");
     let sent = rig.wire_receipt()["prompts"].as_array().map(Vec::len);
     assert_eq!(sent, Some(1), "only the next prompt was sent");
+}
+
+/// The load fails while the call that wants to join it is still being admitted. That call used
+/// to look for the load only after its admission, and was told "load it again".
+#[tokio::test]
+async fn a_load_that_fails_before_the_joining_call_is_admitted_still_gives_its_reason() {
+    let rig = RestoreRig::new();
+    rig.seed_session().await;
+    let ownership = Arc::new(NotLiveElsewhere {
+        held: Some(tokio::sync::Semaphore::new(0)),
+        ..NotLiveElsewhere::default()
+    });
+    let host = Arc::new(
+        rig.open_host_with_adapter(
+            &["restore-session-not-found"],
+            Arc::new(acp_provider_adapters::CursorAcpBehavior),
+        )
+        .await,
+    );
+    install_loader(&host, Arc::clone(&ownership));
+    let (prompt, explicit) = (OperationId::generate(), OperationId::generate());
+    host.prompt(rig.prompt_request(prompt.clone(), "never sent"))
+        .await
+        .expect("the prompt is on record");
+    ownership.entered.notified().await;
+    let (pause, entered, go_on) = admission_pause();
+    *host
+        .controller
+        .test_state()
+        .admission_test_pause
+        .lock()
+        .unwrap() = Some(pause);
+    let joining = tokio::spawn({
+        let (host, request) = (Arc::clone(&host), rig.load_request(explicit.clone()));
+        async move { host.load(request).await }
+    });
+    entered.await.expect("the call is being admitted");
+
+    ownership
+        .held
+        .as_ref()
+        .expect("held")
+        .add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    let of_the_load = host
+        .wait(wait_request(prompt))
+        .await
+        .expect_err("the program does not know the session");
+    go_on.send(()).expect("the admission goes on");
+    joining.await.expect("call").expect("it is on record");
+    let of_the_join = host
+        .wait(wait_request(explicit))
+        .await
+        .expect_err("the load that it joined failed");
+
+    assert_eq!(
+        of_the_load.kind,
+        ConversationOperationFailureKind::ProviderSessionNotFound
+    );
+    assert_eq!(of_the_join.kind, of_the_load.kind);
+    assert_eq!(of_the_join.message, of_the_load.message);
+    assert_eq!(of_the_join.effect, ProviderOperationEffect::None);
+    host.shutdown().await.expect("fixture shutdown");
+    let restores = rig.wire_receipt()["restores"].as_array().map(Vec::len);
+    assert_eq!(restores, Some(1), "one load");
 }
