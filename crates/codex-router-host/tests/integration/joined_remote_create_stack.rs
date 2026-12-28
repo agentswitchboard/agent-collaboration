@@ -26,6 +26,8 @@ mod interactive_admission_cli_case;
 mod interactive_admission_guard_cases;
 #[path = "joined_remote_create_stack/interactive_admission_recovery_case.rs"]
 mod interactive_admission_recovery_case;
+#[path = "joined_remote_create_stack/ordinary_session_cases.rs"]
+mod ordinary_session_cases;
 #[path = "joined_remote_create_stack/parent_approval_cases.rs"]
 mod parent_approval_cases;
 #[path = "joined_remote_create_stack/parent_approval_cli_case.rs"]

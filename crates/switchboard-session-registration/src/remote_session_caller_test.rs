@@ -152,3 +152,242 @@ async fn a_missing_stage_reuploads_exactly_once_and_never_changes_the_prompt() {
         })
     ));
 }
+
+#[tokio::test]
+async fn lost_target_answer_retries_only_the_same_id_and_preserves_pending_at_deadline() {
+    for settles in [true, false] {
+        let (fixture, registrar) = caller().await;
+        let session = parent();
+        let prompt = input("one turn".into());
+        let id = prompt.operation_id.clone();
+        let target = prompt.target.clone();
+        let mut submissions = 0;
+        let result = fixture
+            .drive(
+                registrar.prompt_remote_session(&session, prompt, Duration::from_secs(90)),
+                |call| {
+                    let CentralCall::PromptRemoteSession(request) = call else {
+                        panic!("unexpected call")
+                    };
+                    assert_eq!(request.body.operation_id.as_str(), id.as_str());
+                    assert_eq!(request.body.target_session_id, target.session_id);
+                    submissions += 1;
+                    assert!(submissions <= 3);
+                    let body = if submissions == 3 && settles {
+                        Submission::Settled {
+                            outcome: Outcome::Steered {
+                                turn_approver: None,
+                            },
+                        }
+                    } else {
+                        if submissions == 3 {
+                            fixture.clock.advance(Duration::from_secs(90)).unwrap();
+                        }
+                        Submission::Refused {
+                            reason: Refusal::Unavailable {},
+                        }
+                    };
+                    CentralCallReply::PromptRemoteSession(Envelope {
+                        target: request.target.clone(),
+                        body,
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(submissions, 3);
+        if settles {
+            assert!(
+                matches!(result, RemotePromptResult::RemoteSteered{operation_id,..} if operation_id==id)
+            );
+        } else {
+            assert!(
+                matches!(result,RemotePromptResult::RemotePending{target:pending,operation_id} if pending==target && operation_id==id)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn accepted_prompt_survives_failed_catch_up_until_push_or_original_deadline() {
+    for refusal in [
+        Some(Refusal::MachineOffline {}),
+        Some(Refusal::Unavailable {}),
+        None,
+    ] {
+        for push in [true, false] {
+            let (mut fixture, registrar) = caller().await;
+            let session = parent();
+            let prompt = input("accepted turn".into());
+            let id = prompt.operation_id.clone();
+            let target = prompt.target.clone();
+            let mut turn =
+                pin!(registrar.prompt_remote_session(&session, prompt, Duration::from_secs(90)));
+            let calls = Cell::new(0);
+            let answered = tokio::sync::Notify::new();
+            let reply = |call: &CentralCall| {
+                let CentralCall::PromptRemoteSession(request) = call else {
+                    panic!("unexpected call")
+                };
+                assert_eq!(request.body.operation_id.as_str(), id.as_str());
+                calls.set(calls.get() + 1);
+                assert!(calls.get() <= 2);
+                answered.notify_one();
+                CentralCallReply::PromptRemoteSession(Envelope {
+                    target: request.target.clone(),
+                    body: if calls.get() == 1 {
+                        Submission::Accepted {
+                            operation_id: request.body.operation_id.clone(),
+                        }
+                    } else {
+                        Submission::Refused {
+                            reason: refusal.clone().unwrap(),
+                        }
+                    },
+                })
+            };
+            tokio::select! {biased;
+                ()=answered.notified()=>{},
+                early=fixture.drive(&mut turn,reply)=>panic!("premature {early:?}"),
+            }
+            assert!(
+                poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            fixture.clock.advance(Duration::from_secs(35)).unwrap();
+            fixture.disconnect();
+            fixture.connect();
+            if refusal.is_some() {
+                tokio::select! {biased;
+                    ()=answered.notified()=>{},
+                    early=fixture.drive(&mut turn,reply)=>panic!("premature {early:?}"),
+                }
+            } else {
+                // Queue catch-up on the new lane, then retire it before a write.
+                assert!(
+                    poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                fixture.disconnect();
+            }
+            {
+                let mut pending = pin!(fixture.drive(&mut turn, reply));
+                assert!(
+                    poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+                fixture.clock.advance(Duration::from_secs(54)).unwrap();
+                assert!(
+                    poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+            }
+            assert_eq!(calls.get(), if refusal.is_some() { 2 } else { 1 });
+            if push {
+                let delivered =
+                    registrar
+                        .prompt_waiters
+                        .lock()
+                        .await
+                        .deliver(DeliverRemotePromptOutcome {
+                            target,
+                            operation_id: id.as_str().parse().unwrap(),
+                            outcome: Outcome::Steered {
+                                turn_approver: None,
+                            },
+                        });
+                assert_eq!(delivered, DeliverRemotePromptOutcomeReply::Delivered {});
+                assert!(
+                    matches!(turn.await.unwrap(),RemotePromptResult::RemoteSteered{operation_id,..} if operation_id==id)
+                );
+            } else {
+                fixture.clock.advance(Duration::from_secs(1)).unwrap();
+                assert!(
+                    matches!(turn.await.unwrap(),RemotePromptResult::RemotePending{target:pending,operation_id} if pending==target && operation_id==id)
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn offline_before_any_dispatch_is_still_a_definite_refusal() {
+    let (fixture, registrar) = caller().await;
+    let reply = fixture
+        .drive(
+            registrar.prompt_remote_session(
+                &parent(),
+                input("offline".into()),
+                Duration::from_secs(90),
+            ),
+            |call| {
+                let CentralCall::PromptRemoteSession(request) = call else {
+                    panic!("unexpected call")
+                };
+                CentralCallReply::PromptRemoteSession(Envelope {
+                    target: request.target.clone(),
+                    body: Submission::Refused {
+                        reason: Refusal::MachineOffline {},
+                    },
+                })
+            },
+        )
+        .await;
+    assert!(matches!(
+        reply,
+        Err(Error::PromptRefused {
+            reason: Refusal::MachineOffline {}
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_push_can_settle_while_the_same_id_retry_has_no_answer() {
+    let (fixture, registrar) = caller().await;
+    let session = parent();
+    let prompt = input("answer already pushed".into());
+    let id = prompt.operation_id.clone();
+    let target = prompt.target.clone();
+    let mut turn = pin!(registrar.prompt_remote_session(&session, prompt, Duration::from_secs(90)));
+    let attempted = tokio::sync::Notify::new();
+    tokio::select! {
+        biased;
+        () = attempted.notified() => {},
+        early = fixture.drive(&mut turn, |call| {
+            let CentralCall::PromptRemoteSession(request) = call else {panic!("unexpected call")};
+            assert_eq!(request.body.operation_id.as_str(),id.as_str());
+            attempted.notify_one();
+            CentralCallReply::PromptRemoteSession(Envelope {
+                target: request.target.clone(),
+                body: Submission::Refused { reason: Refusal::Unavailable {} },
+            })
+        }) => panic!("premature {early:?}"),
+    }
+    // Queue the retry without answering it. A push from the original
+    // execution must complete this turn without another tick of the clock.
+    assert!(
+        poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    let delivered = registrar
+        .prompt_waiters
+        .lock()
+        .await
+        .deliver(DeliverRemotePromptOutcome {
+            target,
+            operation_id: id.as_str().parse().unwrap(),
+            outcome: Outcome::Steered {
+                turn_approver: None,
+            },
+        });
+    assert_eq!(delivered, DeliverRemotePromptOutcomeReply::Delivered {});
+    let result = poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx))).await;
+    assert!(
+        matches!(result,Poll::Ready(Ok(RemotePromptResult::RemoteSteered{operation_id,..})) if operation_id==id)
+    );
+}

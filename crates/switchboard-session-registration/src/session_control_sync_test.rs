@@ -359,3 +359,80 @@ async fn single_control_requires_an_authoritative_matching_row_before_reopening(
         }
     }
 }
+
+#[tokio::test]
+async fn mismatched_ending_keeps_its_target_closed_and_does_not_hide_a_valid_sibling() {
+    use crate::registration_fixture::{parent_creator, session_ref};
+    use switchboard_session_store_contracts::{ProviderSessionBinding, StoredSessionKind};
+    let fixture = RegistrationFixture::new().await;
+    let registrar = closed_parent(&fixture).await;
+    let sibling = session_ref("sibling");
+    fixture
+        .record_launch(
+            &registrar,
+            &sibling,
+            parent_creator(),
+            StoredSessionKind::Delegate {
+                parent: PARENT_ID.parse().unwrap(),
+            },
+        )
+        .await;
+    registrar
+        .store
+        .lock()
+        .await
+        .save_provider_registration(
+            &sibling,
+            &fixture.attachment,
+            &ProviderSessionBinding::new(CHILD_ID.parse().unwrap()),
+            registrar.now_ms(),
+        )
+        .await
+        .unwrap();
+    let retired = Cell::new(false);
+    let result = fixture
+        .drive(
+            registrar.sync_session_controls(
+                &fixture.link(),
+                &|target| {
+                    assert_eq!(target, sibling);
+                    assert!(!retired.replace(true));
+                    ready(())
+                },
+                &|_| async { panic!("unexpected close") },
+                &|_| async { panic!("invalid ending reopened") },
+            ),
+            |call| {
+                let CentralCall::EndedSessionsSince(request) = call else {
+                    return empty_closed(call);
+                };
+                let sessions =
+                    [(PARENT_ID, "wrong"), (CHILD_ID, "sibling")].map(|(id, agent)| EndedSession {
+                        central_session_id: id.parse().unwrap(),
+                        agent_session_id: agent.parse().unwrap(),
+                        settlement: SessionSettlement::Ended {
+                            cause: EndedSessionCause::Revoked {},
+                            time: WHEN.to_owned().try_into().unwrap(),
+                        },
+                    });
+                CentralCallReply::EndedSessionsSince(Envelope {
+                    target: request.target.clone(),
+                    body: EndedSessionsPage {
+                        sessions: sessions.into(),
+                        next: None,
+                    },
+                })
+            },
+        )
+        .await;
+    assert_eq!(result, Ok(()));
+    assert!(retired.get());
+    assert_eq!(
+        registrar.require_open_session(&parent()).await,
+        Err(Failure::SessionClosed)
+    );
+    assert_eq!(
+        registrar.require_open_session(&sibling).await,
+        Err(Failure::SessionEnded)
+    );
+}

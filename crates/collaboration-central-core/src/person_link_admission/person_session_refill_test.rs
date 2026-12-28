@@ -16,6 +16,7 @@ struct CountedStore {
     sqlite: SqliteCentral,
     reads: AtomicUsize,
     budget: usize,
+    statements: std::sync::Mutex<Vec<Statement>>,
 }
 
 impl CentralStore for CountedStore {
@@ -23,6 +24,7 @@ impl CentralStore for CountedStore {
         if self.reads.fetch_add(1, Ordering::Relaxed) >= self.budget {
             return Err(StoreFailure::Unavailable);
         }
+        self.statements.lock().unwrap().push(statement.clone());
         self.sqlite.read(statement).await
     }
     async fn run_batch(&self, _: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
@@ -59,6 +61,7 @@ async fn inventory(rows: &[(bool, &str)]) -> CountedStore {
         sqlite: SqliteCentral::from_connection(db),
         reads: AtomicUsize::new(0),
         budget: rows.len() + 1,
+        statements: Default::default(),
     }
 }
 
@@ -250,3 +253,6 @@ fn hegel_person_pages_match_the_readable_subsequence() {
     .run();
     reach.assert_all_reached();
 }
+
+#[path = "person_session_reads_cost_test.rs"]
+mod person_session_reads_cost;

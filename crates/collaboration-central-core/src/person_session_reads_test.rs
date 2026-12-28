@@ -7,12 +7,10 @@ async fn later_person_session_pages_seek_to_the_registration_position() {
     use sqlx::Row;
 
     let mut db = database(&fleet_storage_schema::workspace_migrations::central_migrator()).await;
-    let sql = super::SELECT_READABLE_SESSIONS_AFTER;
+    let sql = super::session_sql(false, true);
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
-        .bind(serde_json::to_string(&[key(20)]).unwrap())
+        .bind(key(20))
         .bind(key(3))
-        .bind("")
-        .bind("")
         .bind("")
         .bind("")
         .bind("2026-12-10T10:00:00.000Z")
@@ -27,7 +25,7 @@ async fn later_person_session_pages_seek_to_the_registration_position() {
         .collect();
     assert!(
         steps.iter().any(|step| {
-            step.starts_with("SEARCH s USING INDEX actor_machine_sessions_by_registered ")
+            step.starts_with("SEARCH s USING INDEX actor_machine_sessions_by_workspace_registered ")
                 && step.contains("registered_at")
                 && step.contains('<')
         }),

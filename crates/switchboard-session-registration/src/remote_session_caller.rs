@@ -243,6 +243,8 @@ impl RemoteTurn<'_> {
     ) -> Result<RemotePromptResult, Error> {
         let mut restaged = false;
         let mut retries = 2;
+        let mut accepted = false;
+        let mut uncertain = false;
         let request = PromptRemoteSession {
             caller_session: self.proof.clone(),
             operation_id: self.id.clone(),
@@ -258,17 +260,40 @@ impl RemoteTurn<'_> {
         };
         self.stage(&link).await?;
         let outcome = loop {
-            let submission = self
-                .registration
-                .calls
-                .call_on::<PromptRemoteSessionRpc>(
+            // An earlier attempt may finish while a retry or catch-up is
+            // in flight. Never leave its verified push behind a lost reply.
+            let submission = tokio::select! {
+                biased;
+                pushed = Self::pushed(waiter), if accepted || uncertain => break pushed?,
+                result = self.registration.calls.call_on::<PromptRemoteSessionRpc>(
                     &link,
                     link.enrollment().organization_id.clone(),
                     request.clone(),
                     self.call_deadline(),
-                )
-                .await;
+                ) => result,
+            };
+            // Central maps a lost target reply to Unavailable. Neither hop can
+            // establish non-delivery once an earlier attempt may have run.
             match submission {
+                Call::Answered(Submission::Refused {
+                    reason: Refusal::Unavailable {},
+                })
+                | Call::AnswerLost(_) => {
+                    uncertain = true;
+                    if !accepted
+                        && retries > 0
+                        && self.registration.registered_link().as_ref().ok() == Some(&link)
+                    {
+                        retries -= 1;
+                        continue;
+                    }
+                }
+                Call::Answered(Submission::Refused {
+                    reason: Refusal::MachineOffline {},
+                })
+                | Call::NotReached(_)
+                | Call::RefusedByLink(_)
+                    if accepted || uncertain => {}
                 Call::Answered(Submission::Settled { outcome }) => break outcome,
                 Call::Answered(Submission::Refused {
                     reason: Refusal::StagedPromptMissing {},
@@ -285,32 +310,37 @@ impl RemoteTurn<'_> {
                 {
                     return Err(Error::InvalidReply);
                 }
-                Call::Answered(Submission::Accepted { .. }) => {}
-                Call::AnswerLost(_)
-                    if retries > 0
-                        && self.registration.registered_link().as_ref().ok() == Some(&link) =>
-                {
-                    retries -= 1;
-                    continue;
-                }
-                Call::AnswerLost(_) => {}
+                Call::Answered(Submission::Accepted { .. }) => accepted = true,
                 Call::RefusedByCentral(_) => return Err(Error::AuthenticationRequired),
                 Call::RefusedByLink(_) | Call::NotReached(_) => return Err(Error::Unavailable),
             }
+            // prompt_remote_session bounds this wait and every submission with
+            // the same absolute deadline, preserving the ID in RemotePending.
             tokio::select! {
                 biased;
-                changed=waiter.changed()=>{
-                    changed.map_err(|_|Error::OutcomeUnknown)?;
-                    break waiter.borrow_and_update().clone().ok_or(Error::InvalidReply)?;
-                }
-                replacement=self.registration.calls.next_registered_link(Some(&link))=>{
-                    let new=replacement.and_then(Result::ok).ok_or(Error::Unavailable)?;
-                    if new.enrollment()!=link.enrollment(){return Err(Error::AuthenticationRequired);}
-                    link=new;
+                pushed = Self::pushed(waiter) => break pushed?,
+                replacement = self.registration.calls.next_registered_link(Some(&link)) => {
+                    let new = replacement.and_then(Result::ok).ok_or(Error::Unavailable)?;
+                    if new.enrollment() != link.enrollment() {
+                        return Err(Error::AuthenticationRequired);
+                    }
+                    // One catch-up per replacement link, even if its answer is lost.
+                    retries = 0;
+                    link = new;
                 }
             }
         };
         self.finish(&link, outcome).await
+    }
+
+    async fn pushed(
+        waiter: &mut tokio::sync::watch::Receiver<Option<Outcome>>,
+    ) -> Result<Outcome, Error> {
+        waiter.changed().await.map_err(|_| Error::OutcomeUnknown)?;
+        waiter
+            .borrow_and_update()
+            .clone()
+            .ok_or(Error::InvalidReply)
     }
 
     async fn finish(

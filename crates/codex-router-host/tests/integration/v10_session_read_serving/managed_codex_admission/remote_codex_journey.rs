@@ -29,7 +29,7 @@ async fn another_turn(
     caller: &SessionRef,
     address: &Address,
     operation: &str,
-) {
+) -> RemotePromptInput {
     let prompt = RemotePromptInput {
         operation_id: operation.to_owned().try_into().expect("turn operation ID"),
         target: address.clone(),
@@ -44,6 +44,7 @@ async fn another_turn(
             .expect("prompt on the resumed target");
         assert_reply(reply, address);
     }
+    prompt
 }
 
 #[tokio::test]
@@ -145,7 +146,7 @@ async fn remote_codex_create_prompt_list_reopen_and_restart_share_one_address() 
                 .is_some()
         );
     }
-    another_turn(
+    let before_restart = another_turn(
         &client,
         &caller,
         &address,
@@ -154,6 +155,13 @@ async fn remote_codex_create_prompt_list_reopen_and_restart_share_one_address() 
     .await;
     target.shutdown().await.expect("first Host shutdown");
     let restarted = stack.start_host().await;
+    let repeated = client
+        .prompt_on_machine(&before_restart, &caller, CALL_BUDGET)
+        .await;
+    assert!(
+        matches!(&repeated,Err(collaboration_client::ClientError::Rejected{data:Some(data),..}) if data.get("reason").and_then(serde_json::Value::as_str)==Some("hostRestarted")),
+        "durable repeat: {repeated:?}"
+    );
     another_turn(
         &client,
         &caller,

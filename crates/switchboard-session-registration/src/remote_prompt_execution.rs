@@ -63,7 +63,7 @@ impl RemoteSessionRuntime {
                 && record.effect == Effect::Applied
             {
                 RemotePromptOutcome::OutputUnavailable {
-                    reason: RemoteOutputUnavailable::NotRetained,
+                    reason: RemoteOutputUnavailable::HostRestarted,
                 }
             } else {
                 RemotePromptOutcome::OutcomeUnknown {}
@@ -169,7 +169,7 @@ impl RemoteSessionRuntime {
         let operation_id = request.operation_id.clone();
         let runtime = self.clone();
         let registrar = registrar.clone();
-        let enrollment = link.enrollment().clone();
+        let admitted_link = link.clone();
         self.tasks.spawn(async move {
             let work = async {
                 let answer = match execution {
@@ -207,40 +207,12 @@ impl RemoteSessionRuntime {
                     caller_central_session_id: request.caller_central_session_id,
                     outcome,
                 };
-                for _ in 0..=3 {
-                    let Ok(current) = registrar.registered_link() else {
-                        break;
-                    };
-                    if current.enrollment() != &enrollment {
-                        break;
-                    }
-                    match registrar
-                        .calls
-                        .call_on::<ReportRemotePromptOutcomeRpc>(
-                            &current,
-                            enrollment.organization_id.clone(),
-                            report.clone(),
-                            registrar.clock.monotonic_now().after(CALL_BUDGET),
-                        )
+                if report_outcome(&registrar, &admitted_link, &report).await && complete {
+                    runtime
+                        .prompts
+                        .lock()
                         .await
-                    {
-                        CentralWorkOutcome::Answered(
-                            ReportRemotePromptOutcomeReply::Delivered {},
-                        ) => {
-                            if complete {
-                                runtime
-                                    .prompts
-                                    .lock()
-                                    .await
-                                    .delivered(&request.operation_id);
-                            }
-                            break;
-                        }
-                        CentralWorkOutcome::AnswerLost(_) | CentralWorkOutcome::NotReached(_) => {
-                            continue;
-                        }
-                        _ => break,
-                    }
+                        .delivered(&request.operation_id);
                 }
             };
             tokio::select! {()=runtime.shutdown.cancelled()=>{},()=work=>{}}
@@ -370,6 +342,65 @@ impl RemoteSessionRuntime {
     }
 }
 
+// The enclosing task cancels both the call and the reconnect wait on shutdown.
+async fn report_outcome(
+    registrar: &ProviderSessionRegistration,
+    admitted: &RegisteredWorkLink,
+    report: &ReportRemotePromptOutcome,
+) -> bool {
+    // A long turn can outlive its original connection. Start the retry
+    // budget on the link available at settlement, within the same enrollment.
+    let first = registrar
+        .registered_link()
+        .unwrap_or_else(|_| admitted.clone());
+    if first.enrollment() != admitted.enrollment() {
+        return false;
+    }
+    let mut link = first.clone();
+    let mut retries = 3;
+    loop {
+        if registrar.registered_link().as_ref().ok() == Some(&link) {
+            match registrar
+                .calls
+                .call_on::<ReportRemotePromptOutcomeRpc>(
+                    &link,
+                    link.enrollment().organization_id.clone(),
+                    report.clone(),
+                    registrar.clock.monotonic_now().after(CALL_BUDGET),
+                )
+                .await
+            {
+                CentralWorkOutcome::Answered(ReportRemotePromptOutcomeReply::Delivered {}) => {
+                    return true;
+                }
+                CentralWorkOutcome::AnswerLost(_) | CentralWorkOutcome::NotReached(_)
+                    if retries > 0 =>
+                {
+                    retries -= 1;
+                    continue;
+                }
+                CentralWorkOutcome::AnswerLost(_)
+                | CentralWorkOutcome::NotReached(_)
+                | CentralWorkOutcome::RefusedByLink(_) => {}
+                CentralWorkOutcome::Answered(_) | CentralWorkOutcome::RefusedByCentral(_) => {
+                    return false;
+                }
+            }
+        }
+        if link != first {
+            return false;
+        }
+        let Some(Ok(next)) = registrar.calls.next_registered_link(Some(&first)).await else {
+            return false;
+        };
+        if next.enrollment() != admitted.enrollment() {
+            return false;
+        }
+        link = next;
+        retries = 0;
+    }
+}
+
 fn provider_failure(failure: ConversationOperationFailure) -> Answer {
     let message = String::from(failure.message);
     if message.starts_with("provider prompt output exceeded the retained output limit") {
@@ -378,3 +409,7 @@ fn provider_failure(failure: ConversationOperationFailure) -> Answer {
         Answer::Failed(message)
     }
 }
+
+#[cfg(test)]
+#[path = "remote_prompt_execution_test.rs"]
+mod tests;

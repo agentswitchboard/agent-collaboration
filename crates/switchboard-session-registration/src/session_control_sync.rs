@@ -131,12 +131,20 @@ impl ProviderSessionRegistration {
                 return Err(Failure::OutcomeUnknown);
             }
             for session in page.sessions {
+                if self.registered_link().as_ref().ok() != Some(link) {
+                    return Err(Failure::Unavailable);
+                }
                 if let Some(walk) = &mut pending
                     && let Some(target) = walk.targets.remove(&session.central_session_id)
                     && !candidates.contains_key(&session.central_session_id)
                 {
-                    self.apply_interactive_ending(link, walk, &target, session)
-                        .await?;
+                    if let Err(error) = self
+                        .apply_interactive_ending(link, walk, &target, session)
+                        .await
+                    {
+                        tracing::warn!(%error, "skipped an interactive ending that could not be mirrored");
+                        continue;
+                    }
                     close_local(target).await;
                     continue;
                 }
@@ -145,12 +153,16 @@ impl ProviderSessionRegistration {
                     continue;
                 };
                 if session.agent_session_id.as_str() != String::from(target.session_id.clone()) {
-                    return Err(Failure::OutcomeUnknown);
+                    tracing::warn!(id = %session.central_session_id, "skipped ending for a mismatched agent session");
+                    continue;
                 }
+                let Ok(settlement) = crate::calls::stored_settlement(session.settlement) else {
+                    tracing::warn!(id = %session.central_session_id, "skipped invalid session settlement");
+                    continue;
+                };
                 let ending = ProviderSessionEnding::Settled {
                     central_session_id: session.central_session_id.clone(),
-                    settlement: crate::calls::stored_settlement(session.settlement)
-                        .map_err(|_| Failure::OutcomeUnknown)?,
+                    settlement,
                 };
                 // Keep a competing reopen out of the gap between the two store writes.
                 let lease = self.session_controls.explicit(&target).await;
@@ -164,14 +176,17 @@ impl ProviderSessionRegistration {
                     .lock()
                     .await
                     .settle_provider_registration(&target, &attachment, &ending, self.now_ms())
-                    .await
-                    .map_err(|_| Failure::Unavailable)?;
+                    .await;
                 drop(lease);
-                if !settled {
-                    return Err(Failure::OutcomeUnknown);
+                if !matches!(settled, Ok(true)) {
+                    tracing::warn!(id = %session.central_session_id, "skipped a provider ending that could not be mirrored");
+                    continue;
                 }
                 self.forget_registration(&target);
                 close_local(target).await;
+            }
+            if self.registered_link().as_ref().ok() != Some(link) {
+                return Err(Failure::Unavailable);
             }
             let Some(next) = page.next else {
                 if let Some(pending) = pending {
