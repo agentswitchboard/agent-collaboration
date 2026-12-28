@@ -43,6 +43,7 @@ import {
   buildReport,
   renderAddresses,
   renderPreviewReport,
+  reportedState,
   reportSucceeded,
   walkNotRun,
   writeReport,
@@ -83,6 +84,7 @@ const USAGE = `usage: node verification/preview/preview.ts COMMAND [options]
   run       the options of up and check, without --state-dir; [--keep-up]
   init-central --root DIR --switchboard-dir PATH [--router-dir PATH] [--reuse-built] [--wait]
   up/run    [--central-root DIR] [--claude-proxy-port PORT --claude-token-file PATH]
+            [--codex-proxy-port PORT --codex-token-file PATH]
             [--antigravity-profile-home PATH]
   init-root --root DIR [--router-dir PATH]
 
@@ -119,6 +121,8 @@ const optionTypes = {
   root: text,
   wait: flag,
   "central-root": text,
+  "codex-proxy-port": text,
+  "codex-token-file": text,
   "claude-proxy-port": text,
   "claude-token-file": text,
   "antigravity-profile-home": text,
@@ -255,7 +259,7 @@ async function up(options: Options, requested: string): Promise<ReadyState> {
 
 function printReady(state: ReadyState, json: boolean): void {
   if (json) {
-    process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(reportedState(state), null, 2)}\n`);
     return;
   }
   const directory = state.stateDirectory;
@@ -320,7 +324,8 @@ async function status(options: Options): Promise<boolean> {
     connectionsTo19742: connections,
   };
   if (options.json === true) {
-    process.stdout.write(`${JSON.stringify({ ...answer, state }, null, 2)}\n`);
+    const output = { ...answer, state: reportedState(state) };
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
     return healthy;
   }
   process.stdout.write(

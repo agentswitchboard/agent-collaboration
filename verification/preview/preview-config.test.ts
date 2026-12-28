@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { reportedAddresses } from "./preview-report.ts";
+import { addressesSchema } from "./preview-schemas.ts";
+import { liveProviders } from "./preview-providers.ts";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -34,6 +38,9 @@ test("malformed settings, secret fields, protected ports and relative paths fail
     { macARoot: "relative" },
     { claudeProxyPort: 45001 },
     { claudeProxyPort: 19742, claudeTokenFile: "/token" },
+    { codexProxyPort: 18992 },
+    { codexTokenFile: "/token" },
+    { codexProxyPort: 19742, codexTokenFile: "/token" },
     { reuseBuilt: 1 },
   ]) {
     assert.throws(() => parseSettings(JSON.stringify({ schemaVersion: 1, ...invalid })));
@@ -45,6 +52,70 @@ test("malformed settings, secret fields, protected ports and relative paths fail
     () => saveSettings({ config: join(import.meta.dirname, "config.json") }),
     /Git checkout/u,
   );
+});
+test("Codex proxy settings round-trip and exclude production paths through links", (context) => {
+  const home = mkdtempSync(join(import.meta.dirname, "codex-proxy-"));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  const token = join(home, ".codex-router-debug", "token");
+  mkdirSync(join(home, ".codex-router-debug"));
+  writeFileSync(token, "preview");
+  const options = { "codex-proxy-port": "18992", "codex-token-file": token };
+  const saved = parseSettings(JSON.stringify(validatedSettings(options)));
+  assert.equal(saved.codexProxyPort, 18992);
+  assert.equal(saved.codexTokenFile, token);
+  const restored = withSettings({}, saved);
+  assert.deepEqual(liveProviders(restored, home).codex, { port: 18992, token });
+  assert.throws(() => liveProviders({ "codex-proxy-port": "18992" }, home), /together/u);
+  assert.throws(() => liveProviders({ "codex-token-file": token }, home), /together/u);
+  for (const name of [".codex", ".codex-router"]) {
+    mkdirSync(join(home, name));
+    const file = join(home, name, "token");
+    writeFileSync(file, "protected");
+    const link = join(home, name + "-alias");
+    symlinkSync(file, link);
+    for (const path of [file, link])
+      assert.throws(
+        () => liveProviders({ ...options, "codex-token-file": path }, home),
+        /production/u,
+      );
+  }
+});
+test("restart state retains the Codex route while reports omit its private path", () => {
+  const id = "019f0000-0000-7000-8000-000000000001";
+  const mac = {
+    label: "Preview",
+    accounts: { kind: "none" },
+    machineId: id,
+    serviceId: "preview",
+    proxyPort: 45001,
+    mcpPort: 45002,
+    routerRoot: "/root",
+    home: "/home",
+    codexHome: "/codex",
+    serviceDirectory: "/service",
+    folder: "/work",
+  };
+  const codexProxy = { port: 18992, tokenFile: "/private/fixture" };
+  const saved = addressesSchema.parse({
+    centralOrigin: "http://127.0.0.1:45003",
+    centralLinkOrigin: "ws://127.0.0.1:45004",
+    signInOrigin: "http://127.0.0.1:45005",
+    organizationId: id,
+    ownerPersonId: id,
+    workspaceId: id,
+    areaId: id,
+    callerSessionId: id,
+    liveCodex: true,
+    macs: [
+      { ...mac, name: "mac-a", codexProxy },
+      { ...mac, name: "mac-b" },
+    ],
+  });
+  const report = reportedAddresses(saved);
+  assert.equal(report.liveCodex, true);
+  assert.ok(!JSON.stringify(report).includes(codexProxy.tokenFile));
+  assert.deepEqual(saved.macs[0].codexProxy, codexProxy);
+  assert.equal(saved.macs[1].codexProxy, undefined);
 });
 test("CLI paths, port and build switches override only their saved settings", () => {
   const saved = previewConfigSchema.parse({

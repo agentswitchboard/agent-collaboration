@@ -268,7 +268,11 @@ export function liveChecks(state: ReadyState): Promise<PreviewRow[]> {
     prompt("claude", "haiku", lasting || !!liveClaude),
     prompt("antigravity", "gemini-4-hydrogen", lasting || !!liveAntigravity),
     prompt("antigravity", "gemini-4-hydrogen", lasting || !!liveAntigravity, true),
-    prompt("codex", "gpt-6-luna", lasting && existsSync(join(mac.home, ".codex/auth.json"))),
+    prompt(
+      "codex",
+      "gpt-6-luna",
+      (lasting && existsSync(join(mac.home, ".codex/auth.json"))) || !!state.addresses.liveCodex,
+    ),
     prompt("cursor", undefined, lasting && existsSync(join(mac.home, ".cursor/cli-config.json"))),
     { check: "two-mac-linked", run: () => linked(state) },
     {

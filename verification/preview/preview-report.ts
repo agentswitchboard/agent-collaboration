@@ -6,6 +6,7 @@ import {
   type Addresses,
   type Checkout,
   type PreviewReport,
+  type PreviewState,
   type PreviewRow,
   type ReadyState,
   type TeardownReceipt,
@@ -66,6 +67,19 @@ function rowName(row: PreviewRow | WalkRow): string {
     : `${row.feature} / ${row.subject}: ${row.check}`;
 }
 
+/** Only private restart state needs the path to the proxy token. */
+export function reportedAddresses(addresses: Addresses): Addresses {
+  const result = structuredClone(addresses);
+  for (const mac of result.macs) delete mac.codexProxy;
+  return result;
+}
+
+export function reportedState(state: PreviewState): PreviewState {
+  return state.phase === "ready"
+    ? { ...state, addresses: reportedAddresses(state.addresses) }
+    : state;
+}
+
 export function buildReport(input: ReportInput): PreviewReport {
   const { state } = input;
   const duration = (name: string): number | null => {
@@ -100,7 +114,7 @@ export function buildReport(input: ReportInput): PreviewReport {
       chat_switch_roundtrip_s: walk.chatSwitchRoundtripSeconds,
     },
     createdAt: input.createdAt,
-    addresses: state.addresses,
+    addresses: reportedAddresses(state.addresses),
     isolation: state.isolation,
     rows: input.rows,
     walk: walk.rows,

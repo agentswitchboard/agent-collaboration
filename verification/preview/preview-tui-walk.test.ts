@@ -45,6 +45,21 @@ test("each spent bridge bearer is replaced by a fresh private file", (context) =
   }
 });
 
+test("F6 returns from row one to the target on row zero before scanning down", async (context) => {
+  const waits: number[] = [];
+  context.mock.method(runtimeClock, "delay", async (ms: number) => {
+    waits.push(ms);
+  });
+  const screen = pickerScreen(() => {
+    const key = screen.actions.at(-1)?.[0];
+    if (key === "Enter") return "prompt second reply second";
+    return key === "Up" ? "Sessions F6\n> second\n  first" : "Sessions F6\n  second\n> first";
+  });
+  await switchChat(screen, "second");
+  assert.deepEqual(screen.actions, [["F6"], ["Up"], ["Enter"]]);
+  assert.deepEqual(waits, [150, 40]);
+});
+
 test("preview accepts only its own socket without resolving it", async (context) => {
   const root = mkdtempSync(join(relative(process.cwd(), import.meta.dirname), "socket-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));

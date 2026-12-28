@@ -32,6 +32,8 @@ export const previewConfigSchema = z
     tuiDir: path.optional(),
     tuiBinDir: path.optional(),
     tuiScriptsDir: path.optional(),
+    codexProxyPort: port.optional(),
+    codexTokenFile: path.optional(),
     claudeProxyPort: port.optional(),
     claudeTokenFile: path.optional(),
     antigravityProfileHome: path.optional(),
@@ -39,6 +41,10 @@ export const previewConfigSchema = z
     macBRoot: path.optional(),
     reuseBuilt: z.boolean().default(true),
   })
+  .refine(
+    (value) => (value.codexProxyPort === undefined) === (value.codexTokenFile === undefined),
+    "Codex needs both port and token file",
+  )
   .refine(
     (value) => (value.claudeProxyPort === undefined) === (value.claudeTokenFile === undefined),
     "Claude needs both port and token file",
@@ -50,13 +56,17 @@ const paths = {
   tuiDir: "tui-dir",
   tuiBinDir: "tui-bin-dir",
   tuiScriptsDir: "tui-scripts-dir",
+  codexTokenFile: "codex-token-file",
   claudeTokenFile: "claude-token-file",
   antigravityProfileHome: "antigravity-profile-home",
   macARoot: "mac-a-root",
   macBRoot: "mac-b-root",
 } as const;
 type Options = Partial<
-  Record<(typeof paths)[keyof typeof paths] | "claude-proxy-port" | "config", string> &
+  Record<
+    (typeof paths)[keyof typeof paths] | "claude-proxy-port" | "codex-proxy-port" | "config",
+    string
+  > &
     Record<"reuse-built" | "no-reuse-built" | "rebuild", boolean>
 >;
 
@@ -117,6 +127,8 @@ export function withSettings<T extends Options>(options: T, settings?: Settings)
     }
     if (settings.claudeProxyPort !== undefined)
       defaults["claude-proxy-port"] = String(settings.claudeProxyPort);
+    if (settings.codexProxyPort !== undefined)
+      defaults["codex-proxy-port"] = String(settings.codexProxyPort);
     defaults["reuse-built"] = settings.reuseBuilt;
   }
   const combined = { ...defaults, ...options };
@@ -125,10 +137,12 @@ export function withSettings<T extends Options>(options: T, settings?: Settings)
 }
 
 export function validatedSettings(options: Options): Settings {
+  const codex = options["codex-proxy-port"];
   const proxy = options["claude-proxy-port"];
   const settings = previewConfigSchema.parse({
     schemaVersion: 1,
     ...Object.fromEntries(Object.entries(paths).map(([key, flag]) => [key, options[flag]])),
+    codexProxyPort: codex === undefined ? undefined : Number(codex),
     claudeProxyPort: proxy === undefined ? undefined : Number(proxy),
     reuseBuilt: withSettings(options)["reuse-built"],
   });

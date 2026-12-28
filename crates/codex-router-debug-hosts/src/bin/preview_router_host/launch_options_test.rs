@@ -2,7 +2,7 @@ use super::*;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 /// One account home and one valid preview Mac beside it.
-struct Fixture {
+pub(crate) struct Fixture {
     folder: tempfile::TempDir,
     inherited: InheritedEnvironment,
 }
@@ -13,7 +13,7 @@ fn private_folder(path: &Path) {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         for name in ["root", "home", "codex", "app"] {
@@ -35,7 +35,7 @@ impl Fixture {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.folder.path().canonicalize().unwrap().join(name)
     }
 
@@ -48,6 +48,15 @@ impl Fixture {
         &self,
         replaced: Option<(&str, &str)>,
         resume: bool,
+    ) -> PreviewResult<PreviewLaunch> {
+        self.launch_with(replaced, resume, &[])
+    }
+
+    pub(crate) fn launch_with(
+        &self,
+        replaced: Option<(&str, &str)>,
+        resume: bool,
+        extra: &[&str],
     ) -> PreviewResult<PreviewLaunch> {
         let paths = |name: &str| self.path(name).to_str().unwrap().to_owned();
         let mut line = vec!["preview-router-host".to_owned()];
@@ -76,6 +85,7 @@ impl Fixture {
         if resume {
             line.push("--resume".to_owned());
         }
+        line.extend(extra.iter().map(|arg| (*arg).to_owned()));
         Arguments::try_parse_from(line)?.validate(&self.inherited)
     }
 
@@ -226,5 +236,48 @@ fn only_numeric_loopback_origins_are_accepted() {
             fixture.refusal(flag, origin).contains("127.0.0.1:PORT"),
             "{flag} {origin}"
         );
+    }
+}
+
+#[test]
+fn codex_requires_a_pair_and_keeps_the_host_port_separate() {
+    let fixture = Fixture::new();
+    let file = fixture.path("account/.codex-router-debug/token");
+    std::fs::write(&file, "preview").unwrap();
+    let token = file.to_str().unwrap();
+    for single in [
+        ["--codex-proxy-port", "18992"],
+        ["--codex-token-file", token],
+    ] {
+        let error = fixture.launch_with(None, false, &single).unwrap_err();
+        assert!(error.to_string().contains("together"));
+    }
+    for resume in [false, true] {
+        let mut flags = ["--codex-proxy-port", "19742", "--codex-token-file", token];
+        let error = fixture.launch_with(None, resume, &flags).unwrap_err();
+        assert!(error.to_string().contains("not available"));
+        flags[1] = "18992";
+        let launch = fixture.launch_with(None, resume, &flags).unwrap();
+        assert_eq!(launch.port, 45001);
+        let route = launch.codex_proxy.unwrap();
+        assert_eq!(route.port, 18992);
+        assert_eq!(route.token_file, file);
+    }
+}
+
+#[test]
+fn codex_refuses_production_tokens_including_links() {
+    let fixture = Fixture::new();
+    for name in [".codex", ".codex-router"] {
+        let file = fixture.path("account").join(name).join("token");
+        std::fs::write(&file, "protected").unwrap();
+        let alias = fixture.path(name);
+        symlink(&file, &alias).unwrap();
+        for path in [file, alias] {
+            let token = path.to_str().unwrap();
+            let flags = ["--codex-proxy-port", "18992", "--codex-token-file", token];
+            let error = fixture.launch_with(None, false, &flags).unwrap_err();
+            assert!(error.to_string().contains("production"));
+        }
     }
 }

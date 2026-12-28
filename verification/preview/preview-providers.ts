@@ -22,18 +22,21 @@ import {
 import { port } from "./preview-schemas.ts";
 
 export interface ProviderOptions {
+  readonly "codex-proxy-port"?: string;
+  readonly "codex-token-file"?: string;
   readonly "claude-proxy-port"?: string;
   readonly "claude-token-file"?: string;
   readonly "antigravity-profile-home"?: string;
 }
 
-interface ClaudeProxy {
+interface ProxyRoute {
   readonly port: number;
   readonly token: string;
 }
 
 export interface LiveProviders {
-  readonly claude: ClaudeProxy | undefined;
+  readonly codex: ProxyRoute | undefined;
+  readonly claude: ProxyRoute | undefined;
   readonly profile: string | undefined;
 }
 
@@ -50,20 +53,27 @@ function checkedPath(path: string, home: string): string {
   return actual;
 }
 
+function proxyRoute(
+  options: ProviderOptions,
+  provider: "claude" | "codex",
+  home: string,
+): ProxyRoute | undefined {
+  const proxy = options[`${provider}-proxy-port`];
+  const file = options[`${provider}-token-file`];
+  if (proxy === undefined && file === undefined) return undefined;
+  if (proxy === undefined || file === undefined)
+    throw new Error(`pass --${provider}-proxy-port and --${provider}-token-file together`);
+  const value = port.parse(Number(proxy));
+  const token = checkedPath(file, home);
+  accessSync(token, constants.R_OK);
+  if (!statSync(token).isFile()) throw new Error("expected a token file");
+  return { port: value, token };
+}
+
 export function liveProviders(options: ProviderOptions, home = realOwnerHome()): LiveProviders {
-  const proxy = options["claude-proxy-port"];
-  const file = options["claude-token-file"];
+  const claude = proxyRoute(options, "claude", home);
+  const codex = proxyRoute(options, "codex", home);
   const requested = options["antigravity-profile-home"];
-  if ((proxy === undefined) !== (file === undefined))
-    throw new Error("pass --claude-proxy-port and --claude-token-file together");
-  let claude;
-  if (proxy !== undefined && file !== undefined) {
-    const value = port.parse(Number(proxy));
-    const token = checkedPath(file, home);
-    accessSync(token, constants.R_OK);
-    if (!statSync(token).isFile()) throw new Error("expected a token file");
-    claude = { port: value, token };
-  }
   let profile;
   if (requested !== undefined) {
     if (!isAbsolute(requested)) throw new Error("expected an absolute Antigravity home");
@@ -72,7 +82,7 @@ export function liveProviders(options: ProviderOptions, home = realOwnerHome()):
     if (!entry.isDirectory() || entry.uid !== userInfo().uid || (entry.mode & 0o7777) !== 0o700)
       throw new Error("expected a private 0700 Antigravity home");
   }
-  return { claude, profile };
+  return { claude, codex, profile };
 }
 
 function executable(name: string, preferred: string): string {
@@ -90,7 +100,7 @@ function executable(name: string, preferred: string): string {
 }
 
 export function adapterScript(
-  proxy: ClaudeProxy,
+  proxy: ProxyRoute,
   home: string,
   claude: string,
   adapter: string,
@@ -112,7 +122,7 @@ exec ${quote(adapter)} "$@"
 export function configureProviders(
   plan: MacPlan,
   directory: string,
-  providers: LiveProviders,
+  providers: Pick<LiveProviders, "claude" | "profile">,
 ): MacPlan {
   if (!providers.claude && !providers.profile) return plan;
   let adapter;

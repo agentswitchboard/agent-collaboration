@@ -180,3 +180,32 @@ fn resume_refuses_missing_or_linked_files_and_invalid_keys() {
     symlink(&db, &key).unwrap();
     assert!(prepare_root_resume(root).is_err());
 }
+
+#[test]
+fn codex_login_uses_only_a_bounded_nonempty_override_and_never_replaces_a_login() {
+    let fixture = crate::launch_options::tests::Fixture::new();
+    let token = fixture.path("token");
+    fs::write(&token, "").unwrap();
+    let flags = [
+        "--codex-proxy-port",
+        "18992",
+        "--codex-token-file",
+        token.to_str().unwrap(),
+    ];
+    let launch = fixture.launch_with(None, false, &flags).unwrap();
+    let login = launch.codex_home.join("auth.json");
+    for invalid in [String::new(), " \n".to_owned(), "x".repeat(4097)] {
+        fs::write(&token, invalid).unwrap();
+        assert!(write_codex_login(&launch).is_err());
+        assert!(!login.exists());
+    }
+    fs::write(&token, "  preview-token\n").unwrap();
+    write_codex_login(&launch).unwrap();
+    assert_eq!(login.metadata().unwrap().mode() & 0o7777, 0o600);
+    fs::write(&token, "replacement").unwrap();
+    assert!(write_codex_login(&launch).is_err());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(login).unwrap()).unwrap(),
+        serde_json::json!({ "OPENAI_API_KEY": "preview-token" })
+    );
+}

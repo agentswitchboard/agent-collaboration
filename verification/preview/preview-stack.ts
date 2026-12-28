@@ -141,7 +141,9 @@ export class PreviewRun {
 
 interface MacStart {
   readonly run: PreviewRun;
-  readonly plan: MacPlan | (MacAddress & { appServerSocket: string });
+  readonly plan:
+    | (MacPlan & Pick<MacAddress, "codexProxy">)
+    | (MacAddress & { appServerSocket: string });
   readonly signInOrigin: string;
   readonly centralLinkOrigin: string;
   readonly organizationId: string;
@@ -168,6 +170,12 @@ export async function startMac(start: MacStart): Promise<MacAddress> {
         "--codex-home": plan.codexHome,
         "--app-server-socket": plan.appServerSocket,
         "--port": String(plan.proxyPort),
+        ...(plan.codexProxy
+          ? {
+              "--codex-proxy-port": String(plan.codexProxy.port),
+              "--codex-token-file": plan.codexProxy.tokenFile,
+            }
+          : {}),
         "--mcp-bind": `127.0.0.1:${plan.mcpPort}`,
         "--sign-in-origin": start.signInOrigin,
         "--central-link-origin": start.centralLinkOrigin,
@@ -203,6 +211,7 @@ export async function startMac(start: MacStart): Promise<MacAddress> {
     machineId: ready.machineId,
     serviceId: ready.serviceId,
     proxyPort: ready.routerPort,
+    codexProxy: plan.codexProxy,
     mcpPort: ready.mcpPort,
     routerRoot: plan.routerRoot,
     home: plan.home,
@@ -493,10 +502,14 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
   const { owner, link, workspaceId } = owned;
   try {
     say("starting two Macs and approving them");
+    const { codex } = request.providers;
     const start = (mac: MacPlan): Promise<MacAddress> =>
       startMac({
         run,
-        plan: mac,
+        plan:
+          mac.name === "mac-a" && codex
+            ? { ...mac, codexProxy: { port: codex.port, tokenFile: codex.token } }
+            : mac,
         signInOrigin: origins.signIn,
         centralLinkOrigin: origins.centralLink,
         organizationId: link.organizationId,
@@ -535,6 +548,7 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
       areaId,
       callerSessionId,
       otherCallerSessionId,
+      liveCodex: !!codex,
       liveClaude: !!request.providers.claude,
       liveAntigravity: !!request.providers.profile,
       macs,

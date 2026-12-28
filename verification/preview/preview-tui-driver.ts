@@ -281,6 +281,12 @@ export async function switchChat(screen: Screen, nonce: string): Promise<void> {
   screen.send("F6");
   await waitFor(screen, "chat picker", (text) => text.includes("Sessions F6"));
   await runtimeClock.delay(150);
+  for (let move = 0; move < 8; move++) {
+    const first = sessionPickerLines(screen).find((line) => line.trim());
+    if (first?.trimStart().startsWith(">")) break;
+    screen.send("Up");
+    await runtimeClock.delay(40);
+  }
   const needle = nonce.slice(0, 11).toLowerCase();
   const prefixVisible = sessionPickerLines(screen).some((line) =>
     line.toLowerCase().includes(needle),

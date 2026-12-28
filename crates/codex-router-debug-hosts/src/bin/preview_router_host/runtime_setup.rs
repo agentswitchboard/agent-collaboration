@@ -207,13 +207,40 @@ impl KeychainAccess for RunKeychain {
     }
 }
 
-/// Gives this Mac's own Codex folder its own Router's token. A folder with a login is refused:
-/// a preview never reads or replaces one.
+fn read_codex_token(path: &Path) -> PreviewResult<Zeroizing<String>> {
+    const MAX_BYTES: u16 = 4096;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        )
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err("--codex-token-file must name a regular file".into());
+    }
+    let mut token = Zeroizing::new(String::new());
+    let size = file
+        .take(u64::from(MAX_BYTES) + 1)
+        .read_to_string(&mut token)?;
+    if size > usize::from(MAX_BYTES) || token.trim().is_empty() {
+        return Err("--codex-token-file must contain a token in at most 4096 bytes".into());
+    }
+    Ok(token)
+}
+
+/// Creates a private login for the selected proxy without replacing an existing login.
 pub(super) fn write_codex_login(launch: &PreviewLaunch) -> PreviewResult<()> {
-    let secrets = launch.router_root.join("secrets");
-    let token = LocalRouterTokenService::new(FileSecretStore::open(&secrets)?)
-        .ensure_local_token(&secrets)?;
-    let login = serde_json::json!({ "OPENAI_API_KEY": token.token().expose_secret() });
+    let login = if let Some(proxy) = &launch.codex_proxy {
+        let token = read_codex_token(&proxy.token_file)?;
+        serde_json::json!({ "OPENAI_API_KEY": token.trim() })
+    } else {
+        let secrets = launch.router_root.join("secrets");
+        let token = LocalRouterTokenService::new(FileSecretStore::open(&secrets)?)
+            .ensure_local_token(&secrets)?;
+        serde_json::json!({ "OPENAI_API_KEY": token.token().expose_secret() })
+    };
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -272,10 +299,14 @@ async fn app_server_plan(
     launch: &PreviewLaunch,
     codex_paths: &CodexPaths,
 ) -> PreviewResult<AppServerLaunchPlan> {
-    let profile = DebugCodexProfile::read_for_isolated_launch(&launch.codex_home, launch.port)?;
+    let codex_port = launch
+        .codex_proxy
+        .as_ref()
+        .map_or(launch.port, |proxy| proxy.port);
+    let profile = DebugCodexProfile::read_for_isolated_launch(&launch.codex_home, codex_port)?;
     let spec = AppServerCommandSpec::new(
         codex_paths,
-        &CodexRouterProfile::new(launch.port),
+        &CodexRouterProfile::new(codex_port),
         &launch.app_server_socket,
     )
     .with_debug_profile(&profile);

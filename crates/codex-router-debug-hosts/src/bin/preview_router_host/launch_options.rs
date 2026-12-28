@@ -42,6 +42,10 @@ pub(super) struct Arguments {
     #[arg(long)]
     port: u16,
     #[arg(long)]
+    codex_proxy_port: Option<u16>,
+    #[arg(long)]
+    codex_token_file: Option<PathBuf>,
+    #[arg(long)]
     mcp_bind: SocketAddr,
     #[arg(long)]
     sign_in_origin: Url,
@@ -78,10 +82,44 @@ impl InheritedEnvironment {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct CodexProxyOverride {
+    pub port: u16,
+    pub token_file: PathBuf,
+}
+
+fn codex_proxy_override(
+    port: Option<u16>,
+    file: Option<PathBuf>,
+    account_home: &Path,
+) -> PreviewResult<Option<CodexProxyOverride>> {
+    let (port, file) = match (port, file) {
+        (None, None) => return Ok(None),
+        (Some(port), Some(file)) => (port, file),
+        _ => return Err("pass --codex-proxy-port and --codex-token-file together".into()),
+    };
+    require_free_choice_of_port(port)?;
+    if !file.is_absolute() {
+        return Err("--codex-token-file must be absolute".into());
+    }
+    let token_file = file.canonicalize()?;
+    for name in [".codex", ".codex-router"] {
+        let protected = account_home.join(name);
+        if file.starts_with(&protected) || token_file.starts_with(&protected) {
+            return Err("refusing production credentials for --codex-token-file".into());
+        }
+    }
+    if !token_file.is_file() {
+        return Err("--codex-token-file must name a regular file".into());
+    }
+    Ok(Some(CodexProxyOverride { port, token_file }))
+}
+
 /// Every value checked; nothing after this looks at the raw arguments again.
 #[derive(Debug)]
 pub(super) struct PreviewLaunch {
     pub resume: bool,
+    pub codex_proxy: Option<CodexProxyOverride>,
     pub router_root: PathBuf,
     pub home: PathBuf,
     pub router_binary: PathBuf,
@@ -136,6 +174,11 @@ impl Arguments {
         }
         Ok(PreviewLaunch {
             resume: self.resume,
+            codex_proxy: codex_proxy_override(
+                self.codex_proxy_port,
+                self.codex_token_file,
+                &account_home,
+            )?,
             home,
             router_binary,
             app_server_socket: self.app_server_socket,
@@ -252,4 +295,4 @@ fn loopback_origin(origin: Url, scheme: &str) -> PreviewResult<Url> {
 
 #[cfg(test)]
 #[path = "launch_options_test.rs"]
-mod tests;
+pub(crate) mod tests;
