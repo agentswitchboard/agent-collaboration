@@ -456,44 +456,77 @@ pub(super) async fn send_and_wait_for_answer(
         .ok_or_else(|| format!("missing flushAt in {sent}"))?;
     let flush_at: chrono::DateTime<chrono::Utc> =
         flush_at_str.parse().map_err(|err| format!("{err:?}"))?;
-    let mut mark = SyncTime::from_unix_millis(flush_at.timestamp_millis());
+    let mark = SyncTime::from_unix_millis(flush_at.timestamp_millis());
     let jitter = MachineFlushJitter::new(target.machine);
-    let mut last_status = Value::Null;
-    for _ in 0..4_u32 {
-        let wake = wake_for_mark(target.anchor, mark, jitter.jitter_millis(mark));
-        for _ in 0..16_u32 {
-            tokio::task::yield_now().await;
-        }
-        move_clock(target.clock, wake)?;
-        for _ in 0..64_u32 {
-            let status = call_coordination(
-                target.client,
-                target.mcp_addr,
-                target.bearer,
-                "message_status",
-                json!({"callerSessionId": from, "requestId": request_id}),
-            )
-            .await?;
-            let status_content = structured_content(&status)?;
-            last_status = status_content.clone();
-            if status_content
-                .pointer("/value/kind")
-                .and_then(Value::as_str)
-                == Some("refused")
-            {
-                return Ok(status_content.clone());
-            }
-            let delivery_kind = status_content
-                .pointer("/value/delivery/value/kind")
-                .and_then(Value::as_str);
-            if matches!(delivery_kind, Some("delivered" | "seen" | "refused")) {
-                return Ok(status_content.clone());
-            }
-            tokio::task::yield_now().await;
-        }
-        mark = next_mark_after(mark);
+    let wake = wake_for_mark(target.anchor, mark, jitter.jitter_millis(mark));
+    if target.clock.monotonic_now() < wake {
+        target.clock.not_due_check_now(wake).await;
     }
-    Err(format!(
-        "Central did not record a recipient receipt for direct message {request_id} within 4 marks; last status: {last_status}"
-    ))
+    move_clock(target.clock, wake)?;
+    loop {
+        let status = call_coordination(
+            target.client,
+            target.mcp_addr,
+            target.bearer,
+            "message_status",
+            json!({"callerSessionId": from, "requestId": request_id}),
+        )
+        .await?;
+        let status_content = structured_content(&status)?;
+        match status_content
+            .pointer("/value/kind")
+            .and_then(Value::as_str)
+        {
+            Some("refused") => return Ok(status_content.clone()),
+            Some("answered") => {
+                let delivery_kind = status_content
+                    .pointer("/value/delivery/value/kind")
+                    .and_then(Value::as_str);
+                if matches!(delivery_kind, Some("delivered" | "seen" | "refused")) {
+                    return Ok(status_content.clone());
+                }
+                break;
+            }
+            Some("inOutbox" | "inFlight") => {}
+            other => {
+                return Err(format!(
+                    "unexpected message_status after flush mark for {request_id}: {other:?} ({status_content})"
+                ));
+            }
+        }
+    }
+    let receipt_mark = next_mark_after(mark);
+    let receipt_wake = wake_for_mark(
+        target.anchor,
+        receipt_mark,
+        jitter.jitter_millis(receipt_mark),
+    );
+    if target.clock.monotonic_now() < receipt_wake {
+        target.clock.not_due_check_now(receipt_wake).await;
+    }
+    move_clock(target.clock, receipt_wake)?;
+    loop {
+        let status = call_coordination(
+            target.client,
+            target.mcp_addr,
+            target.bearer,
+            "message_status",
+            json!({"callerSessionId": from, "requestId": request_id}),
+        )
+        .await?;
+        let status_content = structured_content(&status)?;
+        if status_content
+            .pointer("/value/kind")
+            .and_then(Value::as_str)
+            == Some("refused")
+        {
+            return Ok(status_content.clone());
+        }
+        let delivery_kind = status_content
+            .pointer("/value/delivery/value/kind")
+            .and_then(Value::as_str);
+        if matches!(delivery_kind, Some("delivered" | "seen" | "refused")) {
+            return Ok(status_content.clone());
+        }
+    }
 }
