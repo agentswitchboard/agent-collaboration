@@ -112,8 +112,8 @@ impl CommandAgentPort for AgentWithRunningTurn {
                 skills_note: None,
                 attachments: AttachmentLimits {
                     media_types: vec!["image/png".into()],
-                    max_bytes: 786432,
-                    measured: false,
+                    max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
+                    measured: self.program == AgentProgram::Claude,
                     max_count: 32,
                 },
                 can: SessionActions {

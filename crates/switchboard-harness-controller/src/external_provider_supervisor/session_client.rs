@@ -116,12 +116,18 @@ fn actions(driver: bool, owner: bool, facts: ActionFacts) -> SessionActions {
     }
 }
 
-fn attachment_limits(report: Option<&session_event_model::CapabilityReport>) -> AttachmentLimits {
+fn attachment_limits(
+    program: AgentProgram,
+    report: Option<&session_event_model::CapabilityReport>,
+) -> AttachmentLimits {
     let media_types = AttachmentMediaType::ALL
         .into_iter()
         .filter(|media| {
             report.is_some_and(|cap| match media {
-                AttachmentMediaType::Pdf => cap.prompt_content.embedded_context,
+                // UW-24: claude-agent-acp discards embedded blobs without an error.
+                AttachmentMediaType::Pdf => {
+                    program != AgentProgram::Claude && cap.prompt_content.embedded_context
+                }
                 _ => cap.prompt_content.image,
             })
         })
@@ -129,8 +135,9 @@ fn attachment_limits(report: Option<&session_event_model::CapabilityReport>) -> 
         .collect();
     AttachmentLimits {
         media_types,
-        max_bytes: 768 * 1024,
-        measured: false,
+        max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
+        measured: program == AgentProgram::Claude
+            && report.is_some_and(|cap| cap.prompt_content.image),
         max_count: 32,
     }
 }
@@ -141,6 +148,7 @@ impl ExternalProviderSupervisor {
         &self,
         target: &collaboration_protocol::SessionRef,
     ) -> Option<AttachmentLimits> {
+        let agent_program = program(&target.endpoint)?;
         let owner = self.owner_session_snapshot(target)?;
         if !matches!(owner.lifecycle, SessionLifecycle::Live { .. }) {
             return None;
@@ -149,7 +157,7 @@ impl ExternalProviderSupervisor {
             .projection
             .capabilities
             .as_ref()
-            .map(|report| attachment_limits(Some(report)))
+            .map(|report| attachment_limits(agent_program, Some(report)))
     }
 
     #[must_use]
@@ -165,7 +173,7 @@ impl ExternalProviderSupervisor {
             skills: vec![],
             commands: vec![],
             skills_note: None,
-            attachments: attachment_limits(None),
+            attachments: attachment_limits(AgentProgram::Codex, None),
             can: actions(
                 driver,
                 owner,
@@ -262,7 +270,7 @@ impl ExternalProviderSupervisor {
                 })
                 .collect();
         }
-        let attachments = attachment_limits(report);
+        let attachments = attachment_limits(agent_program, report);
         let (models, modes) = catalog.as_ref().map(choices).unwrap_or_default();
         let can = actions(
             driver,

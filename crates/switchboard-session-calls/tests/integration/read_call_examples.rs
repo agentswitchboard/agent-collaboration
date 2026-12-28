@@ -602,7 +602,7 @@ pub(super) fn session_client_examples() -> [RootExamples; 6] {
         skills_note: None,
         attachments: AttachmentLimits {
             media_types: vec![],
-            max_bytes: 786432,
+            max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
             measured: false,
             max_count: 32,
         },

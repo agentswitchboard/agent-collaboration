@@ -154,7 +154,7 @@ impl CommandCore {
                 });
             }
         };
-        let attachments = match self.delivery_files(delivery).await {
+        let attachments = match self.delivery_files(delivery, &text).await {
             Ok(files) => files,
             Err(CommandRefusalCode::RecordingBehind) if !immediate => {
                 return Delivered::TextUnreadable;

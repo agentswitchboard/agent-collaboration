@@ -41,7 +41,49 @@ fn begin_image(rig: &Rig, s: &TestSession) -> BeginStageRequest {
 async fn upload(rig: &Rig, s: &TestSession, sender: &VerifiedReadPrincipal) -> AttachmentId {
     upload_bytes(rig, s, sender, RAW).await
 }
-async fn upload_bytes(
+async fn transfer_stage(
+    rig: &Rig,
+    s: &TestSession,
+    sender: &VerifiedReadPrincipal,
+    begin: BeginStageRequest,
+    body: &str,
+) -> CommandResponse {
+    let StageResponse::Staging { stage_id, .. } = rig.service.begin_stage(sender, begin).await
+    else {
+        panic!("begin")
+    };
+    let mut offset = 0;
+    for chunk in body
+        .as_bytes()
+        .chunks(switchboard_session_calls::STAGE_PIECE_MAX_BYTES)
+    {
+        let append = AppendStagePieceRequest {
+            address: s.address.clone(),
+            read_version: Version::V2,
+            stage_id: stage_id.clone(),
+            offset,
+            piece: std::str::from_utf8(chunk).expect("ASCII piece").to_owned(),
+        };
+        offset += u64::try_from(chunk.len()).expect("piece");
+        let reply = rig.service.append_stage_piece(sender, append).await;
+        assert!(
+            matches!(reply, StageResponse::Staging { received_bytes, .. } if received_bytes == offset),
+            "{reply:?}"
+        );
+    }
+    rig.service
+        .finalize_stage(
+            sender,
+            FinalizeStageRequest {
+                address: s.address.clone(),
+                read_version: Version::V2,
+                stage_id,
+            },
+        )
+        .await
+}
+
+pub(crate) async fn upload_bytes(
     rig: &Rig,
     s: &TestSession,
     sender: &VerifiedReadPrincipal,
@@ -54,33 +96,11 @@ async fn upload_bytes(
         .try_into()
         .expect("positive");
     begin.sha256_hex = sha256_hex(piece.as_bytes());
-    let StageResponse::Staging { stage_id, .. } =
-        rig.service.begin_stage(sender, begin.clone()).await
-    else {
-        panic!("begin")
-    };
-    let append = AppendStagePieceRequest {
-        address: s.address.clone(),
-        read_version: Version::V2,
-        stage_id: stage_id.clone(),
-        offset: 0,
-        piece,
-    };
-    assert!(matches!(
-        rig.service.append_stage_piece(sender, append).await,
-        StageResponse::Staging { .. }
-    ));
-    let reply = rig
-        .service
-        .finalize_stage(
-            sender,
-            FinalizeStageRequest {
-                address: s.address.clone(),
-                read_version: Version::V2,
-                stage_id,
-            },
-        )
-        .await;
+    if raw.starts_with(b"%PDF-") {
+        begin.media_type = "application/pdf".into();
+        begin.name = "book.pdf".into();
+    }
+    let reply = transfer_stage(rig, s, sender, begin.clone(), &piece).await;
     let CommandResponse::AttachmentStored {
         attachment_id,
         bytes,
@@ -115,7 +135,7 @@ async fn upload_bytes(
     attachment_id
 }
 
-fn action(id: &AttachmentId, queue: bool) -> Action {
+pub(crate) fn action(id: &AttachmentId, queue: bool) -> Action {
     let parts = vec![
         PromptPart::Attachment {
             attachment_id: id.clone(),
@@ -624,6 +644,169 @@ async fn uncertain_queue_handover_keeps_bytes_until_explicit_removal() {
     assert_eq!(
         count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
         0
+    );
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn attachment_frame_overflow_refuses_inline_and_staged_prompts_before_claim() {
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("frame", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    let mut raw = RAW.to_vec();
+    raw.resize(10 * 1024 * 1024, 0);
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(upload_bytes(&rig, &session, &sender, &raw).await);
+    }
+    for queue in [false, true] {
+        if queue {
+            rig.agent.begin_turn(turn("busy"));
+        }
+        let parts = ids
+            .iter()
+            .map(|id| PromptPart::Attachment {
+                attachment_id: id.clone(),
+            })
+            .collect();
+        let settings = PromptSettings::unchanged();
+        let ask = if queue {
+            Action::QueuePrompt { parts, settings }
+        } else {
+            Action::AutoPrompt { parts, settings }
+        };
+        let id = rig.new_request_id();
+        let ending = rig.ending(&sender, rig.command(&session, &id, ask)).await;
+        assert!(
+            matches!(
+                ending,
+                End::Refused {
+                    reason: Code::PromptTooLarge,
+                    ..
+                }
+            ),
+            "{ending:?}"
+        );
+        assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    }
+    let mut begin = begin_image(&rig, &session);
+    begin.is_text = true;
+    begin.verb = StagedVerb::Queue;
+    begin.media_type = "text/plain".into();
+    begin.name = "paste".into();
+    begin.attachments = ids;
+    let text = "keep my text";
+    begin.encoded_len = u64::try_from(text.len())
+        .expect("text length")
+        .try_into()
+        .expect("nonempty");
+    begin.sha256_hex = sha256_hex(text.as_bytes());
+    let result = transfer_stage(&rig, &session, &sender, begin, text).await;
+    assert!(
+        matches!(
+            result,
+            CommandResponse::Answered {
+                ending: End::Refused {
+                    reason: Code::PromptTooLarge,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert!(rig.waiting(&session).await.is_empty());
+    assert_eq!(rig.event_rows().await, 0);
+    assert_eq!(
+        count_rows(
+            &rig.path,
+            "SELECT COUNT(*) FROM session_attachments WHERE claimed_by_request_id IS NULL"
+        )
+        .await,
+        5
+    );
+    rig.clock
+        .advance(std::time::Duration::from_secs(600))
+        .expect("advance");
+    let rig = rig.restart().await;
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+        0
+    );
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn attachment_one_byte_over_the_limit_has_the_same_padded_length_but_cannot_finalize() {
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("one-over", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    let mut raw = RAW.to_vec();
+    raw.resize(10 * 1024 * 1024 + 1, 0);
+    let encoded = STANDARD.encode(raw);
+    let mut begin = begin_image(&rig, &session);
+    begin.encoded_len = u64::try_from(encoded.len())
+        .expect("encoded length")
+        .try_into()
+        .expect("nonempty");
+    begin.sha256_hex = sha256_hex(encoded.as_bytes());
+    let result = transfer_stage(&rig, &session, &sender, begin, &encoded).await;
+    assert!(
+        matches!(
+            result,
+            CommandResponse::Answered {
+                ending: End::Refused {
+                    reason: Code::PromptTooLarge,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+        0
+    );
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn queued_pdf_stays_visible_when_the_agent_now_accepts_only_images() {
+    use switchboard_session_payloads::{WaitingReason, session_client::AttachmentLimits};
+    let rig = Rig::open().await;
+    let w = workspace(1);
+    let session = rig.add_session("pdf", Some(&w)).await;
+    let sender = driver(person(1), &w);
+    let id = upload_bytes(&rig, &session, &sender, b"%PDF-test").await;
+    rig.agent.begin_turn(turn("running"));
+    let request = rig.new_request_id();
+    let ask = rig.command(&session, &request, action(&id, true));
+    assert!(matches!(rig.ending(&sender, ask).await, End::Queued { .. }));
+    rig.agent.set_attachment_limits(Some(AttachmentLimits {
+        media_types: vec!["image/png".into()],
+        max_bytes: 10 * 1024 * 1024,
+        measured: true,
+        max_count: 32,
+    }));
+    rig.end_turn(&session).await;
+    let waiting = rig.waiting(&session).await;
+    let [entry] = waiting.as_slice() else {
+        panic!("waiting PDF disappeared")
+    };
+    assert_eq!(entry.request_id, request);
+    assert_eq!(entry.hold_reason, Some(WaitingReason::ContentUnsupported));
+    assert!(entry.cannot_be_sent());
+    assert_eq!(rig.agent.prompt_calls_for(&request), 0);
+    assert_eq!(
+        count_rows(
+            &rig.path,
+            "SELECT COUNT(*) FROM session_attachments WHERE claimed_by_request_id IS NOT NULL"
+        )
+        .await,
+        1
     );
     rig.close().await;
 }

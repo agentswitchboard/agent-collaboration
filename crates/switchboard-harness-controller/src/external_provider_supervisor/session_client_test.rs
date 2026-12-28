@@ -170,3 +170,32 @@ fn native_codex_without_a_provider_row_does_not_offer_a_folder() {
         );
     }
 }
+
+#[test]
+fn attachment_limits_distinguish_router_capacity_from_observed_support() {
+    for program in [
+        AgentProgram::Claude,
+        AgentProgram::Cursor,
+        AgentProgram::Antigravity,
+    ] {
+        for image in [false, true] {
+            for embedded in [false, true] {
+                let mut report = session_event_model::CapabilityReport::default();
+                report.prompt_content.image = image;
+                report.prompt_content.embedded_context = embedded;
+                let limits = attachment_limits(program, Some(&report));
+                assert_eq!(limits.max_bytes, 10 * 1024 * 1024);
+                assert_eq!(limits.measured, program == AgentProgram::Claude && image);
+                assert_eq!(limits.max_count, 32);
+                let mut expected = Vec::new();
+                if image {
+                    expected.extend(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+                }
+                if embedded && program != AgentProgram::Claude {
+                    expected.push("application/pdf");
+                }
+                assert_eq!(limits.media_types, expected, "{program:?}");
+            }
+        }
+    }
+}

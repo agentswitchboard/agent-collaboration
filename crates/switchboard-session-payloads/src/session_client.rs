@@ -108,6 +108,11 @@ wire_object! {
     }
 }
 
+/// Maximum JSON-RPC frame carried by the ACP transport.
+pub const MAX_ACP_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// Router limit on one decoded attachment, independent of provider limits.
+pub const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
+
 /// A single display name, never a path supplied by a sender or a saved row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttachmentName<'a>(&'a str);

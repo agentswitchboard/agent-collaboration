@@ -130,7 +130,8 @@ impl MadeUpAgent {
                 attachment_limits: Some(
                     switchboard_session_payloads::session_client::AttachmentLimits {
                         media_types: vec!["image/png".into(), "application/pdf".into()],
-                        max_bytes: 768 * 1024,
+                        max_bytes:
+                            switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
                         max_count: 32,
                         measured: false,
                     },

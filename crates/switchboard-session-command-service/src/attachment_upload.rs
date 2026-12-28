@@ -14,7 +14,7 @@ use switchboard_session_log::{
 };
 use switchboard_session_payloads::{
     AttachmentId, CommandRefusalCode as Code, StageId,
-    session_client::{AttachmentLimits, AttachmentMediaType, AttachmentName},
+    session_client::{AttachmentLimits, AttachmentMediaType, AttachmentName, MAX_ACP_FRAME_BYTES},
 };
 
 pub(crate) fn old_stage(state: &OwnerState, id: &StageId, version: ReadContractVersion) -> bool {
@@ -59,6 +59,73 @@ fn check_limits(m: &BeginStageRequest, limits: &AttachmentLimits) -> Result<(), 
         return Err(Code::ContentUnsupported);
     }
     if m.encoded_len.get() > limits.max_bytes.div_ceil(3) * 4 {
+        return Err(Code::PromptTooLarge);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct JsonBytes(u64);
+
+impl std::io::Write for JsonBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reserve the larger steering envelope even when a queued prompt will start a turn.
+/// Base64 needs no JSON escaping. Count each file's padding separately and let the
+/// JSON encoder count text escapes without constructing another copy of the frame.
+pub(crate) fn check_prompt_frame(
+    key: &SessionLogKey,
+    parts: &[AdmittedPart],
+    text: &str,
+) -> Result<(), Code> {
+    use serde_json::json;
+    let mut blocks = Vec::new();
+    let mut bytes = JsonBytes::default();
+    for part in parts {
+        let AdmittedPart::Attachment {
+            attachment_id,
+            media_type,
+            bytes: raw,
+            ..
+        } = part
+        else {
+            continue;
+        };
+        bytes.0 = bytes.0.saturating_add(raw.div_ceil(3).saturating_mul(4));
+        blocks.push(if media_type == AttachmentMediaType::Pdf.as_str() {
+            json!({"type":"resource","resource":{"uri":format!("attachment:{attachment_id}"),"mimeType":media_type,"blob":""}})
+        } else {
+            json!({"type":"image","mimeType":media_type,"data":""})
+        });
+    }
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    if !text.is_empty() {
+        blocks.push(json!({"type":"text","text":""}));
+        serde_json::to_writer(&mut bytes, text).map_err(|_| Code::ContentUnsupported)?;
+        bytes.0 -= 2; // The empty string in the block already includes its quotes.
+    }
+    let session = key.hub_session().map_or(key.as_str(), |(_, _, id)| id);
+    let envelope = json!({
+        "jsonrpc":"2.0", "id":"00000000-0000-7000-8000-000000000000",
+        "method":"_session/steering",
+        "params":{"sessionId":session,"prompt":blocks,
+            "_meta":{"steering":{"idleBehavior":"promptRequired"}}}
+    });
+    serde_json::to_writer(&mut bytes, &envelope).map_err(|_| Code::ContentUnsupported)?;
+    // Include the newline delimiter of the ACP transport.
+    if bytes.0 >= u64::try_from(MAX_ACP_FRAME_BYTES).unwrap_or(u64::MAX) {
         return Err(Code::PromptTooLarge);
     }
     Ok(())
@@ -210,7 +277,9 @@ impl CommandCore {
     pub(crate) async fn delivery_files(
         &self,
         d: &Delivery<'_>,
+        text: &str,
     ) -> Result<Vec<AgentAttachment>, Code> {
+        check_prompt_frame(&d.log_key, &d.prompt.parts, text)?;
         let mut files = Vec::new();
         let mut limits = None;
         for part in &d.prompt.parts {

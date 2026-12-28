@@ -173,6 +173,12 @@ impl CommandCore {
             return Err(StageRefusal::BadPiece);
         }
         stage.body.extend_from_slice(piece.as_bytes());
+        #[cfg(feature = "test-support")]
+        self.steps.stage_buffer(
+            stage.body.as_ptr().addr(),
+            stage.body.len(),
+            stage.body.capacity(),
+        );
         Ok(stage.received_bytes())
     }
 
@@ -254,6 +260,13 @@ impl CommandCore {
         let files = self
             .resolve_attachments(admitted, &manifest.attachments, manifest.read_version)
             .await?;
+        if !files.is_empty() {
+            crate::attachment_upload::check_prompt_frame(
+                &admitted.log_key,
+                &files,
+                &String::from_utf8_lossy(&stage.body),
+            )?;
+        }
         let blob_id = self
             .mint()
             .parse()

@@ -48,7 +48,7 @@ await agent.initialize("behavior-fixture", {
       : {}),
     promptCapabilities: {
       image: true,
-      ...(dailyCommands ? { embeddedContext: true } : {}),
+      ...(clientOffers && compactCase !== "claude-offers" ? { embeddedContext: true } : {}),
       ...(workFramesProfile ? { audio: true, embeddedContext: true } : {}),
     },
     _meta: { steering: { supported: true } },
@@ -514,7 +514,23 @@ for (;;) {
       );
     }
     if (dailyCommands && text === "verify the attached pair") {
-      appendFileSync(receipt, JSON.stringify({ method: "fixture/file-prompt", prompt }) + "\n");
+      const image = Array.isArray(prompt) ? field(prompt[1], "data") : undefined;
+      let observed = prompt;
+      if (Array.isArray(prompt) && typeof image === "string" && image.length > 1024) {
+        const bytes = Buffer.from(image, "base64");
+        const expected = Buffer.alloc(10 * 1024 * 1024);
+        expected.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        if (!bytes.equals(expected)) throw new Error("unexpected attachment bytes");
+        observed = [
+          prompt[0],
+          { type: field(prompt[1], "type"), verifiedBytes: bytes.length },
+          ...prompt.slice(2),
+        ];
+      }
+      appendFileSync(
+        receipt,
+        JSON.stringify({ method: "fixture/file-prompt", prompt: observed }) + "\n",
+      );
     }
     if (lifecycleProfile) {
       if (text === "hold" && held !== undefined) {

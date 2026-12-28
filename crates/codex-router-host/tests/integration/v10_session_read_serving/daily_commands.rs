@@ -271,6 +271,10 @@ fn agent_methods(stack: &V10Stack) -> Vec<Value> {
         .parent()
         .expect("root")
         .join("daily-commands");
+    read_agent_frames(&receipt)
+}
+
+fn read_agent_frames(receipt: &std::path::Path) -> Vec<Value> {
     std::fs::read_to_string(receipt)
         .expect("agent frames")
         .lines()
@@ -427,9 +431,35 @@ async fn restored_cursor_repopulates_start_options_and_distinguishes_commands() 
 }
 
 #[tokio::test]
-async fn owner_finds_a_path_and_delivers_the_image_and_pdf_over_acp() {
+async fn claude_attachment_at_ten_mib_crosses_acp_and_pdf_is_refused() {
     let (mut stack, ticket, session) = Box::pin(live()).await;
-    verify_file_delivery(&stack, &ticket, &session, false).await;
+    Box::pin(verify_file_delivery(
+        &stack, &ticket, &session, false, false,
+    ))
+    .await;
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn cursor_attachment_keeps_the_image_and_pdf_over_acp() {
+    let mut stack = V10Stack::start_client_offers().await;
+    let target = super::live_session::create_for_endpoint(
+        &stack.supervisor(),
+        &stack.session,
+        stack.work_directory(),
+        stack.owner(),
+        "019f0000-0000-7000-8000-00000000df91",
+        None,
+        "cursor-local",
+    )
+    .await;
+    let ticket = ticket_credential(&stack.owner_ticket().await);
+    stack.reader = super::read_client::DirectReader::unix_socket(
+        &stack.work_directory().join("c/control.sock"),
+    );
+    stack.inspect_when_ready(&ticket).await;
+    let session = String::from(target.session_id);
+    Box::pin(verify_file_delivery(&stack, &ticket, &session, false, true)).await;
     stack.stop().await;
 }
 
@@ -446,11 +476,17 @@ async fn upload_to_a_saved_fork_restores_before_staging_and_delivers_over_acp() 
     .await;
     assert_eq!(fork["kind"], "forked");
     let session = fork["child"]["sessionId"].as_str().unwrap();
-    verify_file_delivery(&stack, &ticket, session, true).await;
+    Box::pin(verify_file_delivery(&stack, &ticket, session, true, false)).await;
     stack.stop().await;
 }
 
-async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, cold: bool) {
+async fn verify_file_delivery(
+    stack: &V10Stack,
+    ticket: &str,
+    session: &str,
+    cold: bool,
+    cursor: bool,
+) {
     use serde_json::json;
     std::fs::write(stack.work_directory().join("daily-file.txt"), "hello")
         .expect("create searchable file");
@@ -476,12 +512,20 @@ async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, col
         assert_eq!(before["can"]["attach"]["no"], "notLoaded");
     }
     let mut parts = Vec::new();
+    let large = !cold && !cursor;
+    let picture = if large {
+        // PNG signature followed by zeros, exactly 10 MiB decoded.
+        let encoded = (10_usize * 1024 * 1024).div_ceil(3) * 4;
+        format!("iVBORw0KGgoA{}==", "A".repeat(encoded - 14))
+    } else {
+        "iVBORw0KGgo=".to_owned()
+    };
     for (request_id, name, media, piece) in [
         (
             "019f0000-0000-7000-8000-00000000df51",
             "shot.png",
             "image/png",
-            "iVBORw0KGgo=",
+            picture.as_str(),
         ),
         (
             "019f0000-0000-7000-8000-00000000df52",
@@ -494,14 +538,41 @@ async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, col
             "address":address,"readVersion":2,"requestId":request_id,"expiresAtMs":u64::MAX,"verb":{"kind":"attachment"},
             "settings":{},"encodedLen":piece.len(),"sha256Hex":switchboard_session_command_service::sha256_hex(piece.as_bytes()),"mediaType":media,"name":name,"isText":false
         })).await;
+        if media == "application/pdf" && !cursor {
+            assert_eq!(
+                stage["response"]["ending"]["reason"], "contentUnsupported",
+                "{stage}"
+            );
+            continue;
+        }
         assert_eq!(stage["kind"], "staging", "{stage}");
-        if cold && parts.is_empty() {
+        if parts.is_empty() {
             let loaded = call("session_capabilities", inspect.clone()).await;
             assert_eq!(loaded["state"], "loaded");
             assert_eq!(loaded["can"]["attach"]["yes"], true);
+            assert_eq!(loaded["attachments"]["measured"], !cursor);
+            assert_eq!(loaded["attachments"]["maxBytes"], 10 * 1024 * 1024);
+            let types = loaded["attachments"]["mediaTypes"]
+                .as_array()
+                .expect("types");
+            assert_eq!(types.contains(&json!("application/pdf")), cursor);
         }
-        let append=call("session_command_stage_append",json!({"address":address,"readVersion":2,"stageId":stage["stageId"],"piece":piece,"offset":0})).await;
-        assert_eq!(append["receivedBytes"], piece.len());
+        let mut offset = 0;
+        for chunk in piece
+            .as_bytes()
+            .chunks(switchboard_session_calls::STAGE_PIECE_MAX_BYTES)
+        {
+            let append = call(
+                "session_command_stage_append",
+                json!({
+                    "address":address,"readVersion":2,"stageId":stage["stageId"],"offset":offset,
+                    "piece":std::str::from_utf8(chunk).expect("base64")
+                }),
+            )
+            .await;
+            offset += chunk.len();
+            assert_eq!(append["receivedBytes"], offset, "{append}");
+        }
         let stored = call(
             "session_command_stage_finalize",
             json!({"address":address,"readVersion":2,"stageId":stage["stageId"]}),
@@ -529,7 +600,12 @@ async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, col
     assert_eq!(started["kind"], "started", "{started}");
     let mut frame = None;
     for _ in 0..100_000 {
-        frame = agent_methods(stack)
+        let frames = if cursor {
+            read_agent_frames(&stack.work_directory().join("cursor-offers"))
+        } else {
+            agent_methods(stack)
+        };
+        frame = frames
             .into_iter()
             .find(|row| row["method"] == "fixture/file-prompt");
         if frame.is_some() {
@@ -541,8 +617,16 @@ async fn verify_file_delivery(stack: &V10Stack, ticket: &str, session: &str, col
     let blocks = &frame["prompt"];
     assert_eq!(blocks[0]["text"], "verify the attached pair");
     assert_eq!(blocks[1]["type"], "image");
-    assert_eq!(blocks[1]["data"], "iVBORw0KGgo=");
-    assert_eq!(blocks[2]["resource"]["blob"], "JVBERi0=");
+    if large {
+        assert_eq!(blocks[1]["verifiedBytes"], 10 * 1024 * 1024);
+    } else {
+        assert_eq!(blocks[1]["data"], "iVBORw0KGgo=");
+    }
+    if cursor {
+        assert_eq!(blocks[2]["resource"]["blob"], "JVBERi0=");
+    } else {
+        assert_eq!(blocks.as_array().expect("blocks").len(), 2);
+    }
 }
 
 #[tokio::test]
