@@ -162,6 +162,7 @@ fn a_page_body_is_pinned_at_one_event_with_both_edges_named() {
         pin_id: PIN_ID.parse().unwrap(),
         history_id: HISTORY_ID.parse().unwrap(),
         as_of: 41.into(),
+        open_turn_id: None,
         items: Vec::new(),
         older: PageEdge::Exhausted,
         newer: PageEdge::Exhausted,

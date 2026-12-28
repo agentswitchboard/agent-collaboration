@@ -18,6 +18,7 @@ use crate::captured_position::CapturedPosition;
 
 /// The pinned cut a page reads.
 pub(crate) struct PageCut<'cut> {
+    pub(crate) include_open_turn: bool,
     pub(crate) address: &'cut SessionReadAddress,
     pub(crate) position: &'cut CapturedPosition,
     pub(crate) pin_id: &'cut PinId,
@@ -48,11 +49,18 @@ fn page_item(row: ItemAsOf) -> ItemAsOf {
 }
 
 impl PageCut<'_> {
-    fn body(&self, items: &[ItemAsOf], older: PageEdge, newer: PageEdge) -> PageBody {
+    fn body(
+        &self,
+        items: &[ItemAsOf],
+        older: PageEdge,
+        newer: PageEdge,
+        open_turn_id: Option<&switchboard_session_payloads::TurnId>,
+    ) -> PageBody {
         PageBody {
             pin_id: self.pin_id.clone(),
             history_id: self.wire_history.clone(),
             as_of: self.position.cut.event_number.into(),
+            open_turn_id: open_turn_id.cloned(),
             items: items.iter().map(|read| read.item.clone()).collect(),
             older,
             newer,
@@ -119,14 +127,22 @@ impl PageCut<'_> {
             },
         };
         // Candidates in reading direction: newest first going older, oldest first going newer.
-        let candidates = writer
-            .items_as_of(&self.position.history_id, self.position.cut, window)
-            .await?
-            .into_iter()
-            .map(page_item)
-            .collect::<Vec<_>>();
+        let (items, open_turn_id) = writer
+            .items_with_turn(
+                &self.position.history_id,
+                self.position.cut,
+                window,
+                self.include_open_turn,
+            )
+            .await?;
+        let candidates = items.into_iter().map(page_item).collect::<Vec<_>>();
         if candidates.is_empty() {
-            let empty = self.body(&[], PageEdge::Exhausted, PageEdge::Exhausted);
+            let empty = self.body(
+                &[],
+                PageEdge::Exhausted,
+                PageEdge::Exhausted,
+                open_turn_id.as_ref(),
+            );
             return Ok(if self.fits(&empty) {
                 PageOutcome::Page(empty)
             } else {
@@ -177,7 +193,7 @@ impl PageCut<'_> {
                 );
                 (older, edge(more_in_direction, newest))
             };
-            let body = self.body(&items, older, newer);
+            let body = self.body(&items, older, newer, open_turn_id.as_ref());
             if self.fits(&body) {
                 return Ok(PageOutcome::Page(body));
             }
@@ -261,7 +277,7 @@ impl PageCut<'_> {
                 newer_taken < newer.len(),
                 items.last().map(|read| read.place),
             );
-            let mut body = self.body(&items, older_edge, newer_edge);
+            let mut body = self.body(&items, older_edge, newer_edge, None);
             body.hit = Some(hit_match);
             if self.fits(&body) {
                 return Ok(Some(PageOutcome::Page(body)));

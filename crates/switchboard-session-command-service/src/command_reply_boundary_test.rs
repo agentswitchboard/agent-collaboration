@@ -220,3 +220,53 @@ fn every_ending_is_readable_or_refused_at_the_outer_boundary() {
         assert_eq!(round_trip(ending)["kind"], "refused");
     }
 }
+
+#[test]
+fn v1_take_back_keeps_text_and_references_in_direct_and_staged_answers() {
+    use switchboard_session_calls::PulledBackPart as Part;
+    let image = Part::Attachment {
+        attachment_id: ID.parse().expect("attachment"),
+        name: "photo.png".into(),
+        media_type: "image/png".into(),
+        bytes: 12,
+    };
+    let text = Part::Text {
+        text: "keep me".into(),
+    };
+    let reference = Part::ByReference {
+        preview: "more".into(),
+        body_ref: switchboard_session_payloads::LargeBodyRef {
+            blob_id: ID.parse().expect("blob"),
+            media_type: "text/plain".into(),
+            name: "paste.txt".into(),
+            full_bytes: 40_u64.into(),
+            sha256_hex: "a".repeat(64).parse().expect("digest"),
+            part_order: 1,
+        },
+    };
+    for (parts, expected) in [
+        (vec![image.clone()], vec![]),
+        (
+            vec![image.clone(), text.clone(), image, reference.clone()],
+            vec![text, reference],
+        ),
+    ] {
+        let end = End::QueueChanged {
+            event_number: 9,
+            change: QueueChange::PulledBack { parts },
+        };
+        let decoded = round_trip(end.clone());
+        assert_eq!(
+            decoded["ending"]["change"]["parts"],
+            serde_json::to_value(expected).expect("parts")
+        );
+        let full = StageResponse::Command {
+            response: CommandResponse::Answered {
+                address: address(),
+                request_id: ID.parse().expect("id"),
+                ending: end,
+            },
+        };
+        assert_eq!(stage_reply(Version::V2, full.clone()), full);
+    }
+}

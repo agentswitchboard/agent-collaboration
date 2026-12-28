@@ -70,6 +70,7 @@ struct AgentScript {
     saved_refusal: Option<CommandRefusalCode>,
     reachable: bool,
     loaded: bool,
+    attachment_limits: Option<switchboard_session_payloads::session_client::AttachmentLimits>,
     running: Option<TurnId>,
     cancelling: bool,
     last_end: Option<(TurnId, TurnEnding)>,
@@ -97,7 +98,9 @@ struct AgentScript {
 pub struct MadeUpAgent {
     pub daily: Arc<DailyCommands>,
     pub fork_hold: Mutex<Option<Arc<CallHold>>>,
+    pub placement_hold: Mutex<Option<Arc<CallHold>>>,
     pub restore_hold: Mutex<Option<Arc<CallHold>>>,
+    pub attachment_limits_hold: Mutex<Option<Arc<CallHold>>>,
     script: Mutex<AgentScript>,
     /// A hold the next live-state read waits on, so the command making it stays in flight
     /// under its session's owner until the test releases it.
@@ -124,6 +127,15 @@ impl MadeUpAgent {
                 saved_refusal: None,
                 reachable: true,
                 loaded: true,
+                attachment_limits: Some(
+                    switchboard_session_payloads::session_client::AttachmentLimits {
+                        media_types: vec!["image/png".into(), "application/pdf".into()],
+                        max_bytes:
+                            switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
+                        max_count: 32,
+                        measured: false,
+                    },
+                ),
                 running: None,
                 cancelling: false,
                 last_end: None,
@@ -147,7 +159,9 @@ impl MadeUpAgent {
             }),
             next_live_state_hold: Mutex::new(None),
             fork_hold: Mutex::default(),
+            placement_hold: Mutex::new(None),
             restore_hold: Mutex::new(None),
+            attachment_limits_hold: Mutex::new(None),
         }
     }
 
@@ -176,6 +190,13 @@ impl MadeUpAgent {
             fork,
             compact: false,
         };
+    }
+
+    pub fn set_attachment_limits(
+        &self,
+        limits: Option<switchboard_session_payloads::session_client::AttachmentLimits>,
+    ) {
+        self.script().attachment_limits = limits;
     }
 
     pub fn set_loaded(&self, loaded: bool) {
@@ -384,6 +405,27 @@ impl MadeUpAgent {
     }
 }
 impl CommandAgentPort for MadeUpAgent {
+    fn attachment_limits<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        let hold = self
+            .attachment_limits_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+            let script = self.script();
+            if script.loaded {
+                script.attachment_limits.clone()
+            } else {
+                None
+            }
+        })
+    }
     fn compact_session<'a>(
         &'a self,
         _: &'a SessionLogKey,
@@ -519,7 +561,13 @@ impl CommandAgentPort for MadeUpAgent {
             text: prompt.text.clone(),
             running_at_call,
         });
-        ready(answer)
+        let hold = self.placement_hold.lock().expect("placement hold").take();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.hold().await;
+            }
+            answer
+        })
     }
 
     fn steer_turn<'call>(

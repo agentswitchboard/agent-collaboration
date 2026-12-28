@@ -13,7 +13,70 @@ use switchboard_session_payloads::BodyBlobId;
 use super::{SessionLogCommitFailure, SessionLogReadError, SessionLogWriter};
 use crate::recording_health::{RecordingBehindReason, RecordingHealth};
 
+use switchboard_session_log::attachment_records::{AttachmentBody, StoredUpload, Upload};
+
 impl SessionLogWriter {
+    pub async fn release_immediate_files(
+        &self,
+        key: &SessionLogKey,
+        request: &str,
+    ) -> Result<(), SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .release_immediate_files(key, request)
+            .await?)
+    }
+    pub async fn release_ended_files(
+        &self,
+        key: &SessionLogKey,
+    ) -> Result<(), SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self.store.lock().await.release_ended_files(key).await?)
+    }
+    pub async fn prior_upload(
+        &self,
+        session: &str,
+        request: &str,
+    ) -> Result<Option<StoredUpload>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .prior_upload(session, request, self.now_ms())
+            .await?)
+    }
+    pub async fn store_upload(
+        &self,
+        session: &str,
+        input: Upload,
+    ) -> Result<Option<StoredUpload>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .store_upload(session, input, self.now_ms())
+            .await?)
+    }
+    pub async fn prompt_attachment(
+        &self,
+        key: &SessionLogKey,
+        sender: &workspace_ids::PersonId,
+        id: &switchboard_session_payloads::AttachmentId,
+        claim: Option<&str>,
+    ) -> Result<Option<AttachmentBody>, SessionLogReadError> {
+        self.check_ready()?;
+        Ok(self
+            .store
+            .lock()
+            .await
+            .prompt_attachment(key, sender, id, claim, self.now_ms())
+            .await?)
+    }
     pub async fn completed_archive(
         &self,
         log_id: &str,

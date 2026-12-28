@@ -68,11 +68,32 @@ pub(super) async fn create_on(
     operation_id: &str,
     model: Option<String>,
 ) -> SessionRef {
+    create_for_endpoint(
+        supervisor,
+        session,
+        directory,
+        owner,
+        operation_id,
+        model,
+        "claude-local",
+    )
+    .await
+}
+
+pub(super) async fn create_for_endpoint(
+    supervisor: &codex_router_host::ExternalProviderSupervisor,
+    session: &SessionRef,
+    directory: &std::path::Path,
+    owner: collaboration_protocol::ProviderIdentity,
+    operation_id: &str,
+    model: Option<String>,
+    endpoint: &str,
+) -> SessionRef {
     let request = ConversationCreateRequest {
         operation_id: operation(operation_id),
         endpoint: EndpointRef {
             service_id: session.endpoint.service_id.clone(),
-            endpoint_id: "claude-local".to_owned().try_into().expect("endpoint"),
+            endpoint_id: endpoint.to_owned().try_into().expect("endpoint"),
         },
         generation: None,
         working_directory: ProviderWorkingDirectory::try_from(directory.display().to_string())

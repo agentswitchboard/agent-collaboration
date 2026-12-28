@@ -5,6 +5,10 @@
       "minimum": 1,
       "type": "integer"
     },
+    "AttachmentId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "BodyBlobId": {
       "description": "The Router's UUIDv7 for one body kept by reference in the log's file store (R78).",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -714,6 +718,37 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "properties": {
+            "attachmentId": {
+              "$ref": "#/$defs/AttachmentId"
+            },
+            "bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "attachment",
+              "type": "string"
+            },
+            "mediaType": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "attachmentId",
+            "mediaType",
+            "name",
+            "bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Text the prompt carried inline.",
           "properties": {
             "kind": {
@@ -892,6 +927,35 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The reply to a command.",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "const": "attachmentStored",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "attachmentId",
+        "bytes",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "The command was decided for this session.",

@@ -138,6 +138,9 @@ impl CommandCore {
                 }
                 ending
             }
+            Delivered::AgentUnavailable => {
+                crate::command_values::unrecorded(CommandRefusalCode::HistoryNotRestored)
+            }
             Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
                 crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
             }
@@ -273,6 +276,9 @@ impl CommandCore {
             }
             return match result {
                 Delivered::Answered(ending) => ending,
+                Delivered::AgentUnavailable => {
+                    crate::command_values::unrecorded(CommandRefusalCode::HistoryNotRestored)
+                }
                 Delivered::TextUnreadable | Delivered::HandBackOwed(_) => {
                     crate::command_values::unrecorded(CommandRefusalCode::RecordingBehind)
                 }

@@ -172,12 +172,14 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
         pin_id: PIN_ID.parse().unwrap(),
         history_id: HISTORY_ID.parse().unwrap(),
         as_of: 41.into(),
+        open_turn_id: Some("turn-a".parse().unwrap()),
         items: vec![item()],
         older: PageEdge::More { from: 7.into() },
         newer: PageEdge::Exhausted,
         hit: None,
     };
     let around = PageBody {
+        open_turn_id: None,
         hit: Some(HitMatch::Changed),
         newer: PageEdge::More { from: 7.into() },
         ..page.clone()
@@ -275,6 +277,15 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
         "payload": {"kind": "item", "item": serde_json::from_str::<Value>(ITEM).unwrap()},
     }))
     .unwrap();
+    let event = |number, payload| FollowFrame::Event {
+        ordinal: ordinal(number - 41),
+        position: saved(number),
+        record: SessionEventRecord {
+            payload,
+            ..record.clone()
+        },
+    };
+    use switchboard_session_payloads::{SessionEventPayload, TurnState};
     let ended_success = FollowEnd::Ended {
         ending: AuthorizedSessionEnding::Success { address: address() },
         last_position: None,
@@ -330,8 +341,28 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
                     FollowFrame::Event {
                         ordinal: ordinal(1),
                         position: saved(42),
-                        record,
+                        record: record.clone(),
                     },
+                ),
+                (
+                    "approvals-changed",
+                    event(
+                        43,
+                        SessionEventPayload::ApprovalsChanged {
+                            turn_id: Some("turn-a".parse().unwrap()),
+                        },
+                    ),
+                ),
+                (
+                    "turn-ended",
+                    event(
+                        44,
+                        SessionEventPayload::TurnChanged {
+                            turn_id: "turn-a".parse().unwrap(),
+                            state: TurnState::Ended,
+                            outcome: None,
+                        },
+                    ),
                 ),
                 (
                     "baseline",
@@ -339,6 +370,7 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
                         ordinal: ordinal(1),
                         history_id: HISTORY_ID.parse().unwrap(),
                         as_of: 41.into(),
+                        open_turn_id: Some("turn-a".parse().unwrap()),
                         items: vec![item()],
                     },
                 ),
@@ -577,6 +609,190 @@ pub(super) fn saved_control_examples() -> [RootExamples; 2] {
         RootExamples {
             root: "CommandResponse",
             examples: examples(vec![("reopened", response)]),
+        },
+    ]
+}
+
+pub(super) fn session_client_examples() -> [RootExamples; 6] {
+    use switchboard_session_calls::session_client::*;
+    let read_version = ReadContractVersion::V2;
+    let denied = ActionAvailability::No(ActionReason::NotDriver);
+    let offline = ActionAvailability::No(ActionReason::RouterNotConnected);
+    let view = SessionCapabilities {
+        agent_program: AgentProgram::Claude,
+        agent_version: None,
+        working_directory: Some("/project".into()),
+        state: AgentLoadState::NotLoaded,
+        current: SessionChoices {
+            mode: Some("plan".into()),
+            ..Default::default()
+        },
+        models: vec![],
+        modes: vec![],
+        commands: vec![],
+        skills: vec![],
+        skills_note: None,
+        attachments: AttachmentLimits {
+            media_types: vec![],
+            max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
+            measured: false,
+            max_count: 32,
+        },
+        can: SessionActions {
+            change_settings: denied,
+            fork: denied,
+            compact: denied,
+            attach: denied,
+            find_files: denied,
+        },
+    };
+    let native = SessionCapabilities {
+        agent_program: AgentProgram::Codex,
+        working_directory: None,
+        current: SessionChoices::default(),
+        can: SessionActions {
+            change_settings: offline,
+            fork: offline,
+            compact: offline,
+            attach: offline,
+            find_files: offline,
+        },
+        ..view.clone()
+    };
+    let options = StartOptions {
+        agents: vec![StartAgent {
+            agent_program: AgentProgram::Cursor,
+            endpoint: AgentEndpoint {
+                service_id: MACHINE_ID.into(),
+                endpoint_id: "cursor-local".into(),
+            },
+            models: vec![],
+            modes: vec![],
+            catalogue: Catalogue::None,
+        }],
+        folders: vec!["/project".into()],
+        folders_truncated: false,
+    };
+    let changed = SessionChoices {
+        mode: Some("plan".into()),
+        ..Default::default()
+    };
+    [
+        RootExamples {
+            root: "CapabilitiesRequest",
+            examples: examples(vec![(
+                "inspect",
+                CapabilitiesRequest {
+                    address: address(),
+                    read_version,
+                },
+            )]),
+        },
+        RootExamples {
+            root: "CapabilitiesResponse",
+            examples: examples(vec![
+                ("reader", ClientReply::Answer(view)),
+                ("nativeCodex", ClientReply::Answer(native)),
+            ]),
+        },
+        RootExamples {
+            root: "StartOptionsRequest",
+            examples: examples(vec![(
+                "workspace",
+                StartOptionsRequest {
+                    workspace_id: "01890f2e-7b4c-7cc0-98c4-000000000021".parse().unwrap(),
+                    read_version,
+                },
+            )]),
+        },
+        RootExamples {
+            root: "StartOptionsResponse",
+            examples: examples(vec![("start", ClientReply::Answer(options))]),
+        },
+        RootExamples {
+            root: "SettingsChangeRequest",
+            examples: examples(vec![(
+                "mode",
+                SettingsChangeRequest {
+                    address: address(),
+                    read_version,
+                    model: None,
+                    effort: None,
+                    mode: changed.mode.clone(),
+                },
+            )]),
+        },
+        RootExamples {
+            root: "SettingsChangeResponse",
+            examples: examples(vec![(
+                "applied",
+                ClientReply::Answer(SettingsChange {
+                    applied: changed.clone(),
+                    current: changed,
+                    refused: None,
+                }),
+            )]),
+        },
+    ]
+}
+
+pub(super) fn files_examples() -> [RootExamples; 4] {
+    use switchboard_session_calls::{
+        BeginStageRequest, PromptSettings, StageResponse, StagedVerb,
+        session_client::{ClientReply, FileFilter, FileResults, FilesFindRequest},
+    };
+    let read_version = ReadContractVersion::V2;
+    let upload = BeginStageRequest {
+        address: address(),
+        read_version,
+        request_id: OPERATION_ID.parse().unwrap(),
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: 1900000000000,
+        verb: StagedVerb::Attachment,
+        settings: PromptSettings::unchanged(),
+        attachments: Vec::new(),
+        encoded_len: 12.try_into().unwrap(),
+        sha256_hex: "929e08d597feae564ce98003c4a47ff5239a5b93681d186eda3a9871e5b62644"
+            .parse()
+            .unwrap(),
+        media_type: "image/png".into(),
+        name: "shot.png".into(),
+        is_text: false,
+    };
+    let stored = StageResponse::AttachmentStored {
+        attachment_id: RESULT_ID.parse().unwrap(),
+        bytes: 8,
+        expires_at_ms: 1900000600000,
+    };
+    let request = FilesFindRequest {
+        address: address(),
+        read_version,
+        kind: FileFilter::Any,
+        query: "main".into(),
+        limit: 10.try_into().unwrap(),
+    };
+    let response = ClientReply::Answer(FileResults::Found {
+        entries: vec![],
+        truncated: false,
+        stopped_by: None,
+    });
+    [
+        RootExamples {
+            root: "BeginStageRequest",
+            examples: examples(vec![("upload", upload)]),
+        },
+        RootExamples {
+            root: "StageResponse",
+            examples: examples(vec![("stored", stored)]),
+        },
+        RootExamples {
+            root: "FilesFindRequest",
+            examples: examples(vec![("find", request)]),
+        },
+        RootExamples {
+            root: "FilesFindResponse",
+            examples: examples(vec![("empty", response)]),
         },
     ]
 }

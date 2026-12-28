@@ -41,6 +41,7 @@ impl ProviderBehavior for StandardAcpBehavior {
             ProviderUpdate::ToolStatus { .. } => None,
         };
         Ok(ProviderFacts {
+            offered_commands: Vec::new(),
             skill_view,
             compaction: None,
         })

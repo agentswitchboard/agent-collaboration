@@ -245,3 +245,160 @@ pub(super) async fn replace_while_joining(
     check_stream(&mut stream, &file.events, 1, Some((2, revised))).await;
     Window::ReplacementWithRevision
 }
+
+#[tokio::test]
+async fn a_turn_without_items_from_another_program_survives_the_join_and_restart_interrupts_it() {
+    use super::{SessionLogEventPayload, SessionPosition};
+    use crate::support::{body_of, limit, newest_page};
+    use switchboard_session_calls::{
+        FollowRequest, PageRequest, PageSelector, ReadContractVersion as Version,
+    };
+    use switchboard_session_ports::SessionReadPort;
+    let rig = Rig::open().await;
+    let session = rig.add_session("other-agent", None, true).await;
+    let turn_id: switchboard_session_payloads::TurnId = "external".parse().expect("turn");
+    let start = after_page(&rig, &session).await;
+    // No command, receipt or item. This start races the reader's subscription.
+    rig.save(
+        &session,
+        SessionLogEventPayload::TurnStarted {
+            turn_id: turn_id.clone(),
+        },
+    )
+    .await;
+    let mut stream = follow_from(&rig.connect(), &owner(), &session, start, 1 << 20).await;
+    assert!(
+        matches!(next(&mut stream).await, FollowFrame::Event{record,position: SessionPosition::SavedHistory{event,..},..}
+        if event.get()==1 && serde_json::to_value(&record.payload).expect("payload")==serde_json::json!({"kind":"turnChanged","turnId":"external","state":"running"}))
+    );
+    drop(stream);
+    let connection = rig.connect();
+    let page = body_of(newest_page(&connection, &owner(), &session, 1).await);
+    assert_eq!(page.open_turn_id.as_ref(), Some(&turn_id));
+    assert!(page.items.is_empty());
+    let old = body_of(
+        connection
+            .page(
+                &owner(),
+                PageRequest {
+                    address: session.address.clone(),
+                    read_version: Version::V1,
+                    selector: PageSelector::Newest,
+                    limit: limit(1),
+                    max_bytes: limit(1 << 20),
+                },
+            )
+            .await,
+    );
+    assert!(
+        serde_json::to_value(old)
+            .expect("v1 page")
+            .get("openTurnId")
+            .is_none()
+    );
+    let mut old_follow = connection
+        .follow(
+            &owner(),
+            FollowRequest {
+                address: session.address.clone(),
+                start: FollowStart::BaselineAsOf { as_of: None },
+                max_bytes: limit(1 << 20),
+                read_version: Version::V1,
+            },
+        )
+        .await;
+    let old_frame = next(&mut old_follow).await;
+    assert!(matches!(old_frame, FollowFrame::Baseline { .. }));
+    assert!(
+        serde_json::to_value(old_frame)
+            .expect("v1 baseline")
+            .get("openTurnId")
+            .is_none()
+    );
+    drop((old_follow, connection));
+    let rig = rig.restart(true).await;
+    let mut stream = follow_from(
+        &rig.connect(),
+        &owner(),
+        &session,
+        FollowStart::BaselineAsOf {
+            as_of: Some(page.as_of),
+        },
+        1 << 20,
+    )
+    .await;
+    assert!(
+        matches!(next(&mut stream).await,FollowFrame::Baseline{open_turn_id:Some(id),items,..} if id==turn_id && items.is_empty())
+    );
+    assert!(
+        matches!(next(&mut stream).await, FollowFrame::Event{record,position: SessionPosition::SavedHistory{event,..},..}
+        if event.get()==2 && serde_json::to_value(&record.payload).expect("payload")==serde_json::json!({"kind":"turnChanged","turnId":"external","state":"interrupted"}))
+    );
+    assert!(
+        body_of(newest_page(&rig.connect(), &owner(), &session, 1).await)
+            .open_turn_id
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn only_the_newest_page_exposes_the_open_turn() {
+    use super::SessionLogEventPayload;
+    use crate::support::{body_of, limit, newest_page};
+    use switchboard_session_calls::{PageRequest, PageSelector, ReadContractVersion, SearchHitRef};
+    use switchboard_session_ports::SessionReadPort;
+    let rig = Rig::open().await;
+    let session = rig.add_session("pages", None, true).await;
+    rig.save(
+        &session,
+        SessionLogEventPayload::TurnStarted {
+            turn_id: "turn-1".parse().expect("turn"),
+        },
+    )
+    .await;
+    let revision = rig.save(&session, finished("one", 1, "first")).await;
+    rig.save(&session, finished("two", 2, "second")).await;
+    let connection = rig.connect();
+    let page = body_of(newest_page(&connection, &owner(), &session, 1).await);
+    assert!(page.open_turn_id.is_some());
+    for selector in [
+        PageSelector::OlderThan {
+            pin_id: page.pin_id.clone(),
+            before: 2.into(),
+        },
+        PageSelector::NewerThan {
+            pin_id: page.pin_id.clone(),
+            after: 1.into(),
+        },
+        PageSelector::Around {
+            target: SearchHitRef {
+                history_id: page.history_id,
+                item_id: "one".parse().expect("item"),
+                place: 1.into(),
+                revision: revision.into(),
+            },
+        },
+    ] {
+        let body = body_of(
+            connection
+                .page(
+                    &owner(),
+                    PageRequest {
+                        address: session.address.clone(),
+                        selector,
+                        limit: limit(1),
+                        max_bytes: limit(1 << 20),
+                        read_version: ReadContractVersion::V2,
+                    },
+                )
+                .await,
+        );
+        assert!(!body.items.is_empty());
+        assert!(
+            serde_json::to_value(body)
+                .expect("body")
+                .get("openTurnId")
+                .is_none()
+        );
+    }
+}

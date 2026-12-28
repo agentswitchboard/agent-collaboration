@@ -77,6 +77,9 @@ impl ProviderBehavior for CursorAcpBehavior {
     }
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
         Ok(ProviderFacts {
+            offered_commands: crate::offered_commands::offered_commands(&update, |row| {
+                matches!(classify_command(row), Ok(None))
+            }),
             skill_view: match update {
                 ProviderUpdate::SessionAdmitted | ProviderUpdate::SessionClosed => {
                     Some(SkillView::Unknown)

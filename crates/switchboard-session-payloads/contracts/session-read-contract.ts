@@ -1,6 +1,24 @@
-// Generated from the published schemas of session-read-contract-v1-r7. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r11. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
+
+export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
+
+export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue" | "routerNotConnected");
+
+export type AgentCommand = { description: string; inputHint?: (string | null); name: string };
+
+export type AgentEndpoint = { endpointId: string; serviceId: string };
+
+export type AgentLoadState = ("loaded" | "notLoaded");
+
+export type AgentMode = { id: string; name: string };
+
+export type AgentModel = { efforts: Array<string>; id: string; name: string };
+
+export type AgentProgram = ("claude" | "cursor" | "antigravity" | "codex");
+
+export type AgentSkill = { description: string; name: string };
 
 /**
  * One approval request raised by a Router.
@@ -10,6 +28,10 @@ export type ApprovalRequestId = string;
 export type AssistantBody = ({ kind: "message"; text: BoundedText } | { kind: "thinking"; text: BoundedText } | { call: ToolCall; kind: "toolCall" } | { entries: Array<PlanEntry>; kind: "plan" } | { kind: "other"; sourceKind: string; text?: (string | null) });
 
 export type AttachmentGeneration = number;
+
+export type AttachmentId = string;
+
+export type AttachmentLimits = { maxBytes: number; maxCount: number; measured: boolean; mediaTypes: Array<string> };
 
 /**
  * The approval authority's own list of what is waiting now, kept apart from the log.
@@ -22,6 +44,11 @@ export type AuthorityWaitingList = { kind: "unavailable" };
 export type AuthorizedSessionEnding = ({ address: SessionReadAddress; kind: "success" } | { address: SessionReadAddress; kind: "startAgain"; reason: StartAgainReason } | { address: SessionReadAddress; kind: "unavailable"; reason: UnavailableReason } | { address: SessionReadAddress; kind: "cancelledOrTimedOut" });
 
 /**
+ * The manifest a stage begins with: everything the receipt will name (R60).
+ */
+export type BeginStageRequest = { address: SessionReadAddress; attachments?: Array<AttachmentId>; displayAlias?: (string | null); encodedLen: number; expiresAtMs: number; isText: boolean; mediaType: string; name: string; readVersion: ReadContractVersion; requestId: RequestId; senderSequence?: (number | null); settings: PromptSettings; sha256Hex: Sha256Hex; verb: StagedVerb };
+
+/**
  * The Router's UUIDv7 for one body kept by reference in the log's file store (R78).
  */
 export type BodyBlobId = string;
@@ -31,10 +58,20 @@ export type BodyBlobId = string;
  */
 export type BoundedText = ({ cut: true; fullBytes: DecimalCount; text: string } | { cut: false; text: string });
 
+export type CapabilitiesRequest = { address: SessionReadAddress; readVersion: ReadContractVersion };
+
+export type CapabilitiesResponse = (SessionCapabilities | ClientEnding);
+
+export type Catalogue = ("lastSeen" | "none");
+
 /**
  * The never-reused Central identity of one provider session incarnation.
  */
 export type CentralSessionId = string;
+
+export type ClientEnding = ({ kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
+
+export type ClientSetting = ("model" | "effort" | "mode");
 
 /**
  * What the command asks the session to do.
@@ -77,7 +114,9 @@ export type CommandRequest = { action: CommandAction; address: SessionReadAddres
 /**
  * The reply to a command.
  */
-export type CommandResponse = ({ address: SessionReadAddress; ending: CommandEnding; kind: "answered"; requestId: RequestId } | { kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
+export type CommandResponse = ({ attachmentId: AttachmentId; bytes: number; expiresAtMs: number; kind: "attachmentStored" } | { address: SessionReadAddress; ending: CommandEnding; kind: "answered"; requestId: RequestId } | { kind: "refused" } | { kind: "unavailable"; reason: UnavailableReason });
+
+export type Confirmed = true;
 
 /**
  * A nonnegative integer represented on the wire by its exact decimal digits.
@@ -95,7 +134,25 @@ export type FileChangeKind = ({ kind: "added" } | { kind: "changed" } | { kind: 
 
 export type FileDiff = ({ kind: "texts"; new: string; old?: (string | null) } | { kind: "unifiedPatch"; patch: string } | { bytes: DecimalCount; kind: "cut" });
 
+export type FileEntry = { kind: FileKind; path: string };
+
+export type FileFilter = ("file" | "directory" | "any");
+
+export type FileKind = ("file" | "directory");
+
+export type FileLimit = number;
+
 export type FileLocation = { line?: (number | null); path: BoundedText };
+
+export type FileRefusal = "folderMissing";
+
+export type FileResults = ({ entries: Array<FileEntry>; stoppedBy?: (FileStop | null); truncated: boolean } | { refused: FileRefusal });
+
+export type FileStop = ("entries" | "time");
+
+export type FilesFindRequest = { address: SessionReadAddress; kind: FileFilter; limit: FileLimit; query: string; readVersion: ReadContractVersion };
+
+export type FilesFindResponse = (FileResults | ClientEnding);
 
 export type FirstSeenAtMs = number;
 
@@ -107,7 +164,7 @@ export type FollowEnd = ({ kind: "refused" } | { ending: AuthorizedSessionEnding
 /**
  * One frame of a follow stream. Frames are numbered from 1 within one follow call.
  */
-export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: SessionPosition; record: SessionEventRecord } | { asOf: IssuedPosition; historyId: HistoryId; items: Array<Item>; kind: "baseline"; ordinal: FrameOrdinal } | { itemId: ItemId; kind: "openText"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: BoundedText } | { fromByte: number; itemId: ItemId; kind: "textAddition"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: string } | { kind: "waitingListChanged"; ordinal: FrameOrdinal } | { end: FollowEnd; kind: "end"; ordinal: FrameOrdinal });
+export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: SessionPosition; record: SessionEventRecord } | { asOf: IssuedPosition; historyId: HistoryId; items: Array<Item>; kind: "baseline"; openTurnId?: (TurnId | null); ordinal: FrameOrdinal } | { itemId: ItemId; kind: "openText"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: BoundedText } | { fromByte: number; itemId: ItemId; kind: "textAddition"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: string } | { kind: "waitingListChanged"; ordinal: FrameOrdinal } | { end: FollowEnd; kind: "end"; ordinal: FrameOrdinal });
 
 /**
  * The caller's request to follow one session.
@@ -263,7 +320,7 @@ export type ObservedWaitRequest = ({ kind: "redacted" } | { approvalRequestId: A
  * One page. Every item is its latest saved body at or before `as_of`; text still being
  * written is never merged in. The reader refuses a page that breaks [`PageBodyError`]'s rules.
  */
-export type PageBody = { asOf: IssuedPosition; historyId: HistoryId; hit?: (HitMatch | null); items: Array<Item>; newer: PageEdge; older: PageEdge; pinId: PinId };
+export type PageBody = { asOf: IssuedPosition; historyId: HistoryId; hit?: (HitMatch | null); items: Array<Item>; newer: PageEdge; older: PageEdge; openTurnId?: (TurnId | null); pinId: PinId };
 
 /**
  * What lies past one edge of a page, under the same pin.
@@ -304,7 +361,7 @@ export type PlanEntryState = ("pending" | "inProgress" | "completed");
 /**
  * One part of a prompt, in order.
  */
-export type PromptPart = { kind: "text"; text: string };
+export type PromptPart = ({ attachmentId: AttachmentId; kind: "attachment" } | { kind: "text"; text: string });
 
 /**
  * The settings chosen for a prompt, where the request named them (R80).
@@ -314,7 +371,7 @@ export type PromptSettings = { mode?: (string | null); model?: (string | null) }
 /**
  * One part of a pulled-back prompt, in order, as it was admitted (R67, R78).
  */
-export type PulledBackPart = ({ kind: "text"; text: string } | { bodyRef: LargeBodyRef; kind: "byReference"; preview: string });
+export type PulledBackPart = ({ attachmentId: AttachmentId; bytes: number; kind: "attachment"; mediaType: string; name: string } | { kind: "text"; text: string } | { bodyRef: LargeBodyRef; kind: "byReference"; preview: string });
 
 /**
  * What a queue change did.
@@ -388,14 +445,20 @@ export type SearchSelector = ({ kind: "words"; words: SearchWords } | { fromHit:
 
 export type SearchWords = string;
 
+export type SessionActions = { attach: ActionAvailability; changeSettings: ActionAvailability; compact: ActionAvailability; findFiles: ActionAvailability; fork: ActionAvailability };
+
 export type SessionBody = ({ kind: "notice"; text: string } | { kind: "settingChange"; text: string } | { kind: "usage"; reading: UsageReading } | { fullBytes: DecimalCount; kind: "oversizedNotice"; originalKind: string } | { kind: "other"; sourceKind: string; text?: (string | null) });
+
+export type SessionCapabilities = { agentProgram: AgentProgram; agentVersion?: (string | null); attachments: AttachmentLimits; can: SessionActions; commands: Array<AgentCommand>; current: SessionChoices; models: Array<AgentModel>; modes: Array<AgentMode>; skills: Array<AgentSkill>; skillsNote?: (SkillsNote | null); state: AgentLoadState; workingDirectory?: (string | null) };
+
+export type SessionChoices = { effort?: (string | null); mode?: (string | null); model?: (string | null) };
 
 export type SessionEventEncoding = "plainJson";
 
 /**
  * What a saved event says. The session log adds its own event kinds beside these.
  */
-export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string });
+export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string } | { kind: "turnChanged"; outcome?: (TurnOutcome | null); state: TurnState; turnId: TurnId } | { kind: "approvalsChanged"; turnId?: (TurnId | null) });
 
 /**
  * One saved event of a session's log.
@@ -447,15 +510,50 @@ export type SessionRef = { machineId: MachineId; sessionId: SessionId };
  */
 export type SessionTargetError = ({ kind: "itemTooLarge"; neededBytes: number } | { kind: "hitExpired" });
 
+export type SettingReason = ("notOpen" | "notOffered" | "needsApproval" | "agentRefused" | "turnRunning" | "notKnown");
+
+export type SettingRefusal = { detail: string; reason: SettingReason; setting: ClientSetting };
+
+export type SettingsChange = { applied: SessionChoices; current: SessionChoices; refused?: (SettingRefusal | null) };
+
+export type SettingsChangeRequest = { address: SessionReadAddress; effort?: (string | null); mode?: (string | null); model?: (string | null); readVersion: ReadContractVersion };
+
+export type SettingsChangeResponse = (SettingsChange | ClientEnding);
+
 /**
  * A whole body's SHA-256, as 64 lower-case hex digits.
  */
 export type Sha256Hex = string;
 
+export type SkillsNote = ("agentDoesNotTellThemApart" | "unreadable");
+
+/**
+ * The Router's UUIDv7 for one prompt being sent in pieces (daemon-gateway-tui D18).
+ */
+export type StageId = string;
+
+/**
+ * The reply to begin, append and cancel. "Staging" is not "received" (R60).
+ */
+export type StageResponse = ({ attachmentId: AttachmentId; bytes: number; expiresAtMs: number; kind: "attachmentStored" } | { address: SessionReadAddress; expiresAtMs: number; kind: "staging"; receivedBytes: number; stageId: StageId } | { address: SessionReadAddress; kind: "cancelled"; stageId: StageId } | { kind: "command"; response: CommandResponse });
+
+/**
+ * Which verb a staged prompt is sent with; `Auto` is resolved at finalize (R74).
+ */
+export type StagedVerb = ({ kind: "attachment" } | { kind: "auto" } | { expectedIdleState: ExpectedIdleState; kind: "explicitStart" } | { kind: "explicitSteer"; targetTurnId: TurnId } | { kind: "queue" });
+
 /**
  * Why an authorized reader must take a fresh cut instead of continuing.
  */
 export type StartAgainReason = ("pinExpired" | "historyReplaced" | "runRestarted" | "attachmentChanged" | "positionUnknown");
+
+export type StartAgent = { agentProgram: AgentProgram; catalogue: Catalogue; endpoint: AgentEndpoint; models: Array<AgentModel>; modes: Array<AgentMode> };
+
+export type StartOptions = { agents: Array<StartAgent>; folders: Array<string>; foldersTruncated: boolean };
+
+export type StartOptionsRequest = { readVersion: ReadContractVersion; workspaceId: WorkspaceId };
+
+export type StartOptionsResponse = (StartOptions | ClientEnding);
 
 export type ToolAction = ({ kind: "notReported" } | { command: BoundedText; folder?: (BoundedText | null); kind: "shell" } | { changes: Array<FileChange>; kind: "fileChange"; omittedChanges?: (DecimalCount | null) } | { kind: "fileRead"; lines?: (LineRange | null); path: string } | { kind: "search"; over: SearchOver; query: string } | { kind: "fetch"; url: string } | { child?: (SessionRef | null); description?: (string | null); kind: "subAgent" } | { input: RawInput; kind: "other" });
 
@@ -469,6 +567,10 @@ export type ToolState = ({ kind: "pending" } | { kind: "running"; outputSoFar?: 
  * The name of a turn to which an item belongs.
  */
 export type TurnId = string;
+
+export type TurnOutcome = "lost";
+
+export type TurnState = ("running" | "ended" | "interrupted");
 
 /**
  * Why an authorized read cannot be answered now; the reader may retry later.
@@ -512,3 +614,8 @@ export type WaitingPromptState = (("cannotBeSent" | "mayHaveBeenSent") | "queued
 export type WaitingPromptSummary = { displayAlias?: (string | null); order: number; preview: BoundedText; reason?: (WaitingReason | null); requestId: RequestId; state: WaitingPromptState; version: number };
 
 export type WaitingReason = ("turnRunning" | "stopSettling" | "recordingBehind" | "centralUnavailable" | "textUnreadable" | "stopped" | "sessionClosed" | "restarted" | "agentGone" | "confirmNeeded" | "behindHeld" | "contentUnsupported" | "textDamaged" | "senderMayNotDrive" | "mayHaveBeenSent");
+
+/**
+ * One workspace in central's directory.
+ */
+export type WorkspaceId = string;
