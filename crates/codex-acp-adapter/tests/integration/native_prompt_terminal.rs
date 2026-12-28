@@ -314,6 +314,7 @@ async fn prompt_turn_observer_fires_once_with_session_turn_and_stop_reason() {
         let (session, _) = AcpSessionBinding::load_existing(
             &mut catalog,
             SessionSetupInputs {
+                actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                 scratch_scopes: std::sync::Arc::new(
                     crate::recording_scratch_scopes::RecordingScratchScopes::default(),
                 ),
@@ -372,6 +373,7 @@ async fn load_binding_for_task(
     let (session, _) = AcpSessionBinding::load_existing(
         &mut catalog,
         SessionSetupInputs {
+            actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
             scratch_scopes: std::sync::Arc::new(
                 crate::recording_scratch_scopes::RecordingScratchScopes::default(),
             ),

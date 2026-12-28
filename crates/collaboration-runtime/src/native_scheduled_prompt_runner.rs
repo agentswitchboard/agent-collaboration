@@ -309,7 +309,7 @@ impl<'a> ScheduledTurnGuard<'a> {
     }
 }
 
-fn helper_turn_outcome(observed: &Result<(), Failure>) -> HelperTurnOutcome {
+fn helper_turn_outcome(observed: Result<(), Failure>) -> HelperTurnOutcome {
     match observed {
         Ok(()) => HelperTurnOutcome::Ended {
             stop_reason: StopReason::EndTurn,
@@ -428,7 +428,7 @@ impl Attempt<'_> {
             .observe(connection, &mut machine, turn, &mut answer)
             .await;
         if let Some(guard) = turn_guard.as_mut() {
-            guard.finish(helper_turn_outcome(&observed));
+            guard.finish(helper_turn_outcome(observed));
         }
         match observed {
             Ok(()) => {

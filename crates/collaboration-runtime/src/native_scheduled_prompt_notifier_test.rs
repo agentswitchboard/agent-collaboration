@@ -420,6 +420,7 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
         let (session, _) = AcpSessionBinding::load_existing(
             &mut catalog,
             SessionSetupInputs {
+                actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                 scratch_scopes: Arc::new(crate::OpenScratchScopes::new()),
                 operation_id: None,
                 recorder: Arc::new(AcceptingConversationRecorder),

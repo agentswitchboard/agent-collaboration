@@ -85,11 +85,13 @@ pub(super) async fn create_delegate_helper(
         work_roots: Vec::new(),
         target_machine_id: None,
         full_access_approval_id: None,
+        session_kind: None,
     };
     let admitted = supervisor
         .admit_fixture_start_for_test(
             request,
             ProviderStartAuthority::Session {
+                session_kind: collaboration_protocol::RequestedSessionKind::Delegate,
                 creator: parent.clone(),
                 workspace: Some(SESSION_WORKSPACE.parse().expect("workspace")),
             },
