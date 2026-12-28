@@ -50,6 +50,7 @@ use switchboard_message_custody::{
     wake_handover::{MessageDelivery, WakeDeliveryRequest, WakeHandoverOutcome},
 };
 use switchboard_rex_delivery::{
+    binding_registry::RexBindingRegistry,
     domain::{RexFallbackConfig, RexInteractiveHarness, RexNudgeKind},
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
@@ -356,10 +357,11 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
         state.focused = false;
     }
     let rex_services = RexServices {
-        registry: Default::default(),
+        registry: RexBindingRegistry::new(fake_rex.clone()),
         delivery: fake_rex.clone(),
         process: fake_rex.clone(),
         admission: fake_rex.clone(),
+        open_chat: fake_rex.clone(),
         clock: clock.clone(),
     };
     let (rex_fallback, rex_worker) = RexFallbackNudgeWorker::new(
@@ -375,17 +377,20 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
     let rex_shutdown = CancellationToken::new();
     let rex_task = tokio::spawn(rex_worker.run(rex_shutdown.clone()));
     let admitted_target = mail_target_for(MACHINE, ADMITTED_CURSOR);
-    RexBindingRegistrar(rex_services)
-        .bind(RexBindRequest {
-            session: admitted_target.clone(),
-            harness: RexInteractiveHarness::Cursor,
-            server: "unix:///private/rex-step2.sock",
-            block: "block:019f0000-0000-7000-8000-00000000d001",
-            peer_uid: 501,
-            peer_pid: 40,
-        })
-        .await
-        .unwrap();
+    RexBindingRegistrar {
+        services: rex_services,
+        enabled: true,
+    }
+    .bind(RexBindRequest {
+        session: admitted_target.clone(),
+        harness: RexInteractiveHarness::Cursor,
+        server: "unix:///private/rex-step2.sock",
+        block: "block:019f0000-0000-7000-8000-00000000d001",
+        peer_uid: 501,
+        peer_pid: 40,
+    })
+    .await
+    .unwrap();
 
     let recorded_fallback = Arc::new(RecordingFallback::default());
     let push = HostPushDelivery {
