@@ -96,6 +96,20 @@ pub(crate) fn provider_operation_result(
             stop_reason: None,
             detail: ConversationSettlementDetail::ProviderSteered { turn_approver },
         }),
+        (
+            ProviderSettlementKind::Prompt,
+            ConversationOperationWaitOutput::Available {
+                settlement:
+                    ConversationOperationSettlement::SteerStartedTurn {
+                        target: settled_target,
+                        turn_id,
+                    },
+            },
+        ) if settled_target == target => Some(ConversationSettlement {
+            target: settled_target,
+            stop_reason: None,
+            detail: ConversationSettlementDetail::ProviderSteerStartedTurn { turn_id },
+        }),
         (_, ConversationOperationWaitOutput::Pending) => None,
         _ => {
             return Err(operation_settlement_failure(
@@ -186,3 +200,7 @@ fn operation_settlement_failure(
         availability: None,
     }))
 }
+
+#[cfg(test)]
+#[path = "provider_prompt_result_test.rs"]
+mod provider_prompt_result_test;

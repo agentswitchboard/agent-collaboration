@@ -56,8 +56,12 @@ async fn disconnected_target_pushes_once_on_the_next_registered_link_without_pol
     assert_eq!(attempts, 1);
 }
 
-// Repeating a durable operation must never dispatch fresh work.
-struct NoDispatch;
+// Repeating a durable operation must never dispatch fresh work. Only `settles` allows one prompt,
+// and is how that prompt ends.
+#[derive(Default)]
+struct NoDispatch {
+    settles: Option<Settlement>,
+}
 
 impl RemoteHarnessPort for NoDispatch {
     fn retire(&self, _: SessionRef) -> RuntimeFuture<'_, ()> {
@@ -70,20 +74,42 @@ impl RemoteHarnessPort for NoDispatch {
         panic!("unexpected reopen")
     }
     fn load(&self, _: SessionRef) -> RuntimeFuture<'_, bool> {
-        panic!("unexpected load")
+        assert!(self.settles.is_some(), "unexpected load");
+        Box::pin(std::future::ready(true))
     }
     fn submit(
         &self,
-        _: ConversationPromptRequest,
+        request: ConversationPromptRequest,
     ) -> RuntimeFuture<'_, Result<ConversationOperationSubmission, ConversationOperationFailure>>
     {
-        panic!("duplicate submission")
+        assert!(self.settles.is_some(), "duplicate submission");
+        let submission = serde_json::from_value(serde_json::json!({
+            "admission": "admitted",
+            "operation": {
+                "operationId": request.operation_id,
+                "operation": "conversationPrompt",
+                "binding": {
+                    "kind": "codexAcp",
+                    "endpoint": request.target.endpoint,
+                    "listenerPath": "/fixture/acp.sock",
+                    "generation": {"serviceEpoch": PARENT_ID, "generation": 1},
+                },
+                "target": request.target,
+                "stage": "admitted",
+                "effect": "none",
+                "reconciliation": "unresolved",
+                "admittedAt": "2026-12-28T00:00:00.000Z",
+            }
+        }))
+        .unwrap();
+        Box::pin(std::future::ready(Ok(submission)))
     }
     fn wait(
         &self,
         _: OperationId,
     ) -> RuntimeFuture<'_, Result<Output, ConversationOperationFailure>> {
-        panic!("unexpected wait")
+        let settlement = self.settles.clone().expect("unexpected wait");
+        Box::pin(std::future::ready(Ok(Output::Available { settlement })))
     }
     fn native_binding(&self, _: &SessionRef) -> Option<ConversationBindingIdentity> {
         panic!("unexpected native binding")
@@ -99,9 +125,13 @@ impl RemoteHarnessPort for NoDispatch {
 }
 
 fn fresh_runtime() -> RemoteSessionRuntime {
+    runtime_over(NoDispatch::default())
+}
+
+fn runtime_over(harness: NoDispatch) -> RemoteSessionRuntime {
     RemoteSessionRuntime::new(
         Default::default(),
-        std::sync::Arc::new(NoDispatch),
+        std::sync::Arc::new(harness),
         tokio_util::task::TaskTracker::new(),
         tokio_util::sync::CancellationToken::new(),
     )
@@ -207,4 +237,53 @@ async fn durable_repeat_distinguishes_eviction_from_restart() {
             .await,
         unavailable(RemoteOutputUnavailable::HostRestarted)
     );
+}
+
+/// Central's answers name no turn that a steer started. The asking Mac hears that the steer
+/// arrived, as before, and not that its outcome is unknown.
+#[tokio::test]
+async fn a_steer_that_started_a_turn_on_this_mac_is_no_unknown_outcome_for_the_other() {
+    let target: SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint": {
+            "serviceId": "019f0000-0000-7000-8000-000000000001",
+            "endpointId": "claude-local"
+        },
+        "sessionId": "steered"
+    }))
+    .unwrap();
+    let requester = ProviderIdentity::try_human("central-session:asker".to_owned()).unwrap();
+    let runtime = runtime_over(NoDispatch {
+        settles: Some(Settlement::SteerStartedTurn {
+            target: target.clone(),
+            turn_id: "019f0000-0000-7000-8000-000000000007"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+        }),
+    });
+    let operation = OperationId::generate();
+    let id = operation.as_str().parse().unwrap();
+
+    let answer = runtime
+        .run_provider(
+            ConversationPromptRequest {
+                operation_id: operation,
+                target,
+                input_id: None,
+                generation: None,
+                requested_by: requester.clone(),
+                approver: requester,
+                prompt: MessageContent::HumanUser {
+                    text: "steer".to_owned().try_into().unwrap(),
+                },
+                delivery: MessageDelivery::Steer,
+            },
+            &id,
+        )
+        .await;
+
+    assert!(matches!(
+        answer,
+        Answer::Completed { stop_reason, text } if stop_reason == "startedFromSteer" && text.is_empty()
+    ));
 }

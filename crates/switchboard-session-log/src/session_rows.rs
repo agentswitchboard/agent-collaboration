@@ -1,10 +1,12 @@
 //! A session's header and history rows, written inside the caller's transaction, and the
 //! decoding of stored counters. Shared by the store's reads and by every save.
 
-use sqlx::SqliteConnection;
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
-use crate::{SessionLogIdMint, SessionLogKey, SessionLogStoreError};
+use crate::{
+    SessionLogCodec, SessionLogEventRecord, SessionLogIdMint, SessionLogKey, SessionLogStoreError,
+};
 
 /// A session as the log first meets it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -125,4 +127,29 @@ pub(crate) fn stored_flag(value: i64, column: &'static str) -> Result<bool, Sess
         1 => Ok(true),
         _ => Err(SessionLogStoreError::InvalidRow(column)),
     }
+}
+
+/// Decodes the saved event in five adjacent columns from `first`: format version, encoding,
+/// kind, request id and body. A column of the wrong type is this row's fault, never a panic.
+pub(crate) fn stored_event(
+    codec: &SessionLogCodec,
+    row: &SqliteRow,
+    first: usize,
+) -> Result<SessionLogEventRecord, SessionLogStoreError> {
+    codec
+        .decode(
+            row.try_get(first)?,
+            row.try_get(first + 1)?,
+            row.try_get(first + 2)?,
+            row.try_get(first + 3)?,
+            row.try_get(first + 4)?,
+        )
+        .map_err(SessionLogStoreError::Decode)
+}
+
+/// A row's own id for a report, whatever its column holds.
+pub(crate) fn reported_row_id(row: &SqliteRow, column: &str) -> String {
+    row.try_get_unchecked::<Vec<u8>, _>(column)
+        .map(|id| String::from_utf8_lossy(&id).into_owned())
+        .unwrap_or_default()
 }

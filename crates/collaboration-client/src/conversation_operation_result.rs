@@ -1,7 +1,7 @@
 //! Client-neutral completion and pending evidence for conversation work.
 use collaboration_protocol::{
-    ConversationOutputUnavailableReason, EffectiveProviderSettings, MessageText, OperationId,
-    SessionRef,
+    ConversationOutputUnavailableReason, EffectiveProviderSettings, MessageText, NonEmptyText,
+    OperationId, SessionRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,27 @@ impl ConversationOperationResult {
             target,
             follow_up,
         }
+    }
+
+    /// What a caller is told in words when its steer started a new turn: the result says the steer
+    /// arrived, never that the turn ended or what it answered.
+    #[must_use]
+    pub fn started_turn_receipt(&self) -> Option<String> {
+        let Self::Completed {
+            settlement:
+                ConversationSettlement {
+                    detail: ConversationSettlementDetail::ProviderSteerStartedTurn { turn_id },
+                    ..
+                },
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(format!(
+            "Steer started a new turn ({}); the agent is still running. Read its progress and reply with events_observe (items between turnStarted and turnEnded for this turnId).",
+            String::from(turn_id.clone())
+        ))
     }
 
     #[must_use]
@@ -156,6 +177,12 @@ pub enum ConversationSettlementDetail {
     ProviderSteered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_approver: Option<collaboration_protocol::ProviderIdentity>,
+    },
+    /// The agent answered the steer by starting a new turn, which is still running. Read its
+    /// progress and reply with `events_observe`: the items between `turnStarted` and `turnEnded`
+    /// for this `turnId`.
+    ProviderSteerStartedTurn {
+        turn_id: NonEmptyText,
     },
 }
 

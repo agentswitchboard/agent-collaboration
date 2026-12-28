@@ -330,6 +330,14 @@ impl RemoteSessionRuntime {
                 };
                 Answer::Steered(Some(name))
             }
+            // Central's answers have no word for a steer that started a turn: the asking Mac
+            // hears what it always heard, and not that the outcome is unknown.
+            Ok(Output::Available {
+                settlement: Settlement::SteerStartedTurn { target: actual, .. },
+            }) if actual == target => Answer::Completed {
+                stop_reason: "startedFromSteer".into(),
+                text: String::new(),
+            },
             Ok(Output::OutputUnavailable { reason }) => match reason {
                 Unavailable::OutputLimitExceeded => Answer::LimitExceeded,
                 Unavailable::HostRestarted => {

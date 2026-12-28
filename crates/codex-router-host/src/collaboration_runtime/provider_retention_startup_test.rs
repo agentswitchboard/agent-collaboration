@@ -8,7 +8,7 @@ use collaboration_protocol::{
 };
 use collaboration_runtime::{SourceWaitProbe, WorkerObservation};
 use router_clock::{ManualClock, RuntimeClock as _};
-use std::{num::NonZeroU32, os::unix::fs::PermissionsExt as _, sync::Arc};
+use std::{num::NonZeroU32, os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
 use switchboard_session_store_contracts::ProviderOperationRecord;
 
 async fn retained_row(
@@ -46,8 +46,26 @@ async fn require_idle_wait(
     probe
 }
 
+/// Bounds a start that never returns; nothing here waits for time to pass.
+const START_LIMIT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "current_thread")]
 async fn started_host_retention_wakes_on_its_supervisor_and_store() {
+    exercise_host_retention(FirstPrune::Works).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn row_fault_failed_initial_prune_still_starts_the_host_and_its_worker_retries_it() {
+    exercise_host_retention(FirstPrune::Fails).await;
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FirstPrune {
+    Works,
+    Fails,
+}
+
+async fn exercise_host_retention(first_prune: FirstPrune) {
     let seeded = Operations::open().await;
     let root = seeded._directory.path().to_path_buf();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
@@ -62,6 +80,9 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
         .expect("held terminal row");
     let free = seeded.settled(old).await;
     let committed_later = seeded.dispatched().await;
+    if first_prune == FirstPrune::Fails {
+        super::set_delete_fault(&seeded.path, true).await;
+    }
     let directory = seeded._directory;
     drop(seeded.supervisor);
     Arc::try_unwrap(seeded.store)
@@ -77,7 +98,8 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
         "fixture uses saved operations".to_owned(),
     )
     .expect("configured endpoint");
-    let mut runtime = Box::pin(
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let start = Box::pin(
         CollaborationRuntime::start_for_host_with_router_proxy_endpoint(
             crate::HostCollaborationInputs {
                 message_roots: None,
@@ -106,7 +128,7 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
                 collaboration_protocol::RouterExecutableRelation::Match,
             )),
             clock.clone(),
-            &tokio_util::sync::CancellationToken::new(),
+            &shutdown,
             Some(Box::new(move |runtime| {
                 runtime
                     .external_provider_supervisor
@@ -115,9 +137,12 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
                     .hold_live_operation(protected);
             })),
         ),
-    )
-    .await
-    .expect("start real Host runtime");
+    );
+    let mut runtime =
+        router_clock::timeout(&router_clock::SystemRuntimeClock::new(), START_LIMIT, start)
+            .await
+            .expect("the start returns within its limit")
+            .expect("start real Host runtime");
     let operations = Operations {
         clock: clock.clone(),
         _directory: directory,
@@ -142,6 +167,26 @@ async fn started_host_retention_wakes_on_its_supervisor_and_store() {
         .provider_retention_observation
         .clone()
         .expect("started worker");
+    if first_prune == FirstPrune::Fails {
+        // The worker met the same fault, so it sleeps until its own retry.
+        observation.asleep_at_least(1).await;
+        let retry = observation
+            .snapshot()
+            .armed_deadline
+            .expect("the failed clean-up is tried again");
+        assert!(retained_row(&operations, &free).await.is_some());
+        super::set_delete_fault(&operations.path, false).await;
+        clock.advance_to(retry).expect("advance to the retry");
+        observation.asleep_at_least(2).await;
+        assert_eq!(retained_row(&operations, &free).await, None);
+        assert_eq!(retained_row(&operations, &held).await, Some(kept));
+        // Shutdown drains every live operation, the one this fixture holds included.
+        assert!(operations.supervisor.publish_held_result(&held).await);
+        drop(operations.store);
+        drop(operations.supervisor);
+        runtime.shutdown().await.expect("stop real Host runtime");
+        return;
+    }
     let first_wait = observation.probe_next_source_wait();
     let free_after_startup = retained_row(&operations, &free).await;
     if free_after_startup.is_some() {
