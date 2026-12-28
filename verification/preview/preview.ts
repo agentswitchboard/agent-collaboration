@@ -16,6 +16,7 @@ import {
   switchboardPersonReportSchema,
 } from "../release/release-schemas.ts";
 import { initializeRoot, signInInstructions } from "./preview-accounts.ts";
+import { requiredChecksForCheckouts } from "./preview-required.ts";
 import { buildRouter, findWebsite, saveBuildReceipt } from "./preview-build.ts";
 import {
   lockCentral,
@@ -152,6 +153,7 @@ interface Candidate {
 function prepareCandidate(options: Options, stateDirectory: string): Candidate {
   const allowDirty = options["allow-dirty"] === true;
   const website = findWebsite({
+    say,
     switchboardDir: resolve(required(options["switchboard-dir"], "switchboard-dir")),
     allowDirty,
   });
@@ -166,8 +168,8 @@ function prepareCandidate(options: Options, stateDirectory: string): Candidate {
           stateDirectory,
           allowDirty,
         });
-  say("building and signing the Router");
   const router = buildRouter({
+    say,
     routerDir: resolve(options["router-dir"] ?? defaultRouterDir),
     reuseBuilt: options["reuse-built"] === true,
     allowDirty,
@@ -459,6 +461,7 @@ function report(
   teardown?: TeardownReceipt,
 ): boolean {
   const built = buildReport({
+    requiredChecks: requiredChecksForCheckouts(state.checkouts),
     state,
     rows,
     walk,
@@ -467,6 +470,8 @@ function report(
   });
   process.stdout.write(renderPreviewReport(built));
   say(`report: ${writeReport(evidence, built)}`);
+  if (built.missingRequired.length)
+    say("Required checks did not run: " + built.missingRequired.join(", "));
   return reportSucceeded(built);
 }
 

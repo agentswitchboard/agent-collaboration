@@ -169,8 +169,9 @@ fn preview_launcher() -> Value {
     let mut metadata = fixture();
     metadata["packages"][4]["name"] = json!("codex-router-debug-hosts");
     metadata["packages"][4]["features"] = json!({
-        "local-central-debug-host": [
-            "runtime-test-support",
+        "local-central-debug-host": [format!("dep:{ENROLLMENT}")],
+        "preview-host": [
+            "codex-router-host/runtime-test-support",
             format!("dep:{ENROLLMENT}"),
             format!("{ENROLLMENT}/test-support"),
         ],
@@ -187,10 +188,14 @@ fn preview_launcher() -> Value {
 fn only_the_gated_preview_launcher_reaches_the_plaintext_fixture() {
     check_declared(&decode(preview_launcher())).expect("the preview launcher's one feature");
 
-    let gate = "local-central-debug-host";
+    let gate = "preview-host";
     let activation = format!("dep:{ENROLLMENT}");
     let fixture_feature = format!("{ENROLLMENT}/test-support");
-    let mutations: [Mutation<'_>; 9] = [
+    let mutations: [Mutation<'_>; 10] = [
+        ("local Central forwards the fixture", &|consumer| {
+            consumer["features"]["local-central-debug-host"] =
+                json!([activation.clone(), fixture_feature.clone()]);
+        }),
         ("another crate", &|consumer| {
             consumer["name"] = json!("codex-router-host");
         }),

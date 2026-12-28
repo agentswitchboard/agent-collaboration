@@ -13,6 +13,7 @@ import {
   echo,
   launchDriver,
   newChat,
+  selectHaiku,
   selectMode,
   sendApprovalDecision,
   sendPrompt,
@@ -21,7 +22,10 @@ import {
   type Driver,
 } from "./preview-tui-driver.ts";
 
+import { startSession, providerChat, readPictures, answerQuestions } from "./preview-tui-steps.ts";
+
 interface Result {
+  status?: "notRun";
   observed: string;
   seconds?: number;
 }
@@ -30,11 +34,14 @@ export async function walkRows(
   perform: Step,
   captureFailure?: (step: number) => Promise<string | undefined>,
 ): Promise<WalkReport> {
-  const report = walkNotRun("scheduled for next slice (after Advisor tries 1+2)");
+  const report = walkNotRun("walk step did not run");
   for (const row of report.rows) {
-    if (![1, 2, 5, 7, 9].includes(row.step)) continue;
     try {
       const result = await perform(row.step);
+      if (result.status === "notRun") {
+        row.observed = result.observed;
+        continue;
+      }
       Object.assign(row, result, { status: "passed", picture: "shown" });
       if (row.step === 1) report.startToChatListSeconds = result.seconds ?? null;
       if (row.step === 5) report.chatSwitchRoundtripSeconds = result.seconds ?? null;
@@ -67,22 +74,18 @@ async function approval(driver: Driver, folder: string, allow: boolean): Promise
   await waitFor(
     screen,
     "approval request",
-    (text) => /F7 Review requests|Approval|needs you/iu.test(text),
+    (text) => /Review requests|Approval|needs you/iu.test(text),
     45000,
   );
-  screen.send("F7");
-  const action = allow ? "[a] Allow once" : "Decline";
-  await waitFor(screen, action, (text) => text.includes(action));
-  await runtimeClock.delay(850);
-  if (!screen.flat().includes(action)) throw new Error("approval disappeared before decision");
-  sendApprovalDecision(screen, allow);
+  await sendApprovalDecision(screen, allow);
   await waitFor(
     screen,
     "turn settlement",
     (text) =>
       /\bReady\b/u.test(text) &&
-      !text.includes("F7 Review requests") &&
-      !text.includes(action === "Decline" ? "[d] Decline" : action),
+      !text.includes("Review requests") &&
+      !text.includes("Allow once") &&
+      !text.includes("Decline"),
     35000,
   );
   await driver.capture(allow ? "app-7-allow" : "app-7-decline");
@@ -119,9 +122,11 @@ async function restart(state: ReadyState): Promise<void> {
 }
 
 const disconnected = /Disconnected|Unavailable|Returning|Reconnecting|F8 Refresh/iu;
-async function observeRestart(driver: Driver, state: ReadyState): Promise<void> {
+async function observeRestart(driver: Driver, state: ReadyState, folder: string): Promise<void> {
   const { screen } = driver;
+  await startSession(screen, folder);
   await selectMode(screen, "Auto");
+  await selectHaiku(screen);
   const tag = "restart" + requestIdentity().slice(-12);
   await sendPrompt(
     screen,
@@ -179,6 +184,15 @@ async function runWalk(state: ReadyState, evidence: string, scripts: string): Pr
           await driver.capture("app-1-list");
           return { observed: "chat list visible", seconds };
         }
+        const { liveClaude, liveAntigravity, liveCodex } = state.addresses;
+        if (step === 3 && !liveAntigravity)
+          return { status: "notRun", observed: "Antigravity test account not configured" };
+        if (step === 4 && !liveCodex)
+          return { status: "notRun", observed: "Codex debug proxy not configured" };
+        if (step === 6 && !liveAntigravity && !liveClaude)
+          return { status: "notRun", observed: "No vision provider configured" };
+        if ([2, 5, 7, 8, 9].includes(step) && !liveClaude)
+          return { status: "notRun", observed: "Claude test account not configured" };
         if (!driver) throw new Error("app did not launch");
         if (realpathSync(folder) !== join(realpathSync(state.stateDirectory), "mac-a-work"))
           throw new Error("expected the preview Mac A work folder");
@@ -188,6 +202,9 @@ async function runWalk(state: ReadyState, evidence: string, scripts: string): Pr
             await newChat(screen, folder, first, true);
             await driver.capture("app-2-claude");
             return { observed: "first prompt and reply both visible" };
+          case 3:
+          case 4:
+            return providerChat(driver, folder, step === 3 ? "Antigravity" : "Codex");
           case 5: {
             await newChat(screen, folder, second, false);
             const start = runtimeClock.monotonicNow();
@@ -197,13 +214,18 @@ async function runWalk(state: ReadyState, evidence: string, scripts: string): Pr
             await driver.capture("app-5-switch");
             return { observed: "both transcripts visible after switching", seconds };
           }
+          case 6:
+            return readPictures(driver, folder, evidence, !!liveAntigravity);
           case 7:
+            await startSession(screen, folder);
             await selectMode(screen, "Manual");
             await approval(driver, folder, true);
             await approval(driver, folder, false);
             return { observed: "allowed file contained its tag and declined file was absent" };
+          case 8:
+            return answerQuestions(driver, folder);
           case 9:
-            await observeRestart(driver, state);
+            await observeRestart(driver, state, folder);
             return { observed: "reconnected without keys and echoed the post-restart prompt" };
           default:
             throw new Error("unexpected step");

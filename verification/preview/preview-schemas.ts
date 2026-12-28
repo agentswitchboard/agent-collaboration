@@ -218,6 +218,7 @@ export const previewReportSchema = z.strictObject({
   schemaVersion: z.literal(1),
   commits: checkoutsSchema,
   counts: z.strictObject({ passed: z.int(), failed: z.int(), notRun: z.int() }),
+  missingRequired: z.array(z.string()).default([]),
   failedRows: z.array(
     z.strictObject({ row: z.string(), observed: z.string(), lastScreen: z.string().optional() }),
   ),

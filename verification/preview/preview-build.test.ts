@@ -15,6 +15,7 @@ import { after, test } from "node:test";
 import { buildReceiptSchema, type BuildReceipt } from "../release/release-schemas.ts";
 import type { RunCommand } from "../release/candidate-binaries.ts";
 import {
+  assertSourcesUnchanged,
   previewHostBuild,
   receiptForRunningHost,
   requireSigned,
@@ -62,7 +63,7 @@ test("the receipt names the Host that listens, and stays one that a release chec
 test("the preview Host is built alone, so its test features reach no other program", () => {
   const command = previewHostBuild.join(" ");
   assert.equal(command.match(/ -p /gu)?.length, 1);
-  assert.match(command, /-p codex-router-debug-hosts --features local-central-debug-host/u);
+  assert.match(command, /-p codex-router-debug-hosts --features preview-host/u);
   assert.match(command, /--bin preview-router-host/u);
 });
 
@@ -140,11 +141,19 @@ test("a changed or a new source file ends the reuse of a build", () => {
   const first = sourceDigest(repository, run);
   writeFileSync(join(repository, "notes.md"), "not a build input");
   assert.equal(sourceDigest(repository, run), first);
+  git("add", "notes.md");
+  git("commit", "--quiet", "-m", "notes");
+  assert.equal(sourceDigest(repository, run), first, "a docs commit reuses the Rust build");
   writeFileSync(join(repository, "crates/two.rs"), "new");
   const second = sourceDigest(repository, run);
   assert.notEqual(second, first);
   writeFileSync(join(repository, "crates/two.rs"), "changed");
   assert.notEqual(sourceDigest(repository, run), second);
+  writeFileSync(join(repository, "crates/one.rs"), "edited");
+  assert.throws(
+    () => assertSourcesUnchanged(repository, run, second),
+    /crates\/one.rs, crates\/two.rs/u,
+  );
 });
 
 test("Central and Sign-in are told the same names, all of them on loopback", () => {

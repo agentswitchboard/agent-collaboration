@@ -395,7 +395,49 @@ test("a production Router that ended or a changed LaunchAgent is reported", () =
   );
 });
 
-test("the report starts with the commits, three numbers, the failures and the two times", () => {
+test("a skipped requirement turns an otherwise passing report red", () => {
+  const report = buildReport({
+    state: readyState(),
+    rows: [
+      {
+        feature: "live",
+        subject: "link",
+        check: "two-mac-linked",
+        status: "passed",
+        observed: "linked",
+      },
+      {
+        feature: "live",
+        subject: "Codex",
+        check: "codex-live-prompt",
+        status: "notRun",
+        observed: "no sign-in",
+      },
+    ],
+    requiredChecks: ["codex-live-prompt", "app 4", "board-post-without-join"],
+    walk: walkNotRun("no app"),
+    createdAt: "2026-12-28T12:10:00.000Z",
+  });
+  assert.equal(reportSucceeded({ ...report, missingRequired: [] }), true);
+  assert.equal(reportSucceeded(report), false);
+  assert.deepEqual(report.missingRequired, [
+    "codex-live-prompt",
+    "app 4: a new chat with Codex",
+    "board-post-without-join",
+  ]);
+  const text = renderPreviewReport(report);
+  const first = text.split("\n")[1] ?? "";
+  assert.match(first, /^Not tested \(11\): codex-live-prompt, app 1/u);
+  assert.ok(first.includes("app 4 (a new chat with Codex)"));
+  assert.ok(first.endsWith("board-post-without-join."));
+  assert.ok(
+    text.includes(
+      "## Failed\n\nNone.\n\n## Missing required checks (run ended red)\n\n- codex-live-prompt",
+    ),
+  );
+});
+
+test("the report lists the commits, counts, failures and times in order", () => {
   const report = buildReport({
     state: readyState(),
     rows: [

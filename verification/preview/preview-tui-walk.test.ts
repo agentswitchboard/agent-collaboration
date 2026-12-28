@@ -14,12 +14,15 @@ import {
   transcriptShown,
   switchChat,
   setFolder,
+  selectAgent,
+  selectModelIfAvailable,
   selectHaiku,
   selectMode,
   sendApprovalDecision,
   sendPrompt,
   type Screen,
 } from "./preview-tui-driver.ts";
+import { fillQuestions } from "./preview-tui-steps.ts";
 import { walkRows } from "./preview-tui-walk.ts";
 
 test("each spent bridge bearer is replaced by a fresh private file", (context) => {
@@ -92,7 +95,7 @@ test("preview accepts only its own socket without resolving it", async (context)
   }
 });
 
-test("new chat waits before F5 and picks Claude Auto before Haiku", async (context) => {
+test("new chat waits before Choose folder and picks Claude Auto before Haiku", async (context) => {
   const delays: number[] = [];
   context.mock.method(runtimeClock, "delay", async (ms: number) => {
     delays.push(ms);
@@ -114,9 +117,12 @@ test("new chat waits before F5 and picks Claude Auto before Haiku", async (conte
       if (last?.[0] === "Down") return "┃ Claude · Auto";
       return "prompt nonce reply nonce";
     });
+    screen.command = async (name) => {
+      screen.actions.push(["command", name]);
+    };
     await newChat(screen, "/work", "nonce", first);
     assert.deepEqual(screen.actions[0], first ? ["Escape"] : ["command", "New session"]);
-    assert.deepEqual(screen.actions[1], ["F5"]);
+    assert.deepEqual(screen.actions[1], ["command", "Choose folder"]);
     assert.deepEqual(screen.actions.slice(5, -2), [
       ["command", "Switch agent"],
       ...Array(12).fill(["Up"]),
@@ -133,16 +139,19 @@ test("a blank picture and an ordinary failure leave every later step visible", a
   const report = await walkRows(async (step) => {
     seen.push(step);
     if (step === 2) throw new BlankPicture("empty capture");
+    if (step === 4) return { status: "notRun", observed: "Codex debug proxy not configured" };
     if (step === 7) throw new Error("no approval");
     return { observed: "visible", seconds: step / 2 };
   });
-  assert.deepEqual(seen, [1, 2, 5, 7, 9]);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.equal(report.startToChatListSeconds, 0.5);
   assert.equal(report.chatSwitchRoundtripSeconds, 2.5);
   assert.deepEqual(
     report.rows.map((row) => row.status),
-    ["passed", "failed", "notRun", "notRun", "passed", "notRun", "failed", "notRun", "passed"],
+    ["passed", "failed", "passed", "notRun", "passed", "passed", "failed", "passed", "passed"],
   );
+  assert.equal(report.rows[3]?.picture, undefined);
+  assert.equal(report.rows[3]?.observed, "Codex debug proxy not configured");
   assert.equal(report.rows[1]?.picture, "blank");
   assert.equal(report.rows[6]?.observed, "no approval");
 });
@@ -153,7 +162,7 @@ test("a failed launch yields nine rows and no invented timings", async () => {
   assert.equal(report.rows.length, 9);
   assert.equal(report.startToChatListSeconds, null);
   assert.equal(report.chatSwitchRoundtripSeconds, null);
-  assert.equal(report.rows.filter((row) => row.status === "failed").length, 5);
+  assert.equal(report.rows.filter((row) => row.status === "failed").length, 9);
 });
 test("F6 switches by arrow and checks the transcript after closing the picker", async (context) => {
   const keys: string[] = [];
@@ -162,6 +171,9 @@ test("F6 switches by arrow and checks the transcript after closing the picker", 
   });
   let reads = 0;
   const screen: Screen = {
+    paste() {
+      assert.fail();
+    },
     send(...input) {
       keys.push(...input);
     },
@@ -192,10 +204,14 @@ function pickerScreen(frame: (actions: number) => string): Screen & { actions: s
   const actions: string[][] = [];
   return {
     actions,
+    paste(text) {
+      actions.push(["paste", text]);
+    },
     send(...keys) {
       actions.push(keys);
     },
     async command(name) {
+      if (name === "Switch session" || name === "Choose folder") throw new Error("legacy");
       actions.push(["command", name]);
     },
     async type(text) {
@@ -213,14 +229,14 @@ function pickerScreen(frame: (actions: number) => string): Screen & { actions: s
   };
 }
 
-test("sendPrompt waits 150 ms after typing before pressing Enter", async (context) => {
+test("sendPrompt presses Enter immediately after typing", async (context) => {
   const screen = pickerScreen(() => "");
   context.mock.method(runtimeClock, "delay", async (ms: number) => {
     await Promise.resolve();
     screen.actions.push(["wait", String(ms)]);
   });
   await sendPrompt(screen, "second");
-  assert.deepEqual(screen.actions, [["type", "second"], ["wait", "150"], ["Enter"]]);
+  assert.deepEqual(screen.actions, [["type", "second"], ["Enter"]]);
 });
 
 test("F6 ignores prompt bars and arrows above the selected session", async (context) => {
@@ -332,11 +348,13 @@ test("Auto waits until the first marked Claude row changes from Plan to Auto", a
 test("model and agent pickers type the target only after bounded navigation", async (context) => {
   context.mock.method(runtimeClock, "delay", async () => {});
   const model = pickerScreen(() => "Select model\n┃ Sonnet");
-  const agent = pickerScreen(() =>
-    agent.actions.at(-1)?.[1] === "Claude · Accept edits"
-      ? "┃ Claude · Accept edits"
-      : "┃ Claude · Manual",
-  );
+  const agent = pickerScreen(() => {
+    const last = agent.actions.at(-1);
+    if (last?.[0] === "Enter") return "Ask anything";
+    return last?.[1] === "Claude · Accept edits"
+      ? "Select agent\n┃ Claude · Accept edits"
+      : "Select agent\n┃ Claude · Manual";
+  });
   await selectHaiku(model);
   await selectMode(agent, "Accept edits");
   assert.deepEqual(model.actions, [
@@ -374,20 +392,82 @@ test("Auto filters by Claude when navigation only highlights Antigravity", async
 
 test("Auto refuses Enter if filtering still highlights Antigravity", async (context) => {
   context.mock.method(runtimeClock, "delay", async () => {});
-  const screen = pickerScreen(() => "Select agent\n┃ Antigravity · Auto\n  Claude · Auto");
+  const screen = pickerScreen(() =>
+    screen.actions.at(-1)?.[0] === "Escape"
+      ? "Ask anything"
+      : "Select agent\n┃ Antigravity · Auto\n  Claude · Auto",
+  );
   await assert.rejects(selectMode(screen, "Auto"), /Claude · Auto/u);
-  assert.deepEqual(screen.actions.at(-1), ["type", "Claude · Auto"]);
+  assert.deepEqual(screen.actions.slice(-2), [["type", "Claude · Auto"], ["Escape"]]);
   assert.ok(!screen.actions.some(([key]) => key === "Enter"));
 });
 
-test("approval decisions are literal terminal input", () => {
-  const screen = pickerScreen(() => "");
-  sendApprovalDecision(screen, true);
-  sendApprovalDecision(screen, false);
-  assert.deepEqual(screen.actions, [
-    ["-l", "a"],
-    ["-l", "d"],
-  ]);
+test("approval decisions use literal keys on the legacy card", async () => {
+  for (const allow of [true, false]) {
+    const screen = pickerScreen((count) =>
+      count ? "[a] Allow once [d] Decline" : "F7 Review requests",
+    );
+    await sendApprovalDecision(screen, allow);
+    assert.deepEqual(screen.actions, [["F7"], ["-l", allow ? "a" : "d"]]);
+  }
+});
+
+test("Review requests never confirms Allow always while navigating", async (context) => {
+  context.mock.method(runtimeClock, "delay", async () => {});
+  for (const allow of [true, false]) {
+    const screen = pickerScreen((count) => {
+      if (!count) return "Review requests";
+      if (count === 1) return "Allow once > Allow always Decline";
+      return allow ? "> Allow once Allow always Decline" : "Allow once Allow always > Decline";
+    });
+    await sendApprovalDecision(screen, allow);
+    assert.deepEqual(screen.actions, [
+      ["command", "Review approvals and questions"],
+      [allow ? "Left" : "Right"],
+      ["Enter"],
+    ]);
+  }
+  const stuck = pickerScreen(() => "Allow once > Allow always Decline");
+  await assert.rejects(sendApprovalDecision(stuck, true), /did not highlight/u);
+  assert.ok(!stuck.actions.some(([key]) => key === "Enter"));
+});
+
+test("remembered folder and Switch session use the current app", async (context) => {
+  context.mock.method(runtimeClock, "delay", async () => {});
+  const screen = pickerScreen((count) => {
+    if (!count) return "/work";
+    if (count === 1) return "> unrelated\nSessions\n> nonce\nEnter switch";
+    return "prompt nonce reply nonce";
+  });
+  screen.command = async (name) => {
+    screen.actions.push(["command", name]);
+  };
+  await setFolder(screen, "/work");
+  await switchChat(screen, "nonce");
+  assert.deepEqual(screen.actions, [["command", "Switch session"], ["Enter"]]);
+  assert.equal(transcriptShown("Sessions nonce nonce Enter switch", "nonce"), false);
+});
+
+test("a composer mode below Ask anything cannot confirm a modal selection", async (context) => {
+  context.mock.method(runtimeClock, "delay", async () => {});
+  const screen = pickerScreen(() =>
+    screen.actions.at(-1)?.[0] === "Escape"
+      ? "Ask anything\n┃ Claude · Auto"
+      : "Search agents\n┃ Antigravity · Auto\nAsk anything\n┃ Claude · Auto",
+  );
+  await assert.rejects(selectMode(screen, "Auto"), /did not highlight/u);
+  assert.deepEqual(screen.actions.slice(-2), [["type", "Claude · Auto"], ["Escape"]]);
+});
+
+test("the first chat can use the agent default when Haiku is unavailable", async (context) => {
+  context.mock.method(runtimeClock, "delay", async () => {});
+  const screen = pickerScreen(() => {
+    const key = screen.actions.at(-1)?.[0];
+    if (key === "Escape") return "Ask anything";
+    return key === "type" ? "Select model\nNo results found" : "Select model";
+  });
+  await selectHaiku(screen);
+  assert.deepEqual(screen.actions.slice(-2), [["type", "Haiku"], ["Escape"]]);
 });
 
 test("a picker match or lone title cannot prove the chat transcript", () => {
@@ -412,4 +492,47 @@ test("failure capture preserves the original failure and records a blank screen"
   assert.equal(report.rows[4]?.lastScreen, "Sessions F6\n  > First");
   assert.equal(report.rows[0]?.observed, "chat list timed out");
   assert.equal(report.rows[1]?.status, "passed");
+});
+
+test("agent and model filters only confirm rows above the composer", async (context) => {
+  context.mock.method(runtimeClock, "delay", async () => {});
+  const wrong = pickerScreen(() =>
+    wrong.actions.at(-1)?.[0] === "Escape"
+      ? "Ask anything\n┃ Codex"
+      : "Select agent\n┃ Claude · Auto\nAsk anything\n┃ Codex",
+  );
+  await assert.rejects(selectAgent(wrong, "Codex"), /did not highlight/u);
+  assert.deepEqual(wrong.actions.slice(-2), [["type", "Codex"], ["Escape"]]);
+  const agent = pickerScreen((count) =>
+    count === 3 ? "Ask anything" : "Select agent\n┃ Codex · Auto",
+  );
+  await selectAgent(agent, "Codex");
+  assert.deepEqual(agent.actions, [["command", "Switch agent"], ["type", "Codex"], ["Enter"]]);
+  const missing = pickerScreen((count) =>
+    count === 3 ? "Ask anything" : "Select model\nNo results found",
+  );
+  assert.equal(await selectModelIfAvailable(missing, "Luna"), false);
+  assert.deepEqual(missing.actions.at(-1), ["Escape"]);
+  const model = pickerScreen((count) =>
+    count === 4 ? "Ask anything" : count === 3 ? "Select variant" : "Select model\n┃ Hydrogen",
+  );
+  assert.equal(await selectModelIfAvailable(model, "Hydrogen"), true);
+  assert.deepEqual(model.actions.slice(-2), [["Enter"], ["Enter"]]);
+});
+
+test("two-page questions review both answers before sending", async (context) => {
+  context.mock.method(runtimeClock, "delay", async () => {});
+  const screen = pickerScreen((count) => {
+    if (count < 2) return "Question 1 of 2 Type your answer Tab next";
+    if (count < 4) return "Question 2 of 2 Type your answer Enter review";
+    return "Review answers v2.4-alpha two-fields-ok Enter send";
+  });
+  await fillQuestions(screen);
+  assert.deepEqual(screen.actions, [
+    ["type", "v2.4-alpha"],
+    ["Tab"],
+    ["type", "two-fields-ok"],
+    ["Enter"],
+    ["Enter"],
+  ]);
 });

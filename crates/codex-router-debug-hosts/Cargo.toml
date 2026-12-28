@@ -14,6 +14,22 @@ publish = false
 workspace = true
 
 [features]
+preview-host = [
+    "codex-router-host/runtime-test-support",
+    "codex-router-host/keychain-test-support",
+    "codex-router-secret-store/keychain-test-guard",
+    "dep:switchboard-message-system",
+    "dep:switchboard-central-link",
+    "dep:switchboard-machine-enrollment",
+    "switchboard-machine-enrollment/test-support",
+    "dep:switchboard-machine-enrollment-store",
+    "dep:switchboard-credentials-store",
+    "dep:reqwest",
+    "dep:nix",
+    "dep:workspace-ids",
+    "dep:switchboard-agent-skill",
+    "dep:switchboard-harness-setup",
+]
 local-central-debug-host = [
     "runtime-test-support",
     "signin-test-support",
@@ -27,7 +43,6 @@ local-central-debug-host = [
     "dep:switchboard-session-registration",
     "dep:interactive-session-token-file",
     "dep:switchboard-machine-enrollment",
-    "switchboard-machine-enrollment/test-support",
     "dep:switchboard-machine-enrollment-store",
     "dep:switchboard-credentials-store",
     "dep:workspace-ids",
@@ -121,7 +136,7 @@ bench = false
 [[bin]]
 name = "preview-router-host"
 path = "src/bin/preview-router-host.rs"
-required-features = ["local-central-debug-host"]
+required-features = ["preview-host"]
 test = true
 bench = false
 

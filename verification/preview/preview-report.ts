@@ -13,6 +13,7 @@ import {
   type WalkReport,
   type WalkRow,
 } from "./preview-schemas.ts";
+import { missingRequiredChecks, notTestedSummary } from "./preview-required.ts";
 import { renderTeardown } from "./preview-down.ts";
 
 /** The first walk through the app, in the order the Advisor asked for. */
@@ -55,6 +56,7 @@ export function completeWalk(walk: WalkReport): WalkReport {
 
 export interface ReportInput {
   readonly state: ReadyState;
+  readonly requiredChecks?: readonly string[];
   readonly rows: readonly PreviewRow[];
   readonly walk: WalkReport;
   readonly createdAt: string;
@@ -95,6 +97,10 @@ export function buildReport(input: ReportInput): PreviewReport {
   return previewReportSchema.parse({
     schemaVersion: 1,
     commits: state.checkouts,
+    missingRequired: missingRequiredChecks(
+      { rows: [...input.rows], walk: walk.rows },
+      input.requiredChecks ?? [],
+    ),
     counts: { passed: count("passed"), failed: count("failed"), notRun: count("notRun") },
     failedRows: all
       .filter((row) => row.status === "failed")
@@ -125,6 +131,7 @@ export function buildReport(input: ReportInput): PreviewReport {
 /** Every check that ran passed, at least one did, and production was not touched. */
 export function reportSucceeded(report: PreviewReport): boolean {
   return (
+    report.missingRequired.length === 0 &&
     report.counts.failed === 0 &&
     report.counts.passed > 0 &&
     report.isolation.connectionsToProduction.length === 0 &&
@@ -164,6 +171,7 @@ export function renderPreviewReport(report: PreviewReport): string {
   const { commits, counts, times, isolation } = report;
   return [
     "# Preview report",
+    notTestedSummary(report),
     "",
     commitLine("Router", commits.router),
     commitLine("Website", commits.website),
@@ -183,6 +191,14 @@ export function renderPreviewReport(report: PreviewReport): string {
           return [bullet, fence + "text", screen, fence];
         })),
     "",
+    ...(report.missingRequired.length
+      ? [
+          "## Missing required checks (run ended red)",
+          "",
+          ...report.missingRequired.map((name) => "- " + cell(name)),
+          "",
+        ]
+      : []),
     "## Times",
     "",
     `- up_s: ${seconds(times.up_s)}`,

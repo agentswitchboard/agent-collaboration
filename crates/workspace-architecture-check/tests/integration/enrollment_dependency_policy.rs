@@ -101,12 +101,12 @@ fn feature_contract(kind: DependencyKind, name: &str) -> (bool, &'static [&'stat
 }
 
 const DEBUG_HOSTS: &str = "codex-router-debug-hosts";
-const LOCAL_CENTRAL: &str = "local-central-debug-host";
+const PREVIEW_HOST: &str = "preview-host";
 
 /// The preview launcher signs in over loopback HTTP, which only the enrollment fixture allows. Its
 /// crate is never shipped, and only its one feature may reach the fixture: that feature names the
-/// optional dependency and forwards exactly `test-support`, and no other entry of any feature
-/// names the dependency or turns that feature on.
+/// optional dependency and forwards exactly `test-support`. The authenticated provider launcher
+/// needs only the dependency itself.
 fn is_gated_preview_launcher(consumer: &CargoPackage, dependency: &ManifestDependency) -> bool {
     if consumer.name != DEBUG_HOSTS
         || dependency.rename.is_some()
@@ -117,7 +117,7 @@ fn is_gated_preview_launcher(consumer: &CargoPackage, dependency: &ManifestDepen
     // Cargo accepts `dep:name` only for an optional dependency.
     let activation = format!("dep:{ENROLLMENT}");
     let fixture = format!("{ENROLLMENT}/test-support");
-    let gate = consumer.package_features.get(LOCAL_CENTRAL);
+    let gate = consumer.package_features.get(PREVIEW_HOST);
     gate.is_some_and(|entries| entries.contains(&activation) && entries.contains(&fixture))
         && consumer.package_features.iter().all(|(name, entries)| {
             entries.iter().all(|entry| {
@@ -126,9 +126,10 @@ fn is_gated_preview_launcher(consumer: &CargoPackage, dependency: &ManifestDepen
                     || entry
                         .split_once('/')
                         .is_some_and(|(alias, _)| alias.trim_end_matches('?') == ENROLLMENT);
-                entry != LOCAL_CENTRAL
+                entry != PREVIEW_HOST
                     && (!names_enrollment
-                        || (name == LOCAL_CENTRAL && (entry == &activation || entry == &fixture)))
+                        || (name == "local-central-debug-host" && entry == &activation)
+                        || (name == PREVIEW_HOST && (entry == &activation || entry == &fixture)))
             })
         })
 }

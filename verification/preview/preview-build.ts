@@ -5,6 +5,7 @@ import { z } from "zod";
 import { runtimeClock, saveRecord } from "../observations/runtime/runtime-plan.ts";
 import { assertTlsProviderGraph, runGatedBuild } from "../tooling/assert-tls-provider-graph.ts";
 import {
+  changedPaths,
   checked,
   checkout,
   localInspector,
@@ -64,7 +65,7 @@ export const previewHostBuild = [
   "-p",
   "codex-router-debug-hosts",
   "--features",
-  "local-central-debug-host",
+  "preview-host",
   "--bin",
   "preview-router-host",
   "--locked",
@@ -84,16 +85,33 @@ export interface RouterBuild {
   readonly receipt: BuildReceipt;
 }
 
-/** What Cargo reads of this checkout: the commit, and every change that is not in it. */
+const inputs = ["Cargo.toml", "Cargo.lock", ".cargo", "crates", "providers", "agent-skills"];
+
+export function assertSourcesUnchanged(routerDir: string, run: RunCommand, digest: string): void {
+  if (sourceDigest(routerDir, run) === digest) return;
+  const tracked = changedPaths(
+    checked("git", run(routerDir, "git", ["status", "--porcelain", "--untracked-files=no"])),
+  );
+  const others = checked(
+    "git",
+    run(routerDir, "git", ["ls-files", "--others", "--exclude-standard", "--", ...inputs]),
+  );
+  const files =
+    [...tracked, ...others.split("\n").filter(Boolean)].join(", ") || "checkout revision changed";
+  throw new Error(
+    `the Router's sources changed during the build (${files}); run the command again`,
+  );
+}
+
+/** Hash the committed build inputs and their local changes independently of the branch tip. */
 export function sourceDigest(routerDir: string, run: RunCommand): string {
-  const inputs = ["Cargo.toml", "Cargo.lock", ".cargo", "crates", "providers", "agent-skills"];
   const git = (...args: string[]): string => checked("git", run(routerDir, "git", args));
   const untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", ...inputs)
     .split("\0")
     .filter((name) => name !== "");
   return sha512(
     JSON.stringify([
-      git("rev-parse", "HEAD"),
+      git("ls-tree", "-r", "HEAD", "--", ...inputs),
       git("diff", "HEAD", "--binary", "--", ...inputs),
       ...untracked.map((name) => [name, sha512(readFileSync(join(routerDir, name)))]),
     ]),
@@ -121,10 +139,11 @@ export function receiptForRunningHost(receipt: BuildReceipt, host: string): Buil
   });
 }
 
-function reusableBuild(file: string, digest: string): CachedBuild | undefined {
-  if (!existsSync(file)) return undefined;
+function reusableBuild(file: string, digest: string): CachedBuild | string {
+  if (!existsSync(file)) return "no cached build receipt";
   const cached = cachedBuildSchema.safeParse(JSON.parse(readFileSync(file, "utf8")));
-  if (!cached.success || cached.data.sourceDigest !== digest) return undefined;
+  if (!cached.success) return "no valid cached build receipt";
+  if (cached.data.sourceDigest !== digest) return "Rust sources changed since last build";
   const { receipt, codexRouter } = cached.data;
   const unchanged =
     [codexRouter.path, receipt.routerBinaryPath, receipt.cliBinaryPath].every(existsSync) &&
@@ -132,7 +151,7 @@ function reusableBuild(file: string, digest: string): CachedBuild | undefined {
     localInspector.hash(receipt.routerBinaryPath) === receipt.expectedRouterBinarySha512 &&
     localInspector.hash(receipt.cliBinaryPath) === receipt.cliBinarySha512 &&
     localInspector.hash(codexRouter.path) === codexRouter.sha512;
-  return unchanged ? cached.data : undefined;
+  return unchanged ? cached.data : "cached binary missing or modified";
 }
 
 function buildAndSign(routerDir: string, allowDirty: boolean, run: RunCommand): CachedBuild {
@@ -164,8 +183,7 @@ function buildAndSign(routerDir: string, allowDirty: boolean, run: RunCommand): 
     localInspector.hash(routerReceipt.routerBinaryPath) !== routerReceipt.expectedRouterBinarySha512
   )
     throw new Error("the preview Host's build replaced codex-router");
-  if (sourceDigest(routerDir, run) !== digest)
-    throw new Error("the Router's sources changed during the build; run the command again");
+  assertSourcesUnchanged(routerDir, run, digest);
   return {
     sourceDigest: digest,
     receipt: receiptForRunningHost(routerReceipt, host),
@@ -191,6 +209,7 @@ export function trackedStatus(run: RunCommand): RunCommand {
 export function buildRouter(options: {
   readonly routerDir: string;
   readonly reuseBuilt: boolean;
+  readonly say?: (message: string) => void;
   readonly allowDirty: boolean;
   readonly run?: RunCommand;
 }): RouterBuild {
@@ -200,11 +219,19 @@ export function buildRouter(options: {
   if (dirty && !allowDirty)
     throw new Error("the Router checkout has uncommitted changes; pass --allow-dirty");
   const cacheFile = join(routerDir, "target/debug/preview-build.json");
-  const reused = reuseBuilt ? reusableBuild(cacheFile, sourceDigest(routerDir, run)) : undefined;
-  const build = reused ?? buildAndSign(routerDir, allowDirty, run);
-  if (reused === undefined) {
+  const cached = reuseBuilt
+    ? reusableBuild(cacheFile, sourceDigest(routerDir, run))
+    : "--rebuild requested";
+  const programs = "Router binaries (codex-router, agent-collaboration, preview-router-host)";
+  let build: CachedBuild;
+  if (typeof cached === "string") {
+    options.say?.(`building ${programs} — reason: ${cached}`);
+    build = buildAndSign(routerDir, allowDirty, run);
     rmSync(cacheFile, { force: true });
     writeFileSync(cacheFile, `${JSON.stringify(build, null, 2)}\n`, { mode: 0o600 });
+  } else {
+    options.say?.(`reusing cached ${programs} — Rust inputs unchanged`);
+    build = cached;
   }
   return {
     checkout: { directory: routerDir, commit, dirty },
@@ -225,6 +252,7 @@ export interface WebsiteBuild {
 /** Build missing or stale website output before starting Sign-in. */
 export function findWebsite(options: {
   readonly switchboardDir: string;
+  readonly say?: (message: string) => void;
   readonly allowDirty: boolean;
   readonly run?: RunCommand;
   readonly modifiedAt?: (file: string) => number | undefined;
@@ -249,7 +277,9 @@ export function findWebsite(options: {
     .regex(/^\d+$/u)
     .parse(checked("git", run(switchboardDir, "git", ["log", "-1", "--format=%ct"])).trim());
   const builtAt = modifiedAt(signInHost);
-  if (builtAt === undefined || builtAt < Number(committedAt) * 1000)
+  if (builtAt === undefined || builtAt < Number(committedAt) * 1000) {
+    const reason = builtAt === undefined ? "missing dist" : "dist older than HEAD";
+    options.say?.(`building website (@agent-collaboration/sign-in-host-node) — reason: ${reason}`);
     checked(
       "website build",
       run(switchboardDir, "pnpm", [
@@ -258,6 +288,7 @@ export function findWebsite(options: {
         "build",
       ]),
     );
+  } else options.say?.("reusing website build");
   if (modifiedAt(signInHost) === undefined) throw new Error("missing website build output");
   return {
     signInHost,

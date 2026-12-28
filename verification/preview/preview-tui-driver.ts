@@ -9,6 +9,7 @@ export interface Screen {
   flat(): string;
   raw(): string;
   send(...keys: string[]): void;
+  paste(text: string): void;
   type(text: string): Promise<void>;
   command(name: string): Promise<void>;
   stop(): Promise<void>;
@@ -139,7 +140,6 @@ export async function waitFor(
 
 export async function sendPrompt(screen: Screen, text: string): Promise<void> {
   await screen.type(text);
-  await runtimeClock.delay(150);
   screen.send("Enter");
 }
 
@@ -148,14 +148,39 @@ export async function echo(screen: Screen, nonce: string): Promise<void> {
   await waitFor(screen, "prompt and answer", (text) => text.split(nonce).length >= 3, 45000);
 }
 
+async function openPicker(
+  screen: Screen,
+  command: string,
+  shortcut: string,
+  shown: (text: string) => boolean,
+): Promise<void> {
+  let commandSent = false;
+  try {
+    await screen.command(command);
+    commandSent = true;
+    await waitFor(screen, command, shown, 3_000);
+    return;
+  } catch {
+    if (commandSent || screen.raw().includes("New session title")) {
+      screen.send("Escape");
+      await runtimeClock.delay(100);
+    }
+  }
+  screen.send(shortcut);
+  if (shortcut !== "F6") return waitFor(screen, command, shown, 15_000);
+  try {
+    await waitFor(screen, command, (text) => shown(text) || text.includes("Sessions F6"), 3_000);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "timed out waiting for " + command)
+      throw error;
+    await sendPrompt(screen, "/sessions");
+    await waitFor(screen, command, shown, 15_000);
+  }
+}
+
 export async function setFolder(screen: Screen, folder: string): Promise<void> {
-  screen.send("F5");
-  await waitFor(
-    screen,
-    "folder picker",
-    (text) => text.includes("Folder") && text.includes("Type a folder"),
-    15000,
-  );
+  if (screen.flat().includes(folder)) return;
+  await openPicker(screen, "Choose folder", "F5", (text) => text.includes("Type a folder"));
   for (let move = 0; move < 8; move++) {
     if (/[>┃]\s*Type a folder/u.test(screen.raw())) break;
     screen.send("Down");
@@ -169,13 +194,119 @@ export async function setFolder(screen: Screen, folder: string): Promise<void> {
   await runtimeClock.delay(250);
 }
 
+function pickerText(screen: Screen): string {
+  const lines = screen.raw().split("\n");
+  const composer = lines.findIndex((line) => line.includes("Ask anything"));
+  if (composer >= 0) return lines.slice(0, composer).join("\n");
+  const border = lines.findLastIndex(
+    (line) => line.includes("╹▀▀▀") || line.includes("shift+tab agents"),
+  );
+  return (border < 0 ? lines : lines.slice(0, Math.max(0, border - 5))).join("\n");
+}
+
+const codexToast = "Codex: start it in Codex for now";
+
+function highlighted(screen: Screen, needle: string): boolean {
+  return pickerText(screen)
+    .split("\n")
+    .some(
+      (line) =>
+        !line.includes(codexToast) &&
+        /[┃>]\s*▪?\s*\S/u.test(line) &&
+        line.toLowerCase().includes(needle.toLowerCase()),
+    );
+}
+
+export async function selectAgent(screen: Screen, needle: string): Promise<void> {
+  if (!(await selectAgentIfAvailable(screen, needle)))
+    throw new Error("Agent picker did not highlight " + needle);
+}
+
+const searchInputLine = /(?:^|\s)esc\s*$/iu;
+
+function modalOpen(screen: Screen, header: RegExp): boolean {
+  const modal = pickerText(screen);
+  return header.test(modal) || modal.split("\n").some((line) => searchInputLine.test(line));
+}
+
+function agentRow(screen: Screen, needle: string, searchable: boolean): boolean {
+  const modal = pickerText(screen);
+  if (modal.includes("No results found")) return false;
+  if (!searchable) return highlighted(screen, needle);
+  return modal.split("\n").some((line) => {
+    if (line.includes(codexToast) || line.includes("Search agents") || searchInputLine.test(line))
+      return false;
+    if (needle === "Codex") return /\bCodex\s*·/iu.test(line);
+    if (needle === "Antigravity") return /\bAntigravity\s*·/iu.test(line);
+    return line.toLowerCase().includes(needle.toLowerCase());
+  });
+}
+
+export async function selectAgentIfAvailable(screen: Screen, needle: string): Promise<boolean> {
+  const open = () => modalOpen(screen, /Select agent|Search agents|No results found/iu);
+  await screen.command("Switch agent");
+  await waitFor(screen, "agent picker", open);
+  const searchable = pickerText(screen).includes("Search agents");
+  await screen.type(needle);
+  await runtimeClock.delay(200);
+  const found = agentRow(screen, needle, searchable);
+  screen.send(found ? "Enter" : "Escape");
+  await waitFor(screen, "agent picker to close", () => !open());
+  if (found) await runtimeClock.delay(250);
+  return found;
+}
+
+export async function selectModelIfAvailable(screen: Screen, needle: string): Promise<boolean> {
+  const open = () =>
+    modalOpen(screen, /Select model|Search models|favorite ctrl\+f|No results found/iu);
+  await screen.command("Switch model");
+  await waitFor(screen, "model picker", open);
+  const searchable = pickerText(screen).includes("Search models");
+  await screen.type(needle);
+  await runtimeClock.delay(200);
+  const modal = pickerText(screen);
+  const missing = modal.includes("No results found");
+  const matched = searchable
+    ? modal
+        .split("\n")
+        .some(
+          (line) =>
+            !line.includes("Search models") &&
+            !searchInputLine.test(line) &&
+            line.toLowerCase().includes(needle.toLowerCase()),
+        )
+    : highlighted(screen, needle);
+  if (!missing && !matched) throw new Error("Model picker did not highlight " + needle);
+  screen.send(missing ? "Escape" : "Enter");
+  await waitFor(screen, "model picker to close", () => !open());
+  if (missing) return false;
+  await runtimeClock.delay(250);
+  const variant = () => pickerText(screen).includes("Select variant");
+  if (variant()) {
+    screen.send("Enter");
+    await waitFor(screen, "variant picker to close", () => !variant());
+  }
+  return true;
+}
+
 export async function selectHaiku(screen: Screen): Promise<void> {
   await screen.command("Switch model");
-  await waitFor(
-    screen,
-    "model picker",
-    (text) => text.includes("favorite ctrl+f") || text.includes("Select model"),
-  );
+  const open = () => modalOpen(screen, /favorite ctrl\+f|Select model|Search models/u);
+  await waitFor(screen, "model picker", open);
+  const searchable = pickerText(screen).includes("Search models");
+  if (searchable) {
+    await screen.type("Haiku");
+    await runtimeClock.delay(200);
+    const missing = pickerText(screen).includes("No results found");
+    screen.send(missing ? "Escape" : "Enter");
+    await waitFor(
+      screen,
+      "model picker to close",
+      () => !open() && !pickerText(screen).includes("No results found"),
+    );
+    if (!missing) await confirmHaikuVariant(screen);
+    return;
+  }
   for (let move = 0; move < 16; move++) {
     const current = screen
       .raw()
@@ -187,10 +318,23 @@ export async function selectHaiku(screen: Screen): Promise<void> {
     if (move === 15) {
       await screen.type("Haiku");
       await runtimeClock.delay(200);
+      if (screen.flat().includes("No results found")) {
+        screen.send("Escape");
+        await waitFor(
+          screen,
+          "model picker to close",
+          (text) => !/favorite ctrl\+f|Select model|No results found/u.test(text),
+        );
+        return;
+      }
     }
   }
   screen.send("Enter");
   await waitFor(screen, "model picker to close", (text) => !text.includes("favorite ctrl+f"));
+  await confirmHaikuVariant(screen);
+}
+
+async function confirmHaikuVariant(screen: Screen): Promise<void> {
   await runtimeClock.delay(250);
   if (screen.raw().includes("Select variant")) {
     screen.send("Enter");
@@ -204,23 +348,37 @@ export async function selectMode(
   target: "Manual" | "Auto" | "Accept edits",
 ): Promise<void> {
   await screen.command("Switch agent");
-  await waitFor(
-    screen,
-    "agent picker",
-    (text) =>
-      text.includes("Select agent") || text.includes("Accept edits") || text.includes("Claude ·"),
-  );
+  const open = () => modalOpen(screen, /Select agent|Search agents/u);
+  await waitFor(screen, "agent picker", open);
+  if (pickerText(screen).includes("Search agents")) {
+    const label = "Claude · " + target;
+    await screen.type(label);
+    await runtimeClock.delay(200);
+    const modal = pickerText(screen);
+    const found =
+      !/No results found|Bypass Permissions/u.test(modal) &&
+      modal
+        .split("\n")
+        .some(
+          (line) =>
+            !line.includes("Search agents") && !searchInputLine.test(line) && line.includes(label),
+        );
+    screen.send(found ? "Enter" : "Escape");
+    await waitFor(screen, "agent picker to close", () => !open());
+    if (!found) throw new Error("Agent picker did not highlight " + label);
+    await runtimeClock.delay(250);
+    return;
+  }
   await runtimeClock.delay(150);
   for (let move = 0; move < 12; move++) {
     screen.send("Up");
     await runtimeClock.delay(50);
   }
-  const claudeHighlighted = (): boolean =>
-    screen
-      .raw()
-      .split("\n")
-      .find((line) => /┃\s{1,4}▪?\s*Claude ·/u.test(line))
-      ?.includes(target) === true;
+  const claudeHighlighted = (): boolean => {
+    const modal = pickerText(screen).split("\n");
+    const selected = modal.find((line) => /┃\s{1,4}▪?\s*Claude ·/u.test(line));
+    return selected?.includes(`Claude · ${target}`) === true;
+  };
   for (let move = 0; move < 24 && !claudeHighlighted(); move++) {
     screen.send("Down");
     await runtimeClock.delay(70);
@@ -228,7 +386,10 @@ export async function selectMode(
   if (!claudeHighlighted()) {
     await screen.type(`Claude · ${target}`);
     await runtimeClock.delay(200);
-    if (!claudeHighlighted()) throw new Error(`Agent picker did not highlight Claude · ${target}`);
+    if (!claudeHighlighted()) {
+      screen.send("Escape");
+      throw new Error(`Agent picker did not highlight Claude · ${target}`);
+    }
   }
   screen.send("Enter");
   try {
@@ -240,8 +401,56 @@ export async function selectMode(
   await runtimeClock.delay(250);
 }
 
-export function sendApprovalDecision(screen: Screen, allow: boolean): void {
-  screen.send("-l", allow ? "a" : "d");
+export async function clearComposer(screen: Screen): Promise<void> {
+  for (let attempt = 0; attempt < 3 && !screen.flat().includes("Ask anything"); attempt++) {
+    screen.send("C-e");
+    screen.send("C-u");
+    await runtimeClock.delay(50);
+  }
+}
+
+export async function openReviewRequests(
+  screen: Screen,
+  shown: (text: string) => boolean,
+): Promise<void> {
+  if (screen.flat().includes("F7 Review requests")) {
+    screen.send("F7");
+    await waitFor(screen, "review requests", shown);
+    return;
+  }
+  try {
+    await screen.command("Review approvals and questions");
+    await waitFor(screen, "Review approvals and questions", shown, 3_000);
+  } catch {
+    screen.send("Escape");
+    await runtimeClock.delay(100);
+    await openPicker(screen, "Review requests", "F7", shown);
+  }
+}
+
+export async function sendApprovalDecision(screen: Screen, allow: boolean): Promise<void> {
+  const action = allow ? "Allow once" : "Decline";
+  const shown = (text: string): boolean => text.includes(action);
+  await openReviewRequests(screen, shown);
+  const opened = runtimeClock.monotonicNow();
+  if (/\[a\] Allow once|\[d\] Decline/u.test(screen.flat())) {
+    screen.send("-l", allow ? "a" : "d");
+    return;
+  }
+  const selected = allow ? />\s*Allow once/u : />\s*Decline/u;
+  for (let move = 0; move <= 4; move++) {
+    const card = screen.flat();
+    if (selected.test(card)) {
+      const wait = 800 - (runtimeClock.monotonicNow() - opened);
+      if (wait > 0) await runtimeClock.delay(wait);
+      screen.send("Enter");
+      return;
+    }
+    if (!shown(card) || move === 4) break;
+    screen.send(allow ? "Left" : "Right");
+    await runtimeClock.delay(100);
+  }
+  throw new Error("approval did not highlight " + action);
 }
 
 export async function newChat(
@@ -252,7 +461,7 @@ export async function newChat(
 ): Promise<void> {
   if (first) {
     screen.send("Escape");
-    await waitFor(screen, "chat list to close", (text) => !text.includes("Sessions F6"));
+    await waitFor(screen, "chat list to close", (text) => !/Sessions F6|Enter switch/u.test(text));
     await runtimeClock.delay(200);
   } else {
     await screen.command("New session");
@@ -266,11 +475,13 @@ export async function newChat(
 
 /** The picker itself can show prompt text. */
 export function transcriptShown(text: string, nonce: string): boolean {
-  return !text.includes("Sessions F6") && text.split(nonce).length >= 3;
+  return (
+    !text.includes("Enter switch") && !text.includes("Sessions F6") && text.split(nonce).length >= 3
+  );
 }
 function sessionPickerLines(screen: Screen): string[] {
   const lines = screen.raw().split("\n");
-  const header = lines.findIndex((line) => /Sessions\s+F6/u.test(line));
+  const header = lines.findIndex((line) => /\bSessions\b/u.test(line));
   if (header < 0) return [];
   const rows = lines.slice(header + 1);
   const footer = rows.findIndex((line) => line.includes("Enter switch"));
@@ -278,8 +489,7 @@ function sessionPickerLines(screen: Screen): string[] {
 }
 
 export async function switchChat(screen: Screen, nonce: string): Promise<void> {
-  screen.send("F6");
-  await waitFor(screen, "chat picker", (text) => text.includes("Sessions F6"));
+  await openPicker(screen, "Switch session", "F6", (text) => text.includes("Enter switch"));
   await runtimeClock.delay(150);
   for (let move = 0; move < 8; move++) {
     const first = sessionPickerLines(screen).find((line) => line.trim());
