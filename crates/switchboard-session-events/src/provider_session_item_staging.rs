@@ -89,6 +89,47 @@ impl StagedSessionLock {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StagingRefused;
 
+impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
+    fn submit_wait<'a>(
+        &'a self,
+        writer: &'a SessionLogWriter,
+        session: switchboard_session_log::SessionLogSessionInput,
+        wait: switchboard_session_log::NewSessionLogEvent,
+    ) -> crate::session_log_writer::WaitSubmission<'a> {
+        Box::pin(async move {
+            let (receipt, undo) = {
+                let mut history = self.lock().await;
+                let mut events = Vec::new();
+                let undo = history
+                    .typed
+                    .log_record
+                    .approval_description(&wait.payload)
+                    .map(|(payload, context, undo)| {
+                        let mut refresh = writer.new_event(payload);
+                        refresh.context = context;
+                        events.push(refresh);
+                        undo
+                    });
+                events.push(wait);
+                (
+                    writer.submit_events(session.session_key.clone(), Some(session), events),
+                    undo,
+                )
+            };
+            let result = match receipt {
+                Ok(receiver) => receiver
+                    .await
+                    .unwrap_or(Err(crate::SessionLogCommitFailure::WriterStopped)),
+                Err(error) => Err(error),
+            };
+            if let (Err(_), Some(undo)) = (&result, undo) {
+                self.lock().await.typed.log_record.undo_approval(undo);
+            }
+            result.map(|_| ())
+        })
+    }
+}
+
 impl ProviderSessionEventHub {
     async fn owned_history(&self, session: &SessionRef) -> OwnedMutexGuard<SessionHistory> {
         let history = self
@@ -109,6 +150,7 @@ impl ProviderSessionEventHub {
         key: &SessionLogKey,
     ) -> Result<StagedSessionLock, StagingRefused> {
         let mut history = self.owned_history(session).await;
+        writer.register_tool_waits(key, OwnedMutexGuard::mutex(&history).clone());
         if history.typed.needs_place_floor() {
             let next_place = writer.next_item_place(key).await.map_err(|error| {
                 tracing::warn!(

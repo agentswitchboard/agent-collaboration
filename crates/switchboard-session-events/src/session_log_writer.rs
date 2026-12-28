@@ -220,6 +220,20 @@ mod session_log_commands;
 #[path = "session_log_reads.rs"]
 mod session_log_reads;
 
+pub(crate) type WaitSubmission<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<(), SessionLogCommitFailure>> + Send + 'a>>;
+
+/// Submit the wait and any pending tool description under the same ordering lock
+/// as ordinary owner updates. Release the lock before awaiting the receipt.
+pub(crate) trait ToolWaitSource: Send + Sync {
+    fn submit_wait<'a>(
+        &'a self,
+        writer: &'a SessionLogWriter,
+        session: SessionLogSessionInput,
+        wait: NewSessionLogEvent,
+    ) -> WaitSubmission<'a>;
+}
+
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {
     requests: mpsc::UnboundedSender<WriterRequest>,
@@ -234,6 +248,7 @@ pub struct SessionLogWriter {
     health: Mutex<HealthState>,
     progress: watch::Sender<recording_progress::RecordingProgress>,
     budget: RecordingBudget,
+    tool_waits: Mutex<BTreeMap<SessionLogKey, std::sync::Weak<dyn ToolWaitSource>>>,
     known_sessions: Mutex<BTreeMap<SessionLogKey, SessionLogHistoryId>>,
     ids: SessionLogIdMint,
     /// Saved events and live text, published in the order a reader joins (M20).
@@ -309,6 +324,7 @@ impl SessionLogWriter {
             health: Mutex::default(),
             progress: watch::channel(recording_progress::RecordingProgress::default()).0,
             budget,
+            tool_waits: Mutex::default(),
             known_sessions: Mutex::default(),
             ids: SessionLogIdMint::new(),
             live: session_log_live::SessionLogLive::default(),
@@ -588,6 +604,13 @@ impl SessionLogWriter {
             .await?)
     }
 
+    pub(crate) fn register_tool_waits(&self, key: &SessionLogKey, source: Arc<dyn ToolWaitSource>) {
+        self.tool_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), Arc::downgrade(&source));
+    }
+
     /// Forces the log's record that an approval wait opened (R49): our private reference, its
     /// turn and the Router run, nothing else. Answers with the saved event's id only after
     /// the forced commit; an uncertain commit is matched by its exact event first.
@@ -611,8 +634,19 @@ impl SessionLogWriter {
             },
         };
         let event_id = event.event_id.clone();
-        self.commit_events(session.session_key.clone(), Some(session), vec![event])
-            .await?;
+        let source = self
+            .tool_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&session.session_key)
+            .and_then(std::sync::Weak::upgrade);
+        match source {
+            Some(source) => source.submit_wait(self, session, event).await?,
+            None => {
+                self.commit_events(session.session_key.clone(), Some(session), vec![event])
+                    .await?;
+            }
+        }
         Ok(event_id)
     }
 

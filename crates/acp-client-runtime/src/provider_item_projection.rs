@@ -67,6 +67,7 @@ pub(crate) struct ProviderItemProjection {
     /// Names items the agent did not name; unique for this projection's run.
     next_local_handle: u64,
     tool_input: ToolInputReport,
+    last_usage: Option<crate::provider_usage::ReportedUsage>,
 }
 
 impl ProviderItemProjection {
@@ -264,6 +265,7 @@ impl ProviderItemProjection {
             plan_correlation: None,
             next_local_handle: 0,
             tool_input: ToolInputReport::from_debug_control(),
+            last_usage: None,
         }
     }
 
@@ -363,10 +365,10 @@ impl ProviderItemProjection {
                 SessionItemKind::SessionInfo,
                 serde_json::to_string(info).unwrap_or_default(),
             ),
-            SessionUpdate::UsageUpdate(usage) => self.emit_once(
-                SessionItemKind::Usage,
-                serde_json::to_string(usage).unwrap_or_default(),
-            ),
+            SessionUpdate::UsageUpdate(usage) => {
+                let text = serde_json::to_string(usage).unwrap_or_default();
+                self.emit_usage(&text, &text)
+            }
             SessionUpdate::AvailableCommandsUpdate(commands) => self.emit_once(
                 SessionItemKind::Notice,
                 serde_json::to_string(commands).unwrap_or_default(),
@@ -694,6 +696,51 @@ impl ProviderItemProjection {
         )
     }
 
+    pub(crate) fn observe_usage(
+        &mut self,
+        params: &serde_json::Value,
+    ) -> Result<(), ItemProjectionError> {
+        let text = crate::provider_usage::usage_text(params);
+        // Preserve the existing flat payload used by the account health observer.
+        // Only the original decimal spelling feeds the session log.
+        let flat = serde_json::from_value::<SessionUpdate>(params["update"].clone())
+            .ok()
+            .and_then(|update| match update {
+                SessionUpdate::UsageUpdate(usage) => serde_json::to_string(&usage).ok(),
+                _ => None,
+            });
+        self.emit_usage(&text, flat.as_deref().unwrap_or(&text))
+    }
+
+    fn emit_usage(&mut self, text: &str, flat: &str) -> Result<(), ItemProjectionError> {
+        self.finish_text()?;
+        if text.len() > MAX_PROMPT_OUTPUT_BYTES {
+            return Err(ItemProjectionError::OutputLimit);
+        }
+        let usage = crate::provider_usage::ReportedUsage::parse(text);
+        let item = SessionItem {
+            item_id: uuid::Uuid::now_v7().to_string(),
+            kind: SessionItemKind::Usage,
+            text: Some(flat.to_owned()),
+        };
+        self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
+        self.emit(SessionEvent::ItemCompleted {
+            item_id: item.item_id,
+        })?;
+        // Identical readings can still carry new account metadata on the flat stream.
+        if self.last_usage.as_ref() == Some(&usage) {
+            return Ok(());
+        }
+        for body in usage.bodies() {
+            self.emit_typed_once(
+                ItemFamily::SessionNote,
+                session_event_model::DraftItemBody::Session(body),
+            )?;
+        }
+        self.last_usage = Some(usage);
+        Ok(())
+    }
+
     fn emit_once(
         &mut self,
         kind: SessionItemKind,
@@ -708,7 +755,6 @@ impl ProviderItemProjection {
                 SessionNoteKind::SettingChange
             }
             SessionItemKind::SessionInfo => SessionNoteKind::Other("sessionInfo"),
-            SessionItemKind::Usage => SessionNoteKind::Other("usage"),
             _ => SessionNoteKind::Notice,
         };
         let body = session_body(note, text.clone());

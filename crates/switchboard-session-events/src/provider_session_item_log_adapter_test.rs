@@ -549,3 +549,158 @@ fn a_reply_placed_and_finished_in_one_batch_is_saved_once_finished_with_no_live_
     );
     assert!(one_shot.live.is_empty(), "{:?}", one_shot.live);
 }
+
+fn described(command: &str, state: ToolState) -> Item {
+    let mut item = tool("run", state);
+    let ItemBody::Assistant {
+        body: AssistantBody::ToolCall { call },
+        ..
+    } = &mut item.body
+    else {
+        panic!("tool")
+    };
+    call.action = ToolAction::Shell {
+        command: BoundedText::whole(command),
+        folder: None,
+    };
+    item
+}
+
+#[test]
+fn first_input_then_wait_then_run_save_only_changes_and_stop_after_four_openings() {
+    let mut record = SessionLogItemRecord::default();
+    let update = |item| {
+        vec![agent(
+            TypedItemChange::Updated(item),
+            named(ItemFamily::ToolCall, "agent-id"),
+        )]
+    };
+    let initial = plan(&mut record, update(tool("run", ToolState::Pending)));
+    assert_eq!(initial.events.len(), 1);
+    let first = described("p", ToolState::Pending);
+    let saved = plan(&mut record, update(first.clone()));
+    assert_eq!(
+        payloads(&saved),
+        [SessionLogEventPayload::ItemOpened {
+            item: first.clone()
+        }]
+    );
+    record.revert(saved.undo);
+    assert_eq!(plan(&mut record, update(first)).events.len(), 1);
+    let waiting = described("pw", ToolState::Pending);
+    assert!(plan(&mut record, update(waiting.clone())).events.is_empty());
+    let wait = SessionLogEventPayload::ApprovalWaitOpened {
+        private_ref: "wait".to_owned(),
+        turn_id: Some(turn()),
+        item_id: Some(id("agent-id")),
+    };
+    let (_, _, undo) = record.approval_description(&wait).unwrap();
+    record.undo_approval(undo);
+    assert_eq!(
+        record.approval_description(&wait).unwrap().0,
+        SessionLogEventPayload::ItemOpened { item: waiting }
+    );
+    let running = described(
+        "pwd",
+        ToolState::Running {
+            output_so_far: None,
+        },
+    );
+    assert_eq!(
+        payloads(&plan(&mut record, update(running.clone()))),
+        [SessionLogEventPayload::ItemOpened { item: running }]
+    );
+    for state in [
+        ToolState::Pending,
+        ToolState::Running {
+            output_so_far: None,
+        },
+    ] {
+        assert!(
+            plan(&mut record, update(described("pwd -P", state)))
+                .events
+                .is_empty()
+        );
+        assert!(record.approval_description(&wait).is_none());
+    }
+}
+
+#[test]
+fn simultaneous_input_and_output_save_before_streaming_and_late_input_keeps_the_cursor() {
+    let update = |item| {
+        vec![agent(
+            TypedItemChange::Updated(item),
+            named(ItemFamily::ToolCall, "agent-id"),
+        )]
+    };
+    let output = |text: &str| ToolState::Running {
+        output_so_far: Some(BoundedText::whole(text)),
+    };
+    for together in [true, false] {
+        let mut record = SessionLogItemRecord::default();
+        plan(&mut record, update(tool("run", ToolState::Pending)));
+        let first = if together {
+            described("pwd", output("abc"))
+        } else {
+            tool("run", output("abc"))
+        };
+        let batch = plan(&mut record, update(first));
+        let at = usize::from(together);
+        assert_eq!(batch.events.len(), at);
+        if together {
+            assert_eq!(
+                payloads(&batch),
+                [SessionLogEventPayload::ItemOpened {
+                    item: described(
+                        "pwd",
+                        ToolState::Running {
+                            output_so_far: None
+                        }
+                    )
+                }]
+            );
+        }
+        assert_eq!(
+            batch.live,
+            [
+                (at, begin("run", "toolOutput", LivePartKind::ToolOutput, 1)),
+                (at, append("run", "toolOutput", 1, 0, "abc"))
+            ]
+        );
+        let late = plan(&mut record, update(described("pwd -P", output("abc"))));
+        assert!(late.events.is_empty() && late.live.is_empty());
+        let more = plan(&mut record, update(described("pwd -P", output("abcdef"))));
+        assert!(more.events.is_empty());
+        assert_eq!(more.live, [(0, append("run", "toolOutput", 1, 3, "def"))]);
+        let end = plan(
+            &mut record,
+            update(described(
+                "pwd -P",
+                ToolState::Completed {
+                    output: Some(BoundedText::whole("abcdef")),
+                    exit_code: Some(0),
+                },
+            )),
+        );
+        assert!(end.events.is_empty());
+        let batch = plan(
+            &mut record,
+            vec![agent(
+                TypedItemChange::Completed(id("run")),
+                named(ItemFamily::ToolCall, "agent-id"),
+            )],
+        );
+        assert_eq!(
+            payloads(&batch),
+            [SessionLogEventPayload::ItemFinished {
+                item: described(
+                    "pwd -P",
+                    ToolState::Completed {
+                        output: Some(BoundedText::whole("abcdef")),
+                        exit_code: Some(0)
+                    }
+                )
+            }]
+        );
+    }
+}
