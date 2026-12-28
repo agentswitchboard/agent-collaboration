@@ -30,7 +30,7 @@ Private cloud Workers follow their owning private repository's deployment proced
    - Once a change merges to `main` after passing CI, paired verification, independent review, and Lead acceptance, **run this promotion process end-to-end without pausing to ask the owner per PR, per stage, or per release**:
      - **Cloudflare / Web / Central:** Complete §1 (wire parity & §1.5 required-secrets receipt), §2 (guarded candidate bundles), and §3 (isolated staging deploy + 100% PASS non-empty real-Chromium proof & §3.6 self-hosted Tier 3 parity), then promote directly through §4 production Cloudflare cutover in expand-before-contract order (`switchboard-auth` -> `switchboard-central` -> `switchboard-central-link`).
      - **macOS Router / CLI (`agent-collaboration`):** Verify cross-repo version coupling (never ship a Mac release ahead of a required Central/Website/TUI consumer), push `v<version>`, run `release.yml`, publish Homebrew (`publish-homebrew-tap-local.ts`), record pre-restart existing-data counts, `brew upgrade codex-router`, restart the production Router on each enrolled Mac (secondary Macs first) at a quiet moment, verify post-restart existing-data counts, and run live real-path checks.
-     - **macOS Native TUI / Client (`agentswitchboard-tui`):** Once CI, paired verification (§3.5.1 release feature provenance and §3.5.2 six-grid `@wterm` proof), independent review, and Lead acceptance pass, install the Developer ID signed `agstui` and its pinned sibling binaries (`agstui-ui`, `agentstudio-gateway`, `agentstudio-daemon`) into `~/.local/bin/`. Before replacing any of them, save a timestamped backup of the **resolved prior binary targets**, not merely the symlinks in `~/.local/bin/`. Never overwrite an existing versioned target directory in place: stage into a fresh versioned directory or replace the links atomically. Then run the zero-mutation read-only §3.5.3 / §4.3 production TUI/gateway smoke. Both steps run automatically, without pausing for per-release owner approval.
+     - **macOS Native TUI / Client (`agentswitchboard-tui`):** Once CI, paired verification (§3.5.1 release feature provenance and §3.5.2 six-grid `@wterm` proof), independent review, and Lead acceptance pass, install the Developer ID signed `agstui` and its pinned sibling binaries (`agstui-ui`, `agentstudio-gateway`, `agentstudio-daemon`) into `~/.local/bin/` on each enrolled Mac where `agstui` is installed (secondary Macs first, matching the Router rollout order). Before replacing any of them, save a timestamped backup of the **resolved prior binary targets**, not merely the symlinks in `~/.local/bin/`. Never overwrite an existing versioned target directory in place: stage into a fresh versioned directory or replace the links atomically. Then run the zero-mutation read-only §3.5.3 / §4.3 production TUI/gateway smoke on each updated Mac before moving to the next. If it fails, restore the backed-up prior binaries and symlinks and halt the cutover. Both steps run automatically, without pausing for per-release owner approval.
    - **When to stop and ask the owner:** Stop ONLY on a change or cutover that the owner has put on hold (for example, PQ2 cutover), a failed gate, a missing required proof or non-standing `draft` surface requiring a written §3.7 Owner Waiver (the zero-mutation read-only §3.5.3 / §4.3 production TUI smoke is standing), a production secret addition/rotation or key-custody mutation, any §3.5.3 / §4.3 smoke step that would write to or mutate production, a 1-way data/contract break, or an account-isolation mismatch. Never pause to ask permission to promote a green, staging-verified candidate that is not on hold.
    - **Outside a release promotion:** Local builds, tests, or `brew upgrade` alone never authorize restarting the running production `codex-router` process unless the owner directly asks for the restart. Local builds or tests alone never authorize replacing `~/.local/bin/agstui` or its sibling binaries outside a passing release promotion or a direct owner request.
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
@@ -510,15 +510,17 @@ promotion:
 
 1. Install the Developer ID signed `agstui` and its pinned sibling binaries
    (`agstui-ui`, `agentstudio-gateway`, `agentstudio-daemon`) into
-   `~/.local/bin/`. Before replacing any of them, save a timestamped backup
-   of the **resolved prior binary targets**, not merely the symlinks in
-   `~/.local/bin/`. Never overwrite an existing versioned target directory in
-   place: stage into a fresh versioned directory or replace the links
-   atomically.
+   `~/.local/bin/` on each enrolled Mac where `agstui` is installed
+   (secondary Macs first, matching the Router rollout order). Before
+   replacing any of them, save a timestamped backup of the **resolved prior
+   binary targets**, not merely the symlinks in `~/.local/bin/`. Never
+   overwrite an existing versioned target directory in place: stage into a
+   fresh versioned directory or replace the links atomically.
 2. Run the zero-mutation read-only production smoke in
-   [§3.5.3](#35-live-staging-tui-feature-provenance-and-terminal-grids). If
-   this post-install smoke fails, immediately restore the backed-up prior
-   binaries and symlinks and halt the client cutover.
+   [§3.5.3](#35-live-staging-tui-feature-provenance-and-terminal-grids) on
+   each updated Mac before moving to the next. If this post-install smoke
+   fails, immediately restore the backed-up prior binaries and symlinks and
+   halt the client cutover.
 
 Before declaring the cutover complete, satisfy
 [§3.5](#35-live-staging-tui-feature-provenance-and-terminal-grids) and record
