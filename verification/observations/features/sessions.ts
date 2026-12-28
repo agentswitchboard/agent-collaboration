@@ -1,6 +1,8 @@
+import { withApprovalNote, withRouterToolApprovals } from "./approval-watcher.ts";
 import { CheckList, type CheckRow } from "./report.ts";
 import type { Caller, RouterCli } from "./router-cli.ts";
 import {
+  type SessionRef,
   askAgain,
   closeSession,
   messageArrives,
@@ -67,24 +69,52 @@ async function checkOnThisMac(
   });
   await list.run("a session of its own does the work", async () => {
     const parentMark = newMark("parent");
-    const asked = await askAgain(cli, first.session, requestToMessage(caller, parentMark));
-    const parent = await orSay(asked.answer, messageArrives(cli, parentMark));
-    const delegated = await askAgain(
+    const parentTurn = await withRouterToolApprovals(
       cli,
-      first.session,
-      requestForHelper(program, cli.target.folder, requestToMessage(caller, helperMark)),
+      { marks: [parentMark], sessionIds: [first.session.sessionId] },
+      () => askAgain(cli, first.session, requestToMessage(caller, parentMark)),
     );
-    const helper = await orSay(delegated.answer, messageArrives(cli, helperMark));
-    if (helper.sender === parent.sender) {
+    const parent = await orSay(parentTurn.value.answer, messageArrives(cli, parentMark));
+    const helperTurn = await withRouterToolApprovals(
+      cli,
+      {
+        marks: [helperMark],
+        sessionIds: [first.session.sessionId, ...parentTurn.matchedSessionIds],
+      },
+      async () => {
+        const delegated = await askAgain(
+          cli,
+          first.session,
+          requestForHelper(program, cli.target.folder, requestToMessage(caller, helperMark)),
+        );
+        return orSay(delegated.answer, messageArrives(cli, helperMark));
+      },
+    );
+    if (helperTurn.value.sender === parent.sender) {
       throw new Error("the first session sent the message itself; no second session did");
     }
-    return { value: true, observed: `${helperMark} came from another session than its parent` };
+    return {
+      value: true,
+      observed: withApprovalNote(
+        `${helperMark} came from another session than its parent`,
+        parentTurn.answeredCount + helperTurn.answeredCount,
+      ),
+    };
   });
   await list.run("it can be closed", async () => {
     await closeSession(cli, first.session);
     return { value: true, observed: "closed" };
   });
   return list.rows;
+}
+
+export function isRemoteProgramUnavailable(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /is not ready on that Mac:\s*not installed, switched off, or not signed in/iu.test(
+      error.message,
+    )
+  );
 }
 
 async function checkOnOtherMac(
@@ -95,25 +125,40 @@ async function checkOnOtherMac(
 ): Promise<readonly CheckRow[]> {
   const list = new CheckList("sessions", `${program.name}, ${otherMac.label}`);
   const mark = newMark("other-mac");
-  const session = await list.run("it starts", async () => {
-    const value = await startOnOtherMac(cli, program, otherMac.machineId, otherMac.folder);
-    return { value, observed: value.sessionId };
-  });
-  if (session === undefined) {
+  let session: SessionRef;
+  try {
+    session = await startOnOtherMac(cli, program, otherMac.machineId, otherMac.folder);
+    list.add("it starts", "passed", session.sessionId);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (isRemoteProgramUnavailable(error)) {
+      list.notRun(["it starts", "a message to it is answered", "it can be closed"], reason);
+      return list.rows;
+    }
+    list.add("it starts", "failed", reason);
     list.notRun(["a message to it is answered", "it can be closed"], "no session");
     return list.rows;
   }
   await list.run("a message to it is answered", async () => {
-    await sendMessage(
+    const {
+      value: { sender },
+      answeredCount,
+    } = await withRouterToolApprovals(
       cli,
-      { machineId: otherMac.machineId, sessionId: session.sessionId },
-      requestToMessage(caller, mark),
+      { marks: [mark], sessionIds: [session.sessionId] },
+      async () => {
+        await sendMessage(
+          cli,
+          { machineId: otherMac.machineId, sessionId: session.sessionId },
+          requestToMessage(caller, mark),
+        );
+        return messageArrives(cli, mark, 360);
+      },
     );
-    const { sender } = await messageArrives(cli, mark, 360);
-    return { value: sender, observed: `${mark} from ${sender}` };
+    return { value: sender, observed: withApprovalNote(`${mark} from ${sender}`, answeredCount) };
   });
   await list.run("it can be closed", async () => {
-    await closeSession(cli, session);
+    await closeSession(cli, session, otherMac.machineId);
     return { value: true, observed: "closed" };
   });
   return list.rows;
