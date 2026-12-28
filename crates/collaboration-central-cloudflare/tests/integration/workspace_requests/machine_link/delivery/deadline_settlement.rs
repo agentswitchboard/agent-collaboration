@@ -9,11 +9,11 @@ use reqwest_websocket::WebSocket;
 use workspace_ids::MessageId;
 use workspace_model::{
     Timestamp,
-    central_mail::{MessageBody, MessageOutcome, MessageRefusal},
+    central_mail::{MessageBody, MessageOutcome},
 };
 
 #[tokio::test]
-async fn socket_direct_mail_retains_receipts_and_tells_the_sender_once_at_its_deadline()
+async fn socket_direct_mail_keeps_offering_and_tells_the_sender_once_that_it_still_waits()
 -> Result<()> {
     let fixture = Fixture::new().await?;
     let result = settlement_journey(&fixture).await;
@@ -27,16 +27,17 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
     };
     let accepted_at = Timestamp::from_timestamp(signed::NOW_SECONDS, 0).ok_or("fixture UTC")?;
     // This fixture starts 200 seconds before a grid mark, within one admitted link lease.
-    let deadline = accepted_at + chrono::Duration::seconds(200);
-    let cutoff = deadline - chrono::Duration::seconds(45);
-    let sent_at = cutoff - chrono::Duration::minutes(15);
+    let notice_mark = accepted_at + chrono::Duration::seconds(200);
+    let fifteen_minutes_after_sending = notice_mark - chrono::Duration::seconds(45);
+    let sent_at = fifteen_minutes_after_sending - chrono::Duration::minutes(15);
+    let cutoff = sent_at + chrono::Duration::days(7);
     let mut socket = ConnectedLink::open_with_session(fixture).await?;
     let mut message_ids = Vec::new();
     for request_number in 200..203 {
         let request = serde_json::from_value(json!({
             "requestId":format!("019f0000-0000-7000-8000-{request_number:012x}"),
             "operation":{
-                "kind":"sendMessage", "to":session, "body":"direct deadline witness",
+                "kind":"sendMessage", "to":session, "body":"direct notice_mark witness",
                 "delivery":"queue", "replyTo":null, "sentAt":sent_at,
             },
         }))?;
@@ -52,7 +53,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
         let frame = receive(&mut socket.socket).await?;
         assert!(
             matches!(frame, LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. })
-            if message.message_id() == message_id && u32::from(time_left) == 155_000)
+            if message.message_id() == message_id && u32::from(time_left) == 604_055_000)
         );
         message_ids.push(message_id.clone());
     }
@@ -89,7 +90,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
         [[text("seen"), SqlValue::Null]]
     );
 
-    set_clock(fixture, deadline - chrono::Duration::seconds(40)).await?;
+    set_clock(fixture, notice_mark - chrono::Duration::seconds(40)).await?;
     let cadence = serde_json::from_value(json!({
         "requestId":"019f0000-0000-7000-8000-000000000215",
         "operation":{"kind":"setNoticeCadence","cadence":"m15"},
@@ -111,7 +112,7 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
     .await?;
     assert!(store.read(read_sender_outcomes()).await?.rows.is_empty());
     drop(socket);
-    set_clock(fixture, deadline).await?;
+    set_clock(fixture, notice_mark).await?;
     central.after_event().await?;
     let first_outcomes = store.read(read_sender_outcomes()).await?;
     assert_eq!(first_outcomes.rows.len(), 2);
@@ -119,14 +120,14 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
         store.read(read_evidence(delivered)).await?.rows,
         [[
             text("delivered"),
-            text(deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            text(notice_mark.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         ]]
     );
     assert_eq!(
         store.read(read_evidence(unreceived)).await?.rows,
         [[
             text("queued"),
-            text(deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            text(notice_mark.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         ]]
     );
 
@@ -136,20 +137,32 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
         delivered,
         unreceived,
         accepted_at,
+        cutoff,
     )
     .await?;
     drop(sender_socket);
 
     // The next reconnect observes the same outcome rows with corrected clock time.
-    set_clock(fixture, cutoff - chrono::Duration::seconds(1)).await?;
+    set_clock(
+        fixture,
+        fifteen_minutes_after_sending - chrono::Duration::seconds(1),
+    )
+    .await?;
     let mut reopened = ConnectedLink::open_with_session(fixture).await?;
-    assert_sender_outcomes(&mut reopened.socket, delivered, unreceived, accepted_at).await?;
+    assert_sender_outcomes(
+        &mut reopened.socket,
+        delivered,
+        unreceived,
+        accepted_at,
+        cutoff,
+    )
+    .await?;
 
     record_receipt(
         &mut reopened.socket,
         delivered,
         ReceiptKind::Seen {
-            completed_at: deadline,
+            completed_at: notice_mark,
         },
         213,
     )
@@ -157,24 +170,24 @@ async fn settlement_journey(fixture: &Fixture) -> Result<()> {
     record_receipt(
         &mut reopened.socket,
         unreceived,
-        ReceiptKind::Refused {
-            reason: MessageRefusal::AmbiguousSession,
+        ReceiptKind::Seen {
+            completed_at: notice_mark,
         },
         214,
     )
     .await?;
     send(&mut reopened.socket, &LinkFrame::Ping).await?;
     assert_eq!(receive(&mut reopened.socket).await?, LinkFrame::Pong);
-    let settled_at = text(deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    let notified_at = text(notice_mark.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     assert_eq!(
         store.read(read_evidence(delivered)).await?.rows,
-        [[text("seen"), settled_at.clone()]]
+        [[text("seen"), notified_at.clone()]]
     );
     assert_eq!(
         store.read(read_evidence(unreceived)).await?.rows,
-        [[text("refused"), settled_at]]
+        [[text("seen"), notified_at]]
     );
-    set_clock(fixture, deadline + chrono::Duration::seconds(31)).await?;
+    set_clock(fixture, notice_mark + chrono::Duration::seconds(31)).await?;
     central.after_event().await?;
     assert_eq!(store.read(read_sender_outcomes()).await?, first_outcomes);
     Ok(())
@@ -215,19 +228,20 @@ async fn assert_sender_outcomes(
     delivered: &MessageId,
     unreceived: &MessageId,
     arrived_at: Timestamp,
+    cutoff: Timestamp,
 ) -> Result<()> {
     let mut outcomes = std::collections::BTreeMap::new();
-    for _ in 0..2 {
-        let LinkFrame::Data(DataFrame::Deliver {
-            message,
-            time_left: None,
-            ..
-        }) = receive(socket).await?
-        else {
-            return Err("expected a sender outcome in the reconnect backlog".into());
+    let mut still_offered = Vec::new();
+    for _ in 0..3 {
+        let LinkFrame::Data(DataFrame::Deliver { message, .. }) = receive(socket).await? else {
+            return Err("expected mail in the reconnect backlog".into());
         };
-        let DeliveryMessage::System(message) = *message else {
-            return Err("a settled direct message was offered again".into());
+        let message = match *message {
+            DeliveryMessage::System(message) => message,
+            DeliveryMessage::Direct(offer) => {
+                still_offered.push(offer.message_id);
+                continue;
+            }
         };
         let MessageBody::DeliveryOutcome {
             message_id,
@@ -244,12 +258,26 @@ async fn assert_sender_outcomes(
         [
             (
                 delivered.clone(),
-                MessageOutcome::DeliveredSeenNotConfirmed { arrived_at }
+                MessageOutcome::StillWaiting {
+                    arrived_at: Some(arrived_at),
+                    cutoff
+                }
             ),
-            (unreceived.clone(), MessageOutcome::DeliveryNotConfirmed),
+            (
+                unreceived.clone(),
+                MessageOutcome::StillWaiting {
+                    arrived_at: None,
+                    cutoff
+                }
+            ),
         ]
         .into_iter()
         .collect()
+    );
+    assert_eq!(
+        still_offered,
+        std::slice::from_ref(unreceived),
+        "the notice ends no offer, and a delivered message is not offered again"
     );
     send(socket, &LinkFrame::Ping).await?;
     assert_eq!(receive(socket).await?, LinkFrame::Pong);
@@ -258,7 +286,7 @@ async fn assert_sender_outcomes(
 
 fn read_evidence(message_id: &MessageId) -> Statement {
     Statement {
-        sql: "SELECT state,deadline_settled_at FROM mail_messages WHERE message_id=?",
+        sql: "SELECT state,still_waiting_notified_at FROM mail_messages WHERE message_id=?",
         args: vec![text(message_id)],
     }
 }
@@ -351,7 +379,11 @@ async fn fractional_cutoff_journey(fixture: &Fixture) -> Result<()> {
     assert_eq!(
         stored.rows,
         [[
-            stored_time(grid + chrono::Duration::milliseconds(1)),
+            stored_time(
+                grid - chrono::Duration::minutes(15)
+                    + chrono::Duration::days(7)
+                    + chrono::Duration::milliseconds(1)
+            ),
             stored_time(grid + chrono::Duration::minutes(5)),
         ]]
     );

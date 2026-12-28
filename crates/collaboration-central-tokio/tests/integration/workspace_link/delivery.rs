@@ -40,7 +40,7 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
         message, sender: ResolvedSender::Session { session: sender, display_name: None, machine_label: Some(label) }, time_left: Some(time_left), target_generation: Some(generation),
     }) if message.message_id() == &message_id && message.target() == &session && sender == &session
         && *generation == central_link_protocol::AttachmentGeneration::INITIAL
-        && u32::from(*time_left) == 900_000 && label.as_str() == "Link test machine")
+        && u32::from(*time_left) == 604_800_000 && label.as_str() == "Link test machine")
     {
         return Err("live delivery did not carry the accepted id and resolved sender".into());
     }
@@ -277,7 +277,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
         &session,
         &proof,
         70,
-        send_at(accepted - chrono::Duration::minutes(16)),
+        send_at(accepted - chrono::Duration::days(7) - chrono::Duration::minutes(1)),
     )
     .await?;
     let CentralMailResult::Done(CentralMailAnswer::Queued {
@@ -319,7 +319,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
         return Err("the positive control was not accepted".into());
     };
     assert!(
-        matches!(receive(&mut live).await?, LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. }) if message.message_id() == &message_id && u32::from(time_left) == 900_000)
+        matches!(receive(&mut live).await?, LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. }) if message.message_id() == &message_id && u32::from(time_left) == 604_800_000)
     );
     send(&mut live, &LinkFrame::Ping).await?;
     assert_eq!(receive(&mut live).await?, LinkFrame::Pong);
@@ -330,7 +330,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
         LinkFrame::Data(DataFrame::Welcome { .. })
     ));
     assert!(
-        matches!(receive(&mut reopened).await?, LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. }) if message.message_id() == &message_id && u32::from(time_left) == 900_000)
+        matches!(receive(&mut reopened).await?, LinkFrame::Data(DataFrame::Deliver { message, time_left: Some(time_left), .. }) if message.message_id() == &message_id && u32::from(time_left) == 604_800_000)
     );
     send(&mut reopened, &LinkFrame::Ping).await?;
     assert_eq!(receive(&mut reopened).await?, LinkFrame::Pong);
@@ -402,7 +402,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
     let seed = store.run_batch(StatementBatch {
         statements: vec![GuardedStatement {
             statement: central_storage::Statement {
-                sql: "WITH RECURSIVE seed(idx) AS (SELECT 1 UNION ALL SELECT idx+1 FROM seed WHERE idx<?) INSERT INTO mail_messages (message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at) SELECT printf('019f0000-0000-7000-8000-%012x',idx),sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at FROM mail_messages JOIN seed WHERE message_id=?",
+                sql: "WITH RECURSIVE seed(idx) AS (SELECT 1 UNION ALL SELECT idx+1 FROM seed WHERE idx<?) INSERT INTO mail_messages (message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at,still_waiting_due_at) SELECT printf('019f0000-0000-7000-8000-%012x',idx),sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at,still_waiting_due_at FROM mail_messages JOIN seed WHERE message_id=?",
                 args: vec![SqlValue::Integer(i64::try_from(page_size)?.try_into()?), SqlValue::Text(message_id.to_string())],
             },
             expect: RowExpectation::Any,
@@ -453,7 +453,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
             || offer_json
                 .get("timeLeft")
                 .and_then(serde_json::Value::as_u64)
-                != Some(838_000)
+                != Some(604_738_000)
         {
             return Err(
                 format!("unexpected direct offer fields or time left: {offer_text}").into(),
@@ -470,7 +470,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
         else {
             return Err("expected another direct offer across the backlog page boundary".into());
         };
-        if u32::from(time_left) != 838_000 || !offered.insert(message.message_id().clone()) {
+        if u32::from(time_left) != 604_738_000 || !offered.insert(message.message_id().clone()) {
             return Err("a backlog offer had stale time left or repeated a message".into());
         }
         receipt_ids.push(message.message_id().clone());

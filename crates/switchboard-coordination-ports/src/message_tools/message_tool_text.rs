@@ -136,26 +136,60 @@ fn delivery_text(observation: MessageDeliveryObservation) -> String {
         MessageDeliveryObservation::Unknown => "Delivery not known yet.".to_owned(),
         MessageDeliveryObservation::Detailed(detail) => {
             let words = status_words(detail.status);
-            let (
+            let cutoff = detail.cutoff.format("%Y-%m-%d %H:%M UTC");
+            let reason = detail
+                .wait
+                .map(|wait| format!(": {}", wait.reason.explanation()))
+                .unwrap_or_default();
+            match detail.status {
                 MessageStatus::Delivered {
-                    deadline_passed, ..
-                },
-                Some(wait),
-            ) = (detail.status, detail.wait)
-            else {
-                return words.to_owned();
-            };
-            let reason = wait.reason.explanation();
-            if deadline_passed {
-                format!("{words} Not shown within 15 minutes: {reason}.")
-            } else {
-                let cutoff = detail.cutoff.format("%H:%M UTC");
-                format!(
-                    "{words} Not shown yet: {reason}. The Router stops trying at {cutoff}; the message stays in the inbox."
-                )
+                    deadline_passed: true,
+                    ..
+                } => format!(
+                    "{words} Not shown by {cutoff}{reason}. The message stays readable in the inbox."
+                ),
+                MessageStatus::Delivered {
+                    deadline_passed: false,
+                    ..
+                } => format!(
+                    "{words} Not shown yet{reason}. Still trying until {cutoff}; the message stays readable in the inbox."
+                ),
+                MessageStatus::Sent {
+                    deadline_passed: true,
+                } => format!("{words} Not delivered by {cutoff}."),
+                MessageStatus::Sent {
+                    deadline_passed: false,
+                } => format!("{words} Still trying until {cutoff}."),
+                MessageStatus::Seen { .. }
+                | MessageStatus::Refused { .. }
+                | MessageStatus::NotFound {} => words.to_owned(),
             }
         }
-        MessageDeliveryObservation::Checked(status) => status_words(status).to_owned(),
+        // No cutoff came with this answer, so no time or duration is claimed.
+        MessageDeliveryObservation::Checked(status) => {
+            let words = status_words(status);
+            match status {
+                MessageStatus::Delivered {
+                    deadline_passed: true,
+                    ..
+                } => format!(
+                    "{words} The delivery window ended without confirmation; the message stays readable in the inbox."
+                ),
+                MessageStatus::Sent {
+                    deadline_passed: true,
+                } => format!("{words} The delivery window ended without confirmation."),
+                MessageStatus::Delivered {
+                    deadline_passed: false,
+                    ..
+                }
+                | MessageStatus::Sent {
+                    deadline_passed: false,
+                }
+                | MessageStatus::Seen { .. }
+                | MessageStatus::Refused { .. }
+                | MessageStatus::NotFound {} => words.to_owned(),
+            }
+        }
     }
 }
 

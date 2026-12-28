@@ -12,7 +12,7 @@ fn the_executed_direct_write_files_fit_the_owning_central_schema()
         message_id: id.clone(),
         sender: MessageSender::Central,
         target: SessionRef {
-            machine_id: target.clone(),
+            machine_id: target,
             session_id: "fixture".to_owned().try_into()?,
         },
         body: MessageBody::Direct {
@@ -25,18 +25,6 @@ fn the_executed_direct_write_files_fit_the_owning_central_schema()
         created_at: now,
         updated_at: now,
     };
-    let prior = DirectReducerState {
-        subject: DirectMessageSubject {
-            id: id.clone(),
-            sender_session: None,
-            sender_request_id: request.clone(),
-            recipient: target,
-            mark: now,
-        },
-        lifecycle: DirectLifecycle::Queued,
-        deadline_settled_at: None,
-    };
-    let encoding = DirectStateUpdate::new(&prior)?;
     macro_rules! write {
         ($file:literal, $($arg:expr),+) => { sqlx::query_file!($file, $($arg),+) };
     }
@@ -44,10 +32,7 @@ fn the_executed_direct_write_files_fit_the_owning_central_schema()
         ($file:literal, $($arg:expr),+) => { sqlx::query_file_as!(StoredReceiptRoute, $file, $($arg),+) };
     }
     let target_session: Option<String> = None;
-    let _ = insert_send!(write, message, now, request, now, target_session);
-    let _ = insert_outcome!(write, message, now, target_session);
+    let _ = insert_send!(write, message, now, request, now, Some(now), target_session);
     let _ = route_query!(route, id);
-    let _ = clear_attempt!(write, id);
-    let _ = lifecycle_update!(write, encoding, prior, now);
     Ok(())
 }

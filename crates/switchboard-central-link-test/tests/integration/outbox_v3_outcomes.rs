@@ -1,5 +1,5 @@
 //! V3 against a real Tokio Central on one manual clock: what a sending session is told about its
-//! own writes (R13), and a direct message Central cancels at fifteen minutes (R10).
+//! own writes (R13), and a direct message that still waits after fifteen minutes (R10).
 //!
 //! Two fixture Macs enter at the real message-system front with fixture-admitted sessions. The
 //! sender's managed session is a fixture writer that keeps each write-outcome entry it is
@@ -308,7 +308,8 @@ async fn v3_r13_ten_sends_in_one_minute_reach_the_sender_as_one_outcome_entry() 
 }
 
 #[tokio::test]
-async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_sender_is_told_once() {
+async fn v3_r10_a_recipient_back_after_fifteen_minutes_gets_both_messages_and_the_sender_is_told_once()
+ {
     // Arrange: the recipient's Mac registers its session, then goes offline.
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_machine_link_fixture(clock.clone()).await.unwrap();
@@ -326,7 +327,7 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
     let mark = send(&mac_a, &from, request(0xd110), &to).await;
     to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
     let accepted = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
-    let cancelled = queued_message(&accepted, &request(0xd110));
+    let first_message = queued_message(&accepted, &request(0xd110));
     let first_entry = entries_by_next_mark(&clock, &mut mac_a, &port, 1).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
 
@@ -336,7 +337,7 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
     let mark = send(&mac_a, &from, request(0xd111), &to).await;
     to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
     let later = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
-    let still_open = queued_message(&later, &request(0xd111));
+    let second_message = queued_message(&later, &request(0xd111));
     let second_entry = entries_by_next_mark(&clock, &mut mac_a, &port, 2).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
 
@@ -355,16 +356,16 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
     );
     let kept = loop {
         let rows = inbox.scan_direct_handoffs().await.unwrap();
-        if rows.healthy.iter().any(|row| row.message_id == still_open) {
+        if rows.healthy.len() == 2 {
             break rows;
         }
         tokio::task::yield_now().await;
     };
     assert_eq!(mac_b.system.close().await, CloseReport::Closed);
 
-    // Act 4: Central settles the deadline on its own five-minute grid; then the sender's Mac
+    // Act 4: Central's notice mark passes on its own five-minute grid; then the sender's Mac
     // returns, sends one more accepted and one refused message, and its session opens only once
-    // both the delivery outcome and the new answers have settled.
+    // both the still-waiting notice and the new answers have settled.
     clock.advance(5 * MINUTE).unwrap();
     open.store(false, Ordering::SeqCst);
     let mut mac_a = sender.start(&central, Some(port.clone())).await;
@@ -378,7 +379,7 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
         report
             .sender_notices
             .iter()
-            .any(|applied| applied.notice.message_id == cancelled)
+            .any(|applied| applied.notice.message_id == first_message)
     })
     .await;
     to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
@@ -390,20 +391,42 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
     let one = "Outbox outcomes: 1 accepted.".to_owned();
     assert_eq!(first_entry, vec![one.clone()]);
     assert_eq!(second_entry, vec![one.clone(), one]);
-    assert!(
-        kept.healthy.iter().all(|row| row.message_id != cancelled),
-        "the recipient never receives a message Central cancelled: {:?}",
-        kept.healthy
-    );
-    assert_eq!(told.sender_notices.len(), 1);
+    let kept: std::collections::BTreeSet<_> =
+        kept.healthy.iter().map(|row| &row.message_id).collect();
     assert_eq!(
-        entries[2],
-        format!(
-            "Outbox outcomes: 1 accepted; delivery {}: not delivered, cancelled; \
-             refused {}: the recipient session is unknown.",
+        kept,
+        [&first_message, &second_message].into_iter().collect(),
+        "Central keeps offering a message after its fifteen minutes"
+    );
+    let [notice] = told.sender_notices.as_slice() else {
+        panic!("one notice, only for the first message: {told:?}")
+    };
+    let workspace_model::central_mail::MessageOutcome::StillWaiting { cutoff, .. } =
+        notice.notice.outcome
+    else {
+        panic!("the message has not ended: {notice:?}")
+    };
+    assert!(
+        (WEEK_MS..WEEK_MS + 60_000).contains(&(cutoff.timestamp_millis() - sent_at.unix_millis())),
+        "the message waits seven days from its send: {cutoff}"
+    );
+    // The reason depends on whether the notice or the recipient came first; both are true.
+    assert!(
+        entries[2].starts_with(&format!(
+            "Outbox outcomes: 1 accepted; delivery {}: still waiting (trying until {}); ",
             request(0xd110),
+            cutoff.format("%Y-%m-%d %H:%M UTC")
+        )),
+        "{}",
+        entries[2]
+    );
+    assert!(
+        entries[2].ends_with(&format!(
+            "; refused {}: the recipient session is unknown.",
             request(0xd113)
-        )
+        )),
+        "{}",
+        entries[2]
     );
     assert_no_further_entry(&clock, &mut mac_a, &port, 3).await;
     assert_eq!(mac_a.system.close().await, CloseReport::Closed);
@@ -412,12 +435,14 @@ async fn v3_r10_an_offline_recipient_never_gets_a_cancelled_message_and_the_send
 
 /// Central's five-minute due grid, in milliseconds.
 const DUE_GRID_MS: i64 = 5 * 60_000;
+/// How long Central keeps offering a direct message, in milliseconds (R10).
+const WEEK_MS: i64 = 7 * 24 * 60 * 60_000;
 
 #[tokio::test]
-async fn v3_r10_an_online_sender_is_told_on_central_s_first_grid_mark_after_the_cutoff() {
+async fn v3_r10_an_online_sender_is_told_once_after_fifteen_minutes_that_a_message_waits() {
     // Arrange: the recipient's Mac registers its session, then stays offline. The sender sends
-    // at twenty seconds past a minute, two minutes after a grid mark, so its cutoff (sent_at +
-    // 15m) falls between grid marks.
+    // at twenty seconds past a minute, two minutes after a grid mark, so its fifteen minutes
+    // (sent_at + 15m) end between grid marks.
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
     let central = start_machine_link_fixture(clock.clone()).await.unwrap();
     let mut sender = enroll(&central, "v3-r10-online-sender", request(0xd141)).await;
@@ -442,17 +467,17 @@ async fn v3_r10_an_online_sender_is_told_on_central_s_first_grid_mark_after_the_
     let mark = send(&mac_a, &from, request(0xd140), &to).await;
     to_flush_wake(&clock, &mut mac_a, &sender.mac.address.machine_id, mark).await;
     let accepted = flush_where(&mut mac_a.events, |report| !report.answered.is_empty()).await;
-    let cancelled = queued_message(&accepted, &request(0xd140));
+    let waiting = queued_message(&accepted, &request(0xd140));
     let first_entry = entries_by_next_mark(&clock, &mut mac_a, &port, 1).await;
 
     // Act 2: the sender stays online and moves one minute mark at a time, its bearer renewed
-    // each minute as sign-in would, up to and exactly onto Central's deadline grid mark.
-    // Central's deadline grid (`message_deadline.rs:29-31`) fires on the first five-minute grid
+    // each minute as sign-in would, up to and exactly onto Central's notice mark.
+    // Central's due grid (`message_deadline.rs`) fires on the first five-minute grid
     // mark at or after `sent_at + 15m`. The clock then stays on that mark until the sender is
-    // told: a settlement due any later could never arrive, so no jump can hide a late one.
-    let cutoff = sent_at + 15 * 60_000;
-    let deadline = (cutoff + DUE_GRID_MS - 1).div_euclid(DUE_GRID_MS) * DUE_GRID_MS;
-    while clock.now().unix_millis() < deadline {
+    // told: a notice due any later could never arrive, so no jump can hide a late one.
+    let fifteen_minutes = sent_at + 15 * 60_000;
+    let notice_mark = (fifteen_minutes + DUE_GRID_MS - 1).div_euclid(DUE_GRID_MS) * DUE_GRID_MS;
+    while clock.now().unix_millis() < notice_mark {
         let next = next_mark_after(clock.now());
         sender
             .refresh
@@ -471,14 +496,14 @@ async fn v3_r10_an_online_sender_is_told_on_central_s_first_grid_mark_after_the_
         report
             .sender_notices
             .iter()
-            .any(|applied| applied.notice.message_id == cancelled)
+            .any(|applied| applied.notice.message_id == waiting)
     })
     .await;
     let told_at = clock.now().unix_millis();
     let told = notice
         .sender_notices
         .into_iter()
-        .find(|applied| applied.notice.message_id == cancelled)
+        .find(|applied| applied.notice.message_id == waiting)
         .unwrap();
     sender
         .refresh
@@ -487,29 +512,37 @@ async fn v3_r10_an_online_sender_is_told_on_central_s_first_grid_mark_after_the_
         .renew(grant_for_enrollment(&central, &sender.machine, sender.enrollment).await);
     let entries = entries_by_next_mark(&clock, &mut mac_a, &port, 2).await;
 
-    // Assert: Central settled on its grid mark, neither at the cutoff nor later, and the sender
-    // was told while the clock stood on that mark.
-    assert!(deadline > cutoff, "the cutoff falls between grid marks");
-    assert_eq!(on_grid, deadline, "the walk stopped on the grid mark");
+    // Assert: Central told the sender on its grid mark, neither earlier nor later, and the
+    // clock still stood on that mark.
+    assert!(
+        notice_mark > fifteen_minutes,
+        "the fifteen minutes end between grid marks"
+    );
+    assert_eq!(on_grid, notice_mark, "the walk stopped on the grid mark");
     assert_eq!(
-        told_at, deadline,
+        told_at, notice_mark,
         "the sender was told with the clock on the grid mark"
     );
     assert_eq!(
         told.notice.reported_at.timestamp_millis(),
-        deadline,
-        "Central settled at its grid mark (cutoff {cutoff})"
+        notice_mark,
+        "Central told the sender at its grid mark (fifteen minutes end at {fifteen_minutes})"
     );
-    assert_eq!(
-        told.notice.outcome,
-        workspace_model::central_mail::MessageOutcome::DeliveryNotConfirmed
-    );
+    let workspace_model::central_mail::MessageOutcome::StillWaiting {
+        arrived_at: None,
+        cutoff,
+    } = told.notice.outcome
+    else {
+        panic!("the offline Mac has not taken the message: {told:?}")
+    };
+    assert_eq!(cutoff.timestamp_millis(), sent_at + WEEK_MS);
     assert_eq!(first_entry, vec!["Outbox outcomes: 1 accepted.".to_owned()]);
     assert_eq!(
         entries[1],
         format!(
-            "Outbox outcomes: 0 accepted; delivery {}: not delivered, cancelled.",
-            request(0xd140)
+            "Outbox outcomes: 0 accepted; delivery {}: still waiting (trying until {}); its Mac is away.",
+            request(0xd140),
+            cutoff.format("%Y-%m-%d %H:%M UTC")
         )
     );
     assert_no_further_entry(&clock, &mut mac_a, &port, 2).await;

@@ -105,6 +105,8 @@ struct StoredOffer {
     delivery_window_ends_at: Option<String>,
     cancel_due_at: Option<String>,
     deadline_settled_at: Option<String>,
+    still_waiting_due_at: Option<String>,
+    still_waiting_notified_at: Option<String>,
     target_central_session_id: Option<String>,
     #[sqlx(rename = "resolved_machine_id?: String")]
     resolved_machine_id: Option<String>,
@@ -142,9 +144,13 @@ impl StoredOffer {
                 .map_err(|_| column("mail_messages.created_at"))?;
             let deadline = crate::direct_message_rows::decode_direct_deadline(
                 created_at,
-                self.delivery_window_ends_at.as_deref(),
-                self.cancel_due_at.as_deref(),
-                self.deadline_settled_at.as_deref(),
+                crate::direct_message_rows::StoredDirectDeadline {
+                    delivery_window_ends_at: self.delivery_window_ends_at.as_deref(),
+                    cancel_due_at: self.cancel_due_at.as_deref(),
+                    still_waiting_due_at: self.still_waiting_due_at.as_deref(),
+                    still_waiting_notified_at: self.still_waiting_notified_at.as_deref(),
+                    deadline_settled_at: self.deadline_settled_at.as_deref(),
+                },
             )
             .map_err(DirectReadFailure::from_store)?;
             if deadline.settled_at.is_some() {

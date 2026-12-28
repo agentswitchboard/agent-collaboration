@@ -14,7 +14,8 @@ use workspace_model::{
 pub use workspace_model::central_mail::{ReceiptKind, ReceiptResult};
 
 pub const MAX_RECEIPTS: usize = 64;
-pub const MAX_TIME_LEFT_MS: u32 = 900_000;
+/// Seven days, the whole delivery window of a direct message (messages R10).
+pub const MAX_TIME_LEFT_MS: u32 = 604_800_000;
 
 /// A direct offer carries this many whole milliseconds at the sending boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -30,6 +31,12 @@ impl TimeLeft {
             .num_milliseconds()
             .min(i64::from(MAX_TIME_LEFT_MS));
         Self::try_from(u32::try_from(millis).ok()?).ok()
+    }
+
+    /// The same duration, shortened to what an older reader accepts.
+    #[must_use]
+    pub(crate) fn at_most(self, limit: NonZeroU32) -> Self {
+        Self(self.0.min(limit))
     }
 
     pub(crate) fn validate_offer(
