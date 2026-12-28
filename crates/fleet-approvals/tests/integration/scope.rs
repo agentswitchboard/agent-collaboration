@@ -99,7 +99,7 @@ fn ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_r
 }
 
 #[test]
-fn capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay() {
+fn more_than_256_waiting_plus_unpaid_are_all_accepted_and_exact_replay_matches() {
     let (mut book, run, requester, _) = setup();
     let first = key(&run, 1);
     let first_raise = provider(&first, &requester, "First");
@@ -114,7 +114,7 @@ fn capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay() {
         decide_event(&first, person(12), 2000, answer(1)),
         1,
     ));
-    for ordinal in 2..=256 {
+    for ordinal in 2..=257 {
         let row = key(&run, ordinal);
         let effects = run_event(
             &mut book,
@@ -126,22 +126,11 @@ fn capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay() {
             ApprovalReceipt::Raise(RaiseReply::Receipt { .. })
         ));
     }
-    let excess = key(&run, 257);
-    let attempt = raise_event(
-        &run,
-        provider(&excess, &requester, "Overflow"),
-        route.clone(),
-    );
-    assert_eq!(
-        reply(&run_event(&mut book, attempt.clone(), 1)),
-        ApprovalReceipt::Raise(RaiseReply::TooManyOutstanding {}),
-        "the reducer admitted a raise over the outstanding bound"
-    );
-    assert!(!book.requests.contains_key(&excess));
+    assert!(book.requests.contains_key(&key(&run, 257)));
     assert_eq!(
         reply(&run_event(
             &mut book,
-            raise_event(&run, first_raise, route),
+            raise_event(&run, first_raise, route.clone()),
             1
         )),
         reply(&initial_receipt)
@@ -149,14 +138,19 @@ fn capacity_counts_waiting_plus_unpaid_and_never_rejects_an_exact_replay() {
     run_event(
         &mut book,
         ApprovalCollectionEvent::DeliveryReply {
-            run,
+            run: run.clone(),
             request: Box::new(offer),
             reply: DeliverEndingReply::NotHeld {},
         },
         2,
     );
+    let next = key(&run, 258);
     assert!(matches!(
-        reply(&run_event(&mut book, attempt, 2)),
+        reply(&run_event(
+            &mut book,
+            raise_event(&run, provider(&next, &requester, "After 257"), route),
+            2,
+        )),
         ApprovalReceipt::Raise(RaiseReply::Receipt { .. })
     ));
 }

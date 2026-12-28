@@ -271,7 +271,7 @@ test("Workerd touches approval after its deadline and before its projected alarm
   }
 });
 
-test("Workerd approvals bound retirement and refuse unknown stored kinds, states and endings", async (): Promise<void> => {
+test("Workerd approvals accept past 256 requests, page retirement, and refuse unknown stored kinds, states and endings", async (): Promise<void> => {
   const central = await ApprovalWorkerdHost.start();
   try {
     const database = "approval-retirement";
@@ -284,13 +284,16 @@ test("Workerd approvals bound retirement and refuse unknown stored kinds, states
       });
       assert.equal(added.writes, 4);
     }
-    const limitRefusal = await invokeApprovalWitness({
+    const beyondFormerCap = await invokeApprovalWitness({
       central,
       database,
-      command: { kind: "raise", holder, request: raiseRequest(257, "Overflow") },
+      command: { kind: "raise", holder, request: raiseRequest(257, "BeyondFormerLimit") },
     });
-    assert.deepEqual(typedResult(limitRefusal), { kind: "tooManyOutstanding" });
-    assert.equal(limitRefusal.writes, 0);
+    assert.equal(
+      z.object({ kind: z.literal("receipt") }).parse(typedResult(beyondFormerCap)).kind,
+      "receipt",
+    );
+    assert.equal(beyondFormerCap.writes, 4);
     const before = await snapshot(central, database);
     const retired = await invokeApprovalWitness({
       central,
@@ -298,17 +301,17 @@ test("Workerd approvals bound retirement and refuse unknown stored kinds, states
       command: { kind: "retire", holder },
     });
     assert.deepEqual(committedResult(retired), { Ok: null });
-    assert.equal(retired.writes, 769);
-    assert.equal(retired.rowsChanged, 513);
+    assert.equal(retired.writes, 772);
+    assert.equal(retired.rowsChanged, 515);
     const after = await snapshot(central, database);
     assert.equal(after.length, before.length);
     const requests = after
       .map((row) => z.array(z.unknown()).parse(JSON.parse(row)))
       .filter((row) => row[0] === "request");
-    assert.equal(requests.length, 256);
+    assert.equal(requests.length, 257);
     assert.ok(requests.every((row) => row[3] === "ended" && row[8] === "closed_without_receipt"));
     console.log(
-      "retirement at 256 requests executed 769 guarded statements and changed 513 rows in one Workerd transaction",
+      "retirement at 257 requests executed 772 guarded statements and changed 515 rows in one Workerd transaction",
     );
 
     for (const field of ["requestKind", "recordState", "ending"]) {

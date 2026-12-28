@@ -40,6 +40,10 @@ impl<Waiter> TypedCallCorrelations<Waiter> {
         Ok(())
     }
 
+    pub fn is_full(&self) -> bool {
+        self.pending.len() >= MAX_PENDING_TYPED_CALLS
+    }
+
     /// Observe the live waiter from a test fixture without settling it.
     #[cfg(feature = "test-support")]
     pub fn pending(&self, correlation: &CorrelationId) -> Option<&Waiter> {

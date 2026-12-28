@@ -89,7 +89,7 @@ async fn passing_the_cutoff_rolls_back_the_floor_without_erasing_the_request() {
     let admission = ApprovalHolderAdmission::for_fixture_scope(&holder);
     let (recovered, _) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     assert_eq!(recovered.unwrap().ending_offers.len(), 1);

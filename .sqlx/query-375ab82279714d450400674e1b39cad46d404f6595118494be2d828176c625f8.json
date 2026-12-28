@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT requests.*, provenance.origin_kind AS provenance_origin_kind,\n       provenance.machine_id AS provenance_machine_id,\n       provenance.workspace_id AS provenance_workspace_id,\n       holder.workspace_id AS holder_workspace_id\nFROM approval_lifecycle_requests AS requests\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nLEFT JOIN actor_machine_sessions AS holder\n    ON holder.central_session_id = requests.holder_session_id\nWHERE requests.organization_id = ?1 AND requests.machine_id = ?2 AND requests.enrollment_id = ?3 AND router_run_id = ?4\n  AND ((record_state = 'waiting' AND deadline_ms <= ?5)\n       OR (record_state = 'ended' AND delivery_state = 'owed'\n           AND (ended_at IS NULL OR (?6 IS NOT NULL AND ended_at > ?6))))\nORDER BY requests.approval_row_id\nLIMIT ?7\n",
+  "query": "SELECT requests.*, provenance.origin_kind AS provenance_origin_kind,\n       provenance.machine_id AS provenance_machine_id,\n       provenance.workspace_id AS provenance_workspace_id,\n       holder.workspace_id AS holder_workspace_id\nFROM approval_lifecycle_requests AS requests\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nLEFT JOIN actor_machine_sessions AS holder\n    ON holder.central_session_id = requests.holder_session_id\nWHERE requests.organization_id = ?1 AND requests.machine_id = ?2 AND requests.enrollment_id = ?3\n  AND router_run_id = ?4\n  AND requests.approval_row_id > ?7\n  AND (record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'))\n  AND ((record_state = 'waiting' AND deadline_ms <= ?5)\n       OR (record_state = 'ended' AND delivery_state = 'owed'\n           AND (ended_at IS NULL OR (?6 IS NOT NULL AND ended_at > ?6))))\nORDER BY requests.approval_row_id\nLIMIT ?8\n",
   "describe": {
     "columns": [
       {
@@ -324,7 +324,7 @@
       }
     ],
     "parameters": {
-      "Right": 7
+      "Right": 8
     },
     "nullable": [
       false,
@@ -358,5 +358,5 @@
       true
     ]
   },
-  "hash": "ff66a3080a9f23c598695bd959ce5ed9f6d3b942665961ac01867b65cd02d51c"
+  "hash": "375ab82279714d450400674e1b39cad46d404f6595118494be2d828176c625f8"
 }

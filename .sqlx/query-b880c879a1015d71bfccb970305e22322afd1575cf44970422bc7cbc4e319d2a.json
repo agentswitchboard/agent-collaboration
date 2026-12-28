@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT requests.*, provenance.origin_kind AS provenance_origin_kind,\n       provenance.machine_id AS provenance_machine_id,\n       provenance.workspace_id AS provenance_workspace_id,\n       holder.workspace_id AS holder_workspace_id\nFROM approval_lifecycle_requests AS requests\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nLEFT JOIN actor_machine_sessions AS holder\n    ON holder.central_session_id = requests.holder_session_id\nWHERE requests.organization_id = ?1 AND requests.machine_id = ?2 AND requests.enrollment_id = ?3\n  AND router_run_id = ?4\n  AND (record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'\n       AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))))\nORDER BY requests.approval_row_id\nLIMIT ?6\n",
+  "query": "SELECT requests.*, provenance.origin_kind AS provenance_origin_kind,\n       provenance.machine_id AS provenance_machine_id,\n       provenance.workspace_id AS provenance_workspace_id,\n       holder.workspace_id AS holder_workspace_id\nFROM approval_lifecycle_requests AS requests\nLEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id\nLEFT JOIN actor_machine_sessions AS holder\n    ON holder.central_session_id = requests.holder_session_id\nWHERE requests.organization_id = ?1 AND requests.machine_id = ?2 AND requests.enrollment_id = ?3\n  AND router_run_id = ?4\n  AND (record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'))\n  AND (record_state = 'waiting' OR (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)))\nORDER BY requests.approval_row_id\nLIMIT ?6\n",
   "describe": {
     "columns": [
       {
@@ -358,5 +358,5 @@
       true
     ]
   },
-  "hash": "6f597c7ac70a7cbc6ee26ded7efe28984b6fd0d2db0532594a3d62969cfb80c6"
+  "hash": "b880c879a1015d71bfccb970305e22322afd1575cf44970422bc7cbc4e319d2a"
 }

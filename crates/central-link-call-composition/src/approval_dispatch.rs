@@ -14,8 +14,8 @@ use collaboration_central_core::{
 };
 use fleet_approvals::{
     ActorApprovalSessionFacts, ApprovalApplyFailure, ApprovalApplyingStore, ApprovalCommitScope,
-    ApprovalHolderAdmission, ApprovalRefusal, ApprovalReleaseFailure, ApprovalReplyAddress,
-    CommittedApprovalEffects, PendingApprovalEffects, PendingApprovalReply,
+    ApprovalEndingCursor, ApprovalHolderAdmission, ApprovalRefusal, ApprovalReleaseFailure,
+    ApprovalReplyAddress, CommittedApprovalEffects, PendingApprovalEffects, PendingApprovalReply,
 };
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{Clock, IdSource, SyncTime, workspace_decode_error::corrupt};
@@ -52,7 +52,9 @@ pub(crate) enum HolderCommand {
         request: Box<DeliverEndingRequest>,
         reply: DeliverEndingReply,
     },
-    Recover,
+    Recover {
+        after: Option<ApprovalEndingCursor>,
+    },
 }
 
 pub(crate) enum HolderReply {
@@ -60,7 +62,7 @@ pub(crate) enum HolderReply {
     Raise(RaiseReply),
     Stop(StopReply),
     DeliveryAnswer,
-    Recover(Result<(), RunRefusal>),
+    Recover(Result<Option<ApprovalEndingCursor>, RunRefusal>),
 }
 
 enum PendingHolderReply {
@@ -68,7 +70,7 @@ enum PendingHolderReply {
     Raise(PendingApprovalReply<RaiseReply>),
     Stop(PendingApprovalReply<StopReply>),
     DeliveryAnswer(PendingApprovalReply<()>),
-    Recover(PendingApprovalReply<Result<(), RunRefusal>>),
+    Recover(PendingApprovalReply<Result<Option<ApprovalEndingCursor>, RunRefusal>>),
 }
 
 impl PendingHolderReply {
@@ -229,9 +231,11 @@ where
                     .record_holder_delivery(&holder, request, reply)
                     .await?,
             ),
-            HolderCommand::Recover => {
-                PendingHolderReply::Recover(store.recover_owed_approval_endings(&holder).await?)
-            }
+            HolderCommand::Recover { after } => PendingHolderReply::Recover(
+                store
+                    .recover_owed_approval_endings(&holder, after.as_ref())
+                    .await?,
+            ),
         };
         let effects = store.finish_effects();
         Ok(PendingHolderApply::Applied {

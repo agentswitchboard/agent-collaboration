@@ -8,7 +8,7 @@ LEFT JOIN actor_machine_sessions AS holder
     ON holder.central_session_id = requests.holder_session_id
 WHERE requests.organization_id = ?1 AND requests.machine_id = ?2 AND requests.enrollment_id = ?3
   AND router_run_id = ?4
-  AND (record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'
-       AND (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5))))
+  AND (record_state = 'waiting' OR (record_state = 'ended' AND delivery_state = 'owed'))
+  AND (record_state = 'waiting' OR (ended_at IS NULL OR (?5 IS NOT NULL AND ended_at > ?5)))
 ORDER BY requests.approval_row_id
 LIMIT ?6

@@ -98,7 +98,7 @@ fn a_local_refusal_was_not_asked_unless_the_wait_stopped_or_central_had_an_endin
             Some(NotAsked),
         ),
         (LocalApprovalRefusal::UnknownCentralSession, Some(NotAsked)),
-        (LocalApprovalRefusal::NoRoom, Some(NotAsked)),
+        (LocalApprovalRefusal::WaitNotSaved, Some(NotAsked)),
         (
             LocalApprovalRefusal::WaitStopped(ReplyableStopCause::TurnStopped),
             None,
