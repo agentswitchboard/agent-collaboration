@@ -4,7 +4,7 @@
 //! the indexes always equal what the events alone rebuild.
 
 use sqlx::SqliteConnection;
-use switchboard_session_payloads::CommandReceiptState;
+use switchboard_session_payloads::{CommandReceiptState, WaitingReason};
 
 use crate::{
     SessionLogEventPayload, SessionLogIdMint, SessionLogStoreError,
@@ -17,7 +17,10 @@ use crate::{
 
 #[path = "command_checks.rs"]
 mod command_checks;
-pub(crate) use command_checks::check_command;
+use command_checks::receipt_state;
+#[cfg(test)]
+pub(crate) use command_checks::{CLAIM_WAS_HELD_SQL, OPENING_RECEIPT_SQL};
+pub(crate) use command_checks::{check_command, claim_was_held, queued_order};
 
 /// The receipt state as stored, and back.
 pub(crate) fn stored_state(state: CommandReceiptState) -> &'static str {
@@ -56,22 +59,6 @@ pub(crate) async fn session_of_history(
         .map_err(SessionLogStoreError::from_sqlx)
 }
 
-async fn receipt_state(
-    connection: &mut SqliteConnection,
-    session_log_id: &str,
-    request_id: &str,
-) -> Result<Option<CommandReceiptState>, SessionLogStoreError> {
-    let state: Option<String> = sqlx::query_scalar(
-        "SELECT receipt_state FROM session_command_receipts WHERE session_log_id = ? AND request_id = ?",
-    )
-    .bind(session_log_id)
-    .bind(request_id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
-    state.as_deref().map(decode_state).transpose()
-}
-
 /// Applies a command, title or fork event's indexes inside the open save.
 pub(crate) async fn apply_command_indexes(
     connection: &mut SqliteConnection,
@@ -91,11 +78,20 @@ pub(crate) async fn apply_command_indexes(
         ids,
         at_ms,
         session_log_id: &session_log_id,
+        event_number,
         history_id,
         event_id,
     };
     match &event.payload {
         SessionLogEventPayload::Command { command } => {
+            crate::session_attachments::project_command(
+                scope.connection,
+                &session_log_id,
+                request_id,
+                command,
+                at_ms,
+            )
+            .await?;
             apply_command(scope, request_id, command).await
         }
         SessionLogEventPayload::TitleChanged { title } => {
@@ -148,6 +144,7 @@ pub(crate) async fn apply_command_indexes(
 }
 
 struct IndexScope<'scope> {
+    event_number: u64,
     connection: &'scope mut SqliteConnection,
     ids: &'scope SessionLogIdMint,
     at_ms: i64,
@@ -240,6 +237,18 @@ impl IndexScope<'_> {
         .map(|_| ())
     }
 
+    async fn mark_held(
+        &mut self,
+        target: &str,
+        reason: WaitingReason,
+        bump: bool,
+    ) -> Result<(), SessionLogStoreError> {
+        sqlx::query("UPDATE session_waiting_prompts SET paused = 1, hold_reason = ?, entry_version = entry_version + ?, updated_at = ? WHERE session_log_id = ? AND request_id = ?")
+            .bind(hold_text(reason)?).bind(i64::from(bump)).bind(self.at_ms).bind(self.session_log_id).bind(target)
+            .execute(&mut *self.connection).await.map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(())
+    }
+
     async fn remove_waiting(&mut self, request_id: &str) -> Result<(), SessionLogStoreError> {
         sqlx::query(
             "DELETE FROM session_waiting_prompts WHERE session_log_id = ? AND request_id = ?",
@@ -257,11 +266,12 @@ impl IndexScope<'_> {
         &mut self,
         from_paused: bool,
         to: CommandReceiptState,
+        reason: Option<WaitingReason>,
     ) -> Result<(), SessionLogStoreError> {
         sqlx::query(
             "UPDATE session_command_receipts SET receipt_state = ?, latest_event_id = ?, updated_at = ? \
              WHERE session_log_id = ? AND request_id IN (SELECT request_id FROM session_waiting_prompts \
-               WHERE session_log_id = ? AND paused = ?)",
+               WHERE session_log_id = ? AND paused = ? AND (hold_reason IS NULL OR hold_reason IN ('stopped','restarted','sessionClosed','agentGone','confirmNeeded','behindHeld')))",
         )
         .bind(stored_state(to))
         .bind(self.event_id)
@@ -273,10 +283,11 @@ impl IndexScope<'_> {
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         sqlx::query(
-            "UPDATE session_waiting_prompts SET paused = ?, entry_version = entry_version + 1, updated_at = ? \
-             WHERE session_log_id = ? AND paused = ?",
+            "UPDATE session_waiting_prompts SET paused = ?, hold_reason = ?, entry_version = entry_version + 1, updated_at = ? \
+             WHERE session_log_id = ? AND paused = ? AND (hold_reason IS NULL OR hold_reason IN ('stopped','restarted','sessionClosed','agentGone','confirmNeeded','behindHeld'))",
         )
         .bind(i64::from(!from_paused))
+        .bind(reason.map(hold_text).transpose()?)
         .bind(self.at_ms)
         .bind(self.session_log_id)
         .bind(i64::from(from_paused))
@@ -316,6 +327,13 @@ impl IndexScope<'_> {
     }
 }
 
+fn hold_text(reason: WaitingReason) -> Result<String, SessionLogStoreError> {
+    match serde_json::to_value(reason) {
+        Ok(serde_json::Value::String(text)) => Ok(text),
+        _ => Err(SessionLogStoreError::InvalidRow("hold_reason")),
+    }
+}
+
 fn refusal_text(code: switchboard_session_payloads::CommandRefusalCode) -> String {
     serde_json::to_value(code)
         .ok()
@@ -339,12 +357,17 @@ async fn apply_command(
                     None,
                 )
                 .await?;
+            if matches!(receipt.action, ReceiptAction::Archive) {
+                sqlx::query("UPDATE session_command_receipts SET archive_request=1 WHERE session_log_id=? AND request_id=?")
+                    .bind(scope.session_log_id).bind(request_id).execute(&mut *scope.connection).await.map_err(SessionLogStoreError::from_sqlx)?;
+            }
             scope.advance_sender(receipt).await
         }
         CommandEvent::Queued {
             receipt,
             queue_order,
             state,
+            waiting_reason,
             ..
         } => {
             let own = command.own_state().unwrap_or(CommandReceiptState::Queued);
@@ -360,6 +383,9 @@ async fn apply_command(
             scope
                 .insert_waiting(request_id, *queue_order, 1, *state)
                 .await?;
+            if let Some(reason) = waiting_reason {
+                scope.mark_held(request_id, *reason, false).await?;
+            }
             scope.advance_sender(receipt).await
         }
         CommandEvent::HandedBack {
@@ -441,6 +467,7 @@ async fn apply_command(
                 .await
         }
         CommandEvent::Placed { turn_id, .. } => {
+            scope.remove_waiting(request_id).await?;
             scope
                 .set_state(
                     request_id,
@@ -451,20 +478,19 @@ async fn apply_command(
                 .await
         }
         CommandEvent::SeenAtAgent => {
+            scope.remove_waiting(request_id).await?;
             scope
                 .set_state(request_id, CommandReceiptState::SeenAtAgent, None, None)
                 .await
         }
         CommandEvent::Ended { outcome } => {
+            scope.remove_waiting(request_id).await?;
             let (state, refusal) = match outcome {
                 CommandEndOutcome::Done => (CommandReceiptState::Ended, None),
-                CommandEndOutcome::FailedBeforeEffect { reason } => {
-                    scope.remove_waiting(request_id).await?;
-                    (
-                        CommandReceiptState::FailedBeforeEffect,
-                        Some(refusal_text(*reason)),
-                    )
-                }
+                CommandEndOutcome::FailedBeforeEffect { reason } => (
+                    CommandReceiptState::FailedBeforeEffect,
+                    Some(refusal_text(*reason)),
+                ),
             };
             scope
                 .set_state(request_id, state, None, refusal.as_deref())
@@ -476,9 +502,29 @@ async fn apply_command(
         } => {
             let target = target_request_id.as_str();
             match change {
+                WaitingEntryChange::Held {
+                    reason: WaitingReason::MayHaveBeenSent,
+                } => {
+                    // The claim removed its row. Its original receipt still owns the place
+                    // and prompt. This new list version must reject every pre-claim edit.
+                    let order = queued_order(scope.connection, scope.session_log_id, target)
+                        .await?
+                        .ok_or(SessionLogStoreError::InvalidRow("queued receipt"))?;
+                    let version = u32::try_from(scope.event_number)
+                        .map_err(|_| SessionLogStoreError::InvalidRow("entry_version"))?;
+                    scope
+                        .insert_waiting(target, order, version, WaitingState::Paused)
+                        .await?;
+                    return scope
+                        .mark_held(target, WaitingReason::MayHaveBeenSent, false)
+                        .await;
+                }
+                WaitingEntryChange::Held { reason } => {
+                    scope.mark_held(target, *reason, true).await?
+                }
                 WaitingEntryChange::Released => {
                     sqlx::query(
-                        "UPDATE session_waiting_prompts SET paused = 0, entry_version = entry_version + 1, \
+                        "UPDATE session_waiting_prompts SET paused = 0, hold_reason = NULL, entry_version = entry_version + 1, \
                          updated_at = ? WHERE session_log_id = ? AND request_id = ?",
                     )
                     .bind(scope.at_ms)
@@ -490,16 +536,29 @@ async fn apply_command(
                 }
                 WaitingEntryChange::Cancelled
                 | WaitingEntryChange::PulledBack
-                | WaitingEntryChange::Expired => scope.remove_waiting(target).await?,
+                | WaitingEntryChange::Expired => {
+                    scope.remove_waiting(target).await?;
+                    if receipt_state(scope.connection, scope.session_log_id, target).await?
+                        == Some(CommandReceiptState::Claimed)
+                    {
+                        return Ok(());
+                    }
+                }
             }
             scope
                 .set_state(target, CommandEvent::entry_state(*change), None, None)
                 .await
         }
-        CommandEvent::QueuePaused { .. } => {
-            scope.move_all(false, CommandReceiptState::Paused).await
+        CommandEvent::QueuePaused { waiting_reason, .. } => {
+            scope
+                .move_all(false, CommandReceiptState::Paused, *waiting_reason)
+                .await
         }
-        CommandEvent::QueueResumed => scope.move_all(true, CommandReceiptState::Queued).await,
+        CommandEvent::QueueResumed => {
+            scope
+                .move_all(true, CommandReceiptState::Queued, None)
+                .await
+        }
     }
 }
 

@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT binding_id AS \"binding_id!\", agent_session_id, machine_id, agent_program, rex_server,\n    rex_block_id, rex_session_id, rex_instance_id, program_pid, program_started_at_ms, program_name,\n    created_at, updated_at\nFROM rex_pane_bindings\nORDER BY binding_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "binding_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "binding_id"
+          }
+        }
+      },
+      {
+        "name": "agent_session_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "machine_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "agent_program",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "agent_program"
+          }
+        }
+      },
+      {
+        "name": "rex_server",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "rex_server"
+          }
+        }
+      },
+      {
+        "name": "rex_block_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "rex_block_id"
+          }
+        }
+      },
+      {
+        "name": "rex_session_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "rex_session_id"
+          }
+        }
+      },
+      {
+        "name": "rex_instance_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "rex_instance_id"
+          }
+        }
+      },
+      {
+        "name": "program_pid",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "program_pid"
+          }
+        }
+      },
+      {
+        "name": "program_started_at_ms",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "program_started_at_ms"
+          }
+        }
+      },
+      {
+        "name": "program_name",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "program_name"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "rex_pane_bindings",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7158fcf0731731ab84c9e82e31026e888779e83ed75bc5a6c6e7909c8b7ea784"
+}

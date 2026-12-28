@@ -4,6 +4,7 @@
 
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::path::Path;
+use switchboard_session_log::attachment_records::{StoredUpload, Upload};
 use switchboard_session_log::{
     AdmittedPart, AdmittedPrompt, BodyBlobInput, CommandEvent, CommandReceipt, DraftLayout,
     DraftPart, DraftRowInput, ItemCut, PlaceWindow, PromptVerb, QueuedAuthority, ReceiptAction,
@@ -22,6 +23,8 @@ const NEIGHBOUR: &str = "neighbour";
 const SENDER: &str = "019f0000-0000-7000-8000-0000000000aa";
 const PLACED: &str = "019f0000-0000-7000-8000-000000000101";
 const WAITING: &str = "019f0000-0000-7000-8000-000000000102";
+const UPLOAD: &str = "019f0000-0000-7000-8000-000000000103";
+const CLAIMED: &str = "019f0000-0000-7000-8000-000000000104";
 const BLOB: &str = "019f0000-0000-7000-8000-0000000000dd";
 
 fn queued(order: u32) -> CommandEvent {
@@ -45,11 +48,25 @@ fn queued(order: u32) -> CommandEvent {
         },
         queue_order: order,
         state: WaitingState::Queued,
+        waiting_reason: None,
         authority: QueuedAuthority {
             person_id: SENDER.parse().expect("sender"),
             ticket: None,
             workspaces: Vec::new(),
         },
+    }
+}
+
+fn upload(request: &str) -> Upload {
+    Upload {
+        request_id: request.to_owned(),
+        sender: SENDER.parse().expect("sender"),
+        media_type: "image/png".to_owned(),
+        name: "example.png".to_owned(),
+        raw_hash: vec![1; 64],
+        body: vec![2; 12],
+        encoded_len: 16,
+        encoded_hash: "a".repeat(64).parse().expect("digest"),
     }
 }
 
@@ -88,6 +105,14 @@ async fn filled_log(folder: &Path) {
         body: b"pasted".to_vec(),
     };
     assert!(store.write_body_blob(&blob, AT_MS).await.expect("body"));
+    let log_id = store
+        .head(&key)
+        .await
+        .expect("head")
+        .expect("session")
+        .session_log_id;
+    let uploaded = store.store_upload(&log_id, upload(UPLOAD), AT_MS).await;
+    assert!(uploaded.expect("upload").is_some());
     let command = |request: &str, command| {
         event_with_request(&store, request, SessionLogEventPayload::Command { command })
     };
@@ -121,11 +146,20 @@ async fn filled_log(folder: &Path) {
             },
         ),
         command(WAITING, queued(2)),
+        command(CLAIMED, queued(3)),
+        command(
+            CLAIMED,
+            CommandEvent::Claimed {
+                turn_id: None,
+                admission_id: "lost with the Router".to_owned(),
+            },
+        ),
         wait,
         event_with_request(
             &store,
             PLACED,
             SessionLogEventPayload::Forked {
+                actor: SENDER.parse().expect("sender"),
                 child_session_key: "child".to_owned(),
                 child_history_id: "child-history".to_owned(),
                 child_session_id: "child-session".to_owned(),
@@ -245,6 +279,19 @@ async fn drive_every_read(store: &mut SessionLogStore) {
     let scope = SearchReadScope::ThisMachine;
     check(reader.search("searchable", &scope, 5).await, "search");
     if let Some(head) = head {
+        let log_id = &head.session_log_id;
+        check(store.completed_archive(log_id).await, "archive");
+        let uploaded: Option<StoredUpload> =
+            check(store.prior_upload(log_id, UPLOAD, AT_MS).await, "upload").flatten();
+        if let Some(uploaded) = uploaded {
+            let sender = SENDER.parse().expect("sender");
+            check(
+                store
+                    .prompt_attachment(&key, &sender, &uploaded.id, None, AT_MS)
+                    .await,
+                "attachment",
+            );
+        }
         let history: &SessionLogHistoryId = &head.history_id;
         let events = check(store.events_after(history, 0, 50).await, "events");
         for event in events.iter().flatten() {
@@ -269,6 +316,10 @@ async fn drive_every_read(store: &mut SessionLogStore) {
         };
         let page = PlaceWindow::Newer { after: 0, limit: 9 };
         check(reader.items_as_of(history, cut, page).await, "page");
+        check(
+            reader.items_and_turn_as_of(history, cut, page).await,
+            "page and turn",
+        );
     }
     reader.close().await;
 }
@@ -329,6 +380,15 @@ async fn drive_saves(store: &mut SessionLogStore) {
             let error = error.store_error();
             assert_eq!(error.fault(), SessionLogFault::Row, "{kind}: {error:?}");
         }
+    }
+    if let Some(head) = check(store.head(&key).await, "head before an upload").flatten() {
+        let next = "019f0000-0000-7000-8000-000000000105";
+        check(
+            store
+                .store_upload(&head.session_log_id, upload(next), AT_MS)
+                .await,
+            "another upload",
+        );
     }
     save_events(
         store,
@@ -400,6 +460,7 @@ async fn every_stored_column_may_hold_another_type_without_ending_a_reader_or_th
         [
             "session_body_blobs.is_text",
             "session_body_blobs.released",
+            "session_command_receipts.archive_request",
             "session_drafts.cut",
             "session_histories.start_may_be_missing",
             "session_histories.replaced",

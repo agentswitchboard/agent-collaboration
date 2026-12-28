@@ -28,10 +28,19 @@ use crate::session_control_contract::{
 };
 use SessionCloseReopenError as Failure;
 
-fn agent_id(target: &SessionRef) -> Result<SessionId, Failure> {
+pub(crate) fn agent_id(target: &SessionRef) -> Result<SessionId, Failure> {
     String::from(target.session_id.clone())
         .try_into()
         .map_err(|_| Failure::NoSuchSession)
+}
+
+pub(crate) fn refuse_unless_open(state: SessionDesiredState) -> Result<(), Failure> {
+    state
+        .authorize(SavedSessionCommand::Load)
+        .map_err(|reason| match reason {
+            SessionCommandRefusal::Closed => Failure::SessionClosed,
+            SessionCommandRefusal::Archived => Failure::SessionArchived,
+        })
 }
 
 fn answer<T>(outcome: CentralWorkOutcome<T>) -> Result<T, Failure> {
@@ -75,10 +84,21 @@ impl ProviderSessionRegistration {
         &self,
         target: &SessionRef,
     ) -> Result<Option<SessionDesiredState>, Failure> {
+        Ok(self
+            .session_state_with_closures(target)
+            .await?
+            .map(|(state, _)| state))
+    }
+
+    /// Provider queue admission needs the closure count even after a reopen.
+    pub async fn session_state_with_closures(
+        &self,
+        target: &SessionRef,
+    ) -> Result<Option<(SessionDesiredState, u64)>, Failure> {
         let id = agent_id(target)?;
         let mut store = self.store.lock().await;
-        if let Some(state) = store
-            .session_desired_state_by_id(&id)
+        if let Some((state, count)) = store
+            .session_state_with_closures_by_id(&id)
             .await
             .map_err(|_| Failure::Unavailable)?
         {
@@ -95,7 +115,7 @@ impl ProviderSessionRegistration {
                 Some(ProviderRegistrationState::Launched { .. }) => {
                     return Err(Failure::Unavailable);
                 }
-                Some(_) => return Ok(Some(state)),
+                Some(_) => return Ok(Some((state, count))),
                 None => return Err(Failure::NoSuchSession),
             }
         }
@@ -113,19 +133,15 @@ impl ProviderSessionRegistration {
         if stored_session_ref(&credential).as_ref() != Some(target) {
             return Err(Failure::NoSuchSession);
         }
-        Ok(Some(credential_state(credential.desired_state)))
+        // Without a provider session record there is no prompt queue to fence across a close.
+        Ok(Some((credential_state(credential.desired_state), 0)))
     }
 
     /// An unknown local history may be loaded under the existing provider
     /// policy. A failed lookup never grants that exception.
     pub async fn require_open_session(&self, target: &SessionRef) -> Result<(), Failure> {
         if let Some(state) = self.session_desired_state(target).await? {
-            state
-                .authorize(SavedSessionCommand::Load)
-                .map_err(|reason| match reason {
-                    SessionCommandRefusal::Closed => Failure::SessionClosed,
-                    SessionCommandRefusal::Archived => Failure::SessionArchived,
-                })?;
+            refuse_unless_open(state)?;
         }
         Ok(())
     }
@@ -357,23 +373,12 @@ impl ProviderSessionRegistration {
             };
             if self.registered_link().as_ref().ok() != Some(link)
                 || !self
-                    .store
-                    .lock()
-                    .await
-                    .settle_provider_registration(
-                        &target.session,
-                        attachment,
-                        &ending,
-                        self.now_ms(),
-                    )
+                    .settle_central_ending(&target.session, attachment, &ending)
                     .await
                     .map_err(|_| Failure::OutcomeUnknown)?
             {
                 return Err(Failure::OutcomeUnknown);
             }
-            self.delete_credential_for(&target.session, Some(&target.central_id))
-                .await;
-            self.forget_registration(&target.session);
         } else if archived {
             self.mirror_session_state(link, target, SessionDesiredState::Archived)
                 .await?;
@@ -425,6 +430,8 @@ impl ProviderSessionRegistration {
             CloseFleetSessionReply::NotAuthorized {} => return Err(Failure::NotAuthorized),
             CloseFleetSessionReply::NoSuchSession {} => return Err(Failure::NoSuchSession),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        self.before_close_mirror.reached().await;
         self.mirror_session_state(&link, &binding, closed_state(&time)?)
             .await?;
         self.session_controls.committed(target);

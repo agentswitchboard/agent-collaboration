@@ -117,6 +117,7 @@ impl SessionOwnerState {
             }
         }
         SessionSnapshot {
+            settings_catalogue: self.ports.settings_catalogue.clone(),
             owner: self.ports.address,
             lifecycle: self.lifecycle(),
             turn,

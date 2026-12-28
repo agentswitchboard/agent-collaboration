@@ -365,6 +365,11 @@ async fn a_restart_pauses_a_prompt_it_cannot_read_and_names_it() {
         "DELETE FROM session_events WHERE history_id = $H AND event_number = 1",
         "UPDATE session_waiting_prompts SET queue_order = -1 \
          WHERE session_log_id = $S AND queue_order = 1",
+        // Held for a reason only a later Router knows.
+        "UPDATE session_waiting_prompts SET paused = 1, hold_reason = 'later' \
+         WHERE session_log_id = $S AND queue_order = 1",
+        "UPDATE session_waiting_prompts SET paused = 1, hold_reason = X'ff' \
+         WHERE session_log_id = $S AND queue_order = 1",
     ] {
         let (_folder, mut store) = with_waiting_prompts().await;
         damage(&mut store, BAD, statement).await;
@@ -465,3 +470,6 @@ async fn trouble_with_the_file_still_ends_the_start_beside_a_bad_row() {
 
 #[path = "restart_mix_test.rs"]
 mod mix;
+
+#[path = "restart_claim_faults_test.rs"]
+mod claim_faults;

@@ -237,5 +237,26 @@ fn finish_settled_removes_the_slot_and_resumes_a_saturated_ledger() {
     assert_eq!(socket.begin(notice_item(MAX_SOCKET_MAC_CALL_ITEMS)), Ok(()));
 }
 
+#[test]
+fn defer_for_capacity_releases_claim_and_resumes_when_a_place_frees() {
+    let mut socket = SocketMacCallState::default();
+    socket
+        .announce(MacCapabilities {
+            handled_calls: HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap(),
+        })
+        .unwrap();
+    let first = ending_item(0);
+    let deferred = ending_item(1);
+    assert_eq!(socket.begin(first.clone()), Ok(()));
+    assert_eq!(socket.begin(deferred.clone()), Ok(()));
+    assert!(!socket.defer_for_capacity(&deferred, false));
+    assert!(!socket.remembers(&deferred));
+    assert!(socket.finish_done(&first));
+    assert!(!socket.finish_done(&first));
+    assert_eq!(socket.begin(deferred.clone()), Ok(()));
+    assert!(socket.defer_for_capacity(&deferred, true));
+    assert!(!socket.remembers(&deferred));
+}
+
 #[path = "generated_socket_ledger_test.rs"]
 mod generated_socket_ledger_test;

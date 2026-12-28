@@ -2,6 +2,7 @@
 //! A row that cannot be read is told apart from a read that failed.
 
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+use switchboard_session_payloads::{WaitingReason, WaitingReasonKind};
 
 use crate::{
     SessionLogCodec, SessionLogEventPayload, SessionLogKey, SessionLogStoreError,
@@ -10,7 +11,7 @@ use crate::{
     waiting_list::WaitingEntry,
 };
 
-pub(crate) const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+pub(crate) const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
     events.event_number, events.format_version, events.encoding, events.event_kind, \
     events.request_id AS event_request_id, events.body, \
     COALESCE(length(CAST(events.body AS BLOB)), 0) AS stored_bytes \
@@ -19,7 +20,7 @@ pub(crate) const WAITING_ROWS: &str = "SELECT waiting.request_id, waiting.queue_
 
 // A replacement keeps the previous history's waiting rows. A missing referenced event
 // is corruption, so keep its row: the capture leaves it out and reports it.
-pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
             events.event_number, events.format_version, events.encoding, events.event_kind, \
             events.request_id AS event_request_id, events.body \
      FROM session_waiting_prompts AS waiting \
@@ -29,7 +30,7 @@ pub(crate) const CAPTURE_WAITING_SQL: &str = "SELECT waiting.request_id, waiting
 
 /// Every waiting prompt with the session it belongs to, for the report a start makes.
 const REPORTED_WAITING_SQL: &str = "SELECT waiting.waiting_row_id, headers.session_key, \
-            waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, \
+            waiting.request_id, waiting.queue_order, waiting.entry_version, waiting.paused, waiting.hold_reason, \
             events.event_number, events.format_version, events.encoding, events.event_kind, \
             events.request_id AS event_request_id, events.body \
      FROM session_waiting_prompts AS waiting \
@@ -107,7 +108,15 @@ pub(crate) fn waiting_entry(
         return Err(Damaged);
     }
     let paused = stored_flag(waiting_column(row, "paused")?, "paused").map_err(|_| Damaged)?;
+    let hold_reason = waiting_column::<Option<String>>(row, "hold_reason")?
+        .map(|name| serde_json::from_value::<WaitingReason>(serde_json::Value::String(name)))
+        .transpose()
+        .map_err(|_| Damaged)?;
+    if hold_reason.is_some_and(|reason| !paused || reason.kind() == WaitingReasonKind::Passing) {
+        return Err(Damaged);
+    }
     Ok(WaitingEntry {
+        hold_reason,
         request_id: request_id.parse().map_err(|_| Damaged)?,
         order,
         version,

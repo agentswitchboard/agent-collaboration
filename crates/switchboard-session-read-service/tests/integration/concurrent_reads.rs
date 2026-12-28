@@ -184,7 +184,7 @@ async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_sav
                 selector: PageSelector::Newest,
                 limit: limit(3),
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
     };
@@ -240,7 +240,7 @@ async fn page_search_follow_and_gap_repair_see_the_prior_workspace_until_the_sav
                     words: "heron".parse().expect("search"),
                 },
                 limit: limit(5),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;

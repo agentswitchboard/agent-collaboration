@@ -192,8 +192,9 @@ impl SessionLive {
             _ => None,
         };
         self.send(SessionLiveChange::Saved(Box::new(event)));
-        if let Some(item_id) = opened {
-            self.opened_items.insert(item_id.clone());
+        if let Some(item_id) = opened
+            && self.opened_items.insert(item_id.clone())
+        {
             self.reveal_held_parts(&item_id, drafts);
         }
         if let Some(item_id) = finished {
@@ -668,6 +669,11 @@ impl SessionLogWriter {
             .insert(session.clone(), history_id.clone());
         self.live.history_replaced(session, history_id.clone());
         drop(store);
+        // Staging can acquire the store under SessionHistory. Never take the
+        // locks in reverse order. Already queued refreshes require an open row.
+        if let Some(source) = self.tool_wait_source(session) {
+            source.history_replaced().await;
+        }
         Ok(history_id)
     }
 }

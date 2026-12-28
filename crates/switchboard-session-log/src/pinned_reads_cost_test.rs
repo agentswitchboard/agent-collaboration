@@ -51,6 +51,19 @@ async fn pinned_queries_seek_the_latest_event_by_history_and_item() {
     let head = store.head(&key).await.expect("head").expect("session");
     let history = head.history_id;
     let explain = |sql: &str| sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+    for (name, at) in [("newest page", 5_000_i64), ("middle baseline", 2_500)] {
+        let plan = explain(crate::pinned_reads::TURN_AT_CUT)
+            .bind(history.as_str())
+            .bind(at)
+            .fetch_all(store.connection.get().await.expect("writer connection"))
+            .await
+            .expect("turn plan");
+        eprintln!("turn at {name}");
+        check_plan(
+            &plan,
+            &["session_events_by_turn_boundary (history_id=? AND event_number"],
+        );
+    }
     let head_plan = explain(crate::session_log_store::HEAD_SQL)
         .bind(key.as_str())
         .fetch_all(store.connection.get().await.expect("writer connection"))
@@ -435,6 +448,19 @@ async fn measure_reads(
             assert_eq!(current.newest_event_number, as_of + added_after_pin);
             steps.swap(0, Ordering::Relaxed)
         };
+        if matches!(window, PlaceWindow::Older { before: None, .. }) {
+            assert!(
+                crate::pinned_reads::open_turn_as_of(
+                    store.connection.get().await.expect("connection"),
+                    &store.codec,
+                    &pin.history_id,
+                    pin.cut.event_number
+                )
+                .await
+                .expect("turn")
+                .is_none()
+            );
+        }
         let page = store
             .items_as_of(&pin.history_id, pin.cut, window)
             .await
@@ -512,3 +538,6 @@ mod follow_cost;
 
 #[path = "request_events_cost_test.rs"]
 mod request_events_cost;
+
+#[path = "turn_boundary_cost_test.rs"]
+mod turn_boundary_cost;

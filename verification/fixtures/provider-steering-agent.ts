@@ -36,10 +36,11 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
 //     is answered.
 //   resumes: initialize advertises session/resume, which is answered at once.
 //   first-effort-change-unconfirmed: sessions offer an effort setting; the
-//     first change to it is answered with effort unchanged, as by an agent
-//     that did not apply it, and later changes apply at once.
+//     first change to it is answered without any options, so nobody knows its
+//     effort, and later changes apply at once.
 const sendRaceBehaviourNames = [
   "no-steering",
+  "cursor-login",
   "first-steer-ends-turn",
   "first-steer-unknown",
   "first-steer-before-turn-end",
@@ -133,6 +134,12 @@ class EffortSetting {
       if (this.changes > 1) this.value = value;
     }
   }
+
+  /** The reply to a change; one that was not applied leaves the options out. */
+  answer({ configId, value }: ReturnType<typeof requestParameters>): object {
+    const unconfirmed = configId === "effort" && this.value !== String(value);
+    return unconfirmed ? {} : { configOptions: effortOptions(this.value) };
+  }
 }
 
 async function initializeSendRace(
@@ -140,6 +147,9 @@ async function initializeSendRace(
   behaviours: ReadonlySet<SendRaceBehaviour>,
 ): Promise<void> {
   await agent.initialize("send-race-fixture", {
+    ...(behaviours.has("cursor-login")
+      ? { authMethods: [{ id: "cursor_login", name: "Cursor login" }] }
+      : {}),
     agentCapabilities: {
       promptCapabilities: { image: true },
       ...(behaviours.has("replay-on-load") ? { loadSession: true } : {}),
@@ -147,6 +157,12 @@ async function initializeSendRace(
     },
     ...(behaviours.has("no-steering") ? {} : { _meta: { steering: { supported: true } } }),
   });
+  if (behaviours.has("cursor-login")) {
+    const auth = await agent.read("authenticate");
+    assert.equal(field(auth.params, "methodId"), "cursor_login");
+    agent.respond(auth, {});
+    agent.respond(await agent.read("cursor/list_available_models"), { models: [] });
+  }
 }
 
 async function serveSendRace(receiptPath: string, names: readonly string[]): Promise<void> {
@@ -242,7 +258,7 @@ async function serveSendRace(receiptPath: string, names: readonly string[]): Pro
         const parameters = requestParameters(request);
         if (parameters.configId === "effort")
           await effort.change(behaviours, receiptPath, String(parameters.value));
-        agent.respond(request, { configOptions: effortOptions(effort.value) });
+        agent.respond(request, effort.answer(parameters));
         break;
       }
       default:

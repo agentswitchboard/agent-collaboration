@@ -274,11 +274,14 @@ impl TypedItemView {
         }
     }
 
-    /// A new history number: old subscribers must attach again. With `replace_items` the
-    /// shown items go. Before the owner stages the view, the allocator starts again with them;
-    /// after, the allocator was already reset when the batch was staged.
+    /// A direct hub reset has no staged reset step. Retire its open items
+    /// even when the owner alone may advance the allocator.
     pub(super) fn reset(&mut self, replay_epoch: u64, replace_items: bool) {
         self.reset_with_turn(replay_epoch, replace_items, None, false);
+        if self.staged_by_owner && replace_items {
+            let reset = self.log_reset_step(Default::default());
+            self.log_record.plan_batch(vec![reset]);
+        }
     }
 
     /// Resets shown items and (when unstaged) the allocator, preserving or restoring the active
@@ -306,7 +309,10 @@ impl TypedItemView {
         active_turn_id: Option<&str>,
         turn_running: bool,
     ) {
-        self.reset_allocator_impl(replace_items, active_turn_id, turn_running);
+        if let Some(reset) = self.reset_allocator_impl(replace_items, active_turn_id, turn_running)
+        {
+            self.log_record.plan_batch(vec![reset]);
+        }
     }
 
     pub(super) fn apply(

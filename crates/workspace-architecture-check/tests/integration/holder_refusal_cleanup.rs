@@ -3,8 +3,7 @@ use approval_request_protocol::{
     RegisterRunReply, StopReceiptEnding, StopReply, StopRequest,
 };
 use fleet_approvals::{
-    ApprovalCollectionEffect, ApprovalCollectionEvent, ApprovalState, MAX_OUTSTANDING_PER_RUN,
-    StopMarkerCause,
+    ApprovalCollectionEffect, ApprovalCollectionEvent, ApprovalState, StopMarkerCause,
 };
 use state_machine_core::{StateMachine, TransitionError};
 use switchboard_approval_holder::waiting_request::{
@@ -20,8 +19,7 @@ use switchboard_run_gate::{
 mod fixtures;
 
 use self::fixtures::{
-    ObservedReply, closed, key, provider, provider_stop, raise_event, register, reply, routing,
-    run_event, setup,
+    ObservedReply, closed, key, provider, raise_event, register, reply, routing, run_event, setup,
 };
 
 const RESPONDER: u8 = 7;
@@ -211,13 +209,9 @@ fn capacity_retry_history(older_admitted_first: bool) {
         .unwrap()
         .0;
 
-        let filler = provider(&key(&run, 2), &requester, "Takes a place");
-        for ordinal in 0..MAX_OUTSTANDING_PER_RUN {
-            let filling = provider(
-                &key(&run, u16::try_from(ordinal + 2).unwrap()),
-                &requester,
-                "Takes a place",
-            );
+        // Current Central admits 257+ open requests without refusing.
+        for ordinal in 0..257_u16 {
+            let filling = provider(&key(&run, ordinal + 2), &requester, "Admitted open ask");
             assert!(matches!(
                 reply(&run_event(
                     &mut central,
@@ -235,38 +229,17 @@ fn capacity_retry_history(older_admitted_first: bool) {
         holder.connect(2, registered);
         let retry = holder.publish_raise(call(2, 2));
         assert_eq!(retry, delayed);
-        let refusal = reply(&run_event(
-            &mut central,
-            raise_event(&run, retry, routing(None)),
-            3,
-        ));
-        assert_eq!(
-            refusal,
-            ObservedReply::Raise(RaiseReply::TooManyOutstanding {})
-        );
         assert!(!central.requests.contains_key(&target));
-        let ObservedReply::Raise(refusal) = refusal else {
-            panic!("expected a Raise reply");
-        };
+        // An older Central (0.1.257) may still reply TooManyOutstanding on the retry;
+        // the Mac holder still reads that wire word and owes its cleanup Stop.
         let refused_retry = WaitEvent::AttemptSettled {
             call: call(2, 2),
-            disposition: LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(refusal)),
+            disposition: LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(
+                RaiseReply::TooManyOutstanding {},
+            )),
         };
         let withdrawn_holder = holder.clone();
         assert!(holder.event(refused_retry.clone()).is_empty());
-
-        // Free a place so the original frame can arrive after the refused retry.
-        assert!(matches!(
-            reply(&run_event(
-                &mut central,
-                ApprovalCollectionEvent::Stop {
-                    run: run.clone(),
-                    request: provider_stop(&filler),
-                },
-                4
-            )),
-            ObservedReply::Stop(StopReply::Stands { .. })
-        ));
 
         holder.finish_capacity_negative();
         for (mut holder, completed_refusal) in [(holder, true), (withdrawn_holder, false)] {

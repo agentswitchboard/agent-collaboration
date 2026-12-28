@@ -77,6 +77,25 @@ impl UnmaterializedThreadHolder {
         Ok(())
     }
 
+    /// The part of `config` that a thread of the Router needs when Codex loads it.
+    pub(crate) async fn managed_thread_config(
+        &self,
+        session: &str,
+    ) -> std::io::Result<Option<serde_json::Map<String, serde_json::Value>>> {
+        let Some(access) = self.managed_access() else {
+            return Ok(None);
+        };
+        let Some(servers) = access.thread_servers(session).await? else {
+            return Ok(None);
+        };
+        let mut catalog =
+            codex_acp_adapter::AcpSchemaCatalog::load().map_err(std::io::Error::other)?;
+        servers
+            .native_config(&mut catalog)
+            .map(Some)
+            .map_err(std::io::Error::other)
+    }
+
     pub fn evict_codex(&self, target: &collaboration_protocol::SessionRef) {
         if String::from(target.endpoint.endpoint_id.clone()) != "codex-local" {
             return;
@@ -133,6 +152,10 @@ impl Drop for HeldBindingCleanup<'_> {
 impl UnmaterializedBindingStore for UnmaterializedThreadHolder {
     fn session_presence(&self) -> Option<CodexSessionPresence> {
         Some(self.session_presence())
+    }
+
+    fn session_access(&self) -> Option<std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>> {
+        self.access.clone()
     }
 
     fn hold(&self, binding: AcpSessionBinding) {

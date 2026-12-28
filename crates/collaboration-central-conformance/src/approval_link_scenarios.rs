@@ -194,7 +194,7 @@ pub async fn approval_deadline_delivery(
         // one second later so only the first is due at this boundary.
         fixture.advance(1).await?;
         if capacity {
-            for ordinal in 1..256 {
+            for ordinal in 1..=256 {
                 require_receipt(
                     raise(
                         &mut socket,
@@ -204,7 +204,6 @@ pub async fn approval_deadline_delivery(
                     .await?,
                 )?;
             }
-            require_capacity_refusal(fixture, &mut socket, &target, &provider).await?;
         }
         for seconds in [499, 500, 500, 500, 500, 500, 500] {
             fixture.advance(seconds).await?;
@@ -253,7 +252,14 @@ pub async fn approval_deadline_delivery(
         .await?;
         fixture.observe_delivery_answer().await?;
         assert_eq!(snapshot(fixture).await?, before);
-        require_capacity_refusal(fixture, &mut socket, &target, &provider).await?;
+        require_receipt(
+            raise(
+                &mut socket,
+                organization,
+                provider_ask(&target.router_run, &provider, 257)?,
+            )
+            .await?,
+        )?;
         assert_eq!(
             stop(&mut socket, organization, stop_request(&first)?).await?,
             TypedCallResult::Answered {
@@ -270,7 +276,7 @@ pub async fn approval_deadline_delivery(
             raise(
                 &mut socket,
                 organization,
-                provider_ask(&target.router_run, &provider, 256)?,
+                provider_ask(&target.router_run, &provider, 258)?,
             )
             .await?,
         )?;
@@ -338,7 +344,18 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
         run_outstanding(fixture, &target.router_run).await?,
         [255, 1]
     );
-    require_joined_capacity_refusal(fixture, &mut socket, &target, &provider, 256).await?;
+    require_receipt(
+        raise(
+            &mut socket,
+            organization,
+            provider_ask(&target.router_run, &provider, 256)?,
+        )
+        .await?,
+    )?;
+    assert_eq!(
+        run_outstanding(fixture, &target.router_run).await?,
+        [256, 1]
+    );
 
     fixture.hold_delivery_answer().await?;
     answer_ending(
@@ -357,29 +374,28 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
     );
     assert_eq!(
         run_outstanding(fixture, &target.router_run).await?,
-        [255, 0]
+        [256, 0]
     );
     require_receipt(
         raise(
             &mut socket,
             organization,
-            provider_ask(&target.router_run, &provider, 256)?,
+            provider_ask(&target.router_run, &provider, 257)?,
         )
         .await?,
     )?;
     assert_eq!(
         run_outstanding(fixture, &target.router_run).await?,
-        [256, 0]
+        [257, 0]
     );
-    require_joined_capacity_refusal(fixture, &mut socket, &target, &provider, 257).await?;
     socket.close(CloseCode::Normal, None).await?;
 
     let mut socket = fixture.connect_without_capabilities().await?;
     let replacement: RouterRunId = "019f0000-0000-7000-8000-000000005416".parse()?;
     let prior_requests = retirement_requests(fixture, &target.router_run).await?;
     let prior_destinations = retirement_destinations(fixture, &target.router_run).await?;
-    assert_eq!(prior_requests.len(), 257);
-    assert_eq!(prior_destinations.len(), 257);
+    assert_eq!(prior_requests.len(), 258);
+    assert_eq!(prior_destinations.len(), 258);
     let before_retirement = retirement_snapshot(fixture).await?;
     fixture.fail_next_applying_write().await?;
     assert_eq!(
@@ -405,7 +421,7 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
     let retired_requests = retirement_requests(fixture, &target.router_run).await?;
     assert_eq!(
         retired_requests.len(),
-        257,
+        258,
         "retirement retains every old request"
     );
     let retired_at = require_replaced_run(fixture, &target.router_run, &replacement).await?;
@@ -421,9 +437,8 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
 #[path = "approval_link_scenario_steps.rs"]
 mod scenario_steps;
 use scenario_steps::{
-    require_capacity_refusal, require_joined_capacity_refusal, require_replaced_run,
-    require_retired_requests, retirement_destinations, retirement_requests, retirement_snapshot,
-    run_outstanding,
+    require_replaced_run, require_retired_requests, retirement_destinations, retirement_requests,
+    retirement_snapshot, run_outstanding,
 };
 #[path = "approval_link_transport.rs"]
 mod transport;

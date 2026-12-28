@@ -119,6 +119,12 @@ impl ApprovalDeliveryTransport for DummyApprovalTransport {
     ) -> Option<Arc<crate::SocketApprovalRounds>> {
         None
     }
+    fn rounds_for_machine(
+        &self,
+        _: &collaboration_central_core::ValidatedMachineConnection,
+    ) -> Option<Arc<crate::SocketApprovalRounds>> {
+        None
+    }
     fn wait_for_retry(&self) -> LinkCallCompletion {
         panic!("offline fixture cannot retry")
     }

@@ -1,7 +1,7 @@
 //! Attach held or persisted Codex sessions while preserving the original binding evidence.
 use super::{
     AcpSchemaCatalog, AcpSessionBinding, CodexGeneration, McpConfiguration, NativeOperation,
-    RouterSessionProfile, SessionSetupError, Value, json, map_native_failure, normalized_directory,
+    RouterSessionProfile, SessionSetupError, Value, json, map_thread_failure, normalized_directory,
 };
 
 impl AcpSessionBinding {
@@ -41,11 +41,13 @@ impl AcpSessionBinding {
     }
     /// Reattaches only this known session. Successful resume never mints new configuration evidence.
     /// Caller must project historical updates before returning ACP LoadSessionResponse.
+    /// `tool_servers` is for a thread of the Router: Codex does not remember them.
     pub async fn resume_with_receipt(
         &mut self,
         catalog: &mut AcpSchemaCatalog,
         generation: &CodexGeneration,
         params: &Value,
+        tool_servers: Option<&crate::RouterThreadServers>,
     ) -> Result<Value, SessionSetupError> {
         if !catalog
             .validate("LoadSessionRequest", params)
@@ -84,15 +86,20 @@ impl AcpSessionBinding {
             ),
             None => None,
         };
+        let servers = tool_servers
+            .map(|servers| servers.native_config(catalog))
+            .transpose()
+            .map_err(|_| SessionSetupError::InvalidParameters)?
+            .unwrap_or_default();
         let result = self
             .connection
             .request_validated(
                 &self.schemas,
                 NativeOperation::ResumeThread,
-                resume_parameters(session_id, profile.as_ref()),
+                resume_parameters(session_id, profile.as_ref(), servers),
             )
-            .await
-            .map_err(map_native_failure)?;
+            .await;
+        let result = result.map_err(|error| map_thread_failure(error, &mut self.connection))?;
         let thread = result
             .get("thread")
             .ok_or(SessionSetupError::OutcomeUnknown)?;
@@ -163,15 +170,22 @@ pub(crate) fn native_thread_activity(resume_response: &Value) -> NativeThreadAct
     }
 }
 
-fn resume_parameters(session_id: &str, profile: Option<&RouterSessionProfile>) -> Value {
-    let Some(profile) = profile else {
-        return json!({"threadId":session_id});
-    };
-    json!({
-        "threadId":session_id,
-        "permissions":profile.name(),
-        "config":profile.native_config()
-    })
+/// `config` holds what the thread is given again. A thread that is still loaded keeps what it
+/// has: Codex reads none of it then.
+fn resume_parameters(
+    session_id: &str,
+    profile: Option<&RouterSessionProfile>,
+    mut config: serde_json::Map<String, Value>,
+) -> Value {
+    let mut parameters = serde_json::Map::from_iter([("threadId".to_owned(), json!(session_id))]);
+    if let Some(profile) = profile {
+        parameters.insert("permissions".to_owned(), json!(profile.name()));
+        config.extend(profile.native_config());
+    }
+    if !config.is_empty() {
+        parameters.insert("config".to_owned(), Value::Object(config));
+    }
+    Value::Object(parameters)
 }
 
 #[cfg(test)]

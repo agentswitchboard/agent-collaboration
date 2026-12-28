@@ -19,6 +19,7 @@ use crate::read_endings::UnavailableReason;
 wire_enum! {
     /// The reply to a command.
     pub enum CommandResponse {
+        AttachmentStored {attachment_id:switchboard_session_payloads::AttachmentId, bytes:u64, expires_at_ms:u64},
         /// The command was decided for this session.
         Answered { address: SessionReadAddress, request_id: RequestId, ending: CommandEnding },
         /// The one refusal: says nothing about the session (R70).
@@ -55,6 +56,10 @@ wire_string_enum! {
 wire_enum! {
     /// How a command was decided.
     pub enum CommandEnding {
+        CompactionStarted { event_number: u64, turn_id: TurnId },
+        Closed { event_number: u64 },
+        Reopened { event_number: u64 },
+        Archived { event_number: u64 },
         /// Saved as received; it acts at once (R61).
         Received { event_number: u64 },
         /// Saved in the waiting list (R66).
@@ -111,6 +116,7 @@ wire_enum! {
 wire_enum! {
     /// One part of a pulled-back prompt, in order, as it was admitted (R67, R78).
     pub enum PulledBackPart {
+        Attachment {attachment_id:switchboard_session_payloads::AttachmentId, media_type:String,name:String,bytes:u64},
         /// Text the prompt carried inline.
         Text { text: String },
         /// A body kept in the log's body store: its preview and the reference that reads the
@@ -208,6 +214,8 @@ wire_enum! {
             standing: RequestStanding,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             refusal: Option<CommandRefusalCode>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            waiting_reason: Option<switchboard_session_payloads::WaitingReason>,
         },
         /// No receipt; final. The request id is now retired and refused forever.
         NotAdmitted {

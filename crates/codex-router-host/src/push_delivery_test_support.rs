@@ -247,6 +247,20 @@ impl PeerRegistry {
         registry
     }
 
+    /// A live terminal process whose peer record is unreadable JSON.
+    pub(crate) fn unreadable_live() -> Self {
+        let registry = Self::empty();
+        std::fs::write(
+            registry
+                .root
+                .path()
+                .join(format!("{}.json", std::process::id())),
+            "{unreadable",
+        )
+        .expect("write unreadable registry record");
+        registry
+    }
+
     pub(crate) fn terminals(
         &self,
         writer: Arc<dyn ClaudePeerMessageWriter>,

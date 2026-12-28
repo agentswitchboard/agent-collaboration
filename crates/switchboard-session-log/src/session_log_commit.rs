@@ -30,6 +30,9 @@ mod event_projections;
 pub struct SessionLogEventContext {
     pub agent_message_id: Option<String>,
     pub agent_tool_call_id: Option<String>,
+    /// A description checkpoint may update an open tool but never create one.
+    /// This precondition is local to the save and is not stored in the event.
+    pub refresh_open_tool: bool,
     pub agent_turn_id: Option<String>,
     /// The Router run that saw an approval wait open.
     pub router_run_id: Option<String>,
@@ -199,6 +202,7 @@ pub(crate) async fn commit_group(
                 events,
             } => {
                 let mut writer = MemberWriter {
+                    codec: scope.codec,
                     connection: &mut transaction,
                     ids: scope.ids,
                     at_ms,
@@ -265,6 +269,7 @@ async fn savepoint(
 
 /// Writes one member's events inside the open transaction.
 pub(crate) struct MemberWriter<'connection> {
+    pub(crate) codec: &'connection SessionLogCodec,
     pub(crate) connection: &'connection mut SqliteConnection,
     pub(crate) ids: &'connection SessionLogIdMint,
     pub(crate) at_ms: i64,

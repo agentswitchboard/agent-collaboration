@@ -271,8 +271,9 @@ manual clock. It supplies no power-loss or real-provider timing measurement.
 `whole_way` (T-0252) is ignored by default. An enrolled Host starts the installed Claude and the
 installed Codex, whose own settings hold the plain set of the Router's tools, and a stand-in for
 the model calls those tools. Nobody is signed in. A run that reaches the production Router's
-ports ends at once. Build and sign `codex-router` first, then name it and a folder for the raw
-output:
+ports ends at once. `codex_prompts` (T-0317) prompts one Codex session again after Codex has unloaded its
+thread, and starts sessions whose bridge is slow or ends at once. Codex's stderr is kept beside
+the raw output. Build and sign `codex-router` first, then name it and a folder for that output:
 
 ```sh
 CODEX_ROUTER_BINARY="$PWD/target/debug/codex-router" WHOLE_WAY_OUTPUT="$PWD/tmp" cargo nextest run --locked -p codex-router-host --test integration --run-ignored only -E 'test(/::whole_way::/)'

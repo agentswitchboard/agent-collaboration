@@ -1,11 +1,13 @@
 //! The log's record of the approval waits a session saw open and close (R49).
 
+use std::sync::{Arc, PoisonError};
+
 use switchboard_session_log::{
     NewSessionLogEvent, SessionLogEventContext, SessionLogEventId, SessionLogEventPayload,
-    SessionLogSessionInput,
+    SessionLogKey, SessionLogSessionInput,
 };
 
-use super::{SessionLogCommitFailure, SessionLogWriter};
+use super::{SessionLogCommitFailure, SessionLogWriter, ToolWaitSource};
 use crate::recording_health::RecordingBehindReason;
 
 /// What an approval wait's open and close records name (R49): our private reference, its turn
@@ -18,6 +20,21 @@ pub struct ApprovalWaitRecord {
 }
 
 impl SessionLogWriter {
+    pub(crate) fn register_tool_waits(&self, key: &SessionLogKey, source: Arc<dyn ToolWaitSource>) {
+        self.tool_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), Arc::downgrade(&source));
+    }
+
+    pub(super) fn tool_wait_source(&self, key: &SessionLogKey) -> Option<Arc<dyn ToolWaitSource>> {
+        self.tool_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .and_then(std::sync::Weak::upgrade)
+    }
+
     /// Forces the log's record that an approval wait opened (R49): our private reference, its
     /// turn and the Router run, nothing else. Answers with the saved event's id only after
     /// the forced commit; an uncertain commit is matched by its exact event first.
@@ -41,8 +58,13 @@ impl SessionLogWriter {
             },
         };
         let event_id = event.event_id.clone();
-        self.commit_events(session.session_key.clone(), Some(session), vec![event])
-            .await?;
+        match self.tool_wait_source(&session.session_key) {
+            Some(source) => source.submit_wait(self, session, event).await?,
+            None => {
+                self.commit_events(session.session_key.clone(), Some(session), vec![event])
+                    .await?;
+            }
+        }
         Ok(event_id)
     }
 

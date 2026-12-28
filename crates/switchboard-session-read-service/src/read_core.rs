@@ -42,6 +42,7 @@ pub struct ReadServiceParts {
 }
 
 pub(crate) struct ReadCore {
+    pub(crate) waits: Option<Arc<dyn crate::WaitingReasonPort>>,
     pub(crate) writer: Arc<SessionLogWriter>,
     pub(crate) readiness: RecoveryReadinessGate,
     pub(crate) directory: Arc<dyn ReadSessionDirectory>,
@@ -55,11 +56,6 @@ pub(crate) struct ReadCore {
     pub(crate) searches: SearchResults,
     pub(crate) ids: SessionLogIdMint,
     next_connection: AtomicU64,
-}
-
-/// The read contract versions this Router serves.
-pub(crate) fn serves(version: ReadContractVersion) -> bool {
-    version == ReadContractVersion::FIRST
 }
 
 /// A session-targeted call that ended without a body.
@@ -116,6 +112,7 @@ pub(crate) struct AdmittedSession {
 impl ReadCore {
     pub(crate) fn new(parts: ReadServiceParts) -> Self {
         Self {
+            waits: None,
             readiness: parts.writer.readiness(),
             writer: parts.writer,
             directory: parts.directory,
@@ -150,7 +147,7 @@ impl ReadCore {
         version: ReadContractVersion,
         admitted_under: &AdmittedAuthority,
     ) -> Result<AdmittedSession, Ended> {
-        if !serves(version) || address.machine_id != self.machine_id {
+        if !version.is_served() || address.machine_id != self.machine_id {
             return Err(Ended::Refused);
         }
         if !self.readiness.is_ready() {
@@ -158,7 +155,7 @@ impl ReadCore {
         }
         let entry = self
             .directory
-            .locate(&address.session_id)
+            .history(&address.session_id)
             .await
             .ok_or(Ended::Refused)?;
         // A matching saved workspace never waits for the writer. A missing or mismatched

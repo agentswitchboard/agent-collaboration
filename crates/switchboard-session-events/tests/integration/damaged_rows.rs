@@ -411,6 +411,7 @@ fn queued() -> CommandEvent {
         },
         queue_order: 1,
         state: WaitingState::Queued,
+        waiting_reason: None,
         authority: QueuedAuthority {
             person_id: sender.parse().expect("sender"),
             ticket: None,

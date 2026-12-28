@@ -16,6 +16,9 @@ use std::{
 };
 use switchboard_message_system::approval_notice_driver::deliver_then_shut_for_test;
 
+#[path = "composite_approval_notice_slow_rex_test.rs"]
+mod slow_rex;
+
 struct Managed {
     live: Answer,
     wake: Answer,
@@ -464,3 +467,6 @@ async fn each_program_asks_only_its_own_step_and_lookup_unavailable_keeps_for_cl
         assert_eq!(hints.0.lock().unwrap().len(), 1);
     }
 }
+
+#[path = "saved_load_races_test.rs"]
+mod saved_load_races;

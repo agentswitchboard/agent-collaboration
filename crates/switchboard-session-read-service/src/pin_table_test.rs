@@ -78,6 +78,7 @@ fn cut(connection: u64, expires_at: ClockInstant) -> PinnedCut {
                 event_number: 1,
                 last_item_place: 0,
             },
+            unreadable_waiting: None,
             waiting: Arc::from([]),
         },
         fence: ReleaseFence {
@@ -197,6 +198,7 @@ fn a_closed_connection_gives_up_its_pins() {
 fn debugging_a_pin_never_discloses_queue_text_or_aliases() {
     let mut pinned = cut(1, ClockInstant::ZERO);
     pinned.position.waiting = Arc::from([switchboard_session_calls::WaitingPromptSummary {
+        reason: None,
         request_id: "019f0000-0000-7000-8000-000000000101".parse().expect("id"),
         order: std::num::NonZeroU32::MIN,
         version: std::num::NonZeroU32::MIN,

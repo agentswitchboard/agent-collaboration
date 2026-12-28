@@ -1,4 +1,5 @@
-//! D35: a restart pauses every prompt still waiting to run until someone acts.
+//! D35: a restart pauses every prompt still waiting to run until someone acts. It pauses what
+//! may still run by itself; a prompt already held for a person keeps its reason.
 
 use sqlx::{Connection, Row};
 
@@ -38,7 +39,13 @@ pub(super) async fn pause_waiting_prompts(
     for row in &sessions {
         let session = session_of(row);
         let paused = match row.try_get::<&str, _>("session_log_id") {
-            Ok(session_log_id) => pause_session(scope, session_log_id, at_ms).await,
+            Ok(session_log_id) => {
+                let paused = CommandEvent::QueuePaused {
+                    reason: QueuePauseReason::Restart,
+                    waiting_reason: QueuePauseReason::Restart.waiting_reason(),
+                };
+                save_queue_repair(scope, session_log_id, String::new(), paused, at_ms).await
+            }
             Err(error) => Err(error.into()),
         };
         match paused {
@@ -65,9 +72,12 @@ pub(super) async fn pause_waiting_prompts(
     Ok(())
 }
 
-async fn pause_session(
+/// Saves one event about a session's queue in its own forced save.
+pub(super) async fn save_queue_repair(
     scope: &mut SaveScope<'_>,
     session_log_id: &str,
+    request_id: String,
+    command: CommandEvent,
     at_ms: i64,
 ) -> Result<(), SessionLogStoreError> {
     let mut transaction = scope.connection.begin_with("BEGIN IMMEDIATE").await?;
@@ -83,6 +93,7 @@ async fn pause_session(
     .ok_or(SessionLogStoreError::InvalidRow("current_history_id"))?;
     let number = next_event_number(&mut transaction, &history_id).await?;
     let mut writer = MemberWriter {
+        codec: scope.codec,
         connection: &mut transaction,
         ids: scope.ids,
         at_ms,
@@ -93,11 +104,8 @@ async fn pause_session(
         &mut writer,
         &history_id,
         number,
-        SessionLogEventPayload::Command {
-            command: CommandEvent::QueuePaused {
-                reason: QueuePauseReason::Restart,
-            },
-        },
+        request_id,
+        SessionLogEventPayload::Command { command },
     )
     .await?;
     move_newest_event_number(&mut transaction, &history_id, number, at_ms).await?;

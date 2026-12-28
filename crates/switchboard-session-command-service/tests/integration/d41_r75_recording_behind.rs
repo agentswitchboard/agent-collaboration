@@ -16,7 +16,7 @@ use switchboard_session_payloads::{
 use crate::support::command_rig::{Rig, TestSession, auto, driver, person, queue, turn, workspace};
 
 /// Holds the log file's write lock from a connection of its own until dropped or rolled back.
-async fn lock_the_file(rig: &Rig) -> sqlx::SqliteConnection {
+pub(super) async fn lock_the_file(rig: &Rig) -> sqlx::SqliteConnection {
     let mut holder = sqlx::SqliteConnection::connect(&format!("sqlite://{}", rig.path.display()))
         .await
         .expect("second connection");
@@ -27,7 +27,7 @@ async fn lock_the_file(rig: &Rig) -> sqlx::SqliteConnection {
     holder
 }
 
-async fn unlock_the_file(mut holder: sqlx::SqliteConnection) {
+pub(super) async fn unlock_the_file(mut holder: sqlx::SqliteConnection) {
     sqlx::query("ROLLBACK")
         .execute(&mut holder)
         .await

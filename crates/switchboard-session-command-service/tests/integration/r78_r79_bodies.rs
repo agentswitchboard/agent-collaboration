@@ -12,7 +12,7 @@ use switchboard_session_calls::{
     SessionCallResponse, StageResponse, StagedVerb,
 };
 use switchboard_session_command_service::sha256_hex;
-use switchboard_session_payloads::{CommandRefusalCode, StageId};
+use switchboard_session_payloads::{CommandReceiptState, StageId, WaitingReason};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 
 use crate::support::command_rig::{
@@ -34,13 +34,14 @@ async fn begin(
             principal,
             BeginStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id: request_id.clone(),
                 display_alias: Some("row-big".into()),
                 sender_sequence: None,
                 expires_at_ms: rig.now_ms() + 3_600_000,
                 verb,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(BODY.len()).expect("len"))
                     .expect("positive"),
                 sha256_hex: sha256_hex(BODY.as_bytes()),
@@ -69,7 +70,7 @@ async fn append(
             principal,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset,
                 piece: piece.to_owned(),
@@ -90,7 +91,7 @@ async fn finalize(
             principal,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
             },
         )
@@ -175,7 +176,7 @@ async fn a_body_is_read_by_range_by_a_reader_and_refused_to_anyone_else() {
     let range = |principal: VerifiedReadPrincipal| {
         let request = BodyRangeRequest {
             address: session.address.clone(),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
             blob_id: blob_id.parse().expect("blob id"),
             offset: 2,
             max_bytes: NonZeroU32::new(6).expect("positive"),
@@ -235,5 +236,10 @@ async fn a_body_changed_after_its_receipt_never_reaches_the_agent() {
         .await
         .expect("receipt")
         .expect("on record");
-    assert_eq!(receipt.refusal, Some(CommandRefusalCode::BodyHashMismatch));
+    assert_eq!(receipt.state, CommandReceiptState::Paused);
+    assert_eq!(receipt.refusal, None);
+    let waiting = rig.waiting(&session).await;
+    assert_eq!(waiting, rig.rebuilt(&session).await);
+    assert!(matches!(waiting.as_slice(), [entry]
+        if entry.request_id == request_id && entry.hold_reason == Some(WaitingReason::TextDamaged)));
 }

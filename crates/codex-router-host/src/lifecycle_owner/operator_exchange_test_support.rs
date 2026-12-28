@@ -25,6 +25,18 @@ pub async fn serve_one_operator_exchange(
         Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
     >,
 ) {
+    serve_one_operator_exchange_with_rex(instance, root, interactive_admission, None).await;
+}
+
+/// The same, with the collaboration runtime's binding of chats in Rex.
+pub(crate) async fn serve_one_operator_exchange_with_rex(
+    instance: &crate::HostInstance,
+    root: &std::path::Path,
+    interactive_admission: Option<
+        Arc<switchboard_session_registration::InteractiveSessionAdmissionService>,
+    >,
+    rex_binding: Option<crate::rex_composition::RexHostBinding>,
+) {
     let (stream, _peer) = instance
         .listener()
         .accept()
@@ -85,7 +97,7 @@ pub async fn serve_one_operator_exchange(
     handle_operator_work(
         work,
         OperatorRuntimeContext {
-            rex_binding: None,
+            rex_binding,
             state: &mut state,
             app_server: &mut app_server,
             router_child: &mut router_child,

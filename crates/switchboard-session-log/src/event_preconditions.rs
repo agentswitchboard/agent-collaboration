@@ -1,13 +1,23 @@
 //! Whether an event may be saved now, from what its history already holds.
 use sqlx::Row;
-use switchboard_session_payloads::Item;
+use switchboard_session_payloads::{AssistantBody, Item, ItemBody};
 
 use super::{MemberWriter, NewSessionLogEvent, SessionLogEventRefusal};
 use crate::{
     SessionLogEventPayload, SessionLogStoreError,
     schema::{ItemState, TurnState, WaitLocalState, decode_kind},
-    session_rows::stored_count,
+    session_rows::{stored_count, stored_event},
 };
+
+fn is_tool(item: &Item) -> bool {
+    matches!(
+        item.body,
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { .. },
+            ..
+        }
+    )
+}
 
 impl MemberWriter<'_> {
     pub(super) async fn check_preconditions(
@@ -40,10 +50,18 @@ impl MemberWriter<'_> {
             }
             Payload::ItemOpened { item } => {
                 match self.item_state_and_place(history_id, item).await? {
-                    None => Ok(()),
-                    Some((ItemState::Open | ItemState::Finished | ItemState::Interrupted, _)) => {
-                        Err(SessionLogEventRefusal::ItemAlreadyOpen)
+                    None if event.context.refresh_open_tool => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
                     }
+                    None => Ok(()),
+                    Some((ItemState::Open, place)) if is_tool(item) => {
+                        if self.open_tool_matches(history_id, item).await? {
+                            same_place(item, place)
+                        } else {
+                            Err(SessionLogEventRefusal::ItemAlreadyOpen)
+                        }
+                    }
+                    Some(_) => Err(SessionLogEventRefusal::ItemAlreadyOpen),
                 }
             }
             Payload::ItemFinished { item } => {
@@ -111,6 +129,7 @@ impl MemberWriter<'_> {
                     history_id,
                     event,
                     command,
+                    self.at_ms,
                 )
                 .await;
             }
@@ -131,6 +150,33 @@ impl MemberWriter<'_> {
         .await
         .map_err(SessionLogStoreError::from_sqlx)?;
         state.as_deref().map(decode_kind).transpose()
+    }
+
+    async fn open_tool_matches(
+        &mut self,
+        history_id: &str,
+        item: &Item,
+    ) -> Result<bool, SessionLogStoreError> {
+        let row = sqlx::query(
+            "SELECT e.format_version, e.encoding, e.event_kind, e.request_id, e.body \
+             FROM session_items i JOIN session_events e ON e.event_id = i.latest_event_id \
+             WHERE i.history_id = ? AND i.item_id = ?",
+        )
+        .bind(history_id)
+        .bind(item.id.as_str())
+        .fetch_one(&mut *self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        let prior = stored_event(self.codec, &row, 0)?;
+        let SessionLogEventPayload::ItemOpened { item: previous } = prior.payload else {
+            return Ok(false);
+        };
+        Ok(previous.id == item.id
+            && previous.turn == item.turn
+            && previous.first_seen_at_ms == item.first_seen_at_ms
+            && matches!((&previous.body,&item.body),(
+               ItemBody::Assistant {group: original,body: AssistantBody::ToolCall {..}},
+               ItemBody::Assistant {group,..}) if group == original))
     }
 
     async fn item_state_and_place(

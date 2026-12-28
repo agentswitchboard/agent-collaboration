@@ -243,3 +243,75 @@ async fn an_item_whose_own_columns_are_damaged_still_keeps_its_place() {
         );
     }
 }
+
+/// The page of a session with one saved item, and the turn it says is running.
+async fn page_and_turn(
+    reader: &crate::SessionLogReader,
+    history: &SessionLogHistoryId,
+    at: u64,
+) -> (usize, Option<String>) {
+    let cut = ItemCut {
+        event_number: at,
+        last_item_place: 1,
+    };
+    let (items, turn) = reader
+        .items_and_turn_as_of(history, cut, PlaceWindow::Newer { after: 0, limit: 9 })
+        .await
+        .expect("the page is still readable");
+    (items.len(), turn.map(|turn| turn.as_str().to_owned()))
+}
+
+/// A page also names the running turn. An unreadable turn event takes neither the items nor the
+/// turn away while the turn index still names it.
+#[tokio::test]
+async fn a_page_keeps_its_items_and_its_turn_when_a_turn_event_cannot_be_read() {
+    let (_folder, mut store, key) = store_with_session("turn").await;
+    let turn_id: switchboard_session_payloads::TurnId = "turn-1".parse().expect("turn");
+    for payload in [
+        SessionLogEventPayload::TurnStarted {
+            turn_id: turn_id.clone(),
+        },
+        SessionLogEventPayload::ItemFinished {
+            item: assistant_message("only", 1, "done"),
+        },
+        SessionLogEventPayload::TurnEnded {
+            turn_id,
+            outcome: crate::TurnEndOutcome::Ended,
+        },
+    ] {
+        commit(&mut store, &key, payload).await;
+    }
+    let history = store
+        .head(&key)
+        .await
+        .expect("head")
+        .expect("session")
+        .history_id;
+    let reader = crate::SessionLogReader::open(&store).await.expect("reader");
+    let running = (1, Some("turn-1".to_owned()));
+    assert_eq!(page_and_turn(&reader, &history, 2).await, running);
+
+    damage(
+        &mut store,
+        "UPDATE session_events SET encoding = 'later' WHERE event_number = 1",
+    )
+    .await;
+    assert_eq!(page_and_turn(&reader, &history, 2).await, running);
+    damage(
+        &mut store,
+        "UPDATE session_events SET body = X'ff' WHERE event_number = 3",
+    )
+    .await;
+    assert_eq!(
+        page_and_turn(&reader, &history, 3).await,
+        (1, None),
+        "an unreadable end still ended the turn"
+    );
+    damage(&mut store, "DELETE FROM session_turns").await;
+    assert_eq!(
+        page_and_turn(&reader, &history, 2).await,
+        (1, None),
+        "with no index row left the page is served without a turn"
+    );
+    reader.close().await;
+}

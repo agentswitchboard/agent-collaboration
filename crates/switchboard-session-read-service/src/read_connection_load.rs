@@ -46,7 +46,7 @@ impl ReadConnection {
             .admit(
                 principal,
                 address,
-                ReadContractVersion::FIRST,
+                ReadContractVersion::SERVED,
                 &admitted_under,
             )
             .await

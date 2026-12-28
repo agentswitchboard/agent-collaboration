@@ -21,6 +21,7 @@ use axum::{
 };
 use collaboration_protocol::McpEndpoint;
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, ProtocolVersion};
+use switchboard_session_calls::ReadContractVersion;
 use switchboard_session_command_service::SessionCommandService;
 use tokio_util::sync::CancellationToken;
 
@@ -86,6 +87,25 @@ pub(crate) async fn serve_session_reads(
     };
     if let Some(refusal) = transport_refusal(&parts.headers) {
         return refusal;
+    }
+    // Both tool families enter here, before a reader, session, or receipt is looked up.
+    let (id, arguments) = match &call {
+        InterceptedCall::Read(call) => (&call.id, &call.arguments),
+        InterceptedCall::Command { call, .. } => (&call.id, &call.arguments),
+    };
+    let requires_v2 = matches!(&call, InterceptedCall::Command { call, .. } if matches!(call.tool, SessionCommandTool::FilesFind | SessionCommandTool::Capabilities | SessionCommandTool::StartOptions | SessionCommandTool::ChangeSettings));
+    let supplied = arguments.get("readVersion");
+    let version = supplied
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|raw| ReadContractVersion::try_from(raw).ok());
+    if (requires_v2 && version != Some(ReadContractVersion::V2))
+        || (supplied.is_some() && !version.is_some_and(ReadContractVersion::is_served))
+    {
+        return axum::Json(serde_json::json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {"code": -32602, "message": format!("send readVersion {}", ReadContractVersion::SERVED.get())}
+        }))
+        .into_response();
     }
     let caller = parts.extensions.get::<VerifiedHttpCaller>();
     match call {

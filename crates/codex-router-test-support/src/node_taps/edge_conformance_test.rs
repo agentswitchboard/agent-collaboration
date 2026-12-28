@@ -267,6 +267,52 @@ fn acp_valid_request_result_and_notification_conform() {
 }
 
 #[test]
+fn acp_fork_checks_the_request_and_its_paired_reply_against_the_fork_definitions() {
+    let results = check_all(&[
+        (
+            AcpToAgent,
+            Produced,
+            json!({"jsonrpc":"2.0","id":1,"method":"session/fork",
+                "params":{"sessionId":"parent","cwd":"/tmp","mcpServers":[]}}),
+        ),
+        (
+            AcpToAgent,
+            Consumed,
+            acp_result(1, json!({"sessionId":"child"})),
+        ),
+    ]);
+    assert_eq!(
+        results,
+        ["ForkSessionRequest", "ForkSessionResponse:session/fork"].map(|name| {
+            EdgeConformance::Conforms {
+                owner: ContractOwner::Acp,
+                definition: name.to_owned(),
+                support: Support::NotApplicable,
+            }
+        })
+    );
+}
+
+#[test]
+fn acp_fork_without_the_parent_session_id_violates_the_request_schema() {
+    let result = check_one(
+        AcpToAgent,
+        Produced,
+        json!({"jsonrpc":"2.0","id":1,"method":"session/fork",
+            "params":{"cwd":"/tmp","mcpServers":[]}}),
+    );
+    assert_eq!(mismatch_paths(&result), vec!["/params"]);
+    assert!(matches!(
+        result,
+        EdgeConformance::Violations {
+            owner: ContractOwner::Acp,
+            definition,
+            ..
+        } if definition == "ForkSessionRequest"
+    ));
+}
+
+#[test]
 fn acp_missing_required_field_and_wrong_type_are_mismatches() {
     let mut missing = valid_prompt_params();
     missing.as_object_mut().expect("object").remove("sessionId");

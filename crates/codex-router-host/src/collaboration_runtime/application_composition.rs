@@ -27,7 +27,7 @@ pub(super) struct CollaborationApplicationInputs {
     pub endpoint_directory: EndpointDirectory,
     pub native_backend: NativeControlBackend,
     pub codex_recorder: Option<Arc<CodexConversationOperationRecorder>>,
-    pub provider_conversations: Option<Arc<dyn ProviderConversationBackend>>,
+    pub provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
     pub provider_store: Option<Arc<Mutex<ProviderOperationStore>>>,
     pub provider_session_hub: Option<Arc<ProviderSessionEventHub>>,
     pub claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
@@ -35,21 +35,47 @@ pub(super) struct CollaborationApplicationInputs {
     pub clock: Arc<dyn RuntimeClock>,
 }
 
+pub(crate) fn saved_session_control(
+    registration: super::managed_codex_composition::RegistrationSlot,
+    holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
+    codex_acp_path: NonEmptyText,
+    codex: NativeControlBackend,
+    supervisor: Option<&crate::ExternalProviderSupervisor>,
+    hub: Option<Arc<ProviderSessionEventHub>>,
+    clock: Arc<dyn RuntimeClock>,
+) -> collaboration_service::collaboration_application::SavedSessionControl {
+    use codex_acp_adapter::UnmaterializedBindingStore as _;
+    use collaboration_service::collaboration_application::{
+        SavedProviderClose, SavedSessionControl,
+    };
+    SavedSessionControl {
+        tasks: holder.host_tasks(),
+        clock,
+        port: Arc::new(SessionControlAdapter {
+            registration,
+            holder,
+            codex_acp_path,
+            codex,
+        }),
+        close_provider: supervisor.map(|provider| {
+            Arc::new(provider.reversible_close_callback()) as Arc<SavedProviderClose>
+        }),
+        hub,
+    }
+}
+
 pub(super) fn compose_collaboration_application(
     inputs: CollaborationApplicationInputs,
 ) -> CollaborationApplication {
-    use codex_acp_adapter::UnmaterializedBindingStore as _;
-    let control = collaboration_service::collaboration_application::SavedSessionControl {
-        tasks: inputs.holder.host_tasks(),
-        clock: inputs.clock.clone(),
-        port: Arc::new(SessionControlAdapter {
-            registration: inputs.registration,
-            holder: inputs.holder,
-            codex_acp_path: inputs.codex_acp_path,
-            codex: inputs.native_backend.clone(),
-        }),
-        hub: inputs.provider_session_hub.clone(),
-    };
+    let control = saved_session_control(
+        inputs.registration,
+        inputs.holder,
+        inputs.codex_acp_path,
+        inputs.native_backend.clone(),
+        inputs.provider_supervisor.as_deref(),
+        inputs.provider_session_hub.clone(),
+        inputs.clock.clone(),
+    );
     let native_control = NativeSessionControl::new(
         inputs.identity.clone(),
         inputs.endpoint_directory.clone(),
@@ -94,7 +120,9 @@ pub(super) fn compose_collaboration_application(
     );
     let conversations = ConversationOperations::new(
         inputs.identity.clone(),
-        inputs.provider_conversations,
+        inputs
+            .provider_supervisor
+            .map(|provider| provider as Arc<dyn ProviderConversationBackend>),
         inputs.provider_store,
         inputs.codex_recorder,
         inputs.endpoint_directory.clone(),

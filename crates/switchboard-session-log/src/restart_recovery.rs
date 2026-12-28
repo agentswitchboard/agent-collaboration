@@ -28,8 +28,12 @@ use crate::{
     session_rows::{reported_row_id, stored_count, stored_event},
 };
 
+#[path = "restart_claims.rs"]
+mod restart_claims;
 #[path = "restart_pause.rs"]
 mod restart_pause;
+#[cfg(test)]
+pub(crate) use restart_claims::RECOVER_CLAIMS_SQL;
 
 /// One stored row a start left as it was because it cannot be read or closed. It names the row
 /// and never quotes what the row holds.
@@ -51,6 +55,9 @@ pub struct SessionLogRepairReport {
     pub waits: u64,
     /// Sessions whose waiting prompts were paused by this restart (D35).
     pub paused_sessions: u64,
+    /// Claimed prompts whose own events cannot be read, so nobody learns whether they were sent.
+    /// Each is also named in `unreadable`.
+    pub unreadable_claims: u64,
     pub bodies: BodySweepReport,
     pub unreadable: Vec<UnreadableLogRow>,
     /// Sessions whose waiting prompts could not be paused. Until a later start pauses them, no
@@ -128,6 +135,7 @@ pub(crate) async fn repair_open_work(
             )?,
         }
     }
+    restart_claims::recover_uncertain_prompts(&mut scope, at_ms, &mut report).await?;
     restart_pause::pause_waiting_prompts(&mut scope, at_ms, &mut report).await?;
     report.bodies = sweep_body_store(&mut scope, at_ms).await?;
     Ok(report)
@@ -146,6 +154,7 @@ async fn sweep_body_store(
     scope: &mut SaveScope<'_>,
     at_ms: i64,
 ) -> Result<BodySweepReport, SessionLogStoreError> {
+    while crate::session_attachments::sweep_expired(scope.connection, at_ms).await? == 64 {}
     let mut transaction = scope.connection.begin_with("BEGIN IMMEDIATE").await?;
     let report = sweep_bodies(&mut transaction, at_ms).await?;
     transaction.commit().await?;
@@ -174,16 +183,17 @@ async fn next_event_number(
     Ok(newest.saturating_add(1))
 }
 
-/// Appends one event the repair itself makes, which no request caused.
+/// Appends one event the repair itself makes; `request_id` is empty when no request caused it.
 async fn append_repair_event(
     writer: &mut MemberWriter<'_>,
     history_id: &str,
     number: u64,
+    request_id: String,
     payload: SessionLogEventPayload,
 ) -> Result<(), SessionLogStoreError> {
     let event = NewSessionLogEvent {
         event_id: SessionLogEventId::mint(writer.ids, writer.at_ms),
-        request_id: String::new(),
+        request_id,
         payload,
         context: SessionLogEventContext::default(),
     };
@@ -224,6 +234,7 @@ async fn repair_history(
     let mut number = next_event_number(&mut transaction, history_id).await?;
     let mut report = SessionLogRepairReport::default();
     let mut writer = MemberWriter {
+        codec: scope.codec,
         connection: &mut transaction,
         ids: scope.ids,
         at_ms,
@@ -316,7 +327,7 @@ async fn close_piece(
             }
         }
     };
-    append_repair_event(writer, history_id, number, payload)
+    append_repair_event(writer, history_id, number, String::new(), payload)
         .await
         .map_err(kept)
 }

@@ -120,6 +120,8 @@ mod person_membership_decoding;
 mod tampered_loan;
 
 #[cfg(test)]
+mod approval_paged_settlement_proof;
+#[cfg(test)]
 mod approval_renewal_budget;
 #[cfg(test)]
 mod legacy_store_upgrade;

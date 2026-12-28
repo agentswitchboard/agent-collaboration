@@ -123,8 +123,8 @@ async fn a_program_that_passes_errors_on_reads_why_there_is_no_answer() {
     );
     assert_eq!(told, [], "it needs no second message");
 
-    let no_room = ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom);
-    let (not_asked, _) = one_permission(PASSES_ERRORS_ON, no_room).await;
+    let not_saved = ReplyKind::LocalRefusal(LocalApprovalRefusal::WaitNotSaved);
+    let (not_asked, _) = one_permission(PASSES_ERRORS_ON, not_saved).await;
     assert_eq!(
         not_asked,
         json!({"jsonrpc":"2.0","id":10,"error":{"code":-32000,"message":

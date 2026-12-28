@@ -133,3 +133,21 @@ fn conversation_busy_rejections_keep_the_possible_effect_classification() {
 
     assert_eq!(failure.effect, OperationEffect::Unknown);
 }
+
+#[test]
+fn a_refusal_at_admission_that_says_nothing_happened_is_reported_so() {
+    let refused = |stage: &str, effect: &str| {
+        operation_failure_from_client_error(
+            ClientError::Rejected {
+                code: -32000,
+                data: Some(json!({"kind":"unavailable","stage":stage,"effect":effect})),
+            },
+            OperationEffect::Unknown,
+        )
+        .effect
+    };
+
+    assert_eq!(refused("admission", "none"), OperationEffect::None);
+    assert_eq!(refused("admission", "unknown"), OperationEffect::Unknown);
+    assert_eq!(refused("settlement", "none"), OperationEffect::Unknown);
+}
