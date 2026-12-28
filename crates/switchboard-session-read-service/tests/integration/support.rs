@@ -161,6 +161,15 @@ impl MapDirectory {
 }
 
 impl ReadSessionDirectory for MapDirectory {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> switchboard_session_read_service::DirectoryLookup<
+        'a,
+        switchboard_session_read_service::SessionDirectoryEntry,
+    > {
+        Box::pin(async { None })
+    }
     fn binding_changes(
         &self,
     ) -> DirectoryLookup<'_, switchboard_session_read_service::BindingChanges> {
@@ -524,7 +533,7 @@ pub async fn newest_page(
                 selector: PageSelector::Newest,
                 limit: limit(count),
                 max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

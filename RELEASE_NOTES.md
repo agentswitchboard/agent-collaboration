@@ -2,12 +2,32 @@
 
 ## 0.1.272
 
+<<<<<<< HEAD
 **Approvals**
 
 - There is no limit on how many approvals can be open. Before, the 257th open request of a Router was refused and nobody was asked. (#745)
 - When a session ends, or when a stopped Router starts again, all of its open requests end, however many there are. (#745)
 
 Install Central first, then the Macs. Either works with an older version of the other; whichever side is older still refuses the 257th request. Nothing stored changes. The order of installation of 0.1.259 still holds.
+
+**Waiting prompts**
+
+- A prompt that waits says why it has not been sent, and it stays in the list until a person sends, takes back or deletes it. Before, one that could not be sent was dropped with its text. (#726)
+- After a stop, a close or a restart of the Router, waiting prompts are held with the reason and go on when a person resumes them.
+- When it is not known whether a prompt was sent, it says so and is never sent a second time by itself.
+
+**Stored data** gets a new column when the Router starts; nothing is removed.
+
+## 0.1.271
+
+**Sessions**
+
+- The terminal client can now copy, compact, close, reopen and archive a session through the same call that sends a prompt. (#669)
+- A copy also works from a closed and from an archived session. The original is neither loaded nor changed.
+- A closed or archived session stays that way after a restart of the Router. An archived one can still be read and copied; everything else is refused with the reason.
+- After a reopen nothing starts by itself: prompts that waited go on when a person resumes them.
+
+**Stored data** gets new columns when the Router starts; nothing is removed.
 
 ## 0.1.270
 

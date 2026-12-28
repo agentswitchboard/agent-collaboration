@@ -263,6 +263,7 @@ pub(super) async fn start_message_services(
     // Notices and wakes reach Codex threads and Claude Code terminals whether or not
     // managed providers run; a managed ACP owner, when there is one, is asked first.
     let push = Arc::new(crate::host_push_delivery::HostPushDelivery {
+        credentials: notice_credentials.clone(),
         endpoints: Arc::new(AdmittedInteractiveSessionInventory::new(Arc::downgrade(
             &interactive_sessions,
         ))),

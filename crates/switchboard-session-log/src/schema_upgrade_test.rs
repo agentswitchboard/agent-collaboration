@@ -1,30 +1,49 @@
 //! Upgrade a populated release log through the production opener, without startup repair.
 //! Repair intentionally changes open work, which would obscure what the migrations changed.
-use sqlx::migrate::Migrator;
+use sqlx::{Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions};
+#[path = "schema_upgrade_release_test.rs"]
+mod release_rows;
 use switchboard_session_payloads::CommandReceiptState;
 
 use crate::{
-    CommandEndOutcome, CommandEvent, DraftLayout, DraftPart, DraftRowInput, DraftText,
-    HistoryStanding, ItemAsOf, ItemCut, ItemState, PlaceWindow, QueuePauseReason,
-    SESSION_LOG_FILE_NAME, SessionLogEventPayload as Payload, SessionLogGroupMember,
-    SessionLogHead, SessionLogHistoryId, SessionLogKey, SessionLogMemberOutcome,
-    SessionLogSessionInput, SessionLogStore, SessionLogViewRow, StoredApprovalWait, StoredReceipt,
-    StoredSessionLogEvent, StoredTitle, WaitCloseState, WaitLocalState, WaitingEntry,
-    WaitingEntryChange, WaitingState,
+    DraftText, HistoryStanding, ItemAsOf, ItemCut, ItemState, PlaceWindow, SESSION_LOG_FILE_NAME,
+    SessionLogEventPayload as Payload, SessionLogHead, SessionLogHistoryId, SessionLogKey,
+    SessionLogStore, SessionLogViewRow, StoredApprovalWait, StoredReceipt, StoredSessionLogEvent,
+    StoredTitle, WaitLocalState, WaitingEntry, WaitingState,
     session_log_test_support::{
         AT_MS, assistant_message, command_event, event, queued_command, save_commands, user_message,
     },
 };
 
-const RELEASE_VERSIONS: [i64; 3] = [20261207000000, 20261208000000, 20261210000000];
+// v0.1.256, in the order already applied on an upgraded Mac.
+const RELEASE_VERSIONS: [i64; 5] = [
+    20261207000000,
+    20261208000000,
+    20261210000000,
+    20261224000000,
+    20261224010000,
+];
 
 #[path = "schema_upgrade_moved_item_test.rs"]
 mod moved_item;
 
-async fn check_schema(store: &mut SessionLogStore, expected: &Migrator, indexes: &[&str]) {
+#[test]
+fn new_session_log_migrations_follow_the_entire_shipped_chain() {
+    let versions: Vec<_> = super::MIGRATOR.iter().map(|m| m.version).collect();
+    assert!(
+        versions.starts_with(&RELEASE_VERSIONS),
+        "v0.1.256 must remain the prefix of {versions:?}"
+    );
+    assert!(
+        versions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{versions:?}"
+    );
+}
+
+async fn check_schema(db: &mut SqliteConnection, expected: &Migrator, indexes: &[&str]) {
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
-            .fetch_all(store.connection.get().await.expect("writer connection"))
+            .fetch_all(&mut *db)
             .await
             .expect("applied migrations");
     assert_eq!(
@@ -33,177 +52,13 @@ async fn check_schema(store: &mut SessionLogStore, expected: &Migrator, indexes:
     );
     let present: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN \
-         ('idx_session_titles_unpublished', 'session_events_by_item') ORDER BY name",
+         ('completed_archive', 'idx_session_titles_unpublished', 'session_events_by_item', \
+          'session_receipts_by_state') ORDER BY name",
     )
-    .fetch_all(store.connection.get().await.expect("writer connection"))
+    .fetch_all(&mut *db)
     .await
     .expect("indexes");
     assert_eq!(present, indexes);
-}
-
-async fn add_session(store: &mut SessionLogStore, name: &str) -> SessionLogKey {
-    let key = SessionLogKey::new(name);
-    store
-        .ensure_session(
-            &SessionLogSessionInput {
-                session_key: key.clone(),
-                agent_kind: Some("claude".into()),
-                agent_session_id: Some(format!("agent-{name}")),
-            },
-            AT_MS,
-        )
-        .await
-        .expect("session");
-    key
-}
-
-async fn save_items_and_waits(store: &mut SessionLogStore, key: &SessionLogKey) -> ItemCut {
-    let events = [
-        Payload::ItemOpened {
-            item: assistant_message("answer", 1, ""),
-        },
-        Payload::ItemFinished {
-            item: assistant_message("answer", 1, "original"),
-        },
-    ]
-    .into_iter()
-    .map(|payload| event(store, payload))
-    .collect();
-    save_commands(store, key, events).await;
-    let position = store
-        .capture_position(key)
-        .await
-        .expect("capture")
-        .expect("session");
-    let run = store.ids().mint_text(AT_MS);
-    let events = [
-        Payload::ItemCorrected {
-            item: assistant_message("answer", 1, "revised"),
-        },
-        Payload::ItemOpened {
-            item: assistant_message("partial", 7, ""),
-        },
-        Payload::ItemInterrupted {
-            item: assistant_message("partial", 7, "interrupted"),
-        },
-        Payload::ItemOpened {
-            item: assistant_message("writing", 42, ""),
-        },
-        Payload::TitleChanged {
-            title: "Unpublished title".into(),
-        },
-        Payload::ApprovalWaitOpened {
-            private_ref: "closed".into(),
-            turn_id: None,
-            item_id: None,
-        },
-        Payload::ApprovalWaitClosed {
-            private_ref: "closed".into(),
-            turn_id: None,
-            item_id: None,
-            local_state: WaitCloseState::Closed,
-        },
-        Payload::ApprovalWaitOpened {
-            private_ref: "pending".into(),
-            turn_id: None,
-            item_id: Some("writing".parse().expect("item")),
-        },
-    ]
-    .into_iter()
-    .map(|payload| {
-        let mut saved = event(store, payload);
-        if matches!(saved.payload, Payload::ApprovalWaitOpened { .. }) {
-            saved.context.router_run_id = Some(run.clone());
-        }
-        saved
-    })
-    .collect();
-    save_commands(store, key, events).await;
-    let draft = DraftRowInput {
-        session_key: key.clone(),
-        history_id: position.history_id,
-        item_id: "writing".parse().expect("item"),
-        part: DraftPart::Text,
-        attempt: 1,
-        revision: 1,
-        extends_revision: 0,
-        layout: DraftLayout::Replace,
-        text: "still writing".into(),
-        captured_at_ms: AT_MS,
-    };
-    let outcome = store
-        .commit_group(&[SessionLogGroupMember::Draft(draft)], AT_MS)
-        .await
-        .expect("draft");
-    assert!(matches!(
-        outcome.as_slice(),
-        [SessionLogMemberOutcome::DraftSaved(_)]
-    ));
-    position.cut
-}
-
-async fn save_prompt_history(store: &mut SessionLogStore, key: &SessionLogKey) -> [String; 5] {
-    let ids = std::array::from_fn(|_| store.ids().mint_text(AT_MS));
-    let [finished, released, pulled, paused, queued] = &ids;
-    let mut events = vec![
-        command_event(store, finished, queued_command(1)),
-        command_event(
-            store,
-            finished,
-            CommandEvent::Claimed {
-                turn_id: None,
-                admission_id: "admitted".into(),
-            },
-        ),
-        command_event(
-            store,
-            finished,
-            CommandEvent::Placed {
-                turn_id: "turn-1".parse().expect("turn"),
-                item_id: "sent".parse().expect("item"),
-            },
-        ),
-        event(
-            store,
-            Payload::ItemFinished {
-                item: user_message("sent", 1, "prompt 1"),
-            },
-        ),
-        command_event(store, finished, CommandEvent::SeenAtAgent),
-        command_event(
-            store,
-            finished,
-            CommandEvent::Ended {
-                outcome: CommandEndOutcome::Done,
-            },
-        ),
-        command_event(store, released, queued_command(2)),
-        command_event(store, pulled, queued_command(3)),
-        command_event(store, paused, queued_command(4)),
-        command_event(
-            store,
-            "",
-            CommandEvent::QueuePaused {
-                reason: QueuePauseReason::UserInterrupt,
-            },
-        ),
-    ];
-    for (target, change) in [
-        (released, WaitingEntryChange::Released),
-        (pulled, WaitingEntryChange::PulledBack),
-    ] {
-        events.push(command_event(
-            store,
-            target,
-            CommandEvent::EntryChanged {
-                target_request_id: target.parse().expect("request"),
-                change,
-            },
-        ));
-    }
-    events.push(command_event(store, queued, queued_command(5)));
-    save_commands(store, key, events).await;
-    ids
 }
 
 #[derive(Debug, PartialEq)]
@@ -282,39 +137,6 @@ struct FilledLog {
 }
 
 impl FilledLog {
-    async fn fill(store: &mut SessionLogStore) -> Self {
-        let writing = add_session(store, "writing").await;
-        let commands = add_session(store, "commands").await;
-        let old = event(
-            store,
-            Payload::ItemFinished {
-                item: user_message("old", 1, "prior history"),
-            },
-        );
-        save_commands(store, &commands, vec![old]).await;
-        let prior = store
-            .head(&commands)
-            .await
-            .expect("head")
-            .expect("log")
-            .history_id;
-        store
-            .replace_history(&commands, false, AT_MS)
-            .await
-            .expect("replace");
-        let older = save_items_and_waits(store, &writing).await;
-        let requests = save_prompt_history(store, &commands).await;
-        let moved = moved_item::seed_release_history(store).await;
-        Self {
-            writing,
-            commands,
-            moved,
-            prior,
-            older,
-            requests,
-        }
-    }
-
     async fn read(&self, store: &mut SessionLogStore) -> LogReads {
         let writing = read_session(store, &self.writing).await;
         let commands = read_session(store, &self.commands).await;
@@ -381,13 +203,13 @@ impl FilledLog {
 }
 
 #[tokio::test]
-async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgrade() {
+async fn a_store_filled_under_0_1_256_migrations_keeps_every_row_after_the_upgrade() {
     let folder = tempfile::tempdir().expect("log directory");
     let path = folder.path().join(SESSION_LOG_FILE_NAME);
     let release = Migrator::with_migrations(
         super::MIGRATOR
             .iter()
-            .filter(|migration| migration.version <= 20261210000000)
+            .filter(|migration| RELEASE_VERSIONS.contains(&migration.version))
             .cloned()
             .collect(),
     );
@@ -395,12 +217,34 @@ async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgra
         release.iter().map(|m| m.version).collect::<Vec<_>>(),
         RELEASE_VERSIONS
     );
-    let mut store = SessionLogStore::open_with_migrator(&path, &release)
-        .await
-        .expect("release schema");
-    let fixture = FilledLog::fill(&mut store).await;
-    check_schema(&mut store, &release, &[]).await;
-    let before = fixture.read(&mut store).await;
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("fixture database");
+    release.run(&mut db).await.expect("release migrations");
+    let fixture = release_rows::fill(&mut db).await;
+    check_schema(
+        &mut db,
+        &release,
+        &["idx_session_titles_unpublished", "session_events_by_item"],
+    )
+    .await;
+    let original = release_rows::snapshot(&mut db).await;
+    db.close().await.expect("close release");
+    let indexes = [
+        "completed_archive",
+        "idx_session_titles_unpublished",
+        "session_events_by_item",
+        "session_receipts_by_state",
+    ];
+    let mut upgraded = SessionLogStore::open(&path).await.expect("upgrade");
+    let db = upgraded.connection.get().await.expect("upgraded database");
+    check_schema(db, &super::MIGRATOR, &indexes).await;
+    assert_eq!(release_rows::snapshot(db).await, original);
+    let before = fixture.read(&mut upgraded).await;
     assert!(before.prior_standing.replaced);
     assert_eq!(before.prior_events.len(), 1);
     assert_eq!(before.prior_items.len(), 1);
@@ -414,7 +258,7 @@ async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgra
         before.moved.items[0].item,
         assistant_message("named", 12, "second")
     );
-    // In 0.1.254 the row determines the cursor place. Each body retains its event's order.
+    // The carried-forward row determines the cursor place. Each body retains its event's order.
     assert_eq!(
         before.moved_pages,
         [
@@ -493,16 +337,15 @@ async fn a_store_filled_under_0_1_254_migrations_keeps_every_row_after_the_upgra
             CommandReceiptState::Queued,
         ]
     );
-    store.close().await.expect("close release log");
-
-    let indexes = ["idx_session_titles_unpublished", "session_events_by_item"];
-    let mut upgraded = SessionLogStore::open(&path).await.expect("upgrade");
-    check_schema(&mut upgraded, &super::MIGRATOR, &indexes).await;
-    assert_eq!(fixture.read(&mut upgraded).await, before);
     upgraded.close().await.expect("close upgraded log");
 
     let mut reopened = SessionLogStore::open(&path).await.expect("reopen");
-    check_schema(&mut reopened, &super::MIGRATOR, &indexes).await;
+    check_schema(
+        reopened.connection.get().await.expect("reopened database"),
+        &super::MIGRATOR,
+        &indexes,
+    )
+    .await;
     assert_eq!(fixture.read(&mut reopened).await, before);
 
     let corrected = assistant_message("named", 12, "third");

@@ -40,8 +40,8 @@ pub use read_core::ReadServiceParts;
 pub use read_limits::ReadLimits;
 pub use read_service::SessionReadService;
 pub use read_service_ports::{
-    ApprovalWaitDisclosure, BindingChanges, BindingLease, DirectoryLookup, ReadSessionDirectory,
-    SessionDirectoryEntry,
+    ApprovalWaitDisclosure, BindingChanges, BindingLease, DirectoryLookup, PassingWait,
+    ReadSessionDirectory, SessionDirectoryEntry, WaitingReasonPort,
 };
 #[cfg(feature = "test-support")]
 pub use release_hold::{HeldReleases, ReleaseHold};

@@ -722,6 +722,15 @@ impl SessionOwnerTask {
                 });
             }
         }
+        // A close that saves after the setup read must already see this run.
+        // Other transitions, especially turn ends, still publish after effects.
+        if matches!(
+            snapshot.lifecycle,
+            provider_session_machines::session_lifecycle_machine::SessionLifecycle::Loading { .. }
+        ) && self.snapshots.borrow().lifecycle != snapshot.lifecycle
+        {
+            self.snapshots.send_replace(snapshot.clone());
+        }
         for effect in outbox.effects {
             let event = match effect {
                 OwnerEffect::Arm { deadline, budget } => {

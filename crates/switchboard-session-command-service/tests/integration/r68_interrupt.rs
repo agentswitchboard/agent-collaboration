@@ -167,7 +167,7 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
             &sender,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )
@@ -200,7 +200,7 @@ async fn open_stage(
             sender,
             BeginStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id,
                 display_alias: None,
                 sender_sequence: None,
@@ -244,7 +244,7 @@ async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId)
             &sender,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset: 0,
                 piece: body.to_owned(),
@@ -272,7 +272,7 @@ async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId)
             &sender,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )

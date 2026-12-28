@@ -98,6 +98,34 @@ async fn closed_or_unreadable_sessions_never_reach_a_wake_writer() {
     }
 }
 
+pub(crate) async fn assert_saved_wake(
+    directory: Arc<dyn RecipientSessionDirectory>,
+    session: &str,
+    archived: bool,
+) {
+    let log = Log::default();
+    let port = CompositeWakeDeliveryPort::new(
+        MACHINE.parse().unwrap(),
+        Arc::new(ScriptedProof::None),
+        directory,
+        WakeDeliveryTiers {
+            managed_acp: Some(tier(&log, "acp", ACCEPTED)),
+            codex_app_server: tier(&log, "codex", ACCEPTED),
+            claude_peer: tier(&log, "claude", ACCEPTED),
+        },
+    );
+    let answer = port
+        .deliver_wake(wake_request_for(session, MessageDelivery::Auto))
+        .await;
+    let expected = if archived {
+        WakeHandoverOutcome::Refused(MessageRefusal::SessionClosed)
+    } else {
+        WakeHandoverOutcome::Deferred
+    };
+    assert_eq!(answer, Ok(expected));
+    assert!(asked(&log).is_empty());
+}
+
 fn composite(proof: ScriptedProof, tiers: WakeDeliveryTiers) -> CompositeWakeDeliveryPort {
     CompositeWakeDeliveryPort::new(
         MACHINE.parse().expect("machine"),
@@ -340,25 +368,31 @@ async fn a_supervisor_without_the_session_lets_the_wake_reach_the_open_terminal(
     assert_eq!(writer.writes().len(), 1);
 }
 
+struct FallbackSink(
+    tokio::sync::mpsc::Sender<switchboard_message_custody::fallback_nudge::WaitingFallbackBatch>,
+);
+
+impl switchboard_message_custody::fallback_nudge::FallbackNudgePort for FallbackSink {
+    fn enqueue_waiting(
+        &self,
+        b: switchboard_message_custody::fallback_nudge::WaitingFallbackBatch,
+    ) {
+        self.0.try_send(b).unwrap();
+    }
+    fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {}
+    fn notify_approvals_observed(
+        &self,
+        _: &workspace_ids::SessionRef,
+        _: &[workspace_ids::ApprovalRequestId],
+    ) {
+    }
+}
+
 #[tokio::test]
 async fn rex_hint_requires_current_generation_and_three_nonowners() {
     use switchboard_message_custody::fallback_nudge::{
-        FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
+        WaitingFallbackBatch, WaitingFallbackPayload,
     };
-    struct Sink(tokio::sync::mpsc::Sender<WaitingFallbackBatch>);
-    impl FallbackNudgePort for Sink {
-        fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
-            self.0.try_send(batch).unwrap();
-        }
-        fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {
-        }
-        fn notify_approvals_observed(
-            &self,
-            _: &workspace_ids::SessionRef,
-            _: &[workspace_ids::ApprovalRequestId],
-        ) {
-        }
-    }
     for (generation, claude, expect_hint) in [
         (GENERATION, WakeTierOutcome::NotMine, true),
         (OTHER_MACHINE, WakeTierOutcome::NotMine, false),
@@ -374,7 +408,7 @@ async fn rex_hint_requires_current_generation_and_three_nonowners() {
                 claude_peer: tier(&log, "claude", claude),
             },
         )
-        .with_fallback(Some(Arc::new(Sink(send))));
+        .with_fallback(Some(Arc::new(FallbackSink(send))));
         let request = wake_request(MessageDelivery::Auto, true);
         let expected = WaitingFallbackBatch {
             target: request.target.clone(),
@@ -388,4 +422,176 @@ async fn rex_hint_requires_current_generation_and_three_nonowners() {
         }
         assert_eq!(recv.try_recv().ok(), expect_hint.then_some(expected));
     }
+}
+
+#[tokio::test]
+async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unreadable_claude() {
+    use crate::saved_session_program::SavedProgramLookupError as E;
+    use switchboard_credentials_store::StoredCredentialHarness as H;
+    use switchboard_message_custody::fallback_nudge::{
+        WaitingFallbackBatch, WaitingFallbackPayload,
+    };
+
+    let unreadable_claude = PeerRegistry::unreadable_live();
+    let writer = RecordingPeerWriter::written();
+    for (program, expected_asked, expect_rex) in [
+        (Ok(Some(H::Antigravity)), vec!["acp"], true),
+        (Ok(Some(H::Cursor)), vec!["acp"], true),
+        (Ok(Some(H::Codex)), vec!["acp", "codex"], true),
+        (Ok(Some(H::Claude)), vec!["acp"], false),
+        (Ok(None), vec!["acp", "codex"], false),
+        (Err(E::StoreUnreadable), vec!["acp", "codex"], false),
+        (Err(E::CorruptRow), vec!["acp", "codex"], false),
+    ] {
+        let log = Log::default();
+        let (send, mut recv) = tokio::sync::mpsc::channel(1);
+        let port = composite(
+            ScriptedProof::Issued(GENERATION),
+            WakeDeliveryTiers {
+                managed_acp: Some(tier(&log, "acp", WakeTierOutcome::NotMine)),
+                codex_app_server: tier(&log, "codex", WakeTierOutcome::NotMine),
+                claude_peer: claude_tier(&unreadable_claude, writer.clone()),
+            },
+        )
+        .with_saved_program(Arc::new(move |_| {
+            let answer = program;
+            Box::pin(std::future::ready(answer))
+        }))
+        .with_fallback(Some(Arc::new(FallbackSink(send))));
+
+        let request = wake_request(MessageDelivery::Auto, true);
+        let expected_batch = WaitingFallbackBatch {
+            target: request.target.clone(),
+            payload: WaitingFallbackPayload::Wake {
+                message_ids: vec![request.message_id.clone()],
+            },
+        };
+        assert_eq!(
+            port.deliver_wake(request).await,
+            Ok(WakeHandoverOutcome::Deferred),
+            "program={program:?}"
+        );
+        assert_eq!(asked(&log), expected_asked, "program={program:?}");
+        assert_eq!(
+            recv.try_recv().ok(),
+            expect_rex.then_some(expected_batch),
+            "program={program:?}"
+        );
+    }
+    assert!(writer.writes().is_empty());
+}
+
+#[derive(Default, Clone)]
+struct CapturedWakeLog(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+struct WakeLogFields(String);
+
+impl tracing::field::Visit for WakeLogFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write;
+        let _ = write!(&mut self.0, "{}={value:?} ", field.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedWakeLog {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = WakeLogFields(String::new());
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap()
+            .push((*event.metadata().level(), fields.0));
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_logs_transitions_once()
+ {
+    use crate::saved_session_program::SavedProgramLookupError;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let captured = CapturedWakeLog::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
+
+    // 0 = Ok(None), 1 = StoreUnreadable, 2 = CorruptRow
+    let mode = Arc::new(AtomicU8::new(1));
+    let lookup_mode = |state: Arc<AtomicU8>| -> SavedProgramLookup {
+        Arc::new(move |_: workspace_ids::SessionRef| {
+            let answer = match state.load(Ordering::Acquire) {
+                1 => Err(SavedProgramLookupError::StoreUnreadable),
+                2 => Err(SavedProgramLookupError::CorruptRow),
+                _ => Ok(None),
+            };
+            Box::pin(std::future::ready(answer))
+        })
+    };
+
+    // 1. Store unreadable -> running Codex thread still gets its wake.
+    let codex_log = Log::default();
+    let codex_port = composite(
+        ScriptedProof::Issued(GENERATION),
+        WakeDeliveryTiers {
+            managed_acp: Some(tier(&codex_log, "acp", WakeTierOutcome::NotMine)),
+            codex_app_server: tier(&codex_log, "codex", ACCEPTED),
+            claude_peer: tier(&codex_log, "claude", ACCEPTED),
+        },
+    )
+    .with_saved_program(lookup_mode(mode.clone()));
+    assert!(matches!(
+        codex_port
+            .deliver_wake(wake_request(MessageDelivery::Auto, true))
+            .await,
+        Ok(WakeHandoverOutcome::Accepted { .. })
+    ));
+    assert_eq!(asked(&codex_log), vec!["acp", "codex"]);
+
+    // 2. Store unreadable -> live Claude Code terminal still gets its wake (logs once on
+    //    failure, once on recovery; corrupt row alternating with good rows logs once).
+    let registry = PeerRegistry::writable();
+    let writer = RecordingPeerWriter::written();
+    let claude_log = Log::default();
+    let claude_port = composite(
+        ScriptedProof::Issued(GENERATION),
+        WakeDeliveryTiers {
+            managed_acp: Some(tier(&claude_log, "acp", WakeTierOutcome::NotMine)),
+            codex_app_server: tier(&claude_log, "codex", WakeTierOutcome::NotMine),
+            claude_peer: claude_tier(&registry, writer.clone()),
+        },
+    )
+    .with_saved_program(lookup_mode(mode.clone()));
+
+    let base = captured.0.lock().unwrap().len();
+    for expected_writes in [1usize, 2] {
+        assert_eq!(
+            claude_port
+                .deliver_wake(wake_request(MessageDelivery::Auto, true))
+                .await,
+            Ok(WakeHandoverOutcome::Accepted {
+                accepted_at: manual_clock().utc_now()
+            })
+        );
+        assert_eq!(writer.writes().len(), expected_writes);
+    }
+    for next_mode in [0u8, 0, 2, 0, 2, 0] {
+        mode.store(next_mode, Ordering::Release);
+        assert!(
+            claude_port
+                .deliver_wake(wake_request(MessageDelivery::Auto, true))
+                .await
+                .is_ok()
+        );
+    }
+    let events = captured.0.lock().unwrap().clone();
+    assert_eq!(events.len(), base + 3, "{events:?}");
+    assert_eq!(events[base].0, tracing::Level::WARN);
+    assert!(events[base].1.contains("saved_program_unreadable"));
+    assert_eq!(events[base + 1].0, tracing::Level::INFO);
+    assert_eq!(events[base + 2].0, tracing::Level::WARN);
+    assert!(events[base + 2].1.contains("corrupt_saved_program"));
 }

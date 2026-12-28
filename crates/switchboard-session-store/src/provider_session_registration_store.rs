@@ -14,6 +14,8 @@ use switchboard_session_store_contracts::{
     ReadableProviderRegistration,
 };
 
+#[path = "archived_session.rs"]
+mod archived_session;
 impl ProviderOperationStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lose_next_registration_receipt_for_test(&mut self) {
