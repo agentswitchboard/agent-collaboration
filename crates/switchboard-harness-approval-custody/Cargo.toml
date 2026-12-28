@@ -1,0 +1,23 @@
+[package]
+autotests = false
+name = "switchboard-harness-approval-custody"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-observation = ["switchboard-harness-contracts/test-support"]
+test-support = []
+
+[dependencies]
+switchboard-harness-contracts.workspace = true
+switchboard-harness-shared-mechanics.workspace = true
+session-event-model = { path = "../session-event-model", version = "0.1.40" }
+tokio.workspace = true
+tokio-util.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

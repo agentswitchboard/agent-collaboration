@@ -214,8 +214,8 @@ test("changed schema and a pairing pointed at another existing type fail the pin
     '"responseDefinition": "#/definitions/v2/ModelListResponse"',
     '"responseDefinition": "#/definitions/v2/ModelProviderCapabilitiesReadResponse"',
   );
-  writeFileSync(join(scratch.path, "codex-app-server-0.166.0.experimental.json"), alteredSchema);
-  writeFileSync(join(scratch.path, "codex-app-server-0.166.0.pairing.json"), alteredPairing);
+  writeFileSync(join(scratch.path, "codex-app-server-0.179.0.experimental.json"), alteredSchema);
+  writeFileSync(join(scratch.path, "codex-app-server-0.179.0.pairing.json"), alteredPairing);
 
   assert.throws(() => readPinnedCodexInput(scratch.path, "codexAppServer"), /SHA-256 mismatch/);
   assert.throws(

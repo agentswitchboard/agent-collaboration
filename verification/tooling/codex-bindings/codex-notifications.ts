@@ -4,6 +4,10 @@ import type { RustBindingItem } from "./codex-rust-binding.ts";
 import { definitionName, definitionRef } from "./codex-schema.ts";
 
 export const selectedNotifications = [
+  "serverRequest/resolved",
+  "thread/tokenUsage/updated",
+  "turn/plan/updated",
+  "item/commandExecution/outputDelta",
   "turn/started",
   "turn/completed",
   "item/started",

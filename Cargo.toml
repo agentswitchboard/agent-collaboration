@@ -37,6 +37,7 @@ members = [
     "crates/switchboard-approval-custody",
     "crates/switchboard-run-gate",
     "crates/switchboard-message-system",
+    "crates/switchboard-harness-approval-custody",
     "crates/switchboard-harness-baseline",
     "crates/switchboard-harness-contracts",
     "crates/switchboard-harness-controller",
@@ -74,6 +75,7 @@ members = [
     "crates/fleet-identity-protocol",
     "crates/session-event-model",
     "crates/vendor-protocol",
+    "crates/codex-app-server-harness",
     "crates/acp-client-runtime",
     "crates/acp-provider-adapters",
     "crates/agent-automation",
@@ -164,6 +166,7 @@ switchboard-approval-custody = { path = "crates/switchboard-approval-custody", v
 switchboard-run-gate = { path = "crates/switchboard-run-gate", version = "0.1.158" }
 switchboard-approval-ports = { path = "crates/switchboard-approval-ports", version = "0.1.158" }
 switchboard-message-system = { path = "crates/switchboard-message-system", version = "0.1.158" }
+switchboard-harness-approval-custody = { path = "crates/switchboard-harness-approval-custody", version = "0.1.273" }
 switchboard-harness-shared-mechanics = { path = "crates/switchboard-harness-shared-mechanics", version = "0.1.158" }
 switchboard-harness-setup = { path = "crates/switchboard-harness-setup", version = "0.1.273" }
 switchboard-harness-baseline = { path = "crates/switchboard-harness-baseline", version = "0.1.273" }

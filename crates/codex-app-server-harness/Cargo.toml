@@ -1,0 +1,42 @@
+[package]
+autotests = false
+name = "codex-app-server-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+approval-request-protocol.workspace = true
+switchboard-approval-ports.workspace = true
+switchboard-harness-approval-custody.workspace = true
+switchboard-harness-contracts.workspace = true
+switchboard-harness-shared-mechanics.workspace = true
+provider-session-machines.workspace = true
+state-machine-core.workspace = true
+session-event-model = { path = "../session-event-model", version = "0.1.40" }
+switchboard-session-payloads.workspace = true
+vendor-protocol.workspace = true
+router-clock.workspace = true
+workspace-ids.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+router-clock = { workspace = true, features = ["test-support"] }
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+turmoil = { version = "=0.7.2", features = ["unstable-barriers"] }
+tempfile = "3.27.0"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

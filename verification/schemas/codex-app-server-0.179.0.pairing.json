@@ -1,7 +1,7 @@
 {
   "source": {
     "repository": "https://github.com/openai/codex",
-    "tag": "rust-v0.166.0",
+    "tag": "rust-v0.179.0",
     "path": "codex-rs/app-server-protocol/src/protocol/common.rs"
   },
   "clientRequests": [
@@ -414,6 +414,18 @@
       }
     },
     {
+      "method": "thread/environment/attach",
+      "variant": "ThreadEnvironmentAttach",
+      "experimental": true,
+      "paramsType": "v2::ThreadEnvironmentAttachParams",
+      "responseType": "v2::ThreadEnvironmentAttachResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadEnvironmentAttachParams",
+        "responseDefinition": "#/definitions/v2/ThreadEnvironmentAttachResponse"
+      }
+    },
+    {
       "method": "thread/settings/update",
       "variant": "ThreadSettingsUpdate",
       "experimental": true,
@@ -738,6 +750,42 @@
       }
     },
     {
+      "method": "thread/search/stream",
+      "variant": "ThreadSearchStream",
+      "experimental": true,
+      "paramsType": "v2::ThreadSearchParams",
+      "responseType": "v2::ThreadSearchResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadSearchParams",
+        "responseDefinition": "#/definitions/v2/ThreadSearchResponse"
+      }
+    },
+    {
+      "method": "thread/search/cancel",
+      "variant": "ThreadSearchCancel",
+      "experimental": true,
+      "paramsType": "v2::ThreadSearchCancelParams",
+      "responseType": "v2::ThreadSearchCancelResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadSearchCancelParams",
+        "responseDefinition": "#/definitions/v2/ThreadSearchCancelResponse"
+      }
+    },
+    {
+      "method": "thread/search/stream/cancel",
+      "variant": "ThreadSearchStreamCancel",
+      "experimental": true,
+      "paramsType": "v2::ThreadSearchCancelParams",
+      "responseType": "v2::ThreadSearchCancelResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadSearchCancelParams",
+        "responseDefinition": "#/definitions/v2/ThreadSearchCancelResponse"
+      }
+    },
+    {
       "method": "thread/searchOccurrences",
       "variant": "ThreadSearchOccurrences",
       "experimental": true,
@@ -798,6 +846,18 @@
       }
     },
     {
+      "method": "thread/metadata/list",
+      "variant": "ThreadMetadataList",
+      "experimental": true,
+      "paramsType": "v2::ThreadMetadataListParams",
+      "responseType": "v2::ThreadMetadataListResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadMetadataListParams",
+        "responseDefinition": "#/definitions/v2/ThreadMetadataListResponse"
+      }
+    },
+    {
       "method": "thread/items/list",
       "variant": "ThreadItemsList",
       "experimental": false,
@@ -822,6 +882,30 @@
       }
     },
     {
+      "method": "thread/images/read",
+      "variant": "ThreadImageRead",
+      "experimental": true,
+      "paramsType": "v2::ThreadImageReadParams",
+      "responseType": "v2::ThreadImageReadResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadImageReadParams",
+        "responseDefinition": "#/definitions/v2/ThreadImageReadResponse"
+      }
+    },
+    {
+      "method": "thread/guardianReview",
+      "variant": "ThreadGuardianReview",
+      "experimental": true,
+      "paramsType": "v2::ThreadGuardianReviewParams",
+      "responseType": "v2::ThreadGuardianReviewResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadGuardianReviewParams",
+        "responseDefinition": "#/definitions/v2/ThreadGuardianReviewResponse"
+      }
+    },
+    {
       "method": "thread/inject_items",
       "variant": "ThreadInjectItems",
       "experimental": false,
@@ -831,6 +915,18 @@
         "kind": "exported",
         "paramsDefinition": "#/definitions/v2/ThreadInjectItemsParams",
         "responseDefinition": "#/definitions/v2/ThreadInjectItemsResponse"
+      }
+    },
+    {
+      "method": "thread/prepareApprovedPlan",
+      "variant": "ThreadPrepareApprovedPlan",
+      "experimental": true,
+      "paramsType": "v2::ThreadPrepareApprovedPlanParams",
+      "responseType": "v2::ThreadPrepareApprovedPlanResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadPrepareApprovedPlanParams",
+        "responseDefinition": "#/definitions/v2/ThreadPrepareApprovedPlanResponse"
       }
     },
     {
@@ -1110,6 +1206,18 @@
       }
     },
     {
+      "method": "fs/createUniqueDirectory",
+      "variant": "FsCreateUniqueDirectory",
+      "experimental": true,
+      "paramsType": "v2::FsCreateUniqueDirectoryParams",
+      "responseType": "v2::FsCreateUniqueDirectoryResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/FsCreateUniqueDirectoryParams",
+        "responseDefinition": "#/definitions/v2/FsCreateUniqueDirectoryResponse"
+      }
+    },
+    {
       "method": "fs/getMetadata",
       "variant": "FsGetMetadata",
       "experimental": false,
@@ -1338,6 +1446,18 @@
       }
     },
     {
+      "method": "thread/realtime/list",
+      "variant": "ThreadRealtimeList",
+      "experimental": true,
+      "paramsType": "v2::ThreadRealtimeListParams",
+      "responseType": "v2::ThreadRealtimeListResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ThreadRealtimeListParams",
+        "responseDefinition": "#/definitions/v2/ThreadRealtimeListResponse"
+      }
+    },
+    {
       "method": "thread/realtime/listVoices",
       "variant": "ThreadRealtimeListVoices",
       "experimental": true,
@@ -1377,11 +1497,11 @@
       "method": "account/gatewayOAuth/read",
       "variant": "GatewayOAuthRead",
       "experimental": false,
-      "paramsType": "Option<()>",
+      "paramsType": "v2::NullableGatewayOAuthReadParams",
       "responseType": "v2::GatewayOAuthReadResponse",
       "bundle": {
         "kind": "exported",
-        "paramsDefinition": null,
+        "paramsDefinition": "#/definitions/v2/NullableGatewayOAuthReadParams",
         "responseDefinition": "#/definitions/v2/GatewayOAuthReadResponse"
       }
     },
@@ -1389,11 +1509,11 @@
       "method": "account/gatewayOAuth/login",
       "variant": "GatewayOAuthLogin",
       "experimental": false,
-      "paramsType": "Option<()>",
+      "paramsType": "v2::NullableGatewayOAuthLoginParams",
       "responseType": "v2::GatewayOAuthLoginResponse",
       "bundle": {
         "kind": "exported",
-        "paramsDefinition": null,
+        "paramsDefinition": "#/definitions/v2/NullableGatewayOAuthLoginParams",
         "responseDefinition": "#/definitions/v2/GatewayOAuthLoginResponse"
       }
     },
@@ -1407,6 +1527,42 @@
         "kind": "exported",
         "paramsDefinition": null,
         "responseDefinition": "#/definitions/v2/GatewayOAuthCancelResponse"
+      }
+    },
+    {
+      "method": "modelProvider/list",
+      "variant": "ModelProviderList",
+      "experimental": false,
+      "paramsType": "v2::ModelProviderListParams",
+      "responseType": "v2::ModelProviderListResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ModelProviderListParams",
+        "responseDefinition": "#/definitions/v2/ModelProviderListResponse"
+      }
+    },
+    {
+      "method": "modelProvider/config/write",
+      "variant": "ModelProviderConfigWrite",
+      "experimental": false,
+      "paramsType": "v2::ModelProviderConfigWriteParams",
+      "responseType": "v2::ModelProviderConfigWriteResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ModelProviderConfigWriteParams",
+        "responseDefinition": "#/definitions/v2/ModelProviderConfigWriteResponse"
+      }
+    },
+    {
+      "method": "modelProvider/default/set",
+      "variant": "ModelProviderDefaultSet",
+      "experimental": false,
+      "paramsType": "v2::ModelProviderDefaultSetParams",
+      "responseType": "v2::ConfigWriteResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/ModelProviderDefaultSetParams",
+        "responseDefinition": "#/definitions/v2/ConfigWriteResponse"
       }
     },
     {
@@ -1782,6 +1938,18 @@
       }
     },
     {
+      "method": "accountSession/add",
+      "variant": "AccountSessionsAdd",
+      "experimental": true,
+      "paramsType": "v2::AccountSessionsAddParams",
+      "responseType": "v2::AccountSessionsAddResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/AccountSessionsAddParams",
+        "responseDefinition": "#/definitions/v2/AccountSessionsAddResponse"
+      }
+    },
+    {
       "method": "accountSession/list",
       "variant": "AccountSessionsList",
       "experimental": true,
@@ -1818,6 +1986,18 @@
       }
     },
     {
+      "method": "account/securitySetup/read",
+      "variant": "GetAccountSecuritySetup",
+      "experimental": false,
+      "paramsType": "Option<()>",
+      "responseType": "v2::GetAccountSecuritySetupResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": null,
+        "responseDefinition": "#/definitions/v2/GetAccountSecuritySetupResponse"
+      }
+    },
+    {
       "method": "account/rateLimits/read",
       "variant": "GetAccountRateLimits",
       "experimental": false,
@@ -1851,6 +2031,30 @@
         "kind": "exported",
         "paramsDefinition": "#/definitions/v2/NullableGetAccountTokenUsageParams",
         "responseDefinition": "#/definitions/v2/GetAccountTokenUsageResponse"
+      }
+    },
+    {
+      "method": "account/voiceSettings/read",
+      "variant": "AccountVoiceSettingsRead",
+      "experimental": true,
+      "paramsType": "v2::NullableAccountVoiceSettingsReadParams",
+      "responseType": "v2::AccountVoiceSettingsReadResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/NullableAccountVoiceSettingsReadParams",
+        "responseDefinition": "#/definitions/v2/AccountVoiceSettingsReadResponse"
+      }
+    },
+    {
+      "method": "account/voiceSettings/write",
+      "variant": "AccountVoiceSettingsWrite",
+      "experimental": true,
+      "paramsType": "v2::AccountVoiceSettingsWriteParams",
+      "responseType": "v2::AccountVoiceSettingsWriteResponse",
+      "bundle": {
+        "kind": "exported",
+        "paramsDefinition": "#/definitions/v2/AccountVoiceSettingsWriteParams",
+        "responseDefinition": "#/definitions/v2/AccountVoiceSettingsWriteResponse"
       }
     },
     {
@@ -2250,7 +2454,7 @@
       "variant": "DynamicToolCall",
       "experimental": false,
       "paramsType": "v2::DynamicToolCallParams",
-      "responseType": "v2::DynamicToolCallResponse",
+      "responseType": "v2::DynamicToolCallResult",
       "bundle": {
         "kind": "exported",
         "paramsDefinition": "#/definitions/DynamicToolCallParams",
@@ -2279,18 +2483,6 @@
         "kind": "exported",
         "paramsDefinition": "#/definitions/AttestationGenerateParams",
         "responseDefinition": "#/definitions/AttestationGenerateResponse"
-      }
-    },
-    {
-      "method": "currentTime/read",
-      "variant": "CurrentTimeRead",
-      "experimental": true,
-      "paramsType": "v2::CurrentTimeReadParams",
-      "responseType": "v2::CurrentTimeReadResponse",
-      "bundle": {
-        "kind": "exported",
-        "paramsDefinition": "#/definitions/CurrentTimeReadParams",
-        "responseDefinition": "#/definitions/CurrentTimeReadResponse"
       }
     },
     {

@@ -1,5 +1,8 @@
 //! Turn Cursor's blocking ask_question extension into a canonical Question.
 
+use crate::approval_turn_cancellation::{
+    AcpApprovalConnection, AcpPeerCancellation, AcpResponseTracking,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
@@ -442,7 +445,11 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
         self.approval_bindings
             .spawn_callback(&connection, async move {
                 let response = context
-                    .decide_question(port.as_ref(), canonical, request_cancellation)
+                    .decide_question(
+                        port.as_ref(),
+                        canonical,
+                        std::sync::Arc::new(AcpPeerCancellation(request_cancellation)),
+                    )
                     .await;
                 let response = cursor_answer(response, &field_order);
                 let declined = cursor_answer(QuestionResponse::Cancelled, &field_order);

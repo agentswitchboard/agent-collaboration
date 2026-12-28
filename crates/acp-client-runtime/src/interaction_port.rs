@@ -1,16 +1,21 @@
 //! The ACP client asks Host policy to route and settle provider interactions.
 
+use crate::RefusedPermissionOption;
+use session_event_model::ApprovalSubject;
+pub use session_event_model::{
+    CanonicalRequestPayloads, HarnessRequestPayloads as AcpRequestPayloads,
+};
 #[cfg(any(test, feature = "test-support"))]
 use std::hash::Hash;
-use std::{future::Future, pin::Pin, sync::Arc};
-use switchboard_harness_contracts::{
-    RequestCancellationSignal, RequestFuture, RequestPolicy, RequestPolicyPayloads,
+use std::{future::Future, pin::Pin};
+use switchboard_harness_contracts::RequestPolicy;
+#[cfg(any(test, feature = "test-support"))]
+use {
+    session_event_model::{ApprovalRequest, QuestionRequest, QuestionResponse},
+    std::sync::Arc,
+    switchboard_harness_contracts::RequestCancellationSignal,
+    tokio_util::sync::CancellationToken,
 };
-use tokio_util::sync::CancellationToken;
-
-use crate::RefusedPermissionOption;
-use session_event_model::managed_interaction_refusal::ManagedInteractionRefusal;
-use session_event_model::{ApprovalRequest, ApprovalSubject, QuestionRequest, QuestionResponse};
 
 pub type InteractionFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(any(test, feature = "test-support"))]
@@ -18,52 +23,8 @@ pub type FixtureCancellation = Arc<dyn RequestCancellationSignal>;
 
 pub use switchboard_harness_contracts::ApprovalPortOutcome;
 
-pub(crate) fn observe_cancellation(
-    signal: CancellationToken,
-) -> Arc<dyn RequestCancellationSignal> {
-    struct TokenObservation(CancellationToken);
-
-    impl RequestCancellationSignal for TokenObservation {
-        fn is_cancelled(&self) -> bool {
-            self.0.is_cancelled()
-        }
-
-        fn cancelled(&self) -> RequestFuture<'_, ()> {
-            Box::pin(self.0.cancelled())
-        }
-    }
-
-    Arc::new(TokenObservation(signal))
-}
-
-pub type CanonicalRequestPayloads<Context, OperationId> = (
-    Context,
-    OperationId,
-    ApprovalRequest,
-    QuestionRequest,
-    QuestionResponse,
-    ManagedInteractionRefusal,
-);
-
-pub trait AcpRequestPayloads:
-    RequestPolicyPayloads<
-        ApprovalRequest = ApprovalRequest,
-        QuestionRequest = QuestionRequest,
-        QuestionResponse = QuestionResponse,
-        ManagedRefusal = ManagedInteractionRefusal,
-    > + 'static
-{
-}
-
-impl<Payloads> AcpRequestPayloads for Payloads where
-    Payloads: RequestPolicyPayloads<
-            ApprovalRequest = ApprovalRequest,
-            QuestionRequest = QuestionRequest,
-            QuestionResponse = QuestionResponse,
-            ManagedRefusal = ManagedInteractionRefusal,
-        > + 'static
-{
-}
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use switchboard_harness_approval_custody::observe_cancellation;
 
 pub(crate) type AcpRequestPolicy<Payloads> = dyn RequestPolicy<Payloads>;
 

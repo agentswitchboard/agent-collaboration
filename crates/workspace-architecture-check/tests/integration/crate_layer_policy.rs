@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 84] = [
+const LAYER_POLICY: [(&str, &[&str]); 86] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
@@ -433,6 +433,23 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
     ("collaboration-contracts", &[]),
     ("vendor-protocol", &[]),
     (
+        "codex-app-server-harness",
+        &[
+            "approval-request-protocol",
+            "switchboard-approval-ports",
+            "switchboard-harness-approval-custody",
+            "switchboard-harness-contracts",
+            "switchboard-harness-shared-mechanics",
+            "provider-session-machines",
+            "state-machine-core",
+            "session-event-model",
+            "switchboard-session-payloads",
+            "vendor-protocol",
+            "router-clock",
+            "workspace-ids",
+        ],
+    ),
+    (
         "acp-provider-adapters",
         &[
             "acp-client-runtime",
@@ -441,8 +458,19 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
         ],
     ),
     (
+        "switchboard-harness-approval-custody",
+        &[
+            workspace_boundaries::HARNESS_CONTRACTS.0,
+            workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
+            "state-machine-core",
+            "provider-session-machines",
+            "session-event-model",
+        ],
+    ),
+    (
         "acp-client-runtime",
         &[
+            "switchboard-harness-approval-custody",
             "approval-request-protocol",
             "switchboard-approval-ports",
             "workspace-ids",

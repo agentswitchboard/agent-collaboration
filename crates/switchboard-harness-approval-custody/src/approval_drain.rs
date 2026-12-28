@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
-use provider_session_machines::session_owner::PendingTurnResponse;
+use switchboard_harness_contracts::PendingTurnResponse;
 use switchboard_harness_contracts::{ExactTurn, StopRequestsCause};
 use tokio_util::{
     sync::CancellationToken,
@@ -10,21 +10,21 @@ use tokio_util::{
 };
 
 use crate::{
-    AcpRequestPayloads, AcpRequestPolicy,
+    HarnessRequestPayloads, HarnessRequestPolicy,
     approval_response_barrier::{PermissionResponseBarrier, PolicyStop},
 };
 
-pub struct OwnerApprovalDrain<P: AcpRequestPayloads> {
+pub struct OwnerApprovalDrain<P: HarnessRequestPayloads> {
     pub(crate) turn: ExactTurn,
     pub(crate) cancelling: CancellationToken,
     pub(crate) approval: Arc<P::Context>,
-    pub(crate) request_policy: Arc<AcpRequestPolicy<P>>,
+    pub(crate) request_policy: Arc<HarnessRequestPolicy<P>>,
     pub(crate) responses: Arc<PermissionResponseBarrier>,
     pub(crate) stop: Arc<PolicyStop>,
     pub(crate) tasks: TaskTracker,
 }
 
-impl<P: AcpRequestPayloads> OwnerApprovalDrain<P> {
+impl<P: HarnessRequestPayloads> OwnerApprovalDrain<P> {
     pub(crate) fn mark_cancelling(&self) {
         self.cancelling.cancel();
     }

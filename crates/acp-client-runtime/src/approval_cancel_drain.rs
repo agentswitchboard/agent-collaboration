@@ -4,18 +4,18 @@
 use std::sync::Arc;
 #[cfg(test)]
 use switchboard_harness_contracts::{CancelDrainReport, CancelReservationRefusal};
-use switchboard_harness_shared_mechanics::cancel_wait::{CancelWaitBegin, CancelWaitTable};
 
 use provider_session_machines::session_owner::{DispatchAuthorization, DispatchResult};
-use switchboard_harness_contracts::{
-    CancelDrainStart, CancelDrainWait, ReplyAdmission, RunRetirement, WorkReply,
-};
+#[cfg(test)]
+use switchboard_harness_contracts::CancelDrainWait;
+#[cfg(test)]
+use switchboard_harness_contracts::{CancelDrainStart, ReplyAdmission, WorkReply};
+#[cfg(test)]
 use tokio_util::task::TaskTracker;
 
-use crate::{
-    AcpRequestPayloads, approval_drain::OwnerApprovalDrain,
-    approval_turn_cancellation::OwnerApprovalBindings, owner_wire::OwnerAcpWire,
-};
+#[cfg(test)]
+use crate::OwnerApprovalBindings;
+use crate::{approval_bridge::ConnectionApprovalScope, owner_wire::OwnerAcpWire};
 #[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
@@ -23,93 +23,29 @@ use tokio_util::sync::CancellationToken;
 #[path = "approval_turn_cancellation_test.rs"]
 mod tests;
 
-pub(crate) struct OwnerCancelDrainExecutor<P: AcpRequestPayloads> {
-    approvals: OwnerApprovalBindings<P>,
-    waits: CancelWaitTable<OwnerApprovalDrain<P>>,
-}
+pub(crate) type OwnerCancelDrainExecutor<P> =
+    switchboard_harness_approval_custody::OwnerCancelDrainExecutor<P, ConnectionApprovalScope>;
 
-enum CancelDrainExit {
-    Finished,
-    Relinquished,
-}
-
-impl<P: AcpRequestPayloads> OwnerCancelDrainExecutor<P> {
-    pub fn new(approvals: OwnerApprovalBindings<P>) -> Self {
-        Self {
-            approvals,
-            waits: CancelWaitTable::new(),
-        }
+pub(crate) fn send_after_drain(
+    wire: &OwnerAcpWire,
+    session: String,
+    authorization: DispatchAuthorization,
+    drain: switchboard_harness_contracts::CancelDrainReport,
+) -> DispatchResult {
+    if wire.offer_cancel(authorization.clone(), session).is_err() {
+        return DispatchResult::DefinitelyUnsent(authorization);
     }
-
-    pub(crate) fn begin_work(
-        &mut self,
-        session: &str,
-        authorization: DispatchAuthorization,
-        reserve_reply: &mut dyn FnMut() -> ReplyAdmission<WorkReply>,
-        tasks: &TaskTracker,
-        retired: RunRetirement,
-    ) -> CancelDrainStart {
-        let Some(drain) = self.approvals.begin_cancel(session, &authorization) else {
-            return CancelDrainStart::AlreadyDrained;
-        };
-        let (completion, drain) =
-            match self
-                .waits
-                .begin(authorization.clone(), drain, reserve_reply)
-            {
-                CancelWaitBegin::Refused(refusal) => return CancelDrainStart::Refused(refusal),
-                CancelWaitBegin::Waiting { completion, drain } => (completion, drain),
-            };
-        tasks.spawn(async move {
-            let exit = tokio::select! {
-                biased;
-                () = drain.settle_pending_approvals() => CancelDrainExit::Finished,
-                () = retired => CancelDrainExit::Relinquished,
-            };
-            match exit {
-                CancelDrainExit::Finished => completion.send(WorkReply::Dispatch(
-                    DispatchResult::CancelDrainFinished(authorization),
-                )),
-                CancelDrainExit::Relinquished => drop(completion),
-            }
-        });
-        CancelDrainStart::Waiting
-    }
-
-    pub fn take(
-        &mut self,
-        wire: &OwnerAcpWire,
-        session: String,
-        authorization: DispatchAuthorization,
-        expired: bool,
-    ) -> DispatchResult {
-        let wait = if expired {
-            CancelDrainWait::Expired
-        } else {
-            CancelDrainWait::Drained
-        };
-        let drain =
-            self.waits
-                .take_report(&authorization, wait, OwnerApprovalDrain::pending_responses);
-        if wire.offer_cancel(authorization.clone(), session).is_err() {
-            return DispatchResult::DefinitelyUnsent(authorization);
-        }
-        match wire.take(&authorization) {
-            Ok(
-                DispatchResult::Taken(authorization) | DispatchResult::AlreadyTaken(authorization),
-            ) => DispatchResult::CancelTaken {
+    match wire.take(&authorization) {
+        Ok(DispatchResult::Taken(authorization) | DispatchResult::AlreadyTaken(authorization)) => {
+            DispatchResult::CancelTaken {
                 authorization,
                 drain,
-            },
-            Ok(other) => other,
-            Err(_) => {
-                let _rejected = wire.revoke(&authorization);
-                DispatchResult::DefinitelyUnsent(authorization)
             }
         }
-    }
-
-    pub fn discard(&mut self, authorization: &DispatchAuthorization) {
-        let _removed = self.waits.discard(authorization);
+        Ok(other) => other,
+        Err(_) => {
+            let _rejected = wire.revoke(&authorization);
+            DispatchResult::DefinitelyUnsent(authorization)
+        }
     }
 }

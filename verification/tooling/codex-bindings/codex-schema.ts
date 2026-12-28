@@ -154,6 +154,11 @@ export function definitionName(pointer: string): string {
 }
 
 function parseValue(schema: unknown, path: string): ValueShape {
+  if (
+    z.strictObject({ type: z.literal("number"), format: z.literal("double") }).safeParse(schema)
+      .success
+  )
+    return { kind: "opaque" };
   if (schema === true || emptySchema.safeParse(schema).success) return { kind: "opaque" };
   const reference = referenceSchema.safeParse(schema);
   if (reference.success) return { kind: "reference", pointer: reference.data.$ref };
@@ -200,6 +205,19 @@ function parseField(props: {
   if (!metadata.success)
     throw new Error(`${path}: unsupported field schema ${JSON.stringify(props.schema)}`);
   const { description, default: defaultValue, ...schema } = metadata.data;
+  if (
+    path.endsWith("/SiteReceipt/properties/schedule_suggestion") &&
+    z
+      .strictObject({
+        anyOf: z.tuple([nullableReference, z.strictObject({ type: z.literal("null") })]),
+      })
+      .safeParse(schema).success
+  ) {
+    return parseField({
+      ...props,
+      schema: z.object({ anyOf: z.array(z.unknown()) }).parse(schema).anyOf[0],
+    });
+  }
   const types = nullableTypes.safeParse(schema);
   const reference = nullableReference.safeParse(schema);
   const nullable = types.success || reference.success;
@@ -324,6 +342,14 @@ function parseWrapped(shape: unknown, path: string): Definition | undefined {
       item: parseValue(sequence.data.items, `${path}/anyOf/1/items`),
     };
   }
+  // Some releases describe string tags in separate branches to document each one.
+  const tagGroups = alternatives.filter((branch) => enumBranchSchema.safeParse(branch).success);
+  if (tagGroups.length > 1) {
+    const tags = tagGroups.flatMap((branch) => enumBranchSchema.parse(branch).enum);
+    const objects = alternatives.filter((branch) => !tagGroups.includes(branch));
+    const grouped = [{ type: "string", enum: tags }, ...objects];
+    return parseWrapped(inclusive.success ? { anyOf: grouped } : { oneOf: grouped }, path);
+  }
   const stringTags = enumSchema.safeParse(first);
   if (!stringTags.success) return undefined;
   const tags = stringTags.data.enum;
@@ -362,6 +388,21 @@ function parseWrapped(shape: unknown, path: string): Definition | undefined {
 function parseDefinition(schema: unknown, pointer: string): NamedDefinition {
   const name = definitionName(pointer);
   const { $schema: _dialect, title, description, ...shape } = schemaMetadata.parse(schema);
+  // Nested values interpreted by their owning surface, outside the RPC envelope.
+  // Preserve the raw JSON for untagged or non-"type" unions, including future item kinds.
+  if (
+    [
+      "ThreadListItem",
+      "ThreadItemsListCursor",
+      "RequestId",
+      "AgentMessageDisplay",
+      "ToolSurface",
+      "ComputerUseApp",
+    ].includes(name) &&
+    (Object.hasOwn(shape, "anyOf") || Object.hasOwn(shape, "oneOf"))
+  ) {
+    return { name, description, definition: { kind: "alias", shape: { kind: "opaque" } } };
+  }
   if (title !== undefined && title !== name)
     throw new Error(`${pointer}: unexpected title ${title}`);
 
@@ -404,7 +445,7 @@ function parseDefinition(schema: unknown, pointer: string): NamedDefinition {
   }
   if (openObjectSchema.safeParse(shape).success) {
     // Logout acknowledges success with an object. ThreadExtra instead carries arbitrary entries.
-    if (name === "LogoutAccountResponse") {
+    if (name === "LogoutAccountResponse" || name === "TurnInterruptResponse") {
       return {
         name,
         description,

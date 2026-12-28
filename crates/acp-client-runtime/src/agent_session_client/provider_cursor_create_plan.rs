@@ -1,5 +1,8 @@
 //! Publish a Cursor plan before asking its Approver whether to proceed.
 
+use crate::approval_turn_cancellation::{
+    AcpApprovalConnection, AcpPeerCancellation, AcpResponseTracking,
+};
 use std::sync::Arc;
 
 use agent_client_protocol::{Agent, ConnectionTo, Dispatch, Error, HandleDispatchFrom, Handled};
@@ -265,7 +268,7 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorCreatePl
                     return queued;
                 }
                 let outcome = context
-                    .decide_approval(port.as_ref(), approval, request_cancellation)
+                    .decide_approval(port.as_ref(), approval, std::sync::Arc::new(AcpPeerCancellation(request_cancellation)))
                     .await;
                 let response = cursor_plan_decision(outcome);
                 let declined = cursor_plan_decision(ApprovalPortOutcome::Cancelled);

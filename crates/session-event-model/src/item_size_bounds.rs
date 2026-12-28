@@ -11,7 +11,7 @@ use switchboard_session_payloads::{
     BoundedText, DecimalCount, FileChange, FileChangeKind, FileDiff, FileLocation, RawInput,
 };
 
-pub(crate) use switchboard_session_payloads::text_size_bounds::{
+pub use switchboard_session_payloads::text_size_bounds::{
     MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, bounded_head, bounded_head_and_tail, bounded_tail,
     encoded_text_bytes,
 };
@@ -20,30 +20,30 @@ use switchboard_session_payloads::text_size_bounds::{full_size, head_within, tai
 const KIB: usize = 1024;
 
 /// A title keeps 1 KiB (D47).
-pub(crate) const TITLE_CAP: usize = KIB;
+pub const TITLE_CAP: usize = KIB;
 /// A shell command, as shown, keeps 16 KiB (D47).
-pub(crate) const COMMAND_CAP: usize = 16 * KIB;
+pub const COMMAND_CAP: usize = 16 * KIB;
 /// Each touched file's path, and a shell command's folder, keeps 4 KiB (D47).
-pub(crate) const PATH_CAP: usize = 4 * KIB;
+pub const PATH_CAP: usize = 4 * KIB;
 /// The agent's own name for a tool keeps 1 KiB, as a title does (D47).
-pub(crate) const SHORT_FIELD_CAP: usize = KIB;
+pub const SHORT_FIELD_CAP: usize = KIB;
 /// Everything in an item other than its content: title, command, names, locations (D47).
-pub(crate) const METADATA_BUDGET: usize = 64 * KIB;
+pub const METADATA_BUDGET: usize = 64 * KIB;
 /// What the hub adds when it stamps an item at the largest sizes it allows: a 256-byte
 /// item, turn and group id, two orders and the first-seen time, with their keys.
-pub(crate) const STAMPED_ENVELOPE_HEADROOM: usize = 2 * KIB;
+pub const STAMPED_ENVELOPE_HEADROOM: usize = 2 * KIB;
 /// A finished tool's output keeps its first 48 KiB and last 16 KiB (D22).
-pub(crate) const FINISHED_OUTPUT_HEAD: usize = 48 * KIB;
-pub(crate) const FINISHED_OUTPUT_TAIL: usize = 16 * KIB;
+pub const FINISHED_OUTPUT_HEAD: usize = 48 * KIB;
+pub const FINISHED_OUTPUT_TAIL: usize = 16 * KIB;
 /// A running tool's output keeps its latest 16 KiB (D22).
-pub(crate) const RUNNING_OUTPUT_TAIL: usize = 16 * KIB;
+pub const RUNNING_OUTPUT_TAIL: usize = 16 * KIB;
 /// A tool's raw input is kept whole up to 64 KiB, or only its size (D22).
-pub(crate) const RAW_INPUT_CAP: usize = 64 * KIB;
+pub const RAW_INPUT_CAP: usize = 64 * KIB;
 /// All diffs of one item together keep 192 KiB (D22).
-pub(crate) const DIFF_BUDGET: usize = 192 * KIB;
+pub const DIFF_BUDGET: usize = 192 * KIB;
 /// The changed files' entries other than their kept diff texts (paths, kinds, cut diffs
 /// and separators) keep 64 KiB together. The rest are counted, not listed.
-pub(crate) const CHANGE_LIST_BUDGET: usize = 64 * KIB;
+pub const CHANGE_LIST_BUDGET: usize = 64 * KIB;
 /// The item limit of D22, which the hub's last guard enforces.
 const ITEM_LIMIT: usize = 384 * KIB;
 
@@ -59,7 +59,7 @@ const _: () = assert!(
 );
 
 /// A tool's raw input: absent, whole within its cap, or only its encoded size.
-pub(crate) fn bounded_raw_input(input: Option<&Value>) -> RawInput {
+pub fn bounded_raw_input(input: Option<&Value>) -> RawInput {
     let Some(value) = input else {
         return RawInput::NotReported;
     };
@@ -76,18 +76,18 @@ pub(crate) fn bounded_raw_input(input: Option<&Value>) -> RawInput {
 }
 
 /// One changed file as the agent reported it, before any cut.
-pub(crate) struct ReportedFileChange<'report> {
-    pub(crate) path: Cow<'report, str>,
-    pub(crate) change: FileChangeKind,
-    pub(crate) old: Option<&'report str>,
-    pub(crate) new: &'report str,
+pub struct ReportedFileChange<'report> {
+    pub path: Cow<'report, str>,
+    pub change: FileChangeKind,
+    pub old: Option<&'report str>,
+    pub new: &'report str,
 }
 
 /// The changed files an item lists, in the agent's order, and how many more it reported.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct KeptFileChanges {
-    pub(crate) changes: Vec<FileChange>,
-    pub(crate) omitted: u64,
+pub struct KeptFileChanges {
+    pub changes: Vec<FileChange>,
+    pub omitted: u64,
 }
 
 /// Files keep the agent's order. Each path is cut to its cap. Diffs are kept whole while
@@ -95,7 +95,7 @@ pub(crate) struct KeptFileChanges {
 /// after it keeps only its size (V19). Files are listed while their entries, apart from
 /// their kept diff texts, fit the change list budget together; the first that does not
 /// fit and every one after it is only counted. A file that is not listed is never copied.
-pub(crate) fn bounded_file_changes<'report>(
+pub fn bounded_file_changes<'report>(
     reported: impl IntoIterator<Item = ReportedFileChange<'report>>,
 ) -> KeptFileChanges {
     let mut kept = KeptFileChanges::default();
@@ -150,7 +150,7 @@ pub(crate) fn bounded_file_changes<'report>(
 /// how many follow them ("and N more"). Each path is already cut to its cap.
 /// Keeping a prefix within a larger budget first and then this within a smaller one keeps
 /// the same locations as this alone within the smaller one.
-pub(crate) fn locations_within(
+pub fn locations_within(
     locations: impl IntoIterator<Item = FileLocation>,
     budget: usize,
 ) -> (Vec<FileLocation>, u64) {
@@ -177,7 +177,7 @@ const _: () = assert!(RUNNING_OUTPUT_TAIL <= FINISHED_OUTPUT_TAIL);
 /// finished, exactly as from the whole text, and no more. An output within the finished
 /// cap is kept whole; a longer one keeps its first 48 KiB and last 16 KiB and its size.
 #[derive(Clone, Debug)]
-pub(crate) enum KeptOutput {
+pub enum KeptOutput {
     Whole(String),
     Ends {
         head: String,
@@ -187,7 +187,7 @@ pub(crate) enum KeptOutput {
 }
 
 impl KeptOutput {
-    pub(crate) fn keep(text: &str) -> Self {
+    pub fn keep(text: &str) -> Self {
         if encoded_text_bytes(text) <= FINISHED_OUTPUT_HEAD + FINISHED_OUTPUT_TAIL {
             return Self::Whole(text.to_owned());
         }
@@ -204,7 +204,7 @@ impl KeptOutput {
     }
 
     /// As `bounded_head_and_tail(text, 48 KiB, 16 KiB)` of the whole output.
-    pub(crate) fn finished(&self) -> BoundedText {
+    pub fn finished(&self) -> BoundedText {
         match self {
             Self::Whole(text) => {
                 bounded_head_and_tail(text, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL)
@@ -218,7 +218,7 @@ impl KeptOutput {
     }
 
     /// As `bounded_tail(text, 16 KiB)` of the whole output.
-    pub(crate) fn running(&self) -> BoundedText {
+    pub fn running(&self) -> BoundedText {
         match self {
             Self::Whole(text) => bounded_tail(text, RUNNING_OUTPUT_TAIL),
             Self::Ends {
@@ -231,8 +231,8 @@ impl KeptOutput {
     }
 
     /// The text bytes this keeps.
-    #[cfg(test)]
-    pub(crate) fn kept_bytes(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn kept_bytes(&self) -> usize {
         match self {
             Self::Whole(text) => text.len(),
             Self::Ends { head, tail, .. } => head.len() + tail.len(),
@@ -244,7 +244,7 @@ impl KeptOutput {
 /// fits the first 256 KiB and last 64 KiB together, then its first 256 KiB, a rolling last
 /// 64 KiB and its full size. It never refuses a chunk, however long the message grows.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct MessageTextSoFar {
+pub struct MessageTextSoFar {
     /// The whole text, or once it no longer fits, its first 256 KiB.
     head: String,
     /// Empty until the text no longer fits; then the last 64 KiB of what follows `head`.
@@ -254,7 +254,7 @@ pub(crate) struct MessageTextSoFar {
 }
 
 impl MessageTextSoFar {
-    pub(crate) fn append(&mut self, chunk: &str) {
+    pub fn append(&mut self, chunk: &str) {
         self.full_bytes = self
             .full_bytes
             .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
@@ -279,7 +279,7 @@ impl MessageTextSoFar {
     }
 
     /// As `bounded_head_and_tail(text, 256 KiB, 64 KiB)` of the whole text so far.
-    pub(crate) fn bounded(&self) -> BoundedText {
+    pub fn bounded(&self) -> BoundedText {
         if self.cut {
             kept_cut(
                 [self.head.as_str(), self.tail.as_str()].concat(),

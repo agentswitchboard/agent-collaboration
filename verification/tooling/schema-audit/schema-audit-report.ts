@@ -510,7 +510,7 @@ export function pinnedKinds(
   advertisedTools: readonly string[] = [],
 ): Record<string, readonly PinnedKind[]> {
   const bundle = JSON.parse(
-    readFileSync(join(schemas, "codex-app-server-0.166.0.experimental.json"), "utf8"),
+    readFileSync(join(schemas, "codex-app-server-0.179.0.experimental.json"), "utf8"),
   ) as {
     definitions: Record<string, { oneOf: Array<{ properties: { method: { enum: [string] } } }> }>;
   };

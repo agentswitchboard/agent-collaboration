@@ -1,32 +1,33 @@
-//! Active per-turn approval context shared across ACP request handlers and turn cancellation.
+//! Active per-turn approval context shared across the provider request handlers and turn cancellation.
 
 use std::{future::Future, sync::Arc};
 
 use session_event_model::{ApprovalRequest, QuestionRequest, QuestionResponse};
+use switchboard_harness_contracts::ApprovalPortOutcome;
 use switchboard_harness_contracts::{
     ApprovalContext, Decision, ExactScope, ExactTurn, RequestCancellation, RequestDecisionRefusal,
+    TransportRun,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AcpRequestPayloads, AcpRequestPolicy, ApprovalPortOutcome,
-    acp_transport::TransportRun,
+    HarnessRequestPayloads, HarnessRequestPolicy,
     approval_response_barrier::{PermissionResponseBarrier, PermissionResponseGuard, PolicyStop},
-    interaction_port::observe_cancellation,
+    observe_cancellation,
 };
 
-pub(crate) struct ActiveApprovalContext<P: AcpRequestPayloads> {
-    pub(crate) approval: Arc<P::Context>,
-    pub(crate) operation_id: Arc<P::OperationId>,
-    pub(crate) generation: provider_session_machines::SessionGeneration,
-    pub(crate) incarnation: provider_session_machines::session_owner::OwnerIncarnation,
-    pub(crate) turn: Option<provider_session_machines::session_turn_machine::TurnId>,
-    pub(crate) cancelling: CancellationToken,
-    pub(crate) responses: Arc<PermissionResponseBarrier>,
+pub struct ActiveApprovalContext<P: HarnessRequestPayloads> {
+    pub approval: Arc<P::Context>,
+    pub operation_id: Arc<P::OperationId>,
+    pub generation: switchboard_harness_contracts::SessionGeneration,
+    pub incarnation: switchboard_harness_contracts::OwnerIncarnation,
+    pub turn: Option<switchboard_harness_contracts::TurnId>,
+    pub cancelling: CancellationToken,
+    pub responses: Arc<PermissionResponseBarrier>,
     pub(crate) stop: Arc<PolicyStop>,
 }
 
-impl<P: AcpRequestPayloads> Clone for ActiveApprovalContext<P> {
+impl<P: HarnessRequestPayloads> Clone for ActiveApprovalContext<P> {
     fn clone(&self) -> Self {
         Self {
             approval: self.approval.clone(),
@@ -41,8 +42,8 @@ impl<P: AcpRequestPayloads> Clone for ActiveApprovalContext<P> {
     }
 }
 
-impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
-    pub(crate) fn exact_turn(&self) -> Option<ExactTurn> {
+impl<P: HarnessRequestPayloads> ActiveApprovalContext<P> {
+    pub fn exact_turn(&self) -> Option<ExactTurn> {
         Some(ExactTurn {
             run: TransportRun {
                 incarnation: self.incarnation,
@@ -52,19 +53,19 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
         })
     }
 
-    pub(crate) fn track_response(
+    pub fn track_peer_response(
         &self,
         method: &'static str,
-        id: &impl serde::Serialize,
-        peer: agent_client_protocol::RequestCancellation,
+        id: String,
+        peer: Arc<dyn switchboard_harness_contracts::RequestCancellationSignal>,
     ) -> Option<PermissionResponseGuard> {
         self.responses
             .track(method, id, peer, self.cancelling.clone())
     }
 
-    pub(crate) fn managed_refusal(
+    pub fn managed_refusal(
         &self,
-        policy: &AcpRequestPolicy<P>,
+        policy: &HarnessRequestPolicy<P>,
     ) -> Option<session_event_model::managed_interaction_refusal::ManagedInteractionRefusal> {
         self.responses
             .is_open()
@@ -93,11 +94,11 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
         }
     }
 
-    pub(crate) async fn decide_approval(
+    pub async fn decide_approval(
         &self,
-        policy: &AcpRequestPolicy<P>,
+        policy: &HarnessRequestPolicy<P>,
         request: ApprovalRequest,
-        peer: agent_client_protocol::RequestCancellation,
+        peer: Arc<dyn switchboard_harness_contracts::RequestCancellationSignal>,
     ) -> ApprovalPortOutcome {
         let cancellation = CancellationToken::new();
         if !self.responses.is_open() {
@@ -113,11 +114,11 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
             .unwrap_or(ApprovalPortOutcome::Cancelled)
     }
 
-    pub(crate) async fn decide_question(
+    pub async fn decide_question(
         &self,
-        policy: &AcpRequestPolicy<P>,
+        policy: &HarnessRequestPolicy<P>,
         request: QuestionRequest,
-        peer: agent_client_protocol::RequestCancellation,
+        peer: Arc<dyn switchboard_harness_contracts::RequestCancellationSignal>,
     ) -> QuestionResponse {
         let cancellation = CancellationToken::new();
         if !self.responses.is_open() {
@@ -136,7 +137,7 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
     async fn wait_for_decision<Answer>(
         &self,
         decision: impl Future<Output = Decision<Answer>>,
-        peer: agent_client_protocol::RequestCancellation,
+        peer: Arc<dyn switchboard_harness_contracts::RequestCancellationSignal>,
         request: CancellationToken,
     ) -> Option<Answer> {
         let scope_stopped = async {
@@ -160,7 +161,7 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
         };
         match decision {
             Decision::Answer(answer) => Some(answer),
-            // Even a standing policy answer leaves ACP owing this new wire
+            // Even a standing policy answer leaves the provider owing this new wire
             // request a response. Decline it without touching that answer.
             Decision::Refused(
                 RequestDecisionRefusal::AlreadyAnswered
@@ -171,9 +172,9 @@ impl<P: AcpRequestPayloads> ActiveApprovalContext<P> {
         }
     }
 
-    pub(crate) async fn cancel_after_refusal(
+    pub async fn cancel_after_refusal(
         self,
-        request_policy: Arc<AcpRequestPolicy<P>>,
+        request_policy: Arc<HarnessRequestPolicy<P>>,
         refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal,
     ) {
         tracing::warn!(

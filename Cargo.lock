@@ -30,6 +30,7 @@ dependencies = [
  "sha2 0.10.9",
  "state-machine-core",
  "switchboard-approval-ports",
+ "switchboard-harness-approval-custody",
  "switchboard-harness-contracts",
  "switchboard-harness-shared-mechanics",
  "switchboard-session-payloads",
@@ -1310,6 +1311,35 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "codex-app-server-harness"
+version = "0.1.273"
+dependencies = [
+ "approval-request-protocol",
+ "futures-util",
+ "hegeltest",
+ "provider-session-machines",
+ "router-clock",
+ "serde",
+ "serde_json",
+ "session-event-model",
+ "state-machine-core",
+ "switchboard-approval-ports",
+ "switchboard-harness-approval-custody",
+ "switchboard-harness-contracts",
+ "switchboard-harness-shared-mechanics",
+ "switchboard-session-payloads",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "turmoil",
+ "uuid",
+ "vendor-protocol",
+ "workspace-ids",
 ]
 
 [[package]]
@@ -6006,6 +6036,7 @@ dependencies = [
 name = "session-event-model"
 version = "0.1.273"
 dependencies = [
+ "hegeltest",
  "message-board",
  "schemars 1.2.2",
  "serde",
@@ -6772,6 +6803,19 @@ dependencies = [
  "tokio",
  "uuid",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-harness-approval-custody"
+version = "0.1.273"
+dependencies = [
+ "session-event-model",
+ "switchboard-harness-contracts",
+ "switchboard-harness-shared-mechanics",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

@@ -139,6 +139,14 @@ function renderDefault(field: StructField, context: DefaultContext): string[] {
   ) {
     result = "bool";
     expression = `self.${name}.unwrap_or(${defaultValue})`;
+  } else if (
+    !field.nullable &&
+    shape.kind === "scalar" &&
+    defaultValue === 0 &&
+    /^(u|i)(16|32|64|size)$/.test(shape.rustType)
+  ) {
+    result = shape.rustType;
+    expression = `self.${name}.unwrap_or(0)`;
   } else if (!field.nullable && shape.kind === "sequence" && Array.isArray(defaultValue)) {
     result = `&[${rustType(shape.item)}]`;
     const fallback = defaultSequence({ context, field, item: shape.item, values: defaultValue });

@@ -45,10 +45,10 @@ pub mod acp_transport;
 mod agent_session_client;
 pub mod approval_bridge;
 mod approval_cancel_drain;
-mod approval_context;
-mod approval_drain;
+
 mod approval_presentation;
-mod approval_response_barrier;
+use switchboard_harness_approval_custody::approval_response_barrier;
+#[path = "acp_approval_connection.rs"]
 mod approval_turn_cancellation;
 mod callback_router;
 mod external_permission_options;
@@ -58,7 +58,7 @@ mod fixture_policy;
 #[cfg(any(test, all(debug_assertions, feature = "test-observation")))]
 pub mod handover_test_control;
 mod interaction_port;
-mod item_size_bounds;
+use session_event_model::item_size_bounds;
 pub mod owner_acp_binding;
 mod owner_callback_routing;
 #[cfg(any(test, feature = "test-observation"))]
@@ -110,7 +110,7 @@ pub mod test_behavior;
 pub use acp_protocol_version::AcpProtocolVersion;
 mod mcp_http_server;
 pub use agent_session_client::*;
-pub use approval_drain::OwnerApprovalDrain;
+
 pub(crate) use approval_presentation::reviewed_approval_fields;
 pub use approval_turn_cancellation::{OwnerApprovalBindings, OwnerApprovalLease};
 pub use external_permission_options::RefusedPermissionOption;

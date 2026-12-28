@@ -11,12 +11,13 @@ workspace = true
 
 [features]
 harness-work-observation = ["dep:sha2", "switchboard-harness-shared-mechanics/harness-work-observation"]
-test-observation = ["switchboard-harness-contracts/test-support"]
+test-observation = ["switchboard-harness-contracts/test-support", "switchboard-harness-approval-custody/test-observation"]
 # Scenario tests use the owner fixture, in-process transport, and named-point hook.
 # Enabled only by dev-dependencies.
-test-support = ["harness-work-observation", "router-clock/test-support"]
+test-support = ["harness-work-observation", "router-clock/test-support", "switchboard-harness-approval-custody/test-support"]
 
 [dependencies]
+switchboard-harness-approval-custody.workspace = true
 approval-request-protocol.workspace = true
 switchboard-approval-ports.workspace = true
 switchboard-harness-contracts.workspace = true
@@ -44,6 +45,7 @@ uuid.workspace = true
 vendor-protocol.workspace = true
 
 [dev-dependencies]
+session-event-model = { path = "../session-event-model", version = "0.1.40", features = ["test-support"] }
 switchboard-harness-contracts = { workspace = true, features = ["test-support"] }
 acp-client-runtime = { path = ".", features = ["test-support"] }
 chrono.workspace = true

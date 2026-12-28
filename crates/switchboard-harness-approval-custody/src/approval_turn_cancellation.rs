@@ -2,17 +2,12 @@
 //! context, its cancellation token and the barrier its permission responses
 //! drain through. The client's cancel and the session actor both use it.
 
-pub(crate) use crate::approval_context::ActiveApprovalContext;
+use crate::approval_context::ActiveApprovalContext;
 use crate::{
-    AcpRequestPayloads, AcpRequestPolicy, ExternalProviderRuntimeError,
-    acp_transport::TransportRun,
-    approval_bridge::{AcpApprovalCustodyAttachment, ConnectionApprovalScope, NoAnswerCarriers},
-    approval_drain::OwnerApprovalDrain,
+    ApprovalCustodyError, ConnectionApprovalScopeHandle, HarnessRequestPayloads,
+    HarnessRequestPolicy, approval_drain::OwnerApprovalDrain,
     approval_response_barrier::PermissionResponseBarrier,
 };
-use provider_session_machines::session_owner::DispatchAuthorization;
-#[cfg(feature = "test-observation")]
-use provider_session_machines::session_owner::PendingTurnResponse;
 use std::{
     collections::HashMap,
     future::Future,
@@ -21,21 +16,27 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use switchboard_harness_contracts::DispatchAuthorization;
+#[cfg(feature = "test-observation")]
+use switchboard_harness_contracts::PendingTurnResponse;
 use switchboard_harness_contracts::{
-    ApprovalLease, ApprovalLeaseRefusalReason, ExactTurn, StopRequestsCause, TurnMembership,
+    ApprovalLease, ApprovalLeaseRefusalReason, ExactTurn, StopRequestsCause, TransportRun,
+    TurnMembership,
 };
 use tokio_util::{
     sync::CancellationToken,
     task::{TaskTracker, task_tracker::TaskTrackerToken},
 };
 
-struct ApprovalContextGuard<P: AcpRequestPayloads> {
-    bindings: OwnerApprovalBindings<P>,
+struct ApprovalContextGuard<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> {
+    bindings: OwnerApprovalBindings<P, S>,
     provider_session_id: String,
     responses: Arc<PermissionResponseBarrier>,
 }
 
-impl<P: AcpRequestPayloads> Drop for ApprovalContextGuard<P> {
+impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> Drop
+    for ApprovalContextGuard<P, S>
+{
     fn drop(&mut self) {
         self.bindings.end_matching(
             &self.provider_session_id,
@@ -45,18 +46,20 @@ impl<P: AcpRequestPayloads> Drop for ApprovalContextGuard<P> {
     }
 }
 
-pub struct OwnerApprovalBindings<P: AcpRequestPayloads> {
-    pub(crate) active: Arc<Mutex<HashMap<String, ActiveApprovalContext<P>>>>,
-    request_policy: Arc<AcpRequestPolicy<P>>,
+pub struct OwnerApprovalBindings<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> {
+    pub active: Arc<Mutex<HashMap<String, ActiveApprovalContext<P>>>>,
+    request_policy: Arc<HarnessRequestPolicy<P>>,
     retirement: CancellationToken,
     closing: Arc<AtomicBool>,
     tasks: TaskTracker,
     #[cfg(all(debug_assertions, feature = "test-observation"))]
     lease_installed: Arc<tokio::sync::Notify>,
-    approval_custody: Arc<Mutex<Option<ConnectionApprovalScope>>>,
+    approval_custody: Arc<Mutex<Option<S>>>,
 }
 
-impl<P: AcpRequestPayloads> Clone for OwnerApprovalBindings<P> {
+impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> Clone
+    for OwnerApprovalBindings<P, S>
+{
     fn clone(&self) -> Self {
         Self {
             active: Arc::clone(&self.active),
@@ -71,26 +74,25 @@ impl<P: AcpRequestPayloads> Clone for OwnerApprovalBindings<P> {
     }
 }
 
-pub struct OwnerApprovalLease<P: AcpRequestPayloads> {
-    _lease: ApprovalContextGuard<P>,
+pub struct OwnerApprovalLease<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> {
+    _lease: ApprovalContextGuard<P, S>,
 }
 
-impl<P: AcpRequestPayloads> ApprovalLease for OwnerApprovalLease<P> {}
+impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> ApprovalLease
+    for OwnerApprovalLease<P, S>
+{
+}
 
-impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
-    pub fn attach_approval_custody(
-        &self,
-        attachment: AcpApprovalCustodyAttachment,
-        no_answer_carriers: NoAnswerCarriers,
-    ) {
+impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> OwnerApprovalBindings<P, S> {
+    pub fn attach_scope(&self, scope: S) {
         let mut slot = self
             .approval_custody
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(attachment.for_connection(no_answer_carriers));
+        *slot = Some(scope);
     }
 
-    pub(crate) fn approval_custody(&self) -> Option<ConnectionApprovalScope> {
+    pub fn approval_custody(&self) -> Option<S> {
         self.approval_custody
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -103,8 +105,8 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     pub fn notify_session_closed_for_run(
         &self,
         provider_session_id: &str,
-        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
-        generation: provider_session_machines::SessionGeneration,
+        incarnation: switchboard_harness_contracts::OwnerIncarnation,
+        generation: switchboard_harness_contracts::SessionGeneration,
     ) {
         let closed = {
             let mut active = self
@@ -156,7 +158,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     }
 
     #[cfg(feature = "test-support")]
-    pub(crate) fn policy_operation_id(&self, context: &P::Context) -> P::OperationId {
+    pub fn policy_operation_id(&self, context: &P::Context) -> P::OperationId {
         self.request_policy.operation_id(context)
     }
 
@@ -164,7 +166,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     pub async fn wait_for_held_turn_for_test(
         &self,
         session: &str,
-    ) -> provider_session_machines::session_turn_machine::TurnId {
+    ) -> switchboard_harness_contracts::TurnId {
         loop {
             let installed = self.lease_installed.notified();
             if let Some(turn) = self.held_turn_for_test(session) {
@@ -178,13 +180,13 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     pub fn held_turn_for_test(
         &self,
         provider_session_id: &str,
-    ) -> Option<provider_session_machines::session_turn_machine::TurnId> {
+    ) -> Option<switchboard_harness_contracts::TurnId> {
         self.active.lock().ok()?.get(provider_session_id)?.turn
     }
 
-    pub(crate) fn new(
+    pub fn new(
         active: Arc<Mutex<HashMap<String, ActiveApprovalContext<P>>>>,
-        request_policy: Arc<AcpRequestPolicy<P>>,
+        request_policy: Arc<HarnessRequestPolicy<P>>,
         retirement: CancellationToken,
     ) -> Self {
         Self {
@@ -199,25 +201,19 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         }
     }
 
-    /// The SDK can stop polling its tasks on EOF. Keep the admitted callback
-    /// alive until ACP has stopped its policy and settled the responder.
-    pub(crate) fn spawn_callback(
-        &self,
-        connection: &agent_client_protocol::ConnectionTo<agent_client_protocol::Agent>,
-        callback: impl Future<Output = Result<(), agent_client_protocol::Error>> + Send + 'static,
-    ) -> Result<(), agent_client_protocol::Error> {
-        let tracked = self.tasks.spawn(callback);
-        let retirement = self.retirement.clone();
-        connection.spawn(async move {
-            let result = match tracked.await {
-                Ok(result) => result,
-                Err(_) => Err(agent_client_protocol::Error::internal_error()),
-            };
-            result.inspect_err(|_| retirement.cancel())
-        })
+    pub fn track_callback<F>(&self, callback: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.tasks.spawn(callback)
     }
 
-    pub(crate) fn stop_connection(&self) {
+    pub fn retirement_signal(&self) -> CancellationToken {
+        self.retirement.clone()
+    }
+
+    pub fn stop_connection(&self) {
         let closed: Vec<_> = {
             let mut active = self
                 .active
@@ -242,13 +238,13 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         }
     }
 
-    pub(crate) async fn drain_connection(&self) {
+    pub async fn drain_connection(&self) {
         self.tasks.close();
         self.tasks.wait().await;
     }
 
     #[cfg(feature = "test-observation")]
-    pub(crate) fn observe_scope_drain(
+    pub fn observe_scope_drain(
         &self,
         session: &str,
     ) -> Option<(Vec<PendingTurnResponse>, impl Future<Output = ()> + use<P>)> {
@@ -258,7 +254,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     }
 
     #[cfg(feature = "test-observation")]
-    pub(crate) fn scope_lock_probe(
+    pub fn scope_lock_probe(
         &self,
         session: &str,
     ) -> Option<impl Fn() -> bool + Send + Sync + use<P>> {
@@ -275,10 +271,10 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         );
     }
 
-    pub(crate) fn apply_membership(
+    pub fn apply_membership(
         &self,
         session: &str,
-        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        incarnation: switchboard_harness_contracts::OwnerIncarnation,
         change: TurnMembership,
     ) {
         match change {
@@ -311,13 +307,13 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     pub fn apply_membership_for_test(
         &self,
         session: &str,
-        incarnation: provider_session_machines::session_owner::OwnerIncarnation,
+        incarnation: switchboard_harness_contracts::OwnerIncarnation,
         change: TurnMembership,
     ) {
         self.apply_membership(session, incarnation, change);
     }
 
-    pub(crate) fn retire_run(&self, session: &str, run: TransportRun) {
+    pub fn retire_run(&self, session: &str, run: TransportRun) {
         self.end_matching(
             session,
             |context| {
@@ -419,32 +415,25 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         &self,
         provider_session_id: String,
         run: TransportRun,
-        turn: provider_session_machines::session_turn_machine::TurnId,
+        turn: switchboard_harness_contracts::TurnId,
         context: P::Context,
-    ) -> Result<OwnerApprovalLease<P>, ExternalProviderRuntimeError> {
+    ) -> Result<OwnerApprovalLease<P, S>, ApprovalCustodyError> {
         self.install_lease(provider_session_id, run, turn, context)
-            .map_err(|reason| {
-                ExternalProviderRuntimeError::Operation(
-                    match reason {
-                        ApprovalLeaseRefusalReason::ContextUnavailable => {
-                            "provider approval context unavailable"
-                        }
-                        ApprovalLeaseRefusalReason::AlreadyActive => {
-                            "a provider approval context is already active"
-                        }
-                    }
-                    .to_owned(),
-                )
+            .map_err(|reason| match reason {
+                ApprovalLeaseRefusalReason::ContextUnavailable => {
+                    ApprovalCustodyError::ContextUnavailable
+                }
+                ApprovalLeaseRefusalReason::AlreadyActive => ApprovalCustodyError::AlreadyActive,
             })
     }
 
-    pub(crate) fn install_lease(
+    pub fn install_lease(
         &self,
         provider_session_id: String,
         run: TransportRun,
-        turn: provider_session_machines::session_turn_machine::TurnId,
+        turn: switchboard_harness_contracts::TurnId,
         mut context: P::Context,
-    ) -> Result<OwnerApprovalLease<P>, ApprovalLeaseRefusalReason> {
+    ) -> Result<OwnerApprovalLease<P, S>, ApprovalLeaseRefusalReason> {
         {
             let active = self
                 .active
@@ -507,7 +496,7 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
         provider_session_id: &str,
         authorization: &DispatchAuthorization,
     ) -> Option<OwnerApprovalDrain<P>> {
-        let provider_session_machines::session_owner::AuthorizationTarget::ExistingTurn { turn } =
+        let switchboard_harness_contracts::AuthorizationTarget::ExistingTurn { turn } =
             authorization.target
         else {
             return None;
@@ -539,12 +528,12 @@ impl<P: AcpRequestPayloads> OwnerApprovalBindings<P> {
     }
 }
 
-struct ClosingApprovalScope<P: AcpRequestPayloads> {
+struct ClosingApprovalScope<P: HarnessRequestPayloads> {
     context: ActiveApprovalContext<P>,
     stop: Option<(OwnerApprovalDrain<P>, TaskTrackerToken, StopRequestsCause)>,
 }
 
-impl<P: AcpRequestPayloads> ClosingApprovalScope<P> {
+impl<P: HarnessRequestPayloads> ClosingApprovalScope<P> {
     fn mark_ended(&self) {
         self.context.cancelling.cancel();
         self.context.responses.signal_end();

@@ -55,8 +55,8 @@ pub fn pinned_schema_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/schemas")
 }
 
-pub(super) const CODEX_BUNDLE: &str = "codex-app-server-0.166.0.experimental.json";
-pub(super) const CODEX_PAIRING: &str = "codex-app-server-0.166.0.pairing.json";
+pub(super) const CODEX_BUNDLE: &str = "codex-app-server-0.179.0.experimental.json";
+pub(super) const CODEX_PAIRING: &str = "codex-app-server-0.179.0.pairing.json";
 pub(super) const ACP_SCHEMA: &str = "acp-schema-1.9.1.json";
 pub(super) const CLAUDE_EXTRAS: &str = "claude-agent-acp-0.81.0.extensions.json";
 

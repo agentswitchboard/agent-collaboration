@@ -1,0 +1,14 @@
+//! Transport and lifecycle observations exercise the public provider.
+mod fixture;
+mod installed;
+mod scripted;
+mod simulated;
+use codex_app_server_harness::machines::{CodexReconnectMachine, LinkEvent, LinkState};
+use state_machine_core::StateMachine;
+#[test]
+fn loss_requires_a_child_check_before_reconnecting() {
+    let (state, _) =
+        CodexReconnectMachine::transition(&LinkState::Connected, LinkEvent::Cut).unwrap();
+    assert_eq!(state, LinkState::CheckingChild);
+    assert!(CodexReconnectMachine::transition(&state, LinkEvent::Loaded).is_err());
+}

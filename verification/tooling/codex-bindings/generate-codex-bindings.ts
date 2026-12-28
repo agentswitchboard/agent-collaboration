@@ -24,12 +24,20 @@ import {
   reachableDefinitions,
 } from "./codex-schema.ts";
 
+import { serverRequests } from "./codex-server-requests.ts";
+
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const schemaDirectory = join(repository, "verification/schemas");
 const committedBindings = join(repository, "crates/vendor-protocol/src/codex/generated");
 const legacyBindings = `${committedBindings}.rs`;
 const selectedMethods = [
   "model/list",
+  "thread/start",
+  "thread/turns/list",
+  "thread/items/list",
+  "thread/unsubscribe",
+  "turn/steer",
+  "turn/interrupt",
   "thread/read",
   "thread/resume",
   "turn/start",
@@ -158,7 +166,10 @@ export function renderCodexBindings(
   }
 
   const rendered = renderRustBindings(bindings, definitions);
-  const groups = groupNotificationItems(rendered.declarations, notifications);
+  const groups = groupNotificationItems(
+    [...rendered.declarations, ...serverRequests(bundle.definitions, pairing)],
+    notifications,
+  );
   return renderRustModules({ ...groups, pairings: rendered.pairings }, repository);
 }
 

@@ -21,6 +21,8 @@ mod enrollment_dependency_policy;
 #[path = "enrollment_shipping_policy.rs"]
 mod enrollment_shipping_policy;
 
+#[path = "codex_harness_boundary.rs"]
+mod codex_harness_boundary;
 #[path = "harness_stage_policy.rs"]
 mod harness_stage_policy;
 

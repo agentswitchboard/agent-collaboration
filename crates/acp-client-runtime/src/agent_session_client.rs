@@ -3,6 +3,7 @@
 mod external_approval_dispatch;
 mod managed_refusal_reason;
 mod permission_answer_without_person;
+use crate::approval_turn_cancellation::AcpApprovalConnection;
 #[cfg(feature = "test-support")]
 pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;
 mod provider_auth_status_update;

@@ -40,13 +40,68 @@ impl<'de> Deserialize<'de> for CyberAccessProgram {
     }
 }
 
+// #/definitions/v2/DaybreakAvailability
+/// Server-resolved Daybreak availability for this caller and model.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum DaybreakAvailability {
+    #[serde(rename = "available")]
+    Available,
+    #[serde(rename = "enrollmentRequired")]
+    EnrollmentRequired,
+    #[serde(rename = "unavailableForModel")]
+    UnavailableForModel,
+    #[serde(rename = "default")]
+    Default,
+}
+
+impl<'de> Deserialize<'de> for DaybreakAvailability {
+    fn deserialize<Decoder: serde::Deserializer<'de>>(
+        decoder: Decoder,
+    ) -> Result<Self, Decoder::Error> {
+        let tag = String::deserialize(decoder)?;
+        match tag.as_str() {
+            "available" => Ok(Self::Available),
+            "enrollmentRequired" => Ok(Self::EnrollmentRequired),
+            "unavailableForModel" => Ok(Self::UnavailableForModel),
+            "default" => Ok(Self::Default),
+            _ => Err(serde::de::Error::unknown_variant(
+                &tag,
+                &[
+                    "available",
+                    "enrollmentRequired",
+                    "unavailableForModel",
+                    "default",
+                ],
+            )),
+        }
+    }
+}
+
 // #/definitions/v2/ModelAccessPrograms
 codex_object! {
-    /// Caller-specific explicit access programs advertised by model discovery.
+    /// Caller-specific access programs and Daybreak availability from model discovery.
     ModelAccessPrograms {
         /// Accepted explicit selections.
         #[serde(rename = "cyber")]
         cyber: Vec<CyberAccessProgram>,
+        /// Server-resolved Daybreak availability for this caller and model.
+        #[serde(
+            rename = "daybreakAvailability",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        daybreak_availability: Option<DaybreakAvailability>,
+    }
+}
+
+impl ModelAccessPrograms {
+    /// Effective value using the schema default when the field is absent.
+    #[must_use]
+    pub fn daybreak_availability(&self) -> DaybreakAvailability {
+        self.daybreak_availability
+            .clone()
+            .unwrap_or(DaybreakAvailability::Default)
     }
 }
 
@@ -388,97 +443,224 @@ codex_object! {
             deserialize_with = "super::deserialize_present",
         )]
         limit: Option<Option<u32>>,
-    }
-}
-
-codex_object! {
-    /// Explicitly marked unread, including when the thread has no turns.
-    ThreadStartThreadUnreadPosition {
-    }
-}
-
-codex_object! {
-    /// The earliest completed result needing attention.
-    TurnThreadUnreadPosition {
-        #[serde(rename = "turnId")]
-        turn_id: String,
-    }
-}
-
-// #/definitions/v2/ThreadUnreadPosition
-codex_tagged_object! {
-    ThreadUnreadPosition {
-        "threadStart" => ThreadStart(ThreadStartThreadUnreadPosition),
-        "turn" => Turn(TurnThreadUnreadPosition),
-    }
-}
-
-// #/definitions/v2/ThreadReadState
-codex_object! {
-    /// The first unread position in a durable local thread. A null position means read. The opaque revision guards edits against activity or marks the caller has not seen.
-    ThreadReadState {
+        /// List models for this configured provider instead of the app-server default.
         #[serde(
-            rename = "firstUnread",
+            rename = "modelProvider",
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "super::deserialize_present",
         )]
-        first_unread: Option<Option<ThreadUnreadPosition>>,
-        #[serde(rename = "revision")]
-        revision: String,
+        model_provider: Option<Option<String>>,
     }
 }
 
-// #/definitions/v2/AbsolutePathBuf
-/// A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).
-///
-/// IMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.
-pub type AbsolutePathBuf = String;
+// #/definitions/v2/AskForApproval
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum AskForApprovalTag {
+    #[serde(rename = "untrusted")]
+    Untrusted,
+    #[serde(rename = "on-request")]
+    OnRequest,
+    #[serde(rename = "never")]
+    Never,
+}
+
+impl<'de> Deserialize<'de> for AskForApprovalTag {
+    fn deserialize<Decoder: serde::Deserializer<'de>>(
+        decoder: Decoder,
+    ) -> Result<Self, Decoder::Error> {
+        let tag = String::deserialize(decoder)?;
+        match tag.as_str() {
+            "untrusted" => Ok(Self::Untrusted),
+            "on-request" => Ok(Self::OnRequest),
+            "never" => Ok(Self::Never),
+            _ => Err(serde::de::Error::unknown_variant(
+                &tag,
+                &["untrusted", "on-request", "never"],
+            )),
+        }
+    }
+}
+
+codex_object! {
+    GranularAskForApprovalPayload {
+        #[serde(rename = "mcp_elicitations")]
+        mcp_elicitations: bool,
+        #[serde(
+            rename = "request_permissions",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        request_permissions: Option<bool>,
+        #[serde(rename = "rules")]
+        rules: bool,
+        #[serde(rename = "sandbox_approval")]
+        sandbox_approval: bool,
+        #[serde(
+            rename = "skill_approval",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        skill_approval: Option<bool>,
+    }
+}
+
+impl GranularAskForApprovalPayload {
+    /// Effective value using the schema default when the field is absent.
+    #[must_use]
+    pub fn request_permissions(&self) -> bool {
+        self.request_permissions.unwrap_or(false)
+    }
+
+    /// Effective value using the schema default when the field is absent.
+    #[must_use]
+    pub fn skill_approval(&self) -> bool {
+        self.skill_approval.unwrap_or(false)
+    }
+}
+
+codex_object! {
+    closed
+    GranularAskForApproval {
+        #[serde(rename = "granular")]
+        granular: GranularAskForApprovalPayload,
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AskForApproval {
+    Known(AskForApprovalTag),
+    Granular(GranularAskForApproval),
+}
+
+// #/definitions/v2/ApprovalsReviewer
+/// Configures who approval requests are routed to for review. Examples include sandbox escapes, blocked network access, MCP approval prompts, and ARC escalations. Eligible OpenAI sessions default to `auto_review`. `user` requests manual review. `auto_review` uses a carefully prompted subagent to gather relevant context and apply a risk-based decision framework before approving or denying the request. The legacy value `guardian_subagent` is accepted for compatibility.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum ApprovalsReviewer {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "auto_review")]
+    AutoReview,
+    #[serde(rename = "guardian_subagent")]
+    GuardianSubagent,
+}
+
+impl<'de> Deserialize<'de> for ApprovalsReviewer {
+    fn deserialize<Decoder: serde::Deserializer<'de>>(
+        decoder: Decoder,
+    ) -> Result<Self, Decoder::Error> {
+        let tag = String::deserialize(decoder)?;
+        match tag.as_str() {
+            "user" => Ok(Self::User),
+            "auto_review" => Ok(Self::AutoReview),
+            "guardian_subagent" => Ok(Self::GuardianSubagent),
+            _ => Err(serde::de::Error::unknown_variant(
+                &tag,
+                &["user", "auto_review", "guardian_subagent"],
+            )),
+        }
+    }
+}
+
+codex_object! {
+    FunctionDynamicToolNamespaceTool {
+        #[serde(
+            rename = "deferLoading",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        defer_loading: Option<bool>,
+        #[serde(rename = "description")]
+        description: String,
+        #[serde(rename = "inputSchema")]
+        input_schema: super::OpaqueJson,
+        #[serde(rename = "name")]
+        name: String,
+        /// JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode.
+        #[serde(
+            rename = "outputSchema",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        output_schema: Option<super::OpaqueJson>,
+    }
+}
+
+// #/definitions/v2/DynamicToolNamespaceTool
+codex_tagged_object! {
+    DynamicToolNamespaceTool {
+        "function" => Function(FunctionDynamicToolNamespaceTool),
+    }
+}
+
+codex_object! {
+    FunctionDynamicToolSpec {
+        #[serde(
+            rename = "deferLoading",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        defer_loading: Option<bool>,
+        #[serde(rename = "description")]
+        description: String,
+        #[serde(rename = "inputSchema")]
+        input_schema: super::OpaqueJson,
+        #[serde(rename = "name")]
+        name: String,
+        /// JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode.
+        #[serde(
+            rename = "outputSchema",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        output_schema: Option<super::OpaqueJson>,
+    }
+}
+
+codex_object! {
+    NamespaceDynamicToolSpec {
+        #[serde(rename = "description")]
+        description: String,
+        #[serde(rename = "name")]
+        name: String,
+        #[serde(rename = "tools")]
+        tools: Vec<DynamicToolNamespaceTool>,
+    }
+}
+
+// #/definitions/v2/DynamicToolSpec
+codex_tagged_object! {
+    DynamicToolSpec {
+        "function" => Function(FunctionDynamicToolSpec),
+        "namespace" => Namespace(NamespaceDynamicToolSpec),
+    }
+}
 
 // #/definitions/v2/LegacyAppPathString
 pub type LegacyAppPathString = String;
 
-// #/definitions/v2/ThreadEnvironment
+// #/definitions/v2/TurnEnvironmentParams
 codex_object! {
-    /// An environment selected by a loaded thread, independent of connection status.
-    ThreadEnvironment {
+    TurnEnvironmentParams {
         #[serde(rename = "cwd")]
         cwd: LegacyAppPathString,
         #[serde(rename = "environmentId")]
         environment_id: String,
-        #[serde(rename = "runtimeWorkspaceRoots")]
-        runtime_workspace_roots: Vec<LegacyAppPathString>,
-    }
-}
-
-// #/definitions/v2/ThreadExtra
-/// Extra app-server data for a thread.
-pub type ThreadExtra = std::collections::BTreeMap<String, super::OpaqueJson>;
-
-// #/definitions/v2/GitInfo
-codex_object! {
-    GitInfo {
+        /// Environment-native runtime workspace roots. Omitted defaults to `cwd`.
         #[serde(
-            rename = "branch",
+            rename = "runtimeWorkspaceRoots",
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "super::deserialize_present",
         )]
-        branch: Option<Option<String>>,
-        #[serde(
-            rename = "originUrl",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        origin_url: Option<Option<String>>,
-        #[serde(
-            rename = "sha",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        sha: Option<Option<String>>,
+        runtime_workspace_roots: Option<Option<Vec<LegacyAppPathString>>>,
     }
 }
 
@@ -507,193 +689,26 @@ impl<'de> Deserialize<'de> for ThreadHistoryMode {
     }
 }
 
-// #/definitions/v2/ThreadSectionAppearance
-codex_object! {
-    /// Extensible visual presentation for a custom thread section.
-    ThreadSectionAppearance {
-        #[serde(
-            rename = "color",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        color: Option<Option<String>>,
-        #[serde(
-            rename = "icon",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        icon: Option<Option<String>>,
-    }
-}
-
-// #/definitions/v2/ThreadSection
-codex_object! {
-    /// An independently persisted, user-visible thread section.
-    ThreadSection {
-        /// Optional appearance synchronized across clients.
-        #[serde(
-            rename = "appearance",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        appearance: Option<Option<ThreadSectionAppearance>>,
-        /// Opaque UUIDv7 identity that remains stable when the section is renamed.
-        #[serde(rename = "id")]
-        id: String,
-        /// The current user-visible section name.
-        #[serde(rename = "name")]
-        name: String,
-    }
-}
-
-impl ThreadSection {
-    /// Effective value using the schema default when the field is absent.
-    #[must_use]
-    pub fn appearance(&self) -> Option<&ThreadSectionAppearance> {
-        self.appearance.as_ref().and_then(Option::as_ref)
-    }
-}
-
-// #/definitions/v2/AgentPath
-pub type AgentPath = String;
-
-// #/definitions/v2/ThreadId
-pub type ThreadId = String;
-
-// #/definitions/v2/SubAgentSource
+// #/definitions/v2/MultiAgentMode
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum SubAgentSourceTag {
-    #[serde(rename = "review")]
-    Review,
-    #[serde(rename = "compact")]
-    Compact,
-    #[serde(rename = "memory_consolidation")]
-    MemoryConsolidation,
+pub enum MultiAgentModeTag {
+    #[serde(rename = "explicitRequestOnly")]
+    ExplicitRequestOnly,
+    #[serde(rename = "proactive")]
+    Proactive,
 }
 
-impl<'de> Deserialize<'de> for SubAgentSourceTag {
+impl<'de> Deserialize<'de> for MultiAgentModeTag {
     fn deserialize<Decoder: serde::Deserializer<'de>>(
         decoder: Decoder,
     ) -> Result<Self, Decoder::Error> {
         let tag = String::deserialize(decoder)?;
         match tag.as_str() {
-            "review" => Ok(Self::Review),
-            "compact" => Ok(Self::Compact),
-            "memory_consolidation" => Ok(Self::MemoryConsolidation),
+            "explicitRequestOnly" => Ok(Self::ExplicitRequestOnly),
+            "proactive" => Ok(Self::Proactive),
             _ => Err(serde::de::Error::unknown_variant(
                 &tag,
-                &["review", "compact", "memory_consolidation"],
-            )),
-        }
-    }
-}
-
-codex_object! {
-    ThreadSpawnSubAgentSourcePayload {
-        #[serde(
-            rename = "agent_nickname",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        agent_nickname: Option<Option<String>>,
-        #[serde(
-            rename = "agent_path",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        agent_path: Option<Option<AgentPath>>,
-        #[serde(
-            rename = "agent_role",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "super::deserialize_present",
-        )]
-        agent_role: Option<Option<String>>,
-        #[serde(rename = "depth")]
-        depth: i32,
-        #[serde(rename = "parent_thread_id")]
-        parent_thread_id: ThreadId,
-    }
-}
-
-impl ThreadSpawnSubAgentSourcePayload {
-    /// Effective value using the schema default when the field is absent.
-    #[must_use]
-    pub fn agent_nickname(&self) -> Option<&str> {
-        self.agent_nickname.as_ref().and_then(Option::as_deref)
-    }
-
-    /// Effective value using the schema default when the field is absent.
-    #[must_use]
-    pub fn agent_path(&self) -> Option<&AgentPath> {
-        self.agent_path.as_ref().and_then(Option::as_ref)
-    }
-
-    /// Effective value using the schema default when the field is absent.
-    #[must_use]
-    pub fn agent_role(&self) -> Option<&str> {
-        self.agent_role.as_ref().and_then(Option::as_deref)
-    }
-}
-
-codex_object! {
-    closed
-    ThreadSpawnSubAgentSource {
-        #[serde(rename = "thread_spawn")]
-        thread_spawn: ThreadSpawnSubAgentSourcePayload,
-    }
-}
-
-codex_object! {
-    closed
-    OtherSubAgentSource {
-        #[serde(rename = "other")]
-        other: String,
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum SubAgentSource {
-    Known(SubAgentSourceTag),
-    ThreadSpawn(ThreadSpawnSubAgentSource),
-    Other(OtherSubAgentSource),
-}
-
-// #/definitions/v2/SessionSource
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum SessionSourceTag {
-    #[serde(rename = "cli")]
-    Cli,
-    #[serde(rename = "vscode")]
-    Vscode,
-    #[serde(rename = "exec")]
-    Exec,
-    #[serde(rename = "appServer")]
-    AppServer,
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-
-impl<'de> Deserialize<'de> for SessionSourceTag {
-    fn deserialize<Decoder: serde::Deserializer<'de>>(
-        decoder: Decoder,
-    ) -> Result<Self, Decoder::Error> {
-        let tag = String::deserialize(decoder)?;
-        match tag.as_str() {
-            "cli" => Ok(Self::Cli),
-            "vscode" => Ok(Self::Vscode),
-            "exec" => Ok(Self::Exec),
-            "appServer" => Ok(Self::AppServer),
-            "unknown" => Ok(Self::Unknown),
-            _ => Err(serde::de::Error::unknown_variant(
-                &tag,
-                &["cli", "vscode", "exec", "appServer", "unknown"],
+                &["explicitRequestOnly", "proactive"],
             )),
         }
     }
@@ -701,109 +716,189 @@ impl<'de> Deserialize<'de> for SessionSourceTag {
 
 codex_object! {
     closed
-    CustomSessionSource {
+    CustomMultiAgentMode {
         #[serde(rename = "custom")]
         custom: String,
     }
 }
 
-codex_object! {
-    closed
-    SubAgentSessionSource {
-        #[serde(rename = "subAgent")]
-        sub_agent: SubAgentSource,
-    }
-}
-
+/// Controls the effective multi-agent delegation instructions for a turn. `custom` means the configured mode hint defines the policy instead of a built-in policy.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum SessionSource {
-    Known(SessionSourceTag),
-    Custom(CustomSessionSource),
-    SubAgent(SubAgentSessionSource),
+pub enum MultiAgentMode {
+    Known(MultiAgentModeTag),
+    Custom(CustomMultiAgentMode),
 }
 
-codex_object! {
-    NotLoadedThreadStatus {
-    }
-}
-
-codex_object! {
-    IdleThreadStatus {
-    }
-}
-
-codex_object! {
-    SystemErrorThreadStatus {
-    }
-}
-
-// #/definitions/v2/ThreadActiveFlag
+// #/definitions/v2/Personality
+/// Deprecated: `friendly` and `pragmatic` no longer select a style.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum ThreadActiveFlag {
-    #[serde(rename = "waitingOnApproval")]
-    WaitingOnApproval,
-    #[serde(rename = "waitingOnUserInput")]
-    WaitingOnUserInput,
+pub enum Personality {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "friendly")]
+    Friendly,
+    #[serde(rename = "pragmatic")]
+    Pragmatic,
 }
 
-impl<'de> Deserialize<'de> for ThreadActiveFlag {
+impl<'de> Deserialize<'de> for Personality {
     fn deserialize<Decoder: serde::Deserializer<'de>>(
         decoder: Decoder,
     ) -> Result<Self, Decoder::Error> {
         let tag = String::deserialize(decoder)?;
         match tag.as_str() {
-            "waitingOnApproval" => Ok(Self::WaitingOnApproval),
-            "waitingOnUserInput" => Ok(Self::WaitingOnUserInput),
+            "none" => Ok(Self::None),
+            "friendly" => Ok(Self::Friendly),
+            "pragmatic" => Ok(Self::Pragmatic),
             _ => Err(serde::de::Error::unknown_variant(
                 &tag,
-                &["waitingOnApproval", "waitingOnUserInput"],
+                &["none", "friendly", "pragmatic"],
+            )),
+        }
+    }
+}
+
+// #/definitions/v2/AbsolutePathBuf
+/// A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).
+///
+/// IMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.
+pub type AbsolutePathBuf = String;
+
+// #/definitions/v2/SandboxMode
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum SandboxMode {
+    #[serde(rename = "read-only")]
+    ReadOnly,
+    #[serde(rename = "workspace-write")]
+    WorkspaceWrite,
+    #[serde(rename = "danger-full-access")]
+    DangerFullAccess,
+}
+
+impl<'de> Deserialize<'de> for SandboxMode {
+    fn deserialize<Decoder: serde::Deserializer<'de>>(
+        decoder: Decoder,
+    ) -> Result<Self, Decoder::Error> {
+        let tag = String::deserialize(decoder)?;
+        match tag.as_str() {
+            "read-only" => Ok(Self::ReadOnly),
+            "workspace-write" => Ok(Self::WorkspaceWrite),
+            "danger-full-access" => Ok(Self::DangerFullAccess),
+            _ => Err(serde::de::Error::unknown_variant(
+                &tag,
+                &["read-only", "workspace-write", "danger-full-access"],
             )),
         }
     }
 }
 
 codex_object! {
-    ActiveThreadStatus {
-        #[serde(rename = "activeFlags")]
-        active_flags: Vec<ThreadActiveFlag>,
+    /// A path owned by an execution environment.
+    EnvironmentCapabilityRootLocation {
+        #[serde(rename = "environmentId")]
+        environment_id: String,
+        /// Absolute path for the root in the selected environment.
+        #[serde(rename = "path")]
+        path: String,
     }
 }
 
-// #/definitions/v2/ThreadStatus
+// #/definitions/v2/CapabilityRootLocation
 codex_tagged_object! {
-    ThreadStatus {
-        "notLoaded" => NotLoaded(NotLoadedThreadStatus),
-        "idle" => Idle(IdleThreadStatus),
-        "systemError" => SystemError(SystemErrorThreadStatus),
-        "active" => Active(ActiveThreadStatus),
+    /// Location used to resolve a selected capability root.
+    CapabilityRootLocation {
+        "environment" => Environment(EnvironmentCapabilityRootLocation),
+    }
+}
+
+// #/definitions/v2/SelectedCapabilityRoot
+codex_object! {
+    /// A user-selected root that can expose one or more runtime capabilities.
+    SelectedCapabilityRoot {
+        /// Stable identifier supplied by the capability selection platform.
+        #[serde(rename = "id")]
+        id: String,
+        /// Where the selected root can be resolved.
+        #[serde(rename = "location")]
+        location: CapabilityRootLocation,
+    }
+}
+
+// #/definitions/v2/ThreadStartSource
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum ThreadStartSource {
+    #[serde(rename = "startup")]
+    Startup,
+    #[serde(rename = "clear")]
+    Clear,
+}
+
+impl<'de> Deserialize<'de> for ThreadStartSource {
+    fn deserialize<Decoder: serde::Deserializer<'de>>(
+        decoder: Decoder,
+    ) -> Result<Self, Decoder::Error> {
+        let tag = String::deserialize(decoder)?;
+        match tag.as_str() {
+            "startup" => Ok(Self::Startup),
+            "clear" => Ok(Self::Clear),
+            _ => Err(serde::de::Error::unknown_variant(
+                &tag,
+                &["startup", "clear"],
+            )),
+        }
     }
 }
 
 // #/definitions/v2/ThreadSource
 pub type ThreadSource = String;
 
-// #/definitions/v2/NonSteerableTurnKind
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum NonSteerableTurnKind {
-    #[serde(rename = "review")]
-    Review,
-    #[serde(rename = "compact")]
-    Compact,
+// #/definitions/v2/ActivePermissionProfile
+codex_object! {
+    ActivePermissionProfile {
+        /// Parent profile identifier from the selected permissions profile's `extends` setting, when present.
+        #[serde(
+            rename = "extends",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        extends: Option<Option<String>>,
+        /// Identifier from `default_permissions` or the implicit built-in default, such as `:workspace` or a user-defined `[permissions.<id>]` profile.
+        #[serde(rename = "id")]
+        id: String,
+    }
 }
 
-impl<'de> Deserialize<'de> for NonSteerableTurnKind {
-    fn deserialize<Decoder: serde::Deserializer<'de>>(
-        decoder: Decoder,
-    ) -> Result<Self, Decoder::Error> {
-        let tag = String::deserialize(decoder)?;
-        match tag.as_str() {
-            "review" => Ok(Self::Review),
-            "compact" => Ok(Self::Compact),
-            _ => Err(serde::de::Error::unknown_variant(
-                &tag,
-                &["review", "compact"],
-            )),
-        }
+impl ActivePermissionProfile {
+    /// Effective value using the schema default when the field is absent.
+    #[must_use]
+    pub fn extends(&self) -> Option<&str> {
+        self.extends.as_ref().and_then(Option::as_deref)
+    }
+}
+
+codex_object! {
+    DangerFullAccessSandboxPolicy {
+    }
+}
+
+codex_object! {
+    ReadOnlySandboxPolicy {
+        #[serde(
+            rename = "networkAccess",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_present",
+        )]
+        network_access: Option<bool>,
+    }
+}
+
+impl ReadOnlySandboxPolicy {
+    /// Effective value using the schema default when the field is absent.
+    #[must_use]
+    pub fn network_access(&self) -> bool {
+        self.network_access.unwrap_or(false)
     }
 }
