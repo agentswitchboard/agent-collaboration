@@ -181,7 +181,7 @@ impl Case<'_> {
                 assert!(matches!(answer, Ending::Forked { .. }), "{answer:?}");
             }
             Scenario::FinalSaveDeadline | Scenario::FinalSaveDropped => {
-                self.queued_save(scenario).await
+                Box::pin(self.queued_save(scenario)).await
             }
             Scenario::LostRegister => self.lost_register().await,
             Scenario::CloseDrain
@@ -536,6 +536,42 @@ impl Case<'_> {
         record.target.session_id = id.as_str().to_string().try_into().unwrap();
         record.resume.requested_mode = Some("auto".into());
         let target = record.target.clone();
+        {
+            use switchboard_session_command_service::CommandAgentPort;
+            let native = switchboard_session_log::SessionLogKey::for_hub_session(
+                &String::from(target.endpoint.service_id.clone()),
+                "codex-local",
+                id.as_str(),
+            );
+            let view = self
+                .adapter
+                .capabilities_for_client(&native, true, true, true)
+                .await
+                .unwrap();
+            assert!(view.working_directory.is_none());
+            assert_eq!(
+                view.agent_program,
+                switchboard_session_payloads::session_client::AgentProgram::Codex
+            );
+            assert_eq!(
+                self.adapter.working_directory(&native).await,
+                switchboard_session_command_service::SessionFolder::Missing
+            );
+            use switchboard_session_payloads::session_client::{ActionAvailability, ActionReason};
+            for (driver, owner, reason) in [
+                (false, true, ActionReason::NotDriver),
+                (true, false, ActionReason::NotOwner),
+            ] {
+                let view = self
+                    .adapter
+                    .capabilities_for_client(&native, driver, owner, true)
+                    .await
+                    .unwrap();
+                for action in [view.can.change_settings, view.can.find_files, view.can.fork] {
+                    assert_eq!(action, ActionAvailability::No(reason));
+                }
+            }
+        }
         let start = ConversationCreateRequest {
             operation_id: OperationId::generate(),
             endpoint: target.endpoint.clone(),

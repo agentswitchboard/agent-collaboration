@@ -4,20 +4,28 @@
 //! reader who may only read, so the numbers stay continuous. The raw request never travels.
 
 use switchboard_session_calls::ReadContractVersion;
-use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload};
+use switchboard_session_log::{
+    CommandEndOutcome, CommandEvent, SessionLogEventPayload, TurnEndOutcome,
+};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandReceiptStatus, CommandRefusalCode, SessionEventEncoding,
-    SessionEventPayload, SessionEventRecord,
+    SessionEventPayload, SessionEventRecord, TurnOutcome, TurnState,
 };
 
 /// Whether a follower sees receipts' detail: it may drive the session (D43, R62).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReceiptDetail {
     Status(ReadContractVersion),
-    StepOnly,
+    StepOnly(ReadContractVersion),
 }
 
 impl ReceiptDetail {
+    pub(crate) fn shows_turns(self) -> bool {
+        match self {
+            Self::StepOnly(version) | Self::Status(version) => version == ReadContractVersion::V2,
+        }
+    }
+
     pub(crate) fn shows_reasons(self) -> bool {
         matches!(self, Self::Status(ReadContractVersion::V2))
     }
@@ -56,8 +64,7 @@ impl ReceiptDetail {
     }
 }
 
-/// The published record of a saved event, or `None` for the log's own turn and wait events,
-/// which advance the position silently.
+/// Project a saved event for this reader. Version one skips turn and wait records.
 pub(crate) fn published_record(
     request_id: &str,
     payload: &SessionLogEventPayload,
@@ -77,7 +84,44 @@ pub(crate) fn published_record(
             },
         ));
     }
+    let turn = |turn_id, state, outcome| {
+        record(
+            "",
+            SessionEventPayload::TurnChanged {
+                turn_id,
+                state,
+                outcome,
+            },
+        )
+    };
     match payload {
+        SessionLogEventPayload::TurnStarted { turn_id } if detail.shows_turns() => {
+            Some(turn(turn_id.clone(), TurnState::Running, None))
+        }
+        SessionLogEventPayload::TurnEnded { turn_id, outcome } if detail.shows_turns() => {
+            Some(turn(
+                turn_id.clone(),
+                TurnState::Ended,
+                match outcome {
+                    TurnEndOutcome::Ended => None,
+                    TurnEndOutcome::Lost => Some(TurnOutcome::Lost),
+                },
+            ))
+        }
+        SessionLogEventPayload::TurnInterrupted { turn_id } if detail.shows_turns() => {
+            Some(turn(turn_id.clone(), TurnState::Interrupted, None))
+        }
+        SessionLogEventPayload::ApprovalWaitOpened { turn_id, .. }
+        | SessionLogEventPayload::ApprovalWaitClosed { turn_id, .. }
+            if detail.shows_turns() =>
+        {
+            Some(record(
+                "",
+                SessionEventPayload::ApprovalsChanged {
+                    turn_id: turn_id.clone(),
+                },
+            ))
+        }
         SessionLogEventPayload::TitleChanged { title } => Some(record(
             request_id,
             SessionEventPayload::TitleChanged {
@@ -85,7 +129,7 @@ pub(crate) fn published_record(
             },
         )),
         receipt if receipt.is_receipt() => Some(match detail {
-            ReceiptDetail::StepOnly => record("", SessionEventPayload::ReceiptStep),
+            ReceiptDetail::StepOnly(_) => record("", SessionEventPayload::ReceiptStep),
             ReceiptDetail::Status(version) => record(
                 request_id,
                 SessionEventPayload::ReceiptStatus {

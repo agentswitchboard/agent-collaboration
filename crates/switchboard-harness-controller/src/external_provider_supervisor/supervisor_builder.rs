@@ -508,6 +508,7 @@ impl ExternalProviderSupervisorBuilder {
                 completions,
                 queued_operations,
                 prepare_scratch,
+                latest_catalogs: Default::default(),
                 settings_catalogs,
                 started_at_ms,
                 owner_hub,
@@ -535,6 +536,7 @@ impl ExternalProviderSupervisorBuilder {
                 result_published_test_pause: StdMutex::new(None),
             }),
         };
+        supervisor.observe_client_catalogs();
         Ok((
             supervisor.clone(),
             super::controller_ports::StartIntake(supervisor),

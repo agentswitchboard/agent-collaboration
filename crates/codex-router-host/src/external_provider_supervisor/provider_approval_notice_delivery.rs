@@ -16,7 +16,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use collaboration_protocol::{OperationId, SessionRef};
@@ -54,8 +54,7 @@ pub(crate) use wake::{
 };
 
 /// `credentials.sqlite`, installed once the Host opens it.
-pub(crate) type NoticeCredentials =
-    Arc<OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>>;
+pub(crate) use crate::saved_session_program::NoticeCredentials;
 
 /// The exact run a notice was resolved on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,7 +188,9 @@ impl crate::external_provider_supervisor::HostSupervisor {
     pub fn approval_notice_delivery_port_for_test(
         self: &Arc<Self>,
         credentials: Arc<
-            OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>,
+            std::sync::OnceLock<
+                Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>,
+            >,
         >,
     ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
         self.approval_notice_delivery_port(credentials, NoticeBook::default(), None)
@@ -200,7 +201,9 @@ impl crate::external_provider_supervisor::HostSupervisor {
     pub fn approval_notice_delivery_port_with_pauses_for_test(
         self: &Arc<Self>,
         credentials: Arc<
-            OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>,
+            std::sync::OnceLock<
+                Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>,
+            >,
         >,
         pauses: Arc<dyn NoticeDeliveryPauses>,
     ) -> Arc<dyn ApprovalNoticeDeliveryPort> {

@@ -8,6 +8,8 @@ mod enrollment_row_store;
 mod legacy_migration;
 mod machine_identity_store;
 mod private_file_guard;
+mod rex_pane_binding;
+mod rex_pane_binding_store;
 mod session_credential;
 mod session_credential_store;
 mod upgrade_rescue;
@@ -25,6 +27,7 @@ pub use enrollment_row_store::{EnrollmentRowChange, EnrollmentRowStoreError, Enr
 pub use machine_identity_store::{
     MachineIdentityError, load_or_create_machine_id, load_or_create_machine_id_with_clock,
 };
+pub use rex_pane_binding::{StoredRexPane, StoredRexPanes};
 pub use session_credential::{
     SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialHarness,
     StoredCredentialState, StoredSessionCredential,

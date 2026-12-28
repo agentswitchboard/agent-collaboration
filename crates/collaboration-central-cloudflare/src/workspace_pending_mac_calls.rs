@@ -18,6 +18,20 @@ use worker::{State, WebSocket};
 
 type LinkReply = TypedCallResult<MacCallReply>;
 
+pub(super) enum BeginMacCallError {
+    CapacityFull,
+    Failed(CallFailure),
+}
+
+impl BeginMacCallError {
+    fn into_call_failure(self) -> CallFailure {
+        match self {
+            Self::CapacityFull => CallFailure::NeverReached,
+            Self::Failed(failure) => failure,
+        }
+    }
+}
+
 pub(super) struct WrittenMacCall<'a> {
     pub(super) pending: PendingAttempt<'a>,
     pub(super) answer: oneshot::Receiver<LinkReply>,
@@ -84,6 +98,12 @@ impl PendingMacCalls {
         owner
     }
 
+    pub(super) fn is_at_capacity(&self, socket_tag: &str) -> bool {
+        self.lock()
+            .get(socket_tag)
+            .is_some_and(TypedCallCorrelations::is_full)
+    }
+
     pub(super) fn begin_mac_call(
         &self,
         clock: &WorkspaceClock,
@@ -93,28 +113,42 @@ impl PendingMacCalls {
         address: MacCallAddress,
         deadline: SyncTime,
     ) -> Result<WrittenMacCall<'_>, CallFailure> {
+        self.begin_approval_mac_call(clock, socket, socket_tag, request, address, deadline)
+            .map_err(BeginMacCallError::into_call_failure)
+    }
+
+    pub(super) fn begin_approval_mac_call(
+        &self,
+        clock: &WorkspaceClock,
+        socket: &WebSocket,
+        socket_tag: String,
+        request: Box<MacCall>,
+        address: MacCallAddress,
+        deadline: SyncTime,
+    ) -> Result<WrittenMacCall<'_>, BeginMacCallError> {
         if !socket_open(socket) || clock.now() >= deadline {
-            return Err(CallFailure::NeverReached);
+            return Err(BeginMacCallError::Failed(CallFailure::NeverReached));
         }
         let attachment = SocketAttachment::read(socket)
-            .map_err(|_| CallFailure::NeverReached)?
-            .ok_or(CallFailure::NeverReached)?;
+            .map_err(|_| BeginMacCallError::Failed(CallFailure::NeverReached))?
+            .ok_or(BeginMacCallError::Failed(CallFailure::NeverReached))?;
         attachment
             .mac_calls
             .check_request(&request)
-            .map_err(|_| CallFailure::NeverReached)?;
+            .map_err(|_| BeginMacCallError::Failed(CallFailure::NeverReached))?;
         let correlation = FreshCorrelationId::mint_at(clock.now().unix_millis());
         let frame = LinkFrame::Data(DataFrame::CallMac {
             correlation_id: correlation.wire_id().clone(),
             request,
         });
         let encoded = encode_central_egress(&frame, EgressReader::Mac(attachment.mac_vocabulary))
-            .map_err(|_| CallFailure::NeverReached)?;
+            .map_err(|_| BeginMacCallError::Failed(CallFailure::NeverReached))?;
         let written = self.register(socket_tag, correlation, address, deadline)?;
         if clock.now() >= deadline {
-            return Err(CallFailure::NeverReached);
+            return Err(BeginMacCallError::Failed(CallFailure::NeverReached));
         }
-        write_central_text(socket, encoded).map_err(|_| CallFailure::AnswerLost)?;
+        write_central_text(socket, encoded)
+            .map_err(|_| BeginMacCallError::Failed(CallFailure::AnswerLost))?;
         Ok(written)
     }
 
@@ -124,13 +158,16 @@ impl PendingMacCalls {
         correlation: FreshCorrelationId,
         address: MacCallAddress,
         deadline: SyncTime,
-    ) -> Result<WrittenMacCall<'_>, CallFailure> {
+    ) -> Result<WrittenMacCall<'_>, BeginMacCallError> {
         let (answer, receiver) = oneshot::channel();
         let (arrived, arrival) = oneshot::channel();
         let correlation_id = correlation.wire_id().clone();
-        self.lock()
-            .entry(socket_tag.clone())
-            .or_default()
+        let mut guard = self.lock();
+        let waiters = guard.entry(socket_tag.clone()).or_default();
+        if waiters.is_full() {
+            return Err(BeginMacCallError::CapacityFull);
+        }
+        waiters
             .register(
                 correlation,
                 Waiter {
@@ -140,7 +177,8 @@ impl PendingMacCalls {
                     answer,
                 },
             )
-            .map_err(|_| CallFailure::NeverReached)?;
+            .map_err(|_| BeginMacCallError::Failed(CallFailure::NeverReached))?;
+        drop(guard);
         Ok(WrittenMacCall {
             pending: PendingAttempt {
                 arrived: arrival,

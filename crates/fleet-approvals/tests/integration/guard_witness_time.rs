@@ -119,7 +119,7 @@ async fn an_owed_ending_observed_before_its_cutoff_is_corrupt() {
     fixture.clock.set_millis(HOUR);
     let (recovered, _) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     assert_eq!(recovered.unwrap().ending_offers.len(), 1);
@@ -129,7 +129,7 @@ async fn an_owed_ending_observed_before_its_cutoff_is_corrupt() {
     // Act
     let (recovered, _) = fixture
         .apply_with_read_fault(fault, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
 
@@ -149,7 +149,7 @@ async fn two_latest_owed_cutoff_rows_are_corrupt() {
     fixture.clock.set_millis(HOUR);
     let (recovered, _) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     assert_eq!(recovered.unwrap().ending_offers.len(), 1);
@@ -167,7 +167,7 @@ async fn two_latest_owed_cutoff_rows_are_corrupt() {
                 ids,
             );
             let recovered = store
-                .recover_owed_approval_endings(&admission)
+                .recover_owed_approval_endings(&admission, None)
                 .await
                 .map(|_| ());
             drop(store.finish_effects());

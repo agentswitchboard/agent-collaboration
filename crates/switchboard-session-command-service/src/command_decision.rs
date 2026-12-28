@@ -73,28 +73,36 @@ impl SessionCommandService {
         let prompt = |parts: Vec<PromptPart>,
                       settings: Option<switchboard_session_calls::PromptSettings>,
                       ask| {
-            let encoded_bytes = parts
-                .iter()
-                .map(|PromptPart::Text { text }| text.len())
-                .sum::<usize>();
+            let mut ids = Vec::new();
+            let mut text_parts = Vec::new();
+            let mut encoded_bytes = 0usize;
+            for part in parts {
+                match part {
+                    PromptPart::Attachment { attachment_id } => ids.push(attachment_id),
+                    PromptPart::Text { text } => {
+                        encoded_bytes = encoded_bytes.saturating_add(text.len());
+                        text_parts.push(AdmittedPart::Text { text });
+                    }
+                }
+            }
             let settings =
                 settings.unwrap_or_else(switchboard_session_calls::PromptSettings::unchanged);
-            NewPrompt {
-                closed_count,
-                request_id: request_id.clone(),
-                digest: digest.clone(),
-                ask,
-                parts: parts
-                    .into_iter()
-                    .map(|PromptPart::Text { text }| AdmittedPart::Text { text })
-                    .collect(),
-                model: settings.model,
-                mode: settings.mode,
-                display_alias: request.display_alias.clone(),
-                sender_sequence: new.sender_sequence,
-                expires_at_ms: request.expires_at_ms,
-                encoded_bytes,
-            }
+            (
+                NewPrompt {
+                    closed_count,
+                    request_id: request_id.clone(),
+                    digest: digest.clone(),
+                    ask,
+                    parts: text_parts,
+                    model: settings.model,
+                    mode: settings.mode,
+                    display_alias: request.display_alias.clone(),
+                    sender_sequence: new.sender_sequence,
+                    expires_at_ms: request.expires_at_ms,
+                    encoded_bytes,
+                },
+                ids,
+            )
         };
         let new_prompt = match request.action.clone() {
             CommandAction::AutoPrompt { parts, settings } => {
@@ -118,9 +126,33 @@ impl SessionCommandService {
             }
             _ => None,
         };
-        if let Some(new_prompt) = new_prompt {
+        if let Some((mut new_prompt, ids)) = new_prompt {
+            match core
+                .resolve_attachments(admitted, &ids, request.read_version)
+                .await
+            {
+                Ok(files) => new_prompt.parts.extend(files),
+                Err(reason) => return unrecorded(reason),
+            }
             if new_prompt.encoded_bytes > INLINE_PROMPT_MAX_BYTES {
                 return unrecorded(CommandRefusalCode::PromptTooLarge);
+            }
+            if !ids.is_empty() {
+                let text = new_prompt
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        AdmittedPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                if let Err(reason) = crate::attachment_upload::check_prompt_frame(
+                    &admitted.log_key,
+                    &new_prompt.parts,
+                    &text,
+                ) {
+                    return unrecorded(reason);
+                }
             }
             return core.decide_prompt(state, admitted, new_prompt).await;
         }

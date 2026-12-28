@@ -1,0 +1,374 @@
+{
+  "$defs": {
+    "ActionAvailability": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "yes": {
+              "$ref": "#/$defs/Confirmed"
+            }
+          },
+          "required": [
+            "yes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "no": {
+              "$ref": "#/$defs/ActionReason"
+            }
+          },
+          "required": [
+            "no"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ActionReason": {
+      "enum": [
+        "notOpen",
+        "notLoaded",
+        "agentCannot",
+        "notDriver",
+        "notOwner",
+        "noCatalogue",
+        "routerNotConnected"
+      ],
+      "type": "string"
+    },
+    "AgentCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "inputHint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "AgentLoadState": {
+      "enum": [
+        "loaded",
+        "notLoaded"
+      ],
+      "type": "string"
+    },
+    "AgentMode": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "properties": {
+        "efforts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "efforts"
+      ],
+      "type": "object"
+    },
+    "AgentProgram": {
+      "enum": [
+        "claude",
+        "cursor",
+        "antigravity",
+        "codex"
+      ],
+      "type": "string"
+    },
+    "AgentSkill": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "AttachmentLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "maxBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "measured": {
+          "type": "boolean"
+        },
+        "mediaTypes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mediaTypes",
+        "maxBytes",
+        "measured",
+        "maxCount"
+      ],
+      "type": "object"
+    },
+    "ClientEnding": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Confirmed": {
+      "const": true,
+      "type": "boolean"
+    },
+    "SessionActions": {
+      "additionalProperties": false,
+      "properties": {
+        "attach": {
+          "$ref": "#/$defs/ActionAvailability"
+        },
+        "changeSettings": {
+          "$ref": "#/$defs/ActionAvailability"
+        },
+        "compact": {
+          "$ref": "#/$defs/ActionAvailability"
+        },
+        "findFiles": {
+          "$ref": "#/$defs/ActionAvailability"
+        },
+        "fork": {
+          "$ref": "#/$defs/ActionAvailability"
+        }
+      },
+      "required": [
+        "changeSettings",
+        "fork",
+        "compact",
+        "findFiles",
+        "attach"
+      ],
+      "type": "object"
+    },
+    "SessionCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "agentProgram": {
+          "$ref": "#/$defs/AgentProgram"
+        },
+        "agentVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attachments": {
+          "$ref": "#/$defs/AttachmentLimits"
+        },
+        "can": {
+          "$ref": "#/$defs/SessionActions"
+        },
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/AgentCommand"
+          },
+          "type": "array"
+        },
+        "current": {
+          "$ref": "#/$defs/SessionChoices"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          },
+          "type": "array"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/AgentMode"
+          },
+          "type": "array"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/AgentSkill"
+          },
+          "type": "array"
+        },
+        "skillsNote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillsNote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/AgentLoadState"
+        },
+        "workingDirectory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agentProgram",
+        "state",
+        "current",
+        "models",
+        "modes",
+        "skills",
+        "commands",
+        "attachments",
+        "can"
+      ],
+      "type": "object"
+    },
+    "SessionChoices": {
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SkillsNote": {
+      "enum": [
+        "agentDoesNotTellThemApart",
+        "unreadable"
+      ],
+      "type": "string"
+    },
+    "UnavailableReason": {
+      "description": "Why an authorized read cannot be answered now; the reader may retry later.",
+      "oneOf": [
+        {
+          "const": "recovering",
+          "description": "The Router is repairing its saved session log and serves no reads until it finishes.",
+          "type": "string"
+        },
+        {
+          "const": "storeUnavailable",
+          "description": "The saved session log cannot be read.",
+          "type": "string"
+        },
+        {
+          "const": "authorityUnavailable",
+          "description": "The Router cannot check the caller's standing with the authority right now.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/SessionCapabilities"
+    },
+    {
+      "$ref": "#/$defs/ClientEnding"
+    }
+  ],
+  "title": "ClientReply"
+}

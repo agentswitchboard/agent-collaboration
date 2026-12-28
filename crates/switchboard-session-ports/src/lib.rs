@@ -2,9 +2,11 @@
 //! and the read and load ports. Types only; the Router's read service implements the ports.
 
 pub mod authority_mint;
+mod file_search;
 mod guarded_release;
 mod read_principal;
 mod session_command_port;
+pub use file_search::SessionFileSearch;
 mod session_read_port;
 #[cfg(feature = "test-support")]
 pub mod test_support;

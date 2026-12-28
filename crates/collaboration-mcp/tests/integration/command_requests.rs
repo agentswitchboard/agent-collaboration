@@ -65,6 +65,7 @@ pub(crate) fn begin_stage(rig: &CommandRig, request: u16) -> Value {
         expires_at_ms: NOW_MS + 60_000,
         verb: StagedVerb::Queue,
         settings: PromptSettings::unchanged(),
+        attachments: Vec::new(),
         encoded_len: NonZeroU64::new(u64::try_from(STAGED_TEXT.len()).expect("len"))
             .expect("positive"),
         sha256_hex: sha256_hex(STAGED_TEXT.as_bytes()),

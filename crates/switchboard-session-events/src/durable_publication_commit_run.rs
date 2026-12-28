@@ -143,6 +143,7 @@ impl CommitRun {
             .unwrap_or_default()
             .into_iter();
         for mut entry in self.entries.into_ordered_entries() {
+            entry.planned.undo.0.confirm_tools();
             let commit = &mut entry.commit;
             if let Some(save) = &commit.input.save {
                 if let Some(attempt) = commit.attempt {

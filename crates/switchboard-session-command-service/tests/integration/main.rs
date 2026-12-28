@@ -9,6 +9,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod attachment_history;
 mod b1_b2_prompt_message;
 mod bounded_prompt_pages;
 mod d35_r70_restarted_queue;

@@ -94,6 +94,7 @@ pub trait HarnessCallbackIngress<Payloads: HarnessLifecyclePayloads>:
     fn report_skill_view(
         &self,
         session: &HarnessSessionId,
+        generation: SessionGeneration,
         view: Payloads::SkillView,
     ) -> CallbackAdmission;
 }

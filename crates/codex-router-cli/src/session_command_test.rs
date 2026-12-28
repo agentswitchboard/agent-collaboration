@@ -601,17 +601,21 @@ async fn pending_admission_without_enrolled_origin_still_prints_approval_id_with
 #[tokio::test]
 async fn rex_binding_is_a_second_exchange_and_an_old_hosts_eof_preserves_admission() {
     use crate::session_test_host::{select, serve_socket_script};
-    for accepted in [false, true] {
+    for answer in [
+        None,
+        Some((TerminalClassification::Succeeded, "bound")),
+        Some((TerminalClassification::Unavailable, "Rex was restarted")),
+    ] {
+        let accepted = matches!(answer, Some((TerminalClassification::Succeeded, _)));
         let root = operator_socket_root();
         let summary = admitted_summary(root.path());
-        let bind: crate::session_test_host::ScriptedAnswer = Box::new(|request| {
-            HostTerminalResponse::new(
-                request,
-                TerminalClassification::Succeeded,
-                snapshot(),
-                "bound".into(),
-            )
-        });
+        let bind = answer.map(
+            |(classification, message)| -> crate::session_test_host::ScriptedAnswer {
+                Box::new(move |request| {
+                    HostTerminalResponse::new(request, classification, snapshot(), message.into())
+                })
+            },
+        );
         let server = serve_socket_script(
             root.path(),
             vec![
@@ -625,7 +629,7 @@ async fn rex_binding_is_a_second_exchange_and_an_old_hosts_eof_preserves_admissi
                     )
                     .with_admitted_session(summary)
                 })),
-                accepted.then_some(bind),
+                bind,
             ],
         );
         let context = crate::CliContext::new(vec![
@@ -655,8 +659,47 @@ async fn rex_binding_is_a_second_exchange_and_an_old_hosts_eof_preserves_admissi
         );
         let value: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
         assert_eq!(value["rex_bound"], accepted);
+        assert_eq!(value["rex_reason"].is_string(), !accepted);
+        if matches!(answer, Some((TerminalClassification::Unavailable, _))) {
+            assert_eq!(value["rex_reason"], "Rex was restarted");
+        }
         assert_eq!(value["machineId"], MACHINE);
     }
+}
+/// The two CLIs share the sender of the request, and the Host owns its form.
+#[tokio::test]
+async fn the_host_reads_what_a_chats_commands_announce() {
+    use tokio::io::AsyncReadExt;
+    let root = operator_socket_root();
+    let host = tokio::net::UnixListener::bind(
+        codex_router_host::HostCoordinationPaths::for_router_root(root.path()).operator_socket(),
+    )
+    .unwrap();
+    let context = crate::CliContext::new(vec![
+        ("CODEX_THREAD_ID".into(), "chat-9".into()),
+        ("HOME".into(), "/Users/tester".into()),
+        ("REX_BLOCK".into(), "block:1".into()),
+    ]);
+    let hear = async {
+        let (mut stream, _) = host.accept().await.unwrap();
+        let mut heard = Vec::new();
+        stream.read_to_end(&mut heard).await.unwrap();
+        codex_router_host::decode_operator_request(&heard).unwrap()
+    };
+    let clock = idle_clock();
+    let (request, ()) = tokio::join!(
+        hear,
+        super::announce_rex_pane(Some(root.path().into()), &context, &clock)
+    );
+    assert_eq!(
+        request,
+        OperatorRequest::BindRexSurface {
+            session_id: "chat-9".into(),
+            harness: "codex".into(),
+            rex_server: "unix:///Users/tester/Library/Application%20Support/rex/server.sock".into(),
+            rex_block: "block:1".into(),
+        }
+    );
 }
 #[test]
 fn rex_never_binds_an_overridden_session_or_incomplete_environment() {

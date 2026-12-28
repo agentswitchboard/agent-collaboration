@@ -22,6 +22,7 @@ use crate::saved_answer::composer_parts;
 pub(crate) struct RecordingBlocked;
 
 enum QueuedDelivery {
+    AgentUnavailable,
     HandBackOwed(Vec<switchboard_session_log::SessionLogEventPayload>),
     TextUnreadable,
     HandedBack {
@@ -44,6 +45,7 @@ impl From<Delivered> for QueuedDelivery {
     fn from(delivered: Delivered) -> Self {
         match delivered {
             Delivered::HandBackOwed(events) => Self::HandBackOwed(events),
+            Delivered::AgentUnavailable => Self::AgentUnavailable,
             Delivered::TextUnreadable => Self::TextUnreadable,
             Delivered::HandedBack { paused, reason } => Self::HandedBack { paused, reason },
             Delivered::Hold { reason, hand_back } => Self::Hold { reason, hand_back },
@@ -607,6 +609,17 @@ impl CommandCore {
         }
     }
 
+    async fn pause_for_agent(
+        &self,
+        state: &mut OwnerState,
+        key: &SessionLogKey,
+    ) -> Result<Option<WaitingReason>, RecordingBlocked> {
+        state.authority_wait = None;
+        state.pause_owed = Some(QueuePauseReason::AgentUnavailable);
+        self.settle_queue_obligations(state, key).await?;
+        Ok(None)
+    }
+
     async fn dispatch_pass(
         &self,
         state: &mut OwnerState,
@@ -672,10 +685,7 @@ impl CommandCore {
                 }
             }
             if live.as_ref().is_none_or(|live| !live.loaded) {
-                state.authority_wait = None;
-                state.pause_owed = Some(QueuePauseReason::AgentUnavailable);
-                self.settle_queue_obligations(state, log_key).await?;
-                return Ok(None);
+                return self.pause_for_agent(state, log_key).await;
             }
             if live
                 .as_ref()
@@ -739,6 +749,9 @@ impl CommandCore {
                 QueuedDelivery::HandBackOwed(events) => {
                     state.pending_hold = Some((entry.request_id.clone(), events));
                     return Err(RecordingBlocked);
+                }
+                QueuedDelivery::AgentUnavailable => {
+                    return self.pause_for_agent(state, log_key).await;
                 }
                 QueuedDelivery::TextUnreadable => {
                     self.writer.retry_waiting_text(log_key, &entry.request_id);

@@ -70,26 +70,13 @@ impl ApprovalCollection {
                         return Ok((self, effects));
                     }
                     let provider_session = self.provider_session(&key, &raise, provider_session);
-                    let outstanding = if self.requests.contains_key(&key) {
-                        0
-                    } else {
-                        self.requests
-                            .iter()
-                            .filter(|(row_key, row)| {
-                                row_key.run == key.run && row.occupies_capacity()
-                            })
-                            .count()
-                    };
                     self.apply_request(
                         &key,
                         ApprovalEvent::Raise {
                             key: key.clone(),
                             raise,
                             routing,
-                            admission: RaiseAdmission {
-                                provider_session,
-                                outstanding,
-                            },
+                            admission: RaiseAdmission { provider_session },
                         },
                         context,
                         &mut effects,

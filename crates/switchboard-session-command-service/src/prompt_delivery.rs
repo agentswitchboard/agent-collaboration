@@ -79,10 +79,43 @@ fn waiting_refusal(code: CommandRefusalCode, repeated: bool) -> UnsentWait {
 
 impl CommandCore {
     pub(crate) async fn deliver(&self, delivery: Delivery<'_>) -> Delivered {
+        let release = matches!(delivery.origin, DeliveryOrigin::Immediate(..))
+            && delivery
+                .prompt
+                .parts
+                .iter()
+                .any(|part| matches!(part, AdmittedPart::Attachment { .. }));
+        let outcome = self.handover(&delivery).await;
+        // Normal placement and refusal already release in their save. Lost
+        // answers and failed saves have no waiting entry to own the claim.
+        if release
+            && !matches!(
+                outcome,
+                Delivered::Answered(
+                    CommandEnding::Started { .. }
+                        | CommandEnding::Steered { .. }
+                        | CommandEnding::Refused {
+                            event_number: Some(_),
+                            ..
+                        }
+                )
+            )
+            && self
+                .writer
+                .release_immediate_files(&delivery.log_key, &delivery.request_id)
+                .await
+                .is_err()
+        {
+            tracing::warn!("immediate attachment cleanup deferred to restart");
+        }
+        outcome
+    }
+
+    async fn handover(&self, delivery: &Delivery<'_>) -> Delivered {
         let request_id = delivery.request_id.as_str();
         let immediate = matches!(delivery.origin, DeliveryOrigin::Immediate(..));
         // Check 2 (R70): who may drive, again, before any effect.
-        if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, false).await {
+        if let Some(stopped) = self.stop_unless_effect_allowed(delivery, false).await {
             return stopped;
         }
         // R79: every body kept by reference is read whole and checked before anything acts.
@@ -121,10 +154,32 @@ impl CommandCore {
                 });
             }
         };
+        let attachments = match self.delivery_files(delivery, &text).await {
+            Ok(files) => files,
+            Err(CommandRefusalCode::RecordingBehind) if !immediate => {
+                return Delivered::TextUnreadable;
+            }
+            Err(CommandRefusalCode::HistoryNotRestored) if !immediate => {
+                return Delivered::AgentUnavailable;
+            }
+            Err(CommandRefusalCode::BodyHashMismatch) if !immediate => {
+                return Delivered::Hold {
+                    reason: WaitingReason::TextDamaged,
+                    hand_back: None,
+                };
+            }
+            Err(_) if !immediate => {
+                return Delivered::Hold {
+                    reason: WaitingReason::ContentUnsupported,
+                    hand_back: None,
+                };
+            }
+            Err(reason) => return Delivered::Answered(unrecorded(reason)),
+        };
         self.step(CommandStep::PromptBodyRead);
         // Check 2 once more: the body read may have outlasted the sender's permission, so it is
         // checked right before the claim is saved and the agent is called.
-        if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, false).await {
+        if let Some(stopped) = self.stop_unless_effect_allowed(delivery, false).await {
             return stopped;
         }
         let turn_id = match &delivery.prompt.verb {
@@ -171,7 +226,7 @@ impl CommandCore {
         }
         self.step(CommandStep::ClaimFlushed);
         // The forced save can outlast permission. Check again before handover.
-        if let Some(stopped) = self.stop_unless_effect_allowed(&delivery, true).await {
+        if let Some(stopped) = self.stop_unless_effect_allowed(delivery, true).await {
             return stopped;
         }
         let Ok(request) = request_id.parse() else {
@@ -186,12 +241,13 @@ impl CommandCore {
         };
         let (message_text, body_ref) = message_text(&delivery.prompt.parts, &text);
         let agent_prompt = AgentPrompt {
+            attachments,
             request_id: request,
             item_id: item_id.clone(),
             text,
             model: delivery.prompt.model.clone(),
             mode: delivery.prompt.mode.clone(),
-            sender: command_sender(&delivery),
+            sender: command_sender(delivery),
             user_message: PromptUserMessage {
                 text: message_text,
                 sender: delivery.sender.to_string(),
@@ -241,7 +297,7 @@ impl CommandCore {
             if let Some((code, wait)) = unsent {
                 return match wait {
                     UnsentWait::Return(pause) => {
-                        self.hand_back(&delivery, order, version, code, pause).await
+                        self.hand_back(delivery, order, version, code, pause).await
                     }
                     UnsentWait::Hold(reason) => Delivered::Hold {
                         reason,
@@ -254,7 +310,7 @@ impl CommandCore {
         Delivered::Answered(match outcome {
             PlacementOutcome::Placed(placed) => {
                 let steered = steered_into(&delivery.prompt.verb, &placed.turn_id);
-                self.place(&delivery, &agent_prompt, placed, steered)
+                self.place(delivery, &agent_prompt, placed, steered)
                     .await
                     .unwrap_or(CommandEnding::MayHaveHappened {
                         event_number: claim_number,
@@ -262,10 +318,10 @@ impl CommandCore {
                     .into_steer_if(steered)
             }
             PlacementOutcome::NotNow(reason) | PlacementOutcome::Refused(reason) => {
-                self.refused_placement(&delivery, reason).await
+                self.refused_placement(delivery, reason).await
             }
             PlacementOutcome::AgentSignInRequired => {
-                self.refused_placement(&delivery, CommandRefusalCode::PermissionWithdrawn)
+                self.refused_placement(delivery, CommandRefusalCode::PermissionWithdrawn)
                     .await
             }
             PlacementOutcome::Lost => CommandEnding::MayHaveHappened {
@@ -500,6 +556,7 @@ impl CommandCore {
         let mut text = String::new();
         for part in &prompt.parts {
             match part {
+                AdmittedPart::Attachment { .. } => {}
                 AdmittedPart::Text { text: part } => text.push_str(part),
                 AdmittedPart::ByReference { body_ref, .. } => {
                     let read = self

@@ -331,7 +331,7 @@ fn wait_transition_matrix_reaches_exactly_its_declared_edges() {
     for reply in [
         ProviderReply::CentralEnding(ending.ending().clone()),
         ProviderReply::LocalNegative(LocalNegative::Stopped(STOP_CAUSE)),
-        ProviderReply::LocalNegative(LocalNegative::HolderAtCapacity),
+        ProviderReply::LocalNegative(LocalNegative::WaitNotSaved),
         ProviderReply::LocalNegative(LocalNegative::RaiseRefused(
             RaiseRefusal::TooManyOutstanding,
         )),
@@ -346,7 +346,7 @@ fn wait_transition_matrix_reaches_exactly_its_declared_edges() {
         events.push(start(&reply).into());
     }
 
-    let mut states = vec![bound(), State::at_capacity(RESPONDER)];
+    let mut states = vec![bound(), State::wait_not_saved(RESPONDER)];
     let mut index = 0;
     while index < states.len() {
         for event in &events {

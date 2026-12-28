@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, Sha256Hex, StageId, TurnId,
-    WaitingReason,
+    WaitingReason, session_client::AttachmentMediaType,
 };
 use workspace_ids::{PersonId, RequestId, TicketSigningKeyId, WorkspaceId};
 
@@ -55,6 +55,12 @@ pub enum PromptVerb {
     deny_unknown_fields
 )]
 pub enum AdmittedPart {
+    Attachment {
+        attachment_id: switchboard_session_payloads::AttachmentId,
+        media_type: String,
+        name: String,
+        bytes: u64,
+    },
     Text {
         text: String,
     },
@@ -381,6 +387,36 @@ impl CommandEvent {
             WaitingEntryChange::PulledBack => CommandReceiptState::PulledBack,
             WaitingEntryChange::Expired => CommandReceiptState::Expired,
             WaitingEntryChange::Released => CommandReceiptState::Queued,
+        }
+    }
+}
+
+impl AdmittedPart {
+    #[must_use]
+    pub fn preview_line(&self) -> String {
+        match self {
+            Self::Text { text } => text.clone(),
+            Self::ByReference { preview, .. } => preview.clone(),
+            Self::Attachment {
+                media_type,
+                name,
+                bytes,
+                ..
+            } => {
+                let kind = if media_type == AttachmentMediaType::Pdf.as_str() {
+                    "PDF"
+                } else {
+                    "image"
+                };
+                let tenths = bytes.saturating_add(50_000) / 100_000;
+                let size = if *bytes < 1_000_000 {
+                    let kb = ((bytes + 500) / 1000).max(1);
+                    format!("{kb} KB")
+                } else {
+                    format!("{}.{} MB", tenths / 10, tenths % 10)
+                };
+                format!("[{kind}: {name}, {size}]")
+            }
         }
     }
 }

@@ -281,16 +281,21 @@ pub(super) async fn start_message_services(
         &router_root,
         enrolled_machine.as_ref(),
         Arc::downgrade(&interactive_sessions),
+        &credentials_store,
+        claude_sessions_for_push.clone(),
         clock.clone(),
         inventories.shutdown.clone(),
     )?;
-    let fallback = rex_binding.as_ref().map(|binding| binding.fallback.clone());
+    let fallback = rex_binding
+        .as_ref()
+        .and_then(|binding| binding.fallback.clone());
     if let Some(supervisor) = &inventories.provider_supervisor {
         events = events.with_remote_create_executor(supervisor.remote_create_executor());
     }
     // Notices and wakes reach Codex threads and Claude Code terminals whether or not
     // managed providers run; a managed ACP owner, when there is one, is asked first.
     let push = Arc::new(crate::host_push_delivery::HostPushDelivery {
+        credentials: notice_credentials.clone(),
         endpoints: Arc::new(AdmittedInteractiveSessionInventory::new(Arc::downgrade(
             &interactive_sessions,
         ))),

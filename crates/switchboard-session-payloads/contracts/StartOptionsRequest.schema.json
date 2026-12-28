@@ -1,0 +1,30 @@
+{
+  "$defs": {
+    "ReadContractVersion": {
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "WorkspaceId": {
+      "description": "One workspace in central's directory.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "readVersion": {
+      "$ref": "#/$defs/ReadContractVersion"
+    },
+    "workspaceId": {
+      "$ref": "#/$defs/WorkspaceId"
+    }
+  },
+  "required": [
+    "workspaceId",
+    "readVersion"
+  ],
+  "title": "StartOptionsRequest",
+  "type": "object"
+}

@@ -91,6 +91,7 @@ pub struct PromptUserMessage {
 /// A prompt handed to the agent, already verified whole (R79).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentPrompt {
+    pub attachments: Vec<AgentAttachment>,
     pub request_id: RequestId,
     /// The Router's id for the user message it becomes (D44).
     pub item_id: ItemId,
@@ -102,6 +103,12 @@ pub struct AgentPrompt {
     pub user_message: PromptUserMessage,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentAttachment {
+    pub id: switchboard_session_payloads::AttachmentId,
+    pub media_type: String,
+    pub encoded: String,
+}
 impl AgentPrompt {
     /// Match the agent's echo against the whole prompt even when the item shows a preview.
     #[must_use]
@@ -245,8 +252,86 @@ pub enum SavedAdmission {
     CompletingArchive,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum SessionFolder {
+    Available(String),
+    Missing,
+    StoreUnavailable,
+}
+
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn attachment_limits<'a>(
+        &'a self,
+        key: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        Box::pin(async move {
+            self.capabilities_for_client(key, true, false, true)
+                .await
+                .filter(|v| {
+                    v.state == switchboard_session_payloads::session_client::AgentLoadState::Loaded
+                })
+                .map(|v| v.attachments)
+        })
+    }
+    fn is_codex_session(&self, _: &SessionLogKey) -> bool {
+        false
+    }
+
+    fn needs_approval(&self, _session: &SessionLogKey, _mode: &str) -> bool {
+        true
+    }
+
+    fn change_setting<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _person: &'a PersonId,
+        setting: switchboard_session_calls::session_client::ClientSetting,
+        _value: String,
+        _expected_model: Option<String>,
+    ) -> PortCall<
+        'a,
+        Result<
+            switchboard_session_calls::session_client::SessionChoices,
+            switchboard_session_calls::session_client::SettingRefusal,
+        >,
+    > {
+        Box::pin(async move {
+            Err(switchboard_session_calls::session_client::SettingRefusal {
+                setting,
+                reason: switchboard_session_calls::session_client::SettingReason::NotKnown,
+                detail: "Session unavailable".into(),
+            })
+        })
+    }
+
+    fn file_search(&self) -> Option<&dyn switchboard_session_ports::SessionFileSearch> {
+        None
+    }
+
+    fn start_agents(
+        &self,
+    ) -> PortCall<'_, Vec<switchboard_session_calls::session_client::StartAgent>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn working_directory<'a>(&'a self, _session: &'a SessionLogKey) -> PortCall<'a, SessionFolder> {
+        Box::pin(async { SessionFolder::Missing })
+    }
+
+    fn owns_machine(&self, _person: &PersonId) -> bool {
+        false
+    }
+
+    fn capabilities_for_client<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _driver: bool,
+        _owner: bool,
+        _open: bool,
+    ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
+        Box::pin(async { None })
+    }
     fn compact_session<'a>(
         &'a self,
         _session: &'a SessionLogKey,

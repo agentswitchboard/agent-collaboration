@@ -78,6 +78,7 @@ wire_enum! {
 wire_enum! {
     /// One part of a prompt, in order.
     pub enum PromptPart {
+        Attachment {attachment_id:switchboard_session_payloads::AttachmentId},
         Text { text: String },
     }
 }

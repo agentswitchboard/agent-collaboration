@@ -355,9 +355,25 @@ impl OwnerTransition {
                 self.apply_confirmed_readback(setting, *readback, mode_request)?;
             }
             SettingObservation::Refused { current, catalogue } => {
-                let confirmed_current =
-                    current.is_some() && setting.kind != ProviderSettingKind::Fast;
+                let fast = setting.kind == ProviderSettingKind::Fast;
+                let confirmed = current.is_some() && !fast;
                 if let Some(value) = current {
+                    // The cell tracks the agent's current value. The separate
+                    // command reply still refuses the requested change.
+                    let event = if fast {
+                        SessionSettingEvent::Observed {
+                            value: value.clone(),
+                        }
+                    } else {
+                        SessionSettingEvent::Applied {
+                            application,
+                            value: value.clone(),
+                        }
+                    };
+                    self.apply_setting(setting, event)?;
+                    if confirmed && let Some(readback) = &catalogue {
+                        self.observe_catalogue_values(&readback.to_session_settings())?;
+                    }
                     self.next.ports.observed.insert(
                         setting.kind,
                         SettingEvidence {
@@ -365,27 +381,27 @@ impl OwnerTransition {
                             cause: Some(ObservationCause::Refused),
                         },
                     );
-                    self.apply_setting(
-                        setting,
-                        SessionSettingEvent::Observed {
-                            value: value.clone(),
-                        },
-                    )?;
                     self.release(SessionOwnerEffect::Publish(
                         SessionPublication::SettingObserved { setting, value },
                     ));
                 }
-                let event = if setting.kind == ProviderSettingKind::Fast || confirmed_current {
-                    SessionSettingEvent::Failed {
-                        application,
-                        confirmed_current,
-                    }
-                } else {
-                    SessionSettingEvent::Refused { application }
-                };
-                self.apply_setting(setting, event)?;
+                if fast {
+                    self.apply_setting(
+                        setting,
+                        SessionSettingEvent::Failed {
+                            application,
+                            confirmed_current: false,
+                        },
+                    )?;
+                } else if !confirmed {
+                    self.apply_setting(setting, SessionSettingEvent::Refused { application })?;
+                }
                 if let Some(catalogue) = catalogue {
-                    self.publish_late_setting_readback(setting, &catalogue);
+                    if confirmed {
+                        self.publish_accepted_catalogue(setting.change.generation, catalogue);
+                    } else {
+                        self.publish_late_setting_readback(setting, &catalogue);
+                    }
                 }
                 self.reply_setting(setting, RemoteEffect::None, false);
             }

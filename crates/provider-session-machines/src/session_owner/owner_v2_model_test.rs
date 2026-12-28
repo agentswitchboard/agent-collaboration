@@ -650,6 +650,12 @@ fn setting_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
         )
     };
     assert!(!owner.snapshot().settings_block_input);
+    assert!(
+        !owner
+            .snapshot()
+            .unresolved_settings
+            .contains_key(&ProviderSettingKind::Model)
+    );
     assert_eq!(
         owner.snapshot().settings.get(&ProviderSettingKind::Model),
         Some(&SettingEvidence {

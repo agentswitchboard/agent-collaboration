@@ -113,6 +113,7 @@ macro_rules! checked_text {
     };
 }
 
+checked_text!(AttachmentId, check_uuid_v7, UUID_V7_PATTERN);
 checked_text!(
     /// The Router's UUIDv7 for one body kept by reference in the log's file store (R78).
     BodyBlobId,

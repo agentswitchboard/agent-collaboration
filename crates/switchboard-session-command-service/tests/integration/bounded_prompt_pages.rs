@@ -421,3 +421,136 @@ async fn a_recording_wait_refreshes_only_drivers_without_moving_the_saved_head()
     }
     assert!(hints <= 1);
 }
+
+#[derive(Default)]
+struct StageMemory {
+    pieces: usize,
+    address: usize,
+    length: usize,
+    peak_capacity: usize,
+    relocated_bytes: usize,
+}
+
+#[derive(Default)]
+struct UploadProbe(std::sync::Mutex<StageMemory>);
+
+impl switchboard_session_command_service::CommandStepProbe for UploadProbe {
+    fn reached(&self, _: switchboard_session_command_service::CommandStep) {}
+
+    fn stage_buffer(&self, address: usize, len: usize, capacity: usize) {
+        let mut stats = self.0.lock().expect("statistics");
+        if stats.address != address {
+            stats.relocated_bytes += stats.length;
+        }
+        stats.address = address;
+        stats.length = len;
+        stats.peak_capacity = stats.peak_capacity.max(capacity);
+        stats.pieces += 1;
+    }
+}
+
+#[tokio::test]
+async fn ten_mib_attachment_uses_linear_stage_memory_and_only_its_label_travels_in_pages() {
+    use crate::support::command_rig::{count_rows, driver, turn, workspace};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let probe = Arc::new(UploadProbe::default());
+    let rig = Rig::open_with_steps(probe.clone()).await;
+    let shared = workspace(1);
+    let session = rig.add_session("large-image", Some(&shared)).await;
+    let sender = driver(person(1), &shared);
+    let mut raw = b"\x89PNG\r\n\x1a\n".to_vec();
+    raw.resize(10 * 1024 * 1024, 0);
+    let id = crate::attachment_history::upload_bytes(&rig, &session, &sender, &raw).await;
+    {
+        let stats = probe.0.lock().expect("statistics");
+        eprintln!(
+            "attachment raw={} encoded={} pieces={} peak_stage_capacity={} relocated_prefix_bytes={}",
+            raw.len(),
+            stats.length,
+            stats.pieces,
+            stats.peak_capacity,
+            stats.relocated_bytes
+        );
+        assert_eq!(stats.length, 13_981_016);
+        assert_eq!(stats.pieces, 854);
+        assert!(stats.peak_capacity >= stats.length && stats.peak_capacity <= 2 * stats.length);
+        // Moving the entire prefix on every append would cost hundreds of file lengths.
+        assert!(stats.relocated_bytes <= 2 * stats.length);
+    }
+    assert_eq!(
+        count_rows(
+            &rig.path,
+            "SELECT count(*) FROM session_attachments WHERE length(body)=10485760"
+        )
+        .await,
+        1
+    );
+    let connection = SessionReadService::new(ReadServiceParts {
+        writer: rig.writer.clone(),
+        directory: rig.directory.clone(),
+        disclosure: Arc::new(NoApprovals),
+        gate: rig.gate.clone(),
+        clock: rig.clock.clone(),
+        machine_id: MACHINE.parse().expect("machine"),
+        router_run_id: RUN.parse().expect("run"),
+        limits: Default::default(),
+    })
+    .connect();
+    rig.agent.begin_turn(turn("running"));
+    let request_id = rig.new_request_id();
+    let command = rig.command(
+        &session,
+        &request_id,
+        crate::attachment_history::action(&id, true),
+    );
+    assert!(matches!(
+        rig.ending(&sender, command).await,
+        CommandEnding::Queued { .. }
+    ));
+    for queued in [true, false] {
+        if !queued {
+            rig.end_turn(&session).await;
+        }
+        let response = connection
+            .page(
+                &sender,
+                PageRequest {
+                    address: session.address.clone(),
+                    selector: PageSelector::Newest,
+                    read_version: ReadContractVersion::V2,
+                    max_bytes: NonZeroU32::new(CAP).expect("cap"),
+                    limit: NonZeroU32::MIN,
+                },
+            )
+            .await;
+        let wire = serde_json::to_string(&response).expect("page");
+        assert!(wire.len() < CAP as usize);
+        assert!(wire.contains("[image: image.png, 10.5 MB]"), "{wire}");
+        assert!(!wire.contains("iVBORw0KGgo"));
+        let SessionCallResponse::Ok {
+            waiting_prompts,
+            body,
+            ..
+        } = response
+        else {
+            panic!("page unavailable")
+        };
+        assert_eq!(waiting_prompts.len(), usize::from(queued));
+        if !queued {
+            assert!(!body.items.is_empty());
+        }
+    }
+    let prompt = rig.agent.prompt_for(&request_id).expect("placed");
+    let [file] = prompt.attachments.as_slice() else {
+        panic!("missing image")
+    };
+    assert_eq!(
+        STANDARD.decode(&file.encoded).expect("image").as_slice(),
+        raw.as_slice()
+    );
+    assert_eq!(
+        count_rows(&rig.path, "SELECT COUNT(*) FROM session_attachments").await,
+        0
+    );
+    rig.close().await;
+}

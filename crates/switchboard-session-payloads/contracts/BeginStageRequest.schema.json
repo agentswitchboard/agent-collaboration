@@ -1,0 +1,289 @@
+{
+  "$defs": {
+    "AttachmentGeneration": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "AttachmentId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "ExpectedIdleState": {
+      "additionalProperties": false,
+      "description": "The idle state the sender saw, which an explicit start names (R64, A21).",
+      "properties": {
+        "historyId": {
+          "$ref": "#/$defs/HistoryId"
+        },
+        "issuedAtMs": {
+          "description": "When the sender read that state, on the sender's UTC milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastEventNumber": {
+          "description": "The newest saved event number the sender saw.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastTurnId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last turn the sender saw, if any."
+        }
+      },
+      "required": [
+        "historyId",
+        "lastEventNumber",
+        "issuedAtMs"
+      ],
+      "type": "object"
+    },
+    "HistoryId": {
+      "description": "One Router-minted saved history of a session; a destructive replacement makes a new one.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PromptSettings": {
+      "additionalProperties": false,
+      "description": "The settings chosen for a prompt, where the request named them (R80).",
+      "properties": {
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ReadContractVersion": {
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "RequestId": {
+      "description": "One idempotent caller-supplied request or operation identifier.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "SessionId": {
+      "description": "One agent conversation, as its provider (Claude Code, Codex) minted it:\nstored as given, 1 to 4096 UTF-8 bytes without NUL.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionReadAddress": {
+      "additionalProperties": false,
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
+      "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "attachmentGeneration"
+      ],
+      "type": "object"
+    },
+    "Sha256Hex": {
+      "description": "A whole body's SHA-256, as 64 lower-case hex digits.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "StagedVerb": {
+      "description": "Which verb a staged prompt is sent with; `Auto` is resolved at finalize (R74).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "attachment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "auto",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expectedIdleState": {
+              "$ref": "#/$defs/ExpectedIdleState"
+            },
+            "kind": {
+              "const": "explicitStart",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "expectedIdleState"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "explicitSteer",
+              "type": "string"
+            },
+            "targetTurnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "targetTurnId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "queue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TurnId": {
+      "description": "The name of a turn to which an item belongs.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The manifest a stage begins with: everything the receipt will name (R60).",
+  "properties": {
+    "address": {
+      "$ref": "#/$defs/SessionReadAddress"
+    },
+    "attachments": {
+      "items": {
+        "$ref": "#/$defs/AttachmentId"
+      },
+      "type": "array"
+    },
+    "displayAlias": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "encodedLen": {
+      "description": "The body's whole encoded length in bytes.",
+      "format": "uint64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "expiresAtMs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "isText": {
+      "description": "Whether the body is text the person typed or pasted (searchable, R78).",
+      "type": "boolean"
+    },
+    "mediaType": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "readVersion": {
+      "$ref": "#/$defs/ReadContractVersion"
+    },
+    "requestId": {
+      "$ref": "#/$defs/RequestId"
+    },
+    "senderSequence": {
+      "format": "uint64",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "settings": {
+      "$ref": "#/$defs/PromptSettings"
+    },
+    "sha256Hex": {
+      "$ref": "#/$defs/Sha256Hex"
+    },
+    "verb": {
+      "$ref": "#/$defs/StagedVerb"
+    }
+  },
+  "required": [
+    "address",
+    "readVersion",
+    "requestId",
+    "expiresAtMs",
+    "verb",
+    "settings",
+    "encodedLen",
+    "sha256Hex",
+    "mediaType",
+    "name",
+    "isText"
+  ],
+  "title": "BeginStageRequest",
+  "type": "object"
+}
