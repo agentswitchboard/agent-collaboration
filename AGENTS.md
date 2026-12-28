@@ -177,9 +177,9 @@ live, on the Mac and in Central.
   [RELEASE.md](RELEASE.md) (cross-repo wire-parity audit, expand-before-contract
   deploy order, non-empty real-Chromium staging gate, account-isolation guard,
   and the standing promotion authorization in `RELEASE.md` §0.1).
-- Before merging a user-facing code change, advance the workspace package
-  version to the next unused semantic version and update `Cargo.lock`. Do not
-  merge releasable code while leaving Homebrew on an older version.
+- A pull request is a whole deliverable, or a chunk the owner agreed to. Only
+  an active P0/P1 hotfix goes alone. The version and `Cargo.lock` advance once,
+  when a release is cut.
 - When advancing `[workspace.package] version` in `Cargo.toml`, also bless the
   checked-in MCP provider-observation schema snapshot so `x-router-version`
   stays in sync:

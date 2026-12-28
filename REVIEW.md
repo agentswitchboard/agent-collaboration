@@ -180,7 +180,7 @@ Do not report these unless the change breaks their stated condition:
 - `#[cfg(any(test, feature = "keychain-test-guard"))]` failing closed with `TestKeychainAccessForbidden` in test builds.
 - Test-only `allow-expect-in-tests` / `allow-unwrap-in-tests` / `allow-panic-in-tests` / `allow-indexing-slicing-in-tests` in root `clippy.toml`.
 - Fixed fixture timestamps and `#[tokio::test(start_paused = true)]`.
-- Holding `[workspace.package].version` unchanged on non-user-facing docs/skill/internal PRs or under an explicit owner/slice hold.
+- An unchanged `[workspace.package].version`. It advances only when a release is cut.
 
 ## Severity
 
@@ -188,7 +188,7 @@ Do not report these unless the change breaks their stated condition:
 
 - The change does not do what it is for, or breaks something that a person or agent uses.
 - Breaks an adopted design obligation, owner decision, core blocking invariant, confirmed `R001`–`R004` rule, or manual blocking rule (`SQLITE-COST-01`, `CENTRAL-SEC-01`, `CLI-AUTH-01`).
-- Weakens a test so it cannot fail for the wrong behavior, or omits a required proof check without naming it as a gap that the Lead accepted.
+- Weakens a test so it cannot fail for the wrong behavior, or omits a required proof check. Only the owner waives a run with the real programs.
 - Leaks any secret, credential URI, private machine name, account/database ID, or local path in diff, commit messages, or PR body.
 
 **Non-blocking.** Record it; does not block merge:
