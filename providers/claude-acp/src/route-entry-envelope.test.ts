@@ -476,9 +476,14 @@ await test("shipped Router names the servers that a session stands in for, besid
       codexRouter: { ...routerLayer, deniedServers },
     },
   };
-  const row = await runEntry(params, lifecycleMethods);
-  assert.equal(row.calls.length, 3);
+  const methods = [...lifecycleMethods, "unstable_forkSession"];
+  const row = await runEntry(params, methods);
+  assert.deepEqual(
+    row.calls.map((call) => call.method),
+    methods,
+  );
   for (const call of row.calls) {
+    assert.equal(call.sameReceiver, true);
     assert.deepEqual(optionsFor(call.params).settings, {
       ...routerLayer.workRootSettings,
       deniedMcpServers: [theirs, ...ours],
@@ -488,7 +493,7 @@ await test("shipped Router names the servers that a session stands in for, besid
   }
   for (const malformed of ["agent-router-session", [1]]) {
     const refused = { sessionId: "fixture", _meta: { codexRouter: { deniedServers: malformed } } };
-    assert.deepEqual((await runEntry(refused, lifecycleMethods)).calls, []);
+    assert.deepEqual((await runEntry(refused, methods)).calls, []);
   }
 });
 
