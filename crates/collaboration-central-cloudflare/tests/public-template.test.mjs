@@ -10,12 +10,12 @@ for (const [file, { worker }] of [
   ["cloudflare.config.ts", template],
   ["cloudflare-link.config.ts", linkTemplate],
 ]) {
-  test(file + " persists redacted invocation logs without private configuration", () => {
+  test(file + " persists Worker logs without invocation headers or private configuration", () => {
     const source = readFileSync(new URL("../" + file, import.meta.url), "utf8");
     assert.deepEqual(worker.observability, {
       enabled: true,
       redactQueryString: true,
-      logs: { enabled: true, headSamplingRate: 1, invocationLogs: true, persist: true },
+      logs: { enabled: true, headSamplingRate: 1, invocationLogs: false, persist: true },
     });
     for (const key of ["accountId", "domains", "routes", "secrets"]) {
       assert.equal(Object.hasOwn(worker, key), false);
@@ -40,12 +40,17 @@ for (const [file, { worker }] of [
     assert.equal(checkDeployTemplate(source, tooling), undefined);
     for (const invalid of [
       source.replace(/observability: \{[\s\S]*?\n    \},/, ""),
+      source.replace("enabled: true", "enabled: false"),
       source.replace(/(logs:\s*\{\s*enabled:) true/, "$1 false"),
+      source.replace("headSamplingRate: 1", "headSamplingRate: 0.1"),
+      source.replace("invocationLogs: false", "invocationLogs: true"),
+      source.replace("persist: true", "persist: false"),
       source.replace("redactQueryString: true,", ""),
+      source.replace("logs:", "traces: { enabled: true }, logs:"),
     ]) {
       assert.equal(
         checkDeployTemplate(invalid, tooling),
-        "Worker deploy template must enable observability logs with query-string redaction",
+        "Worker deploy template must enable persisted observability logs with query-string redaction and invocationLogs disabled",
       );
     }
   });

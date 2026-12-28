@@ -1,7 +1,7 @@
 {
   "cargo": "[profile.worker-release]\ninherits = \"release\"\nlto = true\nopt-level = \"s\"\ncodegen-units = 1\n",
   "readme": "worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features\nwasm-opt -Oz --strip-debug --strip-producers --enable-exception-handling",
-  "config": "export default { worker: { workersDev: false, previewUrls: false, observability: { enabled: true, redactQueryString: true, logs: { enabled: true, headSamplingRate: 1, invocationLogs: true, persist: true } }, vars: {type: \"text\", value: \"REPLACE_VALUE\"} } };",
+  "config": "export default { worker: { workersDev: false, previewUrls: false, observability: { enabled: true, redactQueryString: true, logs: { enabled: true, headSamplingRate: 1, invocationLogs: false, persist: true } }, vars: {type: \"text\", value: \"REPLACE_VALUE\"} } };",
   "tooling": "noBundle: true",
   "cases": [
     {

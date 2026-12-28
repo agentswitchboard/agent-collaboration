@@ -16,12 +16,16 @@ export default {
       logs: {
         enabled: true,
         headSamplingRate: 1,
-        invocationLogs: true,
+        invocationLogs: false,
         persist: true,
       },
     },
     env: {
-      CENTRAL: { type: "durable-object", worker: "replace-worker-name", exportName: "CentralObject" },
+      CENTRAL: {
+        type: "durable-object",
+        worker: "replace-worker-name",
+        exportName: "CentralObject",
+      },
       // Separate restore-domain KEK ledger singleton (named "global"), never inside an org store.
       KEK_LEDGER: {
         type: "durable-object",

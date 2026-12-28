@@ -58,12 +58,14 @@ it drops those objects and their stored data, a separate one-way deploy step.
 The public binding-presence check runs from the root with
 `node --test crates/collaboration-central-cloudflare/tests/public-template.test.mjs`.
 
-Both `cloudflare.config.ts` and `cloudflare-link.config.ts` enable Workers Logs
-with `observability.enabled` and `redactQueryString` set to `true`. Under `logs`,
-`enabled`, `invocationLogs` and `persist` are true. A `headSamplingRate` of 1
-records every invocation. The templates omit traces to limit cost. Keep account
-IDs, domains and secrets out of the templates and private text out of log
-messages and URL paths. Query redaction only covers the query string.
+Both `cloudflare.config.ts` and `cloudflare-link.config.ts` enable persisted
+Workers Logs at `headSamplingRate: 1`. With `invocationLogs: false`, Workers Logs
+retains console messages and errors without automatically recording HTTP request
+headers. Cloudflare's invocation log redaction leaves `Sec-WebSocket-Protocol`
+visible, and that header can carry a person-link bearer token.
+`redactQueryString: true` covers only query strings. Keep headers and private
+text out of log messages, private text out of URL paths, and account IDs,
+domains and secrets out of the templates. Both templates omit traces to limit cost.
 
 The Worker adapts the shared asynchronous core to Durable Object storage and
 transport. The public Worker routes WebSocket upgrades and hosts CentralObject, WorkspaceStoreObject and KekLedgerObject. Only test-support builds expose storage and workspace case routes.

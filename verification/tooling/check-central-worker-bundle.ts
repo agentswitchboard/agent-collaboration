@@ -30,7 +30,7 @@ const loggedTemplate = z.object({
       logs: z.strictObject({
         enabled: z.literal(true),
         headSamplingRate: z.literal(1),
-        invocationLogs: z.literal(true),
+        invocationLogs: z.literal(false),
         persist: z.literal(true),
       }),
     }),
@@ -39,7 +39,7 @@ const loggedTemplate = z.object({
 
 // Read the templates' literal subset without executing code from the checkout.
 // Preserve quoted values while removing comments and normalizing keys and trailing commas.
-function hasRedactedInvocationLogs(source: string): boolean {
+function hasSafePersistedWorkerLogs(source: string): boolean {
   const literal = source
     .replace(/^\s*\/\/.*$/gm, "")
     .replace(/^\s*export\s+default\s+/, "")
@@ -68,8 +68,8 @@ export function checkDeployTemplate(
   );
   if (textValues.some((value) => value === undefined || !value.startsWith("REPLACE_")))
     return "Worker public template vars must be placeholders";
-  if (!hasRedactedInvocationLogs(workerConfig))
-    return "Worker deploy template must enable observability logs with query-string redaction";
+  if (!hasSafePersistedWorkerLogs(workerConfig))
+    return "Worker deploy template must enable persisted observability logs with query-string redaction and invocationLogs disabled";
   if (!toolingConfig.includes("noBundle: true"))
     return "Worker deploy tooling must upload the guarded bundle without rebundling";
   return undefined;

@@ -15,7 +15,7 @@ export default {
       logs: {
         enabled: true,
         headSamplingRate: 1,
-        invocationLogs: true,
+        invocationLogs: false,
         persist: true,
       },
     },

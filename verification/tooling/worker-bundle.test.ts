@@ -80,18 +80,19 @@ test("deploy templates refuse public routes, private values, and rebundling", ()
 });
 
 const observabilityError =
-  "Worker deploy template must enable observability logs with query-string redaction";
+  "Worker deploy template must enable persisted observability logs with query-string redaction and invocationLogs disabled";
 
-test("deploy templates require redacted, persisted invocation logs at full sampling", (): void => {
+test("deploy templates require persisted Worker logs at full sampling without invocation logs", (): void => {
   for (const invalid of [
     baseline.config.replace(/observability: .*?, vars:/, "vars:"),
     baseline.config.replace("observability:", "unrelated:"),
     baseline.config.replace("enabled: true", "enabled: false"),
     baseline.config.replace("logs: { enabled: true", "logs: { enabled: false"),
     baseline.config.replace("headSamplingRate: 1", "headSamplingRate: 0.1"),
-    baseline.config.replace("invocationLogs: true", "invocationLogs: false"),
+    baseline.config.replace("invocationLogs: false", "invocationLogs: true"),
     baseline.config.replace("persist: true", "persist: false"),
     baseline.config.replace("redactQueryString: true,", ""),
+    baseline.config.replace("logs:", "traces: { enabled: true }, logs:"),
   ]) {
     assert.equal(checkDeployTemplate(invalid, baseline.tooling), observabilityError, invalid);
   }
