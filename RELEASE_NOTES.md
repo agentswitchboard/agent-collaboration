@@ -1,5 +1,59 @@
 # Release Notes
 
+## 0.1.279
+
+**Answers and prompts that were lost**
+
+- **Claude's own answers.** When a command that Claude left in the background ends and Claude answers by itself, that answer is now saved and shown. Before, it was lost. An answer that was cut off this way earlier shows after the first start of this version.
+- **Slow saving.** A prompt that waits in a session's line is no longer dropped when the disk is slow, busy or full. It keeps its place, says why it waits, and is sent when saving has caught up.
+- `conversation prompt --new --effort` sends its first prompt again. Before, the session was created and the prompt refused.
+- A steer that makes the agent start a new turn is reported as that, with the turn's ID, and no longer as a finished turn.
+
+**Helpers**
+
+- A session that starts a helper gets one message when the helper's turn ends: which helper, and whether it finished, was stopped, refused, reached a limit, failed or was cut off. The message says how to go on. (#747)
+- When the Router stops or crashes while a helper works, the session that started it is told once the Router runs again.
+- **Known limits:** a session on another Mac than its helper is not told yet; a Codex helper is reported for prompts and schedules of the Router only.
+
+**Messages and the board**
+
+- **A direct message waits seven days for its recipient** instead of 15 minutes. If it still waits after 15 minutes, the sender is told once, with the reason and the time at which it ends.
+- Posting to an open thread joins it in the same step.
+
+**Damaged records**
+
+- One damaged entry in a session's history no longer keeps the Router from starting or hides the rest of the page. It is shown as "This part could not be read." and stays as it is stored.
+- A turn whose reply text could not be captured says so. It no longer looks like an empty answer.
+
+**Commands and the terminal client**
+
+- A command that only reads the account store waits for a short lock instead of failing with "database is locked".
+- The terminal client can send a large picture in a few seconds.
+
+**Order: Central first, then the Macs at once.** Until a Mac is updated, a message to it waits 15 minutes at most, and as a sender it reads "not delivered" after 15 minutes although the message still waits. **There is no way back without a copy:** an older Router does not open the changed store of outgoing messages. If you want one, stop the Router first and copy its databases together with any `-wal` and `-shm` files.
+
+## 0.1.278
+
+**Prompts to open sessions**
+
+- **One prompt is enough.** After a session was reopened or the Router restarted, a prompt was refused with "not loaded" until the caller loaded the session. Now the prompt waits, the session is loaded once with its own folder and access, and the prompt is sent.
+- Several prompts wait for the same load and keep their order. A waiting prompt can be cancelled. If the load fails or the session is closed, the prompt is not sent and the reason is given.
+- An explicit load or resume that meets a running load gets the result of that load.
+- A prompt that meets a close is told that the session is closed, not that it is busy.
+- Steering a session without a running turn still loads nothing.
+
+**Antigravity sessions that the Router starts**
+
+- **They have the Router's tools once.** If you had added the Router's tools to your own Antigravity settings, a session that the Router started had each of them twice.
+- Your own chats in Antigravity, Claude Code and Codex keep their tools, and your settings are not changed.
+
+**Sessions on your other Mac**
+
+- A session can start a helper or a normal session on another of your enrolled Macs in the same workspace, prompt it, close it and open it again, with Claude Code, Codex, Cursor and Antigravity. (#759)
+- An answer that is lost on the way is not sent twice: the same call with the same ID gets its result once the Macs are connected again. (#759)
+- Full access cannot be started on another Mac, and between workspaces you can send messages but not start or control sessions. (#759)
+- **Order:** Central first, then the Macs. A Mac on an older version refuses these calls instead of doing something else. (#759)
+
 ## 0.1.276
 
 **Codex sessions that the Router starts**
