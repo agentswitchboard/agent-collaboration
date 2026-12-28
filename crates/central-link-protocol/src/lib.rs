@@ -28,6 +28,7 @@ pub mod schedule_rpc;
 pub mod session_action_approval_rpc;
 pub mod session_create_rpc;
 pub mod session_lifecycle_rpc;
+pub mod session_remote_ops_rpc;
 mod socket_direct_mail;
 mod socket_mac_call_capabilities;
 pub mod ticket_authority_feed;
@@ -90,6 +91,8 @@ pub enum FrameDirection {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
+    #[error("Mac vocabulary {reader} cannot receive this call (requires {required})")]
+    VocabularyTooOld { required: u16, reader: u16 },
     #[error("invalid link JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("{field} does not match the operation's request-id policy")]

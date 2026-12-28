@@ -121,6 +121,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("work_trail_propose_owner_decision", false, false, false),
     ("work_trail_show", true, false, false),
     ("workspace_list", true, false, false),
+    ("workspace_sessions_list", true, false, false),
 ];
 
 pub(crate) fn annotate_tools(tools: &mut [Tool]) {

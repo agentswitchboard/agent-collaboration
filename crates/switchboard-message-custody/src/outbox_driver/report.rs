@@ -2,7 +2,9 @@
 
 use central_link_client::LaneFrameSizeError;
 use central_link_protocol::{ProtocolError, ReplyPayload};
-use switchboard_machine_core_store::{EndedWrite, OutboxStoreError, StoredSenderOutcome};
+use switchboard_machine_core_store::{
+    EndedWrite, OutboxStoreError, OutboxWriteTarget, StoredSenderOutcome,
+};
 use workspace_ids::RequestId;
 use workspace_model::Caller;
 
@@ -13,7 +15,9 @@ use super::work::OutboxWorkError;
 pub struct FlushedWriteAnswer {
     pub request: RequestId,
     pub caller: Caller,
+    pub target: Option<OutboxWriteTarget>,
     pub reply: ReplyPayload,
+    pub notify_sender: bool,
 }
 
 /// Custody reports the original caller's durably applied Central delivery notice to its sink.
@@ -21,6 +25,7 @@ pub struct FlushedWriteAnswer {
 pub struct AppliedSenderNotice {
     pub caller: Caller,
     pub notice: StoredSenderOutcome,
+    pub notify_sender: bool,
 }
 
 /// A problem custody observed while settling a batch or returning a claim.

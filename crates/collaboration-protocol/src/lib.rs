@@ -12,6 +12,7 @@ mod conversation_create_outcome;
 mod provider_conversation_contract;
 mod provider_identity;
 mod provider_settings_contract;
+pub mod remote_sessions;
 pub use conversation_create_outcome::ConversationCreateOutcome;
 pub use message_board::HumanId;
 pub use provider_conversation_contract::{
@@ -34,6 +35,7 @@ pub use provider_conversation_contract::{
     ProviderPromptStopReason, ProviderReconciliationState, ProviderRequestedPolicy,
     ProviderRequestedSettings, ProviderRuntimeIdentity, ProviderSettingName,
     ProviderSettingsMappingStatus, ProviderTransport, ProviderWorkingDirectory,
+    RequestedSessionKind,
 };
 pub use provider_identity::ProviderIdentity;
 pub use provider_settings_contract::{

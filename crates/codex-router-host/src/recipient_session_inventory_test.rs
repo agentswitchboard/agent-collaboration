@@ -512,6 +512,7 @@ async fn every_managed_harness_refuses_messages_and_wakes_after_archive_and_rest
                 Some("019f0000-0000-7000-8000-000000000076".parse().unwrap());
         }
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

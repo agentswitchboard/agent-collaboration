@@ -375,9 +375,9 @@ impl LoopbackRouterRuntime {
         let writable_state_stores = runtime.block_on(open_runtime_writable_state_stores(
             &config.state_database_path,
         ))?;
-        let selection_state_store = runtime.block_on(AsyncSqliteStateStore::open_read_only(
-            &config.state_database_path,
-        ))?;
+        let selection_state_store = runtime.block_on(
+            AsyncSqliteStateStore::open_read_only_for_model_requests(&config.state_database_path),
+        )?;
         let local_model_authentication_required = config.local_token.is_some();
         let auth_gate = match config.local_token {
             Some(local_token) => crate::local_auth::ProxyLocalAuthGate::new(LocalRouterAuth::new(

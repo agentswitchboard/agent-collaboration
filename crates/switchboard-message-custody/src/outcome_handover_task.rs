@@ -15,7 +15,7 @@ use crate::{
     custody_run_group::wait_for_stop,
     handover::NoticeWriteOutcome,
     handover_notice::ClaimedNotice,
-    outcome_summary::{DeliveryExplanation, WriteOutcomeSummary},
+    outcome_summary::{CheckedWait, DeliveryExplanation, WriteOutcomeSummary},
 };
 
 /// One mark's sender sessions with their outcomes, in this pass's order.
@@ -109,11 +109,13 @@ impl HandoverRunner {
                         continue;
                     };
                     let reply = port.detail(target, message, lookup_deadline).await.ok();
-                    if let Some(wait) = reply
-                        .and_then(|reply| reply.detail)
-                        .and_then(|detail| detail.wait)
+                    if let Some(detail) = reply.and_then(|reply| reply.detail)
+                        && let Some(wait) = detail.wait
                     {
-                        *pending = DeliveryExplanation::Checked(Some(wait.reason));
+                        *pending = DeliveryExplanation::Checked(Some(CheckedWait {
+                            reason: wait.reason,
+                            cutoff: detail.cutoff,
+                        }));
                     }
                 }
             };

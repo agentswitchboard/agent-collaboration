@@ -21,7 +21,7 @@ pub use inbox_wake_handoff::{WakeHandoff, WakeHandoffRow};
 
 /// The inbox store uses the longest delivery window even when the body is absent.
 /// This must equal the wire's TimeLeft bound. The store is independent of link protocol types.
-pub const MAX_INBOX_DELIVERY_WINDOW_MS: u32 = 15 * 60 * 1_000;
+pub const MAX_INBOX_DELIVERY_WINDOW_MS: u32 = 7 * 24 * 60 * 60 * 1_000;
 
 /// Custody supplies the expiry for a validated direct offer or the system offer's lack of expiry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -425,195 +425,6 @@ impl InboxStore {
         }
     }
 
-    /// Commits the first decision, payload and expiry in one transaction.
-    pub async fn record_delivery(
-        &mut self,
-        message: &MessageRecord,
-        decision: InboxDecision,
-        arrival_ms: i64,
-        expiry: InboxOfferExpiry,
-    ) -> Result<RecordDelivery, InboxStoreError> {
-        self.record_delivery_with_generation(message, decision, arrival_ms, expiry, None)
-            .await
-    }
-
-    /// Commits the first decision, payload, expiry and optional target attachment generation.
-    pub async fn record_delivery_with_generation(
-        &mut self,
-        message: &MessageRecord,
-        decision: InboxDecision,
-        arrival_ms: i64,
-        expiry: InboxOfferExpiry,
-        target_generation: Option<u64>,
-    ) -> Result<RecordDelivery, InboxStoreError> {
-        validate_write_timestamp(arrival_ms, "created_at")?;
-        let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
-        let recorded = match read_delivery(&mut transaction, &message.message_id).await? {
-            None => {
-                let (family, expires_at) = expiry.into_parts();
-                if !family.matches_payload(&message.body) {
-                    return Err(InboxStoreError::OfferFamilyMismatch);
-                }
-                if !family.valid_expiry(arrival_ms, expires_at) {
-                    return Err(InboxStoreError::InvalidExpiry);
-                }
-                let expires_at_ms = expires_at.map(|instant| instant.timestamp_millis());
-                let payload = (decision == InboxDecision::Accepted)
-                    .then(|| serde_json::to_string(message))
-                    .transpose()?;
-                let state = serde_json::to_string(&InboxRowState {
-                    decision,
-                    receipt: ReceiptConfirmation::Pending,
-                    family,
-                    handoff: match decision {
-                        InboxDecision::Accepted => HandoffState::Pending,
-                        InboxDecision::Refused { .. } => HandoffState::NotRequired,
-                    },
-                    target_generation,
-                })?;
-                sqlx::query!(
-                    "INSERT INTO inbox_messages
-                     (message_id, message_json, delivery_state_json, created_at, updated_at, expires_at)
-                     VALUES (?, ?, ?, ?, ?, ?)",
-                    message.message_id.as_str(),
-                    payload,
-                    state,
-                    arrival_ms,
-                    arrival_ms,
-                    expires_at_ms,
-                )
-                .execute(&mut *transaction)
-                .await?;
-                RecordDelivery::Inserted
-            }
-            Some(mut delivery) => {
-                let strictly_newer = target_generation.is_some_and(|incoming| {
-                    delivery
-                        .state
-                        .target_generation
-                        .is_none_or(|stored| incoming > stored)
-                });
-                if !strictly_newer {
-                    RecordDelivery::Duplicate
-                } else {
-                    let (family, expires_at) = expiry.into_parts();
-                    if !family.matches_payload(&message.body) {
-                        return Err(InboxStoreError::OfferFamilyMismatch);
-                    }
-                    if !family.valid_expiry(arrival_ms, expires_at) {
-                        return Err(InboxStoreError::InvalidExpiry);
-                    }
-                    let expires_at_ms = expires_at.map(|instant| instant.timestamp_millis());
-                    let same_accepted_target = delivery.state.decision == InboxDecision::Accepted
-                        && delivery
-                            .message
-                            .as_ref()
-                            .is_some_and(|stored| stored.target == message.target);
-                    if same_accepted_target {
-                        delivery.state.receipt = ReceiptConfirmation::Pending;
-                        delivery.state.target_generation = target_generation;
-                        delivery.state.handoff = match delivery.state.handoff {
-                            HandoffState::Direct {
-                                state: DirectHandoff::Seen { completed_at, .. },
-                            } => HandoffState::Direct {
-                                state: DirectHandoff::Seen {
-                                    completed_at,
-                                    receipt: HandoffReceiptState::Owed,
-                                },
-                            },
-                            HandoffState::Direct {
-                                state: DirectHandoff::NoticeRefused { reason, .. },
-                            } => HandoffState::Direct {
-                                state: DirectHandoff::NoticeRefused {
-                                    reason,
-                                    receipt: HandoffReceiptState::Owed,
-                                },
-                            },
-                            HandoffState::Wake {
-                                state: WakeHandoff::Seen { completed_at, .. },
-                            } => HandoffState::Wake {
-                                state: WakeHandoff::Seen {
-                                    completed_at,
-                                    receipt: HandoffReceiptState::Owed,
-                                },
-                            },
-                            HandoffState::Wake {
-                                state: WakeHandoff::Refused { reason, .. },
-                            } => HandoffState::Wake {
-                                state: WakeHandoff::Refused {
-                                    reason,
-                                    receipt: HandoffReceiptState::Owed,
-                                },
-                            },
-                            HandoffState::Wake {
-                                state: WakeHandoff::NotKnown { .. },
-                            } => HandoffState::Wake {
-                                state: WakeHandoff::NotKnown {
-                                    receipt: HandoffReceiptState::Owed,
-                                },
-                            },
-                            other => other,
-                        };
-                        let state = serde_json::to_string(&delivery.state)?;
-                        sqlx::query!(
-                            "UPDATE inbox_messages
-                             SET delivery_state_json = ?, created_at = ?, updated_at = ?, expires_at = ?
-                             WHERE message_id = ?",
-                            state,
-                            arrival_ms,
-                            arrival_ms,
-                            expires_at_ms,
-                            message.message_id.as_str(),
-                        )
-                        .execute(&mut *transaction)
-                        .await?;
-                        RecordDelivery::Upgraded {
-                            decision: InboxDecision::Accepted,
-                        }
-                    } else {
-                        let payload = (decision == InboxDecision::Accepted)
-                            .then(|| serde_json::to_string(message))
-                            .transpose()?;
-                        let state = serde_json::to_string(&InboxRowState {
-                            decision,
-                            receipt: ReceiptConfirmation::Pending,
-                            family,
-                            handoff: match decision {
-                                InboxDecision::Accepted => HandoffState::Pending,
-                                InboxDecision::Refused { .. } => HandoffState::NotRequired,
-                            },
-                            target_generation,
-                        })?;
-                        sqlx::query!(
-                            "UPDATE inbox_messages
-                             SET message_json = ?, delivery_state_json = ?, created_at = ?, updated_at = ?, expires_at = ?
-                             WHERE message_id = ?",
-                            payload,
-                            state,
-                            arrival_ms,
-                            arrival_ms,
-                            expires_at_ms,
-                            message.message_id.as_str(),
-                        )
-                        .execute(&mut *transaction)
-                        .await?;
-                        RecordDelivery::Upgraded { decision }
-                    }
-                }
-            }
-        };
-        #[cfg(all(feature = "test-support", debug_assertions))]
-        if matches!(
-            recorded,
-            RecordDelivery::Inserted | RecordDelivery::Upgraded { .. }
-        ) && let Some(pause) = self.held_commit.take()
-        {
-            pause.wait_for_release().await;
-        }
-        transaction.commit().await?;
-        Ok(recorded)
-    }
-
     pub async fn record_handoff(
         &mut self,
         message_id: &MessageId,
@@ -722,6 +533,12 @@ async fn update_delivery(
 mod inbox_store_error;
 pub use inbox_store_error::InboxStoreError;
 use inbox_store_error::{unexpected, validate_write_timestamp};
+
+#[path = "inbox_delivery_write.rs"]
+mod inbox_delivery_write;
+
+#[path = "inbox_sender_read.rs"]
+mod inbox_sender_read;
 
 #[path = "inbox_row_scan.rs"]
 mod inbox_row_scan;

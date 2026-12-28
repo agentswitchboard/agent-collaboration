@@ -99,6 +99,13 @@ pub enum ConversationCreatePromptOutcome {
     },
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RemoteCreatePromptResult {
+    Prompt(collaboration_protocol::remote_sessions::RemotePromptResult),
+    Create(ConversationCreatePromptOutcome),
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConversationSettlement {

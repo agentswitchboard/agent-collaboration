@@ -59,11 +59,13 @@ fn accepted(first: u8, count: u8) -> FlushReport {
             .map(|index| FlushedWriteAnswer {
                 request: request(index),
                 caller: Caller::Session(sender()),
+                target: None,
                 reply: ReplyPayload::Mail(CentralMailResult::Done(CentralMailAnswer::Queued {
                     message_id: format!("019f0000-0000-7000-8000-0000000002{index:02x}")
                         .parse::<MessageId>()
                         .unwrap(),
                 })),
+                notify_sender: true,
             })
             .collect(),
         ..FlushReport::default()
@@ -335,6 +337,7 @@ async fn a_proven_non_write_reuses_the_sender_explanation_without_another_lookup
                 },
                 reported_at: "2030-01-01T00:15:00Z".parse().unwrap(),
             },
+            notify_sender: true,
         }],
         ..FlushReport::default()
     });
@@ -343,7 +346,7 @@ async fn a_proven_non_write_reuses_the_sender_explanation_without_another_lookup
     assert_eq!(
         first,
         [format!(
-            "Outbox outcomes: 0 accepted; delivery {}: delivered, not shown within 15 minutes: the session can't take it right now.",
+            "Outbox outcomes: 0 accepted; delivery {}: delivered, not shown by 2030-01-01 00:15 UTC: the session can't take it right now; still readable in its inbox.",
             request(1)
         )]
     );
@@ -405,6 +408,7 @@ async fn stalled_questions_leave_half_the_visit_to_write_and_never_delay_a_retry
                 outcome: MessageOutcome::DeliveredSeenNotConfirmed { arrived_at: now },
                 reported_at: now,
             },
+            notify_sender: true,
         });
     }
     fixture.settle(&report);

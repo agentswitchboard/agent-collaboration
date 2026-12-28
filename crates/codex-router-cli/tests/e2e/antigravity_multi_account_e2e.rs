@@ -232,6 +232,7 @@ impl Host {
     }
     async fn create(&self) -> SessionRef {
         let input = ConversationCreateInput {
+            session_kind: None,
             operation_id: OperationId::generate(),
             endpoint: self.endpoint.clone(),
             working_directory: self.path.clone(),

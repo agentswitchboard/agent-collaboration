@@ -1,12 +1,16 @@
 //! Retained native prompt connection with explicit terminal and callback handoff.
 use crate::final_reply_selection::FinalReplySelection;
+use crate::prompt_turn_observer::{CodexPromptTurnObserver, ObservedPromptTurn};
 use crate::{
     AcpSchemaCatalog, AcpSessionBinding, NativeInterruptionState, NativePromptTerminal,
     PromptSettlement, PromptTarget, project_assistant_text, translate_prompt_content,
 };
 use codex_native_integration::{NativeConnectionError, NativeOperation};
 use serde_json::{Value, json};
-use session_event_model::managed_interaction_refusal::ManagedInteractionRefusal;
+use session_event_model::{
+    StopReason, TurnLostReason, TurnOutcome, managed_interaction_refusal::ManagedInteractionRefusal,
+};
+use std::sync::Arc;
 
 pub enum PromptEvent {
     Update(Value),
@@ -66,6 +70,7 @@ pub struct PendingAcpPrompt {
     final_reply: FinalReplySelection,
     /// Absent on resume, where the thread's persisted effort governs.
     requested_effort: Option<String>,
+    observed_turn: Option<ObservedPromptTurn>,
 }
 impl PendingAcpPrompt {
     /// Consuming the binding prevents a second concurrent prompt on this mapping.
@@ -102,6 +107,7 @@ impl PendingAcpPrompt {
                 .map_err(|_| PromptExecutionError::InvalidPrompt)?,
             final_reply: FinalReplySelection::new(),
             requested_effort: effort,
+            observed_turn: None,
         };
         let thread_state = pending
             .session
@@ -149,6 +155,30 @@ impl PendingAcpPrompt {
         pending.session.materialized = true;
         Ok(pending)
     }
+
+    /// Installs an observer notified when this prompt's turn starts and once when it ends
+    /// (including on drop if the prompt exits by retirement, error, or cancellation).
+    #[must_use]
+    pub fn with_turn_observer(
+        mut self,
+        observer: Option<Arc<dyn CodexPromptTurnObserver>>,
+    ) -> Self {
+        if let (Some(observer), Some(turn_id)) = (observer, self.settlement.turn_id()) {
+            self.observed_turn = Some(ObservedPromptTurn::start(
+                observer,
+                self.session.session_id.clone(),
+                turn_id.to_owned(),
+            ));
+        }
+        self
+    }
+
+    fn finish_observed_turn(&mut self, outcome: impl Into<crate::CodexPromptTurnOutcome>) {
+        if let Some(observed) = self.observed_turn.as_mut() {
+            observed.finish(outcome);
+        }
+    }
+
     pub async fn next_event(
         &mut self,
         catalog: &mut AcpSchemaCatalog,
@@ -157,10 +187,15 @@ impl PendingAcpPrompt {
             Ok(message) => message,
             Err(_) => {
                 self.detached = true;
-                return Ok(self
+                let terminal = self
                     .settlement
-                    .observe_terminal(None, NativePromptTerminal::GenerationLost)
-                    .map(PromptEvent::Terminal));
+                    .observe_terminal(None, NativePromptTerminal::GenerationLost);
+                if terminal.is_some() {
+                    self.finish_observed_turn(TurnOutcome::Lost {
+                        reason: TurnLostReason::ProviderRetired,
+                    });
+                }
+                return Ok(terminal.map(PromptEvent::Terminal));
             }
         };
         if !self.session.schemas.validates_server_message(&message) {
@@ -249,9 +284,27 @@ impl PendingAcpPrompt {
                 Some("failed") => NativePromptTerminal::Failed,
                 _ => return Err(PromptExecutionError::ReceiptProjection("terminalStatus")),
             };
-            let mut terminal = self
-                .settlement
-                .observe_terminal(turn.get("id").and_then(Value::as_str), status);
+            let turn_id = turn.get("id").and_then(Value::as_str).map(str::to_owned);
+            let mut terminal = self.settlement.observe_terminal(turn_id.as_deref(), status);
+            if terminal.is_some() {
+                let outcome = match status {
+                    NativePromptTerminal::Completed => TurnOutcome::Ended {
+                        stop_reason: StopReason::EndTurn,
+                        local_cause: None,
+                    },
+                    NativePromptTerminal::Interrupted => TurnOutcome::Ended {
+                        stop_reason: StopReason::Cancelled,
+                        local_cause: None,
+                    },
+                    NativePromptTerminal::Failed => TurnOutcome::Lost {
+                        reason: TurnLostReason::ProviderTurnFailed,
+                    },
+                    NativePromptTerminal::GenerationLost => TurnOutcome::Lost {
+                        reason: TurnLostReason::ProviderRetired,
+                    },
+                };
+                self.finish_observed_turn(outcome);
+            }
             if let Some(response) = terminal
                 .as_mut()
                 .filter(|response| response.get("result").is_some())
@@ -334,7 +387,7 @@ impl PendingAcpPrompt {
         Ok(Some(PromptEvent::NativeNotification(message)))
     }
     pub async fn cancel(&mut self) -> Option<Value> {
-        self.cancel_prompt(false).await
+        self.cancel_prompt(false, None).await
     }
 
     pub(crate) async fn write_callback_refusal(
@@ -349,14 +402,31 @@ impl PendingAcpPrompt {
     }
 
     pub(crate) async fn cancel_after_refusal(&mut self) -> Option<Value> {
-        self.cancel_prompt(true).await
+        self.cancel_prompt(
+            true,
+            Some(crate::CodexPromptTurnOutcome::ApprovalUnavailable),
+        )
+        .await
     }
 
-    async fn cancel_prompt(&mut self, reconcile_rejection: bool) -> Option<Value> {
+    pub(crate) async fn cancel_for_failure(&mut self) -> Option<Value> {
+        self.cancel_prompt(
+            false,
+            Some(crate::CodexPromptTurnOutcome::Turn(TurnOutcome::Lost {
+                reason: TurnLostReason::ProviderTurnFailed,
+            })),
+        )
+        .await
+    }
+
+    async fn cancel_prompt(
+        &mut self,
+        reconcile_rejection: bool,
+        confirmed_outcome: Option<crate::CodexPromptTurnOutcome>,
+    ) -> Option<Value> {
         if self.settlement.is_settled() {
             return None;
         }
-        self.settlement.request_cancel();
         let mut response = match tokio::time::timeout(
             std::time::Duration::from_secs(30),
             self.cancel_inner(reconcile_rejection),
@@ -372,6 +442,21 @@ impl PendingAcpPrompt {
         };
         if let Some(response) = response.as_mut() {
             attach_final_reply(response, self.final_reply.metadata());
+            let outcome = match response
+                .pointer("/result/_meta/codex-router~1nativeInterruption/state")
+                .and_then(Value::as_str)
+            {
+                Some("confirmed") => confirmed_outcome.unwrap_or(
+                    crate::CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+                        stop_reason: StopReason::Cancelled,
+                        local_cause: None,
+                    }),
+                ),
+                _ => crate::CodexPromptTurnOutcome::Turn(TurnOutcome::Lost {
+                    reason: TurnLostReason::EndNotObservable,
+                }),
+            };
+            self.finish_observed_turn(outcome);
         }
         response
     }
@@ -461,84 +546,8 @@ fn attach_final_reply(response: &mut Value, final_reply: Value) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::attach_final_reply;
-    use crate::final_reply_selection::FinalReplySelection;
-    use crate::{NativeInterruptionState, NativePromptTerminal, PromptSettlement};
-    use serde_json::json;
-
-    fn accepted_prompt_settlement() -> PromptSettlement {
-        let mut settlement = PromptSettlement::new(json!("prompt")).expect("prompt ID");
-        settlement.mark_dispatched().expect("dispatch");
-        settlement
-            .accepted_turn("turn-a".to_owned())
-            .expect("accepted turn");
-        settlement
-    }
-
-    #[test]
-    fn unavailable_output_does_not_change_completion_and_cancel_keeps_interruption_metadata() {
-        for (text, reason) in [
-            ("x".repeat(1_048_577), "outputLimitExceeded"),
-            ("before\u{0001}after".to_owned(), "outputInvalid"),
-        ] {
-            let mut selection = FinalReplySelection::new();
-            selection.observe_completed_item(
-                "thread-a",
-                "turn-a",
-                &json!({"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"agentMessage","phase":"final_answer","text":text}}}),
-            );
-            let mut settlement = accepted_prompt_settlement();
-            let mut response = settlement
-                .observe_terminal(Some("turn-a"), NativePromptTerminal::Completed)
-                .expect("completed result");
-            attach_final_reply(&mut response, selection.metadata());
-
-            assert_eq!(response["result"]["stopReason"], "end_turn");
-            assert_eq!(
-                response["result"]["_meta"]["codex-router/finalReply"],
-                json!({"kind":"unavailable","reason":reason})
-            );
-        }
-
-        let mut selection = FinalReplySelection::new();
-        selection.observe_completed_item(
-            "thread-a",
-            "turn-a",
-            &json!({"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"agentMessage","phase":"final_answer","text":"reply before cancellation"}}}),
-        );
-        let mut settlement = accepted_prompt_settlement();
-        assert_eq!(settlement.request_cancel(), Some("turn-a"));
-        let mut response = settlement
-            .settle_cancel(NativeInterruptionState::Confirmed)
-            .expect("cancelled result");
-        attach_final_reply(&mut response, selection.metadata());
-
-        assert_eq!(response["result"]["stopReason"], "cancelled");
-        assert_eq!(
-            response["result"]["_meta"]["codex-router/nativeInterruption"]["state"],
-            "confirmed"
-        );
-        assert_eq!(
-            response["result"]["_meta"]["codex-router/finalReply"],
-            json!({"kind":"available","text":"reply before cancellation"})
-        );
-
-        let mut no_reply_settlement = accepted_prompt_settlement();
-        assert_eq!(no_reply_settlement.request_cancel(), Some("turn-a"));
-        let mut no_reply_response = no_reply_settlement
-            .settle_cancel(NativeInterruptionState::Confirmed)
-            .expect("cancelled before any reply item");
-        attach_final_reply(
-            &mut no_reply_response,
-            FinalReplySelection::new().metadata(),
-        );
-        assert_eq!(
-            no_reply_response["result"]["_meta"]["codex-router/finalReply"],
-            json!({"kind":"available","text":null})
-        );
-    }
-}
+#[path = "native_prompt_execution_test.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "native_prompt_execution_node_tap_test.rs"]

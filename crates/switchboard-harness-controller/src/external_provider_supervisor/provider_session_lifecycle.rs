@@ -12,7 +12,7 @@ use collaboration_protocol::{
     CodexGeneration, ConversationCloseRequest, ConversationReopenRequest,
     ConversationResumeRequest, ProviderBindingIdentity,
 };
-use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
+use provider_session_machines::session_lifecycle_machine::{RestoreVia, SessionLifecycle};
 use session_event_model::SessionState;
 use switchboard_session_store_contracts::{ProviderRegistrationState, SessionDesiredState};
 
@@ -37,6 +37,14 @@ pub(crate) fn resume(
         {
             return Ok(existing);
         }
+        let turn = match backend.free_session_load_turn(&target) {
+            Ok(turn) => turn,
+            Err(running) => {
+                return backend
+                    .join_running_load(running, request.operation_id, target, RestoreVia::Resume)
+                    .await;
+            }
+        };
         let (lease, load_ticket) = backend.fence_load(&target, &request.operation_id).await?;
         let deadline = backend.admission_deadline();
         let (binding, runtime) = backend.runtime_binding(
@@ -93,14 +101,16 @@ pub(crate) fn resume(
                 ));
                 let completion_backend = backend.clone();
                 backend.spawn_operation_for_handoff(operation_id.clone(), live, async move {
-                    super::provider_owner_operations::restore(
+                    let ended = super::provider_owner_operations::restore(
                         &completion_backend,
                         operation_id,
                         record,
-                        provider_session_machines::session_lifecycle_machine::RestoreVia::Resume,
+                        RestoreVia::Resume,
                         load_ticket,
                     )
-                    .await
+                    .await;
+                    turn.end(super::session_load_turns::end_of(&ended));
+                    ended
                 });
                 Ok(admitted_submission(snapshot))
             }
@@ -324,6 +334,9 @@ impl ExternalProviderSupervisor {
                         if let Err(refusal) = save.await {
                             return ProviderOperationCompletion::Failure(refusal);
                         }
+                        if matches!(change, SavedChange::Close) {
+                            owner.inner.prompts_before_load.end_for_close(&target);
+                        }
                         owner.confirm_saved_change(&target);
                         match change {
                             SavedChange::Close => {
@@ -440,6 +453,7 @@ impl ExternalProviderSupervisor {
                     return;
                 };
                 let backend = ExternalProviderSupervisor { inner };
+                backend.inner.prompts_before_load.end_for_close(&target);
                 backend.confirm_saved_change(&target);
                 if backend.sleeping(&target) {
                     backend.publish_mirror(&target, SessionState::Closed).await;

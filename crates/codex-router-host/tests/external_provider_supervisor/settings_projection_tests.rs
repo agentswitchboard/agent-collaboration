@@ -30,6 +30,7 @@ async fn provider_create_projects_effective_partial_and_invalid_settings() -> Te
         operation(
             backend
                 .create(ConversationCreateRequest {
+                    session_kind: None,
                     work_roots: Vec::new(),
                     settings: Some(ProviderRequestedSettings {
                         // No auto realization here, so auto plans no mode change
@@ -277,6 +278,7 @@ async fn create_failure_causes_preserve_the_partial_settlement_and_both_invalid_
         operation(
             backend
                 .create(ConversationCreateRequest {
+                    session_kind: None,
                     work_roots: Vec::new(),
                     settings: Some(ProviderRequestedSettings {
                         mode: Some(requested_mode.to_owned()),

@@ -28,11 +28,15 @@ use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
 use switchboard_central_link::DialAddress;
 use switchboard_credentials_store::{CredentialsStore, StoredEnrollmentRowMetadata};
-use switchboard_message_system::test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient};
+use switchboard_message_custody::custody_task::CustodyTaskEvent;
+use switchboard_message_system::test_support::{
+    DriverWait, EPOCH, EnrolledFixtureMac, KnownRecipient, LeaseAcquisitions,
+    RenewableFixtureRefresh,
+};
 use switchboard_session_calls::{InspectRequest, ReadContractVersion};
 use switchboard_session_store_contracts::ProviderRegistrationAttachment;
 use switchboard_ticket_authority::LocalOwnerProofAuthority;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};
 
 use super::read_client::{DirectReader, ReadAnswer};
@@ -104,6 +108,14 @@ pub(super) enum StackSessions {
     InteractiveOnly,
 }
 
+/// Live link and custody handles captured for tests that step the manual clock across marks.
+pub(super) struct V10MacHandles {
+    pub(super) events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
+    pub(super) refresh: RenewableFixtureRefresh,
+    pub(super) lease_acquisitions: watch::Receiver<LeaseAcquisitions>,
+    pub(super) driver_waits: watch::Receiver<DriverWait>,
+}
+
 /// The Host, its enrolled Mac and Central, one seeded session, and a direct caller.
 pub(super) struct V10Stack {
     pub(super) central: MachineLinkFixture,
@@ -112,6 +124,7 @@ pub(super) struct V10Stack {
     pub(super) reader: DirectReader,
     pub(super) session: SessionRef,
     pub(super) machine: MachineId,
+    enrollment_id: String,
     pub(super) clock: Arc<ManualClock>,
     enrolled: Arc<EnrolledFixtureMac>,
     link: DialAddress,
@@ -124,6 +137,9 @@ pub(super) struct V10Stack {
     tailscale: Option<TestTailscaleExposure>,
     /// The live agent's receipt file, when the stack runs one at `claude-local`.
     live_agent: Option<PathBuf>,
+    /// When true, the message system uses the Host's real recipient directory instead of a stub.
+    real_recipients: bool,
+    pub(super) mac: Option<V10MacHandles>,
     root: tempfile::TempDir,
 }
 
@@ -188,25 +204,56 @@ pub(super) fn message_system_fixture(
     observed_message_system_fixture(enrolled, link, clock, watch::channel(false).0)
 }
 
+fn observed_message_system_fixture_with_mode(
+    enrolled: Arc<EnrolledFixtureMac>,
+    link: DialAddress,
+    clock: Arc<dyn RuntimeClock>,
+    ticket_ready: watch::Sender<bool>,
+    real_recipients: bool,
+    mac_handles: Option<Arc<std::sync::Mutex<Option<V10MacHandles>>>>,
+) -> HostMessageSystemFixture {
+    HostMessageSystemFixture::new(move |_, _, host_recipients, events| {
+        let mut events = events.with_ticket_readiness(ticket_ready.clone());
+        let observed_custody = if mac_handles.is_some() {
+            let (tx, rx) = mpsc::unbounded_channel();
+            events = events.with_custody_observer(tx);
+            Some(rx)
+        } else {
+            None
+        };
+        let enrolled = Arc::clone(&enrolled);
+        let link = link.clone();
+        let clock = Arc::clone(&clock);
+        let mac_handles = mac_handles.clone();
+        Box::pin(async move {
+            let recipient = if real_recipients {
+                host_recipients
+            } else {
+                Arc::new(KnownRecipient(enrolled.address.session_id.clone()))
+            };
+            let running = enrolled
+                .start_with_events(link, clock, recipient, |_| events)
+                .await;
+            if let (Some(slot), Some(custody_rx)) = (mac_handles, observed_custody) {
+                *slot.lock().expect("mac handle slot") = Some(V10MacHandles {
+                    events: custody_rx,
+                    refresh: running.refresh,
+                    lease_acquisitions: running.lease_acquisitions,
+                    driver_waits: running.driver_waits,
+                });
+            }
+            running.system
+        })
+    })
+}
+
 pub(super) fn observed_message_system_fixture(
     enrolled: Arc<EnrolledFixtureMac>,
     link: DialAddress,
     clock: Arc<dyn RuntimeClock>,
     ticket_ready: watch::Sender<bool>,
 ) -> HostMessageSystemFixture {
-    HostMessageSystemFixture::new(move |_, _, _, events| {
-        let events = events.with_ticket_readiness(ticket_ready.clone());
-        let enrolled = Arc::clone(&enrolled);
-        let link = link.clone();
-        let clock = Arc::clone(&clock);
-        Box::pin(async move {
-            let recipient = Arc::new(KnownRecipient(enrolled.address.session_id.clone()));
-            enrolled
-                .start_with_events(link, clock, recipient, |_| events)
-                .await
-                .system
-        })
-    })
+    observed_message_system_fixture_with_mode(enrolled, link, clock, ticket_ready, false, None)
 }
 
 impl V10Stack {
@@ -222,6 +269,21 @@ impl V10Stack {
     /// created, prompted, closed and loaded through the runtime's own supervisor.
     pub(super) async fn start_live() -> Self {
         Self::start_with_sessions(Exposure::LoopbackOnly, StackSessions::SavedAndLiveAgent).await
+    }
+
+    /// A live loopback stack wired to the Host's real recipient directory and custody event
+    /// observer, so direct-message handover and outbox outcome delivery run end-to-end.
+    pub(super) async fn start_live_with_real_recipients() -> Self {
+        let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
+        let mut stack = Self::prepare_sessions(
+            Exposure::LoopbackOnly,
+            StackSessions::SavedAndLiveAgent,
+            clock,
+        )
+        .await;
+        stack.real_recipients = true;
+        stack.start_runtime().await;
+        stack
     }
 
     pub(super) async fn start_daily() -> Self {
@@ -254,7 +316,7 @@ impl V10Stack {
                 profile.to_owned(),
             ]
         };
-        let node = PathBuf::from("node");
+        let node = node_test_fixture::node_executable().expect("Node");
         let binding = match endpoint {
             "claude-local" => {
                 let mut binding =
@@ -369,6 +431,7 @@ impl V10Stack {
             panic!("the seeded session requires an active enrollment");
         };
         assert_eq!(organization_id, central.organization_id.as_str());
+        let saved_enrollment_id = enrollment_id.clone();
         let binding = SeedWorkspaceBinding {
             credentials,
             attachment: ProviderRegistrationAttachment {
@@ -410,7 +473,7 @@ impl V10Stack {
         let tailscale = match exposure {
             Exposure::LoopbackOnly => None,
             Exposure::Tailscale => Some(TestTailscaleExposure::StandIn(
-                ChildCommandSpec::new(PathBuf::from("node"))
+                ChildCommandSpec::new(node_test_fixture::node_executable().expect("Node"))
                     .with_arguments([TAILSCALE_SERVE_AGENT])
                     .with_environment("TAILNET_TEST_STATE", root.path().join(SERVE_STATE_FILE)),
             )),
@@ -425,6 +488,7 @@ impl V10Stack {
             reader: DirectReader::loopback(format!("http://{mcp_bind}/mcp/session")),
             session,
             machine,
+            enrollment_id: saved_enrollment_id,
             clock,
             enrolled: Arc::new(enrolled),
             link,
@@ -440,6 +504,8 @@ impl V10Stack {
                 StackSessions::SavedAndLiveAgent => Some(root.path().join("agent-receipt")),
                 _ => None,
             },
+            real_recipients: false,
+            mac: None,
             root,
         }
     }
@@ -448,13 +514,19 @@ impl V10Stack {
     pub(super) async fn start_runtime(&mut self) {
         let (ticket_ready, ready) = watch::channel(false);
         self.ticket_ready = ready;
-        let fixture = observed_message_system_fixture(
+        let mac_slot = self
+            .real_recipients
+            .then(|| Arc::new(std::sync::Mutex::new(None)));
+        let fixture = observed_message_system_fixture_with_mode(
             Arc::clone(&self.enrolled),
             self.link.clone(),
             self.clock.clone(),
             ticket_ready,
+            self.real_recipients,
+            mac_slot.clone(),
         );
         self.start_runtime_with_fixture(fixture).await;
+        self.mac = mac_slot.and_then(|slot| slot.lock().expect("mac handle slot").take());
     }
 
     async fn start_runtime_with_fixture(&mut self, fixture: HostMessageSystemFixture) {
@@ -493,32 +565,43 @@ impl V10Stack {
         providers: Vec<codex_router_host::ExternalProviderStartup>,
         clock: Arc<dyn RuntimeClock>,
     ) {
-        let runtime = CollaborationRuntime::runtime_test_start_with_message_system(
-            CollaborationRuntimeInputs {
-                mcp_stdio_bridge: None,
-                directory: self.collaboration.clone(),
-                codex_home: self.router_root.join("codex"),
-                backend_socket: self.router_root.join("b.sock"),
-                mcp_bind: self.mcp_bind,
-                native_schema: None,
-                peer_registry_directory: Some(self.router_root.join("peers")),
-                remote_control_server_name: None,
-                owner_human_id: Some(self.owner_human.clone()),
-            },
-            // A Host always serves its configured providers; one that cannot start still
-            // publishes its endpoint, as remote access requires.
-            providers,
-            MessageSystemTestStart {
-                router_root: self.router_root.clone(),
-                message_system: fixture,
-                local_owner_proofs: self.proofs.verifier(),
-                tailscale: self.tailscale.clone(),
-                session_key_custody: Some(self.session_key_custody.clone()),
-            },
-            clock,
-        )
-        .await
-        .expect("runtime");
+        let inputs = CollaborationRuntimeInputs {
+            mcp_stdio_bridge: None,
+            directory: self.collaboration.clone(),
+            codex_home: self.router_root.join("codex"),
+            backend_socket: self.router_root.join("b.sock"),
+            mcp_bind: self.mcp_bind,
+            native_schema: None,
+            peer_registry_directory: Some(self.router_root.join("peers")),
+            remote_control_server_name: None,
+            owner_human_id: Some(self.owner_human.clone()),
+        };
+        let message_start = MessageSystemTestStart {
+            router_root: self.router_root.clone(),
+            message_system: fixture,
+            local_owner_proofs: self.proofs.verifier(),
+            tailscale: self.tailscale.clone(),
+            session_key_custody: Some(self.session_key_custody.clone()),
+        };
+        let runtime = if self.real_recipients {
+            CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
+                inputs,
+                providers,
+                message_start,
+                clock,
+            )
+            .await
+            .expect("authenticated runtime")
+        } else {
+            CollaborationRuntime::runtime_test_start_with_message_system(
+                inputs,
+                providers,
+                message_start,
+                clock,
+            )
+            .await
+            .expect("runtime")
+        };
         self.runtime = Some(runtime);
     }
 
@@ -534,7 +617,7 @@ impl V10Stack {
         if let Some(receipt) = &self.live_agent {
             if receipt.ends_with("cursor-offers") {
                 let binding = codex_router_host::ExternalProviderLaunchBinding::cursor(
-                    PathBuf::from("node"),
+                    node_test_fixture::node_executable().expect("Node"),
                     vec![
                         BEHAVIOR_AGENT.to_owned(),
                         receipt
@@ -549,7 +632,7 @@ impl V10Stack {
                 return vec![codex_router_host::ExternalProviderStartup::Launch(binding)];
             }
             let mut binding = codex_router_host::ExternalProviderLaunchBinding::claude(
-                PathBuf::from("node"),
+                node_test_fixture::node_executable().expect("Node"),
                 vec![
                     BEHAVIOR_AGENT.to_owned(),
                     receipt.display().to_string(),
@@ -570,6 +653,16 @@ impl V10Stack {
                 &mut binding.launch.environment,
             )
             .expect("test-owned global Claude executable");
+            if self.real_recipients {
+                binding
+                    .launch
+                    .environment
+                    .push(("BEHAVIOR_MCP_HTTP".to_owned(), "1".to_owned()));
+                binding
+                    .launch
+                    .environment
+                    .push(("BEHAVIOR_PERSIST_SESSIONS".to_owned(), "1".to_owned()));
+            }
             providers.push(codex_router_host::ExternalProviderStartup::Launch(binding));
         }
         providers
@@ -581,6 +674,29 @@ impl V10Stack {
             .as_ref()
             .and_then(CollaborationRuntime::provider_supervisor_for_test)
             .expect("a live stack runs a provider supervisor")
+    }
+
+    pub(super) fn runtime(&self) -> &CollaborationRuntime {
+        self.runtime.as_ref().expect("runtime is running")
+    }
+
+    pub(super) fn live_agent_receipt(&self) -> &Path {
+        self.live_agent
+            .as_deref()
+            .expect("live stack has an agent receipt file")
+    }
+
+    pub(super) async fn renew_mac_credential(&self) {
+        let bearer = self
+            .central
+            .grant_machine_token(self.machine.as_str(), &self.enrollment_id)
+            .await
+            .expect("renewed machine bearer");
+        self.mac
+            .as_ref()
+            .expect("real-recipient stack has mac handles")
+            .refresh
+            .renew(switchboard_machine_enrollment::SecretValue::new(bearer).expect("valid bearer"));
     }
 
     /// The owner, as the person who requests and approves the stack's operator starts.

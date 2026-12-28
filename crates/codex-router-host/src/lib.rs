@@ -106,6 +106,7 @@ pub use provider_acp_delivery_route::{
     ProviderQueueAdmissionError, ProviderSteerContentsError,
 };
 use switchboard_harness_controller::external_provider_approval_context;
+mod prompt_session_loader;
 mod provider_acp_session_loading;
 /// The command that carries an agent without HTTP MCP to the Router's MCP endpoints.
 pub use acp_client_runtime::McpStdioBridge;
@@ -142,6 +143,7 @@ mod host_singleton_authority;
 mod lifecycle_owner;
 mod lifecycle_state;
 mod lifecycle_telemetry;
+mod local_caller_descent;
 mod managed_app_server;
 mod operator_connection;
 mod operator_messages;
@@ -317,12 +319,14 @@ pub use account_exhaustion_notice_bridge::{
 };
 mod claude_account_startup;
 mod claude_managed_workers;
+mod delegate_parent_resolution;
 mod harness_accounts_antigravity;
 mod harness_accounts_antigravity_compose;
 mod harness_accounts_claude;
 mod harness_accounts_composition;
 mod harness_accounts_cursor;
 mod harness_accounts_grok;
+mod helper_turn_notifier_wiring;
 pub(crate) use harness_accounts_cursor::apply_cursor_launch_spec;
 mod harness_warm_account_pin_gate;
 pub use harness_accounts_claude::apply_claude_launch_spec;

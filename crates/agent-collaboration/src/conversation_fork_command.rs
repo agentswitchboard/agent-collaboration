@@ -111,6 +111,7 @@ async fn fork_and_stream_prompt(
     let caller = crate::caller_token::caller_access(directory)?;
     let client = ConversationClient::connect(&caller, &source.endpoint).await?;
     let request = ConversationCreateInput {
+        session_kind: None,
         operation_id: operation_id.clone(),
         endpoint: source.endpoint,
         working_directory: cwd.clone(),
@@ -189,6 +190,7 @@ async fn prompt_created_fork(
         .into());
     }
     let selection = ConversationCreateRequest {
+        session_kind: None,
         operation_id,
         endpoint: target.endpoint.clone(),
         cwd,

@@ -19,12 +19,12 @@ class ReleaseBarrier {
   readonly #waiters = new Set<() => void>();
 
   constructor(folder: string, doorbell: string | undefined) {
-    this.#wakeOn(folder, doorbell !== undefined);
     if (doorbell !== undefined) {
       // Created if missing, never truncated: a test may ring it first.
       closeSync(openSync(doorbell, "a"));
       this.#wakeOn(doorbell);
     }
+    this.#wakeOn(folder, doorbell !== undefined);
   }
 
   #wakeOn(path: string, redundantFolder = false): void {

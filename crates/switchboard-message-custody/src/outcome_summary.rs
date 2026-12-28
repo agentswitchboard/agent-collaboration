@@ -13,14 +13,23 @@ use std::{
 use switchboard_machine_core_store::{OutboxCancellation, OutboxCentralRefusal};
 use workspace_ids::{MessageId, RequestId};
 use workspace_model::{
+    Timestamp,
     central_mail::{CentralMailRefusal, MessageOutcome, MessageRefusal, TimingRequirement},
     message_wait::MessageWaitReason,
 };
 
+/// Why a message was not shown, and when its delivery window ends, as Central
+/// stored them together.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedWait {
+    pub reason: MessageWaitReason,
+    pub cutoff: Timestamp,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeliveryExplanation {
     Pending(MessageId),
-    Checked(Option<MessageWaitReason>),
+    Checked(Option<CheckedWait>),
 }
 
 /// One settled outcome the sender is told about besides its accepted count.
@@ -36,7 +45,8 @@ pub enum WriteOutcomeEntry {
         request_id: RequestId,
         reason: OutboxCancellation,
     },
-    /// Central told the sender how its accepted direct message ended (R10, refusals).
+    /// Central told the sender that its accepted direct message still waits, or how it
+    /// ended (R10, refusals).
     DeliveryNotice {
         request_id: RequestId,
         outcome: MessageOutcome,
@@ -94,23 +104,7 @@ impl WriteOutcomeEntry {
                 outcome,
                 explanation,
             } => {
-                let words = match outcome {
-                    MessageOutcome::Refused { reason } => {
-                        format!("refused ({})", message_refusal_words(*reason))
-                    }
-                    MessageOutcome::DeliveryNotConfirmed => "not delivered, cancelled".to_owned(),
-                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => match explanation {
-                        DeliveryExplanation::Checked(Some(reason)) => {
-                            format!(
-                                "delivered, not shown within 15 minutes: {}",
-                                reason.explanation()
-                            )
-                        }
-                        DeliveryExplanation::Pending(_) | DeliveryExplanation::Checked(None) => {
-                            "delivered, not confirmed seen".to_owned()
-                        }
-                    },
-                };
+                let words = delivery_words(outcome, explanation);
                 write!(text, "delivery {request_id}: {words}")
             }
         };
@@ -188,6 +182,46 @@ impl WriteOutcomeSummary {
         text.push('.');
         text
     }
+}
+
+/// Times come from the message itself, so a message with a shorter stored window
+/// is never described with another one's length.
+fn delivery_words(outcome: &MessageOutcome, explanation: &DeliveryExplanation) -> String {
+    let checked = match explanation {
+        DeliveryExplanation::Checked(checked) => checked.as_ref(),
+        DeliveryExplanation::Pending(_) => None,
+    };
+    match outcome {
+        MessageOutcome::Refused { reason } => {
+            format!("refused ({})", message_refusal_words(*reason))
+        }
+        MessageOutcome::DeliveryNotConfirmed => "not delivered, cancelled".to_owned(),
+        MessageOutcome::DeliveredSeenNotConfirmed { .. } => checked.map_or_else(
+            || "delivered, not confirmed seen".to_owned(),
+            |wait| {
+                format!(
+                    "delivered, not shown by {}: {}; still readable in its inbox",
+                    delivery_time(wait.cutoff),
+                    wait.reason.explanation()
+                )
+            },
+        ),
+        MessageOutcome::StillWaiting { arrived_at, cutoff } => {
+            let reason = match (arrived_at, checked) {
+                (None, _) => "its Mac is away",
+                (Some(_), Some(wait)) => wait.reason.explanation(),
+                (Some(_), None) => "delivered, not confirmed seen",
+            };
+            format!(
+                "still waiting (trying until {}); {reason}",
+                delivery_time(*cutoff)
+            )
+        }
+    }
+}
+
+fn delivery_time(time: Timestamp) -> impl std::fmt::Display {
+    time.format("%Y-%m-%d %H:%M UTC")
 }
 
 fn central_refusal_words(reason: &OutboxCentralRefusal) -> String {

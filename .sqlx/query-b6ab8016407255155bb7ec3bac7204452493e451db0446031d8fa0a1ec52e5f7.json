@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO inbox_messages\n                     (message_id, message_json, delivery_state_json, created_at, updated_at, expires_at, resolved_sender_json)\n                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "b6ab8016407255155bb7ec3bac7204452493e451db0446031d8fa0a1ec52e5f7"
+}

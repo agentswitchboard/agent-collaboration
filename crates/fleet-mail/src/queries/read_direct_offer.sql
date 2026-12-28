@@ -1,6 +1,7 @@
 SELECT mail_messages.message_id AS "message_id!: String",mail_messages.sender,mail_messages.target_machine_id,mail_messages.target_session,mail_messages.message_kind,mail_messages.body,mail_messages.state,
        mail_messages.failure_reason,mail_messages.source_change_id,mail_messages.recipient_actor,mail_messages.source_workspace_id,mail_messages.source_thread_id,
        mail_messages.created_at,mail_messages.updated_at,mail_messages.delivery_window_ends_at,mail_messages.cancel_due_at,mail_messages.deadline_settled_at,
+       mail_messages.still_waiting_due_at,mail_messages.still_waiting_notified_at,
        mail_messages.target_central_session_id,
        ts.current_machine_id AS "resolved_machine_id?: String",
        ts.current_agent_session_id AS "resolved_agent_session_id?: String",

@@ -113,6 +113,7 @@ impl ExternalProviderSupervisor {
             let inner = weak.upgrade();
             Box::pin(async move {
                 if let Some(inner) = inner {
+                    inner.prompts_before_load.end_for_close(&target);
                     inner.revoke_session_mcp_token(&target);
                     if let Some(binding) = inner.for_session(&target) {
                         binding

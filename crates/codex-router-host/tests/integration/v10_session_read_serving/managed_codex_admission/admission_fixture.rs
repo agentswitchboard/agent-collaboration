@@ -14,6 +14,7 @@ pub(super) fn create_input(
     operation: &str,
 ) -> ConversationCreateInput {
     ConversationCreateInput {
+        session_kind: None,
         operation_id: operation.to_owned().try_into().expect("create operation"),
         endpoint: creator.endpoint.clone(),
         working_directory: working_directory.to_owned(),
@@ -85,6 +86,7 @@ pub(super) async fn register_managed_parent(
         human_id: "fixture-owner".to_owned().try_into().expect("owner"),
     };
     let request = ConversationCreateRequest {
+        session_kind: None,
         operation_id: "019f0000-0000-7000-8000-000000006c04"
             .to_owned()
             .try_into()

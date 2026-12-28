@@ -1,4 +1,4 @@
-//! Downgrade-table sample generators (variants 40..56) covering every row
+//! Downgrade-table sample generators (variants from 40) covering every row
 //! in every wire location where it can stand for Check C.2.
 
 use serde_json::json;
@@ -380,7 +380,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                                     "answer": 1
                                 }
                             },
-                            "endedAt": ts,
+                            "endedAt": format!("2030-01-01T00:{}", ts.get(14..).expect("fixture RFC3339 timestamp includes minutes")),
                             "delivery": { "kind": "receivedByHolder" }
                         },
                         "window": {
@@ -422,6 +422,53 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
+        74 => (
+            "downgrade:v4_still_waiting_undelivered",
+            still_waiting_outcome(ids, json!(null)),
+        ),
+        75 => (
+            "downgrade:v4_still_waiting_delivered",
+            still_waiting_outcome(ids, json!(ts)),
+        ),
+        76 => (
+            "downgrade:v4_seven_days_left",
+            decode_frame(json!({
+                "kind": "deliver", "timeLeft": 604_800_000,
+                "sender": { "kind": "central" },
+                "message": {
+                    "messageId": id, "sender": { "kind": "central" },
+                    "target": session_ref,
+                    "body": { "kind": "direct", "body": "hello", "delivery": "auto", "replyTo": null },
+                    "state": { "kind": "queued" }, "source": null
+                }
+            })),
+        ),
         other => panic!("unexpected downgrade variant index {other}"),
     }
+}
+
+fn still_waiting_outcome(ids: &SampleIds, arrived_at: serde_json::Value) -> LinkFrame {
+    let SampleIds {
+        id,
+        machine,
+        other,
+        ts,
+        ..
+    } = ids;
+    decode_frame(json!({
+        "kind": "deliver",
+        "sender": { "kind": "central" },
+        "message": {
+            "messageId": id, "sender": { "kind": "central" },
+            "target": { "machineId": machine, "sessionId": "session-a" },
+            "body": {
+                "kind": "deliveryOutcome",
+                "messageId": other,
+                "requestId": id,
+                "outcome": { "kind": "stillWaiting", "arrivedAt": arrived_at, "cutoff": ts }
+            },
+            "state": { "kind": "queued" }, "source": null,
+            "createdAt": ts, "updatedAt": ts
+        }
+    }))
 }

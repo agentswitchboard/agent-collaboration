@@ -279,12 +279,12 @@ pub async fn page_walk(
                 assert_eq!(actual.first(), Some(&text(&model.1)));
                 assert_eq!(actual.get(12), Some(&text(&model.0)));
                 assert_eq!(
-                    actual.get(17),
+                    actual.get(19),
                     Some(&model.2.as_deref().map_or(SqlValue::Null, text))
                 );
                 let resolved = model.2.is_some();
                 assert_eq!(
-                    actual.get(18),
+                    actual.get(20),
                     Some(&if resolved {
                         text(machine.machine_id.as_str())
                     } else {
@@ -292,7 +292,7 @@ pub async fn page_walk(
                     })
                 );
                 assert_eq!(
-                    actual.get(19),
+                    actual.get(21),
                     Some(&if resolved {
                         text(&model.3)
                     } else {
@@ -300,7 +300,7 @@ pub async fn page_walk(
                     })
                 );
                 assert_eq!(
-                    actual.get(20),
+                    actual.get(22),
                     Some(&if resolved {
                         SqlValue::Integer(1_i64.try_into()?)
                     } else {

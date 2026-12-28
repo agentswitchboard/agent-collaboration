@@ -13,7 +13,10 @@ async fn unloaded_prompt_answers_at_l_with_its_terminal_store_held() {
         .session_owner_for(&rig.target)
         .expect("saved session owner");
     let expected = state_answer(&owner.snapshots().borrow().lifecycle);
-    assert_eq!(expected, "session is not loaded; load it or resume it");
+    assert_eq!(
+        expected,
+        "session is not loaded; send it a prompt, load it or resume it"
+    );
     let operation = OperationId::generate();
     let request = ProviderPromptContentsRequest::from_prompt_request(
         rig.prompt_request(operation.clone(), "unloaded target"),

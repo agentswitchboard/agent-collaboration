@@ -55,7 +55,7 @@ pub use event_codec::{
     TurnEndOutcome, WaitCloseState,
 };
 pub use pinned_reads::{CapturedPosition, HistoryStanding, ItemAsOf, ItemCut, PlaceWindow};
-pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
+pub use restart_recovery::{RepairedTurn, SessionLogRepairReport, with_saved_text};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,
     SessionLogDurability, TurnState, WaitLocalState,

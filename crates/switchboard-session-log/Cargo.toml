@@ -20,6 +20,7 @@ sqlx = { workspace = true, features = ["macros", "migrate", "sqlite"] }
 switchboard-session-payloads.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 workspace-ids.workspace = true
 
@@ -27,6 +28,7 @@ workspace-ids.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 switchboard-session-log = { path = ".", features = ["test-support"] }
 tempfile = "3.27.0"
+tracing-subscriber.workspace = true
 
 [[bin]]
 name = "session-log-writer-child"

@@ -464,6 +464,9 @@ async fn delegate_parent_and_central_target_follow_registration_visibility() -> 
     let parent =
         "019abcde-f001-7a23-8b45-6789abcdef29".parse::<workspace_ids::CentralSessionId>()?;
     let mut launch = launch(StoredHarness::Codex);
+    launch.session_kind = StoredSessionKind::Delegate {
+        parent: parent.clone(),
+    };
     launch.creator = ProviderRegistrationCreator::Session {
         central_session_id: parent.clone(),
     };

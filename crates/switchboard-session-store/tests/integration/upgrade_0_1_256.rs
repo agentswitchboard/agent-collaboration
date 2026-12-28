@@ -146,6 +146,7 @@ fn expected_states() -> TestResult<[(&'static str, State); 5]> {
             State::Launched {
                 attachment: attachment.clone(),
                 launch: ProviderRegistrationLaunch {
+                    central_grant_origin: false,
                     agent_program: StoredHarness::Claude,
                     creator: ProviderRegistrationCreator::RouterOperator,
                     session_kind: StoredSessionKind::Ordinary {},

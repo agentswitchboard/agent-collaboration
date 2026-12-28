@@ -10,3 +10,12 @@ pub mod message_tools;
 pub mod notice_tools;
 pub mod schedule_tools;
 pub mod wake_tools;
+
+/// The public session tools share their window, cursor and saved state with Central.
+pub mod remote_session_tools {
+    pub use central_link_protocol::person_link_rpc::PersonSessionPageLimit;
+    pub use central_link_protocol::session_remote_ops_rpc::{
+        ListWorkspaceSessionsReply, PromptRemoteSessionRefusal, RemoteSessionAction,
+        SavedSessionState, SessionAccessRefusal, WorkspaceSessionCursor, WorkspaceSessionWindow,
+    };
+}

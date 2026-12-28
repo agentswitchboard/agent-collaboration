@@ -21,6 +21,7 @@
 
 mod daily_commands;
 mod harness_accounts_enrollment;
+mod helper_turn_ended_notices;
 mod host_socket_owner_proof;
 mod live_claude_haiku;
 mod live_session;
@@ -32,7 +33,7 @@ mod seeded_session;
 mod session_command_serving;
 mod stack;
 mod v34_host_draft_kill;
-mod whole_way;
+pub(crate) mod whole_way;
 
 use read_client::ticket_credential;
 use seeded_session::SEEDED_REPLY;

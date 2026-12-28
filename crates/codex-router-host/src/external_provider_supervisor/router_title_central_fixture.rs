@@ -239,6 +239,7 @@ impl TitleCentral {
             workspace_id: SESSION_WORKSPACE.parse().unwrap(),
         };
         let launch = ProviderRegistrationLaunch {
+            central_grant_origin: false,
             agent_program: StoredHarness::Claude,
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,

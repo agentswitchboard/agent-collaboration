@@ -189,6 +189,7 @@ impl MacSessions {
         let actor: collaboration_protocol::ProviderIdentity =
             serde_json::from_value(json!({"humanId":"saved-states-owner"})).unwrap();
         let request = ConversationCreateRequest {
+            session_kind: None,
             operation_id: operation.to_owned().try_into().unwrap(),
             endpoint: target.endpoint.clone(),
             generation: None,

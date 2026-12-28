@@ -11,7 +11,7 @@ use switchboard_session_payloads::{
 };
 
 use crate::{
-    SessionLogEventId, SessionLogEventPayload, SessionLogStoreError,
+    SessionLogEventId, SessionLogEventPayload, SessionLogKey, SessionLogStoreError,
     body_blobs::{BodySweepReport, sweep_bodies},
     command_events::{CommandEvent, QueuePauseReason},
     draft_journal::{DraftText, item_draft_texts},
@@ -22,8 +22,18 @@ use crate::{
     session_rows::stored_count,
 };
 
+/// One open turn closed by startup repair (R40, T-0286).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepairedTurn {
+    pub session: SessionLogKey,
+    pub turn_id: switchboard_session_payloads::TurnId,
+    /// Millisecond timestamp from the turn's `TurnStarted` event so a clean stop, crash
+    /// repair, and normal turn end derive the same deterministic notice request id.
+    pub started_at_ms: i64,
+}
+
 /// What one repair closed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionLogRepairReport {
     pub histories: u64,
     pub items: u64,
@@ -33,6 +43,8 @@ pub struct SessionLogRepairReport {
     pub paused_sessions: u64,
     pub unreadable_claims: u64,
     pub bodies: BodySweepReport,
+    /// Every open turn closed by this repair, in history and turn order.
+    pub closed_turns: Vec<RepairedTurn>,
 }
 
 impl SessionLogRepairReport {
@@ -63,6 +75,7 @@ pub(crate) async fn repair_open_work(
         report.items = report.items.saturating_add(closed.items);
         report.turns = report.turns.saturating_add(closed.turns);
         report.waits = report.waits.saturating_add(closed.waits);
+        report.closed_turns.extend(closed.closed_turns);
     }
     report.unreadable_claims = recover_uncertain_prompts(&mut scope, at_ms).await?;
     report.paused_sessions = pause_waiting_prompts(&mut scope, at_ms).await?;
@@ -295,19 +308,79 @@ async fn repair_history(
             item: with_saved_text(item, &drafts),
         });
     }
-    let turns: Vec<String> = sqlx::query_scalar(
-        "SELECT turn_id FROM session_turns WHERE history_id = ? AND turn_state = 'open' \
-             ORDER BY turn_row_id",
+    // The session key, `started_event_id`, and `created_at` serve only the helper turn notice:
+    // never let a damaged notice column or missing header block or panic restart repair.
+    let (session, session_key_problem) = match sqlx::query_scalar::<_, String>(
+        "SELECT headers.session_key \
+         FROM session_histories AS histories \
+         JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
+         WHERE histories.history_id = ?",
+    )
+    .bind(history_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    {
+        Ok(Some(session_key)) => (Some(SessionLogKey::new(session_key)), None),
+        Ok(None) => (None, Some("session header missing".to_owned())),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let turns = sqlx::query(
+        "SELECT turn_id, started_event_id, created_at FROM session_turns \
+         WHERE history_id = ? AND turn_state = 'open' ORDER BY turn_row_id",
     )
     .bind(history_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    for turn_id in &turns {
+    // Collected locally and exposed in `report.closed_turns` only after this history's
+    // transaction commits below.
+    let mut pending_closed_turns = Vec::with_capacity(turns.len());
+    for row in &turns {
+        let turn_id: String = row.try_get(0).map_err(SessionLogStoreError::from_sqlx)?;
+        let parsed: switchboard_session_payloads::TurnId = turn_id
+            .parse()
+            .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?;
         events.push(SessionLogEventPayload::TurnInterrupted {
-            turn_id: turn_id
-                .parse()
-                .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?,
+            turn_id: parsed.clone(),
+        });
+        let Some(session) = session.as_ref() else {
+            tracing::warn!(
+                %history_id,
+                turn_id = %parsed.as_str(),
+                reason = session_key_problem.as_deref().unwrap_or("unknown"),
+                "skipping repaired turn notice: session key could not be read"
+            );
+            continue;
+        };
+        let started_event_id: String = match row.try_get(1) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(
+                    %history_id,
+                    turn_id = %parsed.as_str(),
+                    %error,
+                    "skipping repaired turn notice: started_event_id could not be read"
+                );
+                continue;
+            }
+        };
+        let created_at: i64 = match row.try_get(2) {
+            Ok(timestamp) => timestamp,
+            Err(error) => {
+                tracing::warn!(
+                    %history_id,
+                    turn_id = %parsed.as_str(),
+                    %error,
+                    "skipping repaired turn notice: created_at could not be read"
+                );
+                continue;
+            }
+        };
+        let started_at_ms = uuid_v7_timestamp_ms(&started_event_id).unwrap_or(created_at);
+        pending_closed_turns.push(RepairedTurn {
+            session: session.clone(),
+            turn_id: parsed,
+            started_at_ms,
         });
     }
     let newest: i64 = sqlx::query_scalar(
@@ -365,8 +438,19 @@ async fn repair_history(
         items: item_count,
         turns: u64::try_from(turns.len()).unwrap_or(u64::MAX),
         waits: u64::try_from(waits.len()).unwrap_or(u64::MAX),
+        closed_turns: pending_closed_turns,
         ..SessionLogRepairReport::default()
     })
+}
+
+fn uuid_v7_timestamp_ms(event_id: &str) -> Option<i64> {
+    let parsed = uuid::Uuid::try_parse(event_id).ok()?;
+    let timestamp = parsed.get_timestamp()?;
+    let (secs, nanos) = timestamp.to_unix();
+    let millis = secs
+        .checked_mul(1_000)?
+        .checked_add(u64::from(nanos / 1_000_000))?;
+    i64::try_from(millis).ok()
 }
 
 /// The item as it reads after a restart: its last saved draft text in place of its body's

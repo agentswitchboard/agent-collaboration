@@ -24,6 +24,7 @@ pub(super) struct OutboxRow {
     pub(super) created_at: i64,
     pub(super) expires_at_ms: i64,
     pub(super) updated_at: i64,
+    pub(super) notify_sender: i64,
     pub(super) row_id: i64,
     pub(super) key_is_text: bool,
     pub(super) integer_fault: i64,
@@ -40,13 +41,14 @@ macro_rules! select_outbox_rows {
                   CAST(item_state AS BLOB) AS "item_state!: Vec<u8>", flush_at_ms,
                   CAST(outcome_json AS BLOB) AS "outcome_json?: Vec<u8>",
                   CAST(created_at AS INTEGER) AS "created_at!: i64",
-                  expires_at_ms, updated_at, rowid AS "row_id!: i64",
+                  expires_at_ms, updated_at, notify_sender, rowid AS "row_id!: i64",
                   (typeof(request_id) = 'text') AS "key_is_text!: bool",
                   CASE
                     WHEN typeof(created_at) <> 'integer' THEN 1
                     WHEN typeof(updated_at) <> 'integer' THEN 2
                     WHEN typeof(flush_at_ms) <> 'integer' THEN 3
                     WHEN typeof(expires_at_ms) <> 'integer' THEN 4
+                    WHEN typeof(notify_sender) <> 'integer' THEN 5
                     ELSE 0 END AS "integer_fault!: i64"
            FROM outbox_items "# + $clause
             $(, $argument)*
@@ -181,11 +183,17 @@ pub(super) fn decode_row(row: &OutboxRow) -> Result<OutboxRowState, RowCorruptio
         2 => Some("updated_at"),
         3 => Some("flush_at_ms"),
         4 => Some("expires_at_ms"),
+        5 => Some("notify_sender"),
         _ => None,
     };
     if let Some(field) = invalid_integer {
         return Err(corrupt(field, InvalidStorageType));
     }
+    let notify_sender = match row.notify_sender {
+        0 => false,
+        1 => true,
+        _ => return Err(corrupt("notify_sender", InvalidStorageType)),
+    };
     let sent_at = Timestamp::from_timestamp_millis(row.created_at)
         .ok_or_else(|| corrupt("created_at", TimestampOutOfRange))?;
     for (value, field) in [
@@ -273,6 +281,7 @@ pub(super) fn decode_row(row: &OutboxRow) -> Result<OutboxRowState, RowCorruptio
         deadline_ms,
         flush_at_ms: row.flush_at_ms,
         updated_at_ms: row.updated_at,
+        notify_sender,
         caller,
         phase,
     };

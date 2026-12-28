@@ -45,10 +45,18 @@ impl CustodyLink {
             };
             projected.completable.push(record.message_id);
             if applied {
-                projected
-                    .report
-                    .sender_notices
-                    .push(AppliedSenderNotice { caller, notice });
+                let notify_sender = self
+                    .outbox_driver
+                    .work
+                    .outbox_storage()
+                    .should_notify_sender(&caller, &notice.request_id)
+                    .await
+                    .unwrap_or(true);
+                projected.report.sender_notices.push(AppliedSenderNotice {
+                    caller,
+                    notice,
+                    notify_sender,
+                });
             }
         }
         projected

@@ -22,6 +22,11 @@ use crate::{
         CloseSessionRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ListClosedMachineSessionsRpc,
         ReattachSessionRpc, RegisterFleetSessionRpc, ReopenSessionRpc, UpdateSessionTitleRpc,
     },
+    session_remote_ops_rpc::{
+        ControlRemoteSessionRpc, ListWorkspaceSessionsRpc, PromptRemoteSessionRpc,
+        ReadMachineSessionControlStateRpc, ReadRemotePromptPartRpc, ReportRemotePromptOutcomeRpc,
+        StageRemotePromptPartRpc,
+    },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
 
@@ -177,6 +182,13 @@ mac_work_calls! {
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
     UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
+    ListWorkspaceSessions(ListWorkspaceSessionsRpc, IndependentCheck),
+    ControlRemoteSession(ControlRemoteSessionRpc, IndependentCheck),
+    ReadMachineSessionControlState(ReadMachineSessionControlStateRpc, IndependentCheck),
+    StageRemotePromptPart(StageRemotePromptPartRpc, IndependentCheck),
+    PromptRemoteSession(PromptRemoteSessionRpc, IndependentCheck),
+    ReadRemotePromptPart(ReadRemotePromptPartRpc, IndependentCheck),
+    ReportRemotePromptOutcome(ReportRemotePromptOutcomeRpc, IndependentCheck),
     CreateSession(CreateSessionRpc, IndependentCheck),
     ReattachSession(ReattachSessionRpc, CorrelatedCheck),
     ReportMessageWaits(ReportMessageWaitsRpc, IndependentCheck),
@@ -234,6 +246,27 @@ impl MacReplyExpectation {
             }
             CentralCall::UpdateSessionTitle(request) => {
                 Check::UpdateSessionTitle(IndependentCheck::from_request(request))
+            }
+            CentralCall::ListWorkspaceSessions(request) => {
+                Check::ListWorkspaceSessions(IndependentCheck::from_request(request))
+            }
+            CentralCall::ControlRemoteSession(request) => {
+                Check::ControlRemoteSession(IndependentCheck::from_request(request))
+            }
+            CentralCall::ReadMachineSessionControlState(request) => {
+                Check::ReadMachineSessionControlState(IndependentCheck::from_request(request))
+            }
+            CentralCall::StageRemotePromptPart(request) => {
+                Check::StageRemotePromptPart(IndependentCheck::from_request(request))
+            }
+            CentralCall::PromptRemoteSession(request) => {
+                Check::PromptRemoteSession(IndependentCheck::from_request(request))
+            }
+            CentralCall::ReadRemotePromptPart(request) => {
+                Check::ReadRemotePromptPart(IndependentCheck::from_request(request))
+            }
+            CentralCall::ReportRemotePromptOutcome(request) => {
+                Check::ReportRemotePromptOutcome(IndependentCheck::from_request(request))
             }
             CentralCall::CreateSession(request) => {
                 Check::CreateSession(IndependentCheck::from_request(request))

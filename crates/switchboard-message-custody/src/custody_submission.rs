@@ -33,6 +33,12 @@ pub enum SubmissionPayload {
         request: RequestId,
         message: SendMessageRequest,
     },
+    /// A Router-authored direct message whose outcomes are logged rather than fed back to the
+    /// sender session's minute outcome digest (`notify_sender = 0`).
+    SilentSendMessage {
+        request: RequestId,
+        message: SendMessageRequest,
+    },
     Workspace(WorkspaceRequest),
     Mail(CentralMailRequest),
 }
@@ -76,6 +82,7 @@ pub(crate) enum SubmissionRoute {
     Outbox {
         request: RequestId,
         payload: OutboxQueuedWrite,
+        notify_sender: bool,
     },
     Immediate(RequestPayload),
 }
@@ -133,6 +140,15 @@ pub(crate) fn choose_submission_route(
                 message,
             },
             request,
+            notify_sender: true,
+        }),
+        SubmissionPayload::SilentSendMessage { request, message } => Ok(SubmissionRoute::Outbox {
+            payload: OutboxQueuedWrite::SendMessage {
+                request_id: request.clone(),
+                message,
+            },
+            request,
+            notify_sender: false,
         }),
         SubmissionPayload::Workspace(request)
             if matches!(request.operation, WorkspaceOperation::ThreadPost { .. }) =>
@@ -145,6 +161,7 @@ pub(crate) fn choose_submission_route(
             Ok(SubmissionRoute::Outbox {
                 request: request_id,
                 payload: OutboxQueuedWrite::Workspace(request),
+                notify_sender: true,
             })
         }
         SubmissionPayload::Workspace(request) => Ok(SubmissionRoute::Immediate(
@@ -168,6 +185,7 @@ pub(crate) async fn submit_to_outbox(
     request: RequestId,
     payload: OutboxQueuedWrite,
     flush_at: SyncTime,
+    notify_sender: bool,
 ) -> QueuedWriteSubmission {
     use QueuedWriteSubmission::{ExistingOrRefused, PossiblyStored, Stored};
     let scope = wire_scope(payload.request_scope());
@@ -192,6 +210,7 @@ pub(crate) async fn submit_to_outbox(
         caller,
         payload,
         flush_at_ms: flush_at.unix_millis(),
+        notify_sender,
     };
     match store.insert(&item, now_ms).await {
         Ok(OutboxInsert::Stored) => Stored(OutboxReceipt {

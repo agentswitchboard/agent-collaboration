@@ -140,6 +140,7 @@ async fn binding_with_codex_script(
     let (binding, _history) = AcpSessionBinding::load_existing(
         catalog,
         SessionSetupInputs {
+actor_policy: crate::CreateActorPolicy::LocalSessions,
             scratch_scopes: Arc::new(IgnoredScratchScopes),
             operation_id: None,
             recorder: Arc::new(AcceptingRecorder),

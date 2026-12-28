@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -15,7 +16,10 @@ use tokio::{
     sync::{Mutex, watch},
     task::{JoinHandle, JoinSet},
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_async,
+    tungstenite::{Error as WebSocketError, Message, error::ProtocolError},
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, INTERACTIVE_LEAD, SECOND_MANAGED_CHAT};
@@ -191,6 +195,17 @@ async fn serve(
     }
 }
 
+fn left_during_handshake(error: &WebSocketError) -> bool {
+    match error {
+        WebSocketError::Protocol(ProtocolError::HandshakeIncomplete) => true,
+        WebSocketError::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+        ),
+        _ => false,
+    }
+}
+
 async fn serve_peer(
     stream: UnixStream,
     workspace: PathBuf,
@@ -199,7 +214,13 @@ async fn serve_peer(
     threads: watch::Sender<Threads>,
     hold_turn: CancellationToken,
 ) {
-    let mut socket = accept_async(stream).await.expect("native WebSocket");
+    let mut socket = match accept_async(stream).await {
+        Ok(socket) => socket,
+        // The Router drops a look at a closed session as soon as its own record answers, also in
+        // the middle of its handshake. Codex's server goes on without that client.
+        Err(error) if left_during_handshake(&error) => return,
+        Err(error) => panic!("native WebSocket: {error:?}"),
+    };
     let mut attached = BTreeSet::new();
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text).expect("native request");
@@ -327,6 +348,15 @@ async fn serve_peer(
             .await
             .expect("native reply");
         if request["method"] == "turn/start" {
+            let prompt = params["input"][0]["text"].as_str().unwrap_or_default();
+            if prompt == "remote check" || prompt.len() > 128 * 1024 {
+                let answer = if prompt == "remote check" {
+                    "verified remote turn".to_owned()
+                } else {
+                    prompt.repeat(3)
+                };
+                socket.send(Message::Text(json!({"method":"item/completed","params":{"threadId":params["threadId"],"turnId":"fixture-turn","item":{"type":"agentMessage","id":"reply","phase":"final_answer","text":answer}}}).to_string().into())).await.expect("native answer");
+            }
             socket.send(Message::Text(json!({
                 "method":"turn/completed",
                 "params":{"threadId":params["threadId"],"turn":{"id":"fixture-turn","items":[],"status":"completed"}},

@@ -14,8 +14,10 @@ pub use switchboard_coordination_ports::message_tools::{
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource};
 use switchboard_machine_enrollment::{EnrollmentKey, MachineId, RefreshOwner, RefreshSource};
 use switchboard_machine_enrollment_store::MachineEnrollmentStore;
-use switchboard_message_custody::recipient_sessions::RecipientSessionDirectory;
-use tokio::sync::watch;
+use switchboard_message_custody::{
+    custody_task::CustodyTaskEvent, recipient_sessions::RecipientSessionDirectory,
+};
+use tokio::sync::{mpsc, watch};
 
 use crate::{
     MessageRoots, MessageSystem, MessageSystemEvents,
@@ -48,6 +50,13 @@ impl MessageSystemEvents {
     #[must_use]
     pub fn with_status_publication_hold(mut self, hold: StatusPublicationHold) -> Self {
         self.status_publication_hold = Some(hold);
+        self
+    }
+
+    /// Route custody events to `sink` so test fixtures can await flushes deterministically.
+    #[must_use]
+    pub fn with_custody_observer(mut self, sink: mpsc::UnboundedSender<CustodyTaskEvent>) -> Self {
+        self.custody = Arc::new(RecordCustody(sink));
         self
     }
 }

@@ -47,7 +47,8 @@ enum ConversationCommand {
     /// Run an ACP prompt and wait up to the caller deadline. A detached Codex turn
     /// returns `running` with exit code 0 and a follow-up command. Use `conversation prompt --new`
     /// to create a conversation and submit its first input in one command. To prompt an existing
-    /// conversation, pass its SessionRef JSON with `--to`. Permission requests are refused.
+    /// conversation, pass its SessionRef JSON with `--to`; an open session that is not loaded is
+    /// loaded first. Permission requests are refused.
     Prompt(PromptArguments),
     /// Load an existing conversation binding and wait for its settlement.
     Load(LoadArguments),
@@ -55,7 +56,7 @@ enum ConversationCommand {
     Resume(LoadArguments),
     /// Close a session until it is explicitly reopened.
     Close(CloseArguments),
-    /// Reopen a closed session without loading its harness.
+    /// Reopen a closed session without loading its harness. The next prompt loads it.
     Reopen(CloseArguments),
     /// Cancel one exact active provider operation.
     Cancel(CancelArguments),
@@ -69,6 +70,9 @@ enum ConversationCommand {
 }
 #[derive(Args)]
 struct CreateArguments {
+    /// Start a helper (delegate) or an independent session (ordinary).
+    #[arg(long, value_parser=parse_session_kind)]
+    session_kind: Option<collaboration_client::protocol::RequestedSessionKind>,
     #[arg(long)]
     endpoint: String,
     /// Required for ACP agents (Claude, Cursor, Antigravity): auto, or a mode the agent offers.
@@ -127,6 +131,12 @@ struct CreateArguments {
 }
 #[derive(Args)]
 struct PromptArguments {
+    /// Enrolled Mac ID. Use with --to SESSION_ID or --new.
+    #[arg(long, conflicts_with_all=["session","fork"])]
+    target_machine_id: Option<collaboration_client::protocol::remote_sessions::MachineId>,
+    /// Start a helper (delegate) or an independent session (ordinary).
+    #[arg(long, value_parser=parse_session_kind)]
+    session_kind: Option<collaboration_client::protocol::RequestedSessionKind>,
     #[arg(long)]
     endpoint: Option<String>,
     #[arg(long, conflicts_with_all = ["session"])]
@@ -244,8 +254,13 @@ struct CancelArguments {
 
 #[derive(Args)]
 struct CloseArguments {
+    #[arg(long, required_unless_present = "address", conflicts_with = "address")]
+    target: Option<String>,
+    /// Session ID on the named Mac or a compact SessionRef.
+    #[arg(requires = "target_machine_id")]
+    address: Option<String>,
     #[arg(long)]
-    target: String,
+    target_machine_id: Option<collaboration_client::protocol::remote_sessions::MachineId>,
     #[arg(long)]
     generation: Option<String>,
     #[arg(long)]
@@ -315,7 +330,21 @@ const fn conversation_end_exit(end: ConversationEnd) -> i32 {
         ConversationEnd::Detached => 0,
     }
 }
+fn parse_session_kind(
+    text: &str,
+) -> Result<collaboration_client::protocol::RequestedSessionKind, String> {
+    use collaboration_client::protocol::RequestedSessionKind;
+    match text {
+        "delegate" => Ok(RequestedSessionKind::Delegate),
+        "ordinary" => Ok(RequestedSessionKind::Ordinary),
+        _ => Err("session kind must be delegate or ordinary".into()),
+    }
+}
+
 fn prepare(args: &PromptArguments) -> Result<(PathBuf, String), String> {
+    if args.session_kind.is_some() && !args.new_session {
+        return Err("--session-kind requires --new".into());
+    }
     let dispatch_count = usize::from(args.new_session)
         + usize::from(args.session.is_some())
         + usize::from(args.fork.as_ref().is_some_and(|value| !value.is_empty()))
@@ -383,6 +412,14 @@ fn prepare(args: &PromptArguments) -> Result<(PathBuf, String), String> {
                 .try_into()
                 .map_err(|_| "Invalid endpoint ID")?;
         }
+    } else if let Some(machine) = &args.target_machine_id {
+        if args.endpoint.is_some() {
+            return Err("use --to and --target-machine-id without --endpoint".into());
+        }
+        crate::session_target_arguments::remote_address(
+            machine.clone(),
+            args.to.as_deref().ok_or("supply --to")?,
+        )?;
     } else {
         let _ = conversation_target(args)?;
     }
@@ -483,135 +520,11 @@ pub(crate) fn parse_full_access_approval_id(
         .transpose()
 }
 
-fn emit_record(event: ConversationEvent, machine: bool) -> Result<(), ClientError> {
-    let record = match event {
-        ConversationEvent::SessionReady(target) => ConversationRecord::SessionReady { target },
-        ConversationEvent::SessionUpdate { target, update } => {
-            ConversationRecord::SessionUpdate { target, update }
-        }
-        ConversationEvent::PermissionRequired(target) => {
-            ConversationRecord::PermissionRequired { target }
-        }
-        ConversationEvent::PromptResult {
-            target,
-            end,
-            result,
-        } => {
-            let terminal_reason = match end {
-                ConversationEnd::Completed => None,
-                ConversationEnd::TimedOut => Some(ConversationTerminalReason::TimedOut),
-                ConversationEnd::Cancelled => Some(ConversationTerminalReason::Cancelled),
-                ConversationEnd::Detached => return Ok(()),
-            };
-            if let Some(terminal_reason) = terminal_reason {
-                let record = settlement_record(target, terminal_reason, result);
-                if machine {
-                    writeln!(
-                        io::stdout(),
-                        "{}",
-                        serde_json::to_string(&record).map_err(|_| {
-                            ClientError::Protocol("conversation output encoding failed")
-                        })?
-                    )?;
-                } else {
-                    writeln!(
-                        io::stdout(),
-                        "{}",
-                        serde_json::to_string_pretty(&record).map_err(|_| {
-                            ClientError::Protocol("conversation output encoding failed")
-                        })?
-                    )?;
-                }
-                return Ok(());
-            }
-            let effective_model = result
-                .pointer("/_meta/codexRouter/effectiveModel")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ClientError::Protocol(
-                    "effective model missing from prompt receipt",
-                ))?
-                .to_owned();
-            let effective_effort = result
-                .pointer("/_meta/codexRouter/effectiveEffort")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ClientError::Protocol(
-                    "effective effort missing from prompt receipt",
-                ))?
-                .to_owned();
-            let idle_seconds = result
-                .pointer("/_meta/codexRouter/idleSeconds")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let effective_access = result
-                .pointer("/_meta/codexRouter/effectiveAccess")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| ClientError::Protocol("invalid effective access in prompt receipt"))?;
-            let settings_observation = serde_json::from_value(
-                result
-                    .pointer("/_meta/codexRouter/settingsObservation")
-                    .cloned()
-                    .ok_or(ClientError::Protocol(
-                        "settings observation missing from prompt receipt",
-                    ))?,
-            )
-            .map_err(|_| ClientError::Protocol("invalid settings observation in prompt receipt"))?;
-            let effort_change: Option<collaboration_client::protocol::EffortChange> = result
-                .pointer("/_meta/codexRouter/effortChange")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| ClientError::Protocol("invalid effort change in prompt receipt"))?;
-            // A changed effort is allowed, and visible: the provider's prompt
-            // cache for this session cannot be reused after it.
-            if let (false, Some(change)) = (machine, effort_change.as_ref()) {
-                let _noted = writeln!(
-                    io::stderr(),
-                    "note: effort changed from {} to {}; the provider prompt cache for this session will not be reused",
-                    change.previous,
-                    change.requested
-                );
-            }
-            ConversationRecord::PromptResult {
-                target,
-                effective_model,
-                effective_effort,
-                effective_access,
-                settings_observation: Box::new(settings_observation),
-                effort_change,
-                idle_seconds,
-                result,
-            }
-        }
-    };
-    let record = serde_json::to_value(record)
-        .map_err(|_| ClientError::Protocol("conversation output encoding failed"))?;
-    if machine {
-        writeln!(io::stdout(), "{record}")?;
-    } else {
-        writeln!(
-            io::stdout(),
-            "{}",
-            serde_json::to_string_pretty(&record)
-                .map_err(|_| ClientError::Protocol("conversation output encoding failed"))?
-        )?;
-    }
-    Ok(())
-}
-
-fn settlement_record(
-    target: collaboration_client::protocol::SessionRef,
-    terminal_reason: ConversationTerminalReason,
-    result: serde_json::Value,
-) -> ConversationRecord {
-    ConversationRecord::ConversationSettlement {
-        target,
-        terminal_reason,
-        result,
-    }
-}
-
+#[path = "conversation_event_output.rs"]
+mod conversation_event_output;
+use conversation_event_output::emit_record;
+#[cfg(test)]
+use conversation_event_output::settlement_record;
 #[cfg(test)]
 #[path = "conversation_full_access_arguments_test.rs"]
 mod full_access_arguments_tests;

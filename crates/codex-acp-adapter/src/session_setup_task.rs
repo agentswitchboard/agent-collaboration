@@ -163,6 +163,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
             .await
             .map_err(|_| SessionSetupError::Unavailable)?;
         let setup = SessionSetupInputs {
+            actor_policy: crate::CreateActorPolicy::LocalSessions,
             connection,
             schemas: inputs.schemas,
             generation: inputs.generation,
@@ -393,6 +394,7 @@ mod tests {
         let (mut binding, initial_history) = AcpSessionBinding::load_existing(
             &mut catalog,
             SessionSetupInputs {
+                actor_policy: crate::CreateActorPolicy::LocalSessions,
                 scratch_scopes: Arc::new(IgnoredScratchScopes),
                 operation_id: None,
                 recorder: Arc::new(AcceptingRecorder),

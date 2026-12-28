@@ -1,16 +1,13 @@
 //! Fresh Codex session creation and effective-configuration evidence for ACP.
 use crate::{AcpSchemaCatalog, McpConfiguration};
-use codex_native_integration::{
-    NativeConnectionError, NativeOperation, NativePayloadSchemas, NativeProtocolConnection,
-};
+use codex_native_integration::{NativeOperation, NativePayloadSchemas, NativeProtocolConnection};
 use collaboration_protocol::{
     CodexGeneration, OperationId, RouterAccess, SettingsObservation, SettingsObservationSource,
     SettingsUnavailableReason,
 };
 use serde_json::{Value, json};
 use std::{
-    os::unix::fs::PermissionsExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -50,7 +47,9 @@ pub enum SessionSetupError {
     HostLocationsUnavailable { location: String },
 }
 mod codex_permission_mode;
+mod native_failure;
 mod router_permission_profile;
+use native_failure::{map_native_failure, map_thread_failure};
 /// Retains one connection and a receipt minted only by successful fresh thread/start.
 mod session_load_adoption;
 use router_permission_profile::{RouterSessionProfile, access_name};
@@ -88,16 +87,10 @@ pub(crate) struct CreatedSessionProfile {
     pub(crate) scratch_lease: crate::ScratchScopeLease,
 }
 
-struct RouterModelChoice<'a> {
-    /// Absent only on fork, where the source thread's value is inherited.
-    model: Option<&'a str>,
-    effort: Option<&'a str>,
-    fork_thread_id: Option<&'a str>,
-    access: RouterAccess,
-    scratch_path: &'a str,
-    /// The permission mode the caller asked for: only `auto` (or none) for Codex.
-    requested_mode: Option<&'a str>,
-}
+mod setup_validation;
+pub use setup_validation::CreateActorPolicy;
+pub(crate) use setup_validation::validate_create_actors;
+use setup_validation::{normalized_directory, router_model_choice};
 
 /// The source thread's own model and reasoning effort, for a fork that named none.
 #[derive(Default)]
@@ -135,94 +128,8 @@ async fn read_thread_choice(
     })
 }
 
-fn router_model_choice(params: &Value) -> Result<RouterModelChoice<'_>, SessionSetupError> {
-    let router = params
-        .pointer("/_meta/codexRouter")
-        .and_then(Value::as_object)
-        .ok_or(SessionSetupError::InvalidParameters)?;
-    let choice_value = |key: &str| -> Result<Option<&str>, SessionSetupError> {
-        match router.get(key) {
-            None => Ok(None),
-            Some(value) => Ok(Some(
-                value
-                    .as_str()
-                    .filter(|value| {
-                        !value.trim().is_empty() && !value.chars().any(char::is_whitespace)
-                    })
-                    .ok_or(SessionSetupError::InvalidParameters)?,
-            )),
-        }
-    };
-    let model = choice_value("model")?;
-    let effort = choice_value("effort")?;
-    let fork_thread_id = router
-        .get("forkThreadId")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or(SessionSetupError::InvalidParameters)
-        })
-        .transpose()?;
-    let access = match router
-        .get("access")
-        .and_then(Value::as_str)
-        .ok_or(SessionSetupError::InvalidParameters)?
-    {
-        "write-restricted" => RouterAccess::WriteRestricted,
-        "workspace-write" => RouterAccess::WorkspaceWrite,
-        _ => return Err(SessionSetupError::InvalidParameters),
-    };
-    validate_create_actors(params, None)?;
-    let scratch_path = router
-        .get("scratchPath")
-        .and_then(Value::as_str)
-        .ok_or(SessionSetupError::InvalidParameters)?;
-    let scratch_scope = router
-        .get("scratchScope")
-        .and_then(Value::as_str)
-        .ok_or(SessionSetupError::InvalidParameters)?;
-    let root_message_id = router.get("rootMessageId").and_then(Value::as_str);
-    let requested_mode = match router.get("mode") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(mode)) if mode == "auto" => Some(mode.as_str()),
-        Some(_) => return Err(SessionSetupError::InvalidParameters),
-    };
-    // A fresh thread must state both choices; only a fork may inherit them.
-    if fork_thread_id.is_none() && (model.is_none() || effort.is_none()) {
-        return Err(SessionSetupError::InvalidParameters);
-    }
-    validate_scratch(scratch_path, scratch_scope, root_message_id)?;
-    Ok(RouterModelChoice {
-        model,
-        effort,
-        fork_thread_id,
-        access,
-        scratch_path,
-        requested_mode,
-    })
-}
-pub(crate) fn validate_create_actors(
-    params: &Value,
-    local_service: Option<&collaboration_protocol::UuidIdentity>,
-) -> Result<(), SessionSetupError> {
-    for field in ["createdBy", "approver"] {
-        let actor: collaboration_protocol::SessionRef = serde_json::from_value(
-            params
-                .pointer("/_meta/codexRouter")
-                .and_then(|metadata| metadata.get(field))
-                .cloned()
-                .ok_or(SessionSetupError::InvalidParameters)?,
-        )
-        .map_err(|_| SessionSetupError::InvalidParameters)?;
-        if local_service.is_some_and(|service| actor.endpoint.service_id != *service) {
-            return Err(SessionSetupError::ConfigurationMismatch);
-        }
-    }
-    Ok(())
-}
-
 pub struct SessionSetupInputs {
+    pub actor_policy: CreateActorPolicy,
     pub connection: NativeProtocolConnection,
     pub schemas: Arc<NativePayloadSchemas>,
     pub generation: CodexGeneration,
@@ -256,7 +163,7 @@ impl AcpSessionBinding {
             .get("cwd")
             .and_then(Value::as_str)
             .ok_or(SessionSetupError::InvalidParameters)?;
-        let choice = router_model_choice(&inputs.params)?;
+        let choice = router_model_choice(&inputs.params, inputs.actor_policy)?;
         let expected_cwd = normalized_directory(cwd).await?;
         let servers = inputs
             .params
@@ -675,158 +582,4 @@ fn observe_settings(
 
 fn unavailable_settings(reason: SettingsUnavailableReason) -> SettingsObservation {
     SettingsObservation::Unavailable { reason }
-}
-
-fn validate_scratch(
-    scratch_path: &str,
-    scratch_scope: &str,
-    root_message_id: Option<&str>,
-) -> Result<(), SessionSetupError> {
-    let scope_valid = if let Some(root) = root_message_id {
-        collaboration_protocol::UuidIdentity::try_from(root.to_owned()).is_ok()
-            && scratch_scope == root
-    } else {
-        scratch_scope
-            .strip_prefix("session-")
-            .is_some_and(|id| collaboration_protocol::UuidIdentity::try_from(id.to_owned()).is_ok())
-    };
-    let path = Path::new(scratch_path);
-    if !scope_valid
-        || !path.is_absolute()
-        || path.file_name().and_then(|name| name.to_str()) != Some(scratch_scope)
-        || path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            != Some("scratch")
-    {
-        return Err(SessionSetupError::InvalidParameters);
-    }
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|_| SessionSetupError::InvalidParameters)?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.permissions().mode() & 0o077 != 0
-    {
-        return Err(SessionSetupError::InvalidParameters);
-    }
-    Ok(())
-}
-async fn normalized_directory(value: &str) -> Result<PathBuf, SessionSetupError> {
-    let path = Path::new(value);
-    if !path.is_absolute() || value.contains('\0') {
-        return Err(SessionSetupError::InvalidParameters);
-    }
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    #[cfg(feature = "test-support")]
-    crate::test_support::binding_preservation::hold_at(
-        crate::test_support::binding_preservation::PreservationPhase::DuringDirectoryNormalization,
-    )
-    .await;
-    tokio::task::spawn_blocking(move || match std::fs::canonicalize(&normalized) {
-        Ok(canonical) => Ok(canonical),
-        // Native setup will reject an absent cwd. Keep lexical normalization
-        // here so a native rejection retains its existing error category.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(normalized),
-        Err(_) => Err(SessionSetupError::InvalidParameters),
-    })
-    .await
-    .map_err(|_| SessionSetupError::Unavailable)?
-}
-/// What went wrong with a request that opens a thread. Codex refuses one whose required tool
-/// servers do not come, and then nothing of it is left.
-fn map_thread_failure(
-    error: NativeConnectionError,
-    connection: &mut NativeProtocolConnection,
-) -> SessionSetupError {
-    let rejection = connection.take_last_rejection();
-    match rejection
-        .as_ref()
-        .and_then(codex_native_integration::required_tool_server_failure)
-    {
-        Some(reason) => {
-            tracing::warn!(
-                reason,
-                "Codex did not open a thread: it cannot have its tools"
-            );
-            SessionSetupError::ToolServersUnavailable { reason }
-        }
-        None => map_native_failure(error),
-    }
-}
-
-fn map_native_failure(error: NativeConnectionError) -> SessionSetupError {
-    match error {
-        NativeConnectionError::Unavailable => SessionSetupError::Unavailable,
-        NativeConnectionError::UnavailableWithCause(_) => SessionSetupError::Unavailable,
-        NativeConnectionError::InvalidInput => SessionSetupError::InvalidParameters,
-        NativeConnectionError::Rejected { .. } => SessionSetupError::NativeRejected,
-        _ => SessionSetupError::OutcomeUnknown,
-    }
-}
-
-#[cfg(test)]
-mod access_validation_tests {
-    use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    #[tokio::test]
-    async fn cwd_comparison_resolves_existing_directory_symlinks() {
-        let root = std::env::temp_dir().join(format!("acp-cwd-alias-{}", std::process::id()));
-        let real = root.join("real");
-        let alias = root.join("alias");
-        std::fs::create_dir_all(&real).unwrap();
-        symlink(&real, &alias).unwrap();
-        assert_eq!(
-            normalized_directory(alias.to_str().unwrap()).await.unwrap(),
-            normalized_directory(real.to_str().unwrap()).await.unwrap()
-        );
-        std::fs::remove_file(alias).unwrap();
-        std::fs::remove_dir(real).unwrap();
-        std::fs::remove_dir(root).unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn cwd_comparison_resolves_the_system_tmp_symlink() {
-        assert_eq!(
-            normalized_directory("/tmp").await.unwrap(),
-            normalized_directory("/private/tmp").await.unwrap()
-        );
-    }
-
-    #[test]
-    fn scratch_metadata_is_required_private_and_scope_bound() {
-        let scope = "session-00000000-0000-4000-8000-000000000099";
-        let path = std::env::temp_dir().join("scratch").join(scope);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(validate_scratch(path.to_str().unwrap(), scope, None).is_ok());
-        assert!(validate_scratch("/tmp", scope, None).is_err());
-        assert!(
-            validate_scratch(
-                path.to_str().unwrap(),
-                "session-00000000-0000-4000-8000-000000000098",
-                None
-            )
-            .is_err()
-        );
-        assert!(
-            validate_scratch(
-                path.to_str().unwrap(),
-                scope,
-                Some("00000000-0000-4000-8000-000000000099")
-            )
-            .is_err()
-        );
-    }
 }

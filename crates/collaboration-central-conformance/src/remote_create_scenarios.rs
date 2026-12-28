@@ -483,3 +483,9 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
 
     Ok(())
 }
+
+#[path = "remote_session_scenarios.rs"]
+mod remote_session_scenarios;
+pub use remote_session_scenarios::{
+    interrupt_control_on_another_link, remote_session_operations_on_one_link,
+};

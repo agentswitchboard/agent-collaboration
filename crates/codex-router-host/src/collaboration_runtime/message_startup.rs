@@ -37,7 +37,13 @@ use switchboard_session_registration::{
     InteractiveSessionAdmissionService, SessionAdmissionPushWake,
 };
 
+#[path = "remote_harness_composition.rs"]
+mod remote_harness_composition;
+
 pub(super) struct HostMessageInventory {
+    pub(super) native_prompts: collaboration_runtime::NativeScheduledPromptRunner,
+    pub(super) codex_create_adapter:
+        Option<Arc<super::managed_codex_composition::CodexCreateAdapter>>,
     pub(super) harness_accounts_v2: bool,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
@@ -63,6 +69,13 @@ pub(super) struct HostMessageInventory {
     /// The hub every provider session publishes to; the command owner asks it for places.
     pub(super) provider_hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
     pub(super) provider_delivery: Option<Arc<crate::ProviderAcpDeliveryRoute>>,
+    /// Non-blocking handle and inbox for helper turn-ended notices (T-0286).
+    pub(super) helper_turn_notifier:
+        collaboration_runtime::helper_turn_notifier::HelperTurnNotifier,
+    pub(super) helper_turn_inbox:
+        collaboration_runtime::helper_turn_notifier::HelperTurnNotifierInbox,
+    /// Open turns closed by startup repair before any session owner attached.
+    pub(super) repaired_turns: Vec<switchboard_session_events::RepairedTurn>,
     /// Stops the command owner's title publisher and turn-end watches.
     pub(super) shutdown: tokio_util::sync::CancellationToken,
 }
@@ -74,6 +87,9 @@ pub(super) struct HostMessageServices {
     pub(super) account_credentials: crate::external_provider_supervisor::NoticeCredentials,
     pub(super) account_messages:
         Option<crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery>,
+    pub(super) helper_turn_notifier:
+        Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
+    pub(super) helper_turn_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) broker: Option<super::broker_composition::BrokerServing>,
     pub(super) system: Option<MessageSystem>,
@@ -96,9 +112,7 @@ pub(super) fn schedule_executor(
     supervisor: Option<&Arc<crate::ExternalProviderSupervisor>>,
     route: Option<&Arc<crate::ProviderAcpDeliveryRoute>>,
     hub: Option<&Arc<switchboard_session_events::ProviderSessionEventHub>>,
-    backend: collaboration_runtime::NativeControlBackend,
-    holder: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
-    clock: Arc<dyn RuntimeClock>,
+    native: collaboration_runtime::NativeScheduledPromptRunner,
 ) -> Arc<dyn ScheduleRunExecutionPort> {
     use crate::provider_schedule_delivery::{managed_schedule_runner, schedule_execution_port};
     let managed =
@@ -121,10 +135,7 @@ pub(super) fn schedule_executor(
                     store.clone(),
                 )
             });
-    schedule_execution_port(
-        managed,
-        collaboration_runtime::NativeScheduledPromptRunner::new(backend, holder, clock),
-    )
+    schedule_execution_port(managed, native)
 }
 
 pub(super) async fn start_message_services(
@@ -261,8 +272,49 @@ pub(super) async fn start_message_services(
     let fallback = rex_binding
         .as_ref()
         .and_then(|binding| binding.fallback.clone());
-    if let Some(supervisor) = &inventories.provider_supervisor {
-        events = events.with_remote_create_executor(supervisor.remote_create_executor());
+    if inventories.provider_supervisor.is_some() || inventories.codex_create_adapter.is_some() {
+        use codex_acp_adapter::UnmaterializedBindingStore as _;
+        let harness = remote_harness_composition::HostRemoteHarness {
+            supervisor: inventories.provider_supervisor.clone(),
+            ownership: inventories
+                .provider_delivery
+                .as_ref()
+                .map(|route| route.ownership_check()),
+            store: provider_store_for_warm.clone(),
+            native: inventories.native_prompts,
+            codex: inventories.codex_create_adapter.clone(),
+            release: Box::new(super::managed_codex_composition::codex_release(
+                &inventories.unmaterialized_threads,
+            )),
+            retire: Box::new(super::managed_codex_composition::codex_retirement(
+                &inventories.unmaterialized_threads,
+                &inventories.mcp_tokens,
+            )),
+        };
+        let operations =
+            switchboard_session_registration::remote_session_runtime::RemoteSessionRuntime::new(
+                inventories.registration.clone(),
+                Arc::new(harness),
+                inventories.unmaterialized_threads.host_tasks(),
+                inventories.shutdown.clone(),
+            );
+        let codex = inventories.codex_create_adapter.map(|adapter| {
+            let endpoint = adapter.endpoint.clone();
+            let run: switchboard_session_registration::RunAdmittedRemoteCreate =
+                Arc::new(move |admitted| {
+                    let adapter = adapter.clone();
+                    Box::pin(async move { adapter.create_admitted(admitted).await })
+                });
+            (endpoint, run)
+        });
+        events = events.with_remote_create_executor(
+            crate::ExternalProviderSupervisor::compose_remote_create_executor(
+                inventories.provider_supervisor.clone(),
+                codex,
+                inventories.registration.clone(),
+                Some(Arc::new(operations)),
+            ),
+        );
     }
     // Notices and wakes reach Codex threads and Claude Code terminals whether or not
     // managed providers run; a managed ACP owner, when there is one, is asked first.
@@ -284,6 +336,7 @@ pub(super) async fn start_message_services(
         proof_provider: proof_provider.clone(),
         directory: directory.clone(),
         clock: clock.clone(),
+        helper_turn_notifier: Some(inventories.helper_turn_notifier.clone()),
     });
     events = events.with_approval_notice_delivery(Arc::new(
         crate::composite_approval_notice_delivery::CompositeApprovalNoticeDeliveryPort::new(
@@ -349,7 +402,7 @@ pub(super) async fn start_message_services(
                 inventories.mcp_tokens.clone(),
                 router_root.clone(),
             )),
-            service_id,
+            service_id.clone(),
             tokio_util::sync::CancellationToken::new(),
         )
         .with_workspace_preferences(crate::router_settings::workspace_preferences(&router_root))
@@ -416,6 +469,28 @@ pub(super) async fn start_message_services(
         }
     }
     let front = system.front();
+    let (helper_turn_notifier, helper_turn_task) = match provider_store_for_warm.as_ref() {
+        Some(store) => {
+            crate::helper_turn_notifier_wiring::feed_repaired_turns(
+                &inventories.helper_turn_notifier,
+                &inventories.repaired_turns,
+            );
+            let ports = Arc::new(
+                crate::helper_turn_notifier_wiring::HostHelperTurnNoticePorts::new(
+                    Arc::downgrade(store),
+                    service_id.clone(),
+                    front.clone(),
+                    notice_credentials.clone(),
+                    Arc::clone(&inventories.session_log),
+                    inventories.helper_turn_notifier.stop_waiting_token(),
+                )
+                .with_registration(Arc::downgrade(&inventories.registration)),
+            );
+            let task = tokio::spawn(inventories.helper_turn_inbox.into_task(ports).run());
+            (Some(inventories.helper_turn_notifier), Some(task))
+        }
+        None => (None, None),
+    };
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
     let calls = system.central_calls();
     let wake = WakeCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
@@ -470,6 +545,8 @@ pub(super) async fn start_message_services(
                 Arc::new(front.clone()),
             )
         }),
+        helper_turn_notifier,
+        helper_turn_task,
         broker,
         system: Some(system),
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
@@ -520,235 +597,13 @@ pub(super) fn log_bearer_reload(
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct HostMessageStartup {
-    router_root: std::path::PathBuf,
-    secrets_root: std::path::PathBuf,
-    session_read_facts: Option<SessionReadHostFacts>,
-    #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
-    session_custody_fixture: Option<KeychainDataKeyCustody>,
-    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-    fixture: Option<HostMessageSystemFixture>,
-}
-
-impl HostMessageStartup {
-    pub(crate) fn new(router_root: std::path::PathBuf, secrets_root: std::path::PathBuf) -> Self {
-        Self {
-            router_root,
-            secrets_root,
-            session_read_facts: None,
-            #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
-            session_custody_fixture: None,
-            #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-            fixture: None,
-        }
-    }
-    /// The Host-start facts the session read tools are served with.
-    pub(crate) fn with_session_read_facts(mut self, facts: SessionReadHostFacts) -> Self {
-        self.session_read_facts = Some(facts);
-        self
-    }
-
-    pub(super) fn router_root(&self) -> &std::path::Path {
-        &self.router_root
-    }
-
-    pub(super) fn session_key_custody(&self) -> KeychainDataKeyCustody {
-        #[cfg(any(test, all(debug_assertions, feature = "runtime-test-support")))]
-        if let Some(custody) = &self.session_custody_fixture {
-            return custody.clone();
-        }
-        KeychainDataKeyCustody::production(self.secrets_root.clone())
-    }
-
-    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-    pub(crate) fn with_session_key_custody_fixture(
-        mut self,
-        custody: KeychainDataKeyCustody,
-    ) -> Self {
-        self.session_custody_fixture = Some(custody);
-        self
-    }
-    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-    pub(crate) fn with_fixture(mut self, fixture: Option<HostMessageSystemFixture>) -> Self {
-        self.fixture = fixture;
-        self
-    }
-
-    #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-    pub(super) async fn start(
-        self,
-        clock: Arc<dyn RuntimeClock>,
-        directory: Arc<dyn RecipientSessionDirectory>,
-        events: MessageSystemEvents,
-    ) -> MessageSystem {
-        let roots = MessageRoots::new(self.router_root, self.secrets_root);
-        if let Some(fixture) = self.fixture {
-            return (fixture.0)(roots, clock, directory, events).await;
-        }
-        MessageSystem::start(roots, clock, directory, events)
-    }
-
-    #[cfg(not(all(debug_assertions, feature = "runtime-test-support")))]
-    pub(super) fn start(
-        self,
-        clock: Arc<dyn RuntimeClock>,
-        directory: Arc<dyn RecipientSessionDirectory>,
-        events: MessageSystemEvents,
-    ) -> std::future::Ready<MessageSystem> {
-        let roots = MessageRoots::new(self.router_root, self.secrets_root);
-        std::future::ready(MessageSystem::start(roots, clock, directory, events))
-    }
-}
-
+#[path = "message_start_inputs.rs"]
+mod message_start_inputs;
+pub(crate) use message_start_inputs::HostMessageStartup;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-type StartFixture = dyn Fn(
-        MessageRoots,
-        Arc<dyn RuntimeClock>,
-        Arc<dyn RecipientSessionDirectory>,
-        MessageSystemEvents,
-    ) -> Pin<Box<dyn Future<Output = MessageSystem> + Send>>
-    + Send
-    + Sync;
-
-/// Supplies an isolated, enrolled message system to the Host lifecycle test.
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-#[derive(Clone)]
-pub struct HostMessageSystemFixture(Arc<StartFixture>);
-
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-impl HostMessageSystemFixture {
-    pub fn new(
-        start: impl Fn(
-            MessageRoots,
-            Arc<dyn RuntimeClock>,
-            Arc<dyn RecipientSessionDirectory>,
-            MessageSystemEvents,
-        ) -> Pin<Box<dyn Future<Output = MessageSystem> + Send>>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self(Arc::new(start))
-    }
-}
-
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-impl std::fmt::Debug for HostMessageSystemFixture {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HostMessageSystemFixture")
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-impl PartialEq for HostMessageSystemFixture {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-impl Eq for HostMessageSystemFixture {}
-
-struct LocalMessageDirectory {
-    directory: Arc<dyn RecipientSessionDirectory>,
-    clock: Arc<dyn RuntimeClock>,
-}
-
-impl MessageSessionDirectory for LocalMessageDirectory {
-    fn lookup<'lookup>(
-        &'lookup self,
-        session_id: &'lookup SessionId,
-    ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>> {
-        Box::pin(async move {
-            let deadline = self.clock.monotonic_now().after(RECIPIENT_LOOKUP_BUDGET);
-            match self
-                .directory
-                .query_until(session_id, self.clock.as_ref(), deadline)
-                .await
-            {
-                RecipientSessionAnswer::KnownOnce => MessageSessionPresence::KnownOnce,
-                RecipientSessionAnswer::SessionClosed => MessageSessionPresence::SessionClosed,
-                RecipientSessionAnswer::UnknownSession => MessageSessionPresence::UnknownSession,
-                RecipientSessionAnswer::AmbiguousSession => {
-                    MessageSessionPresence::AmbiguousSession
-                }
-                RecipientSessionAnswer::CouldNotTell => MessageSessionPresence::CouldNotTell,
-            }
-        })
-    }
-}
-
-struct HostMessageAdmission {
-    front: MessageFront,
-    directory: Arc<LocalMessageDirectory>,
-}
-
-impl MessageCallerAdmission for HostMessageAdmission {
-    fn admit_inbox_reader(
-        &self,
-        reported: Option<SessionId>,
-    ) -> MessageOperationFuture<'_, AdmittedInboxReader> {
-        Box::pin(async move {
-            let machine_id = self.front.available_machine()?;
-            V0MessageAdmission::new(machine_id, self.directory.clone())
-                .admit_inbox_reader(reported)
-                .await
-        })
-    }
-
-    fn admit(
-        &self,
-        reported: Option<SessionId>,
-    ) -> MessageOperationFuture<'_, AdmittedLocalSession> {
-        Box::pin(async move {
-            let machine_id = self.front.available_machine()?;
-            V0MessageAdmission::new(machine_id, self.directory.clone())
-                .admit(reported)
-                .await
-        })
-    }
-}
-
-pub(super) fn v0_message_admission(
-    front: MessageFront,
-    directory: Arc<dyn RecipientSessionDirectory>,
-    clock: Arc<dyn RuntimeClock>,
-) -> Arc<dyn MessageCallerAdmission> {
-    Arc::new(HostMessageAdmission {
-        front,
-        directory: Arc::new(LocalMessageDirectory { directory, clock }),
-    })
-}
-
+pub use message_start_inputs::HostMessageSystemFixture;
+#[path = "message_caller_admission.rs"]
+mod message_caller_admission;
 #[cfg(test)]
-pub(crate) fn v0_message_admission_for_test(
-    machine_id: switchboard_coordination_ports::message_tools::MachineId,
-    directory: Arc<dyn RecipientSessionDirectory>,
-    clock: Arc<dyn RuntimeClock>,
-) -> V0MessageAdmission {
-    V0MessageAdmission::new(
-        machine_id,
-        Arc::new(LocalMessageDirectory { directory, clock }),
-    )
-}
-
-pub(super) struct HostCustodyEvents;
-
-impl CustodyEventSink for HostCustodyEvents {
-    fn record_event(&self, event: CustodyTaskEvent) {
-        match event {
-            CustodyTaskEvent::Flush(report) if !report.issues.is_empty() => {
-                tracing::warn!(
-                    count = report.issues.len(),
-                    "Mac message custody flush issues"
-                );
-            }
-            CustodyTaskEvent::Failed(_) => tracing::warn!("Mac message custody task failed"),
-            CustodyTaskEvent::Operator(_) => tracing::warn!("Mac message custody needs attention"),
-            CustodyTaskEvent::Flush(_) | CustodyTaskEvent::Receipt(_) => {}
-        }
-    }
-}
+pub(crate) use message_caller_admission::v0_message_admission_for_test;
+pub(super) use message_caller_admission::{HostCustodyEvents, v0_message_admission};

@@ -115,7 +115,11 @@ async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {
         first_outcome = immediate_outcome;
     }
     if order & 2 == 0 {
-        fixture.set_utc(mark - chrono::Duration::minutes(1)).await;
+        // Nothing is owed before the first mark; the later jump then passes both.
+        let first_mark = fleet_mail::message_deadline::direct_still_waiting_mark(now, now).unwrap();
+        fixture
+            .set_utc(first_mark - chrono::Duration::minutes(1))
+            .await;
         central.after_event().await.unwrap();
         let before = central
             .runtime()

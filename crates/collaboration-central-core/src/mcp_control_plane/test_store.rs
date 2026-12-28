@@ -149,7 +149,7 @@ impl SqliteCentral {
     }
 
     /// `EXPLAIN QUERY PLAN` detail lines for one production `Statement`.
-    pub(super) async fn query_plan(&self, statement: Statement) -> Vec<String> {
+    pub(crate) async fn query_plan(&self, statement: Statement) -> Vec<String> {
         let mut connection = self.connection.lock().await;
         let sql = format!("EXPLAIN QUERY PLAN {}", statement.sql);
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -167,7 +167,7 @@ impl SqliteCentral {
 
     /// SQLite VM instructions spent by every read and batch `call` issues,
     /// for query-cost proofs. Seeding done before the call is not counted.
-    pub(super) async fn vm_steps<T>(&self, call: impl Future<Output = T>) -> (usize, T) {
+    pub(crate) async fn vm_steps<T>(&self, call: impl Future<Output = T>) -> (usize, T) {
         let steps = std::sync::Arc::new(AtomicUsize::new(0));
         let meter = steps.clone();
         self.connection
