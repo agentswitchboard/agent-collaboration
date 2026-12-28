@@ -208,12 +208,21 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
             authorization: change,
             observation: SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
                 value,
-                catalogue: Arc::default(),
+                catalogue: Arc::new(crate::ProviderSettingsCatalogRecord {
+                    config_options: vec![crate::ProviderConfigOption {
+                        id: "fast".into(),
+                        name: "Fast".into(),
+                        category: Some(ProviderSettingKind::Fast),
+                        current_value: crate::ProviderConfigValue::Boolean(true),
+                        choices: vec![],
+                    }],
+                    ..Default::default()
+                }),
                 mode_reason: None,
-                fast: FastReadback::On {
+                fast: Some(FastFollowUp {
                     application: fast,
                     input: input(generation, 3).input,
-                },
+                }),
             })),
         }),
     );
@@ -226,7 +235,7 @@ fn companion_fast_change_is_visible_even_without_its_own_caller() {
             ProviderSettingKind::Fast,
             InFlightSettingSnapshot {
                 application: fast,
-                observed: SettingValueId(String::new())
+                observed: SettingValueId("on".into())
             }
         )])
     );

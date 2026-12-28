@@ -136,17 +136,49 @@ impl OwnerTransition {
             .next
             .ports
             .settings_catalogue
-            .as_ref()
+            .clone()
             .ok_or(OwnerRejection::IgnoredLate)?;
         let mut catalogue = current.as_ref().clone();
         let ordered = matches!(update, ProviderSettingsUpdate::Ordered { .. });
         catalogue.apply_update(update);
         if !ordered && !self.accepts_stream_setting(ProviderSettingKind::Mode) {
-            catalogue.apply_late_setting_readback(ProviderSettingKind::Mode, current);
+            catalogue.apply_late_setting_readback(ProviderSettingKind::Mode, &current);
+        }
+        // A report can refresh the value inside a hold. It cannot answer
+        // the open command or release its outcome-unknown fence.
+        for &kind in catalogue.reported_at.keys() {
+            if catalogue.reported_at.get(&kind) == current.reported_at.get(&kind)
+                || self.accepts_stream_setting(kind)
+            {
+                continue;
+            }
+            if let Some(value) = catalogue.setting_value(kind) {
+                self.cell_move(crate::session_cell_machine::SessionCellEvent::Setting {
+                    kind,
+                    event: crate::session_setting_machine::SessionSettingEvent::Observed {
+                        value: value.clone(),
+                    },
+                })?;
+                let held = self.setting_fenced(kind)
+                    || self.next.cell.settings.get(&kind).is_some_and(
+                        crate::session_setting_machine::SessionSetting::outcome_unknown,
+                    );
+                let evidence = self.next.ports.observed.entry(kind).or_insert(
+                    crate::session_owner::SettingEvidence {
+                        value: crate::session_owner::ObservedSetting::Unknown,
+                        cause: None,
+                    },
+                );
+                evidence.value = if held {
+                    crate::session_owner::ObservedSetting::LastConfirmed(value)
+                } else {
+                    crate::session_owner::ObservedSetting::Confirmed(value)
+                };
+            }
         }
         let settings = catalogue.to_session_settings();
         self.observe_catalogue_values(&settings)?;
-        self.observe_fast_value(&catalogue);
+        self.observe_fast_value(&catalogue)?;
         self.publish_accepted_catalogue(run, Arc::new(catalogue));
         Ok(())
     }

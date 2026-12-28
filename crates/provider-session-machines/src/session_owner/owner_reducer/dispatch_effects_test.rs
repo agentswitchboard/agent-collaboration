@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_owner::FastReadback;
+
 use crate::session_owner::{
     EffectOutcome, OwnerEvent, OwnerMailboxEvent, RemoteEffect, SessionOwnerCommand,
     SessionOwnerMachine, SessionOwnerReply, SessionOwnerState, SessionStoreResult,
@@ -47,7 +47,7 @@ fn applied_setting_rebuilds_the_entire_catalogue_record() {
     let incoming = SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
         value: value.clone(),
         catalogue: Arc::clone(&provider_record),
-        fast: FastReadback::Off,
+        fast: None,
         mode_reason: None,
     }));
 

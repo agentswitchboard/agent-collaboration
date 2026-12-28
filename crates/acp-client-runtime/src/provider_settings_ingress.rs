@@ -5,6 +5,38 @@ use provider_session_machines::provider_settings_catalog::ProviderSettingsUpdate
 use provider_session_machines::{ProviderSettingKind, ProviderSettingsCatalog};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+/// The reply task and the owner wait each hold one guard. Either ending
+/// removes the entry, including cancellation before the first task poll.
+#[derive(Clone)]
+pub(crate) struct PendingSetting {
+    ledger: Weak<Mutex<SettingsIngress>>,
+    id: RequestId,
+}
+
+impl PendingSetting {
+    pub(crate) fn new(ledger: &Arc<Mutex<SettingsIngress>>, id: RequestId) -> Self {
+        Self {
+            ledger: Arc::downgrade(ledger),
+            id,
+        }
+    }
+
+    pub(crate) fn take(&self) -> Option<SettingReports> {
+        self.ledger
+            .upgrade()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(&self.id)
+    }
+}
+
+impl Drop for PendingSetting {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
 
 pub(crate) const FRAME: &str = "_routerSettingsFrame";
 
@@ -23,6 +55,11 @@ pub(crate) struct SettingReports {
 }
 
 impl SettingsIngress {
+    #[cfg(any(test, feature = "test-observation"))]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     pub(crate) fn register(&mut self, id: RequestId, session: String) {
         self.pending.insert(
             id,
@@ -62,11 +99,12 @@ impl SettingsIngress {
             return false;
         };
         if !message.contains_key("method") {
-            if let Some(id) = request_id(message)
+            if (message.contains_key("result") ^ message.contains_key("error"))
+                && let Some(id) = request_id(message)
                 && let Some(reports) = self.pending.get_mut(&id)
                 && reports.reply.is_none()
             {
-                self.next += 1;
+                self.next = self.next.saturating_add(1);
                 reports.reply = Some(self.next);
             }
             return false;
@@ -90,7 +128,7 @@ impl SettingsIngress {
         let Some(session) = params.get("sessionId").and_then(Value::as_str) else {
             return false;
         };
-        self.next += 1;
+        self.next = self.next.saturating_add(1);
         // The SDK can deliver the reply before it schedules the session reader.
         // Carry the two latest reports with that request until its task runs.
         for reports in self

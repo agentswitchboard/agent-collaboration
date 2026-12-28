@@ -3,10 +3,11 @@
 use provider_session_machines::{
     SessionGeneration,
     session_owner::{
-        ModelAuthorization, OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent, OwnerIncarnation,
-        OwnerMailboxEvent, OwnerOutbox, PublicationBatch, PublicationFact, SessionOwnerCommand,
-        SessionOwnerMachine, SessionOwnerRefusal, SessionOwnerRejection, SessionPublication,
-        SessionSnapshot, SessionStoreRequest, TurnDispatchMark,
+        AuthorizedWork, ModelAuthorization, OwnerAddress, OwnerDeadline, OwnerEffect, OwnerEvent,
+        OwnerIncarnation, OwnerMailboxEvent, OwnerOutbox, PublicationBatch, PublicationFact,
+        SessionOwnerCommand, SessionOwnerMachine, SessionOwnerRefusal, SessionOwnerRejection,
+        SessionOwnerReply, SessionPublication, SessionSnapshot, SessionStoreRequest,
+        SessionWireRequest, TurnDispatchMark,
     },
 };
 use router_clock::{ClockInstant, RuntimeClock};
@@ -185,8 +186,53 @@ enum OwnerIngress {
     Marker(oneshot::Sender<()>),
 }
 
+// The owner serializes settings. Only the current offer receives a weak
+// handle to this wait, so a delayed writer cannot attach to a later one.
+type WaitResource = Mutex<Option<Box<dyn Send>>>;
+
+struct SettingWaitScope {
+    resource: Arc<WaitResource>,
+    enqueue: Option<OwnerDeadline>,
+    wire: OwnerDeadline,
+}
+
+impl SettingWaitScope {
+    fn for_effect(effect: &OwnerEffect) -> Option<Self> {
+        let (enqueue, wire) = match effect {
+            OwnerEffect::Authorize {
+                authorization,
+                work: AuthorizedWork::Setting { setting, .. },
+            } => (
+                Some(OwnerDeadline::Enqueue(authorization.clone())),
+                OwnerDeadline::SettingWire(*setting),
+            ),
+            OwnerEffect::Wire(SessionWireRequest::RestoreMode { run, .. }) => {
+                (None, OwnerDeadline::RestoreMode(*run))
+            }
+            OwnerEffect::Wire(SessionWireRequest::RestoreFastOff { run, .. }) => {
+                (None, OwnerDeadline::RestoreFastOff(*run))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            resource: Arc::default(),
+            enqueue,
+            wire,
+        })
+    }
+
+    fn active(&self, machine: &SessionOwnerMachine) -> bool {
+        machine.has_pending_deadline(&self.wire)
+            || self
+                .enqueue
+                .as_ref()
+                .is_some_and(|d| machine.has_pending_deadline(d))
+    }
+}
+
 #[derive(Clone)]
 pub struct OwnerCompletionPort {
+    wait: Weak<WaitResource>,
     carrier: CarrierSender<OwnerAddress, OwnerIngress>,
     // Set only on the task's own port after it closes external intake.
     draining: bool,
@@ -195,6 +241,7 @@ pub struct OwnerCompletionPort {
 }
 
 pub struct OwnerCompletion {
+    wait: Weak<WaitResource>,
     reply: Option<CarrierReply<OwnerAddress, OwnerIngress>>,
 }
 
@@ -223,7 +270,10 @@ impl OwnerCompletionPort {
         if reply.is_none() && !self.draining {
             return Err(OwnerTaskError::ExecutorStopped);
         }
-        Ok(OwnerCompletion { reply })
+        Ok(OwnerCompletion {
+            reply,
+            wait: self.wait.clone(),
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -312,6 +362,12 @@ impl<Reply, Convert> switchboard_harness_contracts::ReservedReply<Reply>
 where
     Convert: FnOnce(Reply) -> Option<OwnerEvent> + Send,
 {
+    fn hold_while_waiting(&self, guard: Box<dyn Send>) {
+        if let Some(resource) = self.completion.wait.upgrade() {
+            *resource.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
+        }
+    }
+
     fn send(self: Box<Self>, reply: Reply) {
         let Self {
             completion,
@@ -361,6 +417,7 @@ pub trait SessionOwnerPorts {
 
 /// Prepared caller deliveries for one reduction, in effect order.
 pub struct OwnerCallerWakes {
+    pub(crate) settings: Option<provider_session_machines::EffectiveProviderSettings>,
     deliveries: Vec<Box<dyn FnOnce(bool) + Send>>,
 }
 
@@ -368,6 +425,7 @@ impl OwnerCallerWakes {
     fn new() -> Self {
         Self {
             deliveries: Vec::new(),
+            settings: None,
         }
     }
 
@@ -444,6 +502,7 @@ type LifecycleObserverFn = Arc<dyn Fn(OwnerApprovalLifecycleEvent) + Send + Sync
 
 /// A caller is never told an outcome before a reader can see the state that produced it.
 pub struct SessionOwnerTask {
+    setting_wait: Option<SettingWaitScope>,
     machine: SessionOwnerMachine,
     commands: Arc<Mutex<CommandOrder>>,
     completion_port: OwnerCompletionPort,
@@ -461,6 +520,7 @@ impl SessionOwnerTask {
         let commands = Arc::new(Mutex::new(CommandOrder::default()));
         let (carrier, completions) = reply_carrier();
         let completion_port = OwnerCompletionPort {
+            wait: Weak::new(),
             carrier,
             draining: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -468,6 +528,7 @@ impl SessionOwnerTask {
         };
         let (snapshots, snapshot_rx) = watch::channel(machine.snapshot());
         let task = Self {
+            setting_wait: None,
             machine,
             commands: commands.clone(),
             completion_port: completion_port.clone(),
@@ -750,7 +811,25 @@ impl SessionOwnerTask {
                         &mut caller_wakes,
                     )?
                 }
-                other => ports.execute(address, other, &self.completion_port, &mut caller_wakes)?,
+                other => {
+                    if matches!(
+                        &other,
+                        OwnerEffect::Reply(
+                            SessionOwnerReply::SettingFinished { .. }
+                                | SessionOwnerReply::ModelFastFinished { .. }
+                        )
+                    ) {
+                        caller_wakes.settings = Some(snapshot.last_known_settings());
+                    }
+                    if let Some(wait) = SettingWaitScope::for_effect(&other) {
+                        let mut scoped = self.completion_port.clone();
+                        scoped.wait = Arc::downgrade(&wait.resource);
+                        self.setting_wait = Some(wait);
+                        ports.execute(address, other, &scoped, &mut caller_wakes)?
+                    } else {
+                        ports.execute(address, other, &self.completion_port, &mut caller_wakes)?
+                    }
+                }
             };
             if let Some(event) = event {
                 enqueue(OwnerMailboxEvent {
@@ -759,6 +838,8 @@ impl SessionOwnerTask {
                 });
             }
         }
+        self.setting_wait
+            .take_if(|wait| !wait.active(&self.machine));
         self.deadlines.retain(|_, alarms| {
             alarms.retain(|alarm| self.machine.has_pending_deadline(&alarm.deadline));
             !alarms.is_empty()

@@ -307,7 +307,10 @@ impl SessionOwnerStorage {
             SessionStoreRequest::RecordConfirmedSetting { setting, value } => {
                 let asked = lock(&self.explicit_modes).remove(&setting.change.attempt);
                 if setting.kind == ProviderSettingKind::Mode
-                    && asked.as_deref() == Some(value.0.as_str())
+                    // Only an explicit change can update the resume record.
+                    // Never turn an unsolicited auto report into authorization.
+                    && asked.as_deref().is_some_and(|requested| requested == value.0
+                        || (requested != "auto" && value.0 != "auto"))
                 {
                     self.report(
                         address,

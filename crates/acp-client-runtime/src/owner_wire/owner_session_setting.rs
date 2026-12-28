@@ -18,7 +18,7 @@ use provider_session_machines::{
     ProviderSettingKind,
     session_lifecycle_machine::LoadAttempt,
     session_owner::{
-        DispatchAuthorization, DispatchResult, FastReadback, ObservationCause, ObservedSetting,
+        DispatchAuthorization, DispatchResult, FastFollowUp, ObservationCause, ObservedSetting,
         OwnerSetting, RestoreModeOutcome, RestoredMode, RunAttempt, SettingEvidence,
         SettingObservation, SettingReadback,
     },
@@ -235,6 +235,18 @@ impl OwnerSettingWirePlan {
 }
 
 impl CorrelatedSetting {
+    pub(super) fn guard_wait(&self, guard: crate::provider_settings_ingress::PendingSetting) {
+        match &self.correlation {
+            SettingCorrelation::Explicit { completion, .. } => {
+                completion.hold_while_waiting(Box::new(guard))
+            }
+            SettingCorrelation::RestoreMode { completion, .. }
+            | SettingCorrelation::RestoreFastOff { completion, .. } => {
+                completion.hold_while_waiting(Box::new(guard))
+            }
+        }
+    }
+
     pub(super) fn settle_unsent(self) {
         match self.correlation {
             SettingCorrelation::Explicit {
@@ -314,17 +326,24 @@ impl CorrelatedSetting {
                 current_value(&shape.catalog, shape.kind)
             })
         };
+        // Classify the command against its own answer, then carry all
+        // ordered reports through both explicit and restore correlations.
+        let fast_matches = shape.catalog.fast_value_matches(&shape.sent);
+        let target_present = shape.catalog.config_option(shape.kind).is_some();
+        shape.catalog.reported_at.remove(&shape.kind);
+        if let Some(reports) = reports {
+            reports.apply(&mut shape.catalog, shape.kind, behavior);
+        }
         match correlation {
             SettingCorrelation::Explicit {
                 authorization,
                 completion,
             } => {
-                let fast_refusal = shape.kind == ProviderSettingKind::Fast
-                    && catalogue_reported
-                    && !shape.catalog.fast_value_matches(&shape.sent);
+                let fast_refusal =
+                    shape.kind == ProviderSettingKind::Fast && catalogue_reported && !fast_matches;
                 let different_value = shape.kind != ProviderSettingKind::Fast
                     && catalogue_reported
-                    && shape.catalog.config_option(shape.kind).is_some()
+                    && target_present
                     && observed.as_ref().is_some_and(|v| {
                         v.0 != shape.sent
                             && shape.accepted_fallback.as_deref() != Some(v.0.as_str())
@@ -332,17 +351,14 @@ impl CorrelatedSetting {
                 let reported_refusal = fast_refusal || different_value;
                 let current = reported_refusal.then(|| observed.clone()).flatten();
                 let confirmed = if shape.kind == ProviderSettingKind::Fast {
-                    (catalogue_reported && shape.catalog.fast_value_matches(&shape.sent))
-                        .then(|| SettingValueId(shape.sent.clone()))
+                    (catalogue_reported && fast_matches).then(|| SettingValueId(shape.sent.clone()))
                 } else {
                     observed.filter(|value| {
                         value.0 == shape.sent
                             || shape.accepted_fallback.as_deref() == Some(value.0.as_str())
                     })
                 };
-                if let Some(reports) = reports {
-                    reports.apply(&mut shape.catalog, shape.kind, behavior);
-                }
+
                 let observation = if let Some(value) = confirmed {
                     let mode_reason = shape.mode_confirmation.and_then(|mode| {
                         if shape.accepted_fallback.as_deref() == Some(value.0.as_str()) {
@@ -351,14 +367,12 @@ impl CorrelatedSetting {
                             mode.reason
                         }
                     });
-                    let fast = match shape.catalog.fast_observed() {
-                        FastObserved::NoOption => FastReadback::NotOffered,
-                        FastObserved::Off => FastReadback::Off,
-                        FastObserved::On => FastReadback::On {
-                            application: SettingApplication(Uuid::now_v7()),
-                            input: session_event_model::InputId::generate(),
-                        },
-                    };
+                    // Allocate the follow-up identity here. The owner decides
+                    // whether it is needed after merging intervening reports.
+                    let fast = (shape.kind == ProviderSettingKind::Model).then(|| FastFollowUp {
+                        application: SettingApplication(Uuid::now_v7()),
+                        input: session_event_model::InputId::generate(),
+                    });
                     SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
                         value,
                         catalogue: shape.catalog.into_record(),

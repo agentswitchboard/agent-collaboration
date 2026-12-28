@@ -314,44 +314,55 @@ pub(crate) async fn apply(
     // time it accepts a reader. Follow changes under one original deadline.
     let mut snapshots = owner.snapshots();
     let board = ProviderIdentity::session_to_board(&request.target).ok();
+    let clock = supervisor.inner.clock.as_ref();
+    let deadline = clock
+        .monotonic_now()
+        .after(switchboard_session_events::SETTINGS_SYNC_WAIT);
+    let mut last = applied.settings;
     let confirm = async {
         loop {
             let snapshot = snapshots.borrow_and_update().clone();
-            // A committed setter can finish recording while this run closes.
-            // An unloaded owner has no settings projection left to wait for.
-            if matches!(snapshot.lifecycle, SessionLifecycle::Live { generation: live } if live != generation)
-            {
+            match snapshot.lifecycle {
+                SessionLifecycle::Live { generation: live } if live == generation => {}
+                SessionLifecycle::Closing {
+                    generation: closing,
+                    ..
+                } if closing == generation => return Some(snapshot.last_known_settings()),
+                SessionLifecycle::NotLoaded { last: ended } if ended == generation => {
+                    return Some(snapshot.last_known_settings());
+                }
+                _ => return last.take(),
+            }
+            last = Some(snapshot_settings(&snapshot));
+            let (Some(expected), Some(board)) =
+                (snapshot.projection.settings.as_ref(), board.as_ref())
+            else {
+                return last.take();
+            };
+            let changed = |s: &provider_session_machines::session_owner::SessionSnapshot| {
+                s.lifecycle != snapshot.lifecycle
+                    || s.projection.settings != snapshot.projection.settings
+            };
+            let confirmed = tokio::select! {
+                update = snapshots.wait_for(changed) => {
+                    if update.is_err() { return last.take(); }
+                    continue;
+                }
+                confirmed = supervisor.inner.owner_hub.wait_for_applied_settings(board, expected) => confirmed,
+            };
+            let current = snapshots.borrow();
+            if changed(&current) {
+                continue;
+            }
+            // The Hub also finishes when it unloads or removes the history,
+            // potentially before the owner publishes the terminal snapshot.
+            if !confirmed && clock.monotonic_now() >= deadline {
                 return None;
             }
-            if let (Some(expected), Some(board)) =
-                (snapshot.projection.settings.as_ref(), board.as_ref())
-            {
-                tokio::select! {
-                    biased;
-                    changed = snapshots.changed() => {
-                        changed.ok()?;
-                        continue;
-                    }
-                    confirmed = supervisor.inner.owner_hub.wait_for_applied_settings(board, expected) => {
-                        if !confirmed {
-                            return None;
-                        }
-                    }
-                }
-            }
-            let current = snapshots.borrow();
-            if current.lifecycle == snapshot.lifecycle
-                && current.projection.settings == snapshot.projection.settings
-            {
-                return Some(snapshot_settings(&current));
-            }
+            return Some(snapshot_settings(&current));
         }
     };
-    let observed = router_clock::timeout(
-        supervisor.inner.clock.as_ref(),
-        switchboard_session_events::SETTINGS_SYNC_WAIT,
-        confirm,
-    )
+    let observed = router_clock::timeout_at(clock, deadline, confirm)
     .await
     .ok()
     .flatten()
@@ -582,29 +593,6 @@ test_visible! {
     pub(crate) fn snapshot_settings(
         snapshot: &provider_session_machines::session_owner::SessionSnapshot,
     ) -> provider_session_machines::EffectiveProviderSettings {
-        use provider_session_machines::{ProviderSettingKind, session_owner::ObservedSetting};
-        let current = |kind| {
-            snapshot
-                .settings
-                .get(&kind)
-                .and_then(|evidence| match &evidence.value {
-                    ObservedSetting::Confirmed(value) => Some(value.0.clone()),
-                    _ => None,
-                })
-        };
-        provider_session_machines::EffectiveProviderSettings {
-            mode: current(ProviderSettingKind::Mode),
-            model: current(ProviderSettingKind::Model),
-            effort: current(ProviderSettingKind::Effort),
-            fast: current(ProviderSettingKind::Fast).map(|value| {
-                if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
-                    &value,
-                ) {
-                    provider_session_machines::FastObserved::Off
-                } else {
-                    provider_session_machines::FastObserved::On
-                }
-            }),
-        }
+        snapshot.effective_settings()
     }
 }

@@ -506,3 +506,29 @@ fn a_batched_setting_reply_only_orders_the_matching_sessions_reports() {
     assert_eq!(catalogue.current_mode.as_deref(), Some("after"));
     assert_eq!(catalogue.reported_at[&ProviderSettingKind::Mode], 3);
 }
+
+#[test]
+fn dropping_either_setting_guard_retires_only_its_request() {
+    use crate::provider_settings_ingress::PendingSetting;
+    let claims = test_claims();
+    let register = |number, session: &str| {
+        let id = RequestId::Number(number);
+        claims
+            .settings
+            .lock()
+            .unwrap()
+            .register(id.clone(), session.into());
+        PendingSetting::new(&claims.settings, id)
+    };
+    let task = register(1, "a");
+    let owner = task.clone();
+    let other = register(2, "b");
+    let other_owner = other.clone();
+    let count = || claims.settings.lock().unwrap().pending_count();
+    assert_eq!(count(), 2);
+    drop(task);
+    assert_eq!(count(), 1);
+    drop(other_owner);
+    assert_eq!(count(), 0);
+    assert!(owner.take().is_none() && other.take().is_none());
+}

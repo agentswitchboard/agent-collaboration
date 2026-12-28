@@ -157,7 +157,7 @@ impl OwnerAcpOutput {
                     {
                         turn.capture(&replies).await;
                     }
-                    let (request, tracked) = if matches!(correlation, ResponseKind::Setting(_))
+                    let (request, tracked) = if let ResponseKind::Setting(setting) = &correlation
                         && let Some(session) = message
                             .params()
                             .get("sessionId")
@@ -172,7 +172,13 @@ impl OwnerAcpOutput {
                         let request = connection.send_request(message);
                         let id = request.id().clone();
                         ledger.register(id.clone(), session);
-                        (request, Some((Arc::clone(&self.settings), id)))
+                        drop(ledger);
+                        let guard = crate::provider_settings_ingress::PendingSetting::new(
+                            &self.settings,
+                            id,
+                        );
+                        setting.guard_wait(guard.clone());
+                        (request, Some(guard))
                     } else {
                         (connection.send_request(message), None)
                     };
@@ -200,13 +206,10 @@ impl OwnerAcpOutput {
                                 signals.transport_ended(connection.is_incoming_closed(), error)
                             })
                             .await;
-                        if let (Some((ledger, id)), ResponseKind::Setting(setting)) =
+                        if let (Some(guard), ResponseKind::Setting(setting)) =
                             (tracked, &mut correlation)
                         {
-                            setting.reports = ledger
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .take(&id);
+                            setting.reports = guard.take();
                         }
                         correlation.complete(response, connection_lost, behavior.as_ref(), &turns);
                     });

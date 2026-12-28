@@ -231,7 +231,7 @@ fn late_setting_readback_keeps_the_previously_published_catalogue() {
             observation: SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
                 value: SettingValueId("agent".into()),
                 catalogue: Arc::clone(&previous_record),
-                fast: FastReadback::NotOffered,
+                fast: None,
                 mode_reason: None,
             })),
         }),

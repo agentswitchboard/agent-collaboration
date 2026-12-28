@@ -172,6 +172,7 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
             operation.clone(),
             target.clone(),
             OwnedSettlement {
+                settings: None,
                 reply,
                 saved: true,
                 turn_approver: None,

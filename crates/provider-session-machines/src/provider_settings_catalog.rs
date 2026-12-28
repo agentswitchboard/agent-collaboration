@@ -67,39 +67,15 @@ impl ProviderSettingsCatalog {
 
 impl ProviderSettingsCatalog {
     pub fn apply_update(&mut self, update: ProviderSettingsUpdate) {
+        self.apply_report(update, None);
+    }
+
+    fn apply_report(&mut self, update: ProviderSettingsUpdate, frame: Option<u64>) {
+        let previous = self.clone();
+        let mode_only = matches!(update, ProviderSettingsUpdate::CurrentMode(_));
         match update {
             ProviderSettingsUpdate::Ordered { frame, update } => {
-                let previous = self.clone();
-                let mode_only = matches!(*update, ProviderSettingsUpdate::CurrentMode(_));
-                self.apply_update(*update);
-                let reports_mode =
-                    mode_only || self.config_option(ProviderSettingKind::Mode).is_some();
-                for kind in SETTINGS {
-                    if kind == ProviderSettingKind::Mode && !reports_mode {
-                        self.apply_late_setting_readback(kind, &previous);
-                        continue;
-                    }
-                    if mode_only && kind != ProviderSettingKind::Mode {
-                        continue;
-                    }
-                    if previous
-                        .reported_at
-                        .get(&kind)
-                        .is_some_and(|last| *last > frame)
-                    {
-                        self.apply_late_setting_readback(kind, &previous);
-                    } else {
-                        self.reported_at.insert(kind, frame);
-                    }
-                }
-                if !mode_only
-                    && previous
-                        .reported_at
-                        .get(&ProviderSettingKind::Model)
-                        .is_some_and(|last| *last > frame)
-                {
-                    self.model_reasoning.clone_from(&previous.model_reasoning);
-                }
+                return self.apply_report(*update, Some(frame));
             }
             ProviderSettingsUpdate::CurrentMode(mode) => {
                 self.current_mode = Some(mode.clone());
@@ -128,21 +104,31 @@ impl ProviderSettingsCatalog {
                 }
             }
         }
+        for kind in SETTINGS {
+            if mode_only && kind != ProviderSettingKind::Mode {
+                continue;
+            }
+            if !mode_only && kind == ProviderSettingKind::Mode && self.config_option(kind).is_none()
+            {
+                self.copy_setting(kind, &previous);
+                continue;
+            }
+            self.reported_at.remove(&kind);
+            if let Some(frame) = frame {
+                self.reported_at.insert(kind, frame);
+            }
+        }
+        *self = previous.merge_readback(self);
     }
 
-    /// Keep the returned choices and provider-specific companion fields.
-    /// Only the setting being changed gets the answer's frame number.
-    /// Independent reports win over incidental values in the reply.
+    /// The sole comparison for notifications, answers and restore. A missing
+    /// frame precedes every numbered frame. At equal positions the answer can
+    /// refresh choices and adjusted companions from the request snapshot.
     pub(crate) fn merge_readback(&self, reply: &Self) -> Self {
         let mut merged = reply.clone();
         for kind in SETTINGS {
-            let incoming = reply.reported_at.get(&kind);
-            let current = self.reported_at.get(&kind);
-            if current > incoming {
-                merged.apply_late_setting_readback(kind, self);
-                if kind == ProviderSettingKind::Model {
-                    merged.model_reasoning.clone_from(&self.model_reasoning);
-                }
+            if self.reported_at.get(&kind) > reply.reported_at.get(&kind) {
+                merged.copy_setting(kind, self);
             }
         }
         merged
@@ -153,11 +139,18 @@ impl ProviderSettingsCatalog {
         kind: ProviderSettingKind,
         readback: &Self,
     ) {
+        let mut target = self.clone();
+        target.copy_setting(kind, readback);
+        *self = self.merge_readback(&target);
+    }
+
+    fn copy_setting(&mut self, kind: ProviderSettingKind, readback: &Self) {
+        self.reported_at.remove(&kind);
         if let Some(frame) = readback.reported_at.get(&kind) {
-            if self.reported_at.get(&kind).is_some_and(|last| last > frame) {
-                return;
-            }
             self.reported_at.insert(kind, *frame);
+        }
+        if kind == ProviderSettingKind::Model {
+            self.model_reasoning.clone_from(&readback.model_reasoning);
         }
         if kind == ProviderSettingKind::Mode {
             self.current_mode = readback.effective_settings().mode;
@@ -173,6 +166,28 @@ impl ProviderSettingsCatalog {
                 .filter(|option| option.category == Some(kind))
                 .cloned(),
         );
+    }
+
+    pub(crate) fn setting_value(
+        &self,
+        kind: ProviderSettingKind,
+    ) -> Option<crate::session_setting_machine::SettingValueId> {
+        match kind {
+            ProviderSettingKind::Mode => self.effective_settings().mode,
+            ProviderSettingKind::Model => self.effective_settings().model,
+            ProviderSettingKind::Effort => self.effective_settings().effort,
+            // Recovery needs the provider's select identifier. Only boolean
+            // options lack one and use the canonical on/off tokens.
+            ProviderSettingKind::Fast => {
+                self.config_option(kind)
+                    .map(|option| match &option.current_value {
+                        ProviderConfigValue::Select(value) => value.clone(),
+                        ProviderConfigValue::Boolean(false) => "off".into(),
+                        ProviderConfigValue::Boolean(true) => "on".into(),
+                    })
+            }
+        }
+        .map(crate::session_setting_machine::SettingValueId)
     }
 
     /// Snapshot the values currently reported by the agent for the ordered
