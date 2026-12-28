@@ -13,6 +13,12 @@ test-support = []
 workspace = true
 
 [dependencies]
+acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.114" }
+approval-request-protocol.workspace = true
+switchboard-approval-ports.workspace = true
+router-clock.workspace = true
+uuid.workspace = true
+workspace-ids.workspace = true
 message-board = { path = "../message-board", version = "0.1.20" }
 session-event-model = { path = "../session-event-model", version = "0.1.40" }
 base64.workspace = true
@@ -30,6 +36,8 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
 acp-provider-adapters = { path = "../acp-provider-adapters", version = "0.1.114", features = ["test-support"] }
 codex-router-test-support = { default-features = false, path = "../codex-router-test-support", version = "0.1.4" }
 tempfile = "3.27.0"

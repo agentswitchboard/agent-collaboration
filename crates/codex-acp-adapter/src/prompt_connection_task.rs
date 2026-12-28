@@ -135,7 +135,7 @@ pub async fn run_prompt_task_with_observer(
         // A frontend detach leaves the in-flight native read intact. Once it
         // yields a refusal, the actor owns the write outside this select.
         let step = {
-            let next = pending.next_event(&mut catalog);
+            let next = pending.next_input();
             tokio::pin!(next);
             loop {
                 tokio::select! {
@@ -182,7 +182,7 @@ pub async fn run_prompt_task_with_observer(
                     terminal,
                 };
             }
-            NextStep::Event(event) => event,
+            NextStep::Event(input) => pending.process_input(input, &mut catalog).await,
         };
         match event {
             Ok(Some(PromptEvent::Update(frame))) => {
@@ -201,63 +201,11 @@ pub async fn run_prompt_task_with_observer(
                     terminal: (!frontend_detached).then_some(frame),
                 };
             }
-            Ok(Some(PromptEvent::InteractionRefused {
-                log,
-                id,
-                response,
-                refusal,
-                interrupt_turn,
-            })) => {
-                log.warn_before_reply(&id, refusal.code(), interrupt_turn);
-                if let Err(error) = pending.write_callback_refusal(id, response).await {
-                    return PromptTaskCompletion {
-                        cancellation_barrier: Some(pending.cancellation_barrier()),
-                        binding: None,
-                        terminal: (!frontend_detached)
-                            .then(|| failure(&inputs.request_id, &error.to_string())),
-                    };
-                }
-                if !interrupt_turn {
-                    continue;
-                }
-                let mut terminal = pending.cancel_after_refusal().await;
-                if let Some(metadata) = terminal
-                    .as_mut()
-                    .and_then(|frame| frame.pointer_mut("/result/_meta"))
-                    .and_then(Value::as_object_mut)
-                {
-                    metadata.insert(
-                        "codexRouter".into(),
-                        json!({"reasonCode":refusal.code(),"reason":refusal.reason()}),
-                    );
-                }
-                let cancellation_barrier = pending
-                    .blocks_next_prompt()
-                    .then(|| pending.cancellation_barrier());
-                return PromptTaskCompletion {
-                    cancellation_barrier,
-                    binding: pending.into_session().ok(),
-                    terminal: (!frontend_detached).then_some(terminal).flatten(),
-                };
-            }
-            Ok(Some(PromptEvent::NativeCallback(_))) => {
-                let _cancel = pending.cancel_for_failure().await;
-                return PromptTaskCompletion {
-                    cancellation_barrier: pending
-                        .blocks_next_prompt()
-                        .then(|| pending.cancellation_barrier()),
-                    binding: None,
-                    terminal: (!frontend_detached).then(|| {
-                        failure(
-                            &inputs.request_id,
-                            "Unsupported native interaction or invalid update",
-                        )
-                    }),
-                };
-            }
             Err(error) => {
                 let message = error.to_string();
-                let _cancel = pending.cancel_for_failure().await;
+                if !matches!(error, crate::PromptExecutionError::Native(_)) {
+                    let _cancel = pending.cancel_for_failure().await;
+                }
                 return PromptTaskCompletion {
                     cancellation_barrier: pending
                         .blocks_next_prompt()

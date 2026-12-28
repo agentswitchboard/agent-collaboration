@@ -200,6 +200,11 @@ pub struct StartedReplySubmission {
 }
 
 impl StartedReplySubmission {
+    #[must_use]
+    pub const fn waiting_request(&self) -> &WaitingRequestId {
+        &self.waiting_request
+    }
+
     /// Gives the harness the exact local wait and reply to use at the hand-over point.
     #[must_use]
     pub fn into_parts(self) -> (WaitingRequestId, ApprovalReply) {

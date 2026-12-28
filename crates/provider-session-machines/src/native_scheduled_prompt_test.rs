@@ -22,42 +22,26 @@ fn submitted(entry: Entry, read: Read) -> Run {
     run
 }
 
-fn callback(key: &str, matched_turn: bool) -> Event {
-    Event::ServerCallback {
-        request_key: key.into(),
-        matched_turn,
-    }
-}
-
 #[test]
-fn resolving_one_of_two_requests_preserves_the_other_interrupt_policy() {
+fn resolving_a_request_does_not_close_the_scheduled_turn() {
     let mut run = submitted(Entry::PersistedOrLive, Read::Idle);
     assert_eq!(
         run.on_start_turn(Start::Accepted),
         Some(Outcome::TurnAccepted)
     );
-    for (key, matched) in [("0", true), ("\"0\"", false)] {
-        assert_eq!(
-            run.observe(callback(key, matched)),
-            Decision::StartApprovalGrace(key.into())
-        );
+    for _ in 0..2 {
+        assert_eq!(run.observe(Event::ServerCallback), Decision::HandleCallback);
     }
     assert_eq!(
-        run.observe(Event::ServerRequestResolved("0".into())),
-        Decision::ClearApprovalGrace("0".into())
+        run.observe(Event::ServerRequestResolved),
+        Decision::WithdrawRequest
     );
+    assert_eq!(run.observe(Event::ServerCallback), Decision::HandleCallback);
     assert_eq!(
-        run.observe(Event::ApprovalGraceElapsed("0".into())),
-        Decision::Ignore
+        run.observe(Event::TurnCompleted(Status::Completed)),
+        Decision::Finish
     );
-    assert_eq!(
-        run.observe(Event::ApprovalGraceElapsed("\"0\"".into())),
-        Decision::RefuseCallbackAndFail {
-            request_key: "\"0\"".into(),
-            interrupt_turn: false,
-            kind: Failure::ApprovalUnanswered,
-        }
-    );
+    assert_eq!(run.observe(Event::ServerRequestResolved), Decision::Ignore);
 }
 
 #[test]
@@ -89,11 +73,11 @@ fn a_run_ends_once_and_never_reopens_submission() {
         "rejected transport finish",
         "rejected gone",
         "restore",
-        "immediate",
-        "grace",
+        "loaded callback",
+        "opened callback",
         "resolved",
-        "stale",
-        "expired",
+        "repeated callback",
+        "still waiting",
         "completed",
         "other terminal",
         "interrupted",
@@ -159,8 +143,7 @@ fn a_run_ends_once_and_never_reopens_submission() {
             Start::Unavailable,
             rejected,
         ][usize::from(case.draw(gs::integers::<u8>().max_value(5)))];
-        let key = case.draw(gs::integers::<u16>()).to_string();
-        let matched = case.draw(gs::booleans());
+        let repeated = case.draw(gs::booleans());
         let resolved = case.draw(gs::booleans());
         let end = case.draw(gs::integers::<u8>().max_value(5));
         for (entry, initial) in [
@@ -214,84 +197,63 @@ fn a_run_ends_once_and_never_reopens_submission() {
             assert_eq!(run.on_start_turn(Start::Accepted), None);
             assert_eq!(run.observe(Event::Unrelated), Decision::Ignore);
             if start == Start::Accepted {
-                let action = run.observe(callback(&key, matched));
-                if held || initial != Read::Idle {
-                    assert_eq!(
-                        action,
-                        Decision::RefuseCallbackAndFail {
-                            request_key: key.clone(),
-                            interrupt_turn: matched,
-                            kind: Failure::ApprovalUnavailable,
-                        }
-                    );
-                    reach.mark("immediate");
+                assert_eq!(run.observe(Event::ServerCallback), Decision::HandleCallback);
+                reach.mark(if held || initial != Read::Idle {
+                    "opened callback"
                 } else {
-                    assert_eq!(action, Decision::StartApprovalGrace(key.clone()));
-                    reach.mark("grace");
-                    assert_eq!(
-                        run.observe(Event::ServerRequestResolved(format!("other-{key}"))),
-                        Decision::Ignore
-                    );
-                    if resolved {
-                        assert_eq!(
-                            run.observe(Event::ServerRequestResolved(key.clone())),
-                            Decision::ClearApprovalGrace(key.clone())
-                        );
-                        reach.mark("resolved");
-                        assert_eq!(
-                            run.observe(Event::ApprovalGraceElapsed(key.clone())),
-                            Decision::Ignore
-                        );
-                        reach.mark("stale");
-                        let (event, decision, label) = match end {
-                            0 => (
-                                Event::TurnCompleted(Status::Completed),
-                                Decision::Finish,
-                                "completed",
-                            ),
-                            1 => (
-                                Event::TurnCompleted(Status::Interrupted),
-                                Decision::Fail(Failure::TurnStopped),
-                                "interrupted",
-                            ),
-                            2 => (
-                                Event::TurnCompleted(Status::Failed),
-                                Decision::Fail(Failure::TurnStopped),
-                                "failed",
-                            ),
-                            4 => (
-                                Event::TurnCompleted(Status::Other),
-                                Decision::Fail(Failure::TurnStopped),
-                                "other terminal",
-                            ),
-                            3 => (
-                                Event::InvalidServerMessage,
-                                Decision::Fail(Failure::ProtocolViolation),
-                                "protocol",
-                            ),
-                            _ => (
-                                Event::ConnectionLostOrRetired,
-                                Decision::Fail(Failure::SessionEnded),
-                                "disconnect",
-                            ),
-                        };
-                        assert_eq!(run.observe(event), decision);
-                        reach.mark(label);
-                    } else {
-                        assert_eq!(
-                            run.observe(Event::ApprovalGraceElapsed(key.clone())),
-                            Decision::RefuseCallbackAndFail {
-                                request_key: key.clone(),
-                                interrupt_turn: matched,
-                                kind: Failure::ApprovalUnanswered,
-                            }
-                        );
-                        reach.mark("expired");
-                    }
+                    "loaded callback"
+                });
+                if repeated {
+                    assert_eq!(run.observe(Event::ServerCallback), Decision::HandleCallback);
+                    reach.mark("repeated callback");
                 }
+                if resolved {
+                    assert_eq!(
+                        run.observe(Event::ServerRequestResolved),
+                        Decision::WithdrawRequest
+                    );
+                    reach.mark("resolved");
+                } else {
+                    reach.mark("still waiting");
+                }
+                let (event, decision, label) = match end {
+                    0 => (
+                        Event::TurnCompleted(Status::Completed),
+                        Decision::Finish,
+                        "completed",
+                    ),
+                    1 => (
+                        Event::TurnCompleted(Status::Interrupted),
+                        Decision::Fail(Failure::TurnStopped),
+                        "interrupted",
+                    ),
+                    2 => (
+                        Event::TurnCompleted(Status::Failed),
+                        Decision::Fail(Failure::TurnStopped),
+                        "failed",
+                    ),
+                    4 => (
+                        Event::TurnCompleted(Status::Other),
+                        Decision::Fail(Failure::TurnStopped),
+                        "other terminal",
+                    ),
+                    3 => (
+                        Event::InvalidServerMessage,
+                        Decision::Fail(Failure::ProtocolViolation),
+                        "protocol",
+                    ),
+                    _ => (
+                        Event::ConnectionLostOrRetired,
+                        Decision::Fail(Failure::SessionEnded),
+                        "disconnect",
+                    ),
+                };
+                assert_eq!(run.observe(event), decision);
+                reach.mark(label);
             }
             for late in [
-                callback(&key, matched),
+                Event::ServerCallback,
+                Event::ServerRequestResolved,
                 Event::TurnCompleted(Status::Completed),
                 Event::ConnectionLostOrRetired,
             ] {

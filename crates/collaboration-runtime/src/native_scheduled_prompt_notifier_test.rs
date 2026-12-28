@@ -227,15 +227,11 @@ async fn scheduled_codex_run_reports_start_and_end_to_helper_turn_notifier() {
 }
 
 #[tokio::test]
-async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_router_stop() {
+async fn scheduled_codex_run_reports_stop_completion_after_refusal_and_clean_router_stop() {
     // 1. Interrupted scheduled turn -> "was stopped".
-    // 2. Approval/question needed -> "ended its turn: it needed an answer or an approval that nobody could give".
     for (case, expected_phrase) in [
         ("stopped", "was stopped"),
-        (
-            "approval",
-            "ended its turn: it needed an answer or an approval that nobody could give",
-        ),
+        ("approval", "finished its turn"),
     ] {
         let ports = Arc::new(RecordingPorts {
             sent: Mutex::new(Vec::new()),
@@ -265,14 +261,13 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
             server.send(completion("interrupted")).await;
         } else {
             server
-                .send(json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":THREAD,"turnId":TURN}}))
+                .send(json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":THREAD,"turnId":TURN,"itemId":"cmd","command":"echo ok"}}))
                 .await;
             assert_eq!(
                 server.receive().await,
-                json!({"id":0,"result":{"decision":"cancel"}})
+                json!({"id":0,"error":{"code":-32000,"message":"Approval turn is not bound"}})
             );
-            let interrupt = server.request("turn/interrupt").await;
-            server.reply(&interrupt, json!({})).await;
+            server.send(completion("completed")).await;
         }
         run.await.unwrap();
         notifier.stop_for_router_shutdown();
@@ -465,5 +460,129 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
             )
         );
         assert!(!sent[0].body.as_str().contains("events_observe"));
+    }
+}
+
+#[derive(Default)]
+struct PromptEnds(Mutex<Vec<CodexPromptTurnEnded>>);
+
+impl CodexPromptTurnObserver for PromptEnds {
+    fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
+        self.0.lock().unwrap().push(ended);
+    }
+}
+
+#[tokio::test]
+async fn resumed_prompts_keep_custody_and_end_once_after_answer_or_stop() {
+    use codex_acp_adapter::{
+        AcpSessionRegistry, test_support::native_approval_peer::NativeApprovalPeer,
+    };
+    use session_event_model::TurnOutcome;
+
+    let holder = Arc::new(UnmaterializedThreadHolder::new());
+    let mut peer = NativeApprovalPeer::attach(
+        holder.approvals(),
+        Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap())),
+    );
+    let ends = Arc::new(PromptEnds::default());
+    let retired = CancellationToken::new();
+    let (output, mut frames) = bounded_acp_output(retired.clone());
+    let mut registry =
+        AcpSessionRegistry::new(output, retired, holder).with_turn_observer(Some(ends.clone()));
+    let (client, socket) = UnixStream::pair().unwrap();
+    let mut server = Server(WebSocketStream::from_raw_socket(socket, Role::Server, None).await);
+    let mut catalog = AcpSchemaCatalog::load().unwrap();
+    let inputs = SessionSetupInputs {
+        actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
+        scratch_scopes: Arc::new(crate::OpenScratchScopes::new()),
+        operation_id: None,
+        recorder: Arc::new(AcceptingConversationRecorder),
+        connection: Connection::from_websocket(
+            WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+        ),
+        schemas: schemas(),
+        generation: serde_json::from_value(json!({"serviceEpoch":OTHER,"generation":1})).unwrap(),
+        params: json!({"sessionId":THREAD,"cwd":"/work","mcpServers":[]}),
+    };
+    let (loaded, ()) = tokio::join!(
+        AcpSessionBinding::load_existing(&mut catalog, inputs),
+        async {
+            let request = server.request("thread/resume").await;
+            server.reply(&request,json!({"cwd":"/work","thread":{"id":THREAD,"cwd":"/work","status":{"type":"idle"},"turns":[]}})).await;
+        }
+    );
+    assert!(registry.insert(loaded.unwrap().0).is_ok());
+    for (index, turn) in [TURN, OTHER, "01960000-0000-7000-8000-000000000004"]
+        .into_iter()
+        .enumerate()
+    {
+        registry
+            .begin_prompt(
+                &mut catalog,
+                json!(index + 1),
+                json!({"sessionId":THREAD,"prompt":[{"type":"text","text":"work"}]}),
+            )
+            .unwrap();
+        let read = server.request("thread/read").await;
+        server
+            .reply(
+                &read,
+                json!({"thread":{"id":THREAD,"status":{"type":"idle"},"turns":[]}}),
+            )
+            .await;
+        let start = server.request("turn/start").await;
+        server.reply(&start, json!({"turn":{"id":turn}})).await;
+        server.send(json!({"method":"item/commandExecution/requestApproval","id":7,"params":{"threadId":THREAD,"turnId":turn,"itemId":"cmd","command":"echo ok"}})).await;
+        let ask = tokio::select! {
+            ask = peer.asks.recv() => ask.unwrap(),
+            reply = server.receive() => panic!("unexpected reply before custody: {reply}"),
+        };
+        assert_eq!(ends.0.lock().unwrap().len(), index);
+        let (stop_reason, terminal) = if index == 2 {
+            registry.cancel(THREAD).unwrap();
+            assert_eq!(peer.ends.recv().await.unwrap().0, *ask.waiting_request());
+            assert_eq!(
+                server.receive().await,
+                json!({"id":7,"error":{"code":-32000,"message":"Approval wait stopped"}})
+            );
+            let interrupt = server.request("turn/interrupt").await;
+            assert_eq!(
+                interrupt["params"],
+                json!({"threadId":THREAD,"turnId":turn})
+            );
+            server.reply(&interrupt, json!({})).await;
+            (StopReason::Cancelled, "cancelled")
+        } else {
+            peer.decide(&ask, 1);
+            assert_eq!(
+                server.receive().await,
+                json!({"id":7,"result":{"decision":"accept"}})
+            );
+            assert_eq!(ends.0.lock().unwrap().len(), index);
+            server.send(json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":turn,"status":"completed"}}})).await;
+            let read = server.request("thread/read").await;
+            server.reply(&read,json!({"thread":{"id":THREAD,"model":"fixture","reasoningEffort":"medium","createdAt":1,"updatedAt":1}})).await;
+            (StopReason::EndTurn, "end_turn")
+        };
+        registry.complete_next().await.unwrap();
+        assert_eq!(
+            frames.recv().await.unwrap()["result"]["stopReason"],
+            terminal
+        );
+        let observed = ends.0.lock().unwrap();
+        assert_eq!(observed.len(), index + 1);
+        assert_eq!(
+            observed[index],
+            CodexPromptTurnEnded {
+                session_id: THREAD.into(),
+                turn_id: turn.into(),
+                outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+                    stop_reason,
+                    local_cause: None
+                })
+            }
+        );
+        assert!(peer.asks.try_recv().is_err());
+        assert!(peer.ends.try_recv().is_err());
     }
 }

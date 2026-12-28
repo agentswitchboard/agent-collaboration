@@ -18,8 +18,12 @@ mod cancellation_reload;
 mod connection_negotiation;
 mod history_projection;
 mod mcp_configuration;
+#[cfg(test)]
+#[path = "../../src/test_support/native_approval_peer.rs"]
+mod native_approval_peer;
 mod native_prompt_execution;
 mod native_prompt_terminal;
+#[cfg(test)]
 mod permission_translation;
 mod prompt_content_translation;
 mod prompt_detach;

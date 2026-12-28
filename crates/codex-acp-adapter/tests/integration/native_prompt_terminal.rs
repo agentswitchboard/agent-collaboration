@@ -584,7 +584,7 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
 }
 
 #[tokio::test]
-async fn prompt_task_observer_reports_approval_unavailable_on_refused_interaction() {
+async fn prompt_task_observer_reports_normal_end_after_unbound_approval() {
     let schemas = permissive_native_schemas().unwrap();
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let connection = NativeProtocolConnection::from_websocket(
@@ -615,34 +615,29 @@ async fn prompt_task_observer_reports_approval_unavailable_on_refused_interactio
                 .await
                 .unwrap();
         }
-        // Codex requests command execution approval; Router refuses and interrupts via cancel_after_refusal.
         socket
             .send(Message::Text(
                 json!({
                     "id": 99,
                     "method": "item/commandExecution/requestApproval",
-                    "params": {"threadId": "thread-a", "turnId": "turn-approval"}
+                    "params": {"threadId": "thread-a", "turnId": "turn-approval","itemId":"cmd","command":"echo ok"}
                 })
                 .to_string()
                 .into(),
             ))
             .await
             .unwrap();
-        // Expect the refusal reply for id 99, then turn/interrupt.
         let reply = socket.next().await.unwrap().unwrap();
         let reply_json: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
-        assert_eq!(reply_json["id"], 99);
-        let interrupt = socket.next().await.unwrap().unwrap();
-        let interrupt_json: Value = serde_json::from_str(interrupt.to_text().unwrap()).unwrap();
-        assert_eq!(interrupt_json["method"], "turn/interrupt");
-        socket
-            .send(Message::Text(
-                json!({"id":interrupt_json["id"],"result":{}})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
+        assert_eq!(
+            reply_json,
+            json!({"id":99,"error":{"code":-32000,"message":"Approval turn is not bound"}})
+        );
+        socket.send(Message::text(json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-approval","status":"completed"}}}).to_string())).await.unwrap();
+        let frame = socket.next().await.unwrap().unwrap();
+        let read: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(read["method"], "thread/read");
+        socket.send(Message::text(json!({"id":read["id"],"result":{"thread":{"id":"thread-a","model":"fixture","reasoningEffort":"medium","createdAt":1,"updatedAt":1}}}).to_string())).await.unwrap();
         let _ = socket.next().await;
     });
     let session = load_binding_for_task(connection, schemas).await.unwrap();
@@ -666,9 +661,11 @@ async fn prompt_task_observer_reports_approval_unavailable_on_refused_interactio
         &[CodexPromptTurnEnded {
             session_id: "thread-a".to_owned(),
             turn_id: "turn-approval".to_owned(),
-            outcome: CodexPromptTurnOutcome::ApprovalUnavailable,
-        }],
-        "cancel_after_refusal must report ApprovalUnavailable, never Cancelled"
+            outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+                stop_reason: StopReason::EndTurn,
+                local_cause: None
+            }),
+        }]
     );
     drop(completion);
     backend.await.unwrap();

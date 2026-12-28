@@ -464,7 +464,8 @@ impl JoinedApprovalStack {
                 .unwrap(),
             work_roots: Vec::new(),
             settings: Some(collaboration_protocol::ProviderRequestedSettings {
-                mode: Some("plan".to_owned()),
+                mode: (String::from(target.endpoint.endpoint_id.clone()) != "codex-local")
+                    .then(|| "plan".to_owned()),
                 ..Default::default()
             }),
             requested_policy: ProviderRequestedPolicy {

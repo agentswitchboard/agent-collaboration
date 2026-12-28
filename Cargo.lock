@@ -1289,21 +1289,26 @@ dependencies = [
 name = "codex-acp-adapter"
 version = "0.1.279"
 dependencies = [
+ "acp-client-runtime",
  "acp-provider-adapters",
+ "approval-request-protocol",
  "base64 0.22.1",
  "chrono",
  "codex-native-integration",
  "codex-router-test-support",
  "collaboration-protocol",
  "futures-util",
+ "hegeltest",
  "jsonschema",
  "message-board",
+ "router-clock",
  "rustls",
  "serde",
  "serde_json",
  "session-event-model",
  "sha2 0.10.9",
  "sqlx",
+ "switchboard-approval-ports",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1311,6 +1316,8 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]
