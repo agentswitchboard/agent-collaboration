@@ -669,6 +669,11 @@ impl SessionLogWriter {
             .insert(session.clone(), history_id.clone());
         self.live.history_replaced(session, history_id.clone());
         drop(store);
+        // Staging can acquire the store under SessionHistory. Never take the
+        // locks in reverse order. Already queued refreshes require an open row.
+        if let Some(source) = self.tool_wait_source(session) {
+            source.history_replaced().await;
+        }
         Ok(history_id)
     }
 }

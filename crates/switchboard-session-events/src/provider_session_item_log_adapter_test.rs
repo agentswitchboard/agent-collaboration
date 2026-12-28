@@ -856,3 +856,27 @@ async fn a_refused_tool_refresh_saves_the_original_wait_once_and_an_uncertain_sa
         task.await.expect("writer task");
     }
 }
+
+#[test]
+fn reverting_an_old_batch_cannot_restore_a_tool_in_a_replaced_history() {
+    let mut record = SessionLogItemRecord::default();
+    let update = |command| {
+        agent(
+            TypedItemChange::Updated(described(command, ToolState::Pending)),
+            named(ItemFamily::ToolCall, "agent-id"),
+        )
+    };
+    plan(&mut record, vec![update("first")]);
+    let old_batch = plan(&mut record, vec![update("old")]);
+    record.replace_history();
+    let current = described("current", ToolState::Pending);
+    let new_batch = plan(&mut record, vec![update("current")]);
+    assert_eq!(
+        payloads(&new_batch),
+        [SessionLogEventPayload::ItemOpened {
+            item: current.clone()
+        }]
+    );
+    record.revert(old_batch.undo);
+    assert_eq!(record.saved_item(&id("run")), Some(&current));
+}

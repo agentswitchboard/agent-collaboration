@@ -226,6 +226,8 @@ pub(crate) type WaitSubmission<'a> =
 /// Submit the wait and any pending tool description under the same ordering lock
 /// as ordinary owner updates. Release the lock before awaiting the receipt.
 pub(crate) trait ToolWaitSource: Send + Sync {
+    fn history_replaced(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+
     fn submit_wait<'a>(
         &'a self,
         writer: &'a SessionLogWriter,
@@ -611,6 +613,14 @@ impl SessionLogWriter {
             .insert(key.clone(), Arc::downgrade(&source));
     }
 
+    fn tool_wait_source(&self, key: &SessionLogKey) -> Option<Arc<dyn ToolWaitSource>> {
+        self.tool_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .and_then(std::sync::Weak::upgrade)
+    }
+
     /// Forces the log's record that an approval wait opened (R49): our private reference, its
     /// turn and the Router run, nothing else. Answers with the saved event's id only after
     /// the forced commit; an uncertain commit is matched by its exact event first.
@@ -634,13 +644,7 @@ impl SessionLogWriter {
             },
         };
         let event_id = event.event_id.clone();
-        let source = self
-            .tool_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&session.session_key)
-            .and_then(std::sync::Weak::upgrade);
-        match source {
+        match self.tool_wait_source(&session.session_key) {
             Some(source) => source.submit_wait(self, session, event).await?,
             None => {
                 self.commit_events(session.session_key.clone(), Some(session), vec![event])

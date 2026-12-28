@@ -75,7 +75,9 @@ impl StagedSessionLock {
                 return Err(err);
             }
         };
-        let plan = self.history.typed.log_record.plan_batch(steps);
+        let record = &mut self.history.typed.log_record;
+        let mut plan = record.plan_batch(steps);
+        record.defer_tool_refreshes(&mut plan.undo);
         Ok(PlannedCommit {
             facts,
             events: plan.events,
@@ -90,6 +92,12 @@ impl StagedSessionLock {
 pub(crate) struct StagingRefused;
 
 impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
+    fn history_replaced(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.lock().await.typed.log_record.replace_history();
+        })
+    }
+
     fn submit_wait<'a>(
         &'a self,
         writer: &'a SessionLogWriter,
@@ -261,7 +269,7 @@ fn stage_facts(
                 staged_facts.push(HubPublicationFact::ReplayedEvent(event));
             }
             HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
-                history.typed.reset_allocator(true, None, false);
+                steps.extend(history.typed.reset_allocator_impl(true, None, false));
                 staged_facts.push(fact);
             }
             HubPublicationFact::PreviousTurnEnded { .. }

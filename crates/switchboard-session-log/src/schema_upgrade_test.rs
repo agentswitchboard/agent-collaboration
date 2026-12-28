@@ -40,7 +40,20 @@ fn new_session_log_migrations_follow_the_entire_shipped_chain() {
     );
 }
 
-async fn check_schema(db: &mut SqliteConnection, expected: &Migrator, indexes: &[&str]) {
+const CURRENT_SCHEMA: &[&str] = &[
+    "completed_archive",
+    "idx_session_titles_unpublished",
+    "session_attachment_budget",
+    "session_attachment_claim",
+    "session_attachment_expiry",
+    "session_attachments",
+    "session_events_by_item",
+    "session_events_by_turn_boundary",
+    "session_headers_by_workspace",
+    "session_receipts_by_state",
+];
+
+async fn check_schema(db: &mut SqliteConnection, expected: &Migrator, objects: &[&str]) {
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
             .fetch_all(&mut *db)
@@ -51,14 +64,16 @@ async fn check_schema(db: &mut SqliteConnection, expected: &Migrator, indexes: &
         expected.iter().map(|m| m.version).collect::<Vec<_>>()
     );
     let present: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN \
+        "SELECT name FROM sqlite_master WHERE (type = 'index' AND name IN \
          ('completed_archive', 'idx_session_titles_unpublished', 'session_events_by_item', \
-          'session_receipts_by_state', 'session_headers_by_workspace') ORDER BY name",
+          'session_receipts_by_state', 'session_headers_by_workspace', 'session_events_by_turn_boundary', \
+          'session_attachment_budget', 'session_attachment_claim', 'session_attachment_expiry')) \
+         OR (type = 'table' AND name = 'session_attachments') ORDER BY name",
     )
     .fetch_all(&mut *db)
     .await
-    .expect("indexes");
-    assert_eq!(present, indexes);
+    .expect("tables and indexes");
+    assert_eq!(present, objects);
 }
 
 #[derive(Debug, PartialEq)]
@@ -234,16 +249,9 @@ async fn a_store_filled_under_0_1_256_and_0_1_257_migrations_keeps_every_row_aft
     .await;
     let original = release_rows::snapshot(&mut db).await;
     db.close().await.expect("close release");
-    let indexes = [
-        "completed_archive",
-        "idx_session_titles_unpublished",
-        "session_events_by_item",
-        "session_headers_by_workspace",
-        "session_receipts_by_state",
-    ];
     let mut upgraded = SessionLogStore::open(&path).await.expect("upgrade");
     let db = upgraded.connection.get().await.expect("upgraded database");
-    check_schema(db, &super::MIGRATOR, &indexes).await;
+    check_schema(db, &super::MIGRATOR, CURRENT_SCHEMA).await;
     assert_eq!(release_rows::snapshot(db).await, original);
     let before = fixture.read(&mut upgraded).await;
     assert!(before.prior_standing.replaced);
@@ -344,7 +352,7 @@ async fn a_store_filled_under_0_1_256_and_0_1_257_migrations_keeps_every_row_aft
     check_schema(
         reopened.connection.get().await.expect("reopened database"),
         &super::MIGRATOR,
-        &indexes,
+        CURRENT_SCHEMA,
     )
     .await;
     assert_eq!(fixture.read(&mut reopened).await, before);
@@ -456,6 +464,12 @@ async fn open_turns_at_release_positions_survive_the_0_1_271_upgrade() {
     assert_eq!(before.len(), 4);
     store.close().await.expect("close release");
     let mut store = SessionLogStore::open(&path).await.expect("upgrade");
+    check_schema(
+        store.connection.get().await.expect("upgraded database"),
+        &super::MIGRATOR,
+        CURRENT_SCHEMA,
+    )
+    .await;
     assert_eq!(
         store
             .events_after(&head.history_id, 0, 5)
@@ -545,32 +559,7 @@ async fn a_filled_0_1_272_log_keeps_turns_waits_items_and_queue_reasons() {
 
     let mut store = SessionLogStore::open(&path).await.expect("upgrade");
     let db = store.connection.get().await.expect("upgraded database");
-    check_schema(
-        db,
-        &super::MIGRATOR,
-        &[
-            "completed_archive",
-            "idx_session_titles_unpublished",
-            "session_events_by_item",
-            "session_headers_by_workspace",
-            "session_receipts_by_state",
-        ],
-    )
-    .await;
-    let additions: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_schema WHERE name IN ('session_attachments', 'session_attachment_expiry',
-         'session_attachment_claim', 'session_attachment_budget', 'session_events_by_turn_boundary') ORDER BY name"
-    ).fetch_all(&mut *db).await.expect("new table and indexes");
-    assert_eq!(
-        additions,
-        [
-            "session_attachment_budget",
-            "session_attachment_claim",
-            "session_attachment_expiry",
-            "session_attachments",
-            "session_events_by_turn_boundary"
-        ]
-    );
+    check_schema(db, &super::MIGRATOR, CURRENT_SCHEMA).await;
     assert_eq!(read_session(&mut store, &key).await, before);
     assert_eq!(store.approval_waits().await.expect("waits"), waits);
 

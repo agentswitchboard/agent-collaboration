@@ -29,6 +29,9 @@ use crate::{
 pub struct SessionLogEventContext {
     pub agent_message_id: Option<String>,
     pub agent_tool_call_id: Option<String>,
+    /// A description checkpoint may update an open tool but never create one.
+    /// This precondition is local to the save and is not stored in the event.
+    pub refresh_open_tool: bool,
     pub agent_turn_id: Option<String>,
     /// The Router run that saw an approval wait open.
     pub router_run_id: Option<String>,
@@ -416,6 +419,9 @@ impl MemberWriter<'_> {
             }
             Payload::ItemOpened { item } => {
                 match self.item_state_and_place(history_id, item).await? {
+                    None if event.context.refresh_open_tool => {
+                        Err(SessionLogEventRefusal::ItemNotOpen)
+                    }
                     None => Ok(()),
                     Some((ItemState::Open, place)) if is_tool(item) => {
                         if self.open_tool_matches(history_id, item).await? {

@@ -14,7 +14,10 @@
 //! adopted it, and the command owner finishes it, or it is the agent's and is finished here.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use session_event_model::{ItemCorrelation, ItemFamily, SourceItemKey};
 use switchboard_session_log::{SessionLogEventContext, SessionLogEventPayload, TurnEndOutcome};
@@ -32,6 +35,12 @@ use crate::{LivePartKind, LiveTextAddition, session_log_writer::LiveTextStep};
 /// One step of an owner batch, in the batch's order.
 #[derive(Clone)]
 pub(crate) enum ItemLogStep {
+    /// A projection replacement keeps only continuing work active. Named
+    /// items can be placed again against their original durable identities.
+    Reset {
+        continuing: HashSet<ItemId>,
+        named: HashSet<ItemId>,
+    },
     /// A lasting turn fact, saved as it is.
     Lasting(SessionLogEventPayload),
     /// A change the typed view staged for the agent's item or the Router's.
@@ -50,12 +59,26 @@ pub(crate) struct ItemLogPlan {
 /// Each item the batch touched as the record held it before.
 #[derive(Debug, Default)]
 pub(crate) struct ItemLogUndo {
+    tool_confirmation: Option<Arc<AtomicBool>>,
+    history_epoch: u64,
     prior: Vec<(ItemId, Option<LoggedItem>)>,
+}
+
+impl ItemLogUndo {
+    /// The owner resolved the entire group, including any retries by event ID.
+    pub(crate) fn confirm_tools(&self) {
+        if let Some(confirmed) = &self.tool_confirmation {
+            confirmed.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoggedState {
     Open,
+    /// Not eligible for a wait. In this same durable history, the original
+    /// turn can still close the item, or a named replay can continue it.
+    Detached,
     Finished,
 }
 
@@ -79,6 +102,7 @@ struct LoggedItem {
 /// What the session log holds of each agent item of one session.
 #[derive(Debug, Default)]
 pub(crate) struct SessionLogItemRecord {
+    history_epoch: u64,
     items: HashMap<ItemId, LoggedItem>,
     /// Agent echoes the Router adopted as its own user messages: owned by the command owner
     /// (R62), tracked explicitly here so replacing the typed allocator never confuses open
@@ -101,6 +125,7 @@ struct BatchPlanner<'record> {
 // Never retain an extra copy of the tool's output.
 #[derive(Clone, Debug)]
 struct SavedTool {
+    owner_confirmation: Option<Arc<AtomicBool>>,
     description: Arc<ToolCall>,
     input_seen: bool,
     approval_seen: bool,
@@ -156,6 +181,7 @@ impl SavedTool {
     fn initial(item: &Item) -> Option<Self> {
         let call = call_of(item)?;
         Some(Self {
+            owner_confirmation: None,
             description: description(call),
             input_seen: has_input(call),
             approval_seen: false,
@@ -198,7 +224,10 @@ impl LoggedItem {
             SessionLogEventPayload::ItemOpened {
                 item: without_streamed_text(&self.latest),
             },
-            self.context.clone(),
+            SessionLogEventContext {
+                refresh_open_tool: true,
+                ..self.context.clone()
+            },
         ))
     }
 }
@@ -211,6 +240,13 @@ pub(crate) struct ApprovalUndo {
 }
 
 impl SessionLogItemRecord {
+    pub(crate) fn replace_history(&mut self) {
+        *self = Self {
+            history_epoch: self.history_epoch.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn undo_approval(&mut self, undo: ApprovalUndo) {
         if let Some(saved) = self
             .items
@@ -240,7 +276,15 @@ impl SessionLogItemRecord {
                 && logged.latest.turn.as_ref() == Some(turn)
                 && logged.context.agent_tool_call_id.as_deref() == Some(id.as_str())
         })?;
-        let prior = item.tool.as_ref()?.description.clone();
+        let tool = item.tool.as_ref()?;
+        if tool
+            .owner_confirmation
+            .as_ref()
+            .is_some_and(|confirmed| !confirmed.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        let prior = tool.description.clone();
         let (payload, context) = item.description_change(Checkpoint::Approval)?;
         let undo = ApprovalUndo {
             item: item.latest.id.clone(),
@@ -293,8 +337,10 @@ impl SessionLogItemRecord {
             finished_in_batch,
             pending: HashMap::new(),
         };
+        planner.plan.undo.history_epoch = planner.record.history_epoch;
         for step in steps {
             match step {
+                ItemLogStep::Reset { continuing, named } => planner.reset(&continuing, &named),
                 ItemLogStep::Lasting(payload) => planner.lasting(payload),
                 ItemLogStep::Change(staged) => planner.change(staged),
             }
@@ -302,8 +348,26 @@ impl SessionLogItemRecord {
         planner.plan
     }
 
+    /// A wait can run while the owner is awaiting its receipt. Only the
+    /// touched tools are provisional. Rollback restores their prior checkpoint.
+    pub(crate) fn defer_tool_refreshes(&mut self, undo: &mut ItemLogUndo) {
+        for (id, _) in &undo.prior {
+            if let Some(tool) = self
+                .items
+                .get_mut(id)
+                .and_then(|logged| logged.tool.as_mut())
+            {
+                let confirmed = undo.tool_confirmation.get_or_insert_with(Default::default);
+                tool.owner_confirmation = Some(Arc::clone(confirmed));
+            }
+        }
+    }
+
     /// Takes back what a batch recorded: its save did not land.
     pub(crate) fn revert(&mut self, undo: ItemLogUndo) {
+        if undo.history_epoch != self.history_epoch {
+            return;
+        }
         for (id, prior) in undo.prior.into_iter().rev() {
             if self.adopted_by_router.contains(&id) {
                 continue;
@@ -339,6 +403,33 @@ impl BatchPlanner<'_> {
             .extend(steps.into_iter().map(|step| (at, step)));
     }
 
+    fn reset(&mut self, continuing: &HashSet<ItemId>, named: &HashSet<ItemId>) {
+        let retired: Vec<_> = self
+            .record
+            .items
+            .iter()
+            .filter(|(id, item)| {
+                !continuing.contains(*id)
+                    && (item.state == LoggedState::Open
+                        || (item.state == LoggedState::Finished && !named.contains(*id)))
+            })
+            .map(|(id, item)| {
+                let owes_close = item.state == LoggedState::Open && item.latest.turn.is_some();
+                (id.clone(), named.contains(id) || owes_close)
+            })
+            .collect();
+        for (id, retain) in retired {
+            self.touch(&id);
+            if retain {
+                if let Some(item) = self.record.items.get_mut(&id) {
+                    item.state = LoggedState::Detached;
+                }
+            } else {
+                self.record.items.remove(&id);
+            }
+        }
+    }
+
     fn lasting(&mut self, payload: SessionLogEventPayload) {
         if let SessionLogEventPayload::TurnEnded { turn_id, outcome } = &payload {
             let mut closing: Vec<(u64, ItemId)> = self
@@ -346,7 +437,7 @@ impl BatchPlanner<'_> {
                 .items
                 .iter()
                 .filter(|(_, logged)| {
-                    logged.state == LoggedState::Open
+                    logged.state != LoggedState::Finished
                         && logged.latest.turn.as_ref() == Some(turn_id)
                 })
                 .map(|(id, logged)| (logged.latest.order.get(), id.clone()))
@@ -440,7 +531,8 @@ impl BatchPlanner<'_> {
                     self.save(SessionLogEventPayload::ItemCorrected { item }, context);
                 }
             }
-            LoggedState::Open => {
+            LoggedState::Open | LoggedState::Detached => {
+                logged.state = LoggedState::Open;
                 // Decide before advancing the live cursor. A joint input/output update
                 // publishes the new description before the first output byte.
                 let started = running(&item) && !running(&logged.latest);
@@ -510,7 +602,7 @@ impl BatchPlanner<'_> {
             return;
         };
         logged.completed = true;
-        if logged.state != LoggedState::Open || closes_at_turn_end(&logged.latest) {
+        if logged.state == LoggedState::Finished || closes_at_turn_end(&logged.latest) {
             return;
         }
         logged.state = LoggedState::Finished;

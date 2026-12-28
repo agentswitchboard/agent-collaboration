@@ -500,3 +500,48 @@ async fn a_repeated_open_only_updates_the_same_open_tool_in_place() {
         SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::ItemAlreadyOpen)
     );
 }
+
+#[tokio::test]
+async fn a_tool_refresh_prepared_before_replacement_cannot_open_an_item_in_the_new_history() {
+    use SessionLogEventPayload::ItemOpened;
+    let (_folder, mut store, key) = store_with_session("refresh").await;
+    let item = shell_call("run", 1, "p", ToolState::Pending);
+    assert!(matches!(
+        commit(&mut store, &key, vec![ItemOpened { item }]).await,
+        SessionLogMemberOutcome::EventsSaved { .. }
+    ));
+    let mut refresh = event(
+        &store,
+        ItemOpened {
+            item: shell_call("run", 1, "pwd", ToolState::Pending),
+        },
+    );
+    refresh.context.refresh_open_tool = true;
+    let history = store
+        .replace_history(&key, false, AT_MS)
+        .await
+        .expect("replace");
+    let answer = store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events: vec![refresh],
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit");
+    assert_eq!(
+        answer,
+        [SessionLogMemberOutcome::EventsRefused(
+            SessionLogEventRefusal::ItemNotOpen
+        )]
+    );
+    assert!(
+        store
+            .events_after(&history, 0, 1)
+            .await
+            .expect("read")
+            .is_empty()
+    );
+}
