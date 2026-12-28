@@ -23,6 +23,7 @@ pub struct AgentCapabilities {
     pub steer: bool,
     /// It forks a session natively.
     pub fork: bool,
+    pub compact: bool,
 }
 
 /// The turn the agent has under way, if any.
@@ -42,7 +43,8 @@ pub struct AgentLiveState {
     pub turn: AgentTurn,
     /// Last end in this run, observed in the same snapshot as the active turn.
     pub last_ended: Option<(TurnId, TurnEnding)>,
-    pub capabilities: AgentCapabilities,
+    /// None until a managed session has a connection on its pinned account.
+    pub capabilities: Option<AgentCapabilities>,
 }
 
 impl AgentLiveState {
@@ -89,6 +91,7 @@ pub struct PromptUserMessage {
 /// A prompt handed to the agent, already verified whole (R79).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentPrompt {
+    pub attachments: Vec<AgentAttachment>,
     pub request_id: RequestId,
     /// The Router's id for the user message it becomes (D44).
     pub item_id: ItemId,
@@ -100,6 +103,12 @@ pub struct AgentPrompt {
     pub user_message: PromptUserMessage,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentAttachment {
+    pub id: switchboard_session_payloads::AttachmentId,
+    pub media_type: String,
+    pub encoded: String,
+}
 impl AgentPrompt {
     /// Match the agent's echo against the whole prompt even when the item shows a preview.
     #[must_use]
@@ -146,6 +155,8 @@ impl HubPlacement {
 /// How a start or a steer ended at the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlacementOutcome {
+    /// The provider refused before effect because its account needs sign-in.
+    AgentSignInRequired,
     /// The agent took the prompt and the hub placed its user message.
     Placed(HubPlacement),
     /// Nothing was sent. A waiting prompt can be tried again.
@@ -190,20 +201,154 @@ pub enum RestoreOutcome {
 }
 
 /// How a native fork ended (R76).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum ForkOutcome {
     Forked { child_session_id: SessionId },
     Unsupported,
+    Refused(CommandRefusalCode),
     Lost,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompactOutcome {
+    Started { turn_id: TurnId },
+    Unsupported,
+    Refused(CommandRefusalCode),
+    Lost,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionControl {
+    Close,
+    Reopen,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlOutcome {
+    Saved,
+    Refused(CommandRefusalCode),
+    Lost,
+}
+
+/// Operation the Host checks against the saved session before dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedSessionCommand {
+    Prompt,
+    Steer,
+    Queue,
+    Resume,
+    Rename,
+    Interrupt,
+    Compact,
+    Fork,
+    Close,
+    Reopen,
+    Archive,
+}
+
+/// Only these two successful checks require special work in the local log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedAdmission {
+    Allowed,
+    ReopeningClosed,
+    CompletingArchive,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum SessionFolder {
+    Available(String),
+    Missing,
+    StoreUnavailable,
 }
 
 /// The agent behind a session, as the command owner drives it.
 pub trait CommandAgentPort: Send + Sync {
+    fn attachment_limits<'a>(
+        &'a self,
+        key: &'a SessionLogKey,
+    ) -> PortCall<'a, Option<switchboard_session_payloads::session_client::AttachmentLimits>> {
+        Box::pin(async move {
+            self.capabilities_for_client(key, true, false, true)
+                .await
+                .filter(|v| {
+                    v.state == switchboard_session_payloads::session_client::AgentLoadState::Loaded
+                })
+                .map(|v| v.attachments)
+        })
+    }
+    fn is_codex_session(&self, _: &SessionLogKey) -> bool {
+        false
+    }
+
+    fn needs_approval(&self, _session: &SessionLogKey, _mode: &str) -> bool {
+        true
+    }
+
+    fn change_setting<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _person: &'a PersonId,
+        setting: switchboard_session_calls::session_client::ClientSetting,
+        _value: String,
+        _expected_model: Option<String>,
+    ) -> PortCall<
+        'a,
+        Result<
+            switchboard_session_calls::session_client::SessionChoices,
+            switchboard_session_calls::session_client::SettingRefusal,
+        >,
+    > {
+        Box::pin(async move {
+            Err(switchboard_session_calls::session_client::SettingRefusal {
+                setting,
+                reason: switchboard_session_calls::session_client::SettingReason::NotKnown,
+                detail: "Session unavailable".into(),
+            })
+        })
+    }
+
+    fn file_search(&self) -> Option<&dyn switchboard_session_ports::SessionFileSearch> {
+        None
+    }
+
+    fn start_agents(
+        &self,
+    ) -> PortCall<'_, Vec<switchboard_session_calls::session_client::StartAgent>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn working_directory<'a>(&'a self, _session: &'a SessionLogKey) -> PortCall<'a, SessionFolder> {
+        Box::pin(async { SessionFolder::Missing })
+    }
+
+    fn owns_machine(&self, _person: &PersonId) -> bool {
+        false
+    }
+
+    fn capabilities_for_client<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _driver: bool,
+        _owner: bool,
+        _open: bool,
+    ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
+        Box::pin(async { None })
+    }
+    fn compact_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _turn: &'a TurnId,
+        _sender: CommandSender,
+    ) -> PortCall<'a, CompactOutcome>;
+    fn save_control<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        change: SessionControl,
+    ) -> PortCall<'a, ControlOutcome>;
     /// Check the durable work gate without querying or restoring the harness.
     fn check_saved_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
-    ) -> PortCall<'call, Result<(), CommandRefusalCode>>;
+        command: SavedSessionCommand,
+    ) -> PortCall<'call, Result<(SavedAdmission, u64), CommandRefusalCode>>;
 
     /// The session's live state; `None` when no agent program could be asked.
     fn live_state<'call>(
@@ -243,6 +388,7 @@ pub trait CommandAgentPort: Send + Sync {
     /// Forks natively at the user message `cut`, or whole (R76).
     fn fork_session<'call>(
         &'call self,
+        person: &'call workspace_ids::PersonId,
         session: &'call SessionLogKey,
         cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome>;
@@ -253,7 +399,7 @@ pub trait CommandAgentPort: Send + Sync {
 #[error("Central did not take the change: {0}")]
 pub struct CentralRefused(pub String);
 
-/// A session a fork made, to register with Central before it is shown (R76).
+/// The expected local address and workspace of a registered fork.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForkedChild {
     pub parent: SessionLogKey,
@@ -262,8 +408,19 @@ pub struct ForkedChild {
     pub workspace_id: Option<WorkspaceId>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchiveOutcome {
+    Archived,
+    EndedElsewhere,
+}
+
 /// Central's list and registry, as the command owner changes them.
 pub trait CentralSessionCommandPort: Send + Sync {
+    fn end_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _generation: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<ArchiveOutcome, CentralRefused>>;
     /// Publishes the Router's title for a session to Central's list (R75).
     fn publish_title<'call>(
         &'call self,
@@ -271,9 +428,9 @@ pub trait CentralSessionCommandPort: Send + Sync {
         title: &'call str,
     ) -> PortCall<'call, Result<(), CentralRefused>>;
 
-    /// Registers a forked session as a new session (R76).
-    fn register_forked_session<'call>(
+    /// Local lookup only. None means the binding ended or changed, an error is retryable.
+    fn fork_binding<'call>(
         &'call self,
         child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>>;
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>>;
 }

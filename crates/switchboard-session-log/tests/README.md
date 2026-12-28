@@ -23,11 +23,12 @@ out and named; changes to an item's place are rejected. The pinned read and foll
 VM steps at 100 and 5,000 rows. Follow replay is measured separately from
 the baseline.
 
-`schema_upgrade_test.rs` fills three sessions using the three migrations shipped
-in 0.1.254. It compares the saved histories, views, older page, queues, receipts,
+`schema_upgrade_test.rs` fills three sessions using the five migrations shipped
+in 0.1.256. It checks that those migrations remain the start of the chain,
+then compares the saved histories, views, older page, queues, receipts,
 draft, title and approval waits after upgrading and reopening, then checks that
 the upgraded log accepts and returns another item and queued prompt. One
-history reproduces an item moved by 0.1.254 and checks both event versions
+history reproduces an item moved by an older writer and checks both event versions
 and a subsequent correction at the stored place.
 
 The draft cut's marker and full size were added by their own migration
@@ -39,6 +40,9 @@ below still opens with its recorded migration checksum.
 The store's public API on real SQLite files. Shared builders live in
 `tests/support/session_log_fixtures.rs`.
 
+- `upgrade_0_1_256` checks released receipts and queue history through upgrade,
+  reopening and archive. It includes a hand-back, an authority pause and a
+  damaged waiting row between two readable prompts.
 - `v24_search_index`: V24's index half. The chosen kinds are found with their
   speaker and nothing else is; a finished tool, a correction and a replaced
   history change what is found; a correction is found at exactly its

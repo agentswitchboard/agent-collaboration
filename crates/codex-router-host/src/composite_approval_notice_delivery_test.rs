@@ -467,3 +467,6 @@ async fn each_program_asks_only_its_own_step_and_lookup_unavailable_keeps_for_cl
         assert_eq!(hints.0.lock().unwrap().len(), 1);
     }
 }
+
+#[path = "saved_load_races_test.rs"]
+mod saved_load_races;

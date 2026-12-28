@@ -315,6 +315,10 @@ impl ApprovalNoticeAdapter {
             match current.action {
                 WakeAction::Load { attempt: next } => attempt = next,
                 WakeAction::Wait { until, .. } => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if let Some(pauses) = &self.0.pauses {
+                        pauses.wake_retry_scheduled(&session);
+                    }
                     match self
                         .wait_until_next_attempt(&stop, &wake_port, &session, &notify, until)
                         .await

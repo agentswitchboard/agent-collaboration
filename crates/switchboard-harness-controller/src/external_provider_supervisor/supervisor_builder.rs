@@ -148,6 +148,20 @@ impl ExternalProviderSupervisor {
         self.inner.clock.clone()
     }
 
+    pub async fn supports_compaction(&self, target: &SessionRef) -> bool {
+        let Some(binding) = self.inner.for_session(target) else {
+            return false;
+        };
+        binding
+            .connection
+            .prepare_prompt(
+                session_event_model::ProviderTurnInput::Compact,
+                self.observed_capabilities(target),
+            )
+            .await
+            .is_ok()
+    }
+
     pub async fn session_capabilities(&self, target: &SessionRef) -> Option<CapabilityReport> {
         let binding = self.inner.for_session(target)?;
         let observed = self.observed_capabilities(target);
@@ -494,6 +508,7 @@ impl ExternalProviderSupervisorBuilder {
                 completions,
                 queued_operations,
                 prepare_scratch,
+                latest_catalogs: Default::default(),
                 settings_catalogs,
                 started_at_ms,
                 owner_hub,
@@ -521,6 +536,7 @@ impl ExternalProviderSupervisorBuilder {
                 result_published_test_pause: StdMutex::new(None),
             }),
         };
+        supervisor.observe_client_catalogs();
         Ok((
             supervisor.clone(),
             super::controller_ports::StartIntake(supervisor),

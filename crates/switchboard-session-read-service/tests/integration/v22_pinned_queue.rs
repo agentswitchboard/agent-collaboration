@@ -29,6 +29,7 @@ const SECOND_ALIAS: &str = "private queue label";
 
 pub(crate) fn first_entry(version: u32, state: WaitingPromptState) -> WaitingPromptSummary {
     WaitingPromptSummary {
+        reason: None,
         request_id: QUEUED.parse().expect("first request"),
         version: limit(version),
         order: limit(1),
@@ -40,6 +41,7 @@ pub(crate) fn first_entry(version: u32, state: WaitingPromptState) -> WaitingPro
 
 fn second_entry(version: u32, state: WaitingPromptState) -> WaitingPromptSummary {
     WaitingPromptSummary {
+        reason: None,
         request_id: SECOND.parse().expect("second request"),
         version: limit(version),
         order: limit(2),
@@ -83,7 +85,7 @@ fn page_request(session: &TestSession, selector: PageSelector) -> PageRequest {
         selector,
         limit: limit(1),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     }
 }
 
@@ -106,7 +108,7 @@ pub(crate) async fn pinned_reads(
     let approvals = WaitingApprovalsRequest {
         address: session.address.clone(),
         pin_id: pin.pin_id.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     tokio::join!(
         connection.page(reader, page_request(session, older)),
@@ -213,6 +215,7 @@ async fn newest_and_around_keep_their_queue_while_fresh_reads_see_changes() {
     assert_eq!(around.items, [reply("two", 2, "at hit")]);
 
     let command = CommandEvent::QueuePaused {
+        waiting_reason: None,
         reason: QueuePauseReason::UserInterrupt,
     };
     assert_eq!(
@@ -244,7 +247,7 @@ async fn newest_and_around_keep_their_queue_while_fresh_reads_see_changes() {
             &reader,
             InspectRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
@@ -427,5 +430,165 @@ async fn lost_authority_cuts_prepared_and_later_queue_replies_even_after_renewal
     ] {
         eprintln!("checking pinned queue on {change:?}");
         check_withdrawal(change).await;
+    }
+}
+
+#[tokio::test]
+async fn a_driver_pin_does_not_lend_its_version_or_rights_to_a_continuation() {
+    use switchboard_session_log::WaitingEntryChange;
+    use switchboard_session_payloads::WaitingReason;
+    let rig = Rig::open().await;
+    let session = session_with_queue(&rig).await;
+    let driver = crate::support::ticket_driver(person(2), &[&workspace(1)]);
+    let reader = ticket_reader(person(2), &[&workspace(1)]);
+    let connection = rig.connect();
+    let held = CommandEvent::EntryChanged {
+        target_request_id: QUEUED.parse().unwrap(),
+        change: WaitingEntryChange::Held {
+            reason: WaitingReason::ContentUnsupported,
+        },
+    };
+    rig.save_command(
+        &session,
+        QUEUED,
+        vec![SessionLogEventPayload::Command { command: held }],
+    )
+    .await;
+    let mut first = first_entry(2, WaitingPromptState::CannotBeSent);
+    first.reason = Some(WaitingReason::ContentUnsupported);
+    let claim = CommandEvent::Claimed {
+        turn_id: None,
+        admission_id: "uncertain".into(),
+    };
+    let orphan = CommandEvent::EntryChanged {
+        target_request_id: SECOND.parse().unwrap(),
+        change: WaitingEntryChange::Held {
+            reason: WaitingReason::MayHaveBeenSent,
+        },
+    };
+    let changed = rig
+        .save_command(
+            &session,
+            SECOND,
+            vec![
+                SessionLogEventPayload::Command { command: claim },
+                SessionLogEventPayload::Command { command: orphan },
+            ],
+        )
+        .await;
+    let mut second = second_entry(
+        u32::try_from(changed).unwrap(),
+        WaitingPromptState::MayHaveBeenSent,
+    );
+    second.reason = Some(WaitingReason::MayHaveBeenSent);
+    let bad = "019f0000-0000-7000-8000-000000000103";
+    rig.save_command(
+        &session,
+        bad,
+        vec![queued_prompt_at(
+            3,
+            "damaged",
+            "row-5",
+            WaitingState::Queued,
+        )],
+    )
+    .await;
+    use sqlx::Connection as _;
+    let mut db = sqlx::SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(rig.log_path()),
+    )
+    .await
+    .expect("fixture");
+    sqlx::query("UPDATE session_waiting_prompts SET entry_version=0 WHERE request_id=?")
+        .bind(bad)
+        .execute(&mut db)
+        .await
+        .expect("damage");
+    db.close().await.expect("close");
+    let page = newest_page(&connection, &driver, &session, 1).await;
+    assert!(matches!(&page,SessionCallResponse::Ok{unreadable_waiting:Some(n),..} if n.get()==1));
+    let pin = with_queue(page, &[first.clone(), second.clone()]);
+    for (principal, version, detailed) in [
+        (&driver, ReadContractVersion::V1, false),
+        (&reader, ReadContractVersion::V2, false),
+        (&driver, ReadContractVersion::V2, true),
+    ] {
+        let expected = if detailed {
+            vec![first.clone(), second.clone()]
+        } else {
+            vec![first_entry(2, WaitingPromptState::Paused)]
+        };
+        for selector in [
+            PageSelector::OlderThan {
+                pin_id: pin.pin_id.clone(),
+                before: 2.into(),
+            },
+            PageSelector::NewerThan {
+                pin_id: pin.pin_id.clone(),
+                after: 2.into(),
+            },
+        ] {
+            let mut request = page_request(&session, selector);
+            request.read_version = version;
+            let response = connection.page(principal, request).await;
+            check_disclosure(
+                &response,
+                detailed,
+                serde_json::to_value(&response).expect("wire"),
+            );
+            with_queue(response, &expected);
+        }
+        let approvals = connection
+            .waiting_approvals(
+                principal,
+                WaitingApprovalsRequest {
+                    address: session.address.clone(),
+                    pin_id: pin.pin_id.clone(),
+                    read_version: version,
+                },
+            )
+            .await;
+        check_disclosure(
+            &approvals,
+            detailed,
+            serde_json::to_value(&approvals).expect("wire"),
+        );
+        with_queue(approvals, &expected);
+        let inspected = connection
+            .inspect(
+                principal,
+                InspectRequest {
+                    address: session.address.clone(),
+                    read_version: version,
+                },
+            )
+            .await;
+        check_disclosure(
+            &inspected,
+            detailed,
+            serde_json::to_value(&inspected).expect("wire"),
+        );
+        with_queue(inspected, &expected);
+    }
+}
+
+fn check_disclosure<T>(response: &SessionCallResponse<T>, detailed: bool, wire: serde_json::Value) {
+    let SessionCallResponse::Ok {
+        unreadable_waiting,
+        waiting_prompts,
+        ..
+    } = response
+    else {
+        panic!("expected list")
+    };
+    assert_eq!(
+        unreadable_waiting.map(std::num::NonZeroU32::get),
+        detailed.then_some(1)
+    );
+    if !detailed {
+        let expected=br#"[{"requestId":"019f0000-0000-7000-8000-000000000101","version":2,"order":1,"state":"paused","preview":{"text":"run the tests next","cut":false},"displayAlias":"row-3"}]"#;
+        assert_eq!(serde_json::to_vec(waiting_prompts).expect("list"), expected);
+
+        assert!(wire.get("unreadableWaiting").is_none());
     }
 }

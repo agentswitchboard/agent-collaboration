@@ -47,6 +47,67 @@ impl SessionOwnerPorts for RecordingPorts {
 #[path = "session_owner_task_mailbox_test.rs"]
 mod mailbox;
 
+struct SetupSnapshotProbe {
+    published: watch::Receiver<SessionSnapshot>,
+    loading_at_offer: bool,
+}
+
+impl SessionOwnerPorts for SetupSnapshotProbe {
+    fn execute(
+        &mut self,
+        _: OwnerAddress,
+        effect: OwnerEffect,
+        _: &OwnerCompletionPort,
+        _: &mut OwnerCallerWakes,
+    ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
+        if let OwnerEffect::Store(SessionStoreRequest::ReadRestoreSetup(run)) = effect {
+            self.loading_at_offer = matches!(
+                self.published.borrow().lifecycle,
+                SessionLifecycle::Loading { generation, attempt, .. }
+                    if generation == run.generation && attempt == run.attempt
+            );
+            return Err(OwnerTaskError::ExecutorStopped);
+        }
+        Ok(None)
+    }
+}
+
+#[test]
+fn loading_is_visible_at_the_immediate_setup_offer_and_a_failed_executor_closes_the_watch() {
+    use provider_session_machines::session_lifecycle_machine::{LoadAttempt, RestoreVia};
+    let owner = OwnerAddress {
+        incarnation: OwnerIncarnation(Uuid::now_v7()),
+        connection_epoch: ConnectionEpoch(Uuid::now_v7()),
+    };
+    let (mut task, handle) = SessionOwnerTask::new(
+        owner,
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+    );
+    let mut probe = SetupSnapshotProbe {
+        published: handle.snapshots(),
+        loading_at_offer: false,
+    };
+    let restore = SessionOwnerCommand::Restore {
+        attempt: LoadAttempt(Uuid::now_v7()),
+        via: RestoreVia::Load,
+    };
+    let result = task.process(
+        OwnerMailboxEvent {
+            owner,
+            event: OwnerEvent::Command(restore),
+        },
+        None,
+        &mut probe,
+    );
+    assert!(
+        probe.loading_at_offer,
+        "setup offered without a published load"
+    );
+    assert!(matches!(result, Err(OwnerTaskError::ExecutorStopped)));
+    drop(task);
+    assert!(probe.published.has_changed().is_err());
+}
+
 struct CreateReplySnapshotProbe {
     snapshot: watch::Receiver<SessionSnapshot>,
     reply: Option<oneshot::Sender<(SessionLifecycle, SessionLifecycle)>>,

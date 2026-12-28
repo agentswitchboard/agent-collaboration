@@ -34,6 +34,7 @@ async fn an_empty_store_opens_with_every_table_and_forced_writes() {
         tables,
         [
             "approval_waits",
+            "session_attachments",
             "session_body_blobs",
             "session_command_receipts",
             "session_drafts",

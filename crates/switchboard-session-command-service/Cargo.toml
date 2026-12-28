@@ -22,6 +22,7 @@ test-support = [
 workspace = true
 
 [dependencies]
+base64.workspace = true
 # The crash child's manual clock start time only (test-support).
 chrono = { workspace = true, optional = true }
 router-clock.workspace = true
@@ -40,7 +41,6 @@ tracing.workspace = true
 workspace-ids.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 central-link-protocol.workspace = true
 switchboard-central-link.workspace = true
 switchboard-ticket-authority.workspace = true

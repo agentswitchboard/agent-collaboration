@@ -169,7 +169,7 @@ async fn history(case: hegel::TestCase, change: Change, reach: &mut BTreeMap<Ste
     assert!(cut.was_taken());
     if change.allows() {
         start_next(&mut pastes);
-    } else {
+    } else if !change.waits_for_feed() {
         park(&mut pastes);
     }
     check_history(&rig, &session, &pastes).await;

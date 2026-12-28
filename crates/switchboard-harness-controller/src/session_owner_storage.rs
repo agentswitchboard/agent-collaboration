@@ -175,6 +175,9 @@ impl SessionOwnerStorage {
                     completions,
                     move |receipt| {
                         let outcome = match receipt {
+                            Ok(SessionStoreSettlement::SetupClosed) => {
+                                return SessionStoreResult::RestoreSetupClosed(run);
+                            }
                             Ok(SessionStoreSettlement::Setup(Some(setup))) => {
                                 if let Some(explicit) = lock(&explicit_setups).get_mut(&run.attempt)
                                 {

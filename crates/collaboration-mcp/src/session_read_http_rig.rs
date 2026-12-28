@@ -138,7 +138,7 @@ impl ReadRig {
             selector: PageSelector::Newest,
             limit: 5.try_into().expect("limit"),
             max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
         .expect("page request")
     }

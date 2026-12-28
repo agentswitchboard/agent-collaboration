@@ -25,6 +25,7 @@ pub(crate) enum StreamEnding {
 /// A frame before its ordinal is given at release.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FrameBody {
+    WaitingListChanged,
     Event {
         history_id: HistoryId,
         event: u64,
@@ -33,6 +34,7 @@ pub(crate) enum FrameBody {
     Baseline {
         history_id: HistoryId,
         as_of: u64,
+        open_turn_id: Option<switchboard_session_payloads::TurnId>,
         items: Vec<switchboard_session_payloads::Item>,
     },
     OpenText {
@@ -59,6 +61,7 @@ impl FrameBody {
             Self::Baseline { items, .. } => serde_json::to_vec(items),
             Self::OpenText { text, .. } => serde_json::to_vec(text),
             Self::TextAddition { text, .. } => serde_json::to_vec(text),
+            Self::WaitingListChanged => return b"waitingListChanged".len(),
             Self::End(_) => return 0,
         };
         encoded.map_or(usize::MAX, |encoded| encoded.len())

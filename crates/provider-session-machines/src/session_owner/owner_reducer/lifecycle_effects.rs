@@ -11,9 +11,9 @@ use crate::session_owner::{
     RestoreResult, RouteRetirement, SettingEvidence, TurnMembership,
 };
 use crate::session_owner::{
-    CloseOutcome, EffectOutcome, PendingRestore, RemoteEffect, RestoreFailureStage, RestoreWait,
-    RestoredMode, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
-    SessionOwnerReply, SessionPublication, SessionStoreRequest, SessionWireRequest, WireOutcome,
+    CloseOutcome, PendingRestore, RemoteEffect, RestoreFailureStage, RestoreWait, RestoredMode,
+    RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal, SessionOwnerReply,
+    SessionPublication, SessionStoreRequest, SessionWireRequest, WireOutcome,
 };
 use crate::session_setting_machine::{SessionSettingEvent, SettingValueId};
 use crate::session_turn_machine::{SessionTurn, SessionTurnEffect};
@@ -138,7 +138,7 @@ impl OwnerTransition {
     pub(super) fn restore_setup_read(
         &mut self,
         run: RunAttempt<LoadAttempt>,
-        outcome: EffectOutcome,
+        outcome: Result<(), RestoreFailure>,
     ) -> OwnerResult {
         let Some(PendingRestore::Setup {
             run: pending,
@@ -151,15 +151,15 @@ impl OwnerTransition {
         if pending != run {
             return Err(OwnerRejection::IgnoredLate);
         }
-        if outcome == EffectOutcome::Applied {
+        if let Err(failure) = outcome {
+            self.retire_loading(run, RestoreFailureStage::Setup, RemoteEffect::None, failure)
+        } else {
             self.release(SessionOwnerEffect::Wire(SessionWireRequest::Restore {
                 run,
                 via,
             }));
             self.wait_for_restore(PendingRestore::Wire { run, via });
             Ok(())
-        } else {
-            self.fail_loading(run, RestoreFailureStage::Setup, RemoteEffect::None)
         }
     }
 
@@ -642,7 +642,7 @@ impl OwnerTransition {
         self.retire_loading(run, stage, remote, failure)
     }
 
-    fn fail_loading(
+    pub(super) fn fail_loading(
         &mut self,
         run: RunAttempt<LoadAttempt>,
         stage: RestoreFailureStage,
@@ -688,10 +688,12 @@ impl OwnerTransition {
             RouteRetirement::RestoreFailed
         };
         self.reply_restore_failed(run, stage, remote, failure);
-        self.tag_waiting_inputs(
-            run.generation,
-            super::super::RevokeReason::RestoreDidNotActivate,
-        );
+        let reason = if stage == RestoreFailureStage::Closed {
+            super::super::RevokeReason::QueueClosed
+        } else {
+            super::super::RevokeReason::RestoreDidNotActivate
+        };
+        self.tag_waiting_inputs(run.generation, reason);
         self.apply_entry_effects(effects)?;
         self.retire_generation(run.generation, cause)?;
         Ok(())

@@ -319,7 +319,15 @@ impl CorrelatedSetting {
                 let fast_refusal = shape.kind == ProviderSettingKind::Fast
                     && catalogue_reported
                     && !shape.catalog.fast_value_matches(&shape.sent);
-                let current = fast_refusal.then(|| observed.clone()).flatten();
+                let different_value = shape.kind != ProviderSettingKind::Fast
+                    && catalogue_reported
+                    && shape.catalog.config_option(shape.kind).is_some()
+                    && observed.as_ref().is_some_and(|v| {
+                        v.0 != shape.sent
+                            && shape.accepted_fallback.as_deref() != Some(v.0.as_str())
+                    });
+                let reported_refusal = fast_refusal || different_value;
+                let current = reported_refusal.then(|| observed.clone()).flatten();
                 let confirmed = if shape.kind == ProviderSettingKind::Fast {
                     (catalogue_reported && shape.catalog.fast_value_matches(&shape.sent))
                         .then(|| SettingValueId(shape.sent.clone()))
@@ -351,10 +359,10 @@ impl CorrelatedSetting {
                         fast,
                         mode_reason,
                     }))
-                } else if refused || fast_refusal {
+                } else if refused || reported_refusal {
                     SettingObservation::Refused {
                         current,
-                        catalogue: fast_refusal.then(|| shape.catalog.into_record()),
+                        catalogue: reported_refusal.then(|| shape.catalog.into_record()),
                     }
                 } else {
                     SettingObservation::Unknown

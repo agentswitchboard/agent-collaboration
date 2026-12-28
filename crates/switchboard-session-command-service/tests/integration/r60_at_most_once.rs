@@ -106,6 +106,7 @@ async fn an_expired_request_is_refused_and_recorded_and_never_acts() {
     assert_eq!(
         status,
         RequestStatusOutcome::OnRecord {
+            waiting_reason: None,
             event_number: recorded,
             standing: RequestStanding::Refused,
             refusal: Some(CommandRefusalCode::RequestExpired),

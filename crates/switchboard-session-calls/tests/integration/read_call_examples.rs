@@ -82,10 +82,11 @@ fn examples<T: serde::Serialize>(rows: Vec<(&'static str, T)>) -> Vec<(&'static 
 pub(super) fn inspect_examples() -> [RootExamples; 2] {
     let request = InspectRequest {
         address: address(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     let live = InspectResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: InspectBody {
             readiness: SessionReadiness::Live {
@@ -97,7 +98,9 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
     };
     let live_with_waiting = InspectResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: vec![WaitingPromptSummary {
+            reason: None,
             request_id: "01890f2e-7b4c-7cc0-98c4-000000000009".parse().unwrap(),
             version: 1.try_into().unwrap(),
             order: 1.try_into().unwrap(),
@@ -115,6 +118,7 @@ pub(super) fn inspect_examples() -> [RootExamples; 2] {
     };
     let saved_not_loaded = InspectResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: InspectBody {
             readiness: SessionReadiness::SavedNotLoaded {
@@ -162,18 +166,20 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
         selector,
         limit: 64.try_into().unwrap(),
         max_bytes: 524_288.try_into().unwrap(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     let page = PageBody {
         pin_id: PIN_ID.parse().unwrap(),
         history_id: HISTORY_ID.parse().unwrap(),
         as_of: 41.into(),
+        open_turn_id: Some("turn-a".parse().unwrap()),
         items: vec![item()],
         older: PageEdge::More { from: 7.into() },
         newer: PageEdge::Exhausted,
         hit: None,
     };
     let around = PageBody {
+        open_turn_id: None,
         hit: Some(HitMatch::Changed),
         newer: PageEdge::More { from: 7.into() },
         ..page.clone()
@@ -210,6 +216,7 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
                     "newest-page",
                     PageResponse::Ok {
                         address: address(),
+                        unreadable_waiting: None,
                         waiting_prompts: Vec::new(),
                         body: page,
                     },
@@ -218,6 +225,7 @@ pub(super) fn page_examples() -> [RootExamples; 2] {
                     "around-changed-hit",
                     PageResponse::Ok {
                         address: address(),
+                        unreadable_waiting: None,
                         waiting_prompts: Vec::new(),
                         body: around,
                     },
@@ -260,7 +268,7 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
         address: address(),
         start,
         max_bytes: 1_048_576.try_into().unwrap(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     let record: SessionEventRecord = serde_json::from_value(json!({
         "formatVersion": 1,
@@ -269,6 +277,15 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
         "payload": {"kind": "item", "item": serde_json::from_str::<Value>(ITEM).unwrap()},
     }))
     .unwrap();
+    let event = |number, payload| FollowFrame::Event {
+        ordinal: ordinal(number - 41),
+        position: saved(number),
+        record: SessionEventRecord {
+            payload,
+            ..record.clone()
+        },
+    };
+    use switchboard_session_payloads::{SessionEventPayload, TurnState};
     let ended_success = FollowEnd::Ended {
         ending: AuthorizedSessionEnding::Success { address: address() },
         last_position: None,
@@ -324,8 +341,28 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
                     FollowFrame::Event {
                         ordinal: ordinal(1),
                         position: saved(42),
-                        record,
+                        record: record.clone(),
                     },
+                ),
+                (
+                    "approvals-changed",
+                    event(
+                        43,
+                        SessionEventPayload::ApprovalsChanged {
+                            turn_id: Some("turn-a".parse().unwrap()),
+                        },
+                    ),
+                ),
+                (
+                    "turn-ended",
+                    event(
+                        44,
+                        SessionEventPayload::TurnChanged {
+                            turn_id: "turn-a".parse().unwrap(),
+                            state: TurnState::Ended,
+                            outcome: None,
+                        },
+                    ),
                 ),
                 (
                     "baseline",
@@ -333,6 +370,7 @@ pub(super) fn follow_examples() -> [RootExamples; 3] {
                         ordinal: ordinal(1),
                         history_id: HISTORY_ID.parse().unwrap(),
                         as_of: 41.into(),
+                        open_turn_id: Some("turn-a".parse().unwrap()),
                         items: vec![item()],
                     },
                 ),
@@ -383,7 +421,7 @@ pub(super) fn search_examples() -> [RootExamples; 2] {
         machine_id: MACHINE_ID.parse().unwrap(),
         selector,
         limit: 50.try_into().unwrap(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     let body = SearchBody {
         result_id: RESULT_ID.parse().unwrap(),
@@ -485,6 +523,7 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
     };
     let load = |state| LoadResponse::Ok {
         address: address(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: LoadBody {
             operation_id: OPERATION_ID.parse().unwrap(),
@@ -499,7 +538,7 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
                 WaitingApprovalsRequest {
                     address: address(),
                     pin_id: PIN_ID.parse().unwrap(),
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                 },
             )]),
         },
@@ -510,6 +549,7 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
                     "observed-at-pin",
                     WaitingApprovalsResponse::Ok {
                         address: address(),
+                        unreadable_waiting: None,
                         waiting_prompts: Vec::new(),
                         body,
                     },
@@ -539,134 +579,220 @@ pub(super) fn waiting_and_load_examples() -> [RootExamples; 3] {
     ]
 }
 
-/// A published `newest-page` reply whose body is changed by `change` before it is written.
-fn page_reply_with(change: impl FnOnce(&mut Value)) -> Value {
-    let mut body = serde_json::to_value(PageBody {
-        pin_id: PIN_ID.parse().unwrap(),
-        history_id: HISTORY_ID.parse().unwrap(),
-        as_of: 41.into(),
-        items: vec![item()],
-        older: PageEdge::More { from: 7.into() },
-        newer: PageEdge::Exhausted,
-        hit: None,
-    })
-    .unwrap();
-    change(&mut body);
-    json!({
-        "kind": "ok",
-        "address": serde_json::to_value(address()).unwrap(),
-        "waitingPrompts": [],
-        "body": body,
-    })
+#[path = "read_call_invalid_examples.rs"]
+mod invalid_examples;
+pub(super) use invalid_examples::refusals;
+
+pub(super) fn saved_control_examples() -> [RootExamples; 2] {
+    use switchboard_session_calls::{
+        CommandAction, CommandEnding, CommandRequest, CommandResponse,
+    };
+    let request = CommandRequest {
+        address: address(),
+        read_version: ReadContractVersion::V2,
+        request_id: "01890f2e-7b4c-7cc0-98c4-000000000011".parse().unwrap(),
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: 1900000000000,
+        action: CommandAction::ReopenSession,
+    };
+    let response = CommandResponse::Answered {
+        address: request.address.clone(),
+        request_id: request.request_id.clone(),
+        ending: CommandEnding::Reopened { event_number: 42 },
+    };
+    [
+        RootExamples {
+            root: "CommandRequest",
+            examples: examples(vec![("reopenSession", request)]),
+        },
+        RootExamples {
+            root: "CommandResponse",
+            examples: examples(vec![("reopened", response)]),
+        },
+    ]
 }
 
-/// Inputs the strict readers refuse. The published schema refuses each too, except where a
-/// named validator limitation says a plain validator cannot.
-pub(super) fn refusals() -> Vec<RootRefusal> {
-    let address = serde_json::to_value(address()).unwrap();
-    let saved = serde_json::to_value(saved(42)).unwrap();
-    let reused_place = page_reply_with(|body| {
-        let items = body.get_mut("items").and_then(Value::as_array_mut).unwrap();
-        let mut second = items.first().unwrap().clone();
-        if let Some(fields) = second.as_object_mut() {
-            fields.insert("id".into(), "item-b".into());
-        }
-        items.push(second);
+pub(super) fn session_client_examples() -> [RootExamples; 6] {
+    use switchboard_session_calls::session_client::*;
+    let read_version = ReadContractVersion::V2;
+    let denied = ActionAvailability::No(ActionReason::NotDriver);
+    let offline = ActionAvailability::No(ActionReason::RouterNotConnected);
+    let view = SessionCapabilities {
+        agent_program: AgentProgram::Claude,
+        agent_version: None,
+        working_directory: Some("/project".into()),
+        state: AgentLoadState::NotLoaded,
+        current: SessionChoices {
+            mode: Some("plan".into()),
+            ..Default::default()
+        },
+        models: vec![],
+        modes: vec![],
+        commands: vec![],
+        skills: vec![],
+        skills_note: None,
+        attachments: AttachmentLimits {
+            media_types: vec![],
+            max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
+            measured: false,
+            max_count: 32,
+        },
+        can: SessionActions {
+            change_settings: denied,
+            fork: denied,
+            compact: denied,
+            attach: denied,
+            find_files: denied,
+        },
+    };
+    let native = SessionCapabilities {
+        agent_program: AgentProgram::Codex,
+        working_directory: None,
+        current: SessionChoices::default(),
+        can: SessionActions {
+            change_settings: offline,
+            fork: offline,
+            compact: offline,
+            attach: offline,
+            find_files: offline,
+        },
+        ..view.clone()
+    };
+    let options = StartOptions {
+        agents: vec![StartAgent {
+            agent_program: AgentProgram::Cursor,
+            endpoint: AgentEndpoint {
+                service_id: MACHINE_ID.into(),
+                endpoint_id: "cursor-local".into(),
+            },
+            models: vec![],
+            modes: vec![],
+            catalogue: Catalogue::None,
+        }],
+        folders: vec!["/project".into()],
+        folders_truncated: false,
+    };
+    let changed = SessionChoices {
+        mode: Some("plan".into()),
+        ..Default::default()
+    };
+    [
+        RootExamples {
+            root: "CapabilitiesRequest",
+            examples: examples(vec![(
+                "inspect",
+                CapabilitiesRequest {
+                    address: address(),
+                    read_version,
+                },
+            )]),
+        },
+        RootExamples {
+            root: "CapabilitiesResponse",
+            examples: examples(vec![
+                ("reader", ClientReply::Answer(view)),
+                ("nativeCodex", ClientReply::Answer(native)),
+            ]),
+        },
+        RootExamples {
+            root: "StartOptionsRequest",
+            examples: examples(vec![(
+                "workspace",
+                StartOptionsRequest {
+                    workspace_id: "01890f2e-7b4c-7cc0-98c4-000000000021".parse().unwrap(),
+                    read_version,
+                },
+            )]),
+        },
+        RootExamples {
+            root: "StartOptionsResponse",
+            examples: examples(vec![("start", ClientReply::Answer(options))]),
+        },
+        RootExamples {
+            root: "SettingsChangeRequest",
+            examples: examples(vec![(
+                "mode",
+                SettingsChangeRequest {
+                    address: address(),
+                    read_version,
+                    model: None,
+                    effort: None,
+                    mode: changed.mode.clone(),
+                },
+            )]),
+        },
+        RootExamples {
+            root: "SettingsChangeResponse",
+            examples: examples(vec![(
+                "applied",
+                ClientReply::Answer(SettingsChange {
+                    applied: changed.clone(),
+                    current: changed,
+                    refused: None,
+                }),
+            )]),
+        },
+    ]
+}
+
+pub(super) fn files_examples() -> [RootExamples; 4] {
+    use switchboard_session_calls::{
+        BeginStageRequest, PromptSettings, StageResponse, StagedVerb,
+        session_client::{ClientReply, FileFilter, FileResults, FilesFindRequest},
+    };
+    let read_version = ReadContractVersion::V2;
+    let upload = BeginStageRequest {
+        address: address(),
+        read_version,
+        request_id: OPERATION_ID.parse().unwrap(),
+        display_alias: None,
+        sender_sequence: None,
+        expires_at_ms: 1900000000000,
+        verb: StagedVerb::Attachment,
+        settings: PromptSettings::unchanged(),
+        attachments: Vec::new(),
+        encoded_len: 12.try_into().unwrap(),
+        sha256_hex: "929e08d597feae564ce98003c4a47ff5239a5b93681d186eda3a9871e5b62644"
+            .parse()
+            .unwrap(),
+        media_type: "image/png".into(),
+        name: "shot.png".into(),
+        is_text: false,
+    };
+    let stored = StageResponse::AttachmentStored {
+        attachment_id: RESULT_ID.parse().unwrap(),
+        bytes: 8,
+        expires_at_ms: 1900000600000,
+    };
+    let request = FilesFindRequest {
+        address: address(),
+        read_version,
+        kind: FileFilter::Any,
+        query: "main".into(),
+        limit: 10.try_into().unwrap(),
+    };
+    let response = ClientReply::Answer(FileResults::Found {
+        entries: vec![],
+        truncated: false,
+        stopped_by: None,
     });
-    let empty_with_more = page_reply_with(|body| {
-        if let Some(fields) = body.as_object_mut() {
-            fields.insert("items".into(), json!([]));
-        }
-    });
-    vec![
-        RootRefusal {
-            root: "PageResponse",
-            name: "reused-item-place",
-            input: reused_place,
-            schema_exception: Some(PAGE_ITEM_PLACES_EXCEPTION),
-            path: ".",
-            reason: "page item 1 is at place 7, which does not follow the place before it",
+    [
+        RootExamples {
+            root: "BeginStageRequest",
+            examples: examples(vec![("upload", upload)]),
         },
-        RootRefusal {
-            root: "PageResponse",
-            name: "empty-page-with-older-items",
-            input: empty_with_more,
-            schema_exception: Some(EMPTY_PAGE_EDGES_EXCEPTION),
-            path: ".",
-            reason: "an empty page must have both edges exhausted",
+        RootExamples {
+            root: "StageResponse",
+            examples: examples(vec![("stored", stored)]),
         },
-        RootRefusal {
-            root: "FollowEnd",
-            name: "refused-with-last-position",
-            input: json!({"kind": "refused", "lastPosition": saved}),
-            schema_exception: None,
-            path: ".",
-            reason: "unknown field `lastPosition`",
+        RootExamples {
+            root: "FilesFindRequest",
+            examples: examples(vec![("find", request)]),
         },
-        RootRefusal {
-            root: "FollowEnd",
-            name: "ended-with-refused-ending",
-            input: json!({"kind": "ended", "ending": {"kind": "refused"}, "lastPosition": null}),
-            schema_exception: None,
-            path: ".",
-            reason: "unknown variant `refused`",
-        },
-        RootRefusal {
-            root: "InspectResponse",
-            name: "refused-with-address",
-            input: json!({"kind": "ending", "ending": {"kind": "refused", "address": address}}),
-            schema_exception: None,
-            path: ".",
-            reason: "unknown field `address`",
-        },
-        RootRefusal {
-            root: "InspectResponse",
-            name: "waiting-prompt-without-its-id",
-            input: json!({
-                "kind": "ok",
-                "address": address,
-                "waitingPrompts": [{"version": 1, "order": 1, "state": "queued", "preview": {"cut": false, "text": "next"}}],
-                "body": {"readiness": {"kind": "savedNotLoaded", "historyId": HISTORY_ID, "savedHead": "1"}},
-            }),
-            schema_exception: None,
-            path: ".",
-            reason: "missing field `requestId`",
-        },
-        RootRefusal {
-            root: "PageRequest",
-            name: "two-part-address",
-            input: json!({
-                "address": {"machineId": MACHINE_ID, "sessionId": "native/thread"},
-                "selector": {"kind": "newest"},
-                "limit": 64,
-                "maxBytes": 524_288,
-                "readVersion": 1,
-            }),
-            schema_exception: None,
-            path: "address",
-            reason: "missing field `attachmentGeneration`",
-        },
-        RootRefusal {
-            root: "PageRequest",
-            name: "zero-limit",
-            input: json!({
-                "address": address,
-                "selector": {"kind": "newest"},
-                "limit": 0,
-                "maxBytes": 524_288,
-                "readVersion": 1,
-            }),
-            schema_exception: None,
-            path: "limit",
-            reason: "nonzero",
-        },
-        RootRefusal {
-            root: "SearchResponse",
-            name: "machine-ending-with-session-address",
-            input: json!({"kind": "ending", "ending": {"kind": "success", "address": address}}),
-            schema_exception: None,
-            path: ".",
-            reason: "unknown field `address`",
+        RootExamples {
+            root: "FilesFindResponse",
+            examples: examples(vec![("empty", response)]),
         },
     ]
 }

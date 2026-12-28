@@ -7,6 +7,7 @@ use session_event_model::{
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderCapabilityReport {
+    pub supports_fork: bool,
     pub supports_load: bool,
     pub supports_resume: bool,
     pub supports_close: bool,
@@ -39,6 +40,7 @@ impl ProviderCapabilityReport {
     ) -> Self {
         let advertised = &response.agent_capabilities;
         Self {
+            supports_fork: advertised.session_capabilities.fork.is_some(),
             supports_load: advertised.load_session,
             supports_resume: advertised.session_capabilities.resume.is_some(),
             supports_close: advertised.session_capabilities.close.is_some(),
@@ -78,6 +80,7 @@ impl ProviderCapabilityReport {
 
     pub fn to_session_model(&self) -> CapabilityReport {
         CapabilityReport {
+            fork: self.supports_fork,
             load: self.supports_load,
             resume: self.supports_resume,
             close: self.supports_close,
@@ -103,6 +106,7 @@ impl ProviderCapabilityReport {
     /// Use the session owner's negotiated capabilities alongside connection-only facts.
     #[must_use]
     pub fn with_session_model(mut self, session: &CapabilityReport) -> Self {
+        self.supports_fork = session.fork;
         self.supports_load = session.load;
         self.supports_resume = session.resume;
         self.supports_close = session.close;
@@ -131,29 +135,5 @@ fn advertises_steering(meta: Option<&serde_json::Map<String, serde_json::Value>>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_client_protocol::schema::ProtocolVersion;
-    use session_event_model::ProviderAuthStatus;
-
-    /// Oracle: specification E13/R23 keeps connection auth status separate
-    /// from Session state and reports silence as notReported.
-    #[test]
-    fn connection_auth_status_starts_unreported() {
-        assert_eq!(
-            ProviderCapabilityReport::default().auth_status,
-            ProviderAuthStatus::NotReported
-        );
-    }
-
-    /// The initialize wire fixture proves Router advertises form elicitation;
-    /// its Session report must expose that back-door ability to answer Questions.
-    #[test]
-    fn advertised_form_elicitation_is_reported_for_each_session() {
-        let response = InitializeResponse::new(ProtocolVersion::V1);
-        let report =
-            ProviderCapabilityReport::from_initialize(&response, crate::SteerWire::RouterExtension);
-        assert!(report.supports_elicitation);
-        assert!(report.to_session_model().elicitation);
-    }
-}
+#[path = "provider_capability_report_test.rs"]
+mod tests;

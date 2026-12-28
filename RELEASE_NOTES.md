@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.1.271
+## 0.1.274
 
 **Before you install**
 
@@ -10,10 +10,43 @@
 **Messages in chats that run in Rex**
 
 - When a message or an approval waits for a chat in a Rex terminal and no other way reaches it, the Router types one line into the chat's pane, and the chat reads its inbox. It works for Claude, Codex, Antigravity and Cursor, also in a pane that you do not look at. It is off unless you switch it on.
+- **Only into a chat that rests.** While a program works, nothing is typed; the message is told when the turn has ended. After `/clear` or `/resume` in Claude, a line for the earlier chat is not typed into the new one.
 - **What you have half written is never touched.** The Router looks at the input line in every pane right before. Text of yours, an open question, a menu, a shell or a screen that it does not know: then it types nothing. In the last tenth of a second a key can still slip in between; Rex cannot prevent that.
 - The Router remembers a chat's pane over its own restart and over an update of the program. The pane comes back by itself when the chat runs an `agent-collaboration` command.
 - `codex-router session admit` says whether the chat's pane is known, and why not. `codex-router doctor` lists the chats in Rex with the last try.
 - It needs Rex 1.0.2 or later.
+
+## 0.1.273
+
+**For the terminal client**
+
+- The client can start a session on this Mac and gets the agents, models and recent folders to choose from. (#730)
+- It can show and change the model, effort and mode of a session, and list its skills and commands. Full access can not be reached this way.
+- It can send pictures and PDFs with a prompt. A file may have up to 768 KiB for now. The Router keeps it only until the prompt has been handed over.
+- It can find files in the folder of a session.
+
+**Stored data** gets new tables when the Router starts; nothing is removed.
+
+## 0.1.272
+
+**Waiting prompts**
+
+- A prompt that waits says why it has not been sent, and it stays in the list until a person sends, takes back or deletes it. Before, one that could not be sent was dropped with its text. (#726)
+- After a stop, a close or a restart of the Router, waiting prompts are held with the reason and go on when a person resumes them.
+- When it is not known whether a prompt was sent, it says so and is never sent a second time by itself.
+
+**Stored data** gets a new column when the Router starts; nothing is removed.
+
+## 0.1.271
+
+**Sessions**
+
+- The terminal client can now copy, compact, close, reopen and archive a session through the same call that sends a prompt. (#669)
+- A copy also works from a closed and from an archived session. The original is neither loaded nor changed.
+- A closed or archived session stays that way after a restart of the Router. An archived one can still be read and copied; everything else is refused with the reason.
+- After a reopen nothing starts by itself: prompts that waited go on when a person resumes them.
+
+**Stored data** gets new columns when the Router starts; nothing is removed.
 
 ## 0.1.270
 

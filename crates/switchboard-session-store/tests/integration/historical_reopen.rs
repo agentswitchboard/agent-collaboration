@@ -188,7 +188,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 6);
+    assert_eq!(after.len(), before.len() + 7);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -201,7 +201,8 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (202612110001, true),
             (202612220001, true),
             (202612230001, true),
-            (202612250001, true)
+            (202612250001, true),
+            (202612260001, true),
         ]
     );
     assert_eq!(
