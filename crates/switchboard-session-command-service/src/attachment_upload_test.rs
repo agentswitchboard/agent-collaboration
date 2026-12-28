@@ -9,6 +9,11 @@ fn only_matching_file_signatures_pass() {
         ("image/webp", b"RIFF1234WEBP"),
         ("application/pdf", b"%PDF-"),
     ];
+    assert_eq!(
+        switchboard_session_payloads::session_client::AttachmentMediaType::ALL
+            .map(|media| media.as_str()),
+        files.map(|(name, _)| name)
+    );
     for (media, data) in files {
         for (label, _) in files {
             assert_eq!(matches_media(label, data), label == media);

@@ -4,7 +4,9 @@ use hegel::generators as gs;
 #[test]
 fn drive_and_ownership_gate_every_program_and_load_state() {
     use ActionAvailability::{No, Yes};
-    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner};
+    use ActionReason::{
+        AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner, RouterNotConnected,
+    };
     let mut flags = std::collections::BTreeMap::new();
     let mut reached = std::collections::BTreeMap::new();
     hegel::Hegel::new(|case| {
@@ -34,6 +36,7 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
         });
         let open = bits & 512 != 0;
         let has_record = !codex || bits & 1024 != 0;
+        let has_catalogue = bits & 2048 != 0;
         let result = if has_record {
             actions(
                 driver,
@@ -41,7 +44,7 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
                 ActionFacts {
                     program,
                     open,
-                    has_record,
+                    has_catalogue,
                     state,
                     fork: report.as_ref().map(|c| c.fork),
                     compact: loaded.then_some(compact),
@@ -59,7 +62,7 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
             drive
         };
         let live = |allowed: bool, known: bool| {
-            if codex || (known && !allowed) {
+            if known && !allowed {
                 No(AgentCannot)
             } else if !loaded {
                 No(NotLoaded)
@@ -71,32 +74,37 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
         };
         let expected = if !driver {
             [drive; 5]
+        } else if codex {
+            let disconnected = No(RouterNotConnected);
+            let restricted = if owner { disconnected } else { own };
+            [
+                restricted,
+                restricted,
+                restricted,
+                disconnected,
+                disconnected,
+            ]
         } else {
             let settings = if !owner {
                 own
-            } else if codex {
-                No(NoCatalogue)
             } else if !open {
                 No(NotOpen)
+            } else if loaded && !has_catalogue {
+                No(NoCatalogue)
             } else {
                 yes
-            };
-            let files = if !owner || has_record {
-                own
-            } else {
-                No(AgentCannot)
             };
             let fork = if owner {
                 live(fork, report.is_some())
             } else {
                 own
             };
-            let (compact, attach) = if open || codex {
+            let (compact, attach) = if open {
                 (live(compact, loaded), live(attach, report.is_some()))
             } else {
                 (No(NotOpen), No(NotOpen))
             };
-            [settings, files, fork, compact, attach]
+            [settings, own, fork, compact, attach]
         };
         assert_eq!(
             [
@@ -118,7 +126,7 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
                 has_record,
             ))
             .or_insert(0u32) += 1;
-        for (n, flag) in [fork, compact, attach, report.is_some()]
+        for (n, flag) in [fork, compact, attach, report.is_some(), has_catalogue]
             .into_iter()
             .enumerate()
         {
@@ -130,7 +138,7 @@ fn drive_and_ownership_gate_every_program_and_load_state() {
     eprintln!("ticket, load and program combinations {reached:?}");
     // Four programs with records x 16 combinations plus eight native Codex cases.
     assert_eq!(reached.len(), 72);
-    assert_eq!(flags.len(), 8);
+    assert_eq!(flags.len(), 10);
     assert!(flags.into_values().all(|n| n >= 2));
     assert!(reached.into_values().all(|n| n >= 2));
 }
@@ -148,7 +156,7 @@ fn native_codex_without_a_provider_row_does_not_offer_a_folder() {
     assert!(view.working_directory.is_none());
     assert_eq!(
         view.can.change_settings,
-        ActionAvailability::No(ActionReason::NoCatalogue)
+        ActionAvailability::No(ActionReason::RouterNotConnected)
     );
     for action in [
         view.can.attach,
@@ -156,6 +164,9 @@ fn native_codex_without_a_provider_row_does_not_offer_a_folder() {
         view.can.fork,
         view.can.find_files,
     ] {
-        assert_eq!(action, ActionAvailability::No(ActionReason::AgentCannot));
+        assert_eq!(
+            action,
+            ActionAvailability::No(ActionReason::RouterNotConnected)
+        );
     }
 }

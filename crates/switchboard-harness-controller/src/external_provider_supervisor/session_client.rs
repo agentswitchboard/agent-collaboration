@@ -7,8 +7,8 @@ use provider_session_machines::{
 use session_event_model::{SkillSourceError, SkillView};
 use switchboard_session_payloads::session_client::{
     ActionAvailability, ActionReason, AgentCommand, AgentEndpoint, AgentLoadState, AgentMode,
-    AgentModel, AgentProgram, AgentSkill, AttachmentLimits, Catalogue, Confirmed, SessionActions,
-    SessionCapabilities, SessionChoices, SkillsNote, StartAgent,
+    AgentModel, AgentProgram, AgentSkill, AttachmentLimits, AttachmentMediaType, Catalogue,
+    Confirmed, SessionActions, SessionCapabilities, SessionChoices, SkillsNote, StartAgent,
 };
 use switchboard_session_store_contracts::{ManagedEndpoint, ProviderSessionRecord, StoredHarness};
 
@@ -68,7 +68,7 @@ fn choices(catalog: &ProviderSettingsCatalog) -> (Vec<AgentModel>, Vec<AgentMode
 struct ActionFacts {
     program: AgentProgram,
     open: bool,
-    has_record: bool,
+    has_catalogue: bool,
     state: AgentLoadState,
     fork: Option<bool>,
     compact: Option<bool>,
@@ -77,21 +77,25 @@ struct ActionFacts {
 
 fn actions(driver: bool, owner: bool, facts: ActionFacts) -> SessionActions {
     use ActionAvailability::{No, Yes};
-    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner};
+    use ActionReason::{
+        AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner, RouterNotConnected,
+    };
     let codex = facts.program == AgentProgram::Codex;
     let available = |owner_only: bool, needs_open: bool, reason: Option<ActionReason>| {
         if !driver {
             No(NotDriver)
         } else if owner_only && !owner {
             No(NotOwner)
-        } else if needs_open && !facts.open && !codex {
+        } else if codex {
+            No(RouterNotConnected)
+        } else if needs_open && !facts.open {
             No(NotOpen)
         } else {
             reason.map_or(Yes(Confirmed), No)
         }
     };
     let live = |support: Option<bool>| {
-        if codex || support == Some(false) {
+        if support == Some(false) {
             Some(AgentCannot)
         } else if facts.state == AgentLoadState::NotLoaded {
             Some(NotLoaded)
@@ -100,8 +104,12 @@ fn actions(driver: bool, owner: bool, facts: ActionFacts) -> SessionActions {
         }
     };
     SessionActions {
-        change_settings: available(true, true, codex.then_some(NoCatalogue)),
-        find_files: available(true, false, (!facts.has_record).then_some(AgentCannot)),
+        change_settings: available(
+            true,
+            true,
+            (facts.state == AgentLoadState::Loaded && !facts.has_catalogue).then_some(NoCatalogue),
+        ),
+        find_files: available(true, false, None),
         fork: available(true, false, live(facts.fork)),
         compact: available(false, true, live(facts.compact)),
         attach: available(false, true, live(facts.attach)),
@@ -109,14 +117,16 @@ fn actions(driver: bool, owner: bool, facts: ActionFacts) -> SessionActions {
 }
 
 fn attachment_limits(report: Option<&session_event_model::CapabilityReport>) -> AttachmentLimits {
-    let mut media_types = Vec::new();
-    if report.is_some_and(|c| c.prompt_content.image) {
-        media_types
-            .extend(["image/png", "image/jpeg", "image/gif", "image/webp"].map(String::from));
-    }
-    if report.is_some_and(|c| c.prompt_content.embedded_context) {
-        media_types.push("application/pdf".to_owned());
-    }
+    let media_types = AttachmentMediaType::ALL
+        .into_iter()
+        .filter(|media| {
+            report.is_some_and(|cap| match media {
+                AttachmentMediaType::Pdf => cap.prompt_content.embedded_context,
+                _ => cap.prompt_content.image,
+            })
+        })
+        .map(|media| media.as_str().to_owned())
+        .collect();
     AttachmentLimits {
         media_types,
         max_bytes: 768 * 1024,
@@ -162,7 +172,7 @@ impl ExternalProviderSupervisor {
                 ActionFacts {
                     program: AgentProgram::Codex,
                     open,
-                    has_record: false,
+                    has_catalogue: false,
                     state: AgentLoadState::NotLoaded,
                     fork: None,
                     compact: None,
@@ -260,7 +270,7 @@ impl ExternalProviderSupervisor {
             ActionFacts {
                 program: agent_program,
                 open,
-                has_record: true,
+                has_catalogue: !models.is_empty() || !modes.is_empty(),
                 state,
                 fork: report.map(|c| c.fork),
                 compact: snapshot.as_ref().map(|_| compact),

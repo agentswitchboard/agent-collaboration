@@ -78,13 +78,13 @@ impl CommandAgentPort for AgentWithRunningTurn {
     ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
         use switchboard_session_calls::session_client::*;
         Box::pin(async move {
-            let can = |owner_only: bool, needs_open: bool, codex: ActionReason| {
+            let can = |owner_only: bool, needs_open: bool| {
                 let reason = if !driver {
                     ActionReason::NotDriver
                 } else if owner_only && !owner {
                     ActionReason::NotOwner
                 } else if self.program == AgentProgram::Codex {
-                    codex
+                    ActionReason::RouterNotConnected
                 } else if needs_open && !open {
                     ActionReason::NotOpen
                 } else {
@@ -117,11 +117,11 @@ impl CommandAgentPort for AgentWithRunningTurn {
                     max_count: 32,
                 },
                 can: SessionActions {
-                    change_settings: can(true, true, ActionReason::NoCatalogue),
-                    fork: can(true, false, ActionReason::AgentCannot),
-                    compact: can(false, true, ActionReason::AgentCannot),
-                    attach: can(false, true, ActionReason::AgentCannot),
-                    find_files: can(true, false, ActionReason::AgentCannot),
+                    change_settings: can(true, true),
+                    fork: can(true, false),
+                    compact: can(false, true),
+                    attach: can(false, true),
+                    find_files: can(true, false),
                 },
             })
         })

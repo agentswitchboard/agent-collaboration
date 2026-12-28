@@ -82,7 +82,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("session_start_options", true, false, false),
     ("session_command_body_range", true, false, false),
     ("session_command_stage_append", false, false, false),
-    ("session_command_stage_begin", false, false, false),
+    ("session_command_stage_begin", false, false, true),
     ("session_command_stage_cancel", false, true, false),
     ("session_command_stage_finalize", false, true, true),
     ("session_command_status", false, true, false),

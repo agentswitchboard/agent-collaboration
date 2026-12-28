@@ -35,7 +35,8 @@
         "agentCannot",
         "notDriver",
         "notOwner",
-        "noCatalogue"
+        "noCatalogue",
+        "routerNotConnected"
       ],
       "type": "string"
     },

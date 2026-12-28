@@ -4,7 +4,7 @@
 
 export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
 
-export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue");
+export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue" | "routerNotConnected");
 
 export type AgentCommand = { description: string; inputHint?: (string | null); name: string };
 

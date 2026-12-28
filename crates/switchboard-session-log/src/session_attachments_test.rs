@@ -73,6 +73,62 @@ async fn a_second_unclaimable_file_rolls_back_the_entire_receipt() {
 }
 
 #[tokio::test]
+async fn a_bad_attachment_description_reports_the_field_and_leaves_other_files_readable() {
+    let (_dir, mut store, key) = store_with_session("descriptions").await;
+    let log = store.head(&key).await.unwrap().unwrap().session_log_id;
+    let CommandEvent::Queued { receipt, .. } = queued_command(1) else {
+        panic!("queued")
+    };
+    let sender = receipt.sender;
+    let mut valid = sample(sender.clone(), store.ids().mint_text(AT_MS));
+    valid.name = "é".repeat(100);
+    let good = store
+        .store_upload(&log, valid, AT_MS)
+        .await
+        .unwrap()
+        .unwrap();
+    let upload = sample(sender.clone(), store.ids().mint_text(AT_MS));
+    let bad = store
+        .store_upload(&log, upload, AT_MS)
+        .await
+        .unwrap()
+        .unwrap();
+    let too_long = "é".repeat(101);
+    for (name, media, field) in [
+        ("", "image/png", "name"),
+        (".", "image/png", "name"),
+        ("..", "image/png", "name"),
+        ("a/b", "image/png", "name"),
+        ("a\\b", "image/png", "name"),
+        ("a\nb", "image/png", "name"),
+        (too_long.as_str(), "image/png", "name"),
+        ("ok.png", "image/svg+xml", "media_type"),
+        ("ok.png", "", "media_type"),
+    ] {
+        sqlx::query("UPDATE session_attachments SET name=?, media_type=? WHERE attachment_id=?")
+            .bind(name)
+            .bind(media)
+            .bind(bad.id.as_str())
+            .execute(store.connection.get().await.unwrap())
+            .await
+            .unwrap();
+        let result = store
+            .prompt_attachment(&key, &sender, &bad.id, None, AT_MS)
+            .await;
+        assert!(matches!(result, Err(Error::InvalidRow(reason)) if reason == field));
+        let other = store
+            .prompt_attachment(&key, &sender, &good.id, None, AT_MS)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(other.part, AdmittedPart::Attachment { name, media_type, .. }
+            if name == "é".repeat(100) && media_type == "image/png")
+        );
+    }
+}
+
+#[tokio::test]
 async fn attachment_queries_seek_past_other_sessions() {
     let mut costs = Vec::new();
     for n in [100, 5000] {

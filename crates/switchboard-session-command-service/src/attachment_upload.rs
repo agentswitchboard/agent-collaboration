@@ -13,7 +13,8 @@ use switchboard_session_log::{
     attachment_records::{StoredUpload, Upload},
 };
 use switchboard_session_payloads::{
-    AttachmentId, CommandRefusalCode as Code, StageId, session_client::AttachmentLimits,
+    AttachmentId, CommandRefusalCode as Code, StageId,
+    session_client::{AttachmentLimits, AttachmentMediaType, AttachmentName},
 };
 
 pub(crate) fn old_stage(state: &OwnerState, id: &StageId, version: ReadContractVersion) -> bool {
@@ -28,27 +29,24 @@ fn has_files(m: &BeginStageRequest) -> bool {
 }
 
 fn matches_media(media: &str, body: &[u8]) -> bool {
-    match media {
-        "image/png" => body.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => body.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a"),
-        "image/webp" => body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP"),
-        "application/pdf" => body.starts_with(b"%PDF-"),
-        _ => false,
+    match AttachmentMediaType::parse(media) {
+        Some(AttachmentMediaType::Png) => body.starts_with(b"\x89PNG\r\n\x1a\n"),
+        Some(AttachmentMediaType::Jpeg) => body.starts_with(b"\xff\xd8\xff"),
+        Some(AttachmentMediaType::Gif) => {
+            body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a")
+        }
+        Some(AttachmentMediaType::Webp) => {
+            body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP")
+        }
+        Some(AttachmentMediaType::Pdf) => body.starts_with(b"%PDF-"),
+        None => false,
     }
 }
 fn check_file_description(m: &BeginStageRequest) -> Result<(), Code> {
     if m.is_text
         || !m.attachments.is_empty()
-        || !matches!(
-            m.media_type.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
-        )
-        || m.name.is_empty()
-        || m.name.len() > 200
-        || matches!(m.name.as_str(), "." | "..")
-        || m.name.contains(['/', '\\'])
-        || m.name.chars().any(char::is_control)
+        || AttachmentMediaType::parse(&m.media_type).is_none()
+        || AttachmentName::parse(&m.name).is_none()
         || !m.encoded_len.get().is_multiple_of(4)
     {
         return Err(Code::ContentUnsupported);

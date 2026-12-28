@@ -22,7 +22,9 @@ use switchboard_session_command_service::{
     StopOutcome, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
-use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
+use switchboard_session_payloads::{
+    CommandRefusalCode, ItemId, TurnId, session_client::AttachmentMediaType,
+};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
 
@@ -111,7 +113,7 @@ impl HostSessionCommandAdapter {
             contents.push(content);
         }
         for file in &prompt.attachments {
-            let block = if file.media_type == "application/pdf" {
+            let block = if file.media_type == AttachmentMediaType::Pdf.as_str() {
                 session_event_model::PromptContent::embedded_blob(
                     format!("attachment:{}", file.id),
                     Some(file.media_type.clone()),

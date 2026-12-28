@@ -585,6 +585,7 @@ pub(super) fn session_client_examples() -> [RootExamples; 6] {
     use switchboard_session_calls::session_client::*;
     let read_version = ReadContractVersion::V2;
     let denied = ActionAvailability::No(ActionReason::NotDriver);
+    let offline = ActionAvailability::No(ActionReason::RouterNotConnected);
     let view = SessionCapabilities {
         agent_program: AgentProgram::Claude,
         agent_version: None,
@@ -612,6 +613,19 @@ pub(super) fn session_client_examples() -> [RootExamples; 6] {
             attach: denied,
             find_files: denied,
         },
+    };
+    let native = SessionCapabilities {
+        agent_program: AgentProgram::Codex,
+        working_directory: None,
+        current: SessionChoices::default(),
+        can: SessionActions {
+            change_settings: offline,
+            fork: offline,
+            compact: offline,
+            attach: offline,
+            find_files: offline,
+        },
+        ..view.clone()
     };
     let options = StartOptions {
         agents: vec![StartAgent {
@@ -644,7 +658,10 @@ pub(super) fn session_client_examples() -> [RootExamples; 6] {
         },
         RootExamples {
             root: "CapabilitiesResponse",
-            examples: examples(vec![("reader", ClientReply::Answer(view))]),
+            examples: examples(vec![
+                ("reader", ClientReply::Answer(view)),
+                ("nativeCodex", ClientReply::Answer(native)),
+            ]),
         },
         RootExamples {
             root: "StartOptionsRequest",

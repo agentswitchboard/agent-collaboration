@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandRefusalCode, ItemId, LargeBodyRef, Sha256Hex, StageId, TurnId,
-    WaitingReason,
+    WaitingReason, session_client::AttachmentMediaType,
 };
 use workspace_ids::{PersonId, RequestId, TicketSigningKeyId, WorkspaceId};
 
@@ -403,7 +403,7 @@ impl AdmittedPart {
                 bytes,
                 ..
             } => {
-                let kind = if media_type == "application/pdf" {
+                let kind = if media_type == AttachmentMediaType::Pdf.as_str() {
                     "PDF"
                 } else {
                     "image"

@@ -68,7 +68,6 @@ const ONLY_ADDS_INSIDE: &[&str] = &[
     "dependency_add",
     "reference_add",
     "reference_link_add",
-    "session_command_stage_begin",
     "session_command_stage_append",
 ];
 
@@ -77,6 +76,7 @@ const ONLY_ADDS_REACHING_AN_AGENT: &[&str] = &[
     "conversation_load",
     "conversation_resume",
     "session_read_load",
+    "session_command_stage_begin",
     "events_observe",
 ];
 

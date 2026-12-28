@@ -15,7 +15,7 @@ wire_string_enum! {
 }
 wire_string_enum! {
     #[derive(Copy)]
-    pub enum ActionReason { NotOpen, NotLoaded, AgentCannot, NotDriver, NotOwner, NoCatalogue }
+    pub enum ActionReason { NotOpen, NotLoaded, AgentCannot, NotDriver, NotOwner, NoCatalogue, RouterNotConnected }
 }
 
 #[derive(
@@ -105,6 +105,58 @@ wire_object! {
         pub description: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub input_hint: Option<String>,
+    }
+}
+
+/// A single display name, never a path supplied by a sender or a saved row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AttachmentName<'a>(&'a str);
+
+impl<'a> AttachmentName<'a> {
+    pub fn parse(value: &'a str) -> Option<Self> {
+        if value.is_empty()
+            || value.len() > 200
+            || matches!(value, "." | "..")
+            || value.contains(['/', '\\'])
+            || value.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'a str {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachmentMediaType {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Pdf,
+}
+
+impl AttachmentMediaType {
+    /// Order used when advertising the agent's attachment capabilities.
+    pub const ALL: [Self; 5] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp, Self::Pdf];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|media| media.as_str() == value)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Pdf => "application/pdf",
+        }
     }
 }
 
