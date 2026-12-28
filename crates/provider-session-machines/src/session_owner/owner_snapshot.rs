@@ -6,8 +6,8 @@ use super::super::{
     SessionTurn,
 };
 use super::{
-    ObservedSetting, OwnerAddress, OwnerIncarnation, PermissionModeReason, RestoreResult,
-    SettingEvidence,
+    ObservedSetting, OwnerAddress, OwnerIncarnation, PermissionModeReason, RecordingWait,
+    RestoreResult, SettingEvidence,
 };
 use crate::session_lifecycle_machine::LoadAttempt;
 use crate::session_setting_machine::{
@@ -96,6 +96,17 @@ pub struct SessionSnapshot {
 }
 
 impl SessionSnapshot {
+    /// Why this prompt of the line waits for the session log: the first one waits for it, and
+    /// the others wait for the first one.
+    #[must_use]
+    pub fn recording_wait_of(&self, operation: uuid::Uuid) -> Option<RecordingWait> {
+        let mut line = self.queue.iter().filter(|entry| !entry.started);
+        let first = line.clone().next()?;
+        line.any(|entry| entry.input.operation == operation)
+            .then_some(first.recording)
+            .flatten()
+    }
+
     #[must_use]
     pub fn activity(&self) -> crate::ProviderSessionActivity {
         use crate::ProviderSessionActivity;
@@ -187,6 +198,8 @@ pub struct QueueEntrySnapshot {
     pub sequence: u64,
     pub input: OwnerInput,
     pub started: bool,
+    /// It waits because the session log is behind.
+    pub recording: Option<RecordingWait>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

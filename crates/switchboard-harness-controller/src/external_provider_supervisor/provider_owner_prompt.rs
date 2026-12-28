@@ -208,7 +208,7 @@ impl ExternalProviderSupervisor {
                                 }
                                 InputAcceptance::Queued => {
                                     snapshot.queue_state =
-                                        Some(ConversationOperationQueueState::RouterQueued);
+                                        Some(ConversationOperationQueueState::QUEUED);
                                     snapshot.input_id = Some(input);
                                 }
                                 InputAcceptance::Unsent { .. }
@@ -382,6 +382,16 @@ impl ExternalProviderSupervisor {
                 input: input.clone(),
                 admission: PromptAdmission::Direct,
             },
+            // It was accepted and waited for the load, so it stays in the line like any prompt that
+            // waits: also when the session log is behind just now.
+            PromptBusyPolicy::Send(MessageDelivery::Auto)
+                if waiting.is_some() && snapshot.turn == SessionTurn::Idle =>
+            {
+                SessionOwnerCommand::Prompt {
+                    input: input.clone(),
+                    admission: PromptAdmission::Queue,
+                }
+            }
             PromptBusyPolicy::Send(MessageDelivery::Auto) => SessionOwnerCommand::Prompt {
                 input: input.clone(),
                 admission: PromptAdmission::Auto {

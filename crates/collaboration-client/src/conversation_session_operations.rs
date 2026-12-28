@@ -321,10 +321,8 @@ impl ConversationClient {
                                 )
                                 .await
                             {
-                                Ok(snapshot) if router_queued(&snapshot) => {
-                                    ConversationOperationResult::queued(operation_id, target)
-                                }
-                                _ => ConversationOperationResult::Pending {
+                                Ok(snapshot) => still_open(&snapshot, operation_id, target),
+                                Err(_) => ConversationOperationResult::Pending {
                                     operation_id,
                                     target,
                                 },
@@ -368,10 +366,8 @@ impl ConversationClient {
                             Err(_) => None,
                         };
                         Ok(match looked {
-                            Some(waited) if router_queued(&waited.operation) => {
-                                ConversationOperationResult::queued(operation_id, target)
-                            }
-                            _ => ConversationOperationResult::Pending {
+                            Some(waited) => still_open(&waited.operation, operation_id, target),
+                            None => ConversationOperationResult::Pending {
                                 operation_id,
                                 target,
                             },
@@ -435,7 +431,7 @@ impl ConversationClient {
 #[path = "provider_prompt_result.rs"]
 mod provider_prompt_result;
 pub(crate) use provider_prompt_result::{ProviderSettlementKind, provider_operation_result};
-use provider_prompt_result::{provider_stop_reason, router_queued};
+use provider_prompt_result::{provider_stop_reason, still_open};
 /// A Session requester or approver must belong to the target's service; a Human approver
 /// belongs to no service.
 fn validate_target_operation(

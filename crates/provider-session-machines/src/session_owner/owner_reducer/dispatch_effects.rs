@@ -4,7 +4,7 @@ use crate::session_cell_machine::SessionCellEvent;
 use crate::session_owner::{
     AuthorizationStatus, AuthorizationTarget, AuthorizedWork, CancelDrainReport,
     DispatchAuthorization, DispatchResult, EffectInProgress, InputWait, OwnerDeadline, OwnerEffect,
-    OwnerInput, PendingAuthorization, PromptRecordingHold, RemoteEffect, RevokeReason,
+    OwnerInput, PendingAuthorization, RecordingWait, RemoteEffect, RevokeReason,
     SessionOwnerEffect, SessionOwnerRefusal, SessionPublication, SessionTurn, SettingObservation,
     SettingReadback, SteerOrigin, TurnId, TurnMembership, WireOutcome,
 };
@@ -42,7 +42,7 @@ impl AuthorizedWork {
 enum Unsent {
     Revoked,
     Transport,
-    RecordingBehind(PromptRecordingHold),
+    RecordingBehind(RecordingWait),
     StaleTarget,
 }
 
@@ -579,9 +579,12 @@ impl OwnerTransition {
     pub(super) fn prompt_recording_blocked(
         &mut self,
         key: &DispatchAuthorization,
-        reason: PromptRecordingHold,
+        wait: RecordingWait,
     ) -> OwnerResult {
-        self.authorization_unsent(key, Unsent::RecordingBehind(reason))
+        if let Some(input) = self.recording_blocked_in_line(key) {
+            return self.put_back_in_line(key, &input, wait);
+        }
+        self.authorization_unsent(key, Unsent::RecordingBehind(wait))
     }
 
     fn authorization_unsent(&mut self, key: &DispatchAuthorization, unsent: Unsent) -> OwnerResult {

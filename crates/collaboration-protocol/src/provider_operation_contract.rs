@@ -86,8 +86,28 @@ pub enum ProviderReconciliationState {
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ConversationOperationQueueState {
-    RouterQueued,
-    NotSubmitted { reason: String },
+    RouterQueued {
+        /// What it waits for beside the running turn. A program that does not know this field
+        /// passes over it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<QueueWait>,
+    },
+    NotSubmitted {
+        reason: String,
+    },
+}
+
+impl ConversationOperationQueueState {
+    /// Queued, with nothing to say but that.
+    pub const QUEUED: Self = Self::RouterQueued { waiting: None };
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueWait {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<ObservationTimestamp>,
 }
 
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
@@ -428,3 +448,7 @@ pub struct ConversationOperationFailure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability: Option<crate::EndpointAvailability>,
 }
+
+#[cfg(test)]
+#[path = "provider_operation_contract_test.rs"]
+mod tests;

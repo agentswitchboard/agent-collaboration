@@ -266,7 +266,7 @@ async fn a_cancel_of_the_first_prompt_leaves_its_load_to_the_second() {
     assert_eq!(still_waits.stage, ProviderOperationStage::Admitted);
     assert_eq!(
         still_waits.queue_state,
-        Some(ConversationOperationQueueState::RouterQueued)
+        Some(ConversationOperationQueueState::QUEUED)
     );
     assert!(still_waits.input_id.is_some(), "{still_waits:?}");
     assert_eq!(completed(&sent), Some(ProviderPromptStopReason::EndTurn));

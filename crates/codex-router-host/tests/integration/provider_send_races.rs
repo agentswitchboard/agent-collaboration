@@ -141,7 +141,7 @@ fn send_end(answer: &PromptAnswer, operation_id: &OperationId) -> SendEnd {
 
 fn router_queued(snapshot: Option<&ConversationOperationSnapshot>) -> bool {
     snapshot.is_some_and(|snapshot| {
-        snapshot.queue_state == Some(ConversationOperationQueueState::RouterQueued)
+        snapshot.queue_state == Some(ConversationOperationQueueState::QUEUED)
     })
 }
 

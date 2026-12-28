@@ -117,7 +117,7 @@ async fn queued_prompt_leaves_the_running_turn_open_to_notice_steering() {
         .unwrap();
     assert_eq!(
         queued.queue_state,
-        Some(ConversationOperationQueueState::RouterQueued)
+        Some(ConversationOperationQueueState::QUEUED)
     );
     assert_eq!(queued.input_id, Some(input_id));
     assert!(!queued_wire.exists());

@@ -365,7 +365,7 @@ async fn one_of_three_waiting_prompts_is_cancelled(cancelled_one: usize) {
         assert_eq!(shown.stage, ProviderOperationStage::Admitted, "{shown:?}");
         assert_eq!(
             shown.queue_state,
-            Some(ConversationOperationQueueState::RouterQueued)
+            Some(ConversationOperationQueueState::QUEUED)
         );
     }
 

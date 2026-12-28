@@ -7,8 +7,8 @@
 use crate::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use provider_session_machines::{
     session_owner::{
-        BatchId, HistoryAvailability, OwnerAddress, OwnerEvent, PublicationBatch, PublicationFact,
-        PublicationResult, SessionPublication,
+        BatchId, HistoryAvailability, OwnerAddress, OwnerEvent, PromptRecordingHold,
+        PublicationBatch, PublicationFact, PublicationResult, RecordingWait, SessionPublication,
     },
     session_turn_machine::SessionTurn,
 };
@@ -16,7 +16,7 @@ use router_clock::RuntimeClock;
 use session_event_model::{SessionEvent, SessionState, TurnLostReason, TurnOutcome};
 use std::sync::Arc;
 use switchboard_session_events::{
-    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission, SessionSaves,
+    DurablePublicationOutcome, DurablePublisher, RecordingBehindReason, SessionSaves,
     owner_inbox::{
         HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
     },
@@ -51,9 +51,30 @@ impl SessionOwnerPublisher {
         }
     }
 
-    /// The session log's decision on whether a new turn may start now (R48, D41).
-    pub(crate) fn new_turn_admission(&self) -> NewTurnAdmission {
-        self.publisher.admit_new_turn()
+    /// Why no new turn may start now: the session log is behind (R48, D41).
+    pub(crate) fn recording_wait(&self) -> Option<RecordingWait> {
+        let behind = self.publisher.recording_behind()?;
+        let hold = match behind.reason {
+            RecordingBehindReason::Recovering => PromptRecordingHold::StartupRecovery,
+            RecordingBehindReason::Overdue => PromptRecordingHold::OverdueRecords,
+            RecordingBehindReason::Busy => PromptRecordingHold::FileBusy,
+            RecordingBehindReason::Stalled => PromptRecordingHold::SaveStalled,
+            RecordingBehindReason::Full => PromptRecordingHold::StorageFull,
+            RecordingBehindReason::Damaged => PromptRecordingHold::FileDamaged,
+            RecordingBehindReason::Unavailable => PromptRecordingHold::FileUnavailable,
+        };
+        let elapsed_ms = behind
+            .behind_for
+            .and_then(|time| i64::try_from(time.as_millis()).ok());
+        Some(RecordingWait {
+            hold,
+            since_ms: elapsed_ms.map(|ms| self.clock.utc_now().timestamp_millis() - ms),
+            behind_for: behind.behind_for,
+        })
+    }
+
+    pub(crate) fn until_recording_current(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.publisher.until_recording_current()
     }
 
     pub fn publish(

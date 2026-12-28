@@ -2,7 +2,9 @@
 
 use super::{OwnerRejection, OwnerResult, OwnerTransition};
 use crate::session_cell_machine::{QueuedOperation, SessionCellEvent};
-use crate::session_owner::{DeliveryPlacementKind, InputWait, OwnerInput, RevokeReason};
+use crate::session_owner::{
+    DeliveryPlacementKind, InputWait, OwnerInput, RecordingWait, RevokeReason,
+};
 
 impl OwnerTransition {
     pub(super) fn drive_prompt_line(&mut self) -> OwnerResult {
@@ -43,6 +45,7 @@ impl OwnerTransition {
         &mut self,
         input: &OwnerInput,
         attempt: uuid::Uuid,
+        recording: Option<RecordingWait>,
     ) -> OwnerResult {
         let sequence = self.prompt_sequence(input, InputWait::DispatchStore)?;
         if !self
@@ -62,6 +65,7 @@ impl OwnerTransition {
                 .ok_or(OwnerRejection::IgnoredLate)?;
             pending.wait = InputWait::Admission;
             pending.parked_mark = Some(attempt);
+            pending.recording = recording;
         }
         self.apply_entry_effects(effects)
     }

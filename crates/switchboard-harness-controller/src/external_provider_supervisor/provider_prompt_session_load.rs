@@ -142,7 +142,7 @@ impl ExternalProviderSupervisor {
             PreparedOperation::Admitted { snapshot, live } => (snapshot, live),
         };
         place.admitted();
-        snapshot.queue_state = Some(ConversationOperationQueueState::RouterQueued);
+        snapshot.queue_state = Some(ConversationOperationQueueState::QUEUED);
         snapshot.input_id = Some(request.input_id.clone());
         let backend = self.clone();
         let waiting = Arc::clone(&live);
@@ -198,6 +198,8 @@ impl ExternalProviderSupervisor {
             let receipt = self
                 .start_admitted_prompt(request, &binding, &runtime, None, Some(prompt.as_ref()))
                 .await?;
+            // Whoever waits for the prompt looks at the owner's line from here on.
+            live.changed.notify_waiters();
             Ok((runtime, receipt))
         };
         load_then_hand_over(place, load, hand_over)

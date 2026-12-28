@@ -65,6 +65,8 @@ pub struct LiveOperation {
     target: StdMutex<Option<SessionRef>>,
     lifecycle: Arc<OperationLifecycle>,
     cancel_target: Option<uuid::Uuid>,
+    /// A caller was told at once that its prompt waits for a file only a person can repair.
+    pub(super) told_of_broken_recording: std::sync::atomic::AtomicBool,
 }
 
 impl LiveOperation {
@@ -136,6 +138,7 @@ impl LiveOperation {
             target: StdMutex::new(target),
             lifecycle: Arc::new(OperationLifecycle::new(record, changed)),
             cancel_target: mode.cancel_target,
+            told_of_broken_recording: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

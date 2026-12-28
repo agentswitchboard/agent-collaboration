@@ -7,7 +7,7 @@ use crate::damaged_rows_stand::{
 };
 use sqlx::Connection;
 use switchboard_session_events::{
-    DraftSaveFailure, NewTurnAdmission, RecordingBehindReason, RecordingBudget,
+    DraftSaveFailure, NewTurnAdmission, RecordingBehind, RecordingBehindReason, RecordingBudget,
     SessionLogCommitFailure, SessionLogWriter,
 };
 use switchboard_session_log::{
@@ -508,6 +508,14 @@ async fn a_filled_log_with_both_faults_starts_holds_one_session_and_saves_the_re
     let unpaused = SessionLogKey::new(UNPAUSED);
     let held = NewTurnAdmission::RefusedWhileBehind(RecordingBehindReason::Damaged);
     assert_eq!(writer.admit_new_turn(&unpaused), held);
+    // No time belongs to it: nothing that is counted from a moment would end it.
+    assert_eq!(
+        writer.recording_behind(&unpaused),
+        Some(RecordingBehind {
+            reason: RecordingBehindReason::Damaged,
+            behind_for: None,
+        })
+    );
     // Its saves still work, and none of them ends the hold: the prompt is still not paused.
     assert!(
         submit(&writer, UNPAUSED, "turn-9")

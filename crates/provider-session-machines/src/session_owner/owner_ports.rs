@@ -51,7 +51,7 @@ pub enum OwnerEvent {
     Dispatch(DispatchResult),
     PromptRecordingBlocked {
         authorization: DispatchAuthorization,
-        reason: PromptRecordingHold,
+        reason: RecordingWait,
     },
     Store(SessionStoreResult),
     Prepare(RestorePreparation),
@@ -141,6 +141,45 @@ pub enum PromptRecordingHold {
     FileUnavailable,
 }
 
+/// Why and since when the session log is behind. A prompt that waits in the line keeps its place
+/// for as long; a new one on an idle session is refused with this.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordingWait {
+    pub hold: PromptRecordingHold,
+    /// Since when, and for how long when this was read. Unknown while the log still recovers at
+    /// the Router's start.
+    pub since_ms: Option<i64>,
+    pub behind_for: Option<std::time::Duration>,
+}
+
+impl RecordingWait {
+    fn behind_for(self) -> String {
+        self.behind_for.map_or_else(String::new, |time| {
+            format!(", for {} s now", time.as_secs().max(1))
+        })
+    }
+
+    /// What a prompt in the line waits for.
+    #[must_use]
+    pub fn waiting_reason(self) -> String {
+        format!(
+            "{RECORDING_BEHIND} because {}. The prompt keeps its place and is sent when saving has caught up.",
+            self.hold.cause()
+        )
+    }
+
+    /// No later save can be expected: whoever waits is told at once.
+    #[must_use]
+    pub const fn needs_a_person(self) -> bool {
+        matches!(
+            self.hold,
+            PromptRecordingHold::FileDamaged | PromptRecordingHold::FileUnavailable
+        )
+    }
+}
+
+const RECORDING_BEHIND: &str = "The Router cannot save session records right now";
+
 impl PromptRecordingHold {
     const fn cause(self) -> &'static str {
         match self {
@@ -187,7 +226,7 @@ pub enum RevokeReason {
     Cancelled,
     Closed,
     EnqueueExpired,
-    RecordingBehind(PromptRecordingHold),
+    RecordingBehind(RecordingWait),
     ConnectionLost,
     TurnEnded,
     NamedSteerTurnChanged {
@@ -259,7 +298,7 @@ impl RevokeReason {
             Self::Cancelled => "cancelled before sending",
             Self::Closed => "the session closed first; send again",
             Self::EnqueueExpired => "the Router couldn't send in time; send again",
-            Self::RecordingBehind(_) => "The Router cannot save session records right now",
+            Self::RecordingBehind(_) => RECORDING_BEHIND,
             Self::ConnectionLost => "the provider connection ended; reconnect and send again",
             Self::TurnEnded | Self::NamedSteerTurnChanged { .. } => {
                 "the turn you steered had already ended; send again"
@@ -282,10 +321,10 @@ impl RevokeReason {
             Self::EarlierSendInFlight { operation } => {
                 earlier_send_in_flight_answer(operation).into()
             }
-            Self::RecordingBehind(reason) => format!(
-                "{} because {}. The session will accept prompts again when recording catches up.",
-                self.human_phrase(),
-                reason.cause()
+            Self::RecordingBehind(wait) => format!(
+                "{RECORDING_BEHIND} because {}{}. Send the prompt again when saving has caught up.",
+                wait.hold.cause(),
+                wait.behind_for()
             )
             .into(),
             Self::BeingClosed

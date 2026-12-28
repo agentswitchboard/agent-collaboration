@@ -33,8 +33,8 @@ pub use provider_session_event_hub::{
     TypedItemsSnapshot, item_within_limit, receive_hub_event,
 };
 pub use recording_health::{
-    BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehindReason, RecordingBudget,
-    RecordingHealth,
+    BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehind, RecordingBehindReason,
+    RecordingBudget, RecordingHealth,
 };
 pub use registration_lookup::RegistrationLookup;
 pub use session_log_writer::draft_journal_writer::{

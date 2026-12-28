@@ -59,6 +59,7 @@ impl SessionLogWriter {
         self.health_state()
             .hold_until_restart(&report.unpaused_sessions);
         self.ready.send_replace(true);
+        self.may_be_current.send_replace(());
         Ok(report)
     }
 }

@@ -82,6 +82,7 @@ async fn probe_store(writer: &SessionLogWriter) {
         health.probe_succeeded();
         if was_blocked && health.store_trouble().is_none() {
             writer.recording_advanced(true, &[], &[]);
+            writer.may_be_current.send_replace(());
         }
     }
 }

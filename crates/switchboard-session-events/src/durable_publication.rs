@@ -214,6 +214,27 @@ impl DurablePublisher {
             })
     }
 
+    /// Why this session's recording is behind; `None` while it keeps up, or without a log.
+    #[must_use]
+    pub fn recording_behind(&self) -> Option<crate::RecordingBehind> {
+        self.writer
+            .as_ref()?
+            .recording_behind(&self.session.session_key)
+    }
+
+    /// Ends when this session's recording keeps up, at once without a log.
+    pub fn until_recording_current(&self) -> impl Future<Output = ()> + Send + 'static {
+        let recording = self
+            .writer
+            .clone()
+            .map(|writer| (writer, self.session.session_key.clone()));
+        async move {
+            if let Some((writer, session)) = recording {
+                writer.until_recording_current(&session).await;
+            }
+        }
+    }
+
     /// Stages the batch against the typed view, saves its lasting facts (submitted in the
     /// owner's order, coalescing waiting normal commits into one SQLite save), then offers the
     /// batch to the inbox and reconciles. Once submitted, the detached queue driver owns both the

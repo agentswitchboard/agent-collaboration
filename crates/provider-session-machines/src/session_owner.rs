@@ -247,6 +247,8 @@ pub enum SessionStoreResult {
     QueuedDispatchBusy {
         input: OwnerInput,
         attempt: uuid::Uuid,
+        /// The session log is behind. `None`: an earlier send is in the way.
+        recording: Option<RecordingWait>,
     },
     QueuedDispatchReady {
         input: OwnerInput,
@@ -659,6 +661,8 @@ pub(in crate::session_owner) struct PendingPrompt {
     choose_steer_if_a_turn_starts: bool,
     queued: bool,
     parked_mark: Option<uuid::Uuid>,
+    /// Why it is not sent yet, as last read. Cleared when it goes to the agent.
+    recording: Option<RecordingWait>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -5,7 +5,9 @@
 //! Marking → Sent move, taken only while the Router's transport is open. Until
 //! then a close, cancel or shutdown settles the entry "not sent". From the
 //! runner's claim (Marking) the runner owns the one settlement; from Sent the
-//! request's completion task owns it. Every path ends in exactly one Done.
+//! request's completion task owns it. Every path ends in exactly one Done. A
+//! message whose turn cannot be recorded goes back into its place: only when
+//! its mark is known to be undone, so it can never be sent twice.
 
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
@@ -70,6 +72,9 @@ pub enum QueuedEntry {
     Withdrawing(NotSentReason),
     /// Handed over: the request is enqueued and its completion task owns it.
     Sent,
+    /// It was handed over and never reached the agent, because its turn could not be recorded.
+    /// It waits in its place again as soon as its mark is known to be undone, and not before.
+    Returning,
     Done(EntryEnding),
 }
 
@@ -88,6 +93,8 @@ pub enum QueuedEntryEvent {
     MarkUncertain,
     Withdraw(NotSentReason),
     Cancel,
+    /// The agent was not asked: the session log is behind.
+    Withheld,
     UnmarkCommitted,
     UnmarkFailed,
     TurnSettled(SentOutcome),
@@ -145,6 +152,7 @@ impl StateTag for QueuedEntry {
             Self::Marking => "marking",
             Self::Withdrawing(_) => "withdrawing",
             Self::Sent => "sent",
+            Self::Returning => "returning",
             Self::Done(EntryEnding::Sent(_)) => "done_sent",
             Self::Done(EntryEnding::NotSent(_)) => "done_not_sent",
         }
@@ -158,6 +166,7 @@ impl StateTag for QueuedEntry {
             | Self::Committed
             | Self::Marking
             | Self::Withdrawing(_)
+            | Self::Returning
             | Self::Sent => false,
         }
     }
@@ -175,6 +184,7 @@ impl EventTag for QueuedEntryEvent {
             Self::MarkUncertain => "mark_uncertain",
             Self::Withdraw(_) => "withdraw",
             Self::Cancel => "cancel",
+            Self::Withheld => "withheld",
             Self::UnmarkCommitted => "unmark_committed",
             Self::UnmarkFailed => "unmark_failed",
             Self::TurnSettled(_) => "turn_settled",
@@ -218,6 +228,13 @@ const TRANSITIONS: &[Transition] = &[
     edge("withdrawing", "unmark_committed", "done_not_sent", true),
     edge("withdrawing", "unmark_failed", "done_not_sent", true),
     edge("sent", "turn_settled", "done_sent", true),
+    edge("marking", "mark_busy", "waiting", false),
+    edge("withdrawing", "mark_busy", "done_not_sent", true),
+    edge("sent", "withheld", "returning", false),
+    edge("returning", "unmark_committed", "waiting", false),
+    edge("returning", "unmark_failed", "returning", false),
+    edge("returning", "withdraw", "withdrawing", false),
+    edge("returning", "cancel", "withdrawing", false),
 ];
 
 pub struct QueuedEntryMachine;
@@ -303,6 +320,14 @@ impl StateMachine for QueuedEntryMachine {
                 S::Done(EntryEnding::Sent(outcome)),
                 vec![E::SettleSent(outcome)],
             )),
+            (S::Sent, V::Withheld) => Ok((S::Returning, vec![E::Unmark])),
+            (S::Returning, V::UnmarkCommitted) => Ok((S::Waiting, Vec::new())),
+            (S::Returning, V::UnmarkFailed) => Ok((S::Returning, vec![E::Unmark])),
+            (S::Returning, V::Withdraw(reason)) => Ok((S::Withdrawing(reason), Vec::new())),
+            (S::Returning, V::Cancel) => Ok((
+                S::Withdrawing(NotSentReason::CancelledFromQueue),
+                Vec::new(),
+            )),
             (S::Sent, V::Cancel) => Err(TransitionError::Domain(QueuedEntryRefusal::AlreadySent)),
             // A close or shutdown reaching a sent message changes nothing
             // here: the session cancels the turn and the completion settles.
@@ -318,12 +343,19 @@ impl StateMachine for QueuedEntryMachine {
                 | V::MarkUncertain
                 | V::Withdraw(_)
                 | V::Cancel
+                | V::Withheld
                 | V::UnmarkCommitted
                 | V::UnmarkFailed
                 | V::TurnSettled(_),
             ) => Err(TransitionError::Domain(QueuedEntryRefusal::Settled)),
             (
-                S::Waiting | S::Held | S::Committed | S::Marking | S::Withdrawing(_) | S::Sent,
+                S::Waiting
+                | S::Held
+                | S::Committed
+                | S::Marking
+                | S::Withdrawing(_)
+                | S::Returning
+                | S::Sent,
                 V::Claimed
                 | V::Commit
                 | V::StartSendClaimed
@@ -333,6 +365,7 @@ impl StateMachine for QueuedEntryMachine {
                 | V::MarkUncertain
                 | V::Withdraw(_)
                 | V::Cancel
+                | V::Withheld
                 | V::UnmarkCommitted
                 | V::UnmarkFailed
                 | V::TurnSettled(_),

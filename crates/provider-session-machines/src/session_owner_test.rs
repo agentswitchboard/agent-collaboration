@@ -11,6 +11,8 @@ mod owner_history;
 mod owner_notice;
 #[path = "session_owner/owner_property_test.rs"]
 mod owner_property;
+#[path = "session_owner/owner_recording_wait_test.rs"]
+mod owner_recording_wait;
 #[path = "session_owner/owner_steer_property_test.rs"]
 mod owner_steer_property;
 #[path = "session_owner/owner_typed_item_test.rs"]

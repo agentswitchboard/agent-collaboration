@@ -152,6 +152,8 @@ pub struct SessionLogWriter {
     ready: watch::Sender<bool>,
     health: Mutex<HealthState>,
     progress: watch::Sender<recording_progress::RecordingProgress>,
+    /// Sent whenever a session may have caught up; time alone never lets one catch up.
+    may_be_current: watch::Sender<()>,
     budget: RecordingBudget,
     tool_waits: Mutex<BTreeMap<SessionLogKey, std::sync::Weak<dyn ToolWaitSource>>>,
     known_sessions: Mutex<BTreeMap<SessionLogKey, SessionLogHistoryId>>,
@@ -228,6 +230,7 @@ impl SessionLogWriter {
             ready: watch::channel(false).0,
             health: Mutex::default(),
             progress: watch::channel(recording_progress::RecordingProgress::default()).0,
+            may_be_current: watch::channel(()).0,
             budget,
             tool_waits: Mutex::default(),
             known_sessions: Mutex::default(),
@@ -275,6 +278,7 @@ impl SessionLogWriter {
             for &extra in request.extra_queued_at() {
                 health.work_answered(request.session(), extra);
             }
+            self.may_be_current.send_replace(());
             SessionLogCommitFailure::WriterStopped
         })?;
         #[cfg(any(test, feature = "test-support"))]
@@ -561,6 +565,7 @@ impl SessionLogWriter {
                 }
             }
         }
+        self.may_be_current.send_replace(());
         if trouble.is_none() {
             self.recording_advanced(
                 was_blocked && health.store_trouble().is_none(),

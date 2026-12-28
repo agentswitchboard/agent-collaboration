@@ -149,6 +149,7 @@ impl OwnerTransition {
                 wait: InputWait::Admission,
                 queued,
                 parked_mark: None,
+                recording: None,
                 choose_steer_if_a_turn_starts: matches!(
                     admission,
                     PromptAdmission::Auto {
@@ -294,11 +295,13 @@ impl OwnerTransition {
             }
             QueuedEntryEffect::SendRequest => {
                 self.require_live(input.generation)?;
-                self.next
+                let pending = self
+                    .next
                     .prompts
                     .get_mut(&sequence)
-                    .ok_or(OwnerRejection::IgnoredLate)?
-                    .wait = InputWait::Enqueue;
+                    .ok_or(OwnerRejection::IgnoredLate)?;
+                pending.wait = InputWait::Enqueue;
+                pending.recording = None;
                 self.issue_authorization(AuthorizedWork::Prompt(input))
             }
             QueuedEntryEffect::Unmark => {

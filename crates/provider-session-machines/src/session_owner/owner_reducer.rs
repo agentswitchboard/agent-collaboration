@@ -19,6 +19,7 @@ mod queued_dispatch;
 pub(super) use provider_started_turn::PreviousPromptSettlement;
 mod publication_effects;
 mod publication_projection;
+mod recording_wait;
 pub(super) use publication_projection::OwnerProjection;
 mod registry_effects;
 mod setting_effects;
@@ -301,7 +302,7 @@ impl OwnerTransition {
                 self.dispatch_marked(&input, outcome)
             }
             SessionStoreResult::UndoDispatch { input, outcome } => {
-                self.dispatch_unmarked(&input, outcome)
+                self.undo_answered(&input, outcome)
             }
             SessionStoreResult::SteerDispatch { input, outcome } => {
                 self.steer_marked(&input, outcome)
@@ -312,9 +313,11 @@ impl OwnerTransition {
             SessionStoreResult::DispatchBlockedByLive { input, holder } => {
                 self.dispatch_blocked_by_live(&input, holder)
             }
-            SessionStoreResult::QueuedDispatchBusy { input, attempt } => {
-                self.park_queued_dispatch(&input, attempt)
-            }
+            SessionStoreResult::QueuedDispatchBusy {
+                input,
+                attempt,
+                recording,
+            } => self.park_queued_dispatch(&input, attempt, recording),
             SessionStoreResult::QueuedDispatchReady { input, attempt } => {
                 self.retry_queued_dispatch(&input, attempt)
             }

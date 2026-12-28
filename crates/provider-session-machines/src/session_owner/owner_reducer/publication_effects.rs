@@ -183,6 +183,7 @@ impl SessionOwnerState {
                     sequence,
                     input: pending.input.clone(),
                     started: pending.wait == InputWait::Wire,
+                    recording: pending.recording,
                 })
                 .collect(),
         }
@@ -257,9 +258,7 @@ impl OwnerTransition {
                     self.prompt_deadline(&input, InputWait::DispatchStore)
                 }
             }
-            OwnerDeadline::UndoStore { input } => {
-                self.dispatch_unmarked(&input, super::super::EffectOutcome::Unknown)
-            }
+            OwnerDeadline::UndoStore { input } => self.undo_expired(&input),
             OwnerDeadline::SettingWire(setting) => {
                 self.setting_deadline(setting, SettingWait::Wire)
             }
