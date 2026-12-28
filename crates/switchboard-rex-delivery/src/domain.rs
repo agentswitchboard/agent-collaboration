@@ -301,6 +301,13 @@ pub enum ReadyInputLine {
     /// Only Enter is missing.
     HoldsOurLine(RexNudgeKind),
 }
+/// What the last look before typing found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadyPane {
+    pub(crate) line: ReadyInputLine,
+    /// Somebody had the pane in front, and it was quiet for long enough.
+    pub(crate) watched: bool,
+}
 /// All that the Router ever types into a pane. Rex writes one of these in one step, so no key of
 /// the owner can land inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

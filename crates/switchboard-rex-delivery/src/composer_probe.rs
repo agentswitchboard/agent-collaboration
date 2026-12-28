@@ -76,11 +76,11 @@ fn probe_painted_line(screen: &StyledScreen) -> Option<ComposerState> {
                 && gap.is_blank())
     })?;
     let band = coloured_band(screen, prompt, 1)?;
-    if band.start + 1 != prompt || !footer_follows(screen, band.end) {
-        return None;
-    }
     if turns_above(screen, band.start) {
         return Some(ComposerState::ProgramWorking);
+    }
+    if band.start + 1 != prompt || !footer_follows(screen, band.end) {
+        return None;
     }
     // The arrow is dim only while nothing is typed.
     let arrow = screen.rows.get(prompt)?.get(2)?;
@@ -114,12 +114,13 @@ fn probe_painted_line(screen: &StyledScreen) -> Option<ComposerState> {
     })
 }
 
+/// The sign's two characters stand side by side, or one below the other in a narrow pane.
 fn turns_above(screen: &StyledScreen, band: usize) -> bool {
-    screen
-        .rows
-        .iter()
-        .take(band)
-        .any(|row| matches!(row.get(1..3), Some([a, b]) if [a, b].iter().all(|cell| BRAILLE.contains(&cell.glyph))))
+    let turns = |row: usize, column: usize| {
+        let cell = screen.rows.get(row).and_then(|row| row.get(column));
+        cell.is_some_and(|cell| BRAILLE.contains(&cell.glyph))
+    };
+    (0..band).any(|row| turns(row, 1) && (turns(row, 2) || (row + 1 < band && turns(row + 1, 1))))
 }
 
 /// Whether the rows hold `line` and nothing else. A row ends inside a word or between two words;

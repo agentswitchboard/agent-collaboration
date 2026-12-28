@@ -91,7 +91,7 @@ impl RexBindingRegistry {
         self.save(&session, &binding).await;
         let mut chats = self.chats();
         for chat in chats.values_mut() {
-            if matches!(&chat.state, RexChatState::Bound(earlier) if earlier.target.rex_block_id == binding.target.rex_block_id)
+            if matches!(&chat.state, RexChatState::Bound(earlier) if earlier.target == binding.target)
             {
                 chat.state = RexChatState::NotBound(RexSkipReason::OtherChatOpen.into());
             }

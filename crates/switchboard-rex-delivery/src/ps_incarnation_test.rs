@@ -1,4 +1,33 @@
-use super::{ancestry, parse_start_ms};
+use super::{ancestry, answer_of, parse_start_ms, process_start};
+use crate::ports::ProcessStart;
+use std::os::unix::process::ExitStatusExt as _;
+
+#[test]
+fn only_an_empty_answer_without_a_complaint_means_that_the_process_is_gone() {
+    let ask = |code: i32, stdout: &str, stderr: &str| {
+        let answer = answer_of(std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        });
+        answer.map_or(ProcessStart::NoAnswer, |field| process_start(&field))
+    };
+    let start = "Wed Dec  2 04:05:06 2026\n";
+    assert_eq!(ask(0, start, ""), ProcessStart::AtMs(1_796_184_306_000));
+    // What `ps -p` does for a number that no process has.
+    assert_eq!(ask(1, "", ""), ProcessStart::Gone);
+    for (code, stdout, stderr) in [
+        (1, "", "ps: Operation not permitted"),
+        (0, "", "ps: out of memory"),
+        (0, "not a time", ""),
+    ] {
+        assert_eq!(
+            ask(code, stdout, stderr),
+            ProcessStart::NoAnswer,
+            "{stderr}"
+        );
+    }
+}
 
 #[test]
 fn ps_utc_start_accepts_padded_days_and_rejects_inconsistent_dates() {

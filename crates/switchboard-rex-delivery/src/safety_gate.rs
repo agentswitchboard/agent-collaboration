@@ -2,9 +2,9 @@
 use super::{QuietProbe, RexSessionNudgeState};
 use crate::{
     domain::{
-        ComposerState, OpenChat, ReadyInputLine, RexFallbackConfig, RexInteractiveHarness, RexKeys,
-        RexNudgeKind, RexNudgeOutcome as Outcome, RexSkipReason as Skip,
-        RexUnavailableReason as Failure, VerifiedRexBinding,
+        ComposerState, OpenChat, ReadyInputLine, ReadyPane, RexFallbackConfig,
+        RexInteractiveHarness, RexKeys, RexNudgeKind, RexNudgeOutcome as Outcome,
+        RexSkipReason as Skip, RexUnavailableReason as Failure, VerifiedRexBinding,
     },
     ports::TerminalState,
     registrar::{BoundRun, RexServices},
@@ -159,7 +159,7 @@ impl RexSessionNudgeState {
         session: &SessionRef,
         binding: &VerifiedRexBinding,
         config: &RexFallbackConfig,
-    ) -> Result<ReadyInputLine, Outcome> {
+    ) -> Result<ReadyPane, Outcome> {
         let Look { watched, composer } = look(services, session, binding, config).await?;
         let line = match composer {
             ComposerState::Empty => ReadyInputLine::Empty,
@@ -187,7 +187,7 @@ impl RexSessionNudgeState {
         {
             return Err(Failure::NoBinding.into());
         }
-        Ok(line)
+        Ok(ReadyPane { line, watched })
     }
 }
 
@@ -198,11 +198,11 @@ pub(super) async fn submit(
     session: &SessionRef,
     binding: &VerifiedRexBinding,
     config: &RexFallbackConfig,
-    line: ReadyInputLine,
+    pane: ReadyPane,
     kind: RexNudgeKind,
 ) -> Result<RexNudgeKind, Outcome> {
     let (rex, target) = (&services.delivery, &binding.target);
-    match (line, binding.harness) {
+    match (pane.line, binding.harness) {
         (ReadyInputLine::HoldsOurLine(typed), _) => {
             rex.type_keys(target, RexKeys::Enter).await?;
             Ok(typed)
@@ -221,7 +221,10 @@ pub(super) async fn submit(
         // Otherwise the line stays: a key that removes it could as well remove the owner's text.
         (ReadyInputLine::Empty, RexInteractiveHarness::Cursor) => {
             rex.type_keys(target, RexKeys::Line(kind)).await?;
-            if !stands_alone(services, session, binding, config, kind).await {
+            let again = look_again(services, session, binding, config, kind).await;
+            // Whoever came to the pane meanwhile may be about to type. The next try waits for
+            // the quiet time then, as in every pane that somebody looks at.
+            if !again.is_some_and(|look| pane.watched || !look.watched) {
                 tracing::warn!(
                     block = target.block().as_str(),
                     "our line stays unsent in a Cursor pane"
@@ -234,13 +237,14 @@ pub(super) async fn submit(
     }
 }
 
-async fn stands_alone(
+/// The look at everything that finds our line alone in the input line.
+async fn look_again(
     services: &RexServices,
     session: &SessionRef,
     binding: &VerifiedRexBinding,
     config: &RexFallbackConfig,
     kind: RexNudgeKind,
-) -> bool {
+) -> Option<Look> {
     let ours = ComposerState::HoldsOurLine(kind);
     for _ in 0..LOOKS_FOR_TYPED_LINE {
         let drawn = services
@@ -249,12 +253,12 @@ async fn stands_alone(
         match drawn.await {
             Ok(composer) if composer == ours => {
                 let again = look(services, session, binding, config).await;
-                return again.is_ok_and(|look| look.composer == ours);
+                return again.ok().filter(|look| look.composer == ours);
             }
             // Not drawn yet.
             Ok(ComposerState::Empty) => services.clock.sleep_for(LOOK_INTERVAL).await,
-            Ok(_) | Err(_) => return false,
+            Ok(_) | Err(_) => return None,
         }
     }
-    false
+    None
 }

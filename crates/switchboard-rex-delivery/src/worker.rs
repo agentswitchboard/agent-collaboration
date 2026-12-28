@@ -363,7 +363,7 @@ impl RexSessionNudgeState {
         kind: RexNudgeKind,
     ) -> Outcome {
         let submitted = match self.guard(services, session, binding, config).await {
-            Ok(line) => safety_gate::submit(services, session, binding, config, line, kind).await,
+            Ok(pane) => safety_gate::submit(services, session, binding, config, pane, kind).await,
             Err(outcome) => Err(outcome),
         };
         submitted.map_or_else(|outcome| outcome, Outcome::Nudged)

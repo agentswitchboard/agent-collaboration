@@ -146,9 +146,9 @@ impl RexBindingStorePort for FakeRex {
         pane: SavedRexPane,
     ) -> BoxFuture<'a, Result<(), RexBindingStoreError>> {
         let mut state = self.state();
-        state
-            .saved
-            .retain(|(saved, earlier)| saved != session && earlier.block != pane.block);
+        state.saved.retain(|(saved, earlier)| {
+            saved != session && (&earlier.server, &earlier.block) != (&pane.server, &pane.block)
+        });
         state.saved.push((session.clone(), pane));
         Box::pin(std::future::ready(Ok(())))
     }

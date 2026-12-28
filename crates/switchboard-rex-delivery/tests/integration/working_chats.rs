@@ -6,6 +6,7 @@ use switchboard_rex_delivery::{
         ComposerState, OpenChat, RexInteractiveHarness as Harness, RexKeys, RexNudgeKind,
         RexNudgeOutcome, RexSkipReason as Skip, RexUnavailableReason as Failure,
     },
+    registrar::RexBindRequest,
 };
 
 fn state(rig: &Rig, chat: u16) -> RexChatState {
@@ -157,4 +158,46 @@ async fn cursor_gets_its_enter_after_a_second_look_at_everything() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn cursor_gets_no_enter_when_its_owner_came_to_the_pane_after_our_line() {
+    let kind = RexNudgeKind::Inbox;
+    let mut rig = Rig::new(false).await;
+    rig.fake.state().focused = false;
+    rig.fake.state().name = "cursor".into();
+    rig.fake.state().status = String::new();
+    rig.bind_in(2, 1, Harness::Cursor).await.unwrap();
+    let owner = rig.fake.clone();
+    rig.fake.state().after_line = Some(Box::new(move || owner.state().focused = true));
+    rig.enqueue(2, direct(1));
+    rig.drive(0).await;
+    let line = (RexKeys::Line(kind), ComposerState::Empty);
+    assert_eq!(rig.fake.state().typed_over, [line]);
+    assert_eq!(last_try(&rig, 2), Failure::LineLeftUnsent.into());
+    // The next try finds our line in a pane that somebody looks at, and waits for the quiet time.
+    rig.enqueue(2, direct(1));
+    rig.drive(0).await;
+    rig.drive(4).await;
+    assert_eq!(rig.fake.state().typed_over, [line]);
+    rig.drive(1).await;
+    let enter = (RexKeys::Enter, ComposerState::HoldsOurLine(kind));
+    assert_eq!(rig.fake.state().typed_over, [line, enter]);
+    assert_eq!(rig.sent(), [kind]);
+}
+
+#[tokio::test]
+async fn a_pane_of_another_server_is_another_pane() {
+    let rig = Rig::new(false).await;
+    let other = RexBindRequest {
+        session: session(2),
+        harness: Harness::Codex,
+        server: "unix:///private/other.sock",
+        block: &format!("block:{}", super::id(1)),
+        peer_uid: 501,
+        peer_pid: 41,
+    };
+    rig.registrar.bind(other).await.unwrap();
+    assert!(is_bound(&rig, 1) && is_bound(&rig, 2));
+    assert_eq!(rig.fake.state().saved.len(), 2);
 }

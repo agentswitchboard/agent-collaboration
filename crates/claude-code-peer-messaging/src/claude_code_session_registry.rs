@@ -298,11 +298,12 @@ impl ClaudeCodeSessionRegistry {
             return None;
         }
         // The system tells the start of a process in whole seconds.
-        let start = record.get("procStart").and_then(Value::as_str);
-        let same_run = match start.and_then(parse_ps_start) {
-            Some(start) => start.abs_diff(process_started_at_ms) <= 1000,
+        let same_run = match record.get("procStart") {
             // Claude leaves it out where it may not run `ps`.
-            None => record.get("startedAt")?.as_i64()? >= process_started_at_ms - 1000,
+            None | Some(Value::Null) => {
+                record.get("startedAt")?.as_i64()? >= process_started_at_ms - 1000
+            }
+            Some(start) => parse_ps_start(start.as_str()?)?.abs_diff(process_started_at_ms) <= 1000,
         };
         let session = record.get("sessionId")?.as_str()?.to_owned();
         same_run
@@ -709,6 +710,15 @@ mod tests {
                 false,
             ),
             (serde_json::json!({"pid":40,"startedAt":59_400}), false),
+            // There, but not readable: no answer, whatever else the record says.
+            (
+                serde_json::json!({"pid":40,"sessionId":"now","procStart":"yesterday","startedAt":59_400}),
+                false,
+            ),
+            (
+                serde_json::json!({"pid":40,"sessionId":"now","procStart":59_000,"startedAt":59_400}),
+                false,
+            ),
             (serde_json::json!({"pid":40,"sessionId":"now"}), false),
         ] {
             let root = tempfile::tempdir().expect("registry folder");

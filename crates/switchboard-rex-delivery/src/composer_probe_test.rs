@@ -116,7 +116,8 @@ fn screens(harness: Harness) -> (&'static str, Vec<(&'static str, ComposerState)
                 ("shell-mode", OTHER),
                 ("help", OTHER),
                 ("command-menu", OTHER),
-                ("command-menu-working", OTHER),
+                // Narrow: the two characters of the turning sign stand one below the other.
+                ("command-menu-working", WORKS),
                 ("our-line-after-error", OTHER),
                 ("narrow-working", OTHER),
                 // The empty line stays on screen while the keys go to the picker.

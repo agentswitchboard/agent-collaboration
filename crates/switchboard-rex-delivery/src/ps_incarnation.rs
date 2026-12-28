@@ -6,7 +6,7 @@ use std::{process::Stdio, sync::Arc, time::Duration};
 
 pub struct PsProcessIncarnationAdapter(pub Arc<dyn RuntimeClock>);
 impl PsProcessIncarnationAdapter {
-    /// Nothing when `ps` could not be asked. It answers with nothing when it finds no process.
+    /// Nothing when `ps` could not be asked or complained.
     async fn ps(&self, arguments: &[&str]) -> Option<String> {
         let output = timeout(
             self.0.as_ref(),
@@ -23,8 +23,16 @@ impl PsProcessIncarnationAdapter {
         .await
         .ok()?
         .ok()?;
-        String::from_utf8(output.stdout).ok()
+        answer_of(output)
     }
+}
+/// `ps` ends with an error also when it only finds no process, but then without a word. Text on
+/// its error channel means that it could not look.
+fn answer_of(output: std::process::Output) -> Option<String> {
+    if !output.stderr.is_empty() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
 }
 impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
     fn owner_uid(&self) -> u32 {
