@@ -719,6 +719,7 @@ impl CollaborationRuntime {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
+            crate::local_caller_descent::local_callers(worker_clock.clone()),
         );
         let mut provider_retirement_tasks = JoinSet::new();
         tasks.spawn(native.run(shutdown.clone()));

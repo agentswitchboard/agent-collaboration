@@ -41,6 +41,13 @@ impl ConnectionGuard {
         }
     }
 
+    /// Until a program below this process was seen connected to `port`. It looks only now and then,
+    /// so a connection is seen some time after it was made. False when nobody looks any more.
+    pub(super) async fn sees(&self, port: u16) -> bool {
+        let mut seen = self.seen.clone();
+        seen.wait_for(|ports| ports.contains(&port)).await.is_ok()
+    }
+
     /// Every loopback port that a program below this process, or this process, was connected to.
     pub(crate) fn seen(&self) -> BTreeSet<u16> {
         self.seen.borrow().clone()

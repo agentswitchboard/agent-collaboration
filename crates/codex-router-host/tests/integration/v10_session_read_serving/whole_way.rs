@@ -8,6 +8,7 @@
 //! environment of their own instead of the Host's.
 mod codex_prompts;
 pub(crate) mod connection_guard;
+mod tools_by_descent;
 
 use std::{
     os::unix::fs::PermissionsExt as _,
@@ -156,6 +157,13 @@ fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProv
     binding
 }
 
+/// Which programs the Host starts, besides Codex.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Started {
+    Claude,
+    ClaudeAndAntigravity,
+}
+
 fn ready_at() -> collaboration_protocol::ObservationTimestamp {
     "2026-12-27T00:00:00Z"
         .to_owned()
@@ -248,6 +256,8 @@ struct WholeWay {
     lead: SessionRef,
     access: CollaborationAccess,
     work: PathBuf,
+    home: PathBuf,
+    service: PathBuf,
     router_port: u16,
     codex: InstalledCodex,
     _root: tempfile::TempDir,
@@ -261,11 +271,13 @@ struct Turn {
 
 impl WholeWay {
     async fn start(plain_set: PlainSet) -> Self {
-        Self::start_with(plain_set, declared("CODEX_ROUTER_BINARY")).await
+        let bridge = declared("CODEX_ROUTER_BINARY");
+        Self::start_with(plain_set, bridge, Started::Claude).await
     }
 
-    /// `bridge` is the program that Codex starts for each of the Router's servers.
-    async fn start_with(plain_set: PlainSet, bridge: PathBuf) -> Self {
+    /// `bridge` is the program that Codex starts for each of the Router's servers. Antigravity gets
+    /// it too, for a version of it that takes no servers over HTTP.
+    async fn start_with(plain_set: PlainSet, bridge: PathBuf, started: Started) -> Self {
         let clock: Arc<dyn RuntimeClock> = Arc::new(SystemRuntimeClock::new());
         let central_clock = Arc::new(ManualClock::new(clock.utc_now()));
         let central = central_with_ticket_key(central_clock.clone()).await;
@@ -321,6 +333,18 @@ impl WholeWay {
             executable: bridge,
             arguments: vec!["mcp-stdio-bridge".to_owned()],
         };
+        let mut providers = vec![claude_binding(&home, &model.origin(), plain_set)];
+        if started == Started::ClaudeAndAntigravity {
+            let antigravity = tools_by_descent::antigravity_binding(
+                &router_root,
+                &home,
+                &work,
+                &format!("http://{mcp_bind}"),
+                &model.origin(),
+            )
+            .await;
+            providers.push(antigravity.with_mcp_stdio_bridge(bridge.clone()));
+        }
         let mut runtime =
             CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
                 CollaborationRuntimeInputs {
@@ -334,11 +358,10 @@ impl WholeWay {
                     owner_human_id: None,
                     mcp_stdio_bridge: Some(bridge),
                 },
-                vec![ExternalProviderStartup::Launch(claude_binding(
-                    &home,
-                    &model.origin(),
-                    plain_set,
-                ))],
+                providers
+                    .into_iter()
+                    .map(ExternalProviderStartup::Launch)
+                    .collect(),
                 MessageSystemTestStart {
                     router_root: router_root.clone(),
                     message_system: observed_message_system_fixture(
@@ -377,6 +400,8 @@ impl WholeWay {
             lead,
             access: CollaborationAccess::api_with_bearer_token(&service, token),
             work,
+            home,
+            service,
             router_port: mcp_bind.port(),
             codex,
             _root: root,
@@ -557,8 +582,10 @@ impl WholeWay {
     }
 
     async fn stop(self) {
-        // The guard sees what these programs connect to: it saw them reach this Host.
-        assert!(self.guard.seen().contains(&self.router_port));
+        // The guard sees what these programs connect to: it sees them reach this Host.
+        let sees = self.guard.sees(self.router_port);
+        let sees = timeout(self.clock.as_ref(), Duration::from_secs(20), sees).await;
+        assert!(matches!(sees, Ok(true)), "{:?}", self.guard.seen());
         self.runtime.shutdown().await.expect("Host shutdown");
         self.central.close().await.expect("Central shutdown");
         drop(self.clock);

@@ -106,7 +106,7 @@ fn endpoints() -> Value {
 async fn the_first_prompt_of_a_codex_session_has_the_tools_of_a_slow_bridge() {
     let folder = tempfile::tempdir().expect("folder");
     let bridge = bridge_after(folder.path(), "sleep 5");
-    let way = WholeWay::start_with(PlainSet::LeftOut, bridge).await;
+    let way = WholeWay::start_with(PlainSet::LeftOut, bridge, Started::Claude).await;
 
     let session = way.create("codex").await;
     let turn = way.turn("codex", &session, vec![endpoints()]).await;
@@ -133,7 +133,7 @@ async fn a_codex_session_whose_bridge_ends_at_once_is_refused_and_the_next_one_w
         works.display()
     );
     let bridge = bridge_after(folder.path(), &script);
-    let way = WholeWay::start_with(PlainSet::LeftOut, bridge).await;
+    let way = WholeWay::start_with(PlainSet::LeftOut, bridge, Started::Claude).await;
 
     let refused = way
         .try_create("codex")
