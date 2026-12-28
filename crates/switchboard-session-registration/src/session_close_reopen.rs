@@ -28,10 +28,19 @@ use crate::session_control_contract::{
 };
 use SessionCloseReopenError as Failure;
 
-fn agent_id(target: &SessionRef) -> Result<SessionId, Failure> {
+pub(crate) fn agent_id(target: &SessionRef) -> Result<SessionId, Failure> {
     String::from(target.session_id.clone())
         .try_into()
         .map_err(|_| Failure::NoSuchSession)
+}
+
+pub(crate) fn refuse_unless_open(state: SessionDesiredState) -> Result<(), Failure> {
+    state
+        .authorize(SavedSessionCommand::Load)
+        .map_err(|reason| match reason {
+            SessionCommandRefusal::Closed => Failure::SessionClosed,
+            SessionCommandRefusal::Archived => Failure::SessionArchived,
+        })
 }
 
 fn answer<T>(outcome: CentralWorkOutcome<T>) -> Result<T, Failure> {
@@ -132,12 +141,7 @@ impl ProviderSessionRegistration {
     /// policy. A failed lookup never grants that exception.
     pub async fn require_open_session(&self, target: &SessionRef) -> Result<(), Failure> {
         if let Some(state) = self.session_desired_state(target).await? {
-            state
-                .authorize(SavedSessionCommand::Load)
-                .map_err(|reason| match reason {
-                    SessionCommandRefusal::Closed => Failure::SessionClosed,
-                    SessionCommandRefusal::Archived => Failure::SessionArchived,
-                })?;
+            refuse_unless_open(state)?;
         }
         Ok(())
     }

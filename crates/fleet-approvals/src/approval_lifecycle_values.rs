@@ -365,7 +365,6 @@ pub enum ProviderSessionAvailability {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RaiseAdmission {
     pub provider_session: ProviderSessionAvailability,
-    pub outstanding: usize,
 }
 
 /// Shared applying input. The parent-session wire can supply only provider answers.

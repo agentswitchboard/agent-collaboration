@@ -213,13 +213,14 @@ async fn new_session_mints_scoped_configuration_receipt_and_checks_effective_cwd
                     &mut catalog,
                     &replaced,
                     &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[]}),
+                    None,
                 )
                 .await;
             assert!(matches!(
                 mismatched,
                 Err(SessionSetupError::ConfigurationMismatch)
             ));
-            let changed_settings = session.resume_with_receipt(&mut catalog, &generation, &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[{"name":"other","command":"/usr/bin/example","args":[],"env":[]}]})).await;
+            let changed_settings = session.resume_with_receipt(&mut catalog, &generation, &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[{"name":"other","command":"/usr/bin/example","args":[],"env":[]}]}), None).await;
             assert!(matches!(
                 changed_settings,
                 Err(SessionSetupError::ConfigurationMismatch)

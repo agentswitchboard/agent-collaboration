@@ -365,14 +365,14 @@ async fn owed_recovery_and_committed_outputs_stay_bound_to_the_exact_loan_and_re
 
     let (wrong_recovery, evidence) = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&wrong).await
+            store.recover_owed_approval_endings(&wrong, None).await
         })
         .await;
     assert!(wrong_recovery.unwrap().ending_offers.is_empty());
     assert!(evidence.sql_writes.is_empty());
     let recovered = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     let offers = recovered.0.unwrap().ending_offers;
@@ -431,7 +431,7 @@ async fn owed_recovery_and_committed_outputs_stay_bound_to_the_exact_loan_and_re
         .unwrap();
     let paid = fixture
         .apply(None, async |store| {
-            store.recover_owed_approval_endings(&admission).await
+            store.recover_owed_approval_endings(&admission, None).await
         })
         .await;
     assert!(paid.0.unwrap().ending_offers.is_empty());

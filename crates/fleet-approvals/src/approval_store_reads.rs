@@ -12,13 +12,19 @@ use fleet_signin::approval_person_commands::ApprovalListFilter;
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
 use crate::{
-    ApprovalSession, ApprovalState, MAX_OUTSTANDING_PER_RUN,
+    ApprovalSession, ApprovalState,
     approval_retention::{cutoff_at, expired_ending_bound},
     approval_store_scope::{ApprovalDestinationRowId, ApprovalHolderScope, ApprovalRequestRowId},
     approval_store_transaction::ApprovalStoreTransaction,
     approval_stored_tags::parse_stored_time,
     approval_workspace_scope::ApprovalWorkspaceScope,
 };
+
+/// Rows read per page when retiring a run, ending a session, or recovering owed endings.
+/// One approval row can hold up to ~1 MiB of offer JSON (decoded in memory and copied
+/// across JS/Wasm on Cloudflare Durable Objects), so 8 rows bounds each page to ~8 MiB
+/// of raw payload and matches `OPEN_OFFERS` (8) on the delivery round.
+pub(crate) const SETTLEMENT_PAGE_SIZE: usize = 8;
 
 checked_subject_projection!(StoredApprovalRow {
     approval_row_id: String,
@@ -68,14 +74,10 @@ checked_subject_projection!(StoredDestinationRow {
     updated_at: String,
 });
 
-checked_subject_projection!(OutstandingApprovalCount { outstanding: i64 });
-
 #[cfg(test)]
 type CheckedApprovalRow = StoredApprovalRow<CheckedStorage>;
 #[cfg(test)]
 type CheckedDestinationRow = StoredDestinationRow<CheckedStorage>;
-#[cfg(test)]
-type CheckedOutstandingApprovalCount = OutstandingApprovalCount<CheckedStorage>;
 
 #[path = "approval_store_row_decoders.rs"]
 mod row_decoders;
@@ -298,41 +300,11 @@ async fn read_approval_row(
         .transpose()
 }
 
-pub(crate) async fn count_outstanding_approvals(
-    transaction: &mut impl ApprovalStoreTransaction,
-    scope: &ApprovalHolderScope,
-    at: EngineTime,
-) -> Result<usize, StoreFailure> {
-    observe_owed_cutoff(transaction, scope, at).await?;
-    let statement = checked_engine_statement!(
-        query_file_as,
-        [CheckedOutstandingApprovalCount],
-        "src/queries/read_outstanding_approval_count.sql",
-        organization_id = scope.organization_id.as_str().to_owned(),
-        machine_id = scope.run.enrollment.machine_id.as_str().to_owned(),
-        enrollment_id = scope.run.enrollment.enrollment_id.as_str().to_owned(),
-        router_run_id = scope.run.router_run.as_str().to_owned(),
-        ending_bound = expired_ending_bound(at)?,
-        limit = outstanding_limit()?,
-    );
-    let outcome = transaction.read_approval_statement(statement).await?;
-    let cells = only_row(&outcome)?.ok_or_else(|| corrupt("approval_requests.outstanding"))?;
-    let projected = OutstandingApprovalCount::read_named(&outcome, cells)?;
-    let SqlValue::Integer(count) = projected.outstanding.raw() else {
-        return Err(corrupt("approval_requests.outstanding"));
-    };
-    usize::try_from(count.get())
-        .ok()
-        .filter(|count| *count <= MAX_OUTSTANDING_PER_RUN)
-        .ok_or_else(|| corrupt("approval_requests.outstanding"))
-}
-
 pub(crate) async fn read_outstanding_approval_rows(
     transaction: &mut impl ApprovalStoreTransaction,
     scope: &ApprovalHolderScope,
     at: EngineTime,
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
-    observe_owed_cutoff(transaction, scope, at).await?;
     let statement = checked_engine_statement!(
         query_file_as,
         [CheckedApprovalRow],
@@ -342,14 +314,15 @@ pub(crate) async fn read_outstanding_approval_rows(
         enrollment_id = scope.run.enrollment.enrollment_id.as_str().to_owned(),
         router_run_id = scope.run.router_run.as_str().to_owned(),
         ending_bound = expired_ending_bound(at)?,
-        limit = outstanding_limit()?,
+        limit = settlement_page_limit()?,
     );
-    read_request_records(transaction, statement, MAX_OUTSTANDING_PER_RUN).await
+    read_request_records(transaction, statement, SETTLEMENT_PAGE_SIZE).await
 }
 
 pub(crate) async fn read_recoverable_approval_rows(
     transaction: &mut impl ApprovalStoreTransaction,
     scope: &ApprovalHolderScope,
+    after: Option<&ApprovalRequestRowId>,
     at: EngineTime,
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
     observe_owed_cutoff(transaction, scope, at).await?;
@@ -363,9 +336,10 @@ pub(crate) async fn read_recoverable_approval_rows(
         router_run_id = scope.run.router_run.as_str().to_owned(),
         at = portable_integer(at.timestamp_millis(), "approval_requests.deadline_ms")?,
         ending_bound = expired_ending_bound(at)?,
-        limit = outstanding_limit()?,
+        after = after.map_or("", ApprovalRequestRowId::as_str).to_owned(),
+        limit = settlement_page_limit()?,
     );
-    read_request_records(transaction, statement, MAX_OUTSTANDING_PER_RUN).await
+    read_request_records(transaction, statement, SETTLEMENT_PAGE_SIZE).await
 }
 
 pub(crate) async fn read_waiting_approval_session_rows(
@@ -381,9 +355,9 @@ pub(crate) async fn read_waiting_approval_session_rows(
         machine_id = session.enrollment.machine_id.as_str().to_owned(),
         enrollment_id = session.enrollment.enrollment_id.as_str().to_owned(),
         holder_session_id = session.session_id.as_str().to_owned(),
-        limit = outstanding_limit()?,
+        limit = settlement_page_limit()?,
     );
-    read_request_records(transaction, statement, MAX_OUTSTANDING_PER_RUN).await
+    read_request_records(transaction, statement, SETTLEMENT_PAGE_SIZE).await
 }
 
 #[cfg(feature = "test-support")]
@@ -605,10 +579,10 @@ fn only_row(outcome: &ReadOutcome) -> Result<Option<&[SqlValue]>, StoreFailure> 
     }
 }
 
-fn outstanding_limit() -> Result<SafeInteger, StoreFailure> {
-    let limit = i64::try_from(MAX_OUTSTANDING_PER_RUN)
-        .map_err(|_| corrupt("approval_requests.outstanding_limit"))?;
-    portable_integer(limit + 1, "approval_requests.outstanding_limit")
+fn settlement_page_limit() -> Result<SafeInteger, StoreFailure> {
+    let limit = i64::try_from(SETTLEMENT_PAGE_SIZE)
+        .map_err(|_| corrupt("approval_requests.settlement_page_limit"))?;
+    portable_integer(limit, "approval_requests.settlement_page_limit")
 }
 
 fn portable_integer(value: i64, field: &str) -> Result<SafeInteger, StoreFailure> {

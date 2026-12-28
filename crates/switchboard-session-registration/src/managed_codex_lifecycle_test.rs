@@ -41,7 +41,7 @@ impl ManagedCodexBearerPort for Bearers {
         self.bound.lock().unwrap().push(target.clone());
         true
     }
-    fn ensure_bound_if_missing(&self, _: &SessionRef) -> std::io::Result<()> {
+    fn ensure_bound_if_missing(&self, _: &SessionRef) -> std::io::Result<Option<PathBuf>> {
         Err(std::io::Error::other("unexpected resume"))
     }
     fn revoke_session(&self, target: &SessionRef) {

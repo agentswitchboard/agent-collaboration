@@ -71,6 +71,22 @@ pub trait RecipientSessionDirectory: Send + Sync {
             }
         })
     }
+
+    /// Check with an early `known_deadline` and a final `deadline` in one lookup.
+    ///
+    /// Once `known_deadline` passes, if one match is already proved (`KnownOnce`) with
+    /// unrestricted saved delivery, the lookup ends without waiting for slow lists.
+    /// While nothing is found yet, the lookup continues until `deadline`.
+    fn query_until_or_known<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+        clock: &'lookup dyn RuntimeClock,
+        known_deadline: ClockInstant,
+        deadline: ClockInstant,
+    ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'lookup>> {
+        let _ = known_deadline;
+        self.query_until(session_id, clock, deadline)
+    }
 }
 
 /// What one authority established about the addressed session.
@@ -124,6 +140,10 @@ pub struct SessionInventoryPart<'lookup> {
     pub source: SessionInventorySource,
     pub observed: SessionInventoryAnswer,
     pub read: InventoryRead<'lookup>,
+    /// Invoked by [`CombinedRecipientSessionDirectory`] only when the lookup ends
+    /// because its time ran out while this part was still pending (never on
+    /// `SessionClosed`, early `AmbiguousSession`, or a dropped caller).
+    pub on_timeout: Option<Box<dyn FnOnce() + Send + 'lookup>>,
 }
 
 /// One source of session existence evidence on this Mac.
@@ -151,6 +171,7 @@ pub trait SessionInventory: Send + Sync {
             source: SessionInventorySource::Independent,
             observed: UNAVAILABLE_INVENTORY,
             read: self.lookup_session(session_id),
+            on_timeout: None,
         }]
     }
 }
@@ -167,8 +188,11 @@ impl SessionInventory for UnavailableSessionInventory {
     }
 }
 
-/// Defer while fewer than two matches are proved and any authority is
-/// incomplete. Two proved claims already establish ambiguity.
+/// Combine inventory evidence into one directory answer:
+/// - two or more truly distinct matches -> `AmbiguousSession`
+/// - one proved match (even if another authority could not be read) -> `KnownOnce`
+/// - zero proved matches with an incomplete authority -> `CouldNotTell`
+/// - zero proved matches with all authorities complete -> `UnknownSession`
 pub fn combine_inventory_answers(
     answers: impl IntoIterator<Item = SessionInventoryAnswer>,
 ) -> RecipientSessionAnswer {
@@ -184,9 +208,48 @@ const fn recipient_answer(summary: SessionInventoryAnswer) -> RecipientSessionAn
         SessionInventoryAnswer::Complete(2..) | SessionInventoryAnswer::AtLeast(2..) => {
             RecipientSessionAnswer::AmbiguousSession
         }
-        SessionInventoryAnswer::AtLeast(_) => RecipientSessionAnswer::CouldNotTell,
-        SessionInventoryAnswer::Complete(1) => RecipientSessionAnswer::KnownOnce,
+        SessionInventoryAnswer::Complete(1) | SessionInventoryAnswer::AtLeast(1) => {
+            RecipientSessionAnswer::KnownOnce
+        }
+        SessionInventoryAnswer::AtLeast(0) => RecipientSessionAnswer::CouldNotTell,
         SessionInventoryAnswer::Complete(0) => RecipientSessionAnswer::UnknownSession,
+    }
+}
+
+/// Combined sighting evidence across sources before converting to [`RecipientSessionAnswer`].
+/// Preserves the difference between a clear single match and an unresolved managed/local
+/// duplicate (`AtLeast(0)` managed beside two or more local sightings).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CombinedEvidence {
+    Clear(SessionInventoryAnswer),
+    UnresolvedDuplicate { proved: usize },
+}
+
+impl CombinedEvidence {
+    const EMPTY: Self = Self::Clear(EMPTY_INVENTORY);
+
+    const fn proved(self) -> usize {
+        match self {
+            Self::Clear(answer) => answer.proved(),
+            Self::UnresolvedDuplicate { proved } => proved,
+        }
+    }
+
+    const fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Clear(left), Self::Clear(right)) => Self::Clear(left.merge(right)),
+            (left, right) => Self::UnresolvedDuplicate {
+                proved: left.proved().saturating_add(right.proved()),
+            },
+        }
+    }
+
+    const fn into_answer(self) -> RecipientSessionAnswer {
+        match self {
+            Self::Clear(summary) => recipient_answer(summary),
+            Self::UnresolvedDuplicate { proved: 2.. } => RecipientSessionAnswer::AmbiguousSession,
+            Self::UnresolvedDuplicate { proved: 0..=1 } => RecipientSessionAnswer::CouldNotTell,
+        }
     }
 }
 
@@ -215,14 +278,14 @@ fn resolve_recipient_parts(
         *slot = slot.merge(answer);
     }
     let sighted = [
-        independent,
+        CombinedEvidence::Clear(independent),
         prefer_managed_over_local(managed_codex, codex_catalog),
         prefer_managed_over_local(managed_claude, claude_terminal),
         prefer_managed_over_local(managed_antigravity, antigravity_cli),
     ]
     .into_iter()
-    .fold(EMPTY_INVENTORY, SessionInventoryAnswer::merge);
-    recipient_answer(count_admitted_once(sighted, admitted_interactive))
+    .fold(CombinedEvidence::EMPTY, CombinedEvidence::merge);
+    count_admitted_once(sighted, admitted_interactive).into_answer()
 }
 
 /// An admitted interactive credential names exactly one chat on this Mac: every other
@@ -231,16 +294,16 @@ fn resolve_recipient_parts(
 /// once and fills the gap the sightings leave, without ever making an admitted chat look
 /// ambiguous or unknown. An unreadable credential store proves nothing either way.
 fn count_admitted_once(
-    sighted: SessionInventoryAnswer,
+    sighted: CombinedEvidence,
     admitted: SessionInventoryAnswer,
-) -> SessionInventoryAnswer {
+) -> CombinedEvidence {
     if admitted.proved() == 0 {
-        return sighted.merge(admitted);
+        return sighted.merge(CombinedEvidence::Clear(admitted));
     }
     if sighted.proved() >= 2 {
         sighted
     } else {
-        SessionInventoryAnswer::Complete(1)
+        CombinedEvidence::Clear(SessionInventoryAnswer::Complete(1))
     }
 }
 
@@ -255,22 +318,38 @@ fn count_admitted_once(
 /// `agy` session also writes its `<uuid>.db` file under
 /// `~/.gemini/antigravity-cli/conversations/`, so both sightings belong to the
 /// same session and must count once.
+///
+/// When the managed list cannot prove absence (`AtLeast(0)`) while local files
+/// show two or more matches, evidence for two exists that only the managed list
+/// can resolve, so this returns [`CombinedEvidence::UnresolvedDuplicate`] rather
+/// than collapsing to a clear single match.
 fn prefer_managed_over_local(
     managed: SessionInventoryAnswer,
     local: SessionInventoryAnswer,
-) -> SessionInventoryAnswer {
-    let local_count = match managed {
-        SessionInventoryAnswer::Complete(0) => return local,
-        // Until the managed lookup can prove absence, local sightings establish
-        // at most one guaranteed claim for this provider pair.
-        SessionInventoryAnswer::AtLeast(0) => local.proved().min(1),
-        SessionInventoryAnswer::Complete(_) | SessionInventoryAnswer::AtLeast(_) => 0,
-    };
-    let local = match local {
-        SessionInventoryAnswer::Complete(_) => SessionInventoryAnswer::Complete(local_count),
-        SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(local_count),
-    };
-    managed.merge(local)
+) -> CombinedEvidence {
+    match managed {
+        SessionInventoryAnswer::Complete(0) => CombinedEvidence::Clear(local),
+        SessionInventoryAnswer::AtLeast(0) if local.proved() >= 2 => {
+            CombinedEvidence::UnresolvedDuplicate { proved: 1 }
+        }
+        SessionInventoryAnswer::AtLeast(0) => {
+            let local_count = local.proved().min(1);
+            let local = match local {
+                SessionInventoryAnswer::Complete(_) => {
+                    SessionInventoryAnswer::Complete(local_count)
+                }
+                SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(local_count),
+            };
+            CombinedEvidence::Clear(managed.merge(local))
+        }
+        SessionInventoryAnswer::Complete(_) | SessionInventoryAnswer::AtLeast(_) => {
+            let local = match local {
+                SessionInventoryAnswer::Complete(_) => SessionInventoryAnswer::Complete(0),
+                SessionInventoryAnswer::AtLeast(_) => SessionInventoryAnswer::AtLeast(0),
+            };
+            CombinedEvidence::Clear(managed.merge(local))
+        }
+    }
 }
 
 /// Resolves endpoint-free addresses against the Mac's session sources.
@@ -307,13 +386,14 @@ impl CombinedRecipientSessionDirectory {
         self
     }
 
-    async fn query(
-        &self,
-        session_id: &SessionId,
+    async fn query<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
         cutoff: Option<ClockInstant>,
-        deadline: impl Future<Output = ()>,
+        mut known_deadline: Option<Pin<Box<dyn Future<Output = ()> + Send + 'lookup>>>,
+        deadline: impl Future<Output = ()> + Send + 'lookup,
     ) -> RecipientSessionAnswer {
-        let mut parts: Vec<_> = self
+        let mut parts: Vec<PendingPart<'lookup>> = self
             .sources
             .codex
             .lookup_parts(session_id, cutoff)
@@ -340,16 +420,23 @@ impl CombinedRecipientSessionDirectory {
                         ..part
                     })
             }))
-            .map(|part| (part.source, part.observed, Some(part.read)))
+            .map(|part| PendingPart {
+                source: part.source,
+                answer: part.observed,
+                read: Some(part.read),
+                on_timeout: part.on_timeout,
+            })
             .collect();
         let mut summary =
-            resolve_recipient_parts(parts.iter().map(|(source, answer, _)| (*source, *answer)));
+            resolve_recipient_parts(parts.iter().map(|part| (part.source, part.answer)));
         let mut saved = self.saved_delivery(session_id, DeliveryKind::Message);
         // A live owner can already establish a collision even while its store is
         // held. Disk-only collisions must wait for the authoritative saved answer.
-        let live_claim = parts.iter().any(|(_, answer, _)| answer.proved() > 0);
+        let live_claim = parts.iter().any(|part| part.answer.proved() > 0);
         let mut delivery = None;
-        let lookups = poll_fn(|context| {
+        let mut past_known_deadline = false;
+        let mut deadline = std::pin::pin!(deadline);
+        poll_fn(|context| {
             if delivery.is_none()
                 && let Poll::Ready(result) = saved.as_mut().poll(context)
             {
@@ -360,38 +447,68 @@ impl CombinedRecipientSessionDirectory {
             }
             // Native discovery can unblock the saved store. Gate the decision
             // on the saved answer while independent reads continue to run.
-            for (_, answer, pending) in &mut parts {
-                if let Some(read) = pending
+            for part in &mut parts {
+                if let Some(read) = &mut part.read
                     && let Poll::Ready(completed) = read.as_mut().poll(context)
                 {
-                    *answer = completed;
-                    *pending = None;
+                    part.answer = completed;
+                    part.read = None;
                 }
             }
-            summary =
-                resolve_recipient_parts(parts.iter().map(|(source, answer, _)| (*source, *answer)));
+            summary = resolve_recipient_parts(parts.iter().map(|part| (part.source, part.answer)));
             if summary == RecipientSessionAnswer::AmbiguousSession
                 && (live_claim || delivery.is_some())
             {
-                Poll::Ready(summary)
-            } else if delivery.is_some() && parts.iter().all(|(_, _, pending)| pending.is_none()) {
-                Poll::Ready(if delivery == Some(SavedDelivery::Unrestricted) {
+                return Poll::Ready(summary);
+            }
+            if delivery.is_some() && parts.iter().all(|part| part.read.is_none()) {
+                return Poll::Ready(if delivery == Some(SavedDelivery::Unrestricted) {
                     summary
                 } else {
                     RecipientSessionAnswer::CouldNotTell
-                })
-            } else {
-                Poll::Pending
+                });
             }
-        });
-        tokio::select! {
-            biased;
-            answer = lookups => answer,
-            () = deadline => if delivery == Some(SavedDelivery::Unrestricted) {
-                summary
-            } else {
-                RecipientSessionAnswer::CouldNotTell
-            },
+            if !past_known_deadline
+                && let Some(early) = known_deadline.as_mut()
+                && early.as_mut().poll(context).is_ready()
+            {
+                past_known_deadline = true;
+                known_deadline = None;
+            }
+            if past_known_deadline
+                && delivery == Some(SavedDelivery::Unrestricted)
+                && summary == RecipientSessionAnswer::KnownOnce
+            {
+                notify_pending_timeouts(&mut parts);
+                return Poll::Ready(RecipientSessionAnswer::KnownOnce);
+            }
+            if deadline.as_mut().poll(context).is_ready() {
+                notify_pending_timeouts(&mut parts);
+                return Poll::Ready(if delivery == Some(SavedDelivery::Unrestricted) {
+                    summary
+                } else {
+                    RecipientSessionAnswer::CouldNotTell
+                });
+            }
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+struct PendingPart<'lookup> {
+    source: SessionInventorySource,
+    answer: SessionInventoryAnswer,
+    read: Option<InventoryRead<'lookup>>,
+    on_timeout: Option<Box<dyn FnOnce() + Send + 'lookup>>,
+}
+
+fn notify_pending_timeouts(parts: &mut [PendingPart<'_>]) {
+    for part in parts {
+        if part.read.is_some()
+            && let Some(callback) = part.on_timeout.take()
+        {
+            callback();
         }
     }
 }
@@ -425,7 +542,7 @@ impl RecipientSessionDirectory for CombinedRecipientSessionDirectory {
         &'lookup self,
         session_id: &'lookup SessionId,
     ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'lookup>> {
-        Box::pin(self.query(session_id, None, std::future::pending()))
+        Box::pin(self.query(session_id, None, None, std::future::pending()))
     }
 
     fn query_until<'lookup>(
@@ -434,7 +551,27 @@ impl RecipientSessionDirectory for CombinedRecipientSessionDirectory {
         clock: &'lookup dyn RuntimeClock,
         deadline: ClockInstant,
     ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'lookup>> {
-        Box::pin(self.query(session_id, Some(deadline), clock.sleep_until(deadline)))
+        Box::pin(self.query(
+            session_id,
+            Some(deadline),
+            None,
+            clock.sleep_until(deadline),
+        ))
+    }
+
+    fn query_until_or_known<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+        clock: &'lookup dyn RuntimeClock,
+        known_deadline: ClockInstant,
+        deadline: ClockInstant,
+    ) -> Pin<Box<dyn Future<Output = RecipientSessionAnswer> + Send + 'lookup>> {
+        Box::pin(self.query(
+            session_id,
+            Some(deadline),
+            Some(Box::pin(clock.sleep_until(known_deadline))),
+            clock.sleep_until(deadline),
+        ))
     }
 }
 

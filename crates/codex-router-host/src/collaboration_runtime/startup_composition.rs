@@ -441,12 +441,18 @@ impl CollaborationRuntime {
                 registration.clone(), CodexBearers(mcp_tokens.clone()), shutdown.clone(),
             ),
         ));
+        let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
+            servers: harness_mcp_servers,
+            codex_home: inputs.codex_home.clone(),
+            bridge: inputs.mcp_stdio_bridge.clone(),
+        };
         let unmaterialized_threads = Arc::new(match &codex_lifecycle {
             Some(lifecycle) => {
                 collaboration_runtime::UnmaterializedThreadHolder::with_managed_access(Arc::new(
                     CodexAccess {
                         endpoint: native_backend.endpoint.clone(),
                         lifecycle: lifecycle.clone(),
+                        tools: codex_thread_tools.clone(),
                     },
                 ))
             }
@@ -528,7 +534,8 @@ impl CollaborationRuntime {
             &inputs.directory.join("codex-native.sock"),
             publication.admission_gate(),
         )?
-        .with_connection_budget(std::sync::Arc::clone(&permits));
+        .with_connection_budget(std::sync::Arc::clone(&permits))
+        .with_router_threads(std::sync::Arc::clone(&unmaterialized_threads));
         let stored = std::sync::Arc::new(codex_acp_adapter::NativeStoredSessions::new(
             inputs.codex_home.clone(),
             String::from(service_id.clone()),
@@ -543,9 +550,7 @@ impl CollaborationRuntime {
                     gate: publication.admission_gate(),
                     recorder: recorder.clone(),
                     scopes: open_scratch_scopes.clone(),
-                    servers: harness_mcp_servers,
-                    codex_home: inputs.codex_home.clone(),
-                    bridge: inputs.mcp_stdio_bridge,
+                    tools: codex_thread_tools,
                     clock: worker_clock.clone(),
                 }))
             }

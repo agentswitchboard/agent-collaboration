@@ -98,7 +98,9 @@ pub use router_scratch_scopes::{
     scratch_scope_last_change, try_lock_scratch_scope_exclusively,
 };
 mod native_thread_operations;
+mod required_tool_servers;
 pub use native_input_submission::NativeInputSubmission;
+pub use required_tool_servers::required_tool_server_failure;
 
 mod debug_endpoint_selection;
 pub use debug_endpoint_selection::{

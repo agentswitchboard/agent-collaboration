@@ -4,6 +4,7 @@ use crate::{
     create_admission_policy::{
         admit_authenticated_session_create, check_unproven_create_refusal, validation_failure,
     },
+    session_close_reopen::{agent_id, refuse_unless_open},
 };
 use collaboration_protocol::{
     AdapterOperationFailure, ConversationCreateOutcome, ConversationCreateRequest,
@@ -29,7 +30,8 @@ pub trait ManagedCodexBearerPort: Send + Sync {
         operation: OperationId,
     ) -> std::io::Result<(Self::Pending, PathBuf)>;
     fn settle_for_activation(&self, pending: Self::Pending, target: &SessionRef) -> bool;
-    fn ensure_bound_if_missing(&self, target: &SessionRef) -> std::io::Result<()>;
+    /// The file with the session's credential; `None` for a chat that its owner opened.
+    fn ensure_bound_if_missing(&self, target: &SessionRef) -> std::io::Result<Option<PathBuf>>;
     fn revoke_session(&self, target: &SessionRef);
 }
 
@@ -289,28 +291,39 @@ impl<B: ManagedCodexBearerPort + 'static> ManagedCodexSessionLifecycle<B> {
         }
     }
 
+    /// The file with the credential of a session that the Router started; `None` for every other
+    /// chat, open or not. A closed session is refused: it keeps a credential that it has, for a
+    /// bridge that runs on, but gets no new one.
     pub async fn ensure_bearer_if_registered(
         &self,
         session: &SessionRef,
-    ) -> Result<(), RegistrationFailure> {
+    ) -> Result<Option<PathBuf>, crate::SessionCloseReopenError> {
+        use crate::SessionCloseReopenError as Failure;
         let Some(registrar) = self.registration.get() else {
-            return Ok(());
+            return Ok(None);
         };
-        // Serialize the check and publication with local settlement of this record.
+        // Serialize the checks and publication with local settlement of this record.
         let mut store = registrar.store.lock().await;
         if matches!(
             store
                 .provider_registration_state(session)
                 .await
-                .map_err(|_| RegistrationFailure::Store)?,
+                .map_err(|_| Failure::Unavailable)?,
             Some(ProviderRegistrationState::Registered { .. })
         ) && !self.stop.is_cancelled()
         {
-            self.bearers
+            let state = store
+                .session_desired_state_by_id(&agent_id(session)?)
+                .await
+                .map_err(|_| Failure::Unavailable)?
+                .ok_or(Failure::Unavailable)?;
+            refuse_unless_open(state)?;
+            return self
+                .bearers
                 .ensure_bound_if_missing(session)
-                .map_err(|_| RegistrationFailure::Store)?;
+                .map_err(|_| Failure::Unavailable);
         }
-        Ok(())
+        Ok(None)
     }
 }
 

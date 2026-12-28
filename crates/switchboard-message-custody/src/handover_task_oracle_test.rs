@@ -16,7 +16,7 @@ use router_clock::ClockInstant;
 use runtime_primitives::SyncTime;
 use workspace_ids::{MachineId, SessionRef};
 
-use super::{halfway, in_pass_order, share_deadline};
+use super::{halfway, in_pass_order, lookup_share_deadline, share_deadline};
 
 fn machine() -> MachineId {
     "019f0000-0000-7000-8000-0000000000bb".parse().unwrap()
@@ -44,6 +44,13 @@ fn oracle_share_deadline_ns(
         .saturating_add(share_ns)
         .min(latest_elapsed_ns);
     u64::try_from(clamped).unwrap()
+}
+
+/// Independent pure spec oracle for half-visit lookup share at nanosecond precision:
+/// `now_ns + (visit_deadline_ns.saturating_sub(now_ns) / 2)`.
+fn oracle_lookup_share_deadline_ns(now_elapsed_ns: u128, visit_deadline_ns: u128) -> u64 {
+    let left_ns = visit_deadline_ns.saturating_sub(now_elapsed_ns);
+    u64::try_from(now_elapsed_ns.saturating_add(left_ns / 2)).unwrap()
 }
 
 /// Independent pure spec oracle for half-mark split between direct and board passes.
@@ -98,6 +105,26 @@ fn probe_share_and_halfway_budgets_match_independent_spec_oracle(case: hegel::Te
         ClockInstant::ZERO.after(Duration::from_nanos(expected_ns)),
         "share_deadline must match exact equal-share oracle"
     );
+    let actual_lookup = lookup_share_deadline(now_instant, actual);
+    let expected_lookup_ns = oracle_lookup_share_deadline_ns(
+        u128::from(now_offset_ms) * 1_000_000,
+        u128::from(expected_ns),
+    );
+    assert_eq!(
+        actual_lookup,
+        ClockInstant::ZERO.after(Duration::from_nanos(expected_lookup_ns)),
+        "lookup_share_deadline must match half-visit oracle"
+    );
+    assert!(
+        actual_lookup <= actual,
+        "lookup share must never exceed visit_deadline"
+    );
+    if u128::from(expected_ns).saturating_sub(u128::from(now_offset_ms) * 1_000_000) >= 2 {
+        assert!(
+            actual_lookup < actual,
+            "a positive visit budget must leave strictly positive time after lookup for delivery"
+        );
+    }
     assert!(actual <= latest_instant, "share must never exceed latest");
     assert!(actual <= end_instant, "share must never exceed pass end");
     if waiting >= 2 && pass_len_ms >= u64::try_from(waiting).unwrap() {
@@ -189,6 +216,8 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
     let unclamped_single_full_share_hits = AtomicUsize::new(0);
     let halfway_split_hits = AtomicUsize::new(0);
     let wrap_around_hits = AtomicUsize::new(0);
+    let hung_list_leaves_delivery_budget_hits = AtomicUsize::new(0);
+    let readable_lists_full_delivery_budget_hits = AtomicUsize::new(0);
 
     hegel::Hegel::new(|case: hegel::TestCase| {
         let marks = case.draw(gs::integers::<usize>().min_value(1).max_value(4));
@@ -312,6 +341,41 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
                     let prod_avail_ns = prod_visit_deadline
                         .saturating_duration_since(now_inst)
                         .as_nanos();
+                    let prod_lookup_deadline = lookup_share_deadline(now_inst, prod_visit_deadline);
+                    let oracle_lookup_ns =
+                        oracle_lookup_share_deadline_ns(cursor_ns, u128::from(oracle_deadline_ns));
+                    assert_eq!(
+                        prod_lookup_deadline,
+                        ClockInstant::ZERO.after(Duration::from_nanos(oracle_lookup_ns)),
+                        "production lookup_share_deadline must match independent half-visit oracle"
+                    );
+                    let one_list_hangs = case.draw(gs::booleans());
+                    let lookup_spent_ns = if one_list_hangs {
+                        let lookup_budget_ns = prod_lookup_deadline
+                            .saturating_duration_since(now_inst)
+                            .as_nanos();
+                        let delivery_left_ns = prod_visit_deadline
+                            .saturating_duration_since(prod_lookup_deadline)
+                            .as_nanos();
+                        assert!(
+                            delivery_left_ns >= lookup_budget_ns,
+                            "a hung list must never consume more than half the visit budget"
+                        );
+                        if prod_avail_ns >= 2 {
+                            assert!(
+                                delivery_left_ns > 0,
+                                "a hung list must leave strictly positive delivery budget"
+                            );
+                            hung_list_leaves_delivery_budget_hits.fetch_add(1, Ordering::Relaxed);
+                        }
+                        lookup_budget_ns
+                    } else {
+                        if prod_avail_ns > 0 {
+                            readable_lists_full_delivery_budget_hits
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                        0
+                    };
                     let raw_ready_ns =
                         u128::from(case.draw(gs::integers::<u64>().min_value(0).max_value(40_000)))
                             * 1_000_000;
@@ -320,8 +384,10 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
                             * 1_000_000;
                     // Bound elapsed work solely by the PRODUCTION deadline, then verify against the
                     // independent oracle deadline and pass end.
-                    let actual_spent_ns =
-                        raw_ready_ns.saturating_add(raw_offer_ns).min(prod_avail_ns);
+                    let actual_spent_ns = lookup_spent_ns
+                        .saturating_add(raw_ready_ns)
+                        .saturating_add(raw_offer_ns)
+                        .min(prod_avail_ns);
                     cursor_ns = cursor_ns.saturating_add(actual_spent_ns);
                     assert!(
                         cursor_ns <= u128::from(oracle_deadline_ns),
@@ -359,5 +425,13 @@ fn compound_two_pass_fairness_and_shared_visit_budget_match_independent_oracle()
     assert!(
         wrap_around_hits.load(Ordering::Relaxed) > 0,
         "generated Hegel campaign must reach production in_pass_order() wrap-around rotation"
+    );
+    assert!(
+        hung_list_leaves_delivery_budget_hits.load(Ordering::Relaxed) > 0,
+        "generated Hegel campaign must reach hung-list lookup leaving strictly positive delivery budget"
+    );
+    assert!(
+        readable_lists_full_delivery_budget_hits.load(Ordering::Relaxed) > 0,
+        "generated Hegel campaign must reach readable-lists full delivery budget"
     );
 }
