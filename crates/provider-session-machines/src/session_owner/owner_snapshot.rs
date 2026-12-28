@@ -65,6 +65,30 @@ impl UnresolvedSettingSnapshot {
     }
 }
 
+/// A turn the program runs or ran by itself, without a prompt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedOwnTurn {
+    Running(crate::session_turn_machine::TurnId),
+    Ended(crate::session_turn_machine::TurnId),
+}
+
+impl ObservedOwnTurn {
+    #[must_use]
+    pub const fn turn(self) -> crate::session_turn_machine::TurnId {
+        match self {
+            Self::Running(turn) | Self::Ended(turn) => turn,
+        }
+    }
+
+    #[must_use]
+    pub const fn running_turn(self) -> Option<crate::session_turn_machine::TurnId> {
+        match self {
+            Self::Running(turn) => Some(turn),
+            Self::Ended(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSnapshot {
     pub settings_catalogue: Option<std::sync::Arc<crate::ProviderSettingsCatalog>>,
@@ -91,6 +115,9 @@ pub struct SessionSnapshot {
     pub last_live_turn: Option<LastLiveTurn>,
     pub cancel_unconfirmed: Option<OwnerInput>,
     pub provider_started_turn: Option<OwnerInput>,
+    /// The newest turn the program ran by itself. `turn` is idle meanwhile, because it holds
+    /// up nothing; only what a reader sees is running.
+    pub own_turn: Option<ObservedOwnTurn>,
     pub projection: SessionProjection,
     pub queue: Vec<QueueEntrySnapshot>,
 }

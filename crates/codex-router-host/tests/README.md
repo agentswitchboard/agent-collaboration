@@ -27,7 +27,8 @@ fixtures whose receipts record every frame the agent read:
 `provider_send_behaviour` (one send behaviour: cannot steer, an explicit queue
 or steer, and mail and the CLI for each session state),
 `provider_send_races` (forced idle-read, steer and recheck races; its
-supervisor-level rig is in `direct_supervisor`),
+supervisor-level rig is in `direct_supervisor`, and `own_turns` sends while
+Claude works by itself),
 `provider_send_approvers` (who approves a steered or queued message, and
 unknown earlier outcomes refusing a send), `provider_queued_api_lifecycle` (the
 line's bound, refusals, close interrupting a turn, cancel (by the queue and,

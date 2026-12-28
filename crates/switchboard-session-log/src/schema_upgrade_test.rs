@@ -26,6 +26,28 @@ const RELEASE_VERSIONS: [i64; 5] = [
 
 #[path = "schema_upgrade_moved_item_test.rs"]
 mod moved_item;
+#[path = "schema_upgrade_stuck_item_test.rs"]
+mod stuck_item;
+
+/// An empty store under the migrations that v0.1.256 to v0.1.258 shipped.
+async fn open_release_store(path: &std::path::Path) -> SqliteConnection {
+    let release = Migrator::with_migrations(
+        super::MIGRATOR
+            .iter()
+            .filter(|migration| RELEASE_VERSIONS.contains(&migration.version))
+            .cloned()
+            .collect(),
+    );
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("fixture database");
+    release.run(&mut db).await.expect("release migrations");
+    db
+}
 
 #[test]
 fn new_session_log_migrations_follow_the_entire_shipped_chain() {

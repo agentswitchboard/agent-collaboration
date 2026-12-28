@@ -524,6 +524,7 @@ impl OwnerTransition {
                 prompt.wait = InputWait::Wire;
                 self.effects.push(OwnerEffect::PromptTaken(input.clone()));
                 if self.is_live(input.generation) {
+                    self.own_turn_gives_way();
                     self.release(SessionOwnerEffect::Publish(
                         SessionPublication::TurnStarted {
                             generation: input.generation,

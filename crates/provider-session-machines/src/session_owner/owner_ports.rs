@@ -96,6 +96,10 @@ pub enum OwnerEvent {
         run: SessionGeneration,
         activity: ObservedRunActivity,
     },
+    OwnTurnObserved {
+        run: SessionGeneration,
+        turn: TurnId,
+    },
     ObservedTurnEnded {
         run: SessionGeneration,
         turn: TurnId,

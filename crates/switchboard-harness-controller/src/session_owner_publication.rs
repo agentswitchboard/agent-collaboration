@@ -7,8 +7,8 @@
 use crate::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use provider_session_machines::{
     session_owner::{
-        BatchId, HistoryAvailability, OwnerAddress, OwnerEvent, PublicationBatch, PublicationFact,
-        PublicationResult, SessionPublication,
+        BatchId, HistoryAvailability, ObservedOwnTurn, OwnerAddress, OwnerEvent, PublicationBatch,
+        PublicationFact, PublicationResult, SessionPublication,
     },
     session_turn_machine::SessionTurn,
 };
@@ -144,7 +144,10 @@ fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> AdaptedBatc
                 SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
                     Some(turn.0.to_string())
                 }
-                SessionTurn::Idle => None,
+                SessionTurn::Idle => baseline
+                    .own_turn
+                    .and_then(ObservedOwnTurn::running_turn)
+                    .map(|turn| turn.0.to_string()),
             };
             AdaptedBatch::Rebase {
                 id,

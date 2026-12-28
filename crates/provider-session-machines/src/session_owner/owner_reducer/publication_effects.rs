@@ -175,6 +175,7 @@ impl SessionOwnerState {
                 .filter(|pending| pending.is_unconfirmed())
                 .map(|pending| pending.input.clone()),
             provider_started_turn: self.ports.provider_started_turn.clone(),
+            own_turn: self.ports.own_turn.map(|own| own.observed),
             projection: self.project_snapshot(turn),
             queue: self
                 .prompts
