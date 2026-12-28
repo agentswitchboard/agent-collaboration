@@ -134,12 +134,17 @@ impl OutcomeDigest {
             if let Some(summary) = self.summary_for(&applied.caller) {
                 use crate::outcome_summary::DeliveryExplanation;
                 let explanation = match applied.notice.outcome {
-                    MessageOutcome::DeliveredSeenNotConfirmed { .. } => {
-                        DeliveryExplanation::Pending(applied.notice.message_id.clone())
-                    }
-                    MessageOutcome::Refused { .. } | MessageOutcome::DeliveryNotConfirmed => {
-                        DeliveryExplanation::Checked(None)
-                    }
+                    // The recipient's Mac holds these two, so it can say why it waits.
+                    MessageOutcome::DeliveredSeenNotConfirmed { .. }
+                    | MessageOutcome::StillWaiting {
+                        arrived_at: Some(_),
+                        ..
+                    } => DeliveryExplanation::Pending(applied.notice.message_id.clone()),
+                    MessageOutcome::Refused { .. }
+                    | MessageOutcome::DeliveryNotConfirmed
+                    | MessageOutcome::StillWaiting {
+                        arrived_at: None, ..
+                    } => DeliveryExplanation::Checked(None),
                 };
                 summary.record(WriteOutcomeEntry::DeliveryNotice {
                     explanation,

@@ -43,6 +43,8 @@ pub mod d99_keep_warm_amendment_scenarios;
 pub mod d99_keep_warm_rpc_scenarios;
 pub mod due_drain_scenarios;
 mod machine_allowance_fixture;
+#[cfg(feature = "signin-test-support")]
+pub mod mail_message_columns;
 #[cfg(feature = "session-link-test-support")]
 pub mod message_wait_rpc_scenarios;
 #[cfg(all(feature = "session-link-test-support", not(target_arch = "wasm32")))]
@@ -76,6 +78,8 @@ pub mod session_link_scenarios;
 pub mod session_recipient_timer_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_send_end_scenario;
+#[cfg(feature = "session-link-test-support")]
+pub mod thread_post_join_scenarios;
 #[cfg(feature = "crypto-port-vectors")]
 pub mod ticket_v1_conformance;
 #[cfg(feature = "session-link-test-support")]

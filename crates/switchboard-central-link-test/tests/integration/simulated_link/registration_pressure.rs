@@ -50,8 +50,8 @@ async fn seed_pressure_backlog(central: &MachineLinkFixture) -> Vec<MessageId> {
         statements: vec![GuardedStatement {
             statement: Statement {
                 sql: "WITH RECURSIVE seed(idx) AS (SELECT 1 UNION ALL SELECT idx+1 FROM seed WHERE idx<63)
-                       INSERT INTO mail_messages (message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at)
-                       SELECT printf('019f0000-0000-7000-8001-%012x',idx),sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at
+                       INSERT INTO mail_messages (message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at,still_waiting_due_at)
+                       SELECT printf('019f0000-0000-7000-8001-%012x',idx),sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at,still_waiting_due_at
                        FROM mail_messages JOIN seed WHERE message_id=?",
                 args: vec![SqlValue::Text(template.to_string())],
             },

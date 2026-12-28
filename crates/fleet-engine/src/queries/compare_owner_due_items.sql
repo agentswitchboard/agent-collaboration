@@ -9,6 +9,7 @@ WITH timer_rows(kind, subject_key, owner_time, uses_occurrence) AS (
     SELECT 'direct_message', message_id, cancel_due_at, 1
     FROM mail_messages
     WHERE message_kind = 'direct' AND state IN ('queued', 'delivered') AND cancel_due_at IS NOT NULL
+        AND deadline_settled_at IS NULL
     UNION ALL
     SELECT 'system_message_expiry', message_id, delivery_window_ends_at, 1
     FROM mail_messages

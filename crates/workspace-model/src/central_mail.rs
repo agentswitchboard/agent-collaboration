@@ -71,8 +71,9 @@ pub enum CentralMailOperation {
         #[serde(deserialize_with = "present_option")]
         reply_to: Option<MessageId>,
         /// When the agent sent it, on the sender Mac's clock (the outbox row's
-        /// creation stamp). Central counts the one 15-minute delivery window
-        /// from it (owner, 2026-11-17), clamped to its own acceptance time.
+        /// creation stamp). Central counts the one seven-day delivery window
+        /// and the 15-minute still-waiting notice from it, clamped to its own
+        /// acceptance time.
         sent_at: Timestamp,
     },
     SetWake {
@@ -238,8 +239,9 @@ pub enum MessageBody {
     },
 }
 
-/// How a direct message ended, when the sender is told. A normal delivery
-/// sends nothing: the sender's receipt already covers it.
+/// What the sender is told about a direct message: once that it still waits, and
+/// how it ended. A normal delivery sends nothing: the sender's receipt already
+/// covers it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
@@ -252,9 +254,25 @@ pub enum MessageBody {
     derive(specta::Type)
 )]
 pub enum MessageOutcome {
-    Refused { reason: MessageRefusal },
+    Refused {
+        reason: MessageRefusal,
+    },
     DeliveryNotConfirmed,
-    DeliveredSeenNotConfirmed { arrived_at: Timestamp },
+    DeliveredSeenNotConfirmed {
+        arrived_at: Timestamp,
+    },
+    /// Not an ending: Central keeps offering the message until `cutoff`.
+    /// `arrived_at` is null while the recipient's Mac has not taken it.
+    StillWaiting {
+        #[serde(deserialize_with = "present_option")]
+        #[cfg_attr(
+            all(feature = "wire-export", not(target_arch = "wasm32")),
+            specta(type = Option<Timestamp>)
+        )]
+        #[schemars(required, schema_with = "Option::<Timestamp>::json_schema")]
+        arrived_at: Option<Timestamp>,
+        cutoff: Timestamp,
+    },
 }
 
 /// Why the recipient refused a message.
