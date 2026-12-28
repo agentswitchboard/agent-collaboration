@@ -300,6 +300,7 @@ async fn writer_waits_for_a_taken_permit_to_enqueue_after_close() {
     stopped.cancel();
     let output = OwnerAcpOutput {
         output,
+        settings: Arc::default(),
         restore_updates: Arc::default(),
         #[cfg(feature = "test-observation")]
         drain_pause: None,

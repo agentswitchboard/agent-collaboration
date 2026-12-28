@@ -136,20 +136,54 @@ impl OwnerTransition {
             .next
             .ports
             .settings_catalogue
-            .as_ref()
+            .clone()
             .ok_or(OwnerRejection::IgnoredLate)?;
         let mut catalogue = current.as_ref().clone();
+        let ordered = matches!(update, ProviderSettingsUpdate::Ordered { .. });
         catalogue.apply_update(update);
-        if !self.accepts_stream_setting(ProviderSettingKind::Mode) {
-            catalogue.apply_late_setting_readback(ProviderSettingKind::Mode, current);
+        if !ordered && !self.accepts_stream_setting(ProviderSettingKind::Mode) {
+            catalogue.apply_late_setting_readback(ProviderSettingKind::Mode, &current);
+        }
+        // A report can refresh the value inside a hold. It cannot answer
+        // the open command or release its outcome-unknown fence.
+        for &kind in catalogue.reported_at.keys() {
+            if catalogue.reported_at.get(&kind) == current.reported_at.get(&kind)
+                || self.accepts_stream_setting(kind)
+            {
+                continue;
+            }
+            if let Some(value) = catalogue.setting_value(kind) {
+                self.cell_move(crate::session_cell_machine::SessionCellEvent::Setting {
+                    kind,
+                    event: crate::session_setting_machine::SessionSettingEvent::Observed {
+                        value: value.clone(),
+                    },
+                })?;
+                let held = self.setting_fenced(kind)
+                    || self.next.cell.settings.get(&kind).is_some_and(
+                        crate::session_setting_machine::SessionSetting::outcome_unknown,
+                    );
+                let evidence = self.next.ports.observed.entry(kind).or_insert(
+                    crate::session_owner::SettingEvidence {
+                        value: crate::session_owner::ObservedSetting::Unknown,
+                        cause: None,
+                    },
+                );
+                evidence.value = if held {
+                    crate::session_owner::ObservedSetting::LastConfirmed(value)
+                } else {
+                    crate::session_owner::ObservedSetting::Confirmed(value)
+                };
+            }
         }
         let settings = catalogue.to_session_settings();
         self.observe_catalogue_values(&settings)?;
+        self.observe_fast_value(&catalogue)?;
         self.publish_accepted_catalogue(run, Arc::new(catalogue));
         Ok(())
     }
 
-    fn accepts_stream_setting(&self, kind: ProviderSettingKind) -> bool {
+    pub(super) fn accepts_stream_setting(&self, kind: ProviderSettingKind) -> bool {
         !self.setting_fenced(kind)
             && self.next.cell.settings.get(&kind).is_none_or(|setting| {
                 matches!(
@@ -322,6 +356,14 @@ impl OwnerTransition {
     }
 
     pub(super) fn observe_catalogue_values(&mut self, settings: &SessionSettings) -> OwnerResult {
+        self.observe_session_values(settings, |_| true)
+    }
+
+    pub(super) fn observe_session_values(
+        &mut self,
+        settings: &SessionSettings,
+        reported: impl Fn(ProviderSettingKind) -> bool,
+    ) -> OwnerResult {
         use crate::{
             ProviderSettingKind,
             session_cell_machine::SessionCellEvent,
@@ -333,7 +375,7 @@ impl OwnerTransition {
             (ProviderSettingKind::Model, settings.model.as_ref()),
             (ProviderSettingKind::Effort, settings.effort.as_ref()),
         ] {
-            if !self.accepts_stream_setting(kind) {
+            if !reported(kind) || !self.accepts_stream_setting(kind) {
                 continue;
             }
             if let Some(value) = value {

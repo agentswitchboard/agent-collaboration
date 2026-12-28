@@ -18,7 +18,7 @@ use provider_session_machines::{
     ProviderSettingKind,
     session_lifecycle_machine::LoadAttempt,
     session_owner::{
-        DispatchAuthorization, DispatchResult, FastReadback, ObservationCause, ObservedSetting,
+        DispatchAuthorization, DispatchResult, FastFollowUp, ObservationCause, ObservedSetting,
         OwnerSetting, RestoreModeOutcome, RestoredMode, RunAttempt, SettingEvidence,
         SettingObservation, SettingReadback,
     },
@@ -123,6 +123,7 @@ pub(crate) enum SettingCorrelation {
 }
 
 pub(crate) struct CorrelatedSetting {
+    pub(crate) reports: Option<crate::provider_settings_ingress::SettingReports>,
     shape: SettingResponseShape,
     correlation: SettingCorrelation,
 }
@@ -225,6 +226,7 @@ impl OwnerSettingWirePlan {
         (
             self.message,
             CorrelatedSetting {
+                reports: None,
                 shape: self.response,
                 correlation,
             },
@@ -233,6 +235,18 @@ impl OwnerSettingWirePlan {
 }
 
 impl CorrelatedSetting {
+    pub(super) fn guard_wait(&self, guard: crate::provider_settings_ingress::PendingSetting) {
+        match &self.correlation {
+            SettingCorrelation::Explicit { completion, .. } => {
+                completion.hold_while_waiting(Box::new(guard))
+            }
+            SettingCorrelation::RestoreMode { completion, .. }
+            | SettingCorrelation::RestoreFastOff { completion, .. } => {
+                completion.hold_while_waiting(Box::new(guard))
+            }
+        }
+    }
+
     pub(super) fn settle_unsent(self) {
         match self.correlation {
             SettingCorrelation::Explicit {
@@ -268,6 +282,7 @@ impl CorrelatedSetting {
     ) {
         let Self {
             mut shape,
+            reports,
             correlation,
         } = self;
         let refused = matches!(reply.as_ref(), Some(Err(error)) if !agent_client_protocol::is_incoming_transport_closed(error));
@@ -311,17 +326,24 @@ impl CorrelatedSetting {
                 current_value(&shape.catalog, shape.kind)
             })
         };
+        // Classify the command against its own answer, then carry all
+        // ordered reports through both explicit and restore correlations.
+        let fast_matches = shape.catalog.fast_value_matches(&shape.sent);
+        let target_present = shape.catalog.config_option(shape.kind).is_some();
+        shape.catalog.reported_at.remove(&shape.kind);
+        if let Some(reports) = reports {
+            reports.apply(&mut shape.catalog, shape.kind, behavior);
+        }
         match correlation {
             SettingCorrelation::Explicit {
                 authorization,
                 completion,
             } => {
-                let fast_refusal = shape.kind == ProviderSettingKind::Fast
-                    && catalogue_reported
-                    && !shape.catalog.fast_value_matches(&shape.sent);
+                let fast_refusal =
+                    shape.kind == ProviderSettingKind::Fast && catalogue_reported && !fast_matches;
                 let different_value = shape.kind != ProviderSettingKind::Fast
                     && catalogue_reported
-                    && shape.catalog.config_option(shape.kind).is_some()
+                    && target_present
                     && observed.as_ref().is_some_and(|v| {
                         v.0 != shape.sent
                             && shape.accepted_fallback.as_deref() != Some(v.0.as_str())
@@ -329,14 +351,14 @@ impl CorrelatedSetting {
                 let reported_refusal = fast_refusal || different_value;
                 let current = reported_refusal.then(|| observed.clone()).flatten();
                 let confirmed = if shape.kind == ProviderSettingKind::Fast {
-                    (catalogue_reported && shape.catalog.fast_value_matches(&shape.sent))
-                        .then(|| SettingValueId(shape.sent.clone()))
+                    observed.filter(|_| catalogue_reported && fast_matches)
                 } else {
                     observed.filter(|value| {
                         value.0 == shape.sent
                             || shape.accepted_fallback.as_deref() == Some(value.0.as_str())
                     })
                 };
+
                 let observation = if let Some(value) = confirmed {
                     let mode_reason = shape.mode_confirmation.and_then(|mode| {
                         if shape.accepted_fallback.as_deref() == Some(value.0.as_str()) {
@@ -345,14 +367,12 @@ impl CorrelatedSetting {
                             mode.reason
                         }
                     });
-                    let fast = match shape.catalog.fast_observed() {
-                        FastObserved::NoOption => FastReadback::NotOffered,
-                        FastObserved::Off => FastReadback::Off,
-                        FastObserved::On => FastReadback::On {
-                            application: SettingApplication(Uuid::now_v7()),
-                            input: session_event_model::InputId::generate(),
-                        },
-                    };
+                    // Allocate the follow-up identity here. The owner decides
+                    // whether it is needed after merging intervening reports.
+                    let fast = (shape.kind == ProviderSettingKind::Model).then(|| FastFollowUp {
+                        application: SettingApplication(Uuid::now_v7()),
+                        input: session_event_model::InputId::generate(),
+                    });
                     SettingObservation::AppliedWithReadback(Box::new(SettingReadback {
                         value,
                         catalogue: shape.catalog.into_record(),
@@ -433,11 +453,9 @@ fn current_value(
     kind: ProviderSettingKind,
 ) -> Option<SettingValueId> {
     if kind == ProviderSettingKind::Fast {
-        return match catalog.fast_observed() {
-            FastObserved::Off => Some(SettingValueId("off".to_owned())),
-            FastObserved::On => Some(SettingValueId("on".to_owned())),
-            FastObserved::NoOption => None,
-        };
+        return catalog
+            .fast_setting_name()
+            .map(|name| SettingValueId(name.to_owned()));
     }
     if let Some(option) = catalog.config_option(kind) {
         Some(SettingValueId(match &option.current_value {

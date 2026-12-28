@@ -77,6 +77,8 @@ impl OwnerTransition {
         }
         self.cell_move(SessionCellEvent::LoadRequested { attempt, via })?;
         self.next.ports.observed.clear();
+        // Frame positions are connection-local. Begin each new run with
+        // the fresh opening catalogue, never the previous run's positions.
         self.next.ports.settings_catalogue = None;
         self.next.ports.router_auto_requested = false;
         self.next.ports.mode_reason = None;
@@ -247,9 +249,6 @@ impl OwnerTransition {
         self.release_restore_fence(run, setting, ProviderSettingKind::Mode)?;
         match self.next.restore {
             Some(PendingRestore::Mode { run: pending, via }) if pending == run => {
-                if let Some(catalogue) = catalogue {
-                    self.next.ports.settings_catalogue = Some(catalogue);
-                }
                 let (current, cause) = match outcome {
                     RestoreModeOutcome::Confirmed(value) => (Some(value), None),
                     RestoreModeOutcome::Refused { current } => {
@@ -262,6 +261,14 @@ impl OwnerTransition {
                         (Some(value), Some(ObservationCause::FellBack))
                     }
                     RestoreModeOutcome::Unconfirmed => (None, Some(ObservationCause::Unconfirmed)),
+                };
+                let current = if let Some(reply) = catalogue {
+                    let merged = self.merged_readback(reply);
+                    let mode = merged.setting_value(setting.kind);
+                    self.next.ports.settings_catalogue = Some(merged);
+                    mode.or(current)
+                } else {
+                    current
                 };
                 let confirmed = current.is_some();
                 self.record_restore_mode(current, cause);
@@ -430,8 +437,23 @@ impl OwnerTransition {
             }) = self.next.restore
                 && pending == run
             {
-                if let Some(catalogue) = catalogue {
-                    self.next.ports.settings_catalogue = Some(catalogue);
+                let mut observation = observation;
+                if let Some(reply) = catalogue {
+                    let merged = self.merged_readback(reply);
+                    if let Some(value) = merged.setting_value(setting.kind) {
+                        observation.value = ObservedSetting::Confirmed(value);
+                    }
+                    if let Some(value) = merged.setting_value(ProviderSettingKind::Mode)
+                        && merged.reported_at.contains_key(&ProviderSettingKind::Mode)
+                        && self
+                            .restore_catalogue()?
+                            .setting_value(ProviderSettingKind::Mode)
+                            .as_ref()
+                            != Some(&value)
+                    {
+                        self.record_restore_mode(Some(value), None);
+                    }
+                    self.next.ports.settings_catalogue = Some(merged);
                 }
                 return self.finish_fast_off(run, setting, via, observation);
             }
@@ -535,6 +557,20 @@ impl OwnerTransition {
             attempt: run.attempt,
         })?;
         self.next.restore = None;
+        // Opening values describe the session. Only a separate provider report
+        // during restore is an observation for the setting recovery machine.
+        let catalogue = self.restore_catalogue()?;
+        for (kind, evidence) in self.next.ports.observed.clone() {
+            if catalogue.reported_at.contains_key(&kind)
+                && let ObservedSetting::Confirmed(value) = evidence.value
+                && !self.next.cell.settings.contains_key(&kind)
+            {
+                self.cell_move(SessionCellEvent::Setting {
+                    kind,
+                    event: SessionSettingEvent::Observed { value },
+                })?;
+            }
+        }
         self.next.ports.unattributed_running = false;
         self.release(SessionOwnerEffect::Publish(SessionPublication::Activated {
             run,
