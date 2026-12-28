@@ -26,11 +26,13 @@ Private cloud Workers follow their owning private repository's deployment proced
 1. **Standing promotion authorization:** The owner's standing orders:
    - 25 December 2026: *"you can restart it. when I say deploy it means do the whole process"* and *"you don't need my approval, there is a process to follow"* (typing fixed).
    - 27 December 2026: *"I told you that you release when promotion passes"* and *"follow the process of promoting staging. it was always the goal"* (typing fixed).
+   - 27 December 2026 (20:03 ET): *"yes to tui you should be able to do this as release process; shift left, update release process to do it after validation and verification as expected"* (typing fixed).
    - Once a change merges to `main` after passing CI, paired verification, independent review, and Lead acceptance, **run this promotion process end-to-end without pausing to ask the owner per PR, per stage, or per release**:
      - **Cloudflare / Web / Central:** Complete §1 (wire parity & §1.5 required-secrets receipt), §2 (guarded candidate bundles), and §3 (isolated staging deploy + 100% PASS non-empty real-Chromium proof & §3.6 self-hosted Tier 3 parity), then promote directly through §4 production Cloudflare cutover in expand-before-contract order (`switchboard-auth` -> `switchboard-central` -> `switchboard-central-link`).
      - **macOS Router / CLI (`agent-collaboration`):** Verify cross-repo version coupling (never ship a Mac release ahead of a required Central/Website/TUI consumer), push `v<version>`, run `release.yml`, publish Homebrew (`publish-homebrew-tap-local.ts`), record pre-restart existing-data counts, `brew upgrade codex-router`, restart the production Router on each enrolled Mac (secondary Macs first) at a quiet moment, verify post-restart existing-data counts, and run live real-path checks.
-   - **When to stop and ask the owner:** Stop ONLY on a change or cutover that the owner has put on hold (for example, PQ2 cutover), a failed gate, a missing required proof or `draft` surface requiring a written §3.7 Owner Waiver, a production secret addition/rotation or key-custody mutation, a read-only production smoke using the owner's signed-in identity (§3.5.3 / §4.3), a 1-way data/contract break, or an account-isolation mismatch. Never pause to ask permission to promote a green, staging-verified candidate that is not on hold.
-   - **Outside a release promotion:** Local builds, tests, or `brew upgrade` alone never authorize restarting the running production `codex-router` process unless the owner directly asks for the restart.
+     - **macOS Native TUI / Client (`agentswitchboard-tui`):** Once CI, paired verification (§3.5.1 release feature provenance and §3.5.2 six-grid `@wterm` proof), independent review, and Lead acceptance pass, install the Developer ID signed `agstui` and its pinned sibling binaries (`agstui-ui`, `agentstudio-gateway`, `agentstudio-daemon`) into `~/.local/bin/`. Before replacing any of them, save a timestamped backup of the **resolved prior binary targets**, not merely the symlinks in `~/.local/bin/`. Never overwrite an existing versioned target directory in place: stage into a fresh versioned directory or replace the links atomically. Then run the zero-mutation read-only §3.5.3 / §4.3 production TUI/gateway smoke. Both steps run automatically, without pausing for per-release owner approval.
+   - **When to stop and ask the owner:** Stop ONLY on a change or cutover that the owner has put on hold (for example, PQ2 cutover), a failed gate, a missing required proof or non-standing `draft` surface requiring a written §3.7 Owner Waiver (the zero-mutation read-only §3.5.3 / §4.3 production TUI smoke is standing), a production secret addition/rotation or key-custody mutation, any §3.5.3 / §4.3 smoke step that would write to or mutate production, a 1-way data/contract break, or an account-isolation mismatch. Never pause to ask permission to promote a green, staging-verified candidate that is not on hold.
+   - **Outside a release promotion:** Local builds, tests, or `brew upgrade` alone never authorize restarting the running production `codex-router` process unless the owner directly asks for the restart. Local builds or tests alone never authorize replacing `~/.local/bin/agstui` or its sibling binaries outside a passing release promotion or a direct owner request.
 2. **Account isolation guard:** Before every Cloudflare API read or Wrangler command, verify the active token resolves to **exactly one** expected account (`accounts.length === 1 && accounts[0].name === "<expected-account>"` — staging vs production). Abort immediately on mismatch.
 3. **Secrets & private ops hygiene:** Real account IDs, Cloudflare tokens, private Wrangler configs, D1 IDs, and deployment receipts live strictly outside Git in owner-private `0700`/`0600` ops directories. Never commit credentials, vault paths, or personal runtime logs.
 4. **Write-only secret verification and eventual-consistency readback.**
@@ -249,23 +251,29 @@ Apply this gate to Central releases and [§5b client cutovers](#5b-tui--client-c
    - Before marking the journey operable, reproduce the 2026-12-19 build's
      failure against staging and record the fixed build passing against the
      same declared target.
-   - For a Central release while this journey is `draft`, a written
-     [§3.7 Owner Waiver](#37-cutover-unverified-boundary-reconciliation)
-     naming §3.5.3 and the accepted risk satisfies this part of the §4
-     staging receipt. The smoke still requires separate owner approval.
-   - While the journey is `draft`, or if staging cannot reproduce a
-     production-edge defect, a read-only production smoke using the owner's
-     signed-in identity requires explicit owner approval naming the action
-     and production target. Use the owner's
-     existing production Router `mint.sock` and signed-in identity for the
-     target organization. Prove traffic in both directions, the
-     `gateway.sock` bind and read-only session listing and single-session
-     read in `agstui`. Keep session creation, admission and approval writes,
+   - While this journey is `draft`, or if staging cannot reproduce a
+     production-edge defect, standing promotion
+     ([§0.1](#0-authorization--safety-boundaries)) authorizes a zero-mutation
+     read-only production TUI/gateway smoke. Run it automatically once all
+     required validation, paired verification (§3.5.1–§3.5.2), independent
+     review, Lead acceptance and staging checks pass. The smoke itself needs
+     no per-release owner approval or §3.7 Owner Waiver.
+   - Use the owner's existing production Router `mint.sock` and signed-in
+     identity for the target organization. Prove traffic in both directions
+     (`rxbytes > 0` and `txbytes > 0`), the `gateway.sock` bind at `0600`,
+     read-only session listing and single-session read in `agstui`, and clean
+     teardown. Keep session creation, admission and approval writes,
      key-custody mutations, Keychain changes and production Router restarts
-     at zero. For a Central release, run this smoke after deployment under
-     [§4.3](#43-post-deploy-inventory-diff--live-continuity).
-     For a §5b TUI or client cutover, run it before declaring cutover
-     complete. Reconcile any remaining staging gap under §3.7.
+     at zero.
+   - For a Central release, run this smoke automatically after deployment
+     under [§4.3](#43-post-deploy-inventory-diff--live-continuity). For a
+     [§5b](#5b-tui--client-cutover--remote-first-cli-auth-policy) TUI or
+     client cutover, install the signed binaries with a prior-binary backup
+     and run it automatically before declaring cutover complete.
+   - Record any remaining hosted-staging gap in the cutover receipt under
+     [§3.7](#37-cutover-unverified-boundary-reconciliation). List the
+     read-only production smoke separately from the hosted-staging coverage
+     that stays unverified.
 
 ### 3.6 Self-hosted Tokio and Node Tier 3 parity
 
@@ -380,7 +388,7 @@ satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
 ## 4. Production Cloudflare Cutover (Standing Promotion After Staging Pass, §0.1)
 
-Execute automatically once a 100% PASS staging receipt is recorded (with any `draft` surface such as §3.5.3 explicitly reconciled via a written §3.7 Owner Waiver) — do not pause to ask the owner for per-release approval ([§0.1](#0-authorization--safety-boundaries)).
+Execute automatically once a 100% PASS staging receipt is recorded (with any remaining non-standing `draft` surface or unverified boundary reconciled under §3.7) — do not pause to ask the owner for per-release approval ([§0.1](#0-authorization--safety-boundaries)). While §3.5.3 is `draft`, it needs no per-release Owner Waiver: run the standing zero-mutation read-only production TUI smoke after deployment under [§4.3](#43-post-deploy-inventory-diff--live-continuity) and record the remaining hosted-staging gap under §3.7.
 
 Before cutover, run the check below against the exact staging evidence.
 Append `--self-hosted-report`, `--self-hosted-provenance` and, for a changed
@@ -463,9 +471,13 @@ candidate, the deploy action at that Worker's step is
 - Verify local production Mac `codex-router` PIDs are untouched and `codex-router enrollment status` reports `enrolled, connected`.
 - **Read-only production TUI/gateway smoke (§3.5.3).** For a Central
   release, run the smoke after deployment if §3.5.3 is `draft` or staging
-  cannot reproduce a production-edge defect. Require explicit owner approval
-  naming the action and production target (it uses the owner's signed-in
-  identity).
+  cannot reproduce a production-edge defect. Execute automatically under
+  [§0.1](#0-authorization--safety-boundaries) standing promotion (zero
+  per-release owner approval required) while strictly enforcing §3.5.3's
+  zero-mutation bounds: read-only session listing and single-session read
+  only, with zero session creation, admission or approval writes, key-custody
+  mutations, Keychain changes or production Router restarts. Record the
+  receipt under [§3.7](#37-cutover-unverified-boundary-reconciliation).
 
 ### 4.4 Immediate Rollback Rule
 
@@ -489,11 +501,28 @@ If any post-deploy smoke, inventory invariant, or real-browser check fails, halt
 
 ## 5b. TUI / Client Cutover & Remote-First CLI Auth Policy
 
-Publishing or installing signed `agstui`, `agentstudio-gateway` or
-`agentstudio-daemon` for live owner production use is a client cutover,
-including when zero Cloudflare Workers deploy. Before declaring it complete,
-satisfy [§3.5](#35-live-staging-tui-feature-provenance-and-terminal-grids),
-including its owner-approved production smoke route when applicable, and
+Publishing or installing signed `agstui`, `agstui-ui`, `agentstudio-gateway`
+or `agentstudio-daemon` for live owner production use is a client cutover,
+including when zero Cloudflare Workers deploy. Once CI, paired verification
+(§3.5.1–§3.5.2), independent review and Lead acceptance pass, these steps run
+automatically under [§0.1](#0-authorization--safety-boundaries) standing
+promotion:
+
+1. Install the Developer ID signed `agstui` and its pinned sibling binaries
+   (`agstui-ui`, `agentstudio-gateway`, `agentstudio-daemon`) into
+   `~/.local/bin/`. Before replacing any of them, save a timestamped backup
+   of the **resolved prior binary targets**, not merely the symlinks in
+   `~/.local/bin/`. Never overwrite an existing versioned target directory in
+   place: stage into a fresh versioned directory or replace the links
+   atomically.
+2. Run the zero-mutation read-only production smoke in
+   [§3.5.3](#35-live-staging-tui-feature-provenance-and-terminal-grids). If
+   this post-install smoke fails, immediately restore the backed-up prior
+   binaries and symlinks and halt the client cutover.
+
+Before declaring the cutover complete, satisfy
+[§3.5](#35-live-staging-tui-feature-provenance-and-terminal-grids) and record
+the receipt and any remaining hosted-staging gap under
 [§3.7](#37-cutover-unverified-boundary-reconciliation).
 
 Owner Review `47554f68` adopted `D-PH-2` (`B1 = 1a + 2a`, Strictest).
