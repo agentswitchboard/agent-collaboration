@@ -197,6 +197,7 @@ export const walkRowSchema = z
     status,
     observed: z.string().min(1),
     picture: z.enum(["shown", "blank"]).optional(),
+    lastScreen: z.string().optional(),
     seconds: z.number().nonnegative().optional(),
   })
   .refine((row) => row.picture !== "blank" || row.status === "failed", {
@@ -215,7 +216,9 @@ export const previewReportSchema = z.strictObject({
   schemaVersion: z.literal(1),
   commits: checkoutsSchema,
   counts: z.strictObject({ passed: z.int(), failed: z.int(), notRun: z.int() }),
-  failedRows: z.array(z.strictObject({ row: z.string(), observed: z.string() })),
+  failedRows: z.array(
+    z.strictObject({ row: z.string(), observed: z.string(), lastScreen: z.string().optional() }),
+  ),
   times: z.strictObject({
     up_s: z.number(),
     total_s: z.number(),

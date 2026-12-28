@@ -455,6 +455,44 @@ test("the report starts with the commits, three numbers, the failures and the tw
   );
 });
 
+test("each failed step shows its last screen directly below its failure", () => {
+  const walk = walkNotRun("skipped");
+  walk.rows = ["  > First  \n", "output\n```", ""].map((lastScreen, index) => ({
+    step: index + 1,
+    title: "chat",
+    status: "failed",
+    observed: "timeout",
+    lastScreen,
+  }));
+  const report = buildReport({
+    state: readyState(),
+    rows: [],
+    walk,
+    createdAt: "2026-12-28T12:10:00.000Z",
+  });
+  assert.ok(
+    renderPreviewReport(report).includes(
+      [
+        "## Failed",
+        "",
+        "- app 1: chat: timeout",
+        "```text",
+        "  > First",
+        "```",
+        "- app 2: chat: timeout",
+        "````text",
+        "output",
+        "```",
+        "````",
+        "- app 3: chat: timeout",
+        "```text",
+        "(blank screen)",
+        "```",
+      ].join("\n"),
+    ),
+  );
+});
+
 test("what did not run is never a pass, and a blank picture always fails", () => {
   const report = buildReport({
     state: readyState(),
@@ -470,9 +508,11 @@ test("what did not run is never a pass, and a blank picture always fails", () =>
 });
 
 test("the command refuses an unknown word and a state that is not there", () => {
+  const missingDir = join(scratch, "missing-settings");
   const ask = (...args: string[]): { status: number | null; stderr: string } =>
     spawnSync(process.execPath, [join(import.meta.dirname, "preview.ts"), ...args], {
       encoding: "utf8",
+      env: { ...process.env, SWITCHBOARD_PREVIEW_CONFIG: join(missingDir, "config.json") },
     });
   assert.equal(ask("--help").status, 0);
   assert.equal(ask("dance").status, 1);

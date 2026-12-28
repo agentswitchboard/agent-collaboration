@@ -176,13 +176,26 @@ function buildAndSign(routerDir: string, allowDirty: boolean, run: RunCommand): 
   };
 }
 
+/** Scope tracked-only status to preview, including the release builder's before/after checks. */
+export function trackedStatus(run: RunCommand): RunCommand {
+  return (cwd, command, args) =>
+    run(
+      cwd,
+      command,
+      command === "git" && args[0] === "status"
+        ? ["status", "--porcelain", "--untracked-files=no"]
+        : args,
+    );
+}
+
 export function buildRouter(options: {
   readonly routerDir: string;
   readonly reuseBuilt: boolean;
   readonly allowDirty: boolean;
   readonly run?: RunCommand;
 }): RouterBuild {
-  const { routerDir, reuseBuilt, allowDirty, run = runBuildCommand } = options;
+  const { routerDir, reuseBuilt, allowDirty } = options;
+  const run = trackedStatus(options.run ?? runBuildCommand);
   const { commit, dirty } = checkout(routerDir, run);
   if (dirty && !allowDirty)
     throw new Error("the Router checkout has uncommitted changes; pass --allow-dirty");
@@ -209,13 +222,21 @@ export interface WebsiteBuild {
   readonly signInHost: string;
 }
 
-/** Finds the built Sign-in host, and says so when it was built before the commit it stands for. */
+/** Build missing or stale website output before starting Sign-in. */
 export function findWebsite(options: {
   readonly switchboardDir: string;
   readonly allowDirty: boolean;
   readonly run?: RunCommand;
+  readonly modifiedAt?: (file: string) => number | undefined;
 }): WebsiteBuild {
-  const { switchboardDir, allowDirty, run = runBuildCommand } = options;
+  const modifiedAt =
+    options.modifiedAt ??
+    ((file: string) => {
+      const entry = statSync(file, { throwIfNoEntry: false });
+      return entry?.isFile() ? entry.mtimeMs : undefined;
+    });
+  const { switchboardDir, allowDirty } = options;
+  const run = trackedStatus(options.run ?? runBuildCommand);
   const { commit, dirty } = checkout(switchboardDir, run);
   if (dirty && !allowDirty)
     throw new Error("the website checkout has uncommitted changes; pass --allow-dirty");
@@ -223,7 +244,12 @@ export function findWebsite(options: {
     switchboardDir,
     "packages/sign-in-host-node/dist/cli/sign-in-host-node.js",
   );
-  if (!existsSync(signInHost))
+  const committedAt = z
+    .string()
+    .regex(/^\d+$/u)
+    .parse(checked("git", run(switchboardDir, "git", ["log", "-1", "--format=%ct"])).trim());
+  const builtAt = modifiedAt(signInHost);
+  if (builtAt === undefined || builtAt < Number(committedAt) * 1000)
     checked(
       "website build",
       run(switchboardDir, "pnpm", [
@@ -232,19 +258,13 @@ export function findWebsite(options: {
         "build",
       ]),
     );
-  const committedAt = Number(
-    checked("git", run(switchboardDir, "git", ["log", "-1", "--format=%ct"])).trim(),
-  );
-  const isOlder = statSync(signInHost).mtimeMs / 1000 < committedAt;
-  if (isOlder && !allowDirty)
-    throw new Error("the website was built before its commit; build it, or pass --allow-dirty");
+  if (modifiedAt(signInHost) === undefined) throw new Error("missing website build output");
   return {
     signInHost,
     checkout: {
       directory: switchboardDir,
       commit,
       dirty,
-      ...(isOlder ? { note: "dist was built before this commit" } : {}),
     },
   };
 }

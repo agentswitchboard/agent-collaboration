@@ -198,13 +198,11 @@ pub(super) struct EnrolledMac {
     router_root: PathBuf,
 }
 
-/// Runs the device login. `show_code` gets the code once, before the wait for the approval.
-pub(super) async fn enroll(
+async fn open_mac(
     launch: &PreviewLaunch,
     custody: KeychainDataKeyCustody,
     clock: Arc<dyn RuntimeClock>,
-    show_code: impl FnOnce(&MachineId, &DeviceInstructions) -> std::io::Result<()>,
-) -> PreviewResult<EnrolledMac> {
+) -> PreviewResult<(EnrolledMac, LoopbackHttpsOriginAdapterStore)> {
     let machine_id = load_or_create_machine_id_with_clock(
         &launch.router_root,
         clock.as_ref(),
@@ -217,26 +215,66 @@ pub(super) async fn enroll(
         open_store(&launch.router_root, &custody, &machine_id, &clock).await?,
         client.deployment().clone(),
     )?;
-    let request = EnrollmentRequest {
-        machine_id: &machine_id,
-        machine_label: &launch.machine_label,
-        organization_id: launch.organization_id,
-    };
-    let enrolled = client
-        .enroll(request, &store, |instructions| {
-            show_code(&machine_id, instructions).map_err(|_| EnrollmentFailure::Instructions)
-        })
-        .await;
-    store.inner.close().await?;
-    enrolled?;
-    Ok(EnrolledMac {
+    let mac = EnrolledMac {
         link: organization_link(launch)?,
         refresh: LoopbackHttpRefreshSource::new(&launch.sign_in_origin, clock)?,
         router_root: launch.router_root.clone(),
         machine_id,
         client,
         custody,
-    })
+    };
+    Ok((mac, store))
+}
+
+pub(super) async fn resume(
+    launch: &PreviewLaunch,
+    custody: KeychainDataKeyCustody,
+    clock: Arc<dyn RuntimeClock>,
+) -> PreviewResult<EnrolledMac> {
+    if !launch
+        .router_root
+        .join(CREDENTIALS_DATABASE)
+        .symlink_metadata()?
+        .is_file()
+    {
+        return Err("resume requires a regular credentials database".into());
+    }
+    let (mac, store) = open_mac(launch, custody, clock).await?;
+    let existing = store.read().await;
+    store.inner.close().await?;
+    match existing? {
+        StoredEnrollment::Active(binding)
+            if binding.context.machine_id == mac.machine_id
+                && binding.context.organization_id == launch.organization_id =>
+        {
+            Ok(mac)
+        }
+        _ => Err("resume requires this Mac's active preview enrollment".into()),
+    }
+}
+
+/// Runs the device login. `show_code` gets the code once, before the wait for the approval.
+pub(super) async fn enroll(
+    launch: &PreviewLaunch,
+    custody: KeychainDataKeyCustody,
+    clock: Arc<dyn RuntimeClock>,
+    show_code: impl FnOnce(&MachineId, &DeviceInstructions) -> std::io::Result<()>,
+) -> PreviewResult<EnrolledMac> {
+    let (mac, store) = open_mac(launch, custody, clock).await?;
+    let request = EnrollmentRequest {
+        machine_id: &mac.machine_id,
+        machine_label: &launch.machine_label,
+        organization_id: launch.organization_id,
+    };
+    let enrolled = mac
+        .client
+        .enroll(request, &store, |instructions| {
+            show_code(&mac.machine_id, instructions).map_err(|_| EnrollmentFailure::Instructions)
+        })
+        .await;
+    store.inner.close().await?;
+    enrolled?;
+    Ok(mac)
 }
 
 async fn open_store(

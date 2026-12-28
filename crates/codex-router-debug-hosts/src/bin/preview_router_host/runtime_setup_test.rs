@@ -104,3 +104,79 @@ async fn the_runs_custody_never_asks_the_login_keychain() {
     );
     assert!(!folder.path().join("secrets/store-id").exists());
 }
+
+#[tokio::test]
+async fn only_resume_preserves_the_run_key_and_database() {
+    use codex_router_secret_store::{
+        data_key_custody::{DataKeyCreation, DataKeyCustody as _},
+        session_secret_sealer::{SessionSecret, SessionSecretContext, SessionSecretSealer},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let prepared = prepare_root(root).unwrap();
+    write(root, "credentials.sqlite");
+    let path = root.join(SESSION_CUSTODY).join(RUN_KEY_FILE);
+    let key = fs::read(&path).unwrap();
+    assert_eq!(key.len(), 32);
+    assert_eq!(path.symlink_metadata().unwrap().mode() & 0o7777, 0o600);
+    prepared
+        .custody
+        .load(DataKeyCreation::MayCreate)
+        .await
+        .unwrap();
+    let context = SessionSecretContext::new(
+        "019a0000-0000-7000-8000-000000000011",
+        "019a0000-0000-7000-8000-000000000033",
+        "agent-session-1",
+        "019a0000-0000-7000-8000-000000000044",
+    )
+    .unwrap();
+    let secret = SessionSecret::copy_from("preview").unwrap();
+    let sealed = SessionSecretSealer::load(&prepared.custody)
+        .await
+        .unwrap()
+        .seal(&context, &secret)
+        .unwrap();
+    assert!(prepare_root_resume(root).is_err());
+    drop(prepared);
+
+    let resumed = prepare_root_resume(root).unwrap();
+    let sealer = SessionSecretSealer::load(&resumed.custody).await.unwrap();
+    assert!(sealer.open(&context, &sealed).is_ok());
+    assert_eq!(
+        fs::read(root.join("credentials.sqlite")).unwrap(),
+        b"last run"
+    );
+    drop(resumed);
+
+    let _fresh = prepare_root(root).unwrap();
+    assert!(fs::read(path).unwrap() != key);
+    assert!(!root.join("credentials.sqlite").exists());
+}
+
+#[test]
+fn resume_refuses_missing_or_linked_files_and_invalid_keys() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    drop(prepare_root(root).unwrap());
+    let db = root.join("credentials.sqlite");
+    let key = root.join(SESSION_CUSTODY).join(RUN_KEY_FILE);
+    assert!(prepare_root_resume(root).is_err());
+    symlink(&key, &db).unwrap();
+    assert!(prepare_root_resume(root).is_err());
+    fs::remove_file(&db).unwrap();
+    fs::write(&db, [1; 32]).unwrap();
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+    for size in [31, 33] {
+        fs::write(&key, vec![1; size]).unwrap();
+        assert!(prepare_root_resume(root).is_err());
+    }
+    fs::write(&key, [1; 32]).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(prepare_root_resume(root).is_err());
+    fs::remove_file(&key).unwrap();
+    assert!(prepare_root_resume(root).is_err());
+    symlink(&db, &key).unwrap();
+    assert!(prepare_root_resume(root).is_err());
+}

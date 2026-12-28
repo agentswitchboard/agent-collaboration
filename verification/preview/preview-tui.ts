@@ -4,6 +4,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -16,7 +18,7 @@ import { decodeAuthoredJson } from "../exact-json.ts";
 import { runtimeClock } from "../observations/runtime/runtime-plan.ts";
 import { checked, checkout, type RunCommand } from "../release/candidate-binaries.ts";
 import { commitSchema, readJson } from "../release/release-schemas.ts";
-import { runBuildCommand, signedBinary } from "./preview-build.ts";
+import { runBuildCommand, signedBinary, trackedStatus } from "./preview-build.ts";
 import { PreviewOwner } from "./preview-central-signin.ts";
 import { awaitFrom, launchProcess } from "./preview-down.ts";
 import type { Binary, Checkout, MacAddress, ProcessRecord, TuiAddress } from "./preview-schemas.ts";
@@ -124,7 +126,8 @@ export function prepareTui(options: {
   const { tuiDir, binDir, stateDirectory, allowDirty, run = runBuildCommand } = options;
   const directory = binDir ?? join(stateDirectory, "tui-bin");
   if (tuiDir === undefined && binDir === undefined) throw new Error("missing app directory");
-  const source = tuiDir === undefined ? manifestCheckout(directory) : checkout(tuiDir, run);
+  const source =
+    tuiDir === undefined ? manifestCheckout(directory) : checkout(tuiDir, trackedStatus(run));
   const { commit, dirty } = source;
   if (dirty && !allowDirty)
     throw new Error("the app checkout has uncommitted changes; pass --allow-dirty");
@@ -156,6 +159,7 @@ export function prepareTui(options: {
 }
 
 const bridgeConfigSchema = z.strictObject({
+  bearerFiles: z.strictObject({ daemon: z.string(), gateway: z.string() }),
   stateDirectory: z.string(),
   signInOrigin: z.url(),
   organizationId: z.uuidv7(),
@@ -209,10 +213,20 @@ function writeConfig(file: string, value: unknown): string {
 }
 
 /** The daemon and the gateway each present a name of their own; the bridge brings the person. */
-function writeBearer(folder: string, name: string): string {
-  const file = join(folder, `${name}.bearer`);
+function createBearer(file: string, name: keyof BridgeConfig["bearerFiles"]): void {
   writeFileSync(file, `preview-${name}-${requestIdentity()}\n`, { mode: 0o600, flag: "wx" });
+}
+
+function writeBearer(folder: string, name: keyof BridgeConfig["bearerFiles"]): string {
+  const file = join(folder, `${name}.bearer`);
+  createBearer(file, name);
   return file;
+}
+
+export function replenishBearer(file: string, name: keyof BridgeConfig["bearerFiles"]): void {
+  const temporary = `${file}.${requestIdentity()}.tmp`;
+  createBearer(temporary, name);
+  renameSync(temporary, file);
 }
 
 /** Starts the app's daemon and gateway as this run's own processes, never as LaunchAgents. */
@@ -239,7 +253,10 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
       existsSync(log) && ready(readFileSync(log, "utf8")) ? true : undefined,
     );
   };
+  const daemonBearer = writeBearer(folder, "daemon");
+  const gatewayBearer = writeBearer(folder, "gateway");
   const bridge = writeConfig(join(folder, "bridge.json"), {
+    bearerFiles: { daemon: daemonBearer, gateway: gatewayBearer },
     stateDirectory: request.centralRoot ?? request.stateDirectory,
     signInOrigin: request.signInOrigin,
     organizationId: request.organizationId,
@@ -261,7 +278,7 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
     central_person_authority_link: {
       url: personLinkUrl(request),
       person_id: request.personId,
-      bearer_file: writeBearer(folder, "daemon"),
+      bearer_file: daemonBearer,
     },
     session_log_path: join(mac.serviceDirectory, "session-log.sqlite"),
   });
@@ -280,7 +297,7 @@ export async function startTui(request: TuiRequest): Promise<TuiAddress> {
     peer: peerRecord(daemonPeerSchema.parse(decodeAuthoredJson(readFileSync(peerFile, "utf8")))),
     central_person_link: {
       url: personLinkUrl(request),
-      bearer_file: writeBearer(folder, "gateway"),
+      bearer_file: gatewayBearer,
       workspace_ids: [request.workspaceId],
     },
   });
@@ -335,6 +352,14 @@ async function serveBridge(config: BridgeConfig): Promise<void> {
     if (request.url !== path || !protocols.includes("bearer.")) {
       socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
       return;
+    }
+    for (const name of ["gateway", "daemon"] as const) {
+      const file = config.bearerFiles[name];
+      if (
+        protocols.includes(`bearer.preview-${name}-`) ||
+        statSync(file, { throwIfNoEntry: false })?.size === 0
+      )
+        replenishBearer(file, name);
     }
     links.handleUpgrade(request, socket, head, (client) => links.emit("connection", client));
   });

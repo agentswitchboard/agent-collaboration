@@ -126,7 +126,10 @@ export class PreviewRun {
     const ready: ReadyState = {
       ...this.state,
       phase: "ready",
-      readyAt: new Date(runtimeClock.wallNow()).toISOString(),
+      readyAt:
+        this.state.phase === "ready"
+          ? this.state.readyAt
+          : new Date(runtimeClock.wallNow()).toISOString(),
       addresses,
       isolation,
     };
@@ -138,24 +141,26 @@ export class PreviewRun {
 
 interface MacStart {
   readonly run: PreviewRun;
-  readonly plan: MacPlan;
+  readonly plan: MacPlan | (MacAddress & { appServerSocket: string });
   readonly signInOrigin: string;
   readonly centralLinkOrigin: string;
   readonly organizationId: string;
-  readonly workspaceId: string;
-  readonly owner: PreviewOwner;
+  readonly approval?: { workspaceId: string; owner: PreviewOwner };
 }
 
-/** Starts one Mac's Host and approves its device code as the owner. */
-async function startMac(start: MacStart): Promise<MacAddress> {
+/** A fresh start needs device approval. Resume uses the same command and the existing enrollment. */
+export async function startMac(start: MacStart): Promise<MacAddress> {
   const { run, plan } = start;
   const { stateDirectory, binaries } = run.state;
   const log = join(stateDirectory, `${plan.name}.log`);
-  const output = join(stateDirectory, `${plan.name}.events`);
+  const resume = !start.approval;
+  const suffix = resume ? "-resume-" + runtimeClock.wallNow() : "";
+  const output = join(stateDirectory, `${plan.name}${suffix}.events`);
   const host = await launchProcess({
     role: plan.label,
     command: [
       binaries.previewRouterHost.path,
+      ...(resume ? ["--resume"] : []),
       ...flagList({
         "--router-root": plan.routerRoot,
         "--real-owner-home": realOwnerHome(),
@@ -174,6 +179,7 @@ async function startMac(start: MacStart): Promise<MacAddress> {
     directory: plan.folder,
     log,
     output,
+    resumeLog: resume,
   });
   run.record(host);
   const event = <Name extends LauncherEvent["event"]>(
@@ -185,8 +191,10 @@ async function startMac(start: MacStart): Promise<MacAddress> {
         (one): one is Extract<LauncherEvent, { event: Name }> => one.event === name,
       ),
     );
-  const code = await event("deviceCode", deviceCodeSeconds);
-  await approveDeviceCode(start.owner, code.userCode, start.workspaceId);
+  if (start.approval) {
+    const code = await event("deviceCode", deviceCodeSeconds);
+    await approveDeviceCode(start.approval.owner, code.userCode, start.approval.workspaceId);
+  }
   const ready = await event("ready", macReadySeconds);
   return {
     name: plan.name,
@@ -492,8 +500,7 @@ export async function bringUp(run: PreviewRun, request: StackRequest): Promise<R
         signInOrigin: origins.signIn,
         centralLinkOrigin: origins.centralLink,
         organizationId: link.organizationId,
-        workspaceId,
-        owner,
+        approval: { workspaceId, owner },
       });
     const macs = await bothOf([start(plans[0]), start(plans[1])]);
     const callerSessionId = await admitCaller(run, plans[0], owned);

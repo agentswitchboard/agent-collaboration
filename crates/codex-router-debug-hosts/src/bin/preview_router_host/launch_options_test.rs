@@ -41,6 +41,14 @@ impl Fixture {
 
     /// The valid command line with one flag replaced.
     fn validate(&self, replaced: Option<(&str, &str)>) -> PreviewResult<PreviewLaunch> {
+        self.parse_launch(replaced, false)
+    }
+
+    fn parse_launch(
+        &self,
+        replaced: Option<(&str, &str)>,
+        resume: bool,
+    ) -> PreviewResult<PreviewLaunch> {
         let paths = |name: &str| self.path(name).to_str().unwrap().to_owned();
         let mut line = vec!["preview-router-host".to_owned()];
         for (flag, value) in [
@@ -65,12 +73,27 @@ impl Fixture {
             };
             line.extend([flag.to_owned(), value]);
         }
+        if resume {
+            line.push("--resume".to_owned());
+        }
         Arguments::try_parse_from(line)?.validate(&self.inherited)
     }
 
     fn refusal(&self, flag: &str, value: &str) -> String {
         self.validate(Some((flag, value))).unwrap_err().to_string()
     }
+}
+
+#[test]
+fn resume_is_explicit_and_keeps_the_port_guard() {
+    let fixture = Fixture::new();
+    assert!(!fixture.validate(None).unwrap().resume);
+    assert!(fixture.parse_launch(None, true).unwrap().resume);
+    assert!(
+        fixture
+            .parse_launch(Some(("--port", "19742")), true)
+            .is_err()
+    );
 }
 
 #[test]

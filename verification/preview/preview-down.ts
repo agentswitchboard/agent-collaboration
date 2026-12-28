@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -125,6 +126,7 @@ export interface Launch {
   readonly log: string;
   /** Where the lines go that the caller reads; the log when absent. */
   readonly output?: string;
+  readonly resumeLog?: boolean;
 }
 
 /** Starts a process that outlives this command. The caller records it at once. */
@@ -132,9 +134,14 @@ export async function launchProcess(launch: Launch): Promise<ProcessRecord> {
   const [executable, ...args] = launch.command;
   // Node is the person's own installed program; everything else here was just built.
   if (executable !== process.execPath) requireSigned(executable);
-  const log = openSync(launch.log, "ax", 0o600);
-  const output = launch.output === undefined ? log : openSync(launch.output, "ax", 0o600);
+  const log = openSync(
+    launch.log,
+    launch.resumeLog ? constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW : "ax",
+    0o600,
+  );
+  let output = log;
   try {
+    if (launch.output !== undefined) output = openSync(launch.output, "ax", 0o600);
     const child = spawn(executable, args, {
       cwd: launch.directory,
       env: launch.environment,

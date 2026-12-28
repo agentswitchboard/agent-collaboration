@@ -1,8 +1,8 @@
 //! One isolated preview Mac (staging/DEL-11): the whole Host, enrolled by the real device login
 //! against a loopback Sign-in and linked to a loopback Central. No release build has it.
 //!
-//! It prints two JSON lines for `verification/preview/preview.ts`: `deviceCode` while it waits
-//! for the approval, and `ready` once its service and its Central link are live.
+//! A fresh run prints `deviceCode` while waiting for approval. Both modes announce `ready`
+//! once the service and Central link are live.
 
 #[path = "preview_router_host/launch_options.rs"]
 mod launch_options;
@@ -74,21 +74,33 @@ fn main() -> PreviewResult<()> {
 
 async fn run_preview_mac(launch: PreviewLaunch) -> PreviewResult<()> {
     let clock: Arc<dyn RuntimeClock> = Arc::new(router_clock::SystemRuntimeClock::new());
-    let prepared = runtime_setup::prepare_root(&launch.router_root)?;
-    runtime_setup::write_codex_login(&launch)?;
-    let mac = Box::pin(loopback_enrollment::enroll(
-        &launch,
-        prepared.custody.clone(),
-        clock.clone(),
-        |machine_id, instructions| {
-            announce(&LauncherEvent::DeviceCode {
-                user_code: &instructions.user_code,
-                verification_link: instructions.verification_link.as_str(),
-                machine_id,
-            })
-        },
-    ))
-    .await?;
+    let (prepared, mac) = if launch.resume {
+        let prepared = runtime_setup::prepare_root_resume(&launch.router_root)?;
+        let mac = Box::pin(loopback_enrollment::resume(
+            &launch,
+            prepared.custody.clone(),
+            clock.clone(),
+        ))
+        .await?;
+        (prepared, mac)
+    } else {
+        let prepared = runtime_setup::prepare_root(&launch.router_root)?;
+        runtime_setup::write_codex_login(&launch)?;
+        let mac = Box::pin(loopback_enrollment::enroll(
+            &launch,
+            prepared.custody.clone(),
+            clock.clone(),
+            |machine_id, instructions| {
+                announce(&LauncherEvent::DeviceCode {
+                    user_code: &instructions.user_code,
+                    verification_link: instructions.verification_link.as_str(),
+                    machine_id,
+                })
+            },
+        ))
+        .await?;
+        (prepared, mac)
+    };
     let instance =
         HostInstance::acquire(HostCoordinationPaths::for_router_root(&launch.router_root))?;
     let (started, link) = watch::channel(None);

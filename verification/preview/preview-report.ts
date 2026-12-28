@@ -84,7 +84,13 @@ export function buildReport(input: ReportInput): PreviewReport {
     counts: { passed: count("passed"), failed: count("failed"), notRun: count("notRun") },
     failedRows: all
       .filter((row) => row.status === "failed")
-      .map((row) => ({ row: rowName(row), observed: row.observed })),
+      .map((row) => ({
+        row: rowName(row),
+        observed: row.observed,
+        ...("lastScreen" in row && row.lastScreen !== undefined
+          ? { lastScreen: row.lastScreen }
+          : {}),
+      })),
     times: {
       up_s: (Date.parse(state.readyAt) - started) / 1000,
       total_s: (Date.parse(input.createdAt) - started) / 1000,
@@ -155,7 +161,13 @@ export function renderPreviewReport(report: PreviewReport): string {
     "",
     ...(report.failedRows.length === 0
       ? ["None."]
-      : report.failedRows.map(({ row, observed }) => `- ${cell(row)}: ${cell(observed)}`)),
+      : report.failedRows.flatMap(({ row, observed, lastScreen }) => {
+          const bullet = `- ${cell(row)}: ${cell(observed)}`;
+          if (lastScreen === undefined) return [bullet];
+          const fence = lastScreen.includes("```") ? "````" : "```";
+          const screen = lastScreen.trim() === "" ? "(blank screen)" : lastScreen.trimEnd();
+          return [bullet, fence + "text", screen, fence];
+        })),
     "",
     "## Times",
     "",

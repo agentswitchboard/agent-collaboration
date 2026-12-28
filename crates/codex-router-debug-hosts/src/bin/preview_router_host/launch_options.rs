@@ -27,6 +27,8 @@ const ANTIGRAVITY_FILE_TOKENS: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 #[derive(Parser)]
 pub(super) struct Arguments {
     #[arg(long)]
+    resume: bool,
+    #[arg(long)]
     router_root: PathBuf,
     /// The account's home from the password database, never the isolated `HOME`.
     #[arg(long)]
@@ -79,6 +81,7 @@ impl InheritedEnvironment {
 /// Every value checked; nothing after this looks at the raw arguments again.
 #[derive(Debug)]
 pub(super) struct PreviewLaunch {
+    pub resume: bool,
     pub router_root: PathBuf,
     pub home: PathBuf,
     pub router_binary: PathBuf,
@@ -132,6 +135,7 @@ impl Arguments {
             return Err("--machine-label must be 1 to 256 printable bytes".into());
         }
         Ok(PreviewLaunch {
+            resume: self.resume,
             home,
             router_binary,
             app_server_socket: self.app_server_socket,

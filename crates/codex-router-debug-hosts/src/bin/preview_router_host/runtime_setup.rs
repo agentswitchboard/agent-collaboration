@@ -23,9 +23,9 @@ use collaboration_protocol::ProviderKind;
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     net::{Ipv4Addr, SocketAddr},
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::Path,
     sync::Arc,
 };
@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 const PREVIEW_LOCK: &str = "preview.lock";
 const HOST_LOCK: &str = "host.lock";
 const SESSION_CUSTODY: &str = "preview-session-custody";
+const RUN_KEY_FILE: &str = "run.key";
 /// One run's databases, each with its `-wal` and `-shm` files.
 const RUN_DATABASES: [&str; 4] = [
     "credentials.sqlite",
@@ -53,11 +54,38 @@ pub(super) struct PreparedRoot {
     pub custody: KeychainDataKeyCustody,
 }
 
-/// Clears what the last run enrolled or registered, and keeps the signed-in accounts.
-pub(super) fn prepare_root(router_root: &Path) -> PreviewResult<PreparedRoot> {
+fn lock_preview(router_root: &Path) -> PreviewResult<File> {
     let exclusive = lock_file(&router_root.join(PREVIEW_LOCK))
         .map_err(|error| format!("another preview Host uses this root: {error}"))?;
     refuse_running_host(router_root)?;
+    Ok(exclusive)
+}
+
+pub(super) fn prepare_root_resume(router_root: &Path) -> PreviewResult<PreparedRoot> {
+    let exclusive = lock_preview(router_root)?;
+    if !router_root
+        .join(switchboard_credentials_store::CREDENTIALS_DATABASE)
+        .symlink_metadata()?
+        .is_file()
+    {
+        return Err("resume requires a regular credentials database".into());
+    }
+    let folder = router_root.join(SESSION_CUSTODY);
+    let metadata = folder.symlink_metadata()?;
+    let uid = nix::unistd::geteuid().as_raw();
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+        return Err("resume requires a private custody directory".into());
+    }
+    let key = RunKeychain::load(&folder.join(RUN_KEY_FILE), uid)?;
+    Ok(PreparedRoot {
+        _exclusive: exclusive,
+        custody: KeychainDataKeyCustody::with_keychain(folder, Arc::new(key)),
+    })
+}
+
+/// Clears what the last run enrolled or registered, and keeps the signed-in accounts.
+pub(super) fn prepare_root(router_root: &Path) -> PreviewResult<PreparedRoot> {
+    let exclusive = lock_preview(router_root)?;
     reset_last_run(router_root)?;
     // Before the proxy starts: a root it finds undeclared would send it to the login Keychain.
     drop(FileSecretStore::initialize_debug_plaintext(
@@ -65,12 +93,18 @@ pub(super) fn prepare_root(router_root: &Path) -> PreviewResult<PreparedRoot> {
     )?);
     let custody_folder = router_root.join(SESSION_CUSTODY);
     fs::DirBuilder::new().mode(0o700).create(&custody_folder)?;
+    let key = RunKeychain::generate()?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(custody_folder.join(RUN_KEY_FILE))?;
+    file.write_all(&key.0[..])?;
+    file.sync_all()?;
     Ok(PreparedRoot {
         _exclusive: exclusive,
-        custody: KeychainDataKeyCustody::with_keychain(
-            custody_folder,
-            Arc::new(RunKeychain::generate()?),
-        ),
+        custody: KeychainDataKeyCustody::with_keychain(custody_folder, Arc::new(key)),
     })
 }
 
@@ -130,10 +164,32 @@ fn remove_run_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Holds this run's one data key in memory. Everything it seals is cleared at the next start.
+/// Shared by restarts of the same preview. A fresh start removes it with the sealed databases.
 struct RunKeychain(Zeroizing<[u8; 32]>);
 
 impl RunKeychain {
+    fn load(path: &Path, uid: u32) -> PreviewResult<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                    .bits()
+                    .cast_signed(),
+            )
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o7777 != 0o600
+            || metadata.len() != 32
+        {
+            return Err("expected a private 32-byte preview run key".into());
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        file.read_exact(key.as_mut())?;
+        Ok(Self(key))
+    }
+
     fn generate() -> PreviewResult<Self> {
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(key.as_mut()).map_err(|_| "no randomness for the run's key")?;

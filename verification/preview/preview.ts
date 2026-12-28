@@ -1,3 +1,6 @@
+import { configPath, readSettings, saveSettings, withSettings } from "./preview-config.ts";
+import { restartMac } from "./preview-restart.ts";
+import { automaticWalk } from "./preview-tui-command.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -45,6 +48,7 @@ import {
   writeReport,
 } from "./preview-report.ts";
 import {
+  macNameSchema,
   walkReportSchema,
   type Checkouts,
   type PreviewRow,
@@ -68,6 +72,8 @@ import {
 
 const USAGE = `usage: node verification/preview/preview.ts COMMAND [options]
 
+  setup     [--config PATH] [up options] [--tui-scripts-dir DIR] [--no-reuse-built]
+  restart-mac --state-dir DIR [--mac mac-a|mac-b]
   up        --state-dir DIR --switchboard-dir PATH [--router-dir PATH] [--tui-dir PATH]
             [--mac-a-root DIR] [--mac-b-root DIR] [--reuse-built] [--allow-dirty] [--json]
   status    --state-dir DIR [--json]
@@ -81,6 +87,7 @@ const USAGE = `usage: node verification/preview/preview.ts COMMAND [options]
   init-root --root DIR [--router-dir PATH]
 
   --tui-bin-dir DIR  signed app programs with a manifest.json that names their commit
+  --config PATH  saved setup for up, run and init-central. --rebuild forces a fresh build
   --features LIST    ${featureNameSchema.options.join(",")}
 
 A preview is one Central, one website and two Macs on this computer's loopback, with test
@@ -89,6 +96,11 @@ accounts or none. It never touches the installed Router.`;
 const text = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
 const optionTypes = {
+  config: text,
+  mac: text,
+  "tui-scripts-dir": text,
+  "no-reuse-built": flag,
+  rebuild: flag,
   "state-dir": text,
   "router-dir": text,
   "switchboard-dir": text,
@@ -118,7 +130,10 @@ function readOptions(args: readonly string[]) {
   return parseArgs({ args: [...args], allowPositionals: true, options: optionTypes });
 }
 
-const defaultRouterDir = resolve(import.meta.dirname, "../..");
+const defaultRouterDir =
+  existsSync("Cargo.toml") && existsSync("verification/preview/preview.ts")
+    ? process.cwd()
+    : resolve(import.meta.dirname, "../..");
 function say(message: string): void {
   process.stderr.write(`${message}\n`);
 }
@@ -334,7 +349,18 @@ function walkTheApp(options: Options, state: ReadyState, evidence: string): Walk
   if (state.addresses.tui === undefined) return walkNotRun("no app configured");
   if (options["skip-tui-walk"] === true) return walkNotRun("--skip-tui-walk was given");
   const command = options["tui-walk-cmd"];
-  if (command === undefined) return walkNotRun("no walk was given with --tui-walk-cmd");
+  if (command === undefined) {
+    const saved =
+      options["tui-scripts-dir"] === undefined
+        ? readSettings(configPath(options.config))
+        : undefined;
+    return automaticWalk(
+      state,
+      evidence,
+      options["tui-scripts-dir"] ?? saved?.tuiScriptsDir,
+      options["tui-dir"] ?? saved?.tuiDir ?? state.checkouts.tui?.directory,
+    );
+  }
   const output = join(evidence, "app-walk.json");
   runWalkCommand(command, state.stateDirectory, output);
   return readJson(output, walkReportSchema);
@@ -451,13 +477,15 @@ async function runAll(options: Options): Promise<boolean> {
   const directory = options["state-dir"] ?? name;
   // Beside the state, which `down` removes.
   const evidence = requireFreshEvidence(options.evidence ?? `${name}-evidence`);
-  const state = await up(options, directory);
+  let state = await up(options, directory);
   printReady(state, false);
   let result: CheckResult;
   try {
     result = await check(options, state, evidence);
+    state = requireReady(loadState(state.stateDirectory));
   } catch (error) {
-    if (options["keep-up"] !== true) say(renderTeardown(await takeDown(state)));
+    if (options["keep-up"] !== true)
+      say(renderTeardown(await takeDown(loadState(state.stateDirectory))));
     throw error;
   }
   if (options["keep-up"] === true) return report(state, evidence, result);
@@ -465,13 +493,29 @@ async function runAll(options: Options): Promise<boolean> {
 }
 
 async function main(args: readonly string[]): Promise<boolean> {
-  const { values, positionals } = readOptions(args);
+  const { values: cli, positionals } = readOptions(args);
   const [command, ...rest] = positionals;
-  if (values.help === true || command === undefined || rest.length > 0) {
+  if (cli.help === true || command === undefined || rest.length > 0) {
     process.stdout.write(`${USAGE}\n`);
-    return values.help === true;
+    return cli.help === true;
   }
+  const values: Options = ["up", "run", "init-central"].includes(command)
+    ? withSettings(cli, readSettings(configPath(cli.config)))
+    : cli;
   switch (command) {
+    case "setup":
+      process.stdout.write(
+        `Saved ${saveSettings(values)}\nReady. Run from any checkout: node verification/preview/preview.ts run\n`,
+      );
+      return true;
+    case "restart-mac":
+      process.stdout.write(
+        (await restartMac(
+          requireReady(loadState(required(values["state-dir"], "state-dir"))),
+          macNameSchema.parse(values.mac ?? "mac-a"),
+        )) + "\n",
+      );
+      return true;
     case "up":
       printReady(
         await up(values, required(values["state-dir"], "state-dir")),
@@ -485,14 +529,15 @@ async function main(args: readonly string[]): Promise<boolean> {
       const evidence = requireFreshEvidence(required(values.evidence, "evidence"));
       if (dirname(evidence).startsWith(state.stateDirectory))
         throw new Error("--evidence must lie outside --state-dir, which `down` removes");
-      return report(state, evidence, await check(values, state, evidence));
+      const result = await check(values, state, evidence);
+      return report(requireReady(loadState(state.stateDirectory)), evidence, result);
     }
     case "down":
       return teardownSucceeded(await down(values));
     case "run":
       return runAll(values);
     case "init-central": {
-      const root = newCentralRoot(required(values.root, "root"));
+      const root = newCentralRoot(required(values.root ?? values["central-root"], "root"));
       const candidate = prepareCandidate(values, root);
       const controller = new AbortController();
       const stop = (): void => controller.abort();
