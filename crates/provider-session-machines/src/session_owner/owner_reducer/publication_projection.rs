@@ -183,7 +183,7 @@ impl OwnerTransition {
         Ok(())
     }
 
-    fn accepts_stream_setting(&self, kind: ProviderSettingKind) -> bool {
+    pub(super) fn accepts_stream_setting(&self, kind: ProviderSettingKind) -> bool {
         !self.setting_fenced(kind)
             && self.next.cell.settings.get(&kind).is_none_or(|setting| {
                 matches!(
@@ -356,6 +356,14 @@ impl OwnerTransition {
     }
 
     pub(super) fn observe_catalogue_values(&mut self, settings: &SessionSettings) -> OwnerResult {
+        self.observe_session_values(settings, |_| true)
+    }
+
+    pub(super) fn observe_session_values(
+        &mut self,
+        settings: &SessionSettings,
+        reported: impl Fn(ProviderSettingKind) -> bool,
+    ) -> OwnerResult {
         use crate::{
             ProviderSettingKind,
             session_cell_machine::SessionCellEvent,
@@ -367,7 +375,7 @@ impl OwnerTransition {
             (ProviderSettingKind::Model, settings.model.as_ref()),
             (ProviderSettingKind::Effort, settings.effort.as_ref()),
         ] {
-            if !self.accepts_stream_setting(kind) {
+            if !reported(kind) || !self.accepts_stream_setting(kind) {
                 continue;
             }
             if let Some(value) = value {

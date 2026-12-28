@@ -135,6 +135,8 @@ async fn settings_fixture(session_id: &str, setter: Setter<'_>) -> SettingsFixtu
     fixture
 }
 
+#[path = "provider_fast_evidence_test.rs"]
+mod fast_evidence;
 #[path = "provider_mode_persistence_test.rs"]
 mod mode_persistence;
 

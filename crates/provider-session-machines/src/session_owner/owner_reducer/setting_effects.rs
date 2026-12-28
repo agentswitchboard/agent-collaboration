@@ -408,7 +408,11 @@ impl OwnerTransition {
                     self.apply_setting(setting, SessionSettingEvent::Refused { application })?;
                 }
                 if let Some(catalogue) = catalogue {
-                    self.observe_catalogue_values(&catalogue.to_session_settings())?;
+                    // A refusal does not confirm the other fields copied from
+                    // the opening catalogue. Keep independent reports.
+                    self.observe_session_values(&catalogue.to_session_settings(), |kind| {
+                        catalogue.reported_at.contains_key(&kind)
+                    })?;
                     self.observe_fast_value(&catalogue)?;
                     if let Some(evidence) = self.next.ports.observed.get_mut(&setting.kind) {
                         evidence.cause = Some(ObservationCause::Refused);
@@ -502,23 +506,24 @@ impl OwnerTransition {
         catalogue: &ProviderSettingsCatalog,
     ) -> OwnerResult {
         let kind = ProviderSettingKind::Fast;
-        if self.setting_fenced(kind)
-            || self
-                .next
-                .cell
-                .settings
-                .get(&kind)
-                .is_some_and(crate::session_setting_machine::SessionSetting::outcome_unknown)
-        {
+        // A companion on another setter cannot replace a held observation.
+        // Independent numbered updates are handled by observe_live_catalogue.
+        if !self.accepts_stream_setting(kind) {
             return Ok(());
         }
         if let Some(value) = catalogue.setting_value(kind) {
-            self.cell_move(SessionCellEvent::Setting {
-                kind,
-                event: SessionSettingEvent::Observed {
-                    value: value.clone(),
-                },
-            })?;
+            // An unchanged companion copied from the opening snapshot is
+            // not an independent Fast observation for a later failed change.
+            let unchanged = self.next.ports.observed.get(&kind).is_some_and(|evidence|
+                matches!(&evidence.value, ObservedSetting::Confirmed(previous) if *previous == value));
+            if catalogue.reported_at.contains_key(&kind) || !unchanged {
+                self.cell_move(SessionCellEvent::Setting {
+                    kind,
+                    event: SessionSettingEvent::Observed {
+                        value: value.clone(),
+                    },
+                })?;
+            }
             self.next.ports.observed.insert(
                 kind,
                 SettingEvidence {

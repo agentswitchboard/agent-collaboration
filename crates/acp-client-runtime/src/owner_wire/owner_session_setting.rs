@@ -351,7 +351,7 @@ impl CorrelatedSetting {
                 let reported_refusal = fast_refusal || different_value;
                 let current = reported_refusal.then(|| observed.clone()).flatten();
                 let confirmed = if shape.kind == ProviderSettingKind::Fast {
-                    (catalogue_reported && fast_matches).then(|| SettingValueId(shape.sent.clone()))
+                    observed.filter(|_| catalogue_reported && fast_matches)
                 } else {
                     observed.filter(|value| {
                         value.0 == shape.sent
@@ -453,11 +453,9 @@ fn current_value(
     kind: ProviderSettingKind,
 ) -> Option<SettingValueId> {
     if kind == ProviderSettingKind::Fast {
-        return match catalog.fast_observed() {
-            FastObserved::Off => Some(SettingValueId("off".to_owned())),
-            FastObserved::On => Some(SettingValueId("on".to_owned())),
-            FastObserved::NoOption => None,
-        };
+        return catalog
+            .fast_setting_name()
+            .map(|name| SettingValueId(name.to_owned()));
     }
     if let Some(option) = catalog.config_option(kind) {
         Some(SettingValueId(match &option.current_value {

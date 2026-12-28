@@ -557,8 +557,12 @@ impl OwnerTransition {
             attempt: run.attempt,
         })?;
         self.next.restore = None;
+        // Opening values describe the session. Only a separate provider report
+        // during restore is an observation for the setting recovery machine.
+        let catalogue = self.restore_catalogue()?;
         for (kind, evidence) in self.next.ports.observed.clone() {
-            if let ObservedSetting::Confirmed(value) = evidence.value
+            if catalogue.reported_at.contains_key(&kind)
+                && let ObservedSetting::Confirmed(value) = evidence.value
                 && !self.next.cell.settings.contains_key(&kind)
             {
                 self.cell_move(SessionCellEvent::Setting {

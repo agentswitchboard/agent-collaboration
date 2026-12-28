@@ -176,18 +176,20 @@ impl ProviderSettingsCatalog {
             ProviderSettingKind::Mode => self.effective_settings().mode,
             ProviderSettingKind::Model => self.effective_settings().model,
             ProviderSettingKind::Effort => self.effective_settings().effort,
-            // Recovery needs the provider's select identifier. Only boolean
-            // options lack one and use the canonical on/off tokens.
-            ProviderSettingKind::Fast => {
-                self.config_option(kind)
-                    .map(|option| match &option.current_value {
-                        ProviderConfigValue::Select(value) => value.clone(),
-                        ProviderConfigValue::Boolean(false) => "off".into(),
-                        ProviderConfigValue::Boolean(true) => "on".into(),
-                    })
-            }
+            ProviderSettingKind::Fast => self.fast_setting_name().map(str::to_owned),
         }
         .map(crate::session_setting_machine::SettingValueId)
+    }
+
+    /// Owner evidence and holds use a speed. The catalogue and session
+    /// log retain the provider's selected identifier or boolean.
+    #[must_use]
+    pub fn fast_setting_name(&self) -> Option<&'static str> {
+        match self.fast_observed() {
+            FastObserved::Off => Some("off"),
+            FastObserved::On => Some("on"),
+            FastObserved::NoOption => None,
+        }
     }
 
     /// Snapshot the values currently reported by the agent for the ordered
