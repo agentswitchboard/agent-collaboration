@@ -33,6 +33,8 @@ use crate::{
 use claude_code_peer_messaging::ClaudeCodeSessionRegistry;
 use collaboration_protocol::EndpointRef;
 use futures_util::future::BoxFuture;
+#[cfg(test)]
+use lookup_by_central_id as credentials_lookup;
 use router_clock::{RuntimeClock, timeout};
 use std::{
     sync::{Arc, Weak},

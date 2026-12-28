@@ -368,25 +368,31 @@ async fn a_supervisor_without_the_session_lets_the_wake_reach_the_open_terminal(
     assert_eq!(writer.writes().len(), 1);
 }
 
+struct FallbackSink(
+    tokio::sync::mpsc::Sender<switchboard_message_custody::fallback_nudge::WaitingFallbackBatch>,
+);
+
+impl switchboard_message_custody::fallback_nudge::FallbackNudgePort for FallbackSink {
+    fn enqueue_waiting(
+        &self,
+        b: switchboard_message_custody::fallback_nudge::WaitingFallbackBatch,
+    ) {
+        self.0.try_send(b).unwrap();
+    }
+    fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {}
+    fn notify_approvals_observed(
+        &self,
+        _: &workspace_ids::SessionRef,
+        _: &[workspace_ids::ApprovalRequestId],
+    ) {
+    }
+}
+
 #[tokio::test]
 async fn rex_hint_requires_current_generation_and_three_nonowners() {
     use switchboard_message_custody::fallback_nudge::{
-        FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
+        WaitingFallbackBatch, WaitingFallbackPayload,
     };
-    struct Sink(tokio::sync::mpsc::Sender<WaitingFallbackBatch>);
-    impl FallbackNudgePort for Sink {
-        fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
-            self.0.try_send(batch).unwrap();
-        }
-        fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {
-        }
-        fn notify_approvals_observed(
-            &self,
-            _: &workspace_ids::SessionRef,
-            _: &[workspace_ids::ApprovalRequestId],
-        ) {
-        }
-    }
     for (generation, claude, expect_hint) in [
         (GENERATION, WakeTierOutcome::NotMine, true),
         (OTHER_MACHINE, WakeTierOutcome::NotMine, false),
@@ -402,7 +408,7 @@ async fn rex_hint_requires_current_generation_and_three_nonowners() {
                 claude_peer: tier(&log, "claude", claude),
             },
         )
-        .with_fallback(Some(Arc::new(Sink(send))));
+        .with_fallback(Some(Arc::new(FallbackSink(send))));
         let request = wake_request(MessageDelivery::Auto, true);
         let expected = WaitingFallbackBatch {
             target: request.target.clone(),
@@ -420,28 +426,11 @@ async fn rex_hint_requires_current_generation_and_three_nonowners() {
 
 #[tokio::test]
 async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unreadable_claude() {
-    use switchboard_credentials_store::StoredCredentialHarness;
-    use switchboard_message_custody::fallback_nudge::{
-        FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
-    };
-
-    struct Sink(tokio::sync::mpsc::Sender<WaitingFallbackBatch>);
-    impl FallbackNudgePort for Sink {
-        fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
-            self.0.try_send(batch).unwrap();
-        }
-        fn notify_inbox_read(&self, _: &workspace_ids::SessionRef, _: &[workspace_ids::MessageId]) {
-        }
-        fn notify_approvals_observed(
-            &self,
-            _: &workspace_ids::SessionRef,
-            _: &[workspace_ids::ApprovalRequestId],
-        ) {
-        }
-    }
-
     use crate::saved_session_program::SavedProgramLookupError as E;
-    use StoredCredentialHarness as H;
+    use switchboard_credentials_store::StoredCredentialHarness as H;
+    use switchboard_message_custody::fallback_nudge::{
+        WaitingFallbackBatch, WaitingFallbackPayload,
+    };
 
     let unreadable_claude = PeerRegistry::unreadable_live();
     let writer = RecordingPeerWriter::written();
@@ -468,7 +457,7 @@ async fn saved_program_routes_wake_only_to_its_own_awake_harness_and_skips_unrea
             let answer = program;
             Box::pin(std::future::ready(answer))
         }))
-        .with_fallback(Some(Arc::new(Sink(send))));
+        .with_fallback(Some(Arc::new(FallbackSink(send))));
 
         let request = wake_request(MessageDelivery::Auto, true);
         let expected_batch = WaitingFallbackBatch {
@@ -578,7 +567,7 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_
     .with_saved_program(lookup_mode(mode.clone()));
 
     let base = captured.0.lock().unwrap().len();
-    for _ in 0..2 {
+    for expected_writes in [1usize, 2] {
         assert_eq!(
             claude_port
                 .deliver_wake(wake_request(MessageDelivery::Auto, true))
@@ -587,18 +576,9 @@ async fn unreadable_saved_program_falls_back_to_codex_then_claude_for_wakes_and_
                 accepted_at: manual_clock().utc_now()
             })
         );
+        assert_eq!(writer.writes().len(), expected_writes);
     }
-    assert_eq!(writer.writes().len(), 2);
-    mode.store(0, Ordering::Release);
-    for _ in 0..2 {
-        assert!(
-            claude_port
-                .deliver_wake(wake_request(MessageDelivery::Auto, true))
-                .await
-                .is_ok()
-        );
-    }
-    for next_mode in [2u8, 0, 2, 0] {
+    for next_mode in [0u8, 0, 2, 0, 2, 0] {
         mode.store(next_mode, Ordering::Release);
         assert!(
             claude_port
