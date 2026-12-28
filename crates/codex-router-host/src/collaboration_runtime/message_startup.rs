@@ -254,10 +254,14 @@ pub(super) async fn start_message_services(
         &router_root,
         enrolled_machine.as_ref(),
         Arc::downgrade(&interactive_sessions),
+        &credentials_store,
+        claude_sessions_for_push.clone(),
         clock.clone(),
         inventories.shutdown.clone(),
     )?;
-    let fallback = rex_binding.as_ref().map(|binding| binding.fallback.clone());
+    let fallback = rex_binding
+        .as_ref()
+        .and_then(|binding| binding.fallback.clone());
     if inventories.provider_supervisor.is_some() || inventories.codex_create_adapter.is_some() {
         use codex_acp_adapter::UnmaterializedBindingStore as _;
         let harness = remote_harness_composition::HostRemoteHarness {
@@ -310,6 +314,11 @@ pub(super) async fn start_message_services(
         ))),
         fallback: fallback.clone(),
         provider_supervisor: inventories.provider_supervisor.clone(),
+        provider_store: provider_store_for_warm.as_ref().map(Arc::downgrade),
+        ownership: inventories
+            .provider_delivery
+            .as_ref()
+            .map(|route| route.ownership_check()),
         routes: inventories.host_text_routes,
         claude_sessions: claude_sessions_for_push,
         machine_label: inventories.machine_label,

@@ -8,7 +8,7 @@ use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
-    CapabilityReport, SessionEvent, SessionItem, SessionSettings, SkillView, TypedItemFact,
+    CapabilityReport, ProviderOffers, SessionEvent, SessionItem, SessionSettings, TypedItemFact,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,6 +44,8 @@ pub enum OwnerEvent {
     ConnectionAttached,
     ConnectionLost,
     RunLost(SessionGeneration),
+    /// Central has permanently ended the session for this local run.
+    SessionSettled(SessionGeneration),
     Create(CreateProgress),
     Wire(SessionWireResult),
     Dispatch(DispatchResult),
@@ -88,7 +90,7 @@ pub enum OwnerEvent {
     },
     SkillView {
         run: SessionGeneration,
-        view: SkillView,
+        view: ProviderOffers,
     },
     ObservedActivity {
         run: SessionGeneration,
@@ -261,18 +263,51 @@ impl RevokeReason {
     #[must_use]
     pub fn display_detail(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::EarlierOutcomeUnknown { operation } => format!("an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {operation}").into(),
-            Self::EarlierSendInFlight { operation } => earlier_send_in_flight_answer(operation).into(),
+            Self::EarlierOutcomeUnknown { operation } => {
+                earlier_outcome_unknown_answer(operation).into()
+            }
+            Self::EarlierSendInFlight { operation } => {
+                earlier_send_in_flight_answer(operation).into()
+            }
             Self::RecordingBehind(reason) => format!(
                 "{} because {}. The session will accept prompts again when recording catches up.",
-                self.human_phrase(), reason.cause()
-            ).into(),
-            Self::RestoreDidNotActivate | Self::NotLoaded | Self::QueueCancelled | Self::QueueClosed | Self::QueueConnectionLost | Self::DeliveryEvidenceUnavailable | Self::SkillSelectionChanged | Self::SettingsUnresolved | Self::RunReplaced | Self::NamedSteerRunReplaced | Self::Cancelled | Self::Closed | Self::EnqueueExpired | Self::ConnectionLost | Self::TurnEnded | Self::NamedSteerTurnChanged { .. } | Self::NoActiveTurn | Self::ProviderSteerRefused | Self::ProviderSteerNeedsPrompt | Self::ProviderWaitsForAnswer => self.human_phrase().into(),
+                self.human_phrase(),
+                reason.cause()
+            )
+            .into(),
+            Self::RestoreDidNotActivate
+            | Self::NotLoaded
+            | Self::QueueCancelled
+            | Self::QueueClosed
+            | Self::QueueConnectionLost
+            | Self::DeliveryEvidenceUnavailable
+            | Self::SkillSelectionChanged
+            | Self::SettingsUnresolved
+            | Self::RunReplaced
+            | Self::NamedSteerRunReplaced
+            | Self::Cancelled
+            | Self::Closed
+            | Self::EnqueueExpired
+            | Self::ConnectionLost
+            | Self::TurnEnded
+            | Self::NamedSteerTurnChanged { .. }
+            | Self::NoActiveTurn
+            | Self::ProviderSteerRefused
+            | Self::ProviderSteerNeedsPrompt
+            | Self::ProviderWaitsForAnswer => self.human_phrase().into(),
         }
     }
 }
 
 const EARLIER_SEND_IN_FLIGHT: &str = "an earlier send is still in flight";
+
+/// Shared by admission and dispatch when nobody there knows what the earlier work was. Only
+/// its record says what can settle it.
+pub fn earlier_outcome_unknown_answer(operation: impl std::fmt::Display) -> String {
+    format!(
+        "an earlier operation's outcome is unknown; `agent-collaboration conversation operation show --operation-id {operation}` says what it was; if it was a prompt, check the session, then run operation reconcile for {operation}"
+    )
+}
 
 /// Shared by admission and dispatch when an earlier operation holds the way.
 pub fn earlier_send_in_flight_answer(operations: impl std::fmt::Display) -> String {

@@ -25,6 +25,9 @@ const READ_ONLY: &[&str] = &[
     "session_read_search",
     "session_read_waiting_approvals",
     "session_read_load_query",
+    "session_capabilities",
+    "session_files_find",
+    "session_start_options",
     "session_command_body_range",
     "message_address",
     "message_inbox",
@@ -66,7 +69,6 @@ const ONLY_ADDS_INSIDE: &[&str] = &[
     "dependency_add",
     "reference_add",
     "reference_link_add",
-    "session_command_stage_begin",
     "session_command_stage_append",
 ];
 
@@ -75,6 +77,7 @@ const ONLY_ADDS_REACHING_AN_AGENT: &[&str] = &[
     "conversation_load",
     "conversation_resume",
     "session_read_load",
+    "session_command_stage_begin",
     "events_observe",
 ];
 
@@ -126,6 +129,7 @@ const DESTRUCTIVE_AND_OPEN_WORLD: &[&str] = &[
     "session_command_submit",
     "session_command_stage_finalize",
     "message_send",
+    "session_settings_change",
     "conversation_settings_set",
     "conversation_settings_accept",
     "conversation_cancel",
@@ -207,7 +211,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 115);
+    assert_eq!(served.len(), 119);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

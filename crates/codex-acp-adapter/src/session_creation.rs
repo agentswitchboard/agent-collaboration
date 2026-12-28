@@ -140,7 +140,15 @@ pub struct SessionSetupInputs {
 impl AcpSessionBinding {
     pub async fn create(
         catalog: &mut AcpSchemaCatalog,
+        inputs: SessionSetupInputs,
+    ) -> Result<Self, SessionSetupError> {
+        Self::create_with_server_settings(catalog, inputs, &serde_json::Map::new()).await
+    }
+
+    pub(crate) async fn create_with_server_settings(
+        catalog: &mut AcpSchemaCatalog,
         mut inputs: SessionSetupInputs,
+        server_settings: &serde_json::Map<String, Value>,
     ) -> Result<Self, SessionSetupError> {
         if !catalog
             .validate("NewSessionRequest", &inputs.params)
@@ -224,7 +232,7 @@ impl AcpSessionBinding {
         // Actions outside the sandbox come to the Router as approvals (R6);
         // Codex's automatic reviewer would refuse them with no question asked.
         fields.insert("approvalsReviewer".into(), json!("user"));
-        if let Some(config) = configuration.native_overrides() {
+        if let Some(config) = configuration.native_overrides(server_settings) {
             let target = fields
                 .get_mut("config")
                 .and_then(Value::as_object_mut)

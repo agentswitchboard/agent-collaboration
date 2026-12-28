@@ -27,7 +27,7 @@ class ReleaseBarrier {
     this.#wakeOn(folder, doorbell !== undefined);
   }
 
-  #wakeOn(path: string, hasDoorbell = false): void {
+  #wakeOn(path: string, redundantFolder = false): void {
     const watcher = watch(path);
     // The fixture's stdin keeps it alive; a watch alone never does.
     watcher.unref();
@@ -35,9 +35,12 @@ class ReleaseBarrier {
       for (const check of this.#waiters) check();
     });
     watcher.on("error", (error: NodeJS.ErrnoException): void => {
-      // Sandboxed macOS can reject the secondary FSEvents stream after
-      // startup. The file watch still wakes every release_fixture write.
-      if (hasDoorbell && process.platform === "darwin" && error.code === "EMFILE") return;
+      // Sandboxed Darwin can refuse FSEvents even with descriptor capacity.
+      // Only the redundant folder watch can retire. The file watcher must work.
+      if (redundantFolder && process.platform === "darwin" && error.code === "EMFILE") {
+        watcher.close();
+        return;
+      }
       throw error;
     });
   }

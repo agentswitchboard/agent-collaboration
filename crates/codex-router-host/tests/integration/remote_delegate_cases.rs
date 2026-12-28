@@ -79,6 +79,40 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         "returned SessionRef must use Mac B's ServiceId, not MachineId: {body}"
     );
 
+    // This fixture runs Claude on Mac B. Both other supported programs must be named.
+    for (operation, endpoint, mode, answer) in [
+        (
+            "019a0000-0000-7000-8000-000000002007",
+            "cursor-local",
+            "agent",
+            "Cursor is not ready on that Mac",
+        ),
+        (
+            "019a0000-0000-7000-8000-000000002008",
+            "codex-local",
+            "auto",
+            "Codex is not ready on that Mac",
+        ),
+    ] {
+        let mut call = remote_create_call(operation, mode, None);
+        call["params"]["arguments"]["endpoint"]["endpointId"] = json!(endpoint);
+        if endpoint == "codex-local" {
+            call["params"]["arguments"]["model"] = json!("gpt-5.6-sol");
+            call["params"]["arguments"]["effort"] = json!("medium");
+        }
+        let (_, refused) = post_mcp_http(stack.mac_a.mcp_addr, Some(&parent_bearer), &call).await;
+        assert!(refused.contains(answer), "{endpoint}: {refused}");
+    }
+    let mac_b_service_id = String::from(stack.mac_b.endpoint.service_id.clone());
+    assert!(
+        body.contains(&mac_b_service_id),
+        "expected Mac B authoritative serviceId in created target: {body}"
+    );
+    assert!(
+        !body.contains(stack.mac_b.machine_id.as_str()),
+        "returned SessionRef must use Mac B's ServiceId, not MachineId: {body}"
+    );
+
     // Verify Central DB recorded actor_delegates linking Delegate on Mac B -> Parent on Mac A.
     let runtime = stack
         .central

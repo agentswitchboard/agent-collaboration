@@ -108,6 +108,7 @@ impl CollaborationMcpServer {
         if let Err(refused) = super::caller_auth::enforce_session_control_caller(
             self.trust.is_owner_socket(),
             &caller,
+            self.mcp_token_authenticator.as_deref(),
             &request.requested_by,
             &request.operation_id,
         ) {
@@ -157,6 +158,7 @@ impl CollaborationMcpServer {
         if let Err(refused) = super::caller_auth::enforce_session_control_caller(
             self.trust.is_owner_socket(),
             &caller,
+            self.mcp_token_authenticator.as_deref(),
             &request.requested_by,
             &request.operation_id,
         ) {

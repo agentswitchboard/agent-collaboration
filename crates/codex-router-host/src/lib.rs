@@ -21,10 +21,17 @@ pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
 mod claude_peer_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use claude_peer_notice_delivery::{ClaudePeerMessageWriter, PeerWriteFuture};
 mod claude_provider_launch_environment;
 mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
 mod composite_approval_notice_delivery;
+#[cfg(any(test, feature = "test-support"))]
+pub use composite_approval_notice_delivery::{
+    CompositeApprovalNoticeTestConfig, attach_single_antigravity_profile_for_test,
+    composite_approval_notice_delivery_port_for_test,
+};
 mod composite_notice_delivery;
 mod composite_wake_delivery;
 #[cfg(test)]
@@ -62,6 +69,7 @@ mod queued_prompt_submission;
 pub use switchboard_harness_controller::session_close_evidence;
 mod session_authority_adapters;
 mod session_command_adapter;
+mod session_file_search;
 mod session_mcp_token_adapter;
 use switchboard_harness_controller::session_mcp_token_port;
 pub use switchboard_harness_controller::session_owner_calls;
@@ -151,6 +159,7 @@ pub use router_settings::{
     load_or_create_provider_settings, read_provider_settings, read_router_settings_section_json,
     router_settings_path,
 };
+mod codex_thread_loading;
 mod provider_mcp_servers;
 mod provider_startup_composition;
 pub use provider_session_machines::ProviderSessionActivity;
@@ -239,6 +248,7 @@ pub use operator_messages::decode_operator_frame;
 pub use operator_messages::decode_operator_request;
 pub use operator_messages::encode_operator_frame;
 pub use operator_messages::encode_operator_request;
+pub use operator_messages::{RexChatReport, RexPaneReport, RexPanesReport, RexTryReport};
 pub use owned_router::ROUTER_SHUTDOWN_TIMEOUT;
 pub use owned_router::RouterChild;
 pub use owned_router::RouterOwnership;

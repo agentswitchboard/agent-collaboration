@@ -3,7 +3,8 @@ use collaboration_protocol::SessionRef;
 use futures_util::future::BoxFuture;
 use switchboard_harness_controller::session_authority::ApprovalRunKey;
 use switchboard_harness_controller::session_authority::{
-    RegistrationFailure, ReservationHandle, SessionApprovalHookPort, SessionRegistrationPort,
+    RegistrationDisposition, RegistrationFailure, ReservationHandle, SessionApprovalHookPort,
+    SessionRegistrationPort,
 };
 use switchboard_session_registration as registration;
 use tokio_util::sync::CancellationToken;
@@ -24,8 +25,27 @@ impl SessionApprovalHookPort for ApprovalHooks {
     }
 }
 
-fn project_failure(failure: registration::RegistrationFailure) -> RegistrationFailure {
+pub(crate) fn project_failure(
+    failure: registration::RegistrationFailure,
+    stopping: bool,
+) -> RegistrationFailure {
+    use registration::RegistrationFailure as Failure;
+    let disposition = match &failure {
+        _ if stopping => RegistrationDisposition::Stopping,
+        Failure::Refused(_) | Failure::AddressEnded | Failure::AlreadyRegistered => {
+            RegistrationDisposition::CentralRefused
+        }
+        Failure::Authority
+        | Failure::LinkChanged
+        | Failure::WorkspaceRequired
+        | Failure::Selection(_)
+        | Failure::UnsupportedProgram
+        | Failure::Store
+        | Failure::KeyUnavailable
+        | Failure::PossiblySent => RegistrationDisposition::NotKept,
+    };
     RegistrationFailure {
+        disposition,
         kind: failure.failure_kind(),
         diagnostic: failure.diagnostic(),
         message: failure.message(),
@@ -34,10 +54,12 @@ fn project_failure(failure: registration::RegistrationFailure) -> RegistrationFa
 pub(crate) struct LaunchRegistration(pub(crate) registration::ProviderLaunchRegistration);
 impl SessionRegistrationPort for LaunchRegistration {
     fn validate_launch_link(&self) -> Result<(), RegistrationFailure> {
-        self.0.validate_launch_link().map_err(project_failure)
+        self.0
+            .validate_launch_link()
+            .map_err(|failure| project_failure(failure, false))
     }
     fn unsupported_program(&self) -> RegistrationFailure {
-        project_failure(registration::RegistrationFailure::UnsupportedProgram)
+        project_failure(registration::RegistrationFailure::UnsupportedProgram, false)
     }
     fn register_opening(
         self: Box<Self>,
@@ -48,7 +70,7 @@ impl SessionRegistrationPort for LaunchRegistration {
             self.0
                 .register_opening(target, stopped)
                 .await
-                .map_err(project_failure)
+                .map_err(|failure| project_failure(failure, stopped.is_cancelled()))
         })
     }
 }
@@ -67,3 +89,7 @@ impl ReservationHandle for PoolReservation {
         self.0.commit_to_live_session();
     }
 }
+
+#[cfg(test)]
+#[path = "session_authority_adapters_test.rs"]
+mod tests;

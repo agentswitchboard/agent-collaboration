@@ -279,8 +279,14 @@ fn aggregate_presence(presences: &[RoutePresence]) -> TargetPresence {
     let mut unreachable_reasons = presences
         .iter()
         .filter_map(|presence| match presence {
-            RoutePresence::Unreachable { reason } => Some(reason.as_str()),
-            _ => None,
+            RoutePresence::Unreachable { reason } | RoutePresence::NotFound { reason } => {
+                Some(reason.as_str())
+            }
+            RoutePresence::NotMine
+            | RoutePresence::Running
+            | RoutePresence::Wakeable
+            | RoutePresence::NotRunning
+            | RoutePresence::LiveElsewhere { .. } => None,
         })
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -288,7 +294,12 @@ fn aggregate_presence(presences: &[RoutePresence]) -> TargetPresence {
         let mut reasons = vec!["live elsewhere".to_owned()];
         for detail in presences.iter().filter_map(|presence| match presence {
             RoutePresence::LiveElsewhere { detail } => detail.as_deref(),
-            _ => None,
+            RoutePresence::NotMine
+            | RoutePresence::NotFound { .. }
+            | RoutePresence::Running
+            | RoutePresence::Wakeable
+            | RoutePresence::NotRunning
+            | RoutePresence::Unreachable { .. } => None,
         }) {
             reasons.push(detail.to_owned());
         }

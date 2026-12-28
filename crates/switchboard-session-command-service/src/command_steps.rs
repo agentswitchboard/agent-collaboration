@@ -34,11 +34,17 @@ pub enum CommandStep {
     ForkAnswered,
     /// Central registered the forked session.
     ForkRegistered,
+    /// Read the parent log to resolve an unconfirmed fork save.
+    ForkReceiptChecked,
 }
 
 /// Told each step as the owner reaches it.
 pub trait CommandStepProbe: Send + Sync {
     fn reached(&self, step: CommandStep);
+
+    /// Observe the stage allocation after each successful append in storage tests.
+    #[cfg(feature = "test-support")]
+    fn stage_buffer(&self, _address: usize, _len: usize, _capacity: usize) {}
 }
 
 /// The production probe: does nothing.

@@ -8,8 +8,11 @@
 
 #[path = "peer.rs"]
 mod peer;
-pub(crate) use peer::{EnrolledFixtureKey, claude_binding, peer_launch};
-pub(super) use peer::{captured_token_for, captured_tokens_for, post_mcp_http};
+pub(crate) use peer::{EnrolledFixtureKey, claude_binding, peer_launch, provider_binding};
+pub(super) use peer::{
+    captured_token_for, captured_tokens_for, clear_claude_peers, post_mcp_http,
+    seed_unreadable_claude_peer, seed_writable_claude_peer,
+};
 #[path = "fixture_approvals.rs"]
 mod approvals;
 #[path = "fixture_controls.rs"]
@@ -18,7 +21,8 @@ mod controls;
 mod link_kinds;
 #[path = "ws_wire_tap.rs"]
 mod wire_tap;
-use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap};
+pub(super) use approvals::RecordingClaudePeerWriter;
+use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap, SwitchableOwnership};
 use link_kinds::LinkKinds;
 pub(super) use wire_tap::WireLog;
 pub(crate) use wire_tap::{RegistrationHold, WireTap};
@@ -80,6 +84,7 @@ pub(super) const MAC_B_OWNER_HUMAN_ID: &str = "mac-b-real-owner";
 pub(super) struct MacNode {
     pub(super) machine_id: MachineId,
     pub(super) endpoint: EndpointRef,
+    pub(super) enrolled: EnrolledFixtureMac,
     pub(super) mac: RunningFixtureMac,
     pub(super) supervisor: Arc<ExternalProviderSupervisor>,
     pub(super) store: Arc<Mutex<ProviderOperationStore>>,
@@ -110,6 +115,11 @@ pub(super) struct MacNode {
     /// The same notice port the link delivers to, so a case can offer it a notice again.
     pub(super) notice_port:
         Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>,
+    /// Case-controlled live-ownership check and real Claude peer registry folder + recording
+    /// writer wired through the one shared composite assembly.
+    pub(super) ownership: Arc<SwitchableOwnership>,
+    pub(super) peer_registry_dir: std::path::PathBuf,
+    pub(super) claude_writer: Arc<RecordingClaudePeerWriter>,
     /// Every session-proof lookup the approval unit made.
     pub(super) proof_lookups: Arc<CountedProofs>,
     /// The tap this Mac dials Central through: every frame of its one shared link.
@@ -125,6 +135,7 @@ struct MacStartOptions<'a> {
     service_folder: &'a str,
     admission_push: Option<Arc<SessionAdmissionPushWake>>,
     drop_vocabulary_header: bool,
+    all_providers: bool,
 }
 
 #[path = "operator_session_fixture.rs"]
@@ -143,6 +154,7 @@ impl MacNode {
             service_folder,
             admission_push,
             drop_vocabulary_header,
+            all_providers,
         } = options;
         let enrolled = EnrolledFixtureMac::enroll(
             central.root_path(),
@@ -198,22 +210,49 @@ impl MacNode {
         let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mcp_addr = tcp_listener.local_addr().unwrap();
         let mcp_session_url = format!("http://{mcp_addr}/mcp/session");
-        let runtime = ExternalProviderRuntime::initialize_with_mcp_http(
-            peer_launch(&capture_path, &prompt_tap_path),
-            ProviderModelPicker::Standard,
-            vec![McpHttpServer::new("router-session", mcp_session_url)],
-            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
-                acp_provider_adapters::ClaudeSkillSource::Annotated,
-            )),
-            clock.clone(),
-        )
-        .await
-        .unwrap();
+        let mut provider_bindings = Vec::new();
+        let mut endpoint_descriptions = Vec::new();
+        let mut registered_endpoints = Vec::new();
+        let providers: &[collaboration_protocol::ProviderKind] = if all_providers {
+            &collaboration_protocol::ProviderKind::ALL
+        } else {
+            &[collaboration_protocol::ProviderKind::ClaudeCode]
+        };
+        for &provider in providers {
+            let p_binding = provider_binding(service_uuid, epoch_uuid, provider);
+            let p_runtime = ExternalProviderRuntime::initialize_with_mcp_http(
+                peer_launch(&capture_path, &prompt_tap_path),
+                ProviderModelPicker::Standard,
+                vec![McpHttpServer::new(
+                    "router-session",
+                    mcp_session_url.clone(),
+                )],
+                Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+                    acp_provider_adapters::ClaudeSkillSource::Annotated,
+                )),
+                clock.clone(),
+            )
+            .await
+            .unwrap();
+            registered_endpoints.push(p_binding.endpoint.clone());
+            endpoint_descriptions.push(endpoint_description(&p_binding));
+            let mut ext_binding = p_runtime.into_binding(p_binding);
+            if provider == collaboration_protocol::ProviderKind::Antigravity {
+                codex_router_host::attach_single_antigravity_profile_for_test(
+                    &mut ext_binding,
+                    root.path(),
+                    clock.clone(),
+                )
+                .await
+                .unwrap();
+            }
+            provider_bindings.push(ext_binding);
+        }
 
         let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
         let supervisor = Arc::new(
             ExternalProviderSupervisor::new_with_mcp_tokens_for_test(
-                vec![runtime.into_binding(binding.clone())],
+                provider_bindings,
                 store.clone(),
                 hub,
                 clock.clone(),
@@ -234,14 +273,31 @@ impl MacNode {
         let (kinds, executors) =
             LinkKinds::compose(supervisor.remote_create_executor(), clock.clone());
         let approval_link = kinds.approval_link.clone();
-        // As the Host composes it: the notice port reads `credentials.sqlite` once it opens.
+        // As the Host composes it: the real composite notice port reads `credentials.sqlite`
+        // once opened, checks awake tiers first, and wakes sleeping managed sessions over a
+        // `Weak` provider store.
         let notice_credentials = Arc::new(std::sync::OnceLock::new());
         let notice_pauses = NoticePauses::open();
+        let ownership = SwitchableOwnership::not_live();
+        let peer_registry_dir = root.path().join("claude-peers");
+        std::fs::create_dir_all(&peer_registry_dir).unwrap();
+        let claude_writer = RecordingClaudePeerWriter::new();
         let (notice_port, notice_hold) = approvals::held_notice_port(
-            supervisor.approval_notice_delivery_port_with_pauses_for_test(
-                notice_credentials.clone(),
-                notice_pauses.clone(),
-            ),
+            codex_router_host::composite_approval_notice_delivery_port_for_test(
+                codex_router_host::CompositeApprovalNoticeTestConfig {
+                    machine: machine_id.clone(),
+                    credentials: notice_credentials.clone(),
+                    supervisor: supervisor.clone(),
+                    store: Arc::downgrade(&store),
+                    ownership: ownership.clone(),
+                    pauses: Some(notice_pauses.clone()),
+                    codex: None,
+                    claude_registry_dir: peer_registry_dir.clone(),
+                    claude_writer: Some(claude_writer.clone()),
+                    fallback: None,
+                },
+            )
+            .unwrap(),
         );
         let notice_port_for_cases = Arc::clone(&notice_port);
         let mac = enrolled
@@ -284,7 +340,7 @@ impl MacNode {
             &mac,
             &supervisor,
             machine_id.clone(),
-            endpoint.clone(),
+            registered_endpoints,
             store.clone(),
             clock.clone(),
         );
@@ -347,7 +403,7 @@ impl MacNode {
             .unwrap()
             .with_clock(clock.clone())
             .with_provider_conversation_backend(supervisor.clone())
-            .with_endpoints(vec![endpoint_description(&binding)])
+            .with_endpoints(endpoint_descriptions.clone())
             .unwrap()
             .build()
             .with_approvals(approvals.clone()),
@@ -364,7 +420,7 @@ impl MacNode {
         .unwrap()
         .with_clock(clock.clone())
         .with_provider_conversation_backend(supervisor.clone())
-        .with_endpoints(vec![endpoint_description(&binding)])
+        .with_endpoints(endpoint_descriptions)
         .unwrap()
         .build()
         .with_approvals(approvals);
@@ -397,6 +453,7 @@ impl MacNode {
         Self {
             machine_id,
             endpoint,
+            enrolled,
             mac,
             supervisor,
             store,
@@ -417,6 +474,9 @@ impl MacNode {
             notice_hold,
             notice_pauses,
             notice_port: notice_port_for_cases,
+            ownership,
+            peer_registry_dir,
+            claude_writer,
             proof_lookups,
             wire,
             kinds,
@@ -430,6 +490,31 @@ impl MacNode {
     /// case to release it.
     pub(super) fn prompt_tap(&self) -> PromptTap {
         PromptTap::listen(&self.prompt_tap_path)
+    }
+
+    /// The real composite notice port over this Mac's supervisor, store, and credentials,
+    /// without the fixture's `NoticeHold`.
+    pub(super) fn composite_notice_port_without_hold(
+        &self,
+    ) -> Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>
+    {
+        let credentials = Arc::new(std::sync::OnceLock::new());
+        let _installed = credentials.set(Arc::clone(&self.credentials));
+        codex_router_host::composite_approval_notice_delivery_port_for_test(
+            codex_router_host::CompositeApprovalNoticeTestConfig {
+                machine: self.machine_id.clone(),
+                credentials,
+                supervisor: Arc::clone(&self.supervisor),
+                store: Arc::downgrade(&self.store),
+                ownership: self.ownership.clone(),
+                pauses: None,
+                codex: None,
+                claude_registry_dir: self.peer_registry_dir.clone(),
+                claude_writer: Some(self.claude_writer.clone()),
+                fallback: None,
+            },
+        )
+        .unwrap()
     }
 
     async fn close(self) {
@@ -450,112 +535,10 @@ pub(super) struct TwoMacRemoteCreateStack {
     pub(super) workspace_a: WorkspaceId,
 }
 
+#[path = "two_mac_startup.rs"]
+mod two_mac_startup;
+
 impl TwoMacRemoteCreateStack {
-    pub(super) async fn start() -> Self {
-        // The in-process client receives its bearer directly. Keep the real
-        // control socket below SUN_LEN even with a long temporary root.
-        Self::start_with_options("api", None, false).await
-    }
-
-    pub(super) async fn start_without_mac_vocabulary_header() -> Self {
-        Self::start_with_options("api", None, true).await
-    }
-
-    pub(super) async fn start_for_cli() -> Self {
-        // The compiled client discovers tokens only beside this exact directory.
-        Self::start_with_options("agent-communication", None, false).await
-    }
-
-    pub(super) async fn start_with_admission_push(wake: Arc<SessionAdmissionPushWake>) -> Self {
-        Self::start_with_options("api", Some(wake), false).await
-    }
-
-    async fn start_with_options(
-        service_folder: &str,
-        admission_push: Option<Arc<SessionAdmissionPushWake>>,
-        drop_mac_a_vocabulary_header: bool,
-    ) -> Self {
-        let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
-        let central = start_session_link_fixture(clock.clone()).await.unwrap();
-        let runtime = central
-            .host
-            .central(&central.organization_id)
-            .await
-            .unwrap();
-        for floor in [
-            json!({"kind":"organization", "organizationId":ORGANIZATION, "revision":3,
-                "state":"active", "permissionPolicyDigest":POLICY}),
-            json!({"kind":"person", "organizationId":ORGANIZATION, "personId":OWNER,
-                "subjectId":OWNER_SUBJECT, "revision":4, "state":"active"}),
-        ] {
-            runtime
-                .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
-                .await
-                .unwrap();
-        }
-        // The Owner creates sessions only in a workspace they joined (DEL-04).
-        runtime
-            .runtime()
-            .statement_host()
-            .run_batch(session_workspace_member_batch(OWNER))
-            .await
-            .unwrap();
-        let fixture_owner = FixturePerson {
-            organization: ORGANIZATION,
-            person: OWNER,
-            subject: OWNER_SUBJECT,
-            policy: POLICY,
-            session: SESSION,
-        };
-        let signin =
-            ApprovalSignIn::start(clock.clone(), central.origin(), fixture_owner, |now, _| {
-                // Owner CreateSession requires the Owner-only `workspace:joinAny` (DEL-04).
-                let mut person = Person::witnessing_owner(ORGANIZATION, now).unwrap();
-                person.second_factor_at = Some(now - 30);
-                client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
-            })
-            .await;
-        let mac_a = MacNode::start(
-            &central,
-            clock.clone(),
-            "remote-create-mac-a",
-            "019f0000-0000-7000-8000-00000000ca01",
-            "019c0000-0000-7000-8000-00000000a101",
-            "019c0000-0000-7000-8000-00000000e001",
-            MacStartOptions {
-                service_folder,
-                admission_push,
-                drop_vocabulary_header: drop_mac_a_vocabulary_header,
-            },
-        )
-        .await;
-        let mac_b = MacNode::start(
-            &central,
-            clock.clone(),
-            "remote-create-mac-b",
-            "019f0000-0000-7000-8000-00000000cb01",
-            "019c0000-0000-7000-8000-00000000b202",
-            "019c0000-0000-7000-8000-00000000e002",
-            MacStartOptions {
-                service_folder,
-                admission_push: None,
-                drop_vocabulary_header: false,
-            },
-        )
-        .await;
-        mac_b.supervisor.set_owner_human_id_for_test(
-            message_board::HumanId::try_from(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap(),
-        );
-        Self {
-            clock,
-            central,
-            signin,
-            mac_a,
-            mac_b,
-            workspace_a: SESSION_WORKSPACE.parse().unwrap(),
-        }
-    }
-
     pub(super) async fn owner_create(
         &self,
         request: CreateRemoteSessionRequest,

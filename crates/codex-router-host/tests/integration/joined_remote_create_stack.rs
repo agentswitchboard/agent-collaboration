@@ -46,6 +46,8 @@ mod parent_approval_support;
 mod parent_approval_v13_proof_cases;
 #[path = "joined_remote_create_stack/parent_notice_cases.rs"]
 mod parent_notice_cases;
+#[path = "joined_remote_create_stack/parent_notice_codex_tier_cases.rs"]
+mod parent_notice_codex_tier_cases;
 #[path = "joined_remote_create_stack/parent_notice_drain_cases.rs"]
 mod parent_notice_drain_cases;
 #[path = "joined_remote_create_stack/parent_notice_drain_retry_cases.rs"]
@@ -56,6 +58,10 @@ mod parent_notice_link_case;
 mod parent_notice_setting_wait_case;
 #[path = "joined_remote_create_stack/parent_notice_shutdown_case.rs"]
 mod parent_notice_shutdown_case;
+#[path = "joined_remote_create_stack/parent_notice_wake_cases.rs"]
+mod parent_notice_wake_cases;
+#[path = "joined_remote_create_stack/parent_notice_wake_restart_case.rs"]
+mod parent_notice_wake_restart_case;
 #[path = "joined_remote_create_stack/parent_notice_wire_cases.rs"]
 mod parent_notice_wire_cases;
 #[path = "joined_remote_create_stack/vocabulary_close_reopen_case.rs"]

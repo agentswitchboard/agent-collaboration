@@ -17,12 +17,28 @@ pub enum ClaudeSkillSource {
     Unavailable(SkillSourceError),
 }
 
+/// Names the servers of the person's settings that a session's own set stands in for.
+type OtherServers = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+
 pub struct ClaudeAcpBehavior {
     source: ClaudeSkillSource,
+    beside: Option<OtherServers>,
 }
 impl ClaudeAcpBehavior {
     pub fn new(source: ClaudeSkillSource) -> Self {
-        Self { source }
+        Self {
+            source,
+            beside: None,
+        }
+    }
+
+    /// Sessions run on settings that already have the Router's tools, from the servers that
+    /// `servers` names. Each session is started without those, so it has the tools once. It is
+    /// asked at each start, because the person can change the settings.
+    #[must_use]
+    pub fn beside(mut self, servers: impl Fn() -> Vec<String> + Send + Sync + 'static) -> Self {
+        self.beside = Some(Box::new(servers));
+        self
     }
 }
 
@@ -60,8 +76,13 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         }
     }
     fn observe(&self, update: ProviderUpdate) -> Result<ProviderFacts, ProviderError> {
+        let offered_commands = crate::offered_commands::offered_commands(&update, |row| {
+            router_annotation(row.metadata.as_ref())
+                .is_ok_and(|meta| meta.is_none_or(|meta| meta.get("kind").is_none()))
+        });
         if let ClaudeSkillSource::Unavailable(reason) = &self.source {
             return Ok(ProviderFacts {
+                offered_commands,
                 skill_view: match update {
                     ProviderUpdate::SessionAdmitted | ProviderUpdate::Commands { .. } => {
                         Some(SkillView::Unavailable(reason.clone()))
@@ -72,7 +93,10 @@ impl ProviderBehavior for ClaudeAcpBehavior {
                 compaction: None,
             });
         }
-        let mut facts = ProviderFacts::default();
+        let mut facts = ProviderFacts {
+            offered_commands,
+            ..Default::default()
+        };
         match update {
             ProviderUpdate::SessionAdmitted | ProviderUpdate::SessionClosed => {
                 facts.skill_view = Some(SkillView::Unknown)
@@ -166,26 +190,35 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         ]))
     }
 
-    /// Claude's native auto mode receives session roots through its settings.
+    /// Auto receives the session roots through Claude's settings. The plain servers are left out
+    /// in every mode.
     fn session_new_meta(
         &self,
         work_roots: &acp_client_runtime::SessionWorkRoots,
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
-        if !work_roots.router_auto {
-            return None;
+        let mut router = serde_json::Map::new();
+        if work_roots.router_auto {
+            let directories = work_roots
+                .roots
+                .iter()
+                .map(|root| root.to_string_lossy())
+                .collect::<Vec<_>>();
+            router.insert("startMode".into(), "auto".into());
+            router.insert(
+                "workRootSettings".into(),
+                serde_json::json!({"permissions": {"additionalDirectories": directories}}),
+            );
         }
-        let directories = work_roots
-            .roots
-            .iter()
-            .map(|root| root.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        let settings = serde_json::json!({
-            "permissions": {"additionalDirectories": directories},
-        });
-        Some(serde_json::Map::from_iter([(
-            "codexRouter".to_owned(),
-            serde_json::json!({"startMode": "auto", "workRootSettings": settings}),
-        )]))
+        let other = self
+            .beside
+            .as_ref()
+            .map(|servers| servers())
+            .unwrap_or_default();
+        if !other.is_empty() {
+            router.insert("deniedServers".into(), other.into());
+        }
+        (!router.is_empty())
+            .then(|| serde_json::Map::from_iter([("codexRouter".to_owned(), router.into())]))
     }
 
     /// Claude's adapter passes a permission error's words to the model. It

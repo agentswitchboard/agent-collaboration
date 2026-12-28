@@ -1,5 +1,33 @@
-use super::{parse_start_ms, walk_ancestors};
-use std::future::ready;
+use super::{ancestry, answer_of, parse_start_ms, process_start};
+use crate::ports::ProcessStart;
+use std::os::unix::process::ExitStatusExt as _;
+
+#[test]
+fn only_an_empty_answer_without_a_complaint_means_that_the_process_is_gone() {
+    let ask = |code: i32, stdout: &str, stderr: &str| {
+        let answer = answer_of(std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        });
+        answer.map_or(ProcessStart::NoAnswer, |field| process_start(&field))
+    };
+    let start = "Wed Dec  2 04:05:06 2026\n";
+    assert_eq!(ask(0, start, ""), ProcessStart::AtMs(1_796_184_306_000));
+    // What `ps -p` does for a number that no process has.
+    assert_eq!(ask(1, "", ""), ProcessStart::Gone);
+    for (code, stdout, stderr) in [
+        (1, "", "ps: Operation not permitted"),
+        (0, "", "ps: out of memory"),
+        (0, "not a time", ""),
+    ] {
+        assert_eq!(
+            ask(code, stdout, stderr),
+            ProcessStart::NoAnswer,
+            "{stderr}"
+        );
+    }
+}
 
 #[test]
 fn ps_utc_start_accepts_padded_days_and_rejects_inconsistent_dates() {
@@ -22,61 +50,20 @@ fn ps_utc_start_accepts_padded_days_and_rejects_inconsistent_dates() {
     }
 }
 
-#[tokio::test]
-async fn ancestry_accepts_self_and_the_last_allowed_hop_without_a_33rd_lookup() {
-    for (ancestor, accepted, expected_calls) in [
-        (50, true, 0),
-        (47, true, 3),
-        (18, true, 32),
-        (17, false, 32),
-    ] {
-        let mut calls = 0;
-        let found = walk_ancestors(50, ancestor, |pid| {
-            calls += 1;
-            ready(Some(pid - 1))
-        })
-        .await;
-        assert_eq!((found, calls), (accepted, expected_calls));
+#[test]
+fn ancestry_starts_with_the_caller_and_ends_before_the_first_process() {
+    let table = "    1     0\n   40     1\n   41    40\n   50    41\n   60     1\n";
+    assert_eq!(ancestry(50, table), [50, 41, 40]);
+    assert_eq!(ancestry(40, table), [40]);
+    for stranger in [-1, 0, 1, 99] {
+        assert!(ancestry(stranger, table).is_empty(), "{stranger}");
     }
 }
 
-#[tokio::test]
-async fn ancestry_stops_on_missing_parents_root_and_cycles() {
-    for (caller, ancestor) in [
-        (0, 0),
-        (-1, -1),
-        (0, 42),
-        (-1, 42),
-        (42, -1),
-        (42, 0),
-        (42, 1),
-        (1, 42),
-    ] {
-        assert!(
-            !walk_ancestors(caller, ancestor, |_| -> std::future::Ready<Option<i32>> {
-                panic!("invalid process queried")
-            })
-            .await
-        );
-    }
-    for parent in [None, Some(-1), Some(0), Some(1), Some(50)] {
-        let mut calls = Vec::new();
-        assert!(
-            !walk_ancestors(50, 42, |pid| {
-                calls.push(pid);
-                ready(parent)
-            })
-            .await
-        );
-        assert_eq!(calls, [50]);
-    }
-    let mut calls = Vec::new();
-    assert!(
-        !walk_ancestors(50, 42, |pid| {
-            calls.push(pid);
-            ready(Some(if pid == 50 { 49 } else { 50 }))
-        })
-        .await
-    );
-    assert_eq!(calls, [50, 49]);
+#[test]
+fn ancestry_survives_missing_parents_circles_and_unreadable_lines() {
+    assert_eq!(ancestry(50, "50 41"), [50]);
+    assert_eq!(ancestry(50, "50 49\n49 50"), [50, 49]);
+    assert_eq!(ancestry(50, "PID PPID\n50\nx 1\n50 40\n40 1"), [50, 40]);
+    assert!(ancestry(50, "").is_empty());
 }

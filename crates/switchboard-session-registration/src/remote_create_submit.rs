@@ -32,6 +32,15 @@ impl ProviderSessionRegistration {
         &self.clock
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn admit_fixture_start(
+        &self,
+        request: ConversationCreateRequest,
+        authority: ProviderStartAuthority,
+    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
+        self.admit_exact_start(request, authority)
+    }
+
     pub(crate) fn admit_exact_start(
         &self,
         request: ConversationCreateRequest,
@@ -98,11 +107,13 @@ impl ProviderSessionRegistration {
             ));
         }
         let endpoint_str = String::from(endpoint.endpoint_id.clone());
-        let agent_program = match ProviderKind::from_canonical_endpoint_id(&endpoint_str) {
-            Some(ProviderKind::ClaudeCode) => HarnessKind::Claude,
-            Some(ProviderKind::Cursor) => HarnessKind::Cursor,
-            Some(ProviderKind::Antigravity) => HarnessKind::Antigravity,
-            None if endpoint_str == "codex-local" => HarnessKind::Codex,
+        let (agent_program, program_name) = match ProviderKind::from_canonical_endpoint_id(
+            &endpoint_str,
+        ) {
+            Some(ProviderKind::ClaudeCode) => (HarnessKind::Claude, "Claude"),
+            Some(ProviderKind::Cursor) => (HarnessKind::Cursor, "Cursor"),
+            Some(ProviderKind::Antigravity) => (HarnessKind::Antigravity, "Antigravity"),
+            None if endpoint_str == "codex-local" => (HarnessKind::Codex, "Codex"),
             None => {
                 return Err(remote_failure(
                     ConversationOperationFailureKind::UnsupportedCapability,
@@ -270,7 +281,7 @@ impl ProviderSessionRegistration {
                 })
             }
             CentralWorkOutcome::Answered(CreateRemoteSessionReply::Refused { reason }) => {
-                Err(map_remote_refusal(reason, op_id, endpoint))
+                Err(map_remote_refusal(reason, program_name, op_id, endpoint))
             }
             CentralWorkOutcome::RefusedByCentral(reason) => Err(remote_failure(
                 ConversationOperationFailureKind::AuthenticationRequired,
@@ -305,6 +316,7 @@ impl ProviderSessionRegistration {
 
 fn map_remote_refusal(
     reason: CreateRemoteSessionRefusal,
+    program: &str,
     operation_id: OperationId,
     endpoint: EndpointRef,
 ) -> ConversationOperationFailure {
@@ -381,7 +393,9 @@ fn map_remote_refusal(
         ),
         CreateRemoteSessionRefusal::UnsupportedProgram {} => (
             ConversationOperationFailureKind::UnsupportedCapability,
-            "the target Mac does not support the requested agent program".to_owned(),
+            format!(
+                "{program} is not ready on that Mac: not installed, switched off, or not signed in. `codex-router doctor` there says whether it is installed and switched on"
+            ),
         ),
         CreateRemoteSessionRefusal::ExecutionFailed { message } => {
             (ConversationOperationFailureKind::Unavailable, message)
@@ -430,3 +444,7 @@ fn remote_failure(
         availability: None,
     }
 }
+
+#[cfg(test)]
+#[path = "remote_create_submit_test.rs"]
+mod tests;

@@ -383,6 +383,13 @@ impl ProviderSessionRegistration {
                 }
             }
             StartupDuty::Validate(binding) => {
+                // If a previous run already received the settlement, catch-up
+                // owns the remaining local work, even if the secret is gone.
+                match self.store.lock().await.awaiting_settlement(target).await {
+                    Ok(true) => return None,
+                    Err(_) => return Some(duty.clone()),
+                    Ok(false) => {}
+                }
                 match self.open_binding(target, attachment, binding).await {
                     Ok(_) => {
                         self.read_custody.checked(target);

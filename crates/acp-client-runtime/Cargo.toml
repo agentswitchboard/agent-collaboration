@@ -14,7 +14,7 @@ harness-work-observation = ["dep:sha2", "switchboard-harness-shared-mechanics/ha
 test-observation = ["switchboard-harness-contracts/test-support"]
 # Scenario tests use the owner fixture, in-process transport, and named-point hook.
 # Enabled only by dev-dependencies.
-test-support = ["harness-work-observation"]
+test-support = ["harness-work-observation", "router-clock/test-support"]
 
 [dependencies]
 approval-request-protocol.workspace = true
@@ -28,12 +28,13 @@ workspace-ids.workspace = true
 # The type of the child the ACP SDK spawns (provider_transport.rs).
 async-process = "2.5.0"
 futures-util.workspace = true
+regex = "=1.12.4"
 rustix.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.40" }
 state-machine-core.workspace = true
 switchboard-session-payloads.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true

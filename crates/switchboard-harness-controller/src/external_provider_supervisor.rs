@@ -57,6 +57,7 @@ mod provider_conversation_create;
 pub mod provider_create_result;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_create_result;
+mod provider_fork;
 pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;
@@ -67,14 +68,16 @@ pub mod provider_session_scratch;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_session_scratch;
 pub use provider_session_scratch::PrepareProviderScratch;
+mod client_settings;
 pub mod provider_settings_control;
 pub mod restore_failure_text;
+mod session_client;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_settings_control::snapshot_settings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod supervisor_test_pauses;
 test_visible! { pub(crate) use provider_operation_failure::runtime_failure; }
-use provider_operation_failure::{admission_failure, invalid_setting_failure};
+use provider_operation_failure::{admission_failure, create_failure, invalid_setting_failure};
 
 use crate::provider_operation_custody::CustodyEnd;
 use crate::provider_operation_settlement::{
@@ -151,6 +154,7 @@ test_visible! {
         pub(crate) completions: tokio::sync::watch::Sender<u64>,
         pub(crate) queued_operations: ProviderQueueOperationRegistry,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
+        pub(crate) latest_catalogs: Arc<StdMutex<HashMap<EndpointRef, provider_session_machines::ProviderSettingsCatalog>>>,
         pub settings_catalogs:
             Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,
         pub started_at_ms: i64,
@@ -545,7 +549,15 @@ impl SupervisorInner {
         target: SessionRef,
         catalog: provider_session_machines::ProviderSettingsCatalog,
     ) {
-        self.settings_catalogs.lock().await.insert(target, catalog);
+        self.latest_catalogs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(target.endpoint.clone(), catalog.clone());
+        self.settings_catalogs
+            .lock()
+            .await
+            .insert(target.clone(), catalog);
+
         #[cfg(any(test, feature = "test-support"))]
         self.catalog_writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

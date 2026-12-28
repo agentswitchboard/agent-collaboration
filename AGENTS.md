@@ -7,10 +7,10 @@
 ## Reviews, Automations, And Skills
 
 Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must load
-`AGENTS.md`, [REVIEW.md](REVIEW.md) and the entire
-[review-codex-router](.agents/skills/review-codex-router/SKILL.md) skill, including its references,
-from the destination commit before the change's own commits (`<merge-base>`).
-Follow “Where the rules are read from” in that copy of `REVIEW.md`.
+`AGENTS.md`, [REVIEW.md](REVIEW.md),
+[review-codex-router/SKILL.md](.agents/skills/review-codex-router/SKILL.md), and the matching
+references that `REVIEW.md` routes to, at the policy revision (the destination branch's commit
+before the change's own commits; see [Where the rules are read from](REVIEW.md#where-the-rules-are-read-from)).
 
 - Read [VERIFICATION.md](VERIFICATION.md) to match changed paths to mandatory
   verification checks and their recipes in
@@ -342,9 +342,8 @@ live, on the Mac and in Central.
 - **Classify severity first:** Distinguish active production or fleet
   emergencies (**P0**) and urgent broken-path regressions (**P1**) from
   ordinary feature work.
-- **Contain blast radius on P0:** Pause unrelated work that depends on the
-  broken surface before building the fix so active work does not compound the
-  failure.
+- **Prioritize immediately for remediation:** Start a P0/P1 hotfix at once,
+  ahead of other work.
 - **Ground truth before edits:** Inspect live runtime state, logs, and the
   owning code path, and capture a minimal reproduction of the failing behavior
   before changing code.
@@ -353,6 +352,8 @@ live, on the Mac and in Central.
   ([REVIEW.md](REVIEW.md)) and real-path verification of the failing
   reproduction ([VERIFICATION.md](VERIFICATION.md),
   [verify-codex-router](.agents/skills/verify-codex-router/SKILL.md)).
-- **Coordinated rollout:** Follow [RELEASE.md](RELEASE.md) for staging,
-  production, and local service restart boundaries, and verify the reproduction
-  passes on the deployed runtime before closing.
+- **Deploy immediately once verified:** Deploy the hotfix immediately as soon
+  as it is verified to work and solve the issue, following
+  [RELEASE.md](RELEASE.md) for staging, production, and local service restart
+  boundaries, and verify the reproduction passes on the deployed runtime before
+  closing.

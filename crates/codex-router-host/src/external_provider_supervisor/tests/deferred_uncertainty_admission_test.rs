@@ -240,7 +240,7 @@ impl ControlFixture {
     }
 }
 
-fn wait_for_operation(operation_id: OperationId) -> ConversationOperationWaitRequest {
+pub(super) fn wait_for_operation(operation_id: OperationId) -> ConversationOperationWaitRequest {
     ConversationOperationWaitRequest {
         operation_id,
         timeout_seconds: PositiveSeconds::try_from(10).expect("bound"),
@@ -403,7 +403,7 @@ async fn assert_queued_entry_not_sent(seeded_state: SeededUncertainty) {
     assert_eq!(
         String::from(failure.message.clone()),
         format!(
-            "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
+            "an earlier operation's outcome is unknown; `agent-collaboration conversation operation show --operation-id {0}` says what it was; if it was a prompt, check the session, then run operation reconcile for {0}",
             seeded.as_str()
         ),
         "{seeded_state:?}: {failure:?}"

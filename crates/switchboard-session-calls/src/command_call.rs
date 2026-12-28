@@ -36,6 +36,10 @@ wire_object! {
 wire_enum! {
     /// What the command asks the session to do.
     pub enum CommandAction {
+        CompactSession,
+        CloseSession,
+        ReopenSession,
+        ArchiveSession,
         /// Start a turn if idle, steer the running turn if one runs (R74, daemon-gateway-tui
         /// D20). Never queued unless asked.
         AutoPrompt { parts: Vec<PromptPart>, settings: PromptSettings },
@@ -74,6 +78,7 @@ wire_enum! {
 wire_enum! {
     /// One part of a prompt, in order.
     pub enum PromptPart {
+        Attachment {attachment_id:switchboard_session_payloads::AttachmentId},
         Text { text: String },
     }
 }

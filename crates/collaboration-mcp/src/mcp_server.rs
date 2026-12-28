@@ -511,7 +511,11 @@ impl ServerHandler for CollaborationMcpServer {
         );
         if matches!(self.surface.endpoint, McpEndpoint::Coordination)
             && coordination_approval_tools::is_approval_tool(request.name.as_ref())
-            && let Err(refused) = caller_auth::require_verified_session_caller(&authenticated)
+            && let Err(refused) = caller_auth::require_verified_session_caller(
+                &authenticated,
+                self.mcp_token_authenticator.as_deref(),
+                request.arguments.as_ref(),
+            )
         {
             return Ok(CallToolResponse::Complete(*refused));
         }

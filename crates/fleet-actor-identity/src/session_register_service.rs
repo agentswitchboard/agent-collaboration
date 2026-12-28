@@ -1,8 +1,5 @@
-//! Register one session in one transaction, keyed by its address (D57).
-//!
-//! The creator is admitted first, in R5's order; then the kind and parent;
-//! then the workspace (R48, R49); only then is the address read and the
-//! session machine asked.
+//! Registration checks creator, kind and parent, then workspace before
+//! reading the address in one transaction (D57, R5, R48, R49).
 use super::session_admission_approval::{AdmissionApprovalUse, UsableAdmissionApproval};
 use super::{
     SessionCallOutcome, SessionLookupScope, SessionSecretSource, SessionService,
@@ -41,7 +38,6 @@ mod session_start_eligibility;
 /// Who asked for the session, once admitted.
 enum AdmittedCreator {
     Operator,
-    /// A live session of this machine that presented its own secret.
     Session(Box<RegisteredSession>),
     /// A single-use central grant issued for a signed-in Owner's remote
     /// create, whose witness was rechecked inside the registration transaction.
@@ -123,6 +119,9 @@ enum CreatorAdmission {
     Answer(RegisterFleetSessionReply),
 }
 
+/// How many delegates can stand below an ordinary session, one under the other.
+const MAX_DELEGATE_DEPTH: usize = 2;
+
 impl<Transaction: OrganizationTransaction> SessionService<'_, Transaction>
 where
     <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
@@ -151,8 +150,6 @@ where
         }
     }
 
-    const MAX_DELEGATE_DEPTH: usize = 2;
-
     /// The immutable launch chain determines depth even after an ancestor ends.
     pub(super) async fn creator_may_spawn_delegate(
         &mut self,
@@ -167,7 +164,7 @@ where
             if visited.contains(&next) {
                 return Err(corrupt("actor_delegates.parent_session_id"));
             }
-            if visited.len() >= Self::MAX_DELEGATE_DEPTH {
+            if visited.len() >= MAX_DELEGATE_DEPTH {
                 return Ok(false);
             }
             let state = self.repository.for_approval_chain(&next).await?;
@@ -596,3 +593,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "session_delegate_depth_test.rs"]
+mod delegate_depth_tests;

@@ -5,7 +5,10 @@
 //! follow. Opening an existing log applies pending migrations before serving reads.
 
 mod approval_view;
+pub mod attachment_records;
 mod body_blobs;
+#[cfg(test)]
+mod command_cost_test;
 mod command_events;
 mod command_projection;
 mod command_store;
@@ -18,6 +21,7 @@ mod position_capture_test;
 mod restart_recovery;
 mod schema;
 mod search_index;
+mod session_attachments;
 mod session_log_commit;
 mod session_log_error;
 mod session_log_ids;

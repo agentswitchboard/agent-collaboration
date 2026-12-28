@@ -207,7 +207,7 @@ async fn the_owner_line_progresses_while_an_independent_reservation_has_no_mark(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_lost_host_mark_receipt_transfers_its_durable_blocker_before_release() {
+async fn an_unknown_create_after_a_lost_mark_receipt_holds_nothing_back() {
     let rig = RestoreRig::new();
     rig.seed_session().await;
     let host = rig.open_host("restored-in-auto").await;
@@ -249,22 +249,13 @@ async fn a_lost_host_mark_receipt_transfers_its_durable_blocker_before_release()
     );
 
     let prompt = OperationId::generate();
-    let refusal = host
-        .prompt(rig.prompt_request(prompt.clone(), "unknown after receipt loss"))
+    host.prompt(rig.prompt_request(prompt.clone(), "sent after receipt loss"))
         .await
-        .expect_err("the actual wide mark must keep blocking after custody release");
-    assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
-    assert!(String::from(refusal.message).contains(operation.as_str()));
-    assert!(
-        host.services
-            .store
-            .lock()
-            .await
-            .inspect(&prompt)
-            .await
-            .unwrap()
-            .is_none()
-    );
+        .expect("nobody knows a session of that create, so it blocks none");
+    host.wait(wait_request(prompt))
+        .await
+        .expect("the prompt runs");
+    assert_eq!(rig.wire_receipt()["prompts"].as_array().unwrap().len(), 1);
     host.shutdown().await.expect("shutdown");
 }
 
@@ -435,7 +426,7 @@ async fn a_queued_head_waits_behind_a_wide_mark_then_sends_in_fifo_order() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_release() {
+async fn a_message_that_waited_for_a_create_is_sent_when_its_end_stays_unknown() {
     let rig = RestoreRig::new();
     rig.seed_session().await;
     let host = rig.open_host("restored-in-auto").await;
@@ -513,36 +504,16 @@ async fn a_failed_late_cleanup_keeps_the_committed_wide_mark_blocking_after_rele
         !host.live_operation_ids().contains(&operation),
         "the failed cleanup receipt ended live custody"
     );
-    let queued_failure = host
-        .wait(wait_request(queued))
+    host.wait(wait_request(queued))
         .await
-        .expect_err("retry sees durable unknown and settles not sent");
-    assert_eq!(queued_failure.effect, ProviderOperationEffect::None);
-    assert_eq!(
-        String::from(queued_failure.message),
-        format!(
-            "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for {}",
-            operation.as_str()
-        )
-    );
-    assert!(rig.wire_receipt()["prompts"].as_array().unwrap().is_empty());
-
+        .expect("the waiting message is sent once the create is over");
     let prompt = OperationId::generate();
-    let refusal = host
-        .prompt(rig.prompt_request(prompt.clone(), "durable blocker"))
+    host.prompt(rig.prompt_request(prompt.clone(), "sent after it"))
         .await
-        .expect_err("committed residual must still refuse an independent start");
-    assert_eq!(refusal.kind, ConversationOperationFailureKind::Busy);
-    assert!(String::from(refusal.message).contains(operation.as_str()));
-    assert!(
-        host.services
-            .store
-            .lock()
-            .await
-            .inspect(&prompt)
-            .await
-            .unwrap()
-            .is_none()
-    );
+        .expect("an unknown create blocks nothing");
+    host.wait(wait_request(prompt))
+        .await
+        .expect("the prompt runs");
+    assert_eq!(rig.wire_receipt()["prompts"].as_array().unwrap().len(), 2);
     host.shutdown().await.expect("shutdown");
 }

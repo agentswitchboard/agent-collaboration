@@ -75,9 +75,18 @@ impl HostSupervisor {
 
 impl UnansweredAskDelivery {
     fn of(supervisor: Weak<HostSupervisor>) -> Self {
+        Self::with_notes(supervisor, Notes::default())
+    }
+
+    #[cfg(test)]
+    fn with_max_batch_bytes(supervisor: Weak<HostSupervisor>, max_batch_bytes: usize) -> Self {
+        Self::with_notes(supervisor, Notes::with_max_batch_bytes(max_batch_bytes))
+    }
+
+    fn with_notes(supervisor: Weak<HostSupervisor>, notes: Notes) -> Self {
         Self(Arc::new(EndpointNotes {
             supervisor,
-            notes: Mutex::default(),
+            notes: Mutex::new(notes),
             reported: watch::Sender::new(()),
             #[cfg(test)]
             settled: watch::Sender::default(),

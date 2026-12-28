@@ -33,6 +33,13 @@ impl ProviderOperationKind {
         matches!(self, Self::ConversationClose | Self::ConversationReopen)
     }
 
+    /// Whether an unknown outcome can hold other work back. A create's never does: a second
+    /// start cannot repeat the first, and nobody knows a session of it.
+    #[must_use]
+    pub const fn unknown_outcome_blocks(self) -> bool {
+        !matches!(self, Self::ConversationCreate)
+    }
+
     /// A completed load or resume no longer owns local session admission.
     #[must_use]
     pub const fn is_restore(self) -> bool {

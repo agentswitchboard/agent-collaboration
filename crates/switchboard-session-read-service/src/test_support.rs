@@ -3,7 +3,10 @@
 //! `test-support` feature, which appears only in dev-dependencies.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use router_clock::RuntimeClock;
 use switchboard_session_calls::{
@@ -38,15 +41,24 @@ const RUN: &str = "019f0000-0000-7000-8000-00000000f9a1";
 const SESSION: &str = "in-workspace";
 
 struct OneSession {
+    lookups: AtomicUsize,
     session_id: SessionId,
     entry: SessionDirectoryEntry,
 }
 
 impl ReadSessionDirectory for OneSession {
+    fn archived<'a>(
+        &'a self,
+        _: &'a workspace_ids::SessionId,
+    ) -> crate::DirectoryLookup<'a, crate::SessionDirectoryEntry> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { None })
+    }
     fn locate<'call>(
         &'call self,
         session_id: &'call SessionId,
     ) -> DirectoryLookup<'call, SessionDirectoryEntry> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move { (*session_id == self.session_id).then(|| self.entry.clone()) })
     }
 
@@ -54,6 +66,7 @@ impl ReadSessionDirectory for OneSession {
         &'call self,
         log_key: &'call SessionLogKey,
     ) -> DirectoryLookup<'call, (SessionId, AttachmentGeneration)> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             (*log_key == self.entry.log_key)
                 .then(|| (self.session_id.clone(), self.entry.attachment_generation))
@@ -192,6 +205,7 @@ impl OneSessionReader {
         let session_id: SessionId = SESSION.parse()?;
         let router_run_id: RouterRunId = RUN.parse()?;
         let directory = Arc::new(OneSession {
+            lookups: AtomicUsize::new(0),
             session_id: session_id.clone(),
             entry: SessionDirectoryEntry {
                 workspace_id: workspace.cloned(),
@@ -249,6 +263,12 @@ impl OneSessionReader {
         Arc::clone(&self.writer)
     }
 
+    /// Directory calls from the read and command services, including misses.
+    #[must_use]
+    pub fn directory_lookups(&self) -> usize {
+        self.directory.lookups.load(Ordering::Relaxed)
+    }
+
     /// The directory that holds this one session, for a command owner over the same session.
     #[must_use]
     pub fn directory(&self) -> Arc<dyn ReadSessionDirectory> {
@@ -279,7 +299,7 @@ impl OneSessionReader {
             selector: PageSelector::Newest,
             limit: 5.try_into()?,
             max_bytes: (1_u32 << 20).try_into()?,
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
     }
 
@@ -318,7 +338,7 @@ impl OneSessionReader {
                         as_of: body.as_of,
                     },
                     max_bytes: (1_u32 << 22).try_into()?,
-                    read_version: ReadContractVersion::FIRST,
+                    read_version: ReadContractVersion::SERVED,
                 },
             )
             .await;

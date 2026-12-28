@@ -154,6 +154,8 @@ pub(super) struct CodexCreateAdapter {
     pub recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
     pub scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
     pub servers: Vec<McpHttpServer>,
+    /// Where the shared Codex server has its configuration.
+    pub codex_home: PathBuf,
     pub bridge: Option<McpStdioBridge>,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
 }
@@ -203,6 +205,7 @@ impl CodexCreateAdapter {
             actor_policy,
             params,
             servers: self.servers.clone(),
+            codex_home: self.codex_home.clone(),
             bridge: self.bridge.clone(),
             gate: self.gate.clone(),
             recorder: self.recorder.clone(),
@@ -247,6 +250,7 @@ struct NativeLaunch {
     actor_policy: codex_acp_adapter::CreateActorPolicy,
     params: serde_json::Value,
     servers: Vec<McpHttpServer>,
+    codex_home: PathBuf,
     bridge: Option<McpStdioBridge>,
     gate: NativeGenerationGate,
     operation: OperationId,
@@ -301,6 +305,11 @@ impl ManagedCodexLaunchPort for NativeLaunch {
                 .map(|server| server.codex_stdio(bridge, &token_file))
                 .collect(),
         );
+        let server_settings =
+            crate::codex_thread_loading::thread_server_settings(&self.codex_home, |name| {
+                self.servers.iter().any(|server| server.name == name)
+            })
+            .await;
         let native = self.native.insert(ManagedCodexLaunch {
             actor_policy: self.actor_policy,
             backend_path: admission.backend_path().to_owned(),
@@ -312,6 +321,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
             scratch_scopes: self.scopes.clone(),
             operation: self.operation.clone(),
             endpoint: self.endpoint.clone(),
+            server_settings,
         });
         native.launch(self.params.take()).await
     }

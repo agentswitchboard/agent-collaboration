@@ -21,13 +21,12 @@ impl CollaborationMcpServer {
 
         let operation_id = request.create.operation_id.clone();
         let Some(creator) = creator else {
-            return super::structured_tool_error(serde_json::json!({
-                "kind": "authenticationRequired",
-                "stage": "validation",
-                "effect": "none",
-                "message": "cross-Mac conversation creation requires an authenticated Hop 1 MCP session",
-                "operationId": operation_id,
-            }));
+            return super::caller_auth::unproven_create_error(
+                self.mcp_token_authenticator.as_deref(),
+                &request.create.created_by,
+                &operation_id,
+                "cross-Mac conversation creation requires an authenticated Hop 1 MCP session",
+            );
         };
         if request.create.fork.is_some() || request.create.root_message_id.is_some() {
             return conversation_create_tool_result(

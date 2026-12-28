@@ -4,7 +4,7 @@ use crate::{
     SessionLogEventPayload, SessionLogKey, SessionLogStore, SessionLogStoreError,
     WaitingEntryChange, WaitingState,
     session_log_test_support::{
-        AT_MS, assistant_message, command_event, event, queued_command, save_commands,
+        AT_MS, assistant_message, command_event, event, queued_command, save_commands, shell_call,
         store_with_session,
     },
 };
@@ -96,6 +96,7 @@ fn pinned_waiting_entries_match_the_event_fold_at_every_cut_through_restart() {
         "hand back",
         "skip",
         "correct",
+        "opened again",
     ] {
         assert!(counts.contains_key(path), "missed {path}");
     }
@@ -144,6 +145,7 @@ async fn run_history(
             "pause",
             ids.len(),
             CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt,
             },
         ),
@@ -270,6 +272,39 @@ async fn run_history(
         check_capture(&mut store, &key, number, highest).await;
     }
     reached.push("correct");
+    let history = store.head(&key).await.unwrap().unwrap().history_id;
+    let original = shell_call(
+        "tool",
+        place - 1,
+        "pwd",
+        switchboard_session_payloads::ToolState::Pending,
+    );
+    let updated = shell_call(
+        "tool",
+        place - 1,
+        "pwd -P",
+        switchboard_session_payloads::ToolState::Pending,
+    );
+    for item in [original.clone(), updated.clone()] {
+        let opened = event(&store, SessionLogEventPayload::ItemOpened { item });
+        save_commands(&mut store, &key, vec![opened]).await;
+        number += 1;
+        check_capture(&mut store, &key, number, highest).await;
+    }
+    for (cut, expected) in [(number - 1, original), (number, updated)] {
+        let observed = store
+            .item_as_of(&history, "tool", cut)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.item, expected);
+        assert_eq!(observed.event_number, cut);
+    }
+    assert_eq!(
+        store.view(&history).await.unwrap(),
+        store.rebuild_view_from_log(&history).await.unwrap()
+    );
+    reached.push("opened again");
     let queued = command_event(
         &store,
         &store.ids().mint_text(AT_MS),
@@ -309,6 +344,7 @@ async fn every_receipt_transition_including_refusal_and_failed_delivery_matches_
         (
             "",
             CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt,
             },
         ),
@@ -391,7 +427,24 @@ async fn every_receipt_transition_including_refusal_and_failed_delivery_matches_
             .paused_sessions,
         1
     );
-    assert_eq!(check_capture(&mut store, &key, 16, 0).await.len(), 2);
+    let recovered = check_capture(&mut store, &key, 17, 0).await;
+    assert_eq!(recovered.len(), 3);
+    let mut iter = recovered.iter();
+    let orphan = iter.next().expect("uncertain first entry");
+    assert_eq!(orphan.request_id.as_str(), one);
+    assert_eq!(
+        orphan.hold_reason,
+        Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+    );
+    assert_eq!(
+        iter.map(|entry| entry.request_id.as_str())
+            .collect::<Vec<_>>(),
+        [five.as_str(), six.as_str()]
+    );
+    assert_eq!(
+        recovered,
+        store.waiting_prompts(&key).await.expect("waiting").entries
+    );
 }
 
 async fn enqueue(store: &mut SessionLogStore, key: &SessionLogKey, count: u32) {
@@ -451,6 +504,7 @@ async fn paused_pair() -> (
         &store,
         entries.first().expect("first").request_id.as_str(),
         CommandEvent::QueuePaused {
+            waiting_reason: None,
             reason: QueuePauseReason::UserInterrupt,
         },
     );

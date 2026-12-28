@@ -19,6 +19,7 @@ pub const STAGE_PIECE_MAX_BYTES: usize = 16 * 1024;
 wire_enum! {
     /// Which verb a staged prompt is sent with; `Auto` is resolved at finalize (R74).
     pub enum StagedVerb {
+        Attachment,
         Auto,
         ExplicitStart { expected_idle_state: ExpectedIdleState },
         ExplicitSteer { target_turn_id: TurnId },
@@ -38,6 +39,8 @@ wire_object! {
         pub sender_sequence: Option<NonZeroU64>,
         pub expires_at_ms: u64,
         pub verb: StagedVerb,
+        #[serde(default,skip_serializing_if="Vec::is_empty")]
+        pub attachments:Vec<switchboard_session_payloads::AttachmentId>,
         pub settings: PromptSettings,
         /// The body's whole encoded length in bytes.
         pub encoded_len: NonZeroU64,
@@ -81,6 +84,7 @@ wire_object! {
 wire_enum! {
     /// The reply to begin, append and cancel. "Staging" is not "received" (R60).
     pub enum StageResponse {
+        AttachmentStored {attachment_id:switchboard_session_payloads::AttachmentId, bytes:u64, expires_at_ms:u64},
         Staging {
             address: SessionReadAddress,
             stage_id: StageId,

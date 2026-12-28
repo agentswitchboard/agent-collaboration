@@ -15,7 +15,7 @@ use provider_session_machines::{
     session_owner::{OwnerEvent, RequestFuture},
     session_turn_machine::SessionTurn,
 };
-use session_event_model::{SessionEvent, SkillView, TypedItemFact};
+use session_event_model::{ProviderOffers, SessionEvent, TypedItemFact};
 use std::sync::{Arc, OnceLock, Weak};
 
 #[derive(Default)]
@@ -79,12 +79,16 @@ impl HarnessCallbackIngress<SessionHarnessPayloads<ExternalProviderApprovalConte
         }))
     }
 
-    fn report_skill_view(&self, session: &HarnessSessionId, view: SkillView) -> CallbackAdmission {
-        let Some(owner) = self.owner(&session.0) else {
-            return CallbackAdmission::Ended;
-        };
-        let run = self.current_generation(session);
-        inline_admission(owner.report_event(OwnerEvent::SkillView { run, view }))
+    fn report_skill_view(
+        &self,
+        session: &HarnessSessionId,
+        generation: SessionGeneration,
+        view: ProviderOffers,
+    ) -> CallbackAdmission {
+        self.report_live(session, generation, |_| OwnerEvent::SkillView {
+            run: generation,
+            view,
+        })
     }
 
     fn current_generation(&self, session: &HarnessSessionId) -> SessionGeneration {

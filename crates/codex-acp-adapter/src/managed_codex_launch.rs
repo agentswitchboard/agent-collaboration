@@ -8,7 +8,7 @@ use collaboration_protocol::{
     AdapterOperationFailure, CodexGeneration, ConversationCreateOutcome, EndpointRef,
     OperationEffect, OperationFailureKind, OperationId, SessionRef,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +27,8 @@ pub struct ManagedCodexLaunch {
     pub scratch_scopes: Arc<dyn ScratchScopeRegister>,
     pub operation: OperationId,
     pub endpoint: EndpointRef,
+    /// More about the thread's servers than ACP can say, by name, in Codex's own form.
+    pub server_settings: Map<String, Value>,
 }
 
 pub struct PendingCodexBinding {
@@ -77,7 +79,7 @@ impl ManagedCodexLaunch {
         let connection = NativeProtocolConnection::connect(&self.backend_path)
             .await
             .map_err(|_| SessionSetupError::Unavailable)?;
-        let binding = AcpSessionBinding::create(
+        let binding = AcpSessionBinding::create_with_server_settings(
             &mut catalog,
             SessionSetupInputs {
                 actor_policy: self.actor_policy,
@@ -89,6 +91,7 @@ impl ManagedCodexLaunch {
                 recorder: self.recorder.clone(),
                 scratch_scopes: self.scratch_scopes.clone(),
             },
+            &self.server_settings,
         )
         .await?;
         let target = SessionRef {

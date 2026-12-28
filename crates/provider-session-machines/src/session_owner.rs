@@ -222,6 +222,8 @@ pub enum SessionStoreResult {
         run: RunAttempt<LoadAttempt>,
         outcome: EffectOutcome,
     },
+    /// This attempt's setup read found a saved close or archive.
+    RestoreSetupClosed(RunAttempt<LoadAttempt>),
     Dispatch {
         input: OwnerInput,
         outcome: EffectOutcome,

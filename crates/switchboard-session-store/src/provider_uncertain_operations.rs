@@ -7,34 +7,15 @@ use collaboration_protocol::{
     ConversationBindingIdentity, ProviderBindingIdentity, ProviderOperationEffect,
     ProviderOperationKind, ProviderOperationStage,
 };
-
-use switchboard_session_store_contracts::{
-    StoredUncertainOperation, StoredUncertainOperationsScan, decode_pin,
-};
-fn is_legacy_unpinned_antigravity_create(
-    binding: &ProviderBindingIdentity,
-    kind: ProviderOperationKind,
-    pin: Option<uuid::Uuid>,
-) -> bool {
-    pin.is_none()
-        && kind == ProviderOperationKind::ConversationCreate
-        && binding.runtime.provider == collaboration_protocol::ProviderKind::Antigravity
-}
+use switchboard_session_store_contracts::{StoredUncertainOperation, decode_pin};
 
 impl ProviderOperationStore {
+    /// The unknown outcomes that can hold other work back. The query lets some
+    /// starts through; `unknown_outcome_blocks` is the rule.
     pub async fn stored_uncertain_operations(
         &mut self,
         binding: &ProviderBindingIdentity,
     ) -> Result<Vec<StoredUncertainOperation>, ProviderOperationStoreError> {
-        self.stored_uncertain_operations_scan(binding)
-            .await
-            .map(|scan| scan.operations)
-    }
-
-    pub async fn stored_uncertain_operations_scan(
-        &mut self,
-        binding: &ProviderBindingIdentity,
-    ) -> Result<StoredUncertainOperationsScan, ProviderOperationStoreError> {
         let unknown = encode_enum(ProviderOperationEffect::Unknown)?;
         let candidates = sqlx::query!(
             "SELECT antigravity_account_id,operation_id,operation_kind,stage,binding_json,target_service_id,target_endpoint_id,target_session_id
@@ -50,10 +31,13 @@ impl ProviderOperationStore {
         .fetch_all(&mut self.connection)
         .await?;
         let mut rows = Vec::new();
-        let mut skipped_legacy_unpinned_creates = 0;
         for candidate in candidates {
+            let kind: ProviderOperationKind = decode_enum(candidate.operation_kind)?;
+            if !kind.unknown_outcome_blocks() {
+                continue;
+            }
             let identity = decode_binding(&candidate.binding_json)?;
-            let stored = match &identity {
+            let of_this_program = match &identity {
                 ConversationBindingIdentity::CodexAcp { .. } => continue,
                 ConversationBindingIdentity::ExternalProvider { binding: stored }
                     if stored.endpoint != binding.endpoint
@@ -62,8 +46,8 @@ impl ProviderOperationStore {
                 {
                     continue;
                 }
-                ConversationBindingIdentity::SavedSession { .. } => None,
-                ConversationBindingIdentity::ExternalProvider { binding: stored } => Some(stored),
+                ConversationBindingIdentity::SavedSession { .. } => false,
+                ConversationBindingIdentity::ExternalProvider { .. } => true,
             };
             let target = super::decode_operation_target(
                 candidate.target_service_id,
@@ -71,23 +55,16 @@ impl ProviderOperationStore {
                 candidate.target_session_id,
             )?;
             let antigravity_account_id = decode_pin(candidate.antigravity_account_id)?;
-            let kind = decode_enum(candidate.operation_kind)?;
-            let Some(stored) = stored else {
+            super::validate_create_pin(&identity, kind, antigravity_account_id)?;
+            if !of_this_program {
                 super::validate_saved_binding(&identity, kind, target.as_ref())?;
-                super::validate_create_pin(&identity, kind, antigravity_account_id)?;
                 continue;
-            };
+            }
             let operation = candidate
                 .operation_id
                 .try_into()
                 .map_err(|_| ProviderOperationStoreError::InvalidRecord)?;
             let stage = decode_enum(candidate.stage)?;
-            // An unpinned create cannot be routed. Never infer a profile or skip bad data.
-            if is_legacy_unpinned_antigravity_create(stored, kind, antigravity_account_id) {
-                skipped_legacy_unpinned_creates += 1;
-                continue;
-            }
-            super::validate_create_pin(&identity, kind, antigravity_account_id)?;
             rows.push(StoredUncertainOperation {
                 antigravity_account_id,
                 operation,
@@ -96,10 +73,7 @@ impl ProviderOperationStore {
                 target,
             });
         }
-        Ok(StoredUncertainOperationsScan {
-            operations: rows,
-            skipped_legacy_unpinned_creates,
-        })
+        Ok(rows)
     }
 }
 

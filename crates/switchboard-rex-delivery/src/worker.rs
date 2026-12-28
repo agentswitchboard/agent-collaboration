@@ -1,5 +1,6 @@
 //! One queue and one clock. Deferred work never sleeps inside a recipient's turn.
 use crate::{
+    binding_registry::RexTry,
     domain::{
         RexFallbackConfig, RexNudgeKind, RexNudgeOutcome as Outcome, RexSkipReason as Skip,
         RexUnavailableReason as Failure, VerifiedRexBinding,
@@ -23,7 +24,8 @@ use workspace_ids::{ApprovalRequestId, MessageId, SessionRef};
 mod safety_gate;
 
 const RETRY: Duration = Duration::from_secs(60);
-const TTL: Duration = Duration::from_secs(900);
+/// As long as an approval waits for its answer. A chat can work for most of that time.
+const TTL: Duration = Duration::from_secs(3600);
 const CAPACITY: usize = 256;
 enum Hint {
     Waiting(WaitingFallbackPayload),
@@ -155,15 +157,22 @@ impl RexSessionNudgeState {
             (false, false) => Some(RexNudgeKind::Combined),
         }
     }
-    fn sent(&mut self, now: ClockInstant) {
+    fn sent(&mut self, submitted: RexNudgeKind, now: ClockInstant, cooldown: Duration) {
         self.last_nudged_at = Some(now);
-        for id in self.inbox.drain(..) {
-            remember(&mut self.nudged_inbox_items, id);
+        if submitted != RexNudgeKind::Approval {
+            for id in self.inbox.drain(..) {
+                remember(&mut self.nudged_inbox_items, id);
+            }
         }
-        for (id, _) in self.pending_approvals.drain(..) {
-            remember(&mut self.nudged_approval_ids, id);
+        if submitted != RexNudgeKind::Inbox {
+            for (id, _) in self.pending_approvals.drain(..) {
+                remember(&mut self.nudged_approval_ids, id);
+            }
         }
         self.clear_timer();
+        if self.kind().is_some() {
+            self.deadline = Some(now + cooldown);
+        }
     }
 }
 
@@ -194,9 +203,9 @@ impl RexFallbackNudgeWorker {
     }
     pub async fn run(mut self, shutdown: CancellationToken) {
         if !self.config.enabled {
-            tracing::debug!(outcome = ?Outcome::Unavailable(Failure::FeatureDisabled), "Rex fallback");
             return;
         }
+        self.take_over_saved_panes(&shutdown).await;
         loop {
             let next = self.sessions.values().filter_map(|s| s.deadline).min();
             let clock = self.services.clock.clone();
@@ -237,9 +246,23 @@ impl RexFallbackNudgeWorker {
             }
         }
     }
+    /// A saved pane that is gone is forgotten now, so that nobody counts on it. One that Rex
+    /// cannot answer for stays: the same checks run again before every line.
+    async fn take_over_saved_panes(&self, shutdown: &CancellationToken) {
+        let services = &self.services;
+        let saved = services.registry.load(services.process.owner_uid()).await;
+        for (session, binding) in saved {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                gone = safety_gate::pane_is_gone(services, &binding) => if let Some(reason) = gone {
+                    services.registry.retire(&session, binding.binding_id, reason).await;
+                },
+            }
+        }
+    }
     fn merge(&mut self, command: Command) {
         let Some(binding) = self.services.registry.get(&command.session) else {
-            tracing::debug!(outcome = ?Outcome::Unavailable(Failure::NoBinding), "Rex fallback");
             self.sessions.remove(&command.session);
             return;
         };
@@ -273,9 +296,8 @@ impl RexFallbackNudgeWorker {
             state.clear_timer();
             return;
         };
-        if let Some(at) = state
-            .last_nudged_at
-            .map(|t| t + Duration::from_secs(self.config.cooldown_secs))
+        let cooldown = Duration::from_secs(self.config.cooldown_secs);
+        if let Some(at) = state.last_nudged_at.map(|t| t + cooldown)
             && at > now
         {
             state.deadline = Some(at);
@@ -285,34 +307,50 @@ impl RexFallbackNudgeWorker {
         let outcome = state
             .deliver(&self.services, session, &binding, &self.config, kind)
             .await;
-        tracing::debug!(?outcome, "Rex fallback");
+        report_outcome(&self.services, session, outcome);
         let now = self.services.clock.monotonic_now();
         match outcome {
-            Outcome::Nudged => state.sent(now),
+            Outcome::Nudged(submitted) => state.sent(submitted, now, cooldown),
             Outcome::SkippedForegroundMismatch(Skip::QuietWindowPending) => {}
+            // Not being admitted sends nothing, but proves nothing about the pane: the answer is
+            // also "no" for a moment while the enrollment cannot be read.
             Outcome::Unavailable(
-                Failure::BlockClosed
-                | Failure::ServerRestarted
-                | Failure::NotAdmitted
-                | Failure::NoBinding,
+                Failure::BlockClosed | Failure::ServerRestarted | Failure::NoBinding,
             )
             | Outcome::SkippedForegroundMismatch(Skip::PaneExited | Skip::HarnessExitedOrReused) => {
                 self.services
                     .registry
-                    .invalidate(session, binding.binding_id);
+                    .retire(session, binding.binding_id, outcome)
+                    .await;
                 self.sessions.remove(session);
             }
             Outcome::SkippedForegroundMismatch(_)
             | Outcome::Unavailable(_)
             | Outcome::SkippedCoalesced(_) => {
                 state.clear_timer();
-                // Waiting mail is re-offered by custody. Only one-shot notices need a retry.
+                // Custody offers waiting mail again at every minute, also after the chat's turn has
+                // ended. Only one-shot notices need a retry.
                 state.inbox.clear();
                 if !state.pending_approvals.is_empty() {
                     state.deadline = Some(now + RETRY);
                 }
+                if outcome == Skip::OtherChatOpen.into() {
+                    self.services.hand_over(session, &binding).await;
+                }
             }
         }
+    }
+}
+/// Everybody can read the last outcome (`codex-router doctor`). The log gets a line only when a try
+/// did not reach the pane for another reason than the time before.
+fn report_outcome(services: &RexServices, session: &SessionRef, outcome: Outcome) {
+    if outcome == Outcome::SkippedForegroundMismatch(Skip::QuietWindowPending) {
+        return;
+    }
+    let at_ms = services.clock.utc_now().timestamp_millis();
+    let changed = services.registry.tried(session, RexTry { at_ms, outcome });
+    if changed && !matches!(outcome, Outcome::Nudged(_)) {
+        tracing::warn!(session = %session.session_id, reason = %outcome, "a chat in Rex was not told that something waits");
     }
 }
 impl RexSessionNudgeState {
@@ -324,17 +362,11 @@ impl RexSessionNudgeState {
         config: &RexFallbackConfig,
         kind: RexNudgeKind,
     ) -> Outcome {
-        match self.guard(services, session, binding, config).await {
-            Ok(()) => match services
-                .delivery
-                .send_atomic_nudge(&binding.target, kind)
-                .await
-            {
-                Ok(()) => Outcome::Nudged,
-                Err(error) => error.into(),
-            },
-            Err(outcome) => outcome,
-        }
+        let submitted = match self.guard(services, session, binding, config).await {
+            Ok(pane) => safety_gate::submit(services, session, binding, config, pane, kind).await,
+            Err(outcome) => Err(outcome),
+        };
+        submitted.map_or_else(|outcome| outcome, Outcome::Nudged)
     }
 }
 

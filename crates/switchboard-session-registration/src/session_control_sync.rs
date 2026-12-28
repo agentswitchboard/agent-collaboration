@@ -173,13 +173,8 @@ impl ProviderSessionRegistration {
                 if self.registered_link().as_ref().ok() != Some(link) {
                     return Err(Failure::Unavailable);
                 }
-                self.delete_credential_for(&target, Some(&session.central_session_id))
-                    .await;
                 let settled = self
-                    .store
-                    .lock()
-                    .await
-                    .settle_provider_registration(&target, &attachment, &ending, self.now_ms())
+                    .settle_central_ending(&target, &attachment, &ending)
                     .await;
                 drop(lease);
                 if !matches!(settled, Ok(true)) {
@@ -187,7 +182,6 @@ impl ProviderSessionRegistration {
                     tracing::warn!(id = %session.central_session_id, "skipped a provider ending that could not be mirrored");
                     continue;
                 }
-                self.forget_registration(&target);
                 close_local(target).await;
             }
             if self.registered_link().as_ref().ok() != Some(link) {

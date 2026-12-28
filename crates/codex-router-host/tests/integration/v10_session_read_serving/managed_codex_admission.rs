@@ -2,6 +2,7 @@
 
 mod enrolled_host;
 mod native_fixture;
+mod personal_plain_set;
 mod saved_session_fork;
 
 use std::{

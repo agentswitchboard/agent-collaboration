@@ -12,7 +12,7 @@ use clap::Parser;
 use codex_router_host::{
     ExternalProviderLaunchBinding, HostCoordinationPaths, HostPortOverrides, HostedReadiness,
     OperatorFrame, OperatorRequest, ProviderConfigurationEntries, ProviderConfigurationEntry,
-    read_provider_settings, resolve_host_ports, router_settings_path,
+    RexPanesReport, read_provider_settings, resolve_host_ports, router_settings_path,
 };
 use collaboration_protocol::ProviderKind;
 use serde::Serialize;
@@ -43,7 +43,8 @@ pub(crate) const DOCTOR_HELP: &str = "\
 Usage: codex-router doctor [--router-root <path>] [--json]
 
 Diagnose local Router setup: version, router root permissions, Host status,
-enrollment metadata, settings.jsonc, and configured provider binaries.
+enrollment metadata, settings.jsonc, configured provider binaries, and the chats
+that run in Rex.
 ";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -92,6 +93,30 @@ pub(crate) struct LocalDoctorReport {
     pub enrollment: EnrollmentDoctorReport,
     pub settings: SettingsDoctorReport,
     pub providers: Vec<ProviderBinaryReport>,
+    pub rex: RexDoctorReport,
+    pub agent_skills: AgentSkillDoctorReport,
+}
+
+/// The skills that come with the Router, in the person's own programs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum AgentSkillDoctorReport {
+    Looked {
+        /// `null` when it cannot be read.
+        enabled: Option<bool>,
+        skills: Vec<switchboard_agent_skill::SkillReport>,
+    },
+    CannotLook {
+        problem: &'static str,
+    },
+}
+
+/// The chats in Rex, as the running Host knows them.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum RexDoctorReport {
+    Listed(RexPanesReport),
+    Unknown { message: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -204,6 +229,7 @@ pub(crate) async fn collect_doctor_report(
     let enrollment = inspect_enrollment(router_root).await;
     let (settings, entries) = inspect_settings(router_root);
     let providers = inspect_providers(&entries, context.env_var("PATH"));
+    let rex = inspect_rex_panes(router_root).await;
     LocalDoctorReport {
         version: env!("CARGO_PKG_VERSION"),
         router_root: root_report,
@@ -211,6 +237,21 @@ pub(crate) async fn collect_doctor_report(
         enrollment,
         settings,
         providers,
+        rex,
+        agent_skills: inspect_agent_skills(router_root, context),
+    }
+}
+
+fn inspect_agent_skills(router_root: &Path, context: &CliContext) -> AgentSkillDoctorReport {
+    let Some(home) = context.env_var("HOME").map(PathBuf::from) else {
+        return AgentSkillDoctorReport::CannotLook {
+            problem: "cannot look: HOME is not set",
+        };
+    };
+    let skills = switchboard_agent_skill::AgentSkills::new(home, router_root.to_owned());
+    AgentSkillDoctorReport::Looked {
+        enabled: switchboard_agent_skill::is_enabled(router_root).ok(),
+        skills: skills.status(),
     }
 }
 
@@ -278,6 +319,27 @@ async fn inspect_host_status(router_root: &Path) -> HostDoctorReport {
             message: error.to_string(),
         },
     }
+}
+
+async fn inspect_rex_panes(router_root: &Path) -> RexDoctorReport {
+    let paths = HostCoordinationPaths::for_router_root(router_root);
+    let frames = operator_client::send_operator_request_streaming(
+        paths.operator_socket(),
+        OperatorRequest::RexPanes,
+        DOCTOR_HOST_STATUS_DEADLINE,
+        |_| {},
+    )
+    .await;
+    let message = match frames.as_deref() {
+        Ok([.., OperatorFrame::Terminal(reply)]) => match reply.rex_panes() {
+            Some(panes) => return RexDoctorReport::Listed(panes.clone()),
+            None => reply.message().to_owned(),
+        },
+        Ok(_) => OperatorClientError::MissingTerminal.to_string(),
+        Err(OperatorClientError::HostNotRunning) => "the Host does not run".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    RexDoctorReport::Unknown { message }
 }
 
 #[cfg(unix)]

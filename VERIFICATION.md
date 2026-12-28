@@ -8,24 +8,35 @@ change, as defined in [REVIEW.md](REVIEW.md#where-the-rules-are-read-from).
 Use `git show <merge-base>:<path>` and record the resolved SHA. Evaluate
 proposed rule changes separately. Run the checks on the candidate.
 
+## Which features to check
+
+Find what your change can affect, and run those [feature checks](.agents/skills/verify-codex-router/SKILL.md#features) with real agent programs against a build of your commit. Take every row that fits. A change that no person or agent can notice needs none; say so in the receipt.
+
+| Your change touches | Check |
+| --- | --- |
+| The Router's tools, how agents find them, admission, or the agent skill and guidance that ship with the Router | [tools](.agents/skills/verify-codex-router/references/feature-tools.md) |
+| Starting, prompting, opening again or closing sessions, helpers, an agent program's adapter or settings, or the link between Macs | [sessions](.agents/skills/verify-codex-router/references/feature-sessions.md) and tools |
+| Requests for permission, who answers them, or an agent's modes | [approvals](.agents/skills/verify-codex-router/references/feature-approvals.md) |
+| Wakes, schedules, clocks or delivery to a session that is doing nothing | [time](.agents/skills/verify-codex-router/references/feature-time.md) |
+| Threads, posts, search, workspaces or messages | [board](.agents/skills/verify-codex-router/references/feature-board.md) and tools |
+| A migration, or how a stored row is read | [upgrade](.agents/skills/verify-codex-router/references/feature-upgrade.md), after the test on a filled store |
+
 ## Changed paths and mandatory verification
 
-Apply every matching row. Use the [Journeys table](.agents/skills/verify-codex-router/SKILL.md#journeys)
-for the entry point, fixtures and limits of each observation.
+These component checks come in addition. Apply every matching row; the other [checks of one component](.agents/skills/verify-codex-router/references/component-checks.md) are there when you need them.
 
 | Changed paths | Required evidence |
 | --- | --- |
 | `crates/*/migrations/**`, `**/*.sql`, `crates/fleet-*/**`, `crates/workspace-rules/**`, `crates/sqlite-storage-maintenance/**`, `crates/central-storage/**`, `crates/sqlx-durable-object*/**`, `crates/collaboration-central-*/**`, `crates/switchboard-*-store/**`, `crates/switchboard-session-log/**`, `crates/codex-router-state/**`, `crates/agent-session-inventory/**`, `crates/codex-native-integration/**`, `crates/ui-preference-store/**`, `**/board_*.rs`, `**/*_store*.rs` | [sqlite-query-cost](.agents/skills/verify-codex-router/references/sqlite-query-cost.md). Supply `EXPLAIN QUERY PLAN` with every scan explained and compare 100 with 5,000 rows. Check O(1) lookups and O(page size) reads per active target. |
 | `crates/collaboration-central-*/**`, `crates/sqlx-durable-object*/**` | Exercise [Central on Tokio and workerd](.agents/skills/verify-codex-router/references/central-runtime.md). For alarm or hibernation changes also use [Durable Object hibernation](.agents/skills/verify-codex-router/references/durable-object-hibernation.md). |
 | `crates/fleet-wakes/**`, `crates/fleet-schedules/**`, `crates/agent-automation/**` | Follow [S4a wakes](.agents/skills/verify-codex-router/references/s4a-wakes.md) and [S4b schedules](.agents/skills/verify-codex-router/references/s4b-schedules.md) for the affected paths. |
-| Session, TUI or provider code | Select the affected session, terminal or provider [journeys](.agents/skills/verify-codex-router/SKILL.md#journeys). |
-| Link transport or staging configuration | Select the affected link or staging [journeys](.agents/skills/verify-codex-router/SKILL.md#journeys). Staging requires separate authorization. |
 
 ## What the verification receipt must contain
 
 Name the tested commit SHA, target and rule source. Include exact commands,
-exit codes, observed outputs, counts and any gap. Preserve open and draft
-journeys. A missing route leaves the corresponding behavior unverified.
+exit codes, observed outputs, counts and any gap. Attach the
+report of the feature checks. A failed or not-run row stays in the receipt with
+its reason. A missing route leaves the behavior unverified.
 
 ## CI boundary
 

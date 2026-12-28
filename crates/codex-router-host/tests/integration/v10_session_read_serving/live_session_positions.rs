@@ -54,7 +54,7 @@ async fn real_positions_from_a_run_before_a_restart_or_another_session_start_aga
             address: live_address(&stack, &first),
             start: FollowStart::BaselineAsOf { as_of: None },
             max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         })
         .expect("follow request");
         request["start"] = json!({"kind": "afterPosition", "position": position});

@@ -51,6 +51,7 @@ mod pending_admission_queue;
 pub use pending_admission_claimer::{
     SessionAdmissionPushWake, run_interactive_admission_reconciler,
 };
+mod provider_settlement;
 mod provider_start_facts;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
@@ -142,6 +143,20 @@ pub struct ProviderSessionRegistration {
     #[cfg(any(test, feature = "test-support"))]
     before_initial: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
+    after_credential_delete: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    before_archive: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    before_close_mirror: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    after_close_save: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    before_end_delivery: RegistrationPause,
+    #[cfg(any(test, feature = "test-support"))]
+    end_waiting_for_link: tokio::sync::watch::Sender<Option<SessionRef>>,
+    #[cfg(any(test, feature = "test-support"))]
+    end_calls: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(any(test, feature = "test-support"))]
     before_recovery: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
     after_scope_install: RegistrationPause,
@@ -231,6 +246,7 @@ pub enum OperatorWorkspaceSelection {
 }
 
 pub struct ProviderLaunchRegistration {
+    fork_profile: Option<uuid::Uuid>,
     registrar: ProviderSessionRegistration,
     link: RegisteredWorkLink,
     attachment: ProviderRegistrationAttachment,
@@ -263,6 +279,20 @@ impl ProviderSessionRegistration {
             title_lanes: session_title_lanes::TitleLanes::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            after_credential_delete: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_archive: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_close_mirror: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            after_close_save: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_end_delivery: RegistrationPause::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            end_waiting_for_link: tokio::sync::watch::Sender::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            end_calls: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_recovery: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -299,15 +329,6 @@ impl ProviderSessionRegistration {
 
     pub fn registered_link(&self) -> Result<RegisteredWorkLink, CentralWorkRefusal> {
         self.calls.registered_link()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn admit_fixture_start(
-        &self,
-        request: ConversationCreateRequest,
-        authority: ProviderStartAuthority,
-    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
-        self.admit_exact_start(request, authority)
     }
 
     /// Use the approved full-access approval once at Central for `request`,
@@ -439,6 +460,7 @@ impl PreparedRegistration {
         record: impl FnOnce(SessionRef, i64) -> ProviderSessionRecord + Send + 'static,
     ) -> ProviderLaunchRegistration {
         ProviderLaunchRegistration {
+            fork_profile: None,
             registrar: self.registrar,
             link: self.link,
             attachment: self.attachment,
@@ -474,6 +496,19 @@ impl ProviderLaunchRegistration {
                 }
                 _ => RegistrationFailure::Store,
             })?;
+        if let Some(profile) = self.fork_profile
+            && store
+                .pin_account_profile_if_absent(&target, profile)
+                .await
+                .ok()
+                != Some(profile)
+        {
+            drop(store);
+            self.registrar
+                .finish_unbound(&target, &self.attachment)
+                .await?;
+            return Err(RegistrationFailure::Store);
+        }
         // A delayed startup scan must never take over a live Initial registration.
         self.registrar.read_custody.note_live_launch(&target);
         drop(store);
@@ -493,6 +528,7 @@ impl ProviderLaunchRegistration {
         self.registrar
             .resolve_live_initial(&target, &self.attachment, registration, stopped)
             .await
+            .map(|_| ())
     }
 }
 

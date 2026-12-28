@@ -165,6 +165,11 @@ async function serveSharedSettings(peer: {
 //     and send one live update that exceeds the projection limit.
 //   hold-created-update: send a created-session update on .release-created-update.
 //   restore-skill-view: replay one available command before the load reply.
+//   refuse-untrusted-folder: the first session/new is refused as Cursor refuses a folder
+//     that it does not trust.
+//   unreadable-first-start: the first session/new starts a session, and its answer has the
+//     wrong shape.
+//   refuse-first-start-<code>: the first session/new fails with that JSON-RPC code.
 //   fast-on-only: the fast catalogue reads on and advertises no off value.
 const reactiveBehaviourNames = [
   "boolean-fast",
@@ -194,6 +199,12 @@ const reactiveBehaviourNames = [
   "hold-created-update",
   "restore-skill-view",
   "fast-on-only",
+  "refuse-untrusted-folder",
+  "unreadable-first-start",
+  "refuse-first-start-32600",
+  "refuse-first-start-32603",
+  "refuse-first-start-32800",
+  "refuse-first-start-32042",
 ] as const;
 type ReactiveBehaviour = (typeof reactiveBehaviourNames)[number];
 
@@ -444,6 +455,42 @@ function askPermissionAfterSteer(peer: ReactivePeer, running: Record<string, unk
   });
 }
 
+/** Cursor names the folder in its text and, typed, in the data. */
+function refuseUntrustedFolder(peer: ReactivePeer, request: Record<string, unknown>): void {
+  const workspacePath = String(requestParameters(request).cwd);
+  peer.send({
+    jsonrpc: "2.0",
+    id: request.id,
+    error: {
+      code: -32600n,
+      message: `Invalid request: Workspace Trust Required: ${workspacePath} is not trusted.`,
+      data: { workspacePath },
+    },
+  });
+}
+
+/** Whether the first session/new failed, as a behaviour asks. */
+function failedFirstStart(peer: ReactivePeer, request: Record<string, unknown>): boolean {
+  if (peer.behaviours.has("refuse-untrusted-folder")) {
+    refuseUntrustedFolder(peer, request);
+    return true;
+  }
+  if (peer.behaviours.has("unreadable-first-start")) {
+    peer.reply(request, { sessionId: 7n });
+    return true;
+  }
+  const prefix = "refuse-first-start-";
+  const refusal = [...peer.behaviours].find((name) => name.startsWith(prefix));
+  if (refusal === undefined) return false;
+  const code = -BigInt(refusal.slice(prefix.length));
+  peer.send({
+    jsonrpc: "2.0",
+    id: request.id,
+    error: { code, message: "private provider text", data: { privateText: "secret sentinel" } },
+  });
+  return true;
+}
+
 function methodNotFound(peer: ReactivePeer, request: Record<string, unknown>): void {
   peer.send({
     jsonrpc: "2.0",
@@ -525,6 +572,7 @@ function reportReaderProjectionError(peer: ReactivePeer, sessionId: string): voi
 
 async function serveReactiveSettings(peer: ReactivePeer): Promise<void> {
   let promptsSeen = 0;
+  let startsSeen = 0;
   /** The held-open prompt, while its turn runs. */
   let heldOpen: Record<string, unknown> | undefined;
   if (peer.behaviours.has("exit-on-stop-file")) exitWhenFileAppears(peer.stopPath);
@@ -542,6 +590,8 @@ async function serveReactiveSettings(peer: ReactivePeer): Promise<void> {
     if (request.method === undefined && peer.behaviours.has("permission-after-steer")) continue;
     switch (request.method) {
       case "session/new": {
+        startsSeen += 1;
+        if (startsSeen === 1 && failedFirstStart(peer, request)) break;
         const sessionId = `reactive-session-${sessions.size + 1}`;
         const session = { mode: "agent", model: "fixture-a", effort: "medium", fast: true };
         sessions.set(sessionId, session);

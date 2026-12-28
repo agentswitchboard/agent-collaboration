@@ -465,6 +465,52 @@ await test("shipped Router work-root layer keeps the model-config fallback when 
     });
 });
 
+await test("shipped Router names the servers that a session stands in for, beside the person's own denials", async (): Promise<void> => {
+  const deniedServers = ["agent-router-session", "agent-router-workspace"];
+  const ours = deniedServers.map((serverName) => ({ serverName }));
+  const theirs = { serverUrl: "https://example.com/*" };
+  const params = {
+    sessionId: "fixture",
+    _meta: {
+      claudeCode: { options: { settings: { deniedMcpServers: [theirs] } } },
+      codexRouter: { ...routerLayer, deniedServers },
+    },
+  };
+  const methods = [...lifecycleMethods, "unstable_forkSession"];
+  const row = await runEntry(params, methods);
+  assert.deepEqual(
+    row.calls.map((call) => call.method),
+    methods,
+  );
+  for (const call of row.calls) {
+    assert.equal(call.sameReceiver, true);
+    assert.deepEqual(optionsFor(call.params).settings, {
+      ...routerLayer.workRootSettings,
+      deniedMcpServers: [theirs, ...ours],
+      ...defaultSettings,
+    });
+    assert.equal(recordSchema.parse(call.params._meta).codexRouter, undefined);
+  }
+  for (const malformed of ["agent-router-session", [1]]) {
+    const refused = { sessionId: "fixture", _meta: { codexRouter: { deniedServers: malformed } } };
+    assert.deepEqual((await runEntry(refused, methods)).calls, []);
+  }
+});
+
+await test("shipped Router leaves the servers out of a session in a named mode too", async (): Promise<void> => {
+  const params = {
+    sessionId: "fixture",
+    _meta: { codexRouter: { deniedServers: ["agent-router-session"] } },
+  };
+  const row = await runEntry(params, lifecycleMethods);
+  assert.equal(row.calls.length, 3);
+  for (const call of row.calls)
+    assert.deepEqual(optionsFor(call.params).settings, {
+      deniedMcpServers: [{ serverName: "agent-router-session" }],
+      ...defaultSettings,
+    });
+});
+
 await test("shipped malformed Router work-root layer refuses without delegation", async (): Promise<void> => {
   for (const codexRouter of [
     [],

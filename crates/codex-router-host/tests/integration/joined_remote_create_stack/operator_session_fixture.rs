@@ -6,15 +6,26 @@ impl MacNode {
         workspace_id: WorkspaceId,
         work_dir: &Path,
     ) -> (SessionRef, CentralSessionId, String) {
+        self.start_operator_session_on(self.endpoint.clone(), operation_id, workspace_id, work_dir)
+            .await
+    }
+
+    pub(in super::super) async fn start_operator_session_on(
+        &self,
+        endpoint: EndpointRef,
+        operation_id: &str,
+        workspace_id: WorkspaceId,
+        work_dir: &Path,
+    ) -> (SessionRef, CentralSessionId, String) {
         let op_id = OperationId::try_from(operation_id.to_owned()).unwrap();
         let caller = ProviderIdentity::Session(SessionRef {
-            endpoint: self.endpoint.clone(),
+            endpoint: endpoint.clone(),
             session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
         });
         let request = ConversationCreateRequest {
             session_kind: None,
             operation_id: op_id.clone(),
-            endpoint: self.endpoint.clone(),
+            endpoint,
             generation: None,
             working_directory: ProviderWorkingDirectory::try_from(
                 work_dir.to_string_lossy().into_owned(),

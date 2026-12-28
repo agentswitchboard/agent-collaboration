@@ -285,7 +285,7 @@ async fn assert_restore_mode_reply(timing: RestoreModeReplyTiming) {
     );
     assert_eq!(
         String::from(refusal.message),
-        "approvals are not available on this build"
+        "approvals are not active for this session"
     );
     assert_eq!(
         rig.wire_receipt()

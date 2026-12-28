@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"saved!: i64\" FROM rex_pane_bindings WHERE binding_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "saved!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ef00cefa507aa233f3901cd421cbb69ce41c177f8cfdc467825560654d992ca7"
+}

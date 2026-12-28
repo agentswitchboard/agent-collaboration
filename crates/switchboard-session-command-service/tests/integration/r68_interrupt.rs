@@ -167,7 +167,7 @@ async fn a_stop_retires_an_open_stage_whose_later_finalize_starts_no_turn() {
             &sender,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )
@@ -200,13 +200,14 @@ async fn open_stage(
             sender,
             BeginStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 request_id,
                 display_alias: None,
                 sender_sequence: None,
                 expires_at_ms: rig.now_ms() + 60_000,
                 verb: StagedVerb::Auto,
                 settings: PromptSettings::unchanged(),
+                attachments: Vec::new(),
                 encoded_len: NonZeroU64::new(u64::try_from(body.len()).expect("length"))
                     .expect("length"),
                 sha256_hex: sha256_hex(body.as_bytes()),
@@ -244,7 +245,7 @@ async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId)
             &sender,
             AppendStagePieceRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id: stage_id.clone(),
                 offset: 0,
                 piece: body.to_owned(),
@@ -272,7 +273,7 @@ async fn check_open_upload(owner: PersonId, other: PersonId, request: RequestId)
             &sender,
             FinalizeStageRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
                 stage_id,
             },
         )

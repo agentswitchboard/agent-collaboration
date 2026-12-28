@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use switchboard_session_payloads::{Item, ItemId, ItemOrder};
+use switchboard_session_payloads::{Item, ItemId, ItemOrder, TurnId};
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
 use crate::object_reader::{deserialize_object, wire_enum, wire_object, wire_string_enum};
@@ -77,6 +77,9 @@ pub struct PageBody {
     pub history_id: HistoryId,
     /// The pinned event N the page is read as of.
     pub as_of: IssuedPosition,
+    /// Only a version two newest page reports the turn open at its pinned event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_turn_id: Option<TurnId>,
     /// Items in display order, oldest first: each at a fixed place strictly after the last.
     pub items: Vec<Item>,
     pub older: PageEdge,
@@ -134,6 +137,8 @@ impl<'de> Deserialize<'de> for PageBody {
             pin_id: PinId,
             history_id: HistoryId,
             as_of: IssuedPosition,
+            #[serde(default)]
+            open_turn_id: Option<TurnId>,
             items: Vec<Item>,
             older: PageEdge,
             newer: PageEdge,
@@ -145,6 +150,7 @@ impl<'de> Deserialize<'de> for PageBody {
             pin_id,
             history_id,
             as_of,
+            open_turn_id,
             items,
             older,
             newer,
@@ -154,6 +160,7 @@ impl<'de> Deserialize<'de> for PageBody {
             pin_id,
             history_id,
             as_of,
+            open_turn_id,
             items,
             older,
             newer,

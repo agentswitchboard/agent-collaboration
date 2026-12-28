@@ -218,7 +218,7 @@ fn n9_session_new(meta: Value) -> EdgeConformance {
 
 /// The capability report N9 sends today (from the N9 tap capture).
 fn captured_capabilities() -> Value {
-    json!({"load": false, "resume": false, "close": false, "list": false, "steer": false,
+    json!({"load": false, "resume": false, "close": false, "list": false, "fork": false, "steer": false,
         "queue": null, "modes": false, "configOptions": false, "elicitation": false,
         "usage": false, "promptContent": {"image": false, "audio": false, "embeddedContext": false},
         "authStatus": {"kind": "notReported"}})

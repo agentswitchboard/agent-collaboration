@@ -24,6 +24,7 @@ use crate::{
     external_provider_supervisor::PromptBusyPolicy,
     provider_acp_session_loading::{
         ProviderSessionLoadOutcome, ProviderSessionLoadRejection, ensure_provider_session_loaded,
+        saved_session_desired_state,
     },
     session_owner_calls::InputAcceptance,
     session_owner_notice::{NoticePlacement, NoticeRun},
@@ -105,17 +106,7 @@ impl ScheduledSessionBackend for ProviderBackend {
         session_id: &'call str,
     ) -> BoxFuture<'call, Result<Option<SessionDesiredState>, ScheduledSessionReadFailed>> {
         Box::pin(async move {
-            let id = session_id.parse().map_err(|_| ScheduledSessionReadFailed)?;
-            if let Some(registrar) = self.supervisor.registration_slot().get() {
-                return registrar
-                    .session_desired_state_by_id(&id)
-                    .await
-                    .map_err(|_| ScheduledSessionReadFailed);
-            }
-            self.store
-                .lock()
-                .await
-                .session_desired_state_by_id(&id)
+            saved_session_desired_state(&self.supervisor, &self.store, session_id)
                 .await
                 .map_err(|_| ScheduledSessionReadFailed)
         })
@@ -165,9 +156,9 @@ impl ScheduledSessionBackend for ProviderBackend {
                     reason: ProviderSessionLoadRejection::SessionNotFound { .. },
                     ..
                 } => ScheduledLoad::SessionNotFound,
+                ProviderSessionLoadOutcome::ClosedWhileLoading { .. } => ScheduledLoad::Blocked,
                 ProviderSessionLoadOutcome::LiveElsewhere
                 | ProviderSessionLoadOutcome::Unavailable { .. }
-                | ProviderSessionLoadOutcome::ClosedWhileLoading { .. }
                 | ProviderSessionLoadOutcome::NotLoaded
                 | ProviderSessionLoadOutcome::Rejected {
                     reason: ProviderSessionLoadRejection::ProviderRejected { .. },

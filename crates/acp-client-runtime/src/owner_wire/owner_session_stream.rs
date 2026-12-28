@@ -38,7 +38,7 @@ pub(crate) enum StreamFact {
     Event(SessionEvent),
     Item(TypedItemFact),
     Catalogue(ProviderSettingsUpdate),
-    Skills(SkillView),
+    Skills(session_event_model::ProviderOffers),
 }
 
 /// The lifecycle facts a live reader reports for one flush of `run` in `turn`, in order.
@@ -95,6 +95,14 @@ impl ProjectionBuffer {
 
 impl SessionEventSink for ProjectionBuffer {
     fn publish_skill_view(&self, _: &str, view: SkillView) -> Result<(), EventSinkClosed> {
+        self.publish_offers("", view.into())
+    }
+
+    fn publish_offers(
+        &self,
+        _: &str,
+        view: session_event_model::ProviderOffers,
+    ) -> Result<(), EventSinkClosed> {
         self.facts().push(StreamFact::Skills(view));
         Ok(())
     }
@@ -118,7 +126,7 @@ pub struct ReplayedSessionFacts {
     /// The history's events and typed item changes, in the order the projection made
     /// them: an item's turn is the turn the events around it start and end.
     pub history: Vec<SessionObservation>,
-    pub skills: Option<SkillView>,
+    pub skills: Option<session_event_model::ProviderOffers>,
     pub completeness: switchboard_harness_contracts::ReplayCompleteness,
 }
 
@@ -594,6 +602,14 @@ fn project_update(
     let kind = raw_update
         .and_then(|raw| raw.get("sessionUpdate"))
         .and_then(serde_json::Value::as_str);
+    if kind == Some("usage_update") {
+        if let Err(crate::provider_item_projection::ItemProjectionError::SinkClosed) =
+            projection.observe_usage(params)
+        {
+            return Err(ExternalProviderRuntimeError::SinkClosed);
+        }
+        return Ok(None);
+    }
     if let Some(kind) = kind
         && !is_known_update_kind(kind)
     {

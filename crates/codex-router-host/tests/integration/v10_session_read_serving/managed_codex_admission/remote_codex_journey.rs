@@ -51,6 +51,13 @@ async fn another_turn(
 async fn remote_codex_create_prompt_list_reopen_and_restart_share_one_address() {
     let stack = ManagedCodexStack::start().await;
     stack.registration_hold.release.cancel();
+    let codex_home = stack.enrolled.root().join("codex");
+    std::fs::create_dir_all(&codex_home).expect("target Codex home");
+    std::fs::write(
+        codex_home.join("config.toml"),
+        super::personal_plain_set::PLAIN,
+    )
+    .expect("target settings");
     let target = stack.start_host().await;
     let SourceHost {
         source,
@@ -190,6 +197,20 @@ async fn remote_codex_create_prompt_list_reopen_and_restart_share_one_address() 
     assert_eq!(response.len(), large.len() * 3);
     assert!(response == large.repeat(3));
     let frames = stack.native.requests().await;
+    let servers = frames
+        .iter()
+        .find(|frame| frame["method"] == "thread/start")
+        .and_then(|frame| frame.pointer("/params/config/mcp_servers"))
+        .expect("remote thread received the target Mac's server settings");
+    assert_eq!(servers["agent-router-session"]["enabled"], false);
+    assert_eq!(
+        servers["router-session"]["disabled_tools"],
+        serde_json::json!(["conversation_close"])
+    );
+    assert_eq!(
+        servers["router-session"]["default_tools_approval_mode"],
+        "approve"
+    );
     assert_eq!(
         frames
             .iter()

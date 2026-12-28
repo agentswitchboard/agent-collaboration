@@ -182,10 +182,6 @@ impl CollaborationRuntime {
             .map(|description| description.endpoint.clone())
             .collect();
         endpoint_directory.publish_inventory(startup.endpoints)?;
-        let provider_conversations = external_provider_supervisor.as_ref().map(|supervisor| {
-            supervisor.clone()
-                as std::sync::Arc<dyn collaboration_contracts::ProviderConversationBackend>
-        });
         let endpoint = EndpointRef {
             service_id: service_id.clone(),
             endpoint_id: EndpointId::try_from("codex-local".to_owned())
@@ -287,7 +283,7 @@ impl CollaborationRuntime {
                 )
                 .map_err(io::Error::other)?,
                 codex_recorder: codex_recorder.clone(),
-                provider_conversations,
+                provider_supervisor: external_provider_supervisor.clone(),
                 provider_store: provider_store.clone(),
                 provider_session_hub: provider_session_hub.clone(),
                 claude_code_sessions: claude_code_sessions.clone(),
@@ -318,6 +314,7 @@ impl CollaborationRuntime {
                 recorder: recorder.clone(),
                 scopes: open_scratch_scopes.clone(),
                 servers: harness_mcp_servers,
+                codex_home: inputs.codex_home.clone(),
                 bridge: inputs.mcp_stdio_bridge,
                 clock: worker_clock.clone(),
             })

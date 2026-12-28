@@ -19,6 +19,7 @@
     reason = "replies are read by indexing serde_json values; a missing key reads as null and fails the assertion that names it"
 )]
 
+mod daily_commands;
 mod harness_accounts_enrollment;
 mod host_socket_owner_proof;
 mod live_claude_haiku;
@@ -31,6 +32,7 @@ mod seeded_session;
 mod session_command_serving;
 mod stack;
 mod v34_host_draft_kill;
+mod whole_way;
 
 use read_client::ticket_credential;
 use seeded_session::SEEDED_REPLY;
@@ -46,7 +48,7 @@ fn page_request(stack: &V10Stack) -> Value {
         selector: PageSelector::Newest,
         limit: 5.try_into().expect("limit"),
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("page request")
 }
@@ -56,7 +58,7 @@ fn follow_request(stack: &V10Stack, start: FollowStart) -> Value {
         address: stack.address(),
         start,
         max_bytes: (1_u32 << 20).try_into().expect("bytes"),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     })
     .expect("follow request")
 }

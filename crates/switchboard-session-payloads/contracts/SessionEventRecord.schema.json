@@ -188,6 +188,16 @@
               "type": "null"
             }
           ]
+        },
+        "waitingReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -201,7 +211,9 @@
         {
           "enum": [
             "sessionClosed",
-            "sessionArchived"
+            "sessionArchived",
+            "compactUnsupported",
+            "sessionEnded"
           ],
           "type": "string"
         },
@@ -288,6 +300,16 @@
         {
           "const": "forkUnsupported",
           "description": "The agent cannot fork (R76).",
+          "type": "string"
+        },
+        {
+          "const": "forkUnavailable",
+          "description": "The Router could not create or keep the copy. A new request may succeed.",
+          "type": "string"
+        },
+        {
+          "const": "forkRefused",
+          "description": "The agent or Central refused the new session.",
           "type": "string"
         },
         {
@@ -1010,6 +1032,62 @@
             "title"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The saved turn boundary. A normal end has no outcome field.",
+          "properties": {
+            "kind": {
+              "const": "turnChanged",
+              "type": "string"
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "$ref": "#/$defs/TurnState"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "turnId",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Re-read the authorized approvals list. A wait need not belong to a turn.",
+          "properties": {
+            "kind": {
+              "const": "approvalsChanged",
+              "type": "string"
+            },
+            "turnId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1445,6 +1523,20 @@
       "type": "string",
       "x-maxUtf8Bytes": 256
     },
+    "TurnOutcome": {
+      "enum": [
+        "lost"
+      ],
+      "type": "string"
+    },
+    "TurnState": {
+      "enum": [
+        "running",
+        "ended",
+        "interrupted"
+      ],
+      "type": "string"
+    },
     "UsageAmount": {
       "oneOf": [
         {
@@ -1679,6 +1771,26 @@
           "type": "object"
         }
       ]
+    },
+    "WaitingReason": {
+      "enum": [
+        "turnRunning",
+        "stopSettling",
+        "recordingBehind",
+        "centralUnavailable",
+        "textUnreadable",
+        "stopped",
+        "sessionClosed",
+        "restarted",
+        "agentGone",
+        "confirmNeeded",
+        "behindHeld",
+        "contentUnsupported",
+        "textDamaged",
+        "senderMayNotDrive",
+        "mayHaveBeenSent"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

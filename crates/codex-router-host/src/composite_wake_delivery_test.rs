@@ -98,6 +98,34 @@ async fn closed_or_unreadable_sessions_never_reach_a_wake_writer() {
     }
 }
 
+pub(crate) async fn assert_saved_wake(
+    directory: Arc<dyn RecipientSessionDirectory>,
+    session: &str,
+    archived: bool,
+) {
+    let log = Log::default();
+    let port = CompositeWakeDeliveryPort::new(
+        MACHINE.parse().unwrap(),
+        Arc::new(ScriptedProof::None),
+        directory,
+        WakeDeliveryTiers {
+            managed_acp: Some(tier(&log, "acp", ACCEPTED)),
+            codex_app_server: tier(&log, "codex", ACCEPTED),
+            claude_peer: tier(&log, "claude", ACCEPTED),
+        },
+    );
+    let answer = port
+        .deliver_wake(wake_request_for(session, MessageDelivery::Auto))
+        .await;
+    let expected = if archived {
+        WakeHandoverOutcome::Refused(MessageRefusal::SessionClosed)
+    } else {
+        WakeHandoverOutcome::Deferred
+    };
+    assert_eq!(answer, Ok(expected));
+    assert!(asked(&log).is_empty());
+}
+
 fn composite(proof: ScriptedProof, tiers: WakeDeliveryTiers) -> CompositeWakeDeliveryPort {
     CompositeWakeDeliveryPort::new(
         MACHINE.parse().expect("machine"),

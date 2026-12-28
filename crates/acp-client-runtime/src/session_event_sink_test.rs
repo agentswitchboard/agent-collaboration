@@ -90,6 +90,19 @@ impl SessionEventSink for GenerationRecorder {
         Ok(super::GenerationPublication::Published)
     }
 
+    fn publish_offers_in(
+        &self,
+        _: &str,
+        generation: super::SessionGeneration,
+        offers: session_event_model::ProviderOffers,
+    ) -> Result<(), super::EventSinkClosed> {
+        if offers.offered_commands.first().map(|row| row.name.as_str()) != Some("run") {
+            return Err(super::EventSinkClosed);
+        }
+        self.record("offers", Some(generation));
+        Ok(())
+    }
+
     fn publish_skill_view_in(
         &self,
         _session_id: &str,
@@ -140,6 +153,19 @@ async fn a_session_scoped_sink_publishes_everything_in_its_own_generation() {
     );
     let skill_view =
         scoped.publish_skill_view("session-one", session_event_model::SkillView::Unknown);
+    scoped
+        .publish_offers(
+            "session-one",
+            session_event_model::ProviderOffers {
+                skills: session_event_model::SkillView::Unknown,
+                offered_commands: vec![session_event_model::OfferedCommand {
+                    name: "run".into(),
+                    description: String::new(),
+                    input_hint: None,
+                }],
+            },
+        )
+        .expect("offers");
     let replay = scoped.begin_history_replay("session-one").await;
     let elsewhere = scoped.publish_in(
         "session-one",
@@ -163,6 +189,7 @@ async fn a_session_scoped_sink_publishes_everything_in_its_own_generation() {
         vec![
             ("publish", Some(admitted)),
             ("skill view", Some(admitted)),
+            ("offers", Some(admitted)),
             ("replay", Some(admitted)),
             ("publish", Some(admitted)),
             ("closed", Some(admitted)),

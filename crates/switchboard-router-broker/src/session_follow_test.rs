@@ -26,6 +26,10 @@ struct CountingDirectory {
 }
 
 impl ReadSessionDirectory for CountingDirectory {
+    fn archived<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
+        self.inner.archived(id)
+    }
+
     fn locate<'a>(&'a self, id: &'a SessionId) -> DirectoryLookup<'a, SessionDirectoryEntry> {
         self.inner.locate(id)
     }
@@ -142,7 +146,7 @@ async fn idle_follow_skips_another_sessions_operation_and_ends_on_settlement() {
                     },
                 },
                 max_bytes: (1_u32 << 20).try_into().unwrap(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;
