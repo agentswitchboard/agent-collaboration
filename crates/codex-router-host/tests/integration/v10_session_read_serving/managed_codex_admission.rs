@@ -2,6 +2,7 @@
 
 mod native_fixture;
 mod personal_plain_set;
+mod reloaded_thread;
 mod saved_session_fork;
 
 use std::{

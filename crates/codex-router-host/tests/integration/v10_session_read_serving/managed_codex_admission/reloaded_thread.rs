@@ -1,0 +1,292 @@
+//! A Codex thread of the Router that is loaded again has the Router's tools as on its first day
+//! (T-0317). Codex keeps no server with a thread, so what `thread/resume` carries is what the
+//! thread has.
+use super::personal_plain_set::PLAIN;
+use super::*;
+use collaboration_protocol::{ConversationCloseRequest, ConversationReopenRequest, OperationId};
+use serde_json::Value;
+
+/// What Codex was given with the newest request of this kind for `session`.
+async fn newest_config(stack: &ManagedCodexStack, method: &str, session: &str) -> Value {
+    let requests = stack.native.requests().await;
+    let newest = requests.iter().rev().find(|request| {
+        request["method"] == method
+            && (method == "thread/start" || request["params"]["threadId"] == session)
+    });
+    newest.expect("the request reached Codex")["params"]["config"].clone()
+}
+
+/// The thread has our set once, the person's plain set off, and its servers call as itself.
+async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
+    let config = newest_config(stack, "thread/resume", FIRST_MANAGED_CHAT).await;
+    let servers = &config["mcp_servers"];
+    let names: std::collections::BTreeSet<_> = servers
+        .as_object()
+        .expect("the thread's servers")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from([
+            "agent-router-coordination",
+            "agent-router-session",
+            "agent-router-workspace",
+            "router-coordination",
+            "router-session",
+            "router-workspace",
+        ])
+    );
+    for tools in ["session", "coordination", "workspace"] {
+        assert_eq!(servers[&format!("agent-router-{tools}")]["enabled"], false);
+        let (given, first) = (
+            &servers[&format!("router-{tools}")],
+            &first_day["mcp_servers"][&format!("router-{tools}")],
+        );
+        assert_eq!(given["command"], first["command"], "{tools}");
+    }
+    // What the person set on the plain server when the thread was loaded, not when it was new.
+    assert_eq!(
+        servers["router-session"]["disabled_tools"],
+        json!(["conversation_close"])
+    );
+    let file = servers["router-session"]["args"][4]
+        .as_str()
+        .expect("the credential's file");
+    let token = std::fs::read_to_string(file).expect("the bridge can read it");
+    stack
+        .assert_workspace_call(FIRST_MANAGED_CHAT, token.trim())
+        .await;
+}
+
+/// A session that the Lead had the Router create in Codex.
+struct Created {
+    lead: SessionRef,
+    lead_token: zeroize::Zeroizing<String>,
+    target: SessionRef,
+    /// What Codex was given with the new thread.
+    first_day: Value,
+}
+
+impl Created {
+    async fn by_a_lead(stack: &ManagedCodexStack, runtime: &CollaborationRuntime) -> Self {
+        stack.registration_hold.release.cancel();
+        let (lead, _) = admit_lead(stack, runtime).await;
+        let lead_token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
+            .read(INTERACTIVE_LEAD)
+            .expect("interactive file")
+            .expect("interactive bearer");
+        let access = CollaborationAccess::api_with_bearer_token(&stack.service, lead_token.clone());
+        let created = ConversationClient::connect(&access, &lead.endpoint)
+            .await
+            .expect("Codex endpoint")
+            .create(
+                create_input(&lead, &stack.workspace, CREATE_FIRST),
+                CALL_BUDGET,
+            )
+            .await
+            .expect("Codex create");
+        let ConversationCreateOutcome::Created { target, .. } = created else {
+            panic!("create did not settle: {created:?}");
+        };
+        let first_day = newest_config(stack, "thread/start", FIRST_MANAGED_CHAT).await;
+        Self {
+            lead,
+            lead_token,
+            target,
+            first_day,
+        }
+    }
+
+    async fn load(&self, stack: &ManagedCodexStack, target: &SessionRef) {
+        let access =
+            CollaborationAccess::api_with_bearer_token(&stack.service, self.lead_token.clone());
+        load(&access, target.clone(), &self.lead, &stack.workspace).await;
+    }
+
+    async fn parent(&self, stack: &ManagedCodexStack) -> CollaborationClient {
+        CollaborationClient::connect_fixture(&stack.service, "reload", stack.clock.clone())
+            .await
+            .expect("session API")
+            .with_bearer_token(self.lead_token.clone())
+    }
+
+    async fn close(&self, stack: &ManagedCodexStack) {
+        self.parent(stack)
+            .await
+            .close_provider_conversation(ConversationCloseRequest {
+                operation_id: OperationId::generate(),
+                target: self.target.clone(),
+                generation: None,
+                requested_by: self.lead.clone().into(),
+                approver: self.lead.clone().into(),
+            })
+            .await
+            .expect("closed");
+    }
+
+    async fn reopen(&self, stack: &ManagedCodexStack) {
+        self.parent(stack)
+            .await
+            .reopen_provider_conversation(ConversationReopenRequest {
+                operation_id: OperationId::generate(),
+                target: self.target.clone(),
+                generation: None,
+                requested_by: self.lead.clone().into(),
+                approver: self.lead.clone().into(),
+            })
+            .await
+            .expect("open again");
+    }
+}
+
+/// The bridge that Codex starts for one server of a thread, with the arguments it was given.
+struct RunningBridge {
+    input: tokio::io::DuplexStream,
+    replies: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    task: tokio::task::JoinHandle<
+        Result<(), collaboration_client::mcp_stdio_bridge::McpStdioBridgeError>,
+    >,
+    next_id: u64,
+}
+
+impl RunningBridge {
+    async fn start(stack: &ManagedCodexStack, server: &Value) -> Self {
+        use collaboration_client::mcp_stdio_bridge::{
+            RouterMcpEndpointUrl, ToolSchemaPatterns, load_bearer_token_file,
+            run_mcp_stdio_bridge_with_bearer_token,
+        };
+        // Its HTTP client needs the TLS provider that `codex-router` installs first.
+        switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
+        let argument = |place: usize| server["args"][place].as_str().expect("bridge argument");
+        let (input, bridge_input) = tokio::io::duplex(1 << 16);
+        let (bridge_output, output) = tokio::io::duplex(1 << 20);
+        let task = tokio::spawn(run_mcp_stdio_bridge_with_bearer_token(
+            RouterMcpEndpointUrl::parse(argument(2)).expect("the Host's endpoint"),
+            ToolSchemaPatterns::AsServed,
+            Some(load_bearer_token_file(Path::new(argument(4))).expect("the credential")),
+            stack.clock.clone(),
+            bridge_input,
+            bridge_output,
+        ));
+        let mut bridge = Self {
+            input,
+            replies: tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(output)),
+            task,
+            next_id: 1,
+        };
+        let initialized = bridge
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "codex", "version": "1"},
+                }),
+            )
+            .await;
+        assert!(initialized["result"].is_object(), "{initialized}");
+        bridge
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        use tokio::io::AsyncWriteExt as _;
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .expect("the bridge reads");
+        let line = self.replies.next_line().await.expect("the bridge answers");
+        let reply: Value = serde_json::from_str(&line.expect("a reply")).expect("JSON");
+        assert_eq!(reply["id"], id);
+        reply
+    }
+
+    async fn list_workspaces(&mut self) -> Value {
+        self.request(
+            "tools/call",
+            json!({"name": "workspace_list", "arguments": {
+                "callerSessionId": FIRST_MANAGED_CHAT,
+                "includeArchived": false,
+                "cursor": {"order": "oldestFirst", "position": null},
+                "limit": 20,
+            }}),
+        )
+        .await
+    }
+
+    async fn stop(self) {
+        drop(self.input);
+        self.task
+            .await
+            .expect("bridge task")
+            .expect("the bridge ends cleanly");
+    }
+}
+
+async fn stop(stack: ManagedCodexStack, runtime: CollaborationRuntime) {
+    runtime.shutdown().await.expect("Host shutdown");
+    stack.native.close().await;
+    stack.central.close().await.expect("Central shutdown");
+}
+
+#[tokio::test]
+async fn a_thread_that_is_loaded_again_has_the_routers_tools_once_and_calls_as_itself() {
+    // Arrange: a thread from a day when the person did not have the plain set.
+    let stack = ManagedCodexStack::start().await;
+    let runtime = stack.start_host().await;
+    let session = Created::by_a_lead(&stack, &runtime).await;
+    let codex_home = stack.enrolled.root().join("codex");
+    std::fs::create_dir_all(&codex_home).expect("Codex home");
+    std::fs::write(codex_home.join("config.toml"), PLAIN).expect("settings");
+    // A restart of the Host makes the thread one that Codex has to load.
+    runtime.shutdown().await.expect("first Host shutdown");
+    let runtime = stack.start_host().await;
+
+    // Act and assert: loaded after the restart.
+    session.load(&stack, &session.target).await;
+    assert_has_its_tools(&stack, &session.first_day).await;
+
+    // Closed and opened again.
+    session.close(&stack).await;
+    session.reopen(&stack).await;
+    session.load(&stack, &session.target).await;
+    assert_has_its_tools(&stack, &session.first_day).await;
+
+    // The person's own chat is attached with nothing new.
+    session.load(&stack, &session.lead).await;
+    let attached = newest_config(&stack, "thread/resume", INTERACTIVE_LEAD).await;
+    assert_eq!(attached, Value::Null);
+
+    stop(stack, runtime).await;
+}
+
+/// Codex keeps a loaded thread and its bridges through a close, and ignores the servers of a
+/// later resume. So the bridges of the first day have to work after it, with their own token.
+#[tokio::test]
+async fn a_bridge_that_already_runs_calls_again_after_its_session_was_closed_and_reopened() {
+    let stack = ManagedCodexStack::start().await;
+    let runtime = stack.start_host().await;
+    let session = Created::by_a_lead(&stack, &runtime).await;
+    let workspace_server = &session.first_day["mcp_servers"]["router-workspace"];
+    let mut bridge = RunningBridge::start(&stack, workspace_server).await;
+    let first = bridge.list_workspaces().await;
+    assert!(first.to_string().contains(SESSION_WORKSPACE), "{first}");
+
+    session.close(&stack).await;
+    let closed = bridge.list_workspaces().await;
+    assert_eq!(
+        closed["result"]["structuredContent"]["result"]["code"]["reason"], "sessionClosed",
+        "{closed}"
+    );
+
+    session.reopen(&stack).await;
+    session.load(&stack, &session.target).await;
+
+    let again = bridge.list_workspaces().await;
+    assert!(again.to_string().contains(SESSION_WORKSPACE), "{again}");
+
+    bridge.stop().await;
+    stop(stack, runtime).await;
+}

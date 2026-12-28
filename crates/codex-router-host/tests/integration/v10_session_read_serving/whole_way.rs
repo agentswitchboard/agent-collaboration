@@ -23,8 +23,8 @@ use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use codex_router_test_support::stand_in_model::{LIST_CODEX_TOOLS, StandInModel};
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_client::{
-    CollaborationAccess, ConversationClient, ConversationCreateInput, ConversationOperationResult,
-    ConversationPromptInput, PublicPromptContent,
+    CollaborationAccess, ConversationClient, ConversationCreateInput, ConversationLoadInput,
+    ConversationOperationResult, ConversationPromptInput, PublicPromptContent,
 };
 use collaboration_protocol::{
     ConversationCreateOutcome, EndpointRef, OperationId, RouterAccess, SessionRef,
@@ -154,6 +154,68 @@ fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProv
     binding
 }
 
+fn ready_at() -> collaboration_protocol::ObservationTimestamp {
+    "2026-12-27T00:00:00Z"
+        .to_owned()
+        .try_into()
+        .expect("backend timestamp")
+}
+
+/// Codex's app server with the arguments that the Host gives it.
+fn app_server(program: &Path, home: &Path, work: &Path, socket: &Path) -> Child {
+    let mut arguments = Vec::new();
+    for setting in codex_native_integration::router_permission_profile_overrides() {
+        arguments.extend(["-c".to_owned(), setting]);
+    }
+    arguments.extend(["app-server".to_owned(), "--listen".to_owned()]);
+    arguments.push(format!("unix://{}", socket.display()));
+    Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .envs(surroundings(home))
+        .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
+        .current_dir(work)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("installed Codex starts")
+}
+
+struct InstalledCodex {
+    program: PathBuf,
+    home: PathBuf,
+    socket: PathBuf,
+    identity: codex_native_integration::ExecutableIdentity,
+    export: Arc<codex_native_integration::NativeSchemaExport>,
+    server: Child,
+}
+impl InstalledCodex {
+    async fn listens(&self, clock: &dyn RuntimeClock) {
+        timeout(clock, STEP, async {
+            while tokio::net::UnixStream::connect(&self.socket).await.is_err() {
+                clock.sleep_for(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("Codex listens");
+    }
+
+    async fn serve(&self, runtime: &mut CollaborationRuntime) {
+        runtime
+            .backend_ready(
+                ready_at(),
+                Some(BackendSchemaEvidence {
+                    running_executable: &self.identity,
+                    export: &self.export,
+                }),
+            )
+            .await
+            .expect("Codex is served");
+    }
+}
+
 struct WholeWay {
     central: collaboration_central_tokio::test_support::MachineLinkFixture,
     runtime: CollaborationRuntime,
@@ -164,7 +226,7 @@ struct WholeWay {
     access: CollaborationAccess,
     work: PathBuf,
     router_port: u16,
-    _codex: Child,
+    codex: InstalledCodex,
     _root: tempfile::TempDir,
 }
 
@@ -202,26 +264,9 @@ impl WholeWay {
 
         // Codex's server, on the person's settings.
         let backend_socket = base.join("b.sock");
-        let codex = installed("codex").canonicalize().expect("installed Codex");
-        let mut arguments = Vec::new();
-        for setting in codex_native_integration::router_permission_profile_overrides() {
-            arguments.extend(["-c".to_owned(), setting]);
-        }
-        arguments.extend(["app-server".to_owned(), "--listen".to_owned()]);
-        arguments.push(format!("unix://{}", backend_socket.display()));
-        let app_server = Command::new(&codex)
-            .args(arguments)
-            .env_clear()
-            .envs(surroundings(&home))
-            .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
-            .current_dir(&work)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("installed Codex starts");
-        let identity = codex_native_integration::executable_identity(&codex)
+        let program = installed("codex").canonicalize().expect("installed Codex");
+        let server = app_server(&program, &home, &work, &backend_socket);
+        let identity = codex_native_integration::executable_identity(&program)
             .await
             .expect("Codex's identity");
         let export = Arc::new(
@@ -229,16 +274,15 @@ impl WholeWay {
                 .await
                 .expect("Codex's own schema"),
         );
-        timeout(clock.as_ref(), STEP, async {
-            while tokio::net::UnixStream::connect(&backend_socket)
-                .await
-                .is_err()
-            {
-                clock.sleep_for(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("Codex listens");
+        let codex = InstalledCodex {
+            program,
+            home: home.clone(),
+            socket: backend_socket.clone(),
+            identity,
+            export: export.clone(),
+            server,
+        };
+        codex.listens(clock.as_ref()).await;
 
         // The switch of this test: a Host that sees other settings than Codex does knows
         // nothing of the plain set there.
@@ -291,19 +335,7 @@ impl WholeWay {
             )
             .await
             .expect("enrolled Host");
-        runtime
-            .backend_ready(
-                "2026-12-27T00:00:00Z"
-                    .to_owned()
-                    .try_into()
-                    .expect("backend timestamp"),
-                Some(BackendSchemaEvidence {
-                    running_executable: &identity,
-                    export: &export,
-                }),
-            )
-            .await
-            .expect("Codex is served");
+        codex.serve(&mut runtime).await;
         let lead = admitted_lead(&central, &runtime).await;
         let token = InteractiveSessionTokenFiles::new(&router_root)
             .read(LEAD)
@@ -319,7 +351,7 @@ impl WholeWay {
             access: CollaborationAccess::api_with_bearer_token(&service, token),
             work,
             router_port: mcp_bind.port(),
-            _codex: app_server,
+            codex,
             _root: root,
         }
     }
@@ -364,6 +396,51 @@ impl WholeWay {
             ConversationCreateOutcome::Created { target, .. } => target,
             other => panic!("{program} did not start: {other:?}"),
         }
+    }
+
+    /// Codex's server ends and another one starts, which has no thread loaded.
+    async fn codex_starts_again(&mut self) {
+        self.runtime
+            .backend_unavailable(
+                ready_at(),
+                "it ended".to_owned().try_into().expect("reason"),
+            )
+            .expect("the Host knows that Codex ended");
+        self.codex.server.kill().await.expect("Codex ends");
+        std::fs::remove_file(&self.codex.socket).expect("its socket");
+        self.codex.server = app_server(
+            &self.codex.program,
+            &self.codex.home,
+            &self.work,
+            &self.codex.socket,
+        );
+        self.codex.listens(self.clock.as_ref()).await;
+        self.codex.serve(&mut self.runtime).await;
+    }
+
+    /// `conversation load`, asked for by the Lead.
+    async fn load(&self, target: &SessionRef) {
+        let input = ConversationLoadInput {
+            operation_id: None,
+            target: target.clone(),
+            working_directory: self.work.clone(),
+            requested_by: self.lead.clone().into(),
+            approver: None,
+            access: RouterAccess::WorkspaceWrite,
+            generation: None,
+        };
+        let load = async {
+            ConversationClient::connect(&self.access, &target.endpoint)
+                .await
+                .expect("endpoint is served")
+                .load(input, STEP)
+                .await
+        };
+        let loaded = self.guard.during(load).await;
+        assert!(
+            matches!(loaded, Ok(ConversationOperationResult::Completed { .. })),
+            "{loaded:?}"
+        );
     }
 
     /// One turn in which the model asks for `calls`, one after the other.
@@ -592,5 +669,39 @@ async fn without_the_change_helpers_have_both_sets_and_the_plain_one_names_the_o
             "{program}: {refused}"
         );
     }
+    way.stop().await;
+}
+
+/// A Codex session that is loaded again by another app server has its tools as on its first day
+/// (T-0317).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires installed Claude and Codex, signed CODEX_ROUTER_BINARY and WHOLE_WAY_OUTPUT"]
+async fn a_codex_session_that_is_loaded_again_keeps_its_tools() {
+    let mut way = WholeWay::start(PlainSet::LeftOut).await;
+    let session = way.create("codex").await;
+    let endpoints = || call("codex", "router-session", "endpoints_list", json!({}));
+    let first_day = way.turn("codex", &session, vec![endpoints()]).await;
+    assert!(first_day.results[0].contains("claude-local"));
+
+    way.codex_starts_again().await;
+    way.load(&session).await;
+    // The history holds the list and the call of the first day, so the plan starts after them.
+    let calls = vec![
+        endpoints(),
+        json!({"script": LIST_CODEX_TOOLS}),
+        endpoints(),
+    ];
+    let again = way.turn("codex", &session, calls).await;
+
+    let offered = &again.results[1];
+    for tools in ["session", "coordination", "workspace"] {
+        assert!(
+            offered.contains(&format!("mcp__router_{tools}__")),
+            "{offered}"
+        );
+    }
+    assert!(!offered.contains("mcp__agent_router"), "{offered}");
+    let called = &again.results[2];
+    assert!(called.contains("claude-local"), "{called}");
     way.stop().await;
 }

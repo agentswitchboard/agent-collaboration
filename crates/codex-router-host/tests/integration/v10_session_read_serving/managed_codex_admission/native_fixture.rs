@@ -17,7 +17,7 @@ use tokio::{
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 
-use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, SECOND_MANAGED_CHAT};
+use super::{DEPTH_TWO_MANAGED_CHAT, FIRST_MANAGED_CHAT, INTERACTIVE_LEAD, SECOND_MANAGED_CHAT};
 
 pub(super) struct NativeFixture {
     pub(super) export: Arc<NativeSchemaExport>,
@@ -196,7 +196,12 @@ async fn serve_peer(
                 json!({"thread":thread(&json!(child)),"cwd":workspace,"model":params["model"],"reasoningEffort":"medium"})
             }
             Some("thread/resume") => {
-                assert!(params.pointer("/config/mcp_servers").is_none());
+                // Codex remembers no servers. A chat that a person opened gets none of ours.
+                if params["threadId"] == INTERACTIVE_LEAD {
+                    assert!(params.pointer("/config/mcp_servers").is_none());
+                } else {
+                    assert_stdio_token(params, &service);
+                }
                 json!({"thread":thread(&params["threadId"]),"cwd":workspace})
             }
             Some("thread/read") => json!({"thread":thread(&params["threadId"])}),

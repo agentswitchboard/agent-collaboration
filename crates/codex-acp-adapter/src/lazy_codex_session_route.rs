@@ -44,6 +44,14 @@ pub trait CodexSessionAccess: Send + Sync {
         &'a self,
         session_id: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
+    /// What a thread of the Router is given when Codex loads it: worked out now, with the
+    /// session's own credential. `None` for a chat that a person opened.
+    fn thread_servers<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = io::Result<Option<crate::RouterThreadServers>>> + Send + 'a>,
+    >;
 }
 
 pub fn lazy_codex_session_route(

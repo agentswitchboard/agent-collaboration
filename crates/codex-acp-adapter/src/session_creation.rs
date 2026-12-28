@@ -545,12 +545,13 @@ impl AcpSessionBinding {
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
-        Self::load_existing_guarded(catalog, inputs, None).await
+        Self::load_existing_guarded(catalog, inputs, None, None).await
     }
     pub(crate) async fn load_existing_guarded(
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
         barrier: Option<&crate::CancellationBarrier>,
+        tool_servers: Option<&crate::RouterThreadServers>,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
         if !catalog
             .validate("LoadSessionRequest", &inputs.params)
@@ -603,7 +604,7 @@ impl AcpSessionBinding {
             requested_mode: None,
         };
         let response = session
-            .resume_with_receipt(catalog, &inputs.generation, &inputs.params)
+            .resume_with_receipt(catalog, &inputs.generation, &inputs.params, tool_servers)
             .await?;
         match session_load_adoption::native_thread_activity(&response) {
             session_load_adoption::NativeThreadActivity::Idle => {}
