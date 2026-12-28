@@ -14,11 +14,13 @@ fn judged(chain: &str, reaches_the_top: bool) -> RouterDescent {
                 process,
                 name: "2.1.358",
                 file: Some(Path::new(CLAUDE)),
+                is_of_this_user: true,
             },
             name => RunningProgram {
                 process,
                 name,
                 file: None,
+                is_of_this_user: true,
             },
         })
         .collect();
@@ -115,16 +117,19 @@ fn a_file_of_another_program_with_a_version_as_its_name_is_not_claude() {
             process: 3,
             name: "2.1.358",
             file: Some(Path::new("/opt/other/versions/2.1.358")),
+            is_of_this_user: true,
         },
         RunningProgram {
             process: 2,
             name: "node",
             file: None,
+            is_of_this_user: true,
         },
         RunningProgram {
             process: 1,
             name: "codex-router",
             file: None,
+            is_of_this_user: true,
         },
     ];
     let judged = router_descent(&programs, true);
@@ -132,4 +137,34 @@ fn a_file_of_another_program_with_a_version_as_its_name_is_not_claude() {
         matches!(judged, RouterDescent::Unknown { .. }),
         "{judged:?}"
     );
+}
+
+#[test]
+fn claude_is_known_by_its_own_name_too() {
+    let [claude, node, router] =
+        [("claude", 3), ("node", 2), ("codex-router", 1)].map(|(name, process)| RunningProgram {
+            process,
+            name,
+            file: None,
+            is_of_this_user: true,
+        });
+
+    let judged = router_descent(&[claude, node, router], true);
+
+    assert_eq!(judged, RouterDescent::BelowARouter);
+}
+
+#[test]
+fn a_router_of_another_user_started_nothing_here() {
+    let [agy, router] =
+        [("agy", true), ("codex-router", false)].map(|(name, is_of_this_user)| RunningProgram {
+            process: 1,
+            name,
+            file: None,
+            is_of_this_user,
+        });
+
+    let judged = router_descent(&[agy, router], true);
+
+    assert_eq!(judged, RouterDescent::NotBelowARouter);
 }

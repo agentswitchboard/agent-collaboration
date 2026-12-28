@@ -478,8 +478,10 @@ impl WholeWay {
     }
 
     async fn stop(self) {
-        // The guard sees what these programs connect to: it saw them reach this Host.
-        assert!(self.guard.seen().contains(&self.router_port));
+        // The guard sees what these programs connect to: it sees them reach this Host.
+        let sees = self.guard.sees(self.router_port);
+        let sees = timeout(self.clock.as_ref(), Duration::from_secs(20), sees).await;
+        assert!(matches!(sees, Ok(true)), "{:?}", self.guard.seen());
         self.runtime.shutdown().await.expect("Host shutdown");
         self.central.close().await.expect("Central shutdown");
         drop(self.clock);

@@ -3,8 +3,10 @@
 
 use super::{ancestry, program_holding};
 use crate::loopback_caller::{CallerUnknown, LoopbackConnection, ProgramRun, StartTime};
+use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 
 const LOOPBACKS: [&str; 2] = ["127.0.0.1", "::1"];
@@ -65,6 +67,7 @@ fn a_child_and_a_grandchild_are_found_with_what_they_stand_below() {
             assert_eq!(above.programs[expected.len() - 1].process, started);
             let file = above.programs[0].file.as_deref();
             assert_eq!(file, Some("/usr/bin/nc".as_ref()));
+            assert!(above.programs[0].is_of_this_user, "{above:?}");
             assert!(above.reaches_the_top, "{above:?}");
             drop(stream);
             child.wait().expect("the program ends");
@@ -161,6 +164,8 @@ fn another_run_with_the_same_process_number_is_not_the_program() {
     };
 
     assert_eq!(ancestry(earlier), Err(CallerUnknown::Ended));
+    let start = Some(earlier.started);
+    assert_eq!(super::file_of_run(earlier.process, start), None);
 }
 
 #[test]
@@ -185,9 +190,51 @@ fn a_connection_that_two_programs_hold_names_neither() {
 }
 
 #[test]
-fn a_program_of_another_user_is_named_without_its_start() {
+fn a_program_of_another_user_is_named_as_theirs_without_its_start() {
     let first = super::process_of(super::FIRST_PROCESS).expect("the first process");
 
     assert_eq!(first.name, "launchd");
+    assert_eq!(first.user, 0);
     assert_eq!(first.started, None);
+    assert_eq!(super::file_of_run(super::FIRST_PROCESS, None), None);
+}
+
+#[test]
+fn the_copy_of_a_program_that_starts_another_one_is_not_a_second_holder() {
+    // Arrange: a child that stops after the copying and before it becomes `true`.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let caller = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+    let (stream, connection) = accepted(&listener);
+    let (mut copied, tell) = std::io::pipe().expect("pipe");
+    let (wait, mut go_on) = std::io::pipe().expect("pipe");
+    let mut command = Command::new("/usr/bin/true");
+    #[expect(
+        unsafe_code,
+        reason = "the hook calls only write and read, both allowed there"
+    )]
+    unsafe {
+        command.pre_exec(move || {
+            (&tell).write_all(b"!")?;
+            (&wait).read_exact(&mut [0])
+        });
+    }
+
+    // Act: `spawn` returns only when the child has become `true`.
+    let (while_copied, copies_hold, mut child) = std::thread::scope(|threads| {
+        let starting = threads.spawn(|| command.spawn());
+        copied.read_exact(&mut [0]).expect("the copy exists");
+        let holders = super::processes_of_this_user().into_iter();
+        let holders = holders.filter(|process| super::holds_caller_end(*process, &connection));
+        let copies_hold = holders.count() == 2;
+        let while_copied = program_holding(&connection);
+        go_on.write_all(b"!").expect("the copy goes on");
+        let child = starting.join().expect("no panic").expect("started");
+        (while_copied, copies_hold, child)
+    });
+
+    // Assert
+    assert!(copies_hold, "the copy did not hold the connection");
+    assert_eq!(while_copied.map(|run| run.process), Ok(this_process()));
+    child.wait().expect("the child ends");
+    drop((stream, caller));
 }

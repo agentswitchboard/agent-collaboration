@@ -25,8 +25,8 @@ mod session_read_http_tests;
 
 pub use collaboration_api_router::{
     CallerDescent, CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,
-    DEFAULT_CONCURRENT_REQUESTS, LocalCallers, collaboration_api_router, serve_collaboration_api,
-    serve_local_collaboration_api,
+    DEFAULT_CONCURRENT_REQUESTS, LocalCallers, LookPlace, collaboration_api_router,
+    serve_collaboration_api, serve_local_collaboration_api,
 };
 pub use loopback_bind_address::{LoopbackBindAddress, LoopbackBindAddressError};
 pub use native_schema_definitions::NativeSchemaDefinitions;

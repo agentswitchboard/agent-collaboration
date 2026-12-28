@@ -67,13 +67,17 @@ struct ShortProcessRecord {
     group: u32,
     status: u32,
     name: [c_char; 16],
-    rest: [u32; 8],
+    flags: u32,
+    user: u32,
+    rest: [u32; 6],
 }
 const _: () = assert!(size_of::<ShortProcessRecord>() == 64);
+const _: () = assert!(offset_of!(ShortProcessRecord, user) == 36);
 
 struct Process {
     parent: i32,
     name: String,
+    user: u32,
     /// Unknown for a process of another user.
     started: Option<StartTime>,
 }
@@ -81,18 +85,41 @@ struct Process {
 pub(crate) fn program_holding(
     connection: &LoopbackConnection,
 ) -> Result<ProgramRun, CallerUnknown> {
-    let mut holder = None;
-    for process in processes_of_this_user() {
-        let Some(run) = run_of(process) else { continue };
+    let mut holders = Vec::new();
+    for number in processes_of_this_user() {
+        let Some(process) = process_of(number) else {
+            continue;
+        };
+        let Some(started) = process.started else {
+            continue;
+        };
+        let run = ProgramRun {
+            process: number,
+            started,
+        };
         // The same run before and after: the descriptors were those of this program.
-        if holds_caller_end(process, connection) && run_of(process) == Some(run) {
-            if holder.is_some() {
-                return Err(CallerUnknown::SeveralHolders);
-            }
-            holder = Some(run);
+        if holds_caller_end(number, connection) && run_of(number) == Some(run) {
+            holders.push((run, process));
         }
     }
-    holder.ok_or(CallerUnknown::NotHeld)
+    if holders.is_empty() {
+        return Err(CallerUnknown::NotHeld);
+    }
+    let caller = holders.iter().find(|(run, program)| {
+        holders
+            .iter()
+            .all(|(other_run, other)| other_run == run || is_copy_of(other, run, program))
+    });
+    caller
+        .map(|(run, _)| *run)
+        .ok_or(CallerUnknown::SeveralHolders)
+}
+
+/// A program that starts another one copies itself first. Until the copy has become the other
+/// program it has the name and all connections of the first. Antigravity starts the bridges of a
+/// session at the moment in which it connects to its other servers.
+fn is_copy_of(copy: &Process, run: &ProgramRun, program: &Process) -> bool {
+    copy.parent == run.process && copy.name == program.name
 }
 
 pub(crate) fn ancestry(run: ProgramRun) -> Result<Ancestry, CallerUnknown> {
@@ -105,7 +132,8 @@ pub(crate) fn ancestry(run: ProgramRun) -> Result<Ancestry, CallerUnknown> {
         programs.push(AncestorProgram {
             process: number,
             name: current.name,
-            file: file_of(number),
+            file: file_of_run(number, started),
+            is_of_this_user: current.user == this_user(),
         });
         let reaches_the_top = parent <= FIRST_PROCESS;
         let above = (!reaches_the_top && programs.len() < MOST_ANCESTORS)
@@ -133,6 +161,7 @@ fn process_of(process: i32) -> Option<Process> {
         return Some(Process {
             parent: i32::try_from(record.pbi_ppid).ok()?,
             name: text(&record.pbi_comm),
+            user: record.pbi_uid,
             started: Some(StartTime {
                 seconds: record.pbi_start_tvsec,
                 microseconds: record.pbi_start_tvusec,
@@ -143,6 +172,7 @@ fn process_of(process: i32) -> Option<Process> {
     Some(Process {
         parent: i32::try_from(record.parent).ok()?,
         name: text(&record.name),
+        user: record.user,
         started: None,
     })
 }
@@ -193,8 +223,7 @@ fn is_address(socket: &SocketRecord, port: c_int, address: [u8; 16], expected: S
 }
 
 fn processes_of_this_user() -> Vec<i32> {
-    #[expect(unsafe_code, reason = "getuid has no arguments and cannot fail")]
-    let user = unsafe { libc::getuid() };
+    let user = this_user();
     filled_list(|buffer, bytes| {
         #[expect(unsafe_code, reason = "macOS writes at most `bytes` into `buffer`")]
         unsafe {
@@ -275,6 +304,21 @@ fn record<TRecord: Copy>(ask: impl Fn(*mut c_void, c_int) -> c_int) -> Option<TR
             record.assume_init()
         }
     })
+}
+
+fn this_user() -> u32 {
+    #[expect(unsafe_code, reason = "getuid has no arguments and cannot fail")]
+    unsafe {
+        libc::getuid()
+    }
+}
+
+/// The file of the run that started at `started`. None if another program has got the number since,
+/// or if that cannot be told.
+fn file_of_run(process: i32, started: Option<StartTime>) -> Option<PathBuf> {
+    let file = file_of(process)?;
+    let still = process_of(process)?.started;
+    (started.is_some() && still == started).then_some(file)
 }
 
 /// The file that `process` runs, unless it is gone or cannot be named.

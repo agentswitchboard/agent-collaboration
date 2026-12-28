@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 mod local_callers;
 mod pending_bearer_settlement;
-pub use local_callers::{CallerDescent, LocalCallers, serve_local_collaboration_api};
+pub use local_callers::{CallerDescent, LocalCallers, LookPlace, serve_local_collaboration_api};
 
 /// How many requests one listener runs at once before shedding the rest.
 pub const DEFAULT_CONCURRENT_REQUESTS: usize = 64;

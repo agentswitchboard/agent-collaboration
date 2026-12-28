@@ -1,6 +1,6 @@
 //! Asks macOS which program calls the tool listener for this Mac, and which programs started it.
 
-use collaboration_mcp::{CallerDescent, LocalCallers};
+use collaboration_mcp::{CallerDescent, LocalCallers, LookPlace};
 use router_clock::RuntimeClock;
 use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc};
 use switchboard_harness_baseline::{RouterDescent, RunningProgram, router_descent};
@@ -18,9 +18,13 @@ impl CallerDescent for ProgramsOfThisMac {
         &self,
         caller: SocketAddr,
         listener: SocketAddr,
+        place: LookPlace,
     ) -> Pin<Box<dyn Future<Output = RouterDescent> + Send + '_>> {
-        let look =
-            tokio::task::spawn_blocking(move || look(LoopbackConnection { caller, listener }));
+        let look = tokio::task::spawn_blocking(move || {
+            let looked = look(LoopbackConnection { caller, listener });
+            drop(place);
+            looked
+        });
         Box::pin(async move {
             let unknown = |why: String| RouterDescent::Unknown { why };
             match look.await {
@@ -40,6 +44,7 @@ fn look(connection: LoopbackConnection) -> Result<RouterDescent, CallerUnknown> 
             process: program.process,
             name: &program.name,
             file: program.file.as_deref(),
+            is_of_this_user: program.is_of_this_user,
         })
         .collect();
     Ok(router_descent(&programs, above.reaches_the_top))

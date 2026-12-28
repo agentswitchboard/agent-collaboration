@@ -1,6 +1,6 @@
 //! The listener over real HTTP. Only the look at the calling program is a stand-in.
 
-use super::{CallerDescent, LONGEST_LOOK, LocalCallers, SERVED_IN_DOUBT};
+use super::{CallerDescent, LONGEST_LOOK, LocalCallers, LookPlace, MOST_LOOKS, SERVED_IN_DOUBT};
 use crate::ProxyAuthority;
 use crate::api_test_harness::{
     ServedApi, TEST_PROTOCOL_VERSION, TEST_SERVICE_ID, api_config, test_identity,
@@ -20,10 +20,12 @@ use std::{
 };
 use switchboard_harness_baseline::RouterDescent;
 
-/// Answers each look with `answer`, or never; keeps the connections it was asked about.
+/// Answers each look with `answer`. Without one the look hangs and keeps its place, also after
+/// nobody waits for it any more. Keeps the connections it was asked about.
 struct StandIn {
     answer: Option<RouterDescent>,
     asked: Mutex<Vec<(SocketAddr, SocketAddr)>>,
+    hanging: Mutex<Vec<LookPlace>>,
 }
 
 impl CallerDescent for StandIn {
@@ -31,11 +33,15 @@ impl CallerDescent for StandIn {
         &self,
         caller: SocketAddr,
         listener: SocketAddr,
+        place: LookPlace,
     ) -> Pin<Box<dyn Future<Output = RouterDescent> + Send + '_>> {
         self.asked.lock().unwrap().push((caller, listener));
         match self.answer.clone() {
             Some(answer) => Box::pin(std::future::ready(answer)),
-            None => Box::pin(std::future::pending()),
+            None => {
+                self.hanging.lock().unwrap().push(place);
+                Box::pin(std::future::pending())
+            }
         }
     }
 }
@@ -66,6 +72,7 @@ impl Rig {
         let programs = Arc::new(StandIn {
             answer,
             asked: Mutex::default(),
+            hanging: Mutex::default(),
         });
         let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
         let callers = LocalCallers::new(programs.clone(), clock.clone());
@@ -99,6 +106,13 @@ impl Rig {
 
     fn looks(&self) -> usize {
         self.programs.asked.lock().unwrap().len()
+    }
+
+    /// Until this many requests wait for their answer or a place.
+    async fn until_waiting(&self, requests: usize) {
+        while self.clock.active_waits().len() < requests {
+            tokio::task::yield_now().await;
+        }
     }
 }
 
@@ -252,4 +266,75 @@ async fn the_log_names_a_program_in_doubt_once_however_often_it_connects() {
     assert_eq!(levels, ["INFO", "DEBUG", "DEBUG"], "{log}");
     assert_eq!(rig.looks(), 3);
     rig.api.stop().await;
+}
+
+/// Each request comes on a connection of its own.
+async fn ask_on_new_connections(rig: &Rig, count: usize) -> Vec<(StatusCode, String)> {
+    let requests = (0..count).map(|_| async {
+        let program = reqwest::Client::new();
+        rig.ask(&program, McpEndpoint::Session, None).await
+    });
+    futures_util::future::join_all(requests).await
+}
+
+#[tokio::test]
+async fn looks_that_hang_keep_their_places_and_hold_up_nobody_else() {
+    let rig = Rig::start(None, None).await;
+    let rig = &rig;
+    // Waits until `count` requests wait, and lets their time pass.
+    let served_in_time = async |count| {
+        let mut asking = std::pin::pin!(ask_on_new_connections(rig, count));
+        tokio::select! {
+            answered = &mut asking => panic!("answered early: {answered:?}"),
+            () = rig.until_waiting(count) => {}
+        }
+        rig.clock.advance(LONGEST_LOOK).unwrap();
+        asking.await
+    };
+
+    // More connections than places: all are served in the time of one look.
+    let served = served_in_time(MOST_LOOKS + 2).await;
+    assert!(served.iter().all(offers_tools), "{served:?}");
+    assert_eq!(rig.looks(), MOST_LOOKS);
+
+    // Nobody waits for those looks any more, but they still run.
+    let served = served_in_time(1).await;
+    assert!(served.iter().all(offers_tools), "{served:?}");
+    assert_eq!(rig.looks(), MOST_LOOKS);
+
+    // They end, and their places are free again.
+    rig.programs.hanging.lock().unwrap().clear();
+    let served = served_in_time(1).await;
+    assert!(served.iter().all(offers_tools), "{served:?}");
+    assert_eq!(rig.looks(), MOST_LOOKS + 1);
+}
+
+#[tokio::test]
+async fn a_program_that_opens_more_connections_than_places_is_known_on_each() {
+    let rig = Rig::start(Some(RouterDescent::BelowARouter), None).await;
+
+    let answers = ask_on_new_connections(&rig, 3 * MOST_LOOKS).await;
+
+    let refused = |(status, _): &(StatusCode, String)| *status == StatusCode::NOT_FOUND;
+    assert!(answers.iter().all(refused), "{answers:?}");
+    assert_eq!(rig.looks(), 3 * MOST_LOOKS);
+    rig.api.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_of_the_router_does_not_wait_for_a_look() {
+    let rig = Rig::start(None, None).await;
+    let request = reqwest::Client::new()
+        .post(rig.api.url(McpEndpoint::Session))
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}));
+    let asking = tokio::spawn(request.send());
+    rig.until_waiting(1).await;
+
+    // The clock stands still, so the time of the look never ends.
+    rig.api.stop().await;
+
+    assert_eq!(rig.programs.asked.lock().unwrap().len(), 1);
+    // It was answered or its connection was closed; it does not hang.
+    let _ended = asking.await.unwrap();
 }

@@ -32,6 +32,7 @@ struct Listeners {
     proxied: SocketAddr,
     shutdown: CancellationToken,
     /// The credential of a session that the Router started.
+    #[cfg(target_os = "macos")]
     session_credential: String,
     _directory: tempfile::TempDir,
 }
@@ -53,10 +54,13 @@ impl Listeners {
         // Both marks, in the order admission sets them.
         tokens.require_bearer_token(&admitted_chat());
         tokens.admit_interactive_chat(&admitted_chat());
-        let mut session = admitted_chat();
-        session.session_id = SessionId::try_from("router-session".to_owned()).expect("session");
-        let bearer = tokens.mint_bound(session, None).expect("a session token");
-        let session_credential = format!("Bearer {}", bearer.bearer_token());
+        #[cfg(target_os = "macos")]
+        let session_credential = {
+            let mut session = admitted_chat();
+            session.session_id = SessionId::try_from("router-session".to_owned()).expect("session");
+            let bearer = tokens.mint_bound(session, None).expect("a session token");
+            format!("Bearer {}", bearer.bearer_token())
+        };
         let directory = tempfile::tempdir().expect("service directory");
         // It stands still, so that no look is ever late.
         let start = "2030-01-01T00:00:00Z".parse().expect("time");
@@ -101,6 +105,7 @@ impl Listeners {
             local,
             proxied,
             shutdown,
+            #[cfg(target_os = "macos")]
             session_credential,
             _directory: directory,
         }

@@ -10,6 +10,8 @@ pub struct RunningProgram<'a> {
     pub process: i32,
     pub name: &'a str,
     pub file: Option<&'a Path>,
+    /// A program of another user of this Mac started none of this user's sessions.
+    pub is_of_this_user: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,7 +61,7 @@ fn numbered(program: &RunningProgram<'_>) -> String {
 }
 
 fn is_router(program: &RunningProgram<'_>) -> bool {
-    program.name == "codex-router"
+    program.name == "codex-router" && program.is_of_this_user
 }
 
 fn is_antigravity(program: &RunningProgram<'_>) -> bool {

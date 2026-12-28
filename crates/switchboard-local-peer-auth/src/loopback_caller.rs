@@ -15,10 +15,13 @@ pub struct LoopbackConnection {
 /// apart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgramRun {
+    #[cfg(target_os = "macos")]
     pub(crate) process: i32,
+    #[cfg(target_os = "macos")]
     pub(crate) started: StartTime,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct StartTime {
     pub(crate) seconds: u64,
@@ -32,6 +35,7 @@ pub struct AncestorProgram {
     pub process: i32,
     pub name: String,
     pub file: Option<PathBuf>,
+    pub is_of_this_user: bool,
 }
 
 /// A program and those it stands below, the nearest first.

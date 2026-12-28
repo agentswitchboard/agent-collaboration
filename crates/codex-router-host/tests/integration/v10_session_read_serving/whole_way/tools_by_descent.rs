@@ -136,6 +136,12 @@ fn antigravity_surroundings(home: &Path, model: &str) -> Vec<(String, String)> {
 /// has, and the caller is done.
 async fn runs_as_a_router(test: &str) -> bool {
     if std::env::var_os(RUNS_AS_A_ROUTER).is_some() {
+        // Why a caller stayed unknown stands in the listener's log, and only there.
+        tracing_subscriber::fmt()
+            .with_env_filter("collaboration_mcp=debug")
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .init();
         return true;
     }
     let folder = tempfile::tempdir().expect("folder");

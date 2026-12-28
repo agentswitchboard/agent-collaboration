@@ -29,24 +29,40 @@ use std::{
     time::Duration,
 };
 use switchboard_harness_baseline::{RouterDescent, RouterTools};
-use tokio::{net::TcpListener, sync::OnceCell};
+use tokio::{
+    net::TcpListener,
+    sync::{OnceCell, OwnedSemaphorePermit, Semaphore},
+};
 use tokio_util::sync::CancellationToken;
 
-/// How long a request waits to learn who asks. The look itself takes some milliseconds.
+/// How long a request waits to learn who asks, for a place and the look together. The look takes
+/// some milliseconds.
 const LONGEST_LOOK: Duration = Duration::from_millis(200);
+/// How many looks run at once. Each goes through all programs of the user on a thread that the
+/// Router's stores need too. One Antigravity opens three connections at the same moment.
+const MOST_LOOKS: usize = 4;
 /// How many reasons are remembered as said. A Router runs for months.
 const MOST_REASONS: usize = 1024;
 
 const SERVED_IN_DOUBT: &str = "it is not known whether a Router started the program that asks for \
                                the Router's tools; it gets them";
 
+/// One of the few places for looks that run at the same time. A look can go on after nobody waits
+/// for its answer any more, so the look itself keeps the place until it has ended.
+#[derive(Debug)]
+pub struct LookPlace {
+    _permit: OwnedSemaphorePermit,
+}
+
 /// Tells whether the program at the other end of a connection is a session that a Router
 /// started.
 pub trait CallerDescent: Send + Sync {
+    /// Drops `place` when the look has ended, and not before.
     fn of_connection(
         &self,
         caller: SocketAddr,
         listener: SocketAddr,
+        place: LookPlace,
     ) -> Pin<Box<dyn Future<Output = RouterDescent> + Send + '_>>;
 }
 
@@ -55,6 +71,7 @@ pub trait CallerDescent: Send + Sync {
 pub struct LocalCallers {
     descent: Arc<dyn CallerDescent>,
     clock: Arc<dyn RuntimeClock>,
+    places: Arc<Semaphore>,
     said: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -64,8 +81,14 @@ impl LocalCallers {
         Self {
             descent,
             clock,
+            places: Arc::new(Semaphore::new(MOST_LOOKS)),
             said: Arc::default(),
         }
+    }
+
+    async fn place(&self) -> Option<LookPlace> {
+        let permit = Arc::clone(&self.places).acquire_owned().await.ok()?;
+        Some(LookPlace { _permit: permit })
     }
 
     /// Says once for each reason that a caller is unknown. A reason names the run of the program,
@@ -84,6 +107,13 @@ impl LocalCallers {
             tracing::debug!(why, "{SERVED_IN_DOUBT}");
         }
     }
+}
+
+/// What every connection of the listener shares.
+#[derive(Clone)]
+struct LocalListener {
+    callers: LocalCallers,
+    shutdown: CancellationToken,
 }
 
 /// One accepted connection. All its requests come from the same program, so it is looked up
@@ -106,29 +136,38 @@ impl Connected<IncomingStream<'_, TcpListener>> for LocalConnection {
 }
 
 impl LocalConnection {
-    async fn descent(&self, callers: &LocalCallers) -> &RouterDescent {
+    async fn descent(&self, local: &LocalListener) -> &RouterDescent {
         self.descent
             .get_or_init(|| async {
-                let descent = self.look(callers).await;
+                let descent = self.look(local).await;
                 if let RouterDescent::Unknown { why } = &descent {
-                    callers.say_unknown(why);
+                    local.callers.say_unknown(why);
                 }
                 descent
             })
             .await
     }
 
-    async fn look(&self, callers: &LocalCallers) -> RouterDescent {
+    async fn look(&self, local: &LocalListener) -> RouterDescent {
         let unknown = |why: &str| RouterDescent::Unknown {
             why: why.to_owned(),
         };
         let Some(listener) = self.listener else {
             return unknown("the connection has ended");
         };
-        let look = callers.descent.of_connection(self.caller, listener);
-        router_clock::timeout(callers.clock.as_ref(), LONGEST_LOOK, look)
-            .await
-            .unwrap_or_else(|_| unknown("the look took too long"))
+        let callers = &local.callers;
+        let mut why_late = "too many programs are looked at already";
+        let look = async {
+            let place = callers.place().await?;
+            why_late = "the look took too long";
+            let look = callers.descent.of_connection(self.caller, listener, place);
+            Some(look.await)
+        };
+        let looked = tokio::select! {
+            looked = router_clock::timeout(callers.clock.as_ref(), LONGEST_LOOK, look) => looked,
+            () = local.shutdown.cancelled() => return unknown("the Router stops"),
+        };
+        looked.ok().flatten().unwrap_or_else(|| unknown(why_late))
     }
 }
 
@@ -146,7 +185,10 @@ pub async fn serve_local_collaboration_api(
         call_grace,
     } = api;
     let service = router
-        .layer(Extension(callers))
+        .layer(Extension(LocalListener {
+            callers,
+            shutdown: shutdown.clone(),
+        }))
         .into_make_service_with_connect_info::<LocalConnection>();
     let serving = axum::serve(listener, service)
         .with_graceful_shutdown(shutdown.clone().cancelled_owned())
@@ -164,12 +206,11 @@ pub(super) async fn offer_tools_once(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     let connection = request.extensions().get::<ConnectInfo<LocalConnection>>();
-    let callers = request.extensions().get::<LocalCallers>();
-    let (Some(ConnectInfo(connection)), Some(callers)) = (connection.cloned(), callers.cloned())
-    else {
+    let local = request.extensions().get::<LocalListener>();
+    let (Some(ConnectInfo(connection)), Some(local)) = (connection.cloned(), local.cloned()) else {
         return next.run(request).await;
     };
-    match connection.descent(&callers).await {
+    match connection.descent(&local).await {
         RouterDescent::BelowARouter => {
             (StatusCode::NOT_FOUND, session_has_its_tools()).into_response()
         }
