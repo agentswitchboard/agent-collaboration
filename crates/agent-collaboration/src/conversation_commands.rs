@@ -47,7 +47,8 @@ enum ConversationCommand {
     /// Run an ACP prompt and wait up to the caller deadline. A detached Codex turn
     /// returns `running` with exit code 0 and a follow-up command. Use `conversation prompt --new`
     /// to create a conversation and submit its first input in one command. To prompt an existing
-    /// conversation, pass its SessionRef JSON with `--to`. Permission requests are refused.
+    /// conversation, pass its SessionRef JSON with `--to`; an open session that is not loaded is
+    /// loaded first. Permission requests are refused.
     Prompt(PromptArguments),
     /// Load an existing conversation binding and wait for its settlement.
     Load(LoadArguments),
@@ -55,7 +56,7 @@ enum ConversationCommand {
     Resume(LoadArguments),
     /// Close a session until it is explicitly reopened.
     Close(CloseArguments),
-    /// Reopen a closed session without loading its harness.
+    /// Reopen a closed session without loading its harness. The next prompt loads it.
     Reopen(CloseArguments),
     /// Cancel one exact active provider operation.
     Cancel(CancelArguments),

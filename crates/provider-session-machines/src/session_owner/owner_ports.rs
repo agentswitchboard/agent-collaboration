@@ -155,6 +155,15 @@ impl PromptRecordingHold {
     }
 }
 
+/// The live operation that keeps an input from being sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchHolder {
+    /// An earlier input. Once it has gone the way is free.
+    Send { operation: Uuid },
+    /// A close of the session. Waiting for it does not help.
+    Close,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RevokeReason {
     EarlierOutcomeUnknown {
@@ -163,6 +172,8 @@ pub enum RevokeReason {
     EarlierSendInFlight {
         operation: Uuid,
     },
+    /// A close is under way, and not saved yet.
+    BeingClosed,
     RestoreDidNotActivate,
     NotLoaded,
     QueueCancelled,
@@ -200,6 +211,7 @@ impl RevokeReason {
             Self::QueueConnectionLost => Some(NotSentReason::ProviderConnectionClosed),
             Self::EarlierOutcomeUnknown { .. }
             | Self::EarlierSendInFlight { .. }
+            | Self::BeingClosed
             | Self::RestoreDidNotActivate
             | Self::NotLoaded
             | Self::DeliveryEvidenceUnavailable
@@ -226,10 +238,11 @@ impl RevokeReason {
         match self {
             Self::EarlierOutcomeUnknown { .. } => "not sent: an earlier outcome is unknown",
             Self::EarlierSendInFlight { .. } => EARLIER_SEND_IN_FLIGHT,
+            Self::BeingClosed => BEING_CLOSED,
             Self::RestoreDidNotActivate => {
-                "the restore did not activate; load or resume this session and retry the input"
+                "the session could not be loaded; send it again to try once more"
             }
-            Self::NotLoaded => "session is not loaded; load it or resume it",
+            Self::NotLoaded => "session is not loaded; send a prompt to load it",
             Self::QueueCancelled => "not sent: cancelled from the queue",
             Self::QueueClosed => "not sent: session closed",
             Self::QueueConnectionLost => "not sent: provider connection closed",
@@ -275,7 +288,8 @@ impl RevokeReason {
                 reason.cause()
             )
             .into(),
-            Self::RestoreDidNotActivate
+            Self::BeingClosed
+            | Self::RestoreDidNotActivate
             | Self::NotLoaded
             | Self::QueueCancelled
             | Self::QueueClosed
@@ -298,6 +312,9 @@ impl RevokeReason {
         }
     }
 }
+
+/// Shared by admission and dispatch when a close of the session is under way.
+pub const BEING_CLOSED: &str = "not sent: the session is being closed";
 
 const EARLIER_SEND_IN_FLIGHT: &str = "an earlier send is still in flight";
 
@@ -487,7 +504,7 @@ impl RestoreFailure {
             Self::LocalPrerequisite { .. } => {
                 "retry the restore when the Router can prepare the session"
             }
-            Self::Closed => "load or resume the session again if still needed",
+            Self::Closed => "the session was closed; reopen it if it is still needed",
         }
     }
 }

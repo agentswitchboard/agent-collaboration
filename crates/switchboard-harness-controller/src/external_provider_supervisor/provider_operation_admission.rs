@@ -273,6 +273,7 @@ impl ExternalProviderSupervisor {
         }
         let cell = self.inner.binding_uncertainty(binding).await?;
         let can_recover_close = request.kind.is_restore()
+            || request.mode.loads_session
             || matches!(
                 request.kind,
                 ProviderOperationKind::ConversationClose
@@ -452,22 +453,39 @@ impl ExternalProviderSupervisor {
             Ok(reservation) => return Ok(reservation),
             Err(blocking) => blocking,
         };
+        let blockers = [blocking.unknown.as_slice(), &blocking.in_flight].concat();
         let kinds = self
             .within_admission(
                 deadline,
                 request.operation,
                 request.target,
-                self.stored_kinds(&blocking.unknown),
+                self.stored_kinds(&blockers),
             )
             .await?;
-        let Some(answer) = blocking.answer(|operation| kinds.get(operation).copied()) else {
+        // An operation that is only being recorded has no row yet, but it is live.
+        let live_kind = |operation: &OperationId| {
+            self.inner
+                .live_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .operations
+                .get(operation)
+                .and_then(|live| live.kind())
+        };
+        let kind_of = |operation: &OperationId| {
+            kinds
+                .get(operation)
+                .copied()
+                .or_else(|| live_kind(operation))
+        };
+        let Some(answer) = blocking.answer(kind_of) else {
             return Err(unavailable_failure(
                 request.operation.clone(),
                 request.target.cloned(),
             ));
         };
         Err(failure(
-            ConversationOperationFailureKind::Busy,
+            blocking.failure_kind(kind_of),
             ConversationOperationFailureStage::Validation,
             ProviderOperationEffect::None,
             &answer,

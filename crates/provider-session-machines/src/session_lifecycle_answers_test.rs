@@ -46,8 +46,9 @@ fn refusals_name_the_state_and_the_valid_next_steps() {
         answers,
         [
             "session is loading; wait for it or close it".to_owned(),
-            "session is not loaded; load it or resume it".to_owned(),
-            "session is not loaded; nothing to close; load it or resume it".to_owned(),
+            "session is not loaded; send it a prompt, load it or resume it".to_owned(),
+            "session is not loaded; nothing to close; send it a prompt, load it or resume it"
+                .to_owned(),
             "session is closing; wait for it".to_owned(),
             "session is already loaded; close it or send it a prompt".to_owned(),
         ]

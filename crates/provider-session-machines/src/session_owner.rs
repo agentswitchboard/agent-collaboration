@@ -242,7 +242,7 @@ pub enum SessionStoreResult {
     },
     DispatchBlockedByLive {
         input: OwnerInput,
-        operation: uuid::Uuid,
+        holder: DispatchHolder,
     },
     QueuedDispatchBusy {
         input: OwnerInput,

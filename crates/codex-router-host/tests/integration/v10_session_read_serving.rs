@@ -32,7 +32,7 @@ mod seeded_session;
 mod session_command_serving;
 mod stack;
 mod v34_host_draft_kill;
-mod whole_way;
+pub(crate) mod whole_way;
 
 use read_client::ticket_credential;
 use seeded_session::SEEDED_REPLY;

@@ -8,7 +8,7 @@ use super::lifecycle_host::{
     private_root, prompt_texts, recorded, release, until_recorded,
 };
 use codex_router_host::{ExternalProviderLaunchBinding, HostCoordinationPaths, HostInstance};
-use collaboration_client::{ConversationClientError, ConversationOperationResult};
+use collaboration_client::ConversationClientError;
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationOperationFailureKind, ConversationOperationSettlement,
     ConversationOperationWaitOutput, ConversationReopenRequest, OperationId,
@@ -231,45 +231,18 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
         } if reopened == target
     ));
 
-    let refused = match successor
-        .prompt(
-            &target,
-            &owner,
-            OperationId::generate(),
-            "before load",
-            prompt_wait,
-        )
-        .await
-    {
-        Err(ConversationClientError::Client(error)) => conversation_failure(&error),
-        other => panic!("the session must be loaded before prompting: {other:?}"),
-    };
-    assert_eq!(
-        String::from(refused.message),
-        "session is not loaded; load it or resume it",
-        "the hold from the previous Host epoch must be gone"
-    );
-    assert_eq!(refused.effect, ProviderOperationEffect::None);
-
-    let loaded = successor
-        .load(&target, &owner)
-        .await
-        .expect("load succeeds while the earlier outcome is unknown");
-    assert!(matches!(
-        loaded,
-        ConversationOperationResult::Completed { .. }
-    ));
+    // The prompt loads the session, with the earlier outcome still unknown.
     let after_load = OperationId::generate();
     successor
         .prompt(
             &target,
             &owner,
             after_load.clone(),
-            "after load",
+            "after reopen",
             prompt_wait,
         )
         .await
-        .expect("a new prompt is admitted after load");
+        .expect("a prompt loads the reopened session and is sent");
     let completed = successor
         .wait(&after_load)
         .await
@@ -293,7 +266,7 @@ async fn unconfirmed_cancel_hold_ends_at_new_host_epoch() {
     assert_eq!(
         wire["prompts"],
         serde_json::json!([target.session_id]),
-        "the second Host sends exactly one prompt, after load"
+        "the second Host sends exactly one prompt"
     );
     let retained = successor
         .show(&foreground)

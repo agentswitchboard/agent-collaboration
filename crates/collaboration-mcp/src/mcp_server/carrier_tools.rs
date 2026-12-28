@@ -195,7 +195,7 @@ impl CollaborationMcpServer {
         conversation_tool_result(result, operation_id)
     }
 
-    #[tool(name = "conversation_prompt", description = "For another Mac supply targetMachineId, targetSessionId and a UUIDv7 operationId for every harness. Repeat that ID to recover the result. For a local conversation supply target. External providers require a caller UUIDv7 operation ID; local Codex prompt must omit it because it is not inspectable. A wait deadline or caller cancellation detaches from a running Codex turn without interrupting it. The result records a completed turn, a running Codex turn, or a pending provider operation.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<RemoteOrLocal<ConversationOperationResult,RemotePromptResult>>>())]
+    #[tool(name = "conversation_prompt", description = "For another Mac supply targetMachineId, targetSessionId and a UUIDv7 operationId for every harness. Repeat that ID to recover the result. For a local conversation supply target. An open session that is not loaded is loaded first; it needs no load or resume call. External providers require a caller UUIDv7 operation ID; local Codex prompt must omit it because it is not inspectable. A wait deadline or caller cancellation detaches from a running Codex turn without interrupting it. The result records a completed turn, a running Codex turn, or a pending provider operation.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<RemoteOrLocal<ConversationOperationResult,RemotePromptResult>>>())]
     pub(super) async fn conversation_prompt(
         &self,
         Parameters(request): Parameters<ConversationPromptToolRequest>,

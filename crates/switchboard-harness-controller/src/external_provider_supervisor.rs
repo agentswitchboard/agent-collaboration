@@ -51,6 +51,9 @@ pub mod provider_prompt_contents;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_prompt_contents;
 pub use provider_prompt_contents::{PromptBusyPolicy, ProviderPromptContentsRequest};
+mod prompts_before_load;
+mod provider_prompt_session_load;
+pub use provider_prompt_session_load::{PromptSessionLoadFailure, PromptSessionLoader};
 mod provider_conversation_backend;
 mod provider_conversation_create;
 #[cfg(any(test, feature = "test-support"))]
@@ -62,6 +65,8 @@ pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;
 mod provider_session_inspection;
+mod session_load_turns;
+pub use session_load_turns::{SessionLoadEnd, SessionLoadTurn};
 mod provider_session_lifecycle;
 #[cfg(any(test, feature = "test-support"))]
 pub mod provider_session_scratch;
@@ -153,6 +158,10 @@ test_visible! {
         /// Wakes schedulers on publication and retention when custody ends.
         pub(crate) completions: tokio::sync::watch::Sender<u64>,
         pub(crate) queued_operations: ProviderQueueOperationRegistry,
+        pub(crate) prompt_session_loader:
+            std::sync::OnceLock<Arc<dyn provider_prompt_session_load::PromptSessionLoader>>,
+        pub(crate) prompts_before_load: prompts_before_load::PromptsBeforeLoad,
+        pub(crate) session_load_turns: session_load_turns::SessionLoadTurns,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
         pub(crate) latest_catalogs: Arc<StdMutex<HashMap<EndpointRef, provider_session_machines::ProviderSettingsCatalog>>>,
         pub settings_catalogs:

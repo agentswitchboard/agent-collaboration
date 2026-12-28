@@ -61,6 +61,7 @@ fn unsent_reason(reason: Option<provider_session_machines::session_owner::Revoke
         Some(
             Reason::EarlierOutcomeUnknown { .. }
             | Reason::EarlierSendInFlight { .. }
+            | Reason::BeingClosed
             | Reason::RunReplaced
             | Reason::NamedSteerRunReplaced
             | Reason::QueueClosed

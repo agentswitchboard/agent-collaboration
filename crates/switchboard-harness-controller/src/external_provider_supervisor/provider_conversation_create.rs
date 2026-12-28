@@ -240,7 +240,7 @@ impl ExternalProviderSupervisor {
                                             ConversationOperationFailureKind::Unavailable,
                                             ConversationOperationFailureStage::Settlement,
                                             ProviderOperationEffect::Applied,
-                                            "the provider created the session but could not activate it. Load or resume the recorded session",
+                                            "the provider created the session but could not activate it. Send the recorded session a prompt to load it",
                                             operation_id,
                                             Some(target.clone()),
                                         ),

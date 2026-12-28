@@ -484,10 +484,17 @@ impl LiveOperations {
         request: AdmissionRequest<'_>,
         ended_turn: Option<uuid::Uuid>,
     ) -> Option<LiveDispatchConflict> {
-        let mut blockers = self
+        let blockers: Vec<_> = self
             .overlapping_holders(binding, request, LiveOperation::holds_dispatch)
-            .filter(|(_, holder)| !request.is_own_cancel_holder(holder.kind, holder.cancel_target));
-        let (operation, holder) = blockers.next()?;
+            .filter(|(_, holder)| !request.is_own_cancel_holder(holder.kind, holder.cancel_target))
+            .collect();
+        let is_close =
+            |holder: &LiveOperation| holder.kind == Some(ProviderOperationKind::ConversationClose);
+        // Waiting for the others does not help while the session is being closed.
+        let (operation, holder) = blockers
+            .iter()
+            .find(|(_, holder)| is_close(holder))
+            .or(blockers.first())?;
         let wait_for_eligibility = ended_turn.is_some_and(|ended_turn| {
             self.operations
                 .get(request.operation)
@@ -496,10 +503,11 @@ impl LiveOperations {
                 && request
                     .target
                     .is_some_and(|target| holder.is_turn_start_for(target))
-                && blockers.next().is_none()
+                && blockers.len() == 1
         });
         Some(LiveDispatchConflict {
-            operation: operation.clone(),
+            operation: (*operation).clone(),
+            is_close: is_close(holder),
             wait_for_eligibility,
         })
     }

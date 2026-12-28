@@ -18,12 +18,20 @@ import { fileAppears, startReleaseBarrier } from "./release-barrier.ts";
  * `turns`, and its session id and prompt text to `prompts` (one JSON line each),
  * inside that directory, so a test can see which profile ran each turn and what
  * the session was told.
+ *
+ * With `holdLoad` it notes each load in that file, answers it once
+ * `<holdLoad>.release` exists, and reports no limit.
  */
 export async function runFixture(configuration: unknown): Promise<void> {
-  const { resetsAt, holdReport } = z
-    .object({ resetsAt: z.number().int(), holdReport: z.string().min(1).optional() })
+  const { resetsAt, holdReport, holdLoad } = z
+    .object({
+      resetsAt: z.number().int(),
+      holdReport: z.string().min(1).optional(),
+      holdLoad: z.string().min(1).optional(),
+    })
     .parse(configuration);
   if (holdReport !== undefined) startReleaseBarrier(holdReport);
+  if (holdLoad !== undefined) startReleaseBarrier(holdLoad);
   const configDirectory = process.env.CLAUDE_CONFIG_DIR;
   const worker = configDirectory === undefined ? "ambient" : basename(dirname(configDirectory));
   let start = 1;
@@ -45,6 +53,10 @@ export async function runFixture(configuration: unknown): Promise<void> {
         sessionId: `${worker}-start-${start}-session-${sessions}`,
         modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] },
       });
+    } else if (request.method === "session/load" && holdLoad !== undefined) {
+      appendFileSync(holdLoad, "load\n");
+      await fileAppears(`${holdLoad}.release`);
+      agent.respond(request, {});
     } else if (request.method === "session/prompt") {
       const { sessionId, prompt } = z
         .object({
@@ -66,6 +78,10 @@ export async function runFixture(configuration: unknown): Promise<void> {
         const released = fileAppears(`${holdReport}.release`);
         agent.receipt(holdReport, { sessionId });
         await released;
+      }
+      if (holdLoad !== undefined) {
+        agent.endTurn(request);
+        continue;
       }
       agent.update(
         {

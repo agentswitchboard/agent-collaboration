@@ -141,7 +141,7 @@ impl SessionOwnerStorage {
                     return;
                 }
                 Err(SessionStoreOfferError::DispatchBusy {
-                    operation: earlier,
+                    holder,
                     wait_for_eligibility: false,
                 }) if kind == LaneDispatchKind::Prompt => {
                     #[cfg(any(test, feature = "test-support"))]
@@ -151,10 +151,7 @@ impl SessionOwnerStorage {
                         ),
                     );
                     completion.send(OwnerEvent::Store(
-                        SessionStoreResult::DispatchBlockedByLive {
-                            input,
-                            operation: earlier,
-                        },
+                        SessionStoreResult::DispatchBlockedByLive { input, holder },
                     ));
                     return;
                 }

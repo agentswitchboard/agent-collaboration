@@ -142,6 +142,16 @@ impl LifecycleHost {
         {
             panic!("declare test-owned global Claude executable: {error}");
         }
+        Self::start_as_given(root, binding, endpoint_id, clock).await
+    }
+
+    /// Starts a Host with exactly this launch, for a program that is installed.
+    pub(super) async fn start_as_given(
+        root: HostRoot,
+        binding: ExternalProviderLaunchBinding,
+        endpoint_id: &str,
+        clock: Option<std::sync::Arc<router_clock::ManualClock>>,
+    ) -> Self {
         let inputs = CollaborationRuntimeInputs {
             mcp_stdio_bridge: None,
             directory: root.path().to_owned(),
@@ -568,7 +578,6 @@ async fn next_response(
     }
 }
 
-/// Every ACP request the fixture recorded.
 #[path = "lifecycle_receipts.rs"]
 mod lifecycle_receipts;
 pub(super) use lifecycle_receipts::{

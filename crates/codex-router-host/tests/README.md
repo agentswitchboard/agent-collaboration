@@ -277,6 +277,13 @@ the raw output. Build and sign `codex-router` first, then name it and a folder f
 CODEX_ROUTER_BINARY="$PWD/target/debug/codex-router" WHOLE_WAY_OUTPUT="$PWD/tmp" cargo nextest run --locked -p codex-router-host --test integration --run-ignored only -E 'test(/::whole_way::/)'
 ```
 
+`whole_way::tools_by_descent` (T-0324) needs the installed Antigravity too. It checks who is offered
+which set of the tools: an Antigravity session of a Router the session set alone, new, loaded again
+and in a helper that Antigravity starts; a person's Codex chat in the shared server, and chats of all
+three programs in a terminal, the plain set. Where the name of the program above counts, the test runs
+itself again through a link with the name `codex-router`. `collaboration_api_serving` in the unit tests
+checks each kind of chain with such links instead of the installed programs.
+
 `live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
 `V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),
 `V10_LIVE_AGENT_COLLABORATION_BINARY` (signed debug `agent-collaboration`),

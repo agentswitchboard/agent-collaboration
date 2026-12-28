@@ -34,6 +34,7 @@ pub struct BindingUncertainty {
 
 pub(crate) struct LiveDispatchConflict {
     pub operation: OperationId,
+    pub is_close: bool,
     pub wait_for_eligibility: bool,
 }
 

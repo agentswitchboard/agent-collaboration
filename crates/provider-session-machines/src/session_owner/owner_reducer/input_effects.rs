@@ -4,8 +4,8 @@ use crate::queued_entry_machine::{QueuedEntryEffect, SentOutcome};
 use crate::session_cell_machine::{QueuedOperation, SessionCellEffect, SessionCellEvent};
 use crate::session_lifecycle_machine::SessionLifecycle;
 use crate::session_owner::{
-    AuthorizedWork, DeliveryPlacementKind, EffectInProgress, OwnerEffect, RevokeReason,
-    TurnMembership,
+    AuthorizedWork, DeliveryPlacementKind, DispatchHolder, EffectInProgress, OwnerEffect,
+    RevokeReason, TurnMembership,
 };
 use crate::session_owner::{
     EffectOutcome, InputWait, LastLiveTurn, OwnerInput, PendingPrompt, PromptAdmission,
@@ -431,7 +431,7 @@ impl OwnerTransition {
     pub(super) fn dispatch_blocked_by_live(
         &mut self,
         input: &OwnerInput,
-        operation: uuid::Uuid,
+        holder: DispatchHolder,
     ) -> OwnerResult {
         let sequence = self.prompt_sequence(input, InputWait::DispatchStore)?;
         if self
@@ -442,10 +442,11 @@ impl OwnerTransition {
         {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.next.ports.unsent_prompts.insert(
-            input.clone(),
-            RevokeReason::EarlierSendInFlight { operation },
-        );
+        let reason = match holder {
+            DispatchHolder::Send { operation } => RevokeReason::EarlierSendInFlight { operation },
+            DispatchHolder::Close => RevokeReason::BeingClosed,
+        };
+        self.next.ports.unsent_prompts.insert(input.clone(), reason);
         self.dispatch_marked(input, EffectOutcome::Failed)
     }
 

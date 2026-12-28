@@ -92,12 +92,13 @@ impl BoundCollaborationApi {
     }
 
     /// Serves the API on every bound listener until the configuration's shutdown token is
-    /// cancelled.
+    /// cancelled. `local_callers` tells the callers of the local one apart.
     pub(super) fn serve(
         self,
         broker: Option<super::broker_composition::BrokerServing>,
         supervised: &mut tokio::task::JoinSet<io::Result<()>>,
         config: &CollaborationApiConfig,
+        local_callers: collaboration_mcp::LocalCallers,
     ) -> ServedCollaborationApi {
         let allow_switchboard_ticket = broker.is_none();
         let loopback = collaboration_mcp::collaboration_api_router(
@@ -125,11 +126,14 @@ impl BoundCollaborationApi {
                 Ok(())
             });
         }
-        let mut tasks = vec![tokio::spawn(collaboration_mcp::serve_collaboration_api(
-            self.listener,
-            loopback,
-            config.shutdown.clone(),
-        ))];
+        let mut tasks = vec![tokio::spawn(
+            collaboration_mcp::serve_local_collaboration_api(
+                self.listener,
+                loopback,
+                local_callers,
+                config.shutdown.clone(),
+            ),
+        )];
         if let Some(proxied) = self.proxied {
             let forwarded = collaboration_mcp::collaboration_api_router(
                 config,
