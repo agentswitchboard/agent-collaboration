@@ -97,7 +97,7 @@ async fn page(
                 selector,
                 limit: limit(5000),
                 max_bytes: limit(bytes),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

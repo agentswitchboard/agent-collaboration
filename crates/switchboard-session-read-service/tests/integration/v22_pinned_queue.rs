@@ -83,7 +83,7 @@ fn page_request(session: &TestSession, selector: PageSelector) -> PageRequest {
         selector,
         limit: limit(1),
         max_bytes: limit(1 << 20),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     }
 }
 
@@ -106,7 +106,7 @@ pub(crate) async fn pinned_reads(
     let approvals = WaitingApprovalsRequest {
         address: session.address.clone(),
         pin_id: pin.pin_id.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     tokio::join!(
         connection.page(reader, page_request(session, older)),
@@ -244,7 +244,7 @@ async fn newest_and_around_keep_their_queue_while_fresh_reads_see_changes() {
             &reader,
             InspectRequest {
                 address: session.address.clone(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;

@@ -9,6 +9,14 @@
   the waiting list, the agent's deliveries and the withdrawn senders, with each race counted
   only after its outcome is asserted), and V31 (status questions across restarts never reach
   the agent; an unknown request asked while recording is behind is not retired).
+  `fork_reasons` checks the saved reason and replay for a fork refused before
+  dispatch or by the agent. It also checks that a permanent writer refusal gets
+  one readback and a stopped writer schedules no retry.
+  The queue durability cases cover hand-back, damaged entries, recovery after
+  recording stalls, and the effects of close, archive, compaction and fork.
+  `saved_lifecycle` checks close, explicit reopen and archive across the two
+  read versions. Generated histories track every accepted prompt and repeat
+  each fork against the same request id, including across state changes.
 - `e2e/`: V29, V31 and V39. The `session-command-child` binary runs the real owner on the real
   log file and aborts the process at a named `CommandStep`, one of its own cuts (before a
   submit, after the restart repair, before a queue change, after status questions, with a save

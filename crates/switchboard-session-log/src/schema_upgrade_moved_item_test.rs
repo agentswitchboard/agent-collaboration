@@ -1,5 +1,5 @@
-//! The 0.1.254 writer could move a named item on correction. Only this old-format
-//! save needs SQL: the current writer must refuse such an update.
+//! A 0.1.256 log can still hold an item moved by an older writer. Seed that
+//! historical correction directly because the writer now refuses such a move.
 use sqlx::Connection;
 
 use super::{SessionReads, add_session};
@@ -25,7 +25,7 @@ pub(super) async fn seed_release_history(store: &mut SessionLogStore) -> Session
     assert_eq!(head.newest_event_number, 1);
     assert_eq!(head.last_item_place, 5);
 
-    // Reproduce v0.1.254's append, projection and head movement in one transaction.
+    // Reproduce the older writer's append, projection and head movement in one transaction.
     let history = head.history_id.as_str();
     let event_id = store.ids().mint_text(AT_MS);
     let item = assistant_message("named", 12, "second");

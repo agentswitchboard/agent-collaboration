@@ -416,9 +416,10 @@ impl SessionOwnerDoor {
             use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
 
             if let Some(owner) = self.existing(target)
-                && let SessionLifecycle::Live { generation } = owner.snapshots().borrow().lifecycle
+                && let SessionLifecycle::Loading { generation, .. } | SessionLifecycle::Live { generation } =
+                    owner.snapshots().borrow().lifecycle
             {
-                let _reported = owner.report_event(OwnerEvent::RunLost(generation));
+                let _reported = owner.report_event(OwnerEvent::SessionSettled(generation));
             }
             let registration = self
                 .store

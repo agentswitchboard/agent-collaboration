@@ -19,7 +19,7 @@ class ReleaseBarrier {
   readonly #waiters = new Set<() => void>();
 
   constructor(folder: string, doorbell: string | undefined) {
-    this.#wakeOn(folder);
+    this.#wakeOn(folder, doorbell !== undefined);
     if (doorbell !== undefined) {
       // Created if missing, never truncated: a test may ring it first.
       closeSync(openSync(doorbell, "a"));
@@ -27,14 +27,20 @@ class ReleaseBarrier {
     }
   }
 
-  #wakeOn(path: string): void {
+  #wakeOn(path: string, redundantFolder = false): void {
     const watcher = watch(path);
     // The fixture's stdin keeps it alive; a watch alone never does.
     watcher.unref();
     watcher.on("change", (): void => {
       for (const check of this.#waiters) check();
     });
-    watcher.on("error", (error: Error): void => {
+    watcher.on("error", (error: NodeJS.ErrnoException): void => {
+      // Sandboxed Darwin can refuse FSEvents even with descriptor capacity.
+      // Only the redundant folder watch can retire. The file watcher must work.
+      if (redundantFolder && process.platform === "darwin" && error.code === "EMFILE") {
+        watcher.close();
+        return;
+      }
       throw error;
     });
   }

@@ -178,7 +178,7 @@ impl OwnerAcpOutput {
                         }
                         let (response, connection_lost) =
                             ResponseKind::read_reply(request, &signals.shutdown, |error| {
-                                signals.transport_ended(&connection, error)
+                                signals.transport_ended(connection.is_incoming_closed(), error)
                             })
                             .await;
                         correlation.complete(response, connection_lost, behavior.as_ref(), &turns);

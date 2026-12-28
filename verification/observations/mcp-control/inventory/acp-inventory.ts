@@ -1,11 +1,12 @@
 // The maintained ACP-to-MCP coverage inventory and its checks. It is verification data, never a
-// runtime registry (mcp-facade.md, Capability inventory). The locked ACP set is a pure function
-// of the pinned agent-client-protocol-schema version, so the permanent test checks the pin
-// against Cargo.lock; `run.ts --check` re-derives the names from that version's real source and
-// compares them, so an added, removed or newly gated member fails coverage instead of vanishing.
+// runtime registry (mcp-facade.md, Capability inventory). Cargo.lock pins the schema version
+// and the workspace manifest selects its features. `run.ts --check` also checks the names and
+// gates against the locked source.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { decodeAuthoredJson } from "../../../exact-json.ts";
 
@@ -48,6 +49,20 @@ export function lockedSchemaVersion(cargoLock: string, crate: string): string | 
     .split("[[package]]")
     .find((entry): boolean => entry.includes(`name = "${crate}"\n`));
   return block?.match(/\nversion = "([^"]+)"/)?.[1] ?? null;
+}
+
+export function checkSchemaFeatures(inventory: AcpInventory, manifest: string): void {
+  const { workspace } = z
+    .object({ workspace: z.object({ dependencies: z.record(z.string(), z.unknown()) }) })
+    .parse(parseToml(manifest));
+  const dependency = z
+    .union([z.string(), z.object({ features: z.array(z.string()).default([]) })])
+    .parse(workspace.dependencies[inventory.schemaCrate]);
+  const features = typeof dependency === "string" ? [] : dependency.features;
+  if (!isDeepStrictEqual(features.toSorted(), inventory.enabledFeatures.toSorted()))
+    throw new Error(
+      `Cargo.toml enables ${JSON.stringify(features)} for ${inventory.schemaCrate}, inventory lists ${JSON.stringify(inventory.enabledFeatures)}`,
+    );
 }
 
 /** Structural defects: duplicates, gated rows claiming support, positive rows without proof. */

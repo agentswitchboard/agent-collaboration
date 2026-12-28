@@ -77,7 +77,7 @@ async fn read_other_session(rig: &Rig, session: &TestSession, request: &str) {
                     words: "heron".parse().expect("words"),
                 },
                 limit: limit(10),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await;

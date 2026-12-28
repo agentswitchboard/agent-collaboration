@@ -584,3 +584,59 @@ async fn turn_ending_while_the_watch_checks_for_a_log_runs_the_next_prompt() {
         matches!(rig.waiting(&session).await.as_slice(),[row] if row.request_id.as_str()==second.as_str())
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_after_an_unseen_close_wakes_the_same_dispatch_pass() {
+    use switchboard_session_command_service::{
+        CommandAgentPort, CommandStep, ControlOutcome, SessionControl,
+    };
+
+    let (signal, paused) = tokio::sync::oneshot::channel();
+    let (release, resume) = mpsc::channel();
+    let rig = Rig::open_with_steps(Arc::new(HeldStep {
+        step: CommandStep::QueueChangeFlushed,
+        reached: Mutex::new(Some(signal)),
+        resume: Mutex::new(resume),
+    }))
+    .await;
+    let session = rig
+        .add_session("recovered-close", Some(&workspace(1)))
+        .await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "stay paused").await;
+    for change in [SessionControl::Close, SessionControl::Reopen] {
+        assert_eq!(
+            rig.agent.save_control(&session.key, change).await,
+            ControlOutcome::Saved
+        );
+    }
+    rig.agent.set_loaded(true);
+    let service = rig.service.clone();
+    let key = session.key.clone();
+    let mut pass = tokio::spawn(async move { service.dispatch_waiting(&key).await });
+    tokio::select! {
+        result = &mut pass => panic!("missed closure pause {result:?}"),
+        reached = paused => reached.expect("closure pause committed"),
+    }
+    let before = rig.waiting(&session).await;
+    assert!(
+        matches!(before.as_slice(), [entry] if entry.state == WaitingState::Paused && entry.version == 2)
+    );
+    fall_behind(&rig, &session).await;
+    release.send(()).expect("finish the pass");
+    pass.await.expect("dispatch returned");
+
+    save_title(&rig, &session).await.expect("recovered");
+    assert_eq!(
+        pending_wakes(&rig).await,
+        std::slice::from_ref(&session.key)
+    );
+    let next_read = rig.agent.hold_next_live_state();
+    let watches = Watches::start(&rig);
+    next_read.arrived().await;
+    next_read.release();
+    watches.close().await;
+    assert_eq!(rig.waiting(&session).await, before);
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    assert!(pending_wakes(&rig).await.is_empty());
+}

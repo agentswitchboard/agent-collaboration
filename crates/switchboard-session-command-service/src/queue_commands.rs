@@ -53,7 +53,58 @@ impl From<Delivered> for QueuedDelivery {
     }
 }
 
+impl OwnerState {
+    /// The first observation after restart inherits the restart pause. Thereafter
+    /// even a close and reopen between two reads must cancel automatic releases.
+    fn saw_new_closure(&mut self, count: u64) -> bool {
+        self.closures_seen
+            .replace(count)
+            .is_some_and(|seen| count > seen)
+    }
+}
+
 impl CommandCore {
+    pub(crate) async fn observe_closures(
+        &self,
+        state: &mut OwnerState,
+        key: &SessionLogKey,
+        count: u64,
+    ) -> bool {
+        !state.saw_new_closure(count) || self.park_closed_queue(state, key).await
+    }
+
+    /// A close from another door has no command receipt here. Park once at the
+    /// saved-state gate, before a queued claim or a command-driven reopen.
+    pub(crate) async fn park_closed_queue(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+    ) -> bool {
+        self.writer.wait_for_recording(log_key);
+        if self.pause_for_closure(state, log_key).await.is_err() {
+            return false;
+        }
+        self.writer.clear_recording_wait(log_key);
+        true
+    }
+
+    /// The caller owns the recording wait for its entire operation. A dispatch
+    /// can still need a recovery wake after this pause has been saved.
+    async fn pause_for_closure(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+    ) -> Result<(), RecordingBlocked> {
+        state.authority_wait = None;
+        state.after_stop = AfterStop::Pause;
+        state.started_after_stop = None;
+        state.pause_owed = Some(QueuePauseReason::UserInterrupt);
+        if self.writer.recording_health(log_key).is_behind() {
+            return Err(RecordingBlocked);
+        }
+        self.flush_owed_pause(state, log_key).await.map(|_| ())
+    }
+
     /// Only an explicit release can reload a session. A failed restore must
     /// leave the original queue and versions untouched. Keep the snapshot until
     /// the release commits, including an outside stop not yet seen by the watcher.
@@ -509,25 +560,25 @@ impl CommandCore {
         log_key: &SessionLogKey,
         trigger: QueueTrigger<'_>,
     ) -> Result<(), RecordingBlocked> {
-        if state.pause_owed.is_some()
-            && !self.flush_owed_pause(state, log_key).await?
-            && state.authority_wait.is_none()
-        {
-            return Ok(());
-        }
         let mut retrying = false;
         loop {
-            if state.stop_fence.is_some() {
-                return Ok(());
-            }
-            if self.writer.recording_health(log_key).is_behind() {
-                return Err(RecordingBlocked);
-            }
             // A known closure forbids even a claim. If the provider record
             // cannot be read, preserve the queued prompt's D47 hand-back
             // and pause without ever handing the prompt to the agent.
-            let record_refusal = match self.agent.check_saved_state(log_key).await {
-                Ok(()) => None,
+            let record_refusal = match self
+                .agent
+                .check_saved_state(log_key, crate::SavedSessionCommand::Queue)
+                .await
+            {
+                Ok((_, closed_count)) => {
+                    if state.saw_new_closure(closed_count) {
+                        self.pause_for_closure(state, log_key).await?;
+                    }
+                    None
+                }
+                Err(CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived) => {
+                    return self.pause_for_closure(state, log_key).await;
+                }
                 Err(CommandRefusalCode::RecordingBehind) => {
                     Some(CommandRefusalCode::SessionStateChanged)
                 }
@@ -536,6 +587,18 @@ impl CommandCore {
                 }
                 Err(_) => return Ok(()),
             };
+            if self.writer.recording_health(log_key).is_behind() {
+                return Err(RecordingBlocked);
+            }
+            if state.pause_owed.is_some()
+                && !self.flush_owed_pause(state, log_key).await?
+                && state.authority_wait.is_none()
+            {
+                return Ok(());
+            }
+            if state.stop_fence.is_some() {
+                return Ok(());
+            }
             let live = self.agent.live_state(log_key).await;
             if let Some(snapshot) = &live
                 && let Some((ended, ending)) = &snapshot.last_ended

@@ -3,6 +3,7 @@
 //! the session, or as a numbered step with no content (no request id, sender or text) for a
 //! reader who may only read, so the numbers stay continuous. The raw request never travels.
 
+use switchboard_session_calls::ReadContractVersion;
 use switchboard_session_log::{CommandEndOutcome, CommandEvent, SessionLogEventPayload};
 use switchboard_session_payloads::{
     CommandReceiptState, CommandReceiptStatus, CommandRefusalCode, SessionEventEncoding,
@@ -12,7 +13,7 @@ use switchboard_session_payloads::{
 /// Whether a follower sees receipts' detail: it may drive the session (D43, R62).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReceiptDetail {
-    Status,
+    Status(ReadContractVersion),
     StepOnly,
 }
 
@@ -46,10 +47,10 @@ pub(crate) fn published_record(
         )),
         receipt if receipt.is_receipt() => Some(match detail {
             ReceiptDetail::StepOnly => record("", SessionEventPayload::ReceiptStep),
-            ReceiptDetail::Status => record(
+            ReceiptDetail::Status(version) => record(
                 request_id,
                 SessionEventPayload::ReceiptStatus {
-                    status: receipt_status(receipt),
+                    status: receipt_status(receipt, version),
                 },
             ),
         }),
@@ -57,20 +58,15 @@ pub(crate) fn published_record(
     }
 }
 
-/// Released v1 readers have a closed refusal enum. Read version 2 (#669)
-/// will expose the two saved-session refusal codes.
-fn v1_refusal(reason: CommandRefusalCode) -> Option<CommandRefusalCode> {
-    match reason {
-        CommandRefusalCode::SessionClosed | CommandRefusalCode::SessionArchived => None,
-        other => Some(other),
-    }
-}
-
-fn receipt_status(payload: &SessionLogEventPayload) -> CommandReceiptStatus {
-    let status = |state, turn_id, refusal| CommandReceiptStatus {
+fn receipt_status(
+    payload: &SessionLogEventPayload,
+    version: ReadContractVersion,
+) -> CommandReceiptStatus {
+    let status = |state, turn_id, refusal: Option<CommandRefusalCode>| CommandReceiptStatus {
         state,
         turn_id,
-        refusal,
+        refusal: refusal
+            .filter(|reason| version != ReadContractVersion::V1 || reason.known_to_v1()),
     };
     let SessionLogEventPayload::Command { command } = payload else {
         // A fork's record: the fork command did what it asked.
@@ -84,15 +80,11 @@ fn receipt_status(payload: &SessionLogEventPayload) -> CommandReceiptStatus {
             status(CommandReceiptState::Placed, Some(turn_id.clone()), None)
         }
         CommandEvent::Refused { reason, .. } => {
-            status(CommandReceiptState::Refused, None, v1_refusal(*reason))
+            status(CommandReceiptState::Refused, None, Some(*reason))
         }
         CommandEvent::Ended {
             outcome: CommandEndOutcome::FailedBeforeEffect { reason },
-        } => status(
-            CommandReceiptState::FailedBeforeEffect,
-            None,
-            v1_refusal(*reason),
-        ),
+        } => status(CommandReceiptState::FailedBeforeEffect, None, Some(*reason)),
         CommandEvent::EntryChanged { change, .. } => {
             status(CommandEvent::entry_state(*change), None, None)
         }

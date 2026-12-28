@@ -23,7 +23,7 @@ use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
 use crate::read_authorization::{authorize_search, authorize_session_for};
 use crate::read_core::{
     AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending,
-    failed_store_read, refused, serves, unavailable_reason,
+    failed_store_read, refused, unavailable_reason,
 };
 use crate::search_reader::wire_hits;
 
@@ -413,7 +413,7 @@ impl ReadConnection {
         let refused = SearchResponse::Ending {
             ending: MachineReadEnding::Refused,
         };
-        if !serves(request.read_version) || request.machine_id != self.core.machine_id {
+        if !request.read_version.is_served() || request.machine_id != self.core.machine_id {
             return refused;
         }
         if !self.core.readiness.is_ready() {
@@ -551,7 +551,7 @@ impl ReadConnection {
         )
         .is_some()
         {
-            ReceiptDetail::Status
+            ReceiptDetail::Status(request.read_version)
         } else {
             ReceiptDetail::StepOnly
         };

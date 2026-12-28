@@ -124,6 +124,11 @@ impl HostSupervisor {
         let Some(registrar) = self.services.central_start_admission.get().cloned() else {
             return;
         };
+        let release_codex = self
+            .services
+            .release_codex
+            .get_or_init(|| Arc::new(release_codex))
+            .clone();
         self.start_session_title_producer(&registrar);
         let retire = self.controller.retirement_callback();
         let close_reversible = self.controller.reversible_close_callback();

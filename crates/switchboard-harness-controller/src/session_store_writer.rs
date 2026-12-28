@@ -47,6 +47,20 @@ impl SessionStoreLaneTask {
 }
 
 impl SessionStoreLaneWriter {
+    async fn read_setup(&self) -> Result<SessionStoreSettlement, SessionStoreError> {
+        use switchboard_session_store_contracts::SavedSessionCommand;
+
+        let mut store = self.store.lock().await;
+        if let Some((state, _)) = store.session_state_for_target(&self.target).await?
+            && state.authorize(SavedSessionCommand::Load).is_err()
+        {
+            // Only an absent row can fall back to this attempt's explicit setup.
+            return Ok(SessionStoreSettlement::SetupClosed);
+        }
+        let record = store.session_record(&self.target).await?;
+        Ok(SessionStoreSettlement::Setup(record.map(Box::new)))
+    }
+
     fn take_entry(&self) -> Option<LaneEntry> {
         self.lane.state().queue.pop_front()
     }
@@ -88,13 +102,7 @@ impl SessionStoreLaneWriter {
                 }
                 result.map(|row| SessionStoreSettlement::Operation(Box::new(row)))
             }
-            LaneRequest::ReadSetup => self
-                .store
-                .lock()
-                .await
-                .session_record(&self.target)
-                .await
-                .map(|setup| SessionStoreSettlement::Setup(setup.map(Box::new))),
+            LaneRequest::ReadSetup => self.read_setup().await,
             LaneRequest::Handover => {
                 let mut state = self.lane.state();
                 state.marks.retain(|_, mark| mark.owner != owner);

@@ -17,6 +17,7 @@ pub struct PreparationFixture {
     before_recovery: Mutex<Option<PreparationPause>>,
     controller_panics: Mutex<std::collections::VecDeque<ControllerPanic>>,
     restore_pause: Mutex<Option<PreparationPause>>,
+    before_restore_wire: Mutex<Option<BlockingEffectPause<()>>>,
     restore_completion_queued: Mutex<Option<oneshot::Sender<()>>>,
     harness_loss_pause: Mutex<Option<PreparationPause>>,
     create_pause: Mutex<Option<PreparationPause>>,
@@ -85,6 +86,10 @@ impl PreparationFixture {
         };
         let point = match effect {
             OwnerEffect::Publish(PublicationBatch::Rebase { .. }) => ControllerPanic::Rebase,
+            OwnerEffect::Wire(SessionWireRequest::Restore { .. }) => {
+                BlockingEffectPause::hold(&self.before_restore_wire, ());
+                return;
+            }
             OwnerEffect::Wire(SessionWireRequest::Close(_)) => ControllerPanic::Close,
             OwnerEffect::Store(SessionStoreRequest::ReadRestoreSetup(_)) => {
                 ControllerPanic::ReadSetup
@@ -314,6 +319,12 @@ impl PreparationFixture {
 
     pub fn hold_recovery(&self) -> Option<oneshot::Receiver<()>> {
         Self::enter(&self.recovery_pause)
+    }
+
+    pub fn pause_before_restore_wire(
+        &self,
+    ) -> (oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        BlockingEffectPause::arm(&self.before_restore_wire)
     }
 
     pub fn pause_restore(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {

@@ -429,17 +429,39 @@ async fn saved_close_and_record_read_failure_keep_distinct_queue_receipts() {
         )
         .await;
         rig.service.dispatch_waiting(&session.key).await;
+        let entry = expected.first_mut().expect("first waiting entry");
+        entry.state = WaitingState::Paused;
+        entry.version = 2;
         assert_eq!(rig.waiting(&session).await, expected);
+        let events = rig
+            .writer
+            .request_events(&session.key, first.as_str())
+            .await
+            .expect("first receipt");
+        assert_eq!(
+            events.len(),
+            1,
+            "close must not claim the prompt: {events:?}"
+        );
         rig.alter_file(
             "operations.sqlite",
             "UPDATE provider_session_records SET desired_state = 'open', closed_at_ms = NULL",
         )
         .await;
+        // A reopen never releases the first entry. Exercise the failed record
+        // read with a runnable neighbour and keep the first receipt intact.
+        let second = keep_waiting(&rig, &session, SECOND).await;
+        expected.push(
+            rig.waiting(&session)
+                .await
+                .pop()
+                .expect("second waiting entry"),
+        );
         rig.alter_file("operations.sqlite", change).await;
         rig.service.dispatch_waiting(&session.key).await;
         let events = rig
             .writer
-            .request_events(&session.key, first.as_str())
+            .request_events(&session.key, second.as_str())
             .await
             .expect("events");
         assert!(
@@ -451,7 +473,7 @@ async fn saved_close_and_record_read_failure_keep_distinct_queue_receipts() {
             )),
             "missing {reason:?} hand-back: {events:?}"
         );
-        let entry = expected.first_mut().expect("waiting entry");
+        let entry = expected.last_mut().expect("second waiting entry");
         entry.version += 2;
         entry.state = WaitingState::Paused;
         assert_eq!(rig.waiting(&session).await, expected);

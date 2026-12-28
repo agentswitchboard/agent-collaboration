@@ -287,7 +287,9 @@
         {
           "enum": [
             "sessionClosed",
-            "sessionArchived"
+            "sessionArchived",
+            "compactUnsupported",
+            "sessionEnded"
           ],
           "type": "string"
         },
@@ -374,6 +376,16 @@
         {
           "const": "forkUnsupported",
           "description": "The agent cannot fork (R76).",
+          "type": "string"
+        },
+        {
+          "const": "forkUnavailable",
+          "description": "The Router could not create or keep the copy. A new request may succeed.",
+          "type": "string"
+        },
+        {
+          "const": "forkRefused",
+          "description": "The agent or Central refused the new session.",
           "type": "string"
         },
         {

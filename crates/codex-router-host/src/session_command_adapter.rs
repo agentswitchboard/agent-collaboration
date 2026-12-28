@@ -11,37 +11,34 @@
 use std::sync::Arc;
 
 use collaboration_protocol::{
-    ConversationOperationFailure, EndpointId, EndpointRef, MessageDelivery, OperationId,
-    ProviderIdentity, SessionId, SessionRef, UuidIdentity,
+    EndpointId, EndpointRef, MessageDelivery, OperationId, ProviderIdentity, SessionId, SessionRef,
+    UuidIdentity,
 };
 use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
-use provider_session_machines::session_owner::LastLiveTurn;
 use provider_session_machines::session_turn_machine::{SessionTurn, TurnId as OwnerTurnId};
-use session_event_model::{LocalCause, StopReason, TurnOutcome};
 use switchboard_session_command_service::{
-    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CentralRefused,
-    CentralSessionCommandPort, CommandAgentPort, CommandSender, ForkOutcome, ForkedChild,
-    HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
+    AgentCapabilities, AgentLiveState, AgentPrompt, AgentTurn, CommandAgentPort, CommandSender,
+    ForkOutcome, HubPlacement, PlacementOutcome, PortCall, RestoreOutcome, StopOutcome, TurnEnding,
 };
 use switchboard_session_log::SessionLogKey;
 use switchboard_session_payloads::{CommandRefusalCode, ItemId, TurnId};
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
-use workspace_ids::CentralSessionId;
 
 use crate::external_provider_supervisor::{
     OwnerPromptPlacement, PromptBusyPolicy, ProviderPromptContentsRequest,
 };
-use crate::session_owner_calls::InputAcceptance;
+
 use crate::{ExternalProviderSupervisor, LiveSessionOwnershipCheck};
 use switchboard_session_command_service::TurnEndWatches;
 
-#[cfg(test)]
-#[path = "session_command_adapter_test.rs"]
-mod tests;
+#[path = "session_command_acceptance.rs"]
+mod acceptance;
+use acceptance::{Taken, agent_turn, ending_of, refused_stop, taken};
 
 /// The Host's half of the command owner's ports.
 pub(crate) struct HostSessionCommandAdapter {
+    pub(crate) owner_person: Option<workspace_ids::PersonId>,
     pub(crate) supervisor: Arc<ExternalProviderSupervisor>,
     pub(crate) hub: Arc<collaboration_service::JoinedSessionEventHub>,
     pub(crate) restore_store: Arc<Mutex<ProviderOperationStore>>,
@@ -70,152 +67,6 @@ fn owner_turn(turn: &TurnId) -> Option<OwnerTurnId> {
 
 fn command_turn(turn: OwnerTurnId) -> Option<TurnId> {
     turn.0.to_string().parse().ok()
-}
-
-/// How a prompt's admission ended, before the hub places its message.
-#[derive(Debug, PartialEq, Eq)]
-enum Taken {
-    Into(OwnerTurnId),
-    /// The provider started a new turn instead (R65); its id is read from the owner after.
-    ProviderStarted,
-    NotNow(CommandRefusalCode),
-    Refused(CommandRefusalCode),
-    Lost,
-}
-
-fn taken(
-    named: OwnerTurnId,
-    placement: Result<Option<InputAcceptance>, ConversationOperationFailure>,
-) -> Taken {
-    use collaboration_protocol::ProviderOperationEffect;
-    match placement {
-        Ok(Some(InputAcceptance::Started | InputAcceptance::Steered { .. })) => Taken::Into(named),
-        Ok(Some(InputAcceptance::ProviderStarted)) => Taken::ProviderStarted,
-        Ok(Some(InputAcceptance::Unsent { reason })) => unsent_reason(reason),
-        // The owner may still act, including when the operation was already on record.
-        Ok(
-            None
-            | Some(
-                InputAcceptance::QueuePlanChanged
-                | InputAcceptance::Queued
-                | InputAcceptance::Unknown,
-            ),
-        ) => Taken::Lost,
-        Err(failure) => match failure.effect {
-            ProviderOperationEffect::None => unsent_failure(failure.kind),
-            ProviderOperationEffect::Applied | ProviderOperationEffect::Unknown => Taken::Lost,
-        },
-    }
-}
-
-fn unsent_reason(reason: Option<provider_session_machines::session_owner::RevokeReason>) -> Taken {
-    use CommandRefusalCode as Code;
-    use provider_session_machines::session_owner::RevokeReason as Reason;
-    match reason {
-        None => Taken::NotNow(Code::TurnRunning),
-        // Its turn runs on, waiting for the answer to one of its own asks.
-        Some(Reason::ProviderWaitsForAnswer) => Taken::NotNow(Code::TurnRunning),
-        Some(Reason::RecordingBehind(_)) => Taken::NotNow(Code::RecordingBehind),
-        Some(Reason::NotLoaded | Reason::RestoreDidNotActivate) => {
-            Taken::NotNow(Code::HistoryNotRestored)
-        }
-        Some(
-            Reason::EarlierOutcomeUnknown { .. }
-            | Reason::EarlierSendInFlight { .. }
-            | Reason::RunReplaced
-            | Reason::NamedSteerRunReplaced
-            | Reason::QueueClosed
-            | Reason::QueueConnectionLost
-            | Reason::ConnectionLost
-            | Reason::Closed
-            | Reason::EnqueueExpired
-            | Reason::DeliveryEvidenceUnavailable
-            | Reason::SettingsUnresolved,
-        ) => Taken::NotNow(Code::SessionStateChanged),
-        Some(Reason::SkillSelectionChanged) => Taken::Refused(Code::ContentUnsupported),
-        Some(Reason::Cancelled | Reason::QueueCancelled) => {
-            Taken::Refused(Code::SessionStateChanged)
-        }
-        Some(Reason::TurnEnded | Reason::NamedSteerTurnChanged { .. } | Reason::NoActiveTurn) => {
-            Taken::Refused(Code::TurnEnded)
-        }
-        Some(Reason::ProviderSteerRefused | Reason::ProviderSteerNeedsPrompt) => {
-            Taken::Refused(Code::SteerUnsupported)
-        }
-    }
-}
-
-fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind) -> Taken {
-    use CommandRefusalCode as Code;
-    use collaboration_protocol::ConversationOperationFailureKind as Kind;
-    match kind {
-        Kind::Busy => Taken::NotNow(Code::TurnRunning),
-        Kind::SessionClosed => Taken::NotNow(Code::SessionClosed),
-        Kind::SessionArchived => Taken::NotNow(Code::SessionArchived),
-        Kind::NotFound | Kind::ProviderSessionNotFound => Taken::NotNow(Code::HistoryNotRestored),
-        Kind::Overloaded
-        | Kind::SettingsUnresolved
-        | Kind::StaleGeneration
-        | Kind::Unavailable
-        | Kind::ProtocolViolation
-        | Kind::OutcomeUnknown => Taken::NotNow(Code::SessionStateChanged),
-        Kind::CrossWorkspaceDelegateDenied
-        | Kind::MachineOwnerNotMember
-        | Kind::CreatorNotAllowed
-        | Kind::DefaultNotAllowed
-        | Kind::NoAllowedWorkspace
-        | Kind::AuthenticationRequired
-        | Kind::NotAuthorized
-        | Kind::PermissionRejected => Taken::Refused(Code::PermissionWithdrawn),
-        Kind::Ambiguous
-        | Kind::LegacySettingsSection
-        | Kind::InvalidRequest
-        | Kind::InvalidSetting
-        | Kind::UnsupportedCapability
-        | Kind::ProviderRejected => Taken::Refused(Code::ContentUnsupported),
-        Kind::CannotSteer => Taken::Refused(Code::SteerUnsupported),
-        Kind::NoActiveTurn => Taken::Refused(Code::NoRunningTurn),
-    }
-}
-
-fn agent_turn(turn: SessionTurn) -> AgentTurn {
-    match turn {
-        SessionTurn::Idle => AgentTurn::Idle,
-        SessionTurn::Running { turn } => {
-            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Running)
-        }
-        SessionTurn::Cancelling { turn } => {
-            command_turn(turn).map_or(AgentTurn::Idle, AgentTurn::Stopping)
-        }
-    }
-}
-
-/// How the owner's last turn ended, for the queue behind it. The Router's own output limit
-/// also cancels a turn, and is nobody's stop. Any other end of a turn that was being
-/// cancelled counts as stopped, however the agent answered (D37).
-fn ending_of(ended: &LastLiveTurn) -> TurnEnding {
-    match &ended.outcome {
-        TurnOutcome::Ended {
-            local_cause: Some(LocalCause::OutputOverflow),
-            ..
-        } => TurnEnding::Failed,
-        _ if ended.cancel_requested => TurnEnding::Cancelled,
-        TurnOutcome::Ended {
-            stop_reason: StopReason::Cancelled,
-            ..
-        } => TurnEnding::Cancelled,
-        TurnOutcome::Ended { .. } => TurnEnding::Finished,
-        TurnOutcome::Lost { .. } => TurnEnding::Failed,
-    }
-}
-
-/// What the owner's refusal to cancel `target` means, from the turn it has now.
-fn refused_stop(now: Option<SessionTurn>, target: OwnerTurnId) -> StopOutcome {
-    if now == Some(SessionTurn::Cancelling { turn: target }) {
-        StopOutcome::AlreadyStopping
-    } else {
-        StopOutcome::TurnAlreadyEnded
-    }
 }
 
 impl HostSessionCommandAdapter {
@@ -308,30 +159,125 @@ impl HostSessionCommandAdapter {
     }
 }
 
+use switchboard_harness_controller::external_provider_supervisor::harness_connection::ForkReply;
+use switchboard_harness_controller::session_authority::RegistrationDisposition;
+
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn compact_session<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        turn: &'a TurnId,
+        sender: CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        use switchboard_session_command_service::CompactOutcome;
+        Box::pin(async move {
+            let (Some(target), Some(named), Some(requested_by)) = (
+                provider_session(session),
+                owner_turn(turn),
+                self.requested_by(&sender),
+            ) else {
+                return CompactOutcome::Refused(CommandRefusalCode::ContentUnsupported);
+            };
+            let record = match self.store.session_record(&target).await {
+                Ok(Some(record)) => record,
+                Ok(None) => return CompactOutcome::Refused(CommandRefusalCode::HistoryNotRestored),
+                Err(_) => return CompactOutcome::Refused(CommandRefusalCode::SessionStateChanged),
+            };
+            let request = ProviderPromptContentsRequest {
+                operation_id: OperationId::generate(),
+                input_id: session_event_model::InputId::generate(),
+                target,
+                requested_by,
+                approver: record.approver,
+                input: session_event_model::ProviderTurnInput::Compact,
+                busy: PromptBusyPolicy::RefuseBusy,
+            };
+            match taken(
+                named,
+                self.supervisor
+                    .owner_prompt_on_turn(request, named)
+                    .await
+                    .map(|placement| placement.acceptance),
+            ) {
+                Taken::Into(actual) if actual == named => {
+                    self.turn_ends.watch(session);
+                    CompactOutcome::Started {
+                        turn_id: turn.clone(),
+                    }
+                }
+                Taken::Refused(reason) | Taken::NotNow(reason) => CompactOutcome::Refused(reason),
+                Taken::Into(_) | Taken::ProviderStarted | Taken::Lost => CompactOutcome::Lost,
+            }
+        })
+    }
+
+    fn save_control<'a>(
+        &'a self,
+        session: &'a SessionLogKey,
+        change: switchboard_session_command_service::SessionControl,
+    ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
+        Box::pin(self.apply_saved_control(session, change))
+    }
+
     fn check_saved_state<'call>(
         &'call self,
         session: &'call SessionLogKey,
-    ) -> PortCall<'call, Result<(), CommandRefusalCode>> {
-        use switchboard_session_store_contracts::{SavedSessionCommand, SessionCommandRefusal};
+        command: switchboard_session_command_service::SavedSessionCommand,
+    ) -> PortCall<
+        'call,
+        Result<(switchboard_session_command_service::SavedAdmission, u64), CommandRefusalCode>,
+    > {
+        use switchboard_session_command_service::{SavedAdmission, SavedSessionCommand as Action};
+        use switchboard_session_registration::SessionCloseReopenError as Failure;
+        use switchboard_session_store_contracts::{
+            SavedSessionCommand as Store, SessionCommandRefusal, SessionDesiredState,
+        };
+        let command = match command {
+            Action::Prompt => Store::Prompt,
+            Action::Steer => Store::Steer,
+            Action::Queue => Store::Queue,
+            Action::Resume => Store::Resume,
+            Action::Rename => Store::Rename,
+            Action::Interrupt => Store::Interrupt,
+            Action::Compact => Store::Compact,
+            Action::Fork => Store::Fork,
+            Action::Close => Store::Close,
+            Action::Reopen => Store::Reopen,
+            Action::Archive => Store::Archive,
+        };
         Box::pin(async move {
             let target = provider_session(session).ok_or(CommandRefusalCode::HistoryNotRestored)?;
             let slot = self.supervisor.registration_slot();
             let state = if let Some(registrar) = slot.get() {
                 registrar
-                    .session_desired_state(&target)
+                    .session_state_with_closures(&target)
                     .await
-                    .map_err(|_| CommandRefusalCode::RecordingBehind)?
+                    .map_err(|error| match error {
+                        Failure::SessionEnded => CommandRefusalCode::SessionEnded,
+                        Failure::NoSuchSession => CommandRefusalCode::HistoryNotRestored,
+                        _ => CommandRefusalCode::RecordingBehind,
+                    })?
             } else {
-                self.store
-                    .session_record(&target)
+                self.restore_store
+                    .lock()
+                    .await
+                    .session_state_for_target(&target)
                     .await
                     .map_err(|_| CommandRefusalCode::RecordingBehind)?
-                    .map(|record| record.desired_state)
             };
-            let state = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
+            let (state, closed_count) = state.ok_or(CommandRefusalCode::HistoryNotRestored)?;
             state
-                .authorize(SavedSessionCommand::Prompt)
+                .authorize(command)
+                .map(|()| match (command, state) {
+                    (Store::Reopen, SessionDesiredState::Closed { .. }) => {
+                        SavedAdmission::ReopeningClosed
+                    }
+                    (Store::Archive, SessionDesiredState::Archived) => {
+                        SavedAdmission::CompletingArchive
+                    }
+                    _ => SavedAdmission::Allowed,
+                })
+                .map(|admission| (admission, closed_count))
                 .map_err(|reason| match reason {
                     SessionCommandRefusal::Closed => CommandRefusalCode::SessionClosed,
                     SessionCommandRefusal::Archived => CommandRefusalCode::SessionArchived,
@@ -347,13 +293,17 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             let target = provider_session(session)?;
             self.turn_ends.watch(session);
             let snapshot = self.supervisor.owner_session_snapshot(&target);
-            let capabilities = match &snapshot {
-                Some(snapshot) => snapshot.projection.capabilities.clone(),
-                None => self.supervisor.session_capabilities(&target).await,
-            };
-            if snapshot.is_none() && !self.supervisor.has_binding(&target.endpoint) {
+            if !self.supervisor.has_binding(&target.endpoint) {
                 return None;
             }
+            let capabilities = match self.supervisor.session_capabilities(&target).await {
+                Some(report) => Some(AgentCapabilities {
+                    steer: report.steer,
+                    fork: report.fork,
+                    compact: self.supervisor.supports_compaction(&target).await,
+                }),
+                None => None,
+            };
             Some(AgentLiveState {
                 last_ended: snapshot
                     .as_ref()
@@ -365,11 +315,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 turn: snapshot
                     .as_ref()
                     .map_or(AgentTurn::Idle, |snapshot| agent_turn(snapshot.turn)),
-                capabilities: AgentCapabilities {
-                    steer: capabilities.is_some_and(|report| report.steer),
-                    // No agent this Router drives forks natively (R76).
-                    fork: false,
-                },
+                capabilities,
             })
         })
     }
@@ -454,35 +400,75 @@ impl CommandAgentPort for HostSessionCommandAdapter {
 
     fn fork_session<'call>(
         &'call self,
-        _session: &'call SessionLogKey,
-        _cut: Option<&'call ItemId>,
-    ) -> PortCall<'call, ForkOutcome> {
-        Box::pin(std::future::ready(ForkOutcome::Unsupported))
-    }
-}
-
-impl CentralSessionCommandPort for HostSessionCommandAdapter {
-    fn publish_title<'call>(
-        &'call self,
+        person: &'call workspace_ids::PersonId,
         session: &'call SessionLogKey,
-        title: &'call str,
-    ) -> PortCall<'call, Result<(), CentralRefused>> {
+        cut: Option<&'call ItemId>,
+    ) -> PortCall<'call, ForkOutcome> {
         Box::pin(async move {
-            let target = provider_session(session)
-                .ok_or_else(|| CentralRefused("not a provider session".to_owned()))?;
-            self.supervisor
-                .publish_router_title(&target, title)
+            if cut.is_some() || self.owner_person.as_ref() != Some(person) {
+                return ForkOutcome::Unsupported;
+            }
+            let Some(target) = provider_session(session) else {
+                return ForkOutcome::Unsupported;
+            };
+            let unavailable = |cause: &'static str| {
+                tracing::warn!(cause, "fork unavailable before agent dispatch");
+                ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable)
+            };
+            let record = match self.store.session_record(&target).await {
+                Ok(Some(record)) => record,
+                Ok(None) => return ForkOutcome::Refused(CommandRefusalCode::ForkRefused),
+                Err(_) => return unavailable("parent record unreadable"),
+            };
+            let Some(record) = self.supervisor.bounded_fork_record(record) else {
+                return unavailable("parent has no bounded fork setup");
+            };
+            let slot = self.supervisor.registration_slot();
+            let Some(registrar) = slot.get() else {
+                return unavailable("session registrar unavailable");
+            };
+            let registration = match registrar.prepare_owner_fork(&record).await {
+                Ok(opening) => opening,
+                Err(failure) => {
+                    let failure =
+                        crate::session_authority_adapters::project_failure(failure, false);
+                    if failure.disposition == RegistrationDisposition::CentralRefused {
+                        tracing::warn!(cause = failure.message, "Central refused fork eligibility");
+                        return ForkOutcome::Refused(CommandRefusalCode::ForkRefused);
+                    }
+                    return unavailable(failure.message);
+                }
+            };
+            match self
+                .supervisor
+                .fork_provider_session(
+                    record,
+                    Box::new(crate::session_authority_adapters::LaunchRegistration(
+                        registration,
+                    )),
+                )
                 .await
-                .map_err(CentralRefused)
+            {
+                ForkReply::Created(child) => match child.0.parse() {
+                    Ok(child_session_id) => ForkOutcome::Forked { child_session_id },
+                    Err(_) => {
+                        // The supervisor already validated this id and registered the copy.
+                        tracing::error!("registered fork id failed workspace validation");
+                        ForkOutcome::Lost
+                    }
+                },
+                ForkReply::Unsupported => ForkOutcome::Unsupported,
+                ForkReply::NotAsked | ForkReply::NotKept => {
+                    ForkOutcome::Refused(CommandRefusalCode::ForkUnavailable)
+                }
+                ForkReply::Refused => ForkOutcome::Refused(CommandRefusalCode::ForkRefused),
+                ForkReply::Lost => ForkOutcome::Lost,
+            }
         })
     }
-
-    fn register_forked_session<'call>(
-        &'call self,
-        _child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
-        Box::pin(std::future::ready(Err(CentralRefused(
-            "no agent this Router drives forks natively".to_owned(),
-        ))))
-    }
 }
+
+#[path = "central_session_command_adapter.rs"]
+mod central;
+#[path = "saved_session_control.rs"]
+mod saved_session_control;

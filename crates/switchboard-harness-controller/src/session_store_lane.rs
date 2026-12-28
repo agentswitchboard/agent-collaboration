@@ -62,6 +62,7 @@ pub enum SessionStoreWrite {
 pub enum SessionStoreSettlement {
     Operation(Box<ProviderOperationRecord>),
     Setup(Option<Box<ProviderSessionRecord>>),
+    SetupClosed,
     ModeSaved,
     Activated,
     MarkNeverWritten,
