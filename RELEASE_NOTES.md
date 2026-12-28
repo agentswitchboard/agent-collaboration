@@ -1,5 +1,21 @@
 # Release Notes
 
+## 0.1.275
+
+**No limit on open approvals**
+
+- There is no limit on how many approvals can be open. Before, the 257th open request of a Router was refused and nobody was asked. (#745)
+- When a session ends, or when a stopped Router starts again, all of its open requests end, however many there are. (#745)
+
+**Approvals, messages, wakes and schedules**
+
+- A session that this Mac knows is no longer refused because another program's list of sessions cannot be read. Before, without a running Codex app-server or with one unreadable record in Claude's folder, every session was told "This Mac could not verify that the reported session exists": it could not answer an approval, and messages to it were put off. (#754)
+- A message or a wake asks only the program that the session belongs to, when that program is saved on this Mac. A fault in one program no longer stops the sessions of another. (#754)
+- The log names the list that cannot be read, once, and says when it can be read again. (#754)
+- **Known limits:** while the Codex app-server hangs, each call waits 10 seconds and then goes on, and messages and wakes arrive, but can be some minutes late. While the record of a running Claude program cannot be read, a sleeping Claude session is not woken, because it could be that program; the Router tries again for up to an hour. A session without a saved program gets no notice while Codex hangs. (#754)
+
+**Install Central first, then the Macs.** For the limit, whichever side is older still refuses the 257th request; the rest is only for the Macs. Nothing stored changes. The order of installation of 0.1.259 still holds. To go back, install the version before.
+
 ## 0.1.274
 
 **Before you install**
