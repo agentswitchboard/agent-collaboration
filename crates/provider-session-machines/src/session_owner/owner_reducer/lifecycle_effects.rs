@@ -642,7 +642,7 @@ impl OwnerTransition {
         self.retire_loading(run, stage, remote, failure)
     }
 
-    fn fail_loading(
+    pub(super) fn fail_loading(
         &mut self,
         run: RunAttempt<LoadAttempt>,
         stage: RestoreFailureStage,
@@ -688,10 +688,12 @@ impl OwnerTransition {
             RouteRetirement::RestoreFailed
         };
         self.reply_restore_failed(run, stage, remote, failure);
-        self.tag_waiting_inputs(
-            run.generation,
-            super::super::RevokeReason::RestoreDidNotActivate,
-        );
+        let reason = if stage == RestoreFailureStage::Closed {
+            super::super::RevokeReason::QueueClosed
+        } else {
+            super::super::RevokeReason::RestoreDidNotActivate
+        };
+        self.tag_waiting_inputs(run.generation, reason);
         self.apply_entry_effects(effects)?;
         self.retire_generation(run.generation, cause)?;
         Ok(())

@@ -156,9 +156,9 @@ impl ScheduledSessionBackend for ProviderBackend {
                     reason: ProviderSessionLoadRejection::SessionNotFound { .. },
                     ..
                 } => ScheduledLoad::SessionNotFound,
+                ProviderSessionLoadOutcome::ClosedWhileLoading { .. } => ScheduledLoad::Blocked,
                 ProviderSessionLoadOutcome::LiveElsewhere
                 | ProviderSessionLoadOutcome::Unavailable { .. }
-                | ProviderSessionLoadOutcome::ClosedWhileLoading { .. }
                 | ProviderSessionLoadOutcome::NotLoaded
                 | ProviderSessionLoadOutcome::Rejected {
                     reason: ProviderSessionLoadRejection::ProviderRejected { .. },
