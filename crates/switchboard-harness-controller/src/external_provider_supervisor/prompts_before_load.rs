@@ -173,6 +173,9 @@ impl PromptsBeforeLoad {
             let changed = {
                 let lines = self.lines();
                 let line = lines.get(target)?;
+                // Before any state is read: an admission signals without this lock. And under it, so
+                // that it is the signal of the line that is read.
+                let changed = Arc::clone(&line.moved).notified_owned();
                 let same = || {
                     let places = line.places.values();
                     places.filter(|prompt| &prompt.operation == operation)
@@ -183,9 +186,7 @@ impl PromptsBeforeLoad {
                 if !same().any(|prompt| *prompt.state.borrow() == State::Joined) {
                     return None;
                 }
-                // Under the same lock as what was read, so the line cannot be emptied, and its
-                // last signal given, between the two.
-                Arc::clone(&line.moved).notified_owned()
+                changed
             };
             changed.await;
         }
