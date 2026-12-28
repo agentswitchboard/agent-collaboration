@@ -365,13 +365,18 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
         .and_then(|reservation| reservation.local_addr())
         .unwrap();
     let proofs = LocalOwnerProofAuthority::new(rustix::process::geteuid().as_raw()).unwrap();
-    let claude_binding = ExternalProviderLaunchBinding::claude(
-        std::path::PathBuf::from("node"),
+    let mut claude_binding = ExternalProviderLaunchBinding::claude(
+        node_test_fixture::node_executable().unwrap(),
         vec![
             "-e".to_owned(),
             UUID_CLAUDE_PEER_SCRIPT.to_owned(),
             capture_path.to_string_lossy().into_owned(),
         ],
+    )
+    .unwrap();
+    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+        &root,
+        &mut claude_binding.launch.environment,
     )
     .unwrap();
     let (native_export, native_backend, codex_list_requests) =

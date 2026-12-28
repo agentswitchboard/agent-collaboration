@@ -33,7 +33,7 @@ use collaboration_runtime::{
     CodexAppServerDeliveryRoute, EndpointDirectory, NativeControlBackend, NativeGenerationGate,
     UnmaterializedThreadHolder,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::RuntimeClock as _;
 use switchboard_credentials_store::{
     CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
 };
@@ -164,20 +164,24 @@ impl AdmittedEndpoint for FixedAdmittedEndpoints {
 }
 
 #[derive(Default)]
-struct RecordingFallback(Mutex<Vec<WaitingFallbackBatch>>);
+struct RecordingFallback {
+    batches: Mutex<Vec<WaitingFallbackBatch>>,
+    notify: tokio::sync::Notify,
+}
 
 impl RecordingFallback {
     fn snapshot(&self) -> Vec<WaitingFallbackBatch> {
-        self.0.lock().unwrap().clone()
+        self.batches.lock().unwrap().clone()
     }
     fn drain(&self) -> Vec<WaitingFallbackBatch> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.batches.lock().unwrap())
     }
 }
 
 impl FallbackNudgePort for RecordingFallback {
     fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
-        self.0.lock().unwrap().push(batch);
+        self.batches.lock().unwrap().push(batch);
+        self.notify.notify_waiters();
     }
     fn notify_inbox_read(&self, _: &SessionRef, _: &[MessageId]) {}
     fn notify_approvals_observed(&self, _: &SessionRef, _: &[ApprovalRequestId]) {}
@@ -237,31 +241,29 @@ fn wake_for(session: &str, message_id: &str, wake_id: &str) -> WakeDeliveryReque
     }
 }
 
-async fn wait_for_rex_nudges(fake: &FakeRex, clock: &ManualClock, expected: usize) {
-    for _ in 0..128_u32 {
+async fn wait_for_rex_nudges(fake: &FakeRex, expected: usize) {
+    let notify = fake.sent_notify();
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if fake.state().sent.len() >= expected {
             return;
         }
-        clock.advance(Duration::from_millis(10)).unwrap();
-        tokio::task::yield_now().await;
+        notified.await;
     }
-    panic!(
-        "Rex worker did not deliver {expected} nudges; observed: {:?}",
-        fake.state().sent
-    );
 }
 
 async fn wait_for_fallback_batches(recorded: &RecordingFallback, expected: usize) {
-    for _ in 0..256_u32 {
+    loop {
+        let notified = recorded.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if recorded.snapshot().len() >= expected {
             return;
         }
-        tokio::task::yield_now().await;
+        notified.await;
     }
-    panic!(
-        "custody did not enqueue {expected} fallback batches; observed: {:?}",
-        recorded.snapshot()
-    );
 }
 
 #[tokio::test]
@@ -491,7 +493,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
     // Advance one minute mark: real HandoverRunner visits all 4 waiting recipients.
     clock.advance(Duration::from_secs(60)).unwrap();
     wait_for_fallback_batches(&recorded_fallback, 3).await;
-    wait_for_rex_nudges(&fake_rex, &clock, 1).await;
+    wait_for_rex_nudges(&fake_rex, 1).await;
     let notice_batches = recorded_fallback.drain();
     assert_eq!(notice_batches.len(), 3, "{notice_batches:?}");
     for (target, msg) in [
@@ -571,7 +573,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
             );
         }
     }
-    wait_for_rex_nudges(&fake_rex, &clock, 2).await;
+    wait_for_rex_nudges(&fake_rex, 2).await;
     assert_eq!(fake_rex.state().sent.len(), 2);
     assert_eq!(fake_rex.state().sent[1].1, RexNudgeKind::Inbox);
 
