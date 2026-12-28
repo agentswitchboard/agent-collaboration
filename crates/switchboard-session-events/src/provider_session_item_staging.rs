@@ -97,10 +97,10 @@ impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
         wait: switchboard_session_log::NewSessionLogEvent,
     ) -> crate::session_log_writer::WaitSubmission<'a> {
         Box::pin(async move {
-            let (receipt, undo) = {
+            let (receipt, fallback) = {
                 let mut history = self.lock().await;
                 let mut events = Vec::new();
-                let undo = history
+                let fallback = history
                     .typed
                     .log_record
                     .approval_description(&wait.payload)
@@ -108,12 +108,12 @@ impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
                         let mut refresh = writer.new_event(payload);
                         refresh.context = context;
                         events.push(refresh);
-                        undo
+                        (undo, session.clone(), wait.clone())
                     });
                 events.push(wait);
                 (
                     writer.submit_events(session.session_key.clone(), Some(session), events),
-                    undo,
+                    fallback,
                 )
             };
             let result = match receipt {
@@ -122,8 +122,16 @@ impl crate::session_log_writer::ToolWaitSource for Mutex<SessionHistory> {
                     .unwrap_or(Err(crate::SessionLogCommitFailure::WriterStopped)),
                 Err(error) => Err(error),
             };
-            if let (Err(_), Some(undo)) = (&result, undo) {
+            if let (Err(error), Some((undo, session, wait))) = (&result, fallback) {
                 self.lock().await.typed.log_record.undo_approval(undo);
+                // Only a refused savepoint guarantees neither event landed.
+                // Preserve the wait's identity and leave uncertainty to the writer.
+                if matches!(error, crate::SessionLogCommitFailure::Refused(_)) {
+                    return writer
+                        .commit_events(session.session_key.clone(), Some(session), vec![wait])
+                        .await
+                        .map(|_| ());
+                }
             }
             result.map(|_| ())
         })

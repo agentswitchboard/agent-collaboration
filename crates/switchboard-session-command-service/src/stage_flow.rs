@@ -260,13 +260,8 @@ impl CommandCore {
         let files = self
             .resolve_attachments(admitted, &manifest.attachments, manifest.read_version)
             .await?;
-        if !files.is_empty() {
-            crate::attachment_upload::check_prompt_frame(
-                &admitted.log_key,
-                &files,
-                &String::from_utf8_lossy(&stage.body),
-            )?;
-        }
+        let text = String::from_utf8_lossy(&stage.body);
+        crate::attachment_upload::check_prompt_frame(&admitted.log_key, &files, &text)?;
         let blob_id = self
             .mint()
             .parse()
@@ -280,7 +275,6 @@ impl CommandCore {
             part_order: 0,
         };
         let preview = if manifest.is_text {
-            let text = String::from_utf8_lossy(&stage.body);
             let mut end = PREVIEW_BYTES.min(text.len());
             while !text.is_char_boundary(end) {
                 end -= 1;

@@ -108,10 +108,7 @@ pub(crate) fn check_prompt_frame(
             json!({"type":"image","mimeType":media_type,"data":""})
         });
     }
-    if blocks.is_empty() {
-        return Ok(());
-    }
-    if !text.is_empty() {
+    if !text.is_empty() || blocks.is_empty() {
         blocks.push(json!({"type":"text","text":""}));
         serde_json::to_writer(&mut bytes, text).map_err(|_| Code::ContentUnsupported)?;
         bytes.0 -= 2; // The empty string in the block already includes its quotes.
@@ -279,7 +276,14 @@ impl CommandCore {
         d: &Delivery<'_>,
         text: &str,
     ) -> Result<Vec<AgentAttachment>, Code> {
-        check_prompt_frame(&d.log_key, &d.prompt.parts, text)?;
+        // Inline text alone is already bounded by the command's 384 KiB cap.
+        if d.prompt
+            .parts
+            .iter()
+            .any(|part| !matches!(part, AdmittedPart::Text { .. }))
+        {
+            check_prompt_frame(&d.log_key, &d.prompt.parts, text)?;
+        }
         let mut files = Vec::new();
         let mut limits = None;
         for part in &d.prompt.parts {
