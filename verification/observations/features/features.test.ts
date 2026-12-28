@@ -1,9 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runtimeClock } from "../runtime/runtime-plan.ts";
+import { approvalCommandPrompt } from "./approvals.ts";
+import {
+  type ApprovalOfferView,
+  findAllowOnceAndDecline,
+  matchesScopedRouterToolOffer,
+  offerSearchText,
+  readApprovalOffer,
+  withRouterToolApprovals,
+} from "./approval-watcher.ts";
+import { checkSessions, isRemoteProgramUnavailable } from "./sessions.ts";
 import { findString } from "./board.ts";
 import { CheckList, renderReport, reportPassed, type CheckRow } from "./report.ts";
-import { lastJsonLine, reasonsIn, refusalFrom } from "./router-cli.ts";
 import {
+  lastJsonLine,
+  reasonsIn,
+  refusalFrom,
+  RouterRefusal,
+  type RouterCli,
+} from "./router-cli.ts";
+import {
+  closeSessionArguments,
+  finishedTurn,
+  startAndAsk,
   findSession,
   messageBody,
   nextFiveMinuteMark,
@@ -133,4 +153,315 @@ void test("ids are found wherever an answer keeps them", () => {
   assert.deepEqual([...collectStrings(answer, "sessionId")], ["a", "b"]);
   assert.equal(findString(answer, "sessionId"), "a");
   assert.equal(findString(answer, "threadId"), undefined);
+});
+
+const program = { name: "Cursor", endpoint: "cursor-local", auto: {} };
+const session = {
+  endpoint: { serviceId: "service", endpointId: program.endpoint },
+  sessionId: "session",
+};
+const caller = { address: { machineId: "here", sessionId: "caller" }, routerVersion: "test" };
+function stubCli(handler: (args: readonly string[]) => unknown): RouterCli {
+  return {
+    target: {
+      name: "test",
+      cli: "/unused",
+      folder: "/fixture",
+      workspaceId: "workspace",
+      areaId: "area",
+      programs: [program],
+      otherMac: { machineId: "there", label: "remote", folder: "/remote" },
+    },
+    call: async (args): Promise<unknown> => handler(args),
+    caller: () => Promise.resolve(caller),
+    text: () => Promise.reject(new Error("unexpected text command")),
+  };
+}
+
+void test("local close takes a session reference and remote close takes a machine and session id", () => {
+  assert.deepEqual(closeSessionArguments(session), [
+    "conversation",
+    "close",
+    "--target",
+    JSON.stringify(session),
+  ]);
+  assert.deepEqual(closeSessionArguments(session, "there"), [
+    "conversation",
+    "close",
+    "--target-machine-id",
+    "there",
+    "--target",
+    "session",
+  ]);
+});
+
+void test("unfinished and unexpected turns name the operation, reason or kind", () => {
+  assert.throws(() => finishedTurn({ kind: "pending", operationId: "op-1", target: session }), {
+    message: "the turn did not finish in time (pending, operation op-1)",
+  });
+  assert.throws(() => finishedTurn({ prompt: { kind: "pending", operationId: "op-2" } }), {
+    message: "the turn did not finish in time (pending, operation op-2)",
+  });
+  assert.throws(() => finishedTurn({ kind: "running" }), {
+    message: "the turn did not finish in time (running)",
+  });
+  assert.throws(() => finishedTurn({ prompt: { kind: "lost" } }), {
+    message: "unexpected turn answer: lost",
+  });
+  assert.throws(() => finishedTurn({ error: { reason: "offline" } }), {
+    message: "unexpected turn answer: offline",
+  });
+  assert.throws(() => finishedTurn(null), { message: "unexpected turn answer: unknown answer" });
+});
+
+void test("failed starts close a known session and preserve the original failure", async () => {
+  for (const result of [
+    { kind: "pending", target: session },
+    new RouterRefusal("refused", { target: session }),
+    new Error("transport"),
+  ]) {
+    const calls: string[][] = [];
+    const cli = stubCli((args) => {
+      calls.push([...args]);
+      if (args[1] === "close") throw new Error("cleanup failed");
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    await assert.rejects(
+      startAndAsk(cli, program, {}, "workspace-write", "hello"),
+      result instanceof Error ? result : /did not finish/u,
+    );
+    assert.deepEqual(
+      calls.slice(1),
+      result instanceof Error && !(result instanceof RouterRefusal)
+        ? []
+        : [closeSessionArguments(session)],
+    );
+  }
+});
+
+void test("only an unavailable remote program skips all three remote checks", async () => {
+  const unavailable =
+    "Cursor is not ready on that Mac: not installed, switched off, or not signed in";
+  assert.equal(isRemoteProgramUnavailable(new Error(unavailable)), true);
+  assert.equal(isRemoteProgramUnavailable(new Error("refused")), false);
+  for (const reason of [unavailable, "refused"]) {
+    const cli = stubCli((args) => {
+      throw new RouterRefusal(args[1] === "create" ? reason : "local", {});
+    });
+    const rows = (await checkSessions(cli, caller)).filter(
+      (entry) => entry.subject === "Cursor, remote",
+    );
+    const skipped = reason === unavailable;
+    assert.deepEqual(
+      rows.map(({ check, status, observed }) => [check, status, observed]),
+      [
+        ["it starts", skipped ? "notRun" : "failed", reason],
+        ["a message to it is answered", "notRun", skipped ? reason : "no session"],
+        ["it can be closed", "notRun", skipped ? reason : "no session"],
+      ],
+    );
+    assert.equal(reportPassed(rows), false);
+  }
+});
+
+const options = [
+  { id: 1, effect: "allow", lasts: { kind: "session" } },
+  { id: 0, effect: "allow", lasts: { kind: "thisRequest" } },
+  { id: 2, effect: "decline", lasts: null },
+];
+void test("current and legacy approval offers expose the command and paths", async () => {
+  const offers = [
+    {
+      title: "Run command",
+      tool: "shell",
+      input: { kind: "reported", json: "touch /fixture/file" },
+      texts: ["touch file"],
+      locations: [{ path: "source" }],
+      changes: [{ path: "destination" }],
+      options,
+    },
+    { title: "Run command", subject: "shell", description: "touch file", options },
+    {},
+  ];
+  const cli = stubCli(() => ({ value: { view: { offer: offers.shift() } } }));
+  const current = await readApprovalOffer(cli, "current");
+  assert.ok(current);
+  assert.equal(
+    offerSearchText(current),
+    "Run command shell touch /fixture/file touch file source destination",
+  );
+  const legacy = await readApprovalOffer(cli, "legacy");
+  assert.ok(legacy);
+  assert.equal(offerSearchText(legacy), "Run command shell touch file");
+  assert.equal(await readApprovalOffer(cli, "invalid"), undefined);
+  assert.deepEqual(findAllowOnceAndDecline(options), { allowOnce: 0, decline: 2 });
+  assert.equal(findAllowOnceAndDecline(options.filter((option) => option.id !== 0)), undefined);
+  assert.equal(findAllowOnceAndDecline(options.slice(0, 2)), undefined);
+});
+
+void test("approval requires a Router MCP server and a nonempty mark or session", () => {
+  const scope = { marks: ["", "needle"], sessionIds: ["", "mine"] };
+  for (const tool of [
+    "router-coordination/message_send",
+    "router-workspace/thread_post",
+    "router-session/conversation_create",
+    "agent-router-session/conversation_create",
+    "agent-router-workspace/thread_post",
+    "agent-router-coordination/message_send",
+  ]) {
+    const offer = { title: "Run tool", tool, options };
+    assert.equal(
+      matchesScopedRouterToolOffer({ ...offer, texts: ["needle"] }, scope, "other"),
+      true,
+    );
+    assert.equal(
+      matchesScopedRouterToolOffer({ title: "Run " + tool, options }, scope, "mine"),
+      true,
+    );
+    assert.equal(matchesScopedRouterToolOffer(offer, scope, "other"), false);
+    assert.equal(matchesScopedRouterToolOffer(offer, scope, ""), false);
+  }
+  for (const title of [
+    "Run command",
+    "Edit file",
+    "Grant permissions",
+    "Run third-party/message_send",
+    "Run router-workspace-extra/thread_post",
+  ]) {
+    assert.equal(
+      matchesScopedRouterToolOffer({ title, options, texts: ["needle"] }, scope, "mine"),
+      false,
+    );
+  }
+});
+
+void test("Router approvals match the Codex thread even when Central lists a different session", () => {
+  const summarySessionId = "01900000-0000-7000-8000-000000000001";
+  const scope = { marks: [], sessionIds: ["codex-thread-123"] };
+  const offer: ApprovalOfferView = {
+    tool: "router-session/endpoints_list",
+    title: "Run router-session/endpoints_list",
+    input: {
+      kind: "reported",
+      json: '{"threadId":"codex-thread-123","serverName":"router-session","_meta":{"tool_name":"endpoints_list"}}',
+    },
+    options,
+  };
+  assert.equal(matchesScopedRouterToolOffer(offer, scope, summarySessionId), true);
+  assert.equal(
+    matchesScopedRouterToolOffer(
+      offer,
+      { marks: [], sessionIds: ["other-codex-thread"] },
+      summarySessionId,
+    ),
+    false,
+  );
+
+  const suffixedTool = "router-coordination_ab9ebae1/message_send";
+  for (const candidate of [
+    { tool: suffixedTool, title: "Run tool" },
+    { title: `Run ${suffixedTool}` },
+  ]) {
+    assert.equal(
+      matchesScopedRouterToolOffer({ ...candidate, options }, scope, "codex-thread-123"),
+      true,
+    );
+  }
+  for (const tool of ["router-workspace-extra/thread_post", "third-party/message_send"]) {
+    assert.equal(
+      matchesScopedRouterToolOffer(
+        { ...offer, tool, title: `Run ${tool}` },
+        scope,
+        summarySessionId,
+      ),
+      false,
+    );
+  }
+});
+
+void test("the watcher skips old pages, answers once across polls and stops during a delay", async (context) => {
+  const finished = Promise.withResolvers<string>();
+  const delays: number[] = [];
+  context.mock.method(runtimeClock, "delay", (ms: number): Promise<void> => {
+    delays.push(ms);
+    if (delays.length === 1) return Promise.resolve();
+    finished.resolve("done");
+    return Promise.withResolvers<void>().promise;
+  });
+  const calls: string[][] = [];
+  let lists = 0;
+  const cli = stubCli((args) => {
+    calls.push([...args]);
+    if (args[1] === "list") {
+      lists++;
+      if (lists === 1) return { value: { items: [], next: "page2" } };
+      const ids = lists === 2 ? ["alreadySeen"] : ["alreadySeen", "new", "closed", "shell"];
+      return {
+        value: {
+          items: ids.map((requestId) => ({
+            requestId,
+            sessionId: "mine",
+            state: { kind: requestId === "closed" ? "answered" : "waiting" },
+          })),
+          next: null,
+        },
+      };
+    }
+    if (args[1] === "read")
+      return {
+        value: {
+          view: {
+            offer: {
+              title: args[2] === "shell" ? "Run command" : "Run router-coordination/message_send",
+              options,
+            },
+          },
+        },
+      };
+    throw new Error("decision response lost");
+  });
+  assert.equal(
+    await withRouterToolApprovals(cli, { marks: [], sessionIds: ["mine"] }, () => finished.promise),
+    "done",
+  );
+  assert.deepEqual(delays, [2000, 2000]);
+  assert.deepEqual(calls[1], ["approval", "list", "--cursor", "page2"]);
+  assert.deepEqual(
+    calls.filter((args) => args[1] !== "list"),
+    [
+      ["approval", "read", "new"],
+      ["approval", "decide", "new", "--option", "0"],
+      ["approval", "read", "shell"],
+      ["approval", "read", "shell"],
+    ],
+  );
+});
+
+void test("a failed snapshot leaves approvals untouched and preserves the work error", async () => {
+  let calls = 0;
+  const cli = stubCli(() => {
+    calls++;
+    throw new Error("list failed");
+  });
+  await assert.rejects(
+    withRouterToolApprovals(cli, { marks: ["mark"] }, () =>
+      Promise.reject(new Error("work failed")),
+    ),
+    /work failed/u,
+  );
+  assert.equal(calls, 1);
+});
+
+void test("only Codex asks for escalation and uses the absolute path", () => {
+  const prompt = (endpoint: string): string =>
+    approvalCommandPrompt({ ...program, endpoint }, "check.txt", "/fixture/check.txt");
+  assert.match(
+    prompt("codex-local"),
+    /requesting escalated permissions.*read-only: touch \/fixture\/check\.txt   Then/u,
+  );
+  for (const endpoint of ["claude-local", "antigravity-local"]) {
+    assert.match(prompt(endpoint), /once: touch check\.txt   Then/u);
+    assert.doesNotMatch(prompt(endpoint), /escalated/u);
+  }
 });

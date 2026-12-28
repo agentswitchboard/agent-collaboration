@@ -1,3 +1,4 @@
+import { withRouterToolApprovals } from "./approval-watcher.ts";
 import { findString } from "./board.ts";
 import { CheckList, type CheckRow } from "./report.ts";
 import type { Caller, RouterCli } from "./router-cli.ts";
@@ -57,7 +58,11 @@ async function checkProgram(
       "--text",
       requestToMessage(caller, mark),
     ]);
-    await messageArrives(cli, mark, ARRIVAL_SECONDS);
+    await withRouterToolApprovals(
+      cli,
+      { marks: [mark], sessionIds: [turn.session.sessionId] },
+      () => messageArrives(cli, mark, ARRIVAL_SECONDS),
+    );
     return { value: true, observed: `due ${at.toISOString()}, ${mark} arrived` };
   });
   await list.run("a schedule runs", async () => {
@@ -84,7 +89,11 @@ async function checkProgram(
     const scheduleId = findString(answer, "scheduleId");
     if (scheduleId === undefined) throw new Error("the answer names no schedule");
     try {
-      await messageArrives(cli, mark, ARRIVAL_SECONDS);
+      await withRouterToolApprovals(
+        cli,
+        { marks: [mark], sessionIds: [turn.session.sessionId] },
+        () => messageArrives(cli, mark, ARRIVAL_SECONDS),
+      );
     } finally {
       await cli.call(["schedule", "disable", "--schedule-id", scheduleId]);
     }

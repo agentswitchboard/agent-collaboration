@@ -1,3 +1,4 @@
+import { withRouterToolApprovals } from "./approval-watcher.ts";
 import { CheckList, type CheckRow } from "./report.ts";
 import type { Caller, RouterCli } from "./router-cli.ts";
 import {
@@ -45,10 +46,15 @@ async function checkPost(
     list.notRun(["its board post can be read"], "no thread");
   } else {
     await list.run("its board post can be read", async () => {
-      const { answer } = await askAgain(
+      const { answer } = await withRouterToolApprovals(
         cli,
-        session,
-        `Please post exactly the text "${post}" to the board thread ${threadId} in workspace ${cli.target.workspaceId}, using the Agent Router. Then answer in one line how you did it, or what went wrong. Do nothing else.`,
+        { marks: [post, threadId], sessionIds: [session.sessionId] },
+        () =>
+          askAgain(
+            cli,
+            session,
+            `Please post exactly the text "${post}" to the board thread ${threadId} in workspace ${cli.target.workspaceId}, using the Agent Router. Then answer in one line how you did it, or what went wrong. Do nothing else.`,
+          ),
       );
       await orSay(answer, postArrives(cli, threadId, post));
       return { value: true, observed: `${post} is in the thread` };
@@ -65,12 +71,8 @@ async function checkProgram(
   const list = new CheckList("tools", program.name);
   const message = newMark("tools-message");
   const turn = await list.run("a new session starts and answers", async () => {
-    const value = await startAndAsk(
-      cli,
-      program,
-      program.auto,
-      "workspace-write",
-      requestToMessage(caller, message),
+    const value = await withRouterToolApprovals(cli, { marks: [message] }, () =>
+      startAndAsk(cli, program, program.auto, "workspace-write", requestToMessage(caller, message)),
     );
     return { value, observed: value.answer };
   });
