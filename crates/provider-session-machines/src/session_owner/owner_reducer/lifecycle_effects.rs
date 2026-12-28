@@ -11,9 +11,9 @@ use crate::session_owner::{
     RestoreResult, RouteRetirement, SettingEvidence, TurnMembership,
 };
 use crate::session_owner::{
-    CloseOutcome, EffectOutcome, PendingRestore, RemoteEffect, RestoreFailureStage, RestoreWait,
-    RestoredMode, RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal,
-    SessionOwnerReply, SessionPublication, SessionStoreRequest, SessionWireRequest, WireOutcome,
+    CloseOutcome, PendingRestore, RemoteEffect, RestoreFailureStage, RestoreWait, RestoredMode,
+    RunAttempt, SessionDeadline, SessionOwnerEffect, SessionOwnerRefusal, SessionOwnerReply,
+    SessionPublication, SessionStoreRequest, SessionWireRequest, WireOutcome,
 };
 use crate::session_setting_machine::{SessionSettingEvent, SettingValueId};
 use crate::session_turn_machine::{SessionTurn, SessionTurnEffect};
@@ -138,7 +138,7 @@ impl OwnerTransition {
     pub(super) fn restore_setup_read(
         &mut self,
         run: RunAttempt<LoadAttempt>,
-        outcome: EffectOutcome,
+        outcome: Result<(), RestoreFailure>,
     ) -> OwnerResult {
         let Some(PendingRestore::Setup {
             run: pending,
@@ -151,15 +151,15 @@ impl OwnerTransition {
         if pending != run {
             return Err(OwnerRejection::IgnoredLate);
         }
-        if outcome == EffectOutcome::Applied {
+        if let Err(failure) = outcome {
+            self.retire_loading(run, RestoreFailureStage::Setup, RemoteEffect::None, failure)
+        } else {
             self.release(SessionOwnerEffect::Wire(SessionWireRequest::Restore {
                 run,
                 via,
             }));
             self.wait_for_restore(PendingRestore::Wire { run, via });
             Ok(())
-        } else {
-            self.fail_loading(run, RestoreFailureStage::Setup, RemoteEffect::None)
         }
     }
 

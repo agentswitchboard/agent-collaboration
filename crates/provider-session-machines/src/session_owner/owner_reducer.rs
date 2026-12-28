@@ -283,7 +283,18 @@ impl OwnerTransition {
                 self.terminal_recorded(write, outcome)
             }
             SessionStoreResult::RestoreSetup { run, outcome } => {
-                self.restore_setup_read(run, outcome)
+                let result = match outcome {
+                    super::EffectOutcome::Applied => Ok(()),
+                    super::EffectOutcome::Failed | super::EffectOutcome::Unknown => {
+                        Err(super::RestoreFailure::LocalPrerequisite {
+                            stage: super::PreparationStage::SavedSetup,
+                        })
+                    }
+                };
+                self.restore_setup_read(run, result)
+            }
+            SessionStoreResult::RestoreSetupClosed(run) => {
+                self.restore_setup_read(run, Err(super::RestoreFailure::Closed))
             }
             SessionStoreResult::Dispatch { input, outcome } => {
                 self.dispatch_marked(&input, outcome)

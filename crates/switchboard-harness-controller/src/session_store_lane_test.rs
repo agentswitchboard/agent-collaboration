@@ -421,3 +421,61 @@ async fn an_a_local_stall_allows_b_progress_while_a_shared_store_stall_honors_l(
     a_task.await.expect("A stopped");
     b_task.await.expect("B stopped");
 }
+
+#[tokio::test]
+async fn setup_read_distinguishes_an_absent_record_from_a_close_and_reopen() {
+    use switchboard_session_store_contracts::SessionDesiredState;
+    let fixture = StoreFixture::new(Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::UNIX_EPOCH,
+    )))
+    .await;
+    let target = SessionRef {
+        endpoint: fixture.binding.endpoint.clone(),
+        session_id: "new-copy".to_owned().try_into().unwrap(),
+    };
+    let incarnation = owner();
+    let (lane, runner) = SessionStoreLane::new(
+        incarnation,
+        target.clone(),
+        Arc::new(switchboard_session_store::SharedSessionStore::new(
+            fixture.store.clone(),
+        )),
+        fixture.clock.clone(),
+    );
+    let stop = CancellationToken::new();
+    let run = tokio::spawn(runner.run(stop.clone()));
+    let read = || lane.read_setup(incarnation).unwrap().settlement();
+    assert!(matches!(
+        read().await,
+        Ok(SessionStoreSettlement::Setup(None))
+    ));
+    assert_eq!(fixture.record_session("new-copy").await, target);
+    let closed = SessionDesiredState::Closed { closed_at_ms: 3 };
+    assert!(
+        fixture
+            .store
+            .lock()
+            .await
+            .set_session_desired_state(&target, closed, 3)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        read().await,
+        Ok(SessionStoreSettlement::SetupClosed)
+    ));
+    assert!(
+        fixture
+            .store
+            .lock()
+            .await
+            .set_session_desired_state(&target, SessionDesiredState::Open, 4)
+            .await
+            .unwrap()
+    );
+    assert!(
+        matches!(read().await, Ok(SessionStoreSettlement::Setup(Some(setup))) if setup.target == target && setup.desired_state == SessionDesiredState::Open)
+    );
+    stop.cancel();
+    run.await.unwrap();
+}
