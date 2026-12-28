@@ -78,173 +78,10 @@ fn resolution() -> Value {
     json!({"method":"serverRequest/resolved","id":null,"params":{"threadId":THREAD,"requestId":0}})
 }
 
-impl Server {
-    async fn receive(&mut self) -> Value {
-        let frame = self.0.next().await.unwrap().unwrap();
-        serde_json::from_str(frame.to_text().unwrap()).unwrap()
-    }
-
-    async fn send(&mut self, message: Value) {
-        let frame = Message::text(message.to_string());
-        self.0.send(frame).await.unwrap();
-    }
-
-    async fn request(&mut self, method: &str) -> Value {
-        let request = self.receive().await;
-        assert_eq!(request["method"], method);
-        request
-    }
-
-    async fn reply(&mut self, request: &Value, result: Value) {
-        self.send(json!({"id":request["id"],"result":result})).await;
-    }
-
-    async fn reject(&mut self, request: &Value, message: &str) {
-        self.send(json!({"id":request["id"],"error":{"code":-32600,"message":message}}))
-            .await;
-    }
-
-    async fn read(&mut self) -> Value {
-        let read = self.request("thread/read").await;
-        let params = json!({"threadId":THREAD,"includeTurns":false});
-        assert_eq!(read["params"], params);
-        read
-    }
-
-    async fn resume(&mut self, status: &str) -> Value {
-        let read = self.read().await;
-        if status == "missing" {
-            self.reject(&read, &format!("thread not loaded: {THREAD}"))
-                .await;
-        } else {
-            self.reply(&read, thread(status)).await;
-        }
-        let resume = self.request("thread/resume").await;
-        assert_eq!(resume["params"], json!({"threadId":THREAD}));
-        resume
-    }
-
-    async fn accept_turn(&mut self, reports: &Reports) {
-        let start = self.request("turn/start").await;
-        reports.check(1, &[]);
-        let params = &start["params"];
-        assert_eq!(params["threadId"], THREAD);
-        assert_eq!(params["input"], json!([{"type":"text","text":TEXT}]));
-        let id = params["clientUserMessageId"].as_str().unwrap();
-        assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
-        self.reply(&start, json!({"turn":{"id":TURN}})).await;
-    }
-
-    async fn cancelled(&mut self) {
-        assert_eq!(
-            self.receive().await,
-            json!({"id":0,"result":{"decision":"cancel"}})
-        );
-        let interrupt = self.request("turn/interrupt").await;
-        assert_eq!(
-            interrupt["params"],
-            json!({"threadId":THREAD,"turnId":TURN})
-        );
-        self.reply(&interrupt, json!({})).await;
-    }
-}
-
 type Task = tokio::task::JoinHandle<ScheduledPromptTierOutcome>;
 
-impl Fixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("n");
-        let listener = UnixListener::bind(&path).unwrap();
-        let backend = test_support::backend(root.path().to_owned(), path, schemas());
-        let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
-        let runner = NativeScheduledPromptRunner::new(backend, Arc::default(), clock.clone());
-        let runner = Arc::new(runner);
-        Self {
-            root,
-            listener,
-            runner,
-            clock,
-            reports: Arc::default(),
-        }
-    }
-
-    fn spawn(&self) -> Task {
-        let runner = self.runner.clone();
-        let reports = self.reports.clone();
-        tokio::spawn(async move { runner.try_execute(THREAD, TEXT, reports.as_ref()).await })
-    }
-
-    async fn server(&self) -> Server {
-        let (stream, _) = self.listener.accept().await.unwrap();
-        let mut server = Server(tokio_tungstenite::accept_async(stream).await.unwrap());
-        let init = server.request("initialize").await;
-        server.reply(&init, json!({})).await;
-        server.request("initialized").await;
-        server
-    }
-
-    async fn ready(&self, status: &str) -> (Task, Server) {
-        let task = self.spawn();
-        let mut server = self.server().await;
-        let resume = server.resume(status).await;
-        server.reply(&resume, thread("idle")).await;
-        (task, server)
-    }
-
-    async fn started(&self, status: &str) -> (Task, Server) {
-        let (task, mut server) = self.ready(status).await;
-        server.accept_turn(&self.reports).await;
-        (task, server)
-    }
-
-    async fn check(&self, task: Task, marks: usize, expected: &[Outcome]) {
-        assert_eq!(task.await.unwrap(), ScheduledPromptTierOutcome::Handled);
-        self.reports.check(marks, expected);
-        assert!(self.runner.active_threads.lock().unwrap().is_empty());
-    }
-
-    async fn terminal(&self, task: Task, outcome: Outcome) {
-        self.check(task, 1, &[accepted(), outcome]).await;
-    }
-
-    async fn held(&self) -> Server {
-        let scope = format!("session-{OTHER}");
-        let scratch = self.root.path().join("scratch").join(&scope);
-        std::fs::create_dir_all(&scratch).unwrap();
-        std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let admission = self.runner.backend.gate.acquire().unwrap();
-        let (connection, mut server) =
-            tokio::join!(Connection::connect(admission.backend_path()), self.server());
-        let actor = json!({"endpoint":self.runner.backend.endpoint,"sessionId":OTHER});
-        let cwd = self.root.path();
-        let inputs = SessionSetupInputs {
-            actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
-            connection: connection.unwrap(),
-            schemas: admission.schemas().unwrap(),
-            generation: admission.generation().clone(),
-            params: json!({"cwd":cwd,"mcpServers":[],"_meta":{"codexRouter":{
-                "model":"fixture","effort":"medium","access":"workspace-write","createdBy":actor,"approver":actor,
-                "scratchScope":scope,"scratchPath":scratch
-            }}}),
-            operation_id: None,
-            recorder: Arc::new(AcceptingConversationRecorder),
-            scratch_scopes: Arc::new(crate::OpenScratchScopes::new()),
-        };
-        let mut catalog = AcpSchemaCatalog::load().unwrap();
-        let (binding, ()) = tokio::join!(AcpSessionBinding::create(&mut catalog, inputs), async {
-            let request = server.request("thread/start").await;
-            server
-                .reply(
-                    &request,
-                    json!({"model":"fixture","cwd":cwd,"thread":{"id":THREAD,"cwd":cwd}}),
-                )
-                .await;
-        });
-        self.runner.holder.hold(binding.unwrap());
-        server
-    }
-}
+#[path = "scheduled_prompt_fixture_io.rs"]
+mod fixture_io;
 
 struct ScheduledAccess(
     std::sync::Mutex<Result<(), collaboration_protocol::ConversationOperationFailureKind>>,
@@ -272,6 +109,147 @@ impl codex_acp_adapter::CodexSessionAccess for ScheduledAccess {
         );
         Box::pin(std::future::ready(Ok(())))
     }
+    fn thread_servers<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, std::io::Result<Option<codex_acp_adapter::RouterThreadServers>>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+}
+
+/// A thread of the Router, whose tool servers Codex has to be given.
+#[derive(Default)]
+struct RouterThread {
+    /// Why the servers cannot be given.
+    failure: Option<std::io::ErrorKind>,
+    /// Closed as soon as the servers were asked for.
+    closes: bool,
+    asked: std::sync::atomic::AtomicBool,
+}
+impl codex_acp_adapter::CodexSessionAccess for RouterThread {
+    fn refuse_unproven(
+        &self,
+        _: collaboration_protocol::OperationId,
+    ) -> collaboration_protocol::ConversationOperationFailure {
+        panic!("a scheduled prompt must not create a session")
+    }
+    fn require_open<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<(), collaboration_protocol::ConversationOperationFailureKind>> {
+        let closed = self.closes && self.asked.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(if closed {
+            Err(collaboration_protocol::ConversationOperationFailureKind::SessionClosed)
+        } else {
+            Ok(())
+        }))
+    }
+    fn restore<'a>(&'a self, _: &'a str) -> BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn thread_servers<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> BoxFuture<'a, std::io::Result<Option<codex_acp_adapter::RouterThreadServers>>> {
+        assert_eq!(session, THREAD);
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(failure) = self.failure {
+            return Box::pin(std::future::ready(Err(failure.into())));
+        }
+        let settings = json!({"agent-router-session": {"enabled": false}});
+        Box::pin(std::future::ready(Ok(Some(
+            codex_acp_adapter::RouterThreadServers {
+                servers: vec![json!({
+                    "name": "router-session", "command": "/bin/bridge", "args": ["file"], "env": [],
+                })],
+                settings: settings.as_object().unwrap().clone(),
+            },
+        ))))
+    }
+}
+
+/// A schedule can be the first to load a thread after Codex started again, and Codex remembers
+/// no servers.
+#[tokio::test]
+async fn a_schedule_that_loads_a_thread_of_the_router_gives_it_its_tool_servers() {
+    let mut fixture = Fixture::new();
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
+    );
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let read = server.read().await;
+    server.reply(&read, thread("notLoaded")).await;
+
+    let resume = server.request("thread/resume").await;
+
+    assert_eq!(
+        resume["params"],
+        json!({"threadId": THREAD, "config": {"mcp_servers": {
+            "router-session": {"command": "/bin/bridge", "args": ["file"], "env": {}},
+            "agent-router-session": {"enabled": false},
+        }}})
+    );
+    server.reply(&resume, thread("idle")).await;
+    server.accept_turn(&fixture.reports).await;
+    server.send(completion("completed")).await;
+    fixture.terminal(task, Outcome::TurnFinished {}).await;
+}
+
+/// "Busy" says that a later try can succeed, so it is not said of a Host without the bridge or
+/// of a session that has been closed.
+#[tokio::test]
+async fn a_schedule_whose_thread_cannot_have_its_tools_says_whether_waiting_helps() {
+    use std::io::ErrorKind;
+    for (failure, closes, expected) in [
+        (ErrorKind::Unsupported, false, SessionBlocked),
+        (ErrorKind::Other, true, SessionBlocked),
+        (ErrorKind::Other, false, SessionBusy),
+    ] {
+        let mut fixture = Fixture::new();
+        Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+            UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread {
+                failure: Some(failure),
+                closes,
+                ..RouterThread::default()
+            })),
+        );
+        let task = fixture.spawn();
+        let mut server = fixture.server().await;
+        let read = server.read().await;
+        server.reply(&read, thread("notLoaded")).await;
+
+        assert!(
+            !matches!(server.0.next().await, Some(Ok(Message::Text(_)))),
+            "Codex loads the thread without its tools"
+        );
+        fixture
+            .check(task, 0, &[Outcome::StartFailed { reason: expected }])
+            .await;
+    }
+}
+
+/// Codex refuses a thread whose required servers do not start. The session is still there, so
+/// "gone" would be false.
+#[tokio::test]
+async fn a_schedule_whose_threads_tools_do_not_start_is_blocked_and_not_gone() {
+    let mut fixture = Fixture::new();
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
+    );
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let read = server.read().await;
+    server.reply(&read, thread("notLoaded")).await;
+    let resume = server.request("thread/resume").await;
+
+    let words = "error resuming thread: required MCP servers failed to initialize: router-session: timed out";
+    server.reject(&resume, words).await;
+
+    let blocked = Outcome::StartFailed {
+        reason: SessionBlocked,
+    };
+    fixture.check(task, 0, &[blocked]).await;
 }
 
 #[tokio::test]

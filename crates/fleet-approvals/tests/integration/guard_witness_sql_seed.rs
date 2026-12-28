@@ -389,15 +389,6 @@ impl SeededApprovalDatabase {
             .collect()
     }
 
-    /// The single integer `sql` reads, or the error SQLite reports for it.
-    pub async fn read_integer(&self, sql: &'static str, binds: &[Bind<'_>]) -> Result<i64, String> {
-        bound(sql, binds)
-            .fetch_one(&self.pool)
-            .await
-            .and_then(|row| row.try_get::<i64, _>(0))
-            .map_err(|error| error.to_string())
-    }
-
     /// How many rows `sql` changed, or the error SQLite reports for it.
     pub async fn execute(&self, sql: &'static str, binds: &[Bind<'_>]) -> Result<u64, String> {
         bound(sql, binds)
@@ -405,5 +396,32 @@ impl SeededApprovalDatabase {
             .await
             .map(|result| result.rows_affected())
             .map_err(|error| error.to_string())
+    }
+
+    /// The `EXPLAIN QUERY PLAN` detail lines for `sql` with `binds`.
+    pub async fn explain_query_plan(
+        &self,
+        sql: &'static str,
+        binds: &[Bind<'_>],
+    ) -> Result<Vec<String>, String> {
+        let explained = format!("EXPLAIN QUERY PLAN {sql}");
+        let query = binds.iter().fold(
+            sqlx::query(sqlx::AssertSqlSafe(explained)),
+            |query, bind| match *bind {
+                Bind::Text(text) => query.bind(text.to_owned()),
+                Bind::Integer(number) => query.bind(number),
+                Bind::Null => query.bind(None::<String>),
+            },
+        );
+        query
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?
+            .iter()
+            .map(|row| {
+                row.try_get::<String, _>(3)
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
     }
 }

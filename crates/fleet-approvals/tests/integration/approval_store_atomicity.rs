@@ -4,7 +4,7 @@ use approval_request_protocol::{
 use central_storage::StoreFailure;
 use fleet_approvals::{
     ApprovalApplyFailure, ApprovalHolderCommand, ApprovalHolderReply, ApprovalHolderScope,
-    ApprovalRun, MAX_OUTSTANDING_PER_RUN,
+    ApprovalRun,
 };
 
 use super::{
@@ -138,23 +138,16 @@ async fn first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_ev
 }
 
 #[tokio::test]
-async fn retirement_at_capacity_commits_the_fence_endings_and_retention_due_work_together() {
+async fn retirement_past_256_commits_the_fence_endings_and_retention_due_work_together() {
+    const COUNT: usize = 257;
     let (fixture, holder, requester) = fixture_with_owner().await;
-    for ordinal in 1..=u16::try_from(MAX_OUTSTANDING_PER_RUN).unwrap() {
+    for ordinal in 1..=u16::try_from(COUNT).unwrap() {
         let raise = provider(&key(&holder.run, ordinal), &requester, "Outstanding");
         assert!(matches!(
             raise_and_commit(&fixture, &holder, &raise).await.0,
             RaiseReply::Receipt { .. }
         ));
     }
-    let over = provider(&key(&holder.run, 257), &requester, "Over capacity");
-    let (reply, evidence) = raise_and_commit(&fixture, &holder, &over).await;
-    assert_eq!(
-        reply,
-        RaiseReply::TooManyOutstanding {},
-        "a raise over the outstanding bound was not refused"
-    );
-    assert!(evidence.sql_writes.is_empty());
 
     let (retired, evidence) = fixture
         .apply(None, async |store| {
@@ -166,7 +159,7 @@ async fn retirement_at_capacity_commits_the_fence_endings_and_retention_due_work
         })
         .await;
     assert_eq!(retired.unwrap().reply, Ok(()));
-    assert_eq!(evidence.sql_writes.len(), 1 + 3 * MAX_OUTSTANDING_PER_RUN);
+    assert_eq!(evidence.sql_writes.len(), 1 + 3 * COUNT);
     assert_eq!(
         evidence
             .sql_writes
@@ -176,13 +169,12 @@ async fn retirement_at_capacity_commits_the_fence_endings_and_retention_due_work
         1
     );
     println!(
-        "retirement: one transaction, {} guarded affected rows at cap {}",
+        "retirement: one transaction, {} guarded affected rows for {COUNT} open requests",
         evidence.sql_writes.len(),
-        MAX_OUTSTANDING_PER_RUN
     );
     assert_eq!(
         fixture.inspect_rows("SELECT CAST(COUNT(*) AS TEXT) FROM approval_lifecycle_requests WHERE record_state='ended' AND delivery_state='closed_without_receipt'").await,
-        ["256"],
+        ["257"],
     );
     assert!(fixture.due_rows(time(HOUR), 300).await.is_empty());
 }

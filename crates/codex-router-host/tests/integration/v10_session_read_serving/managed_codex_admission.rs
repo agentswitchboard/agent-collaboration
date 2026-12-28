@@ -3,6 +3,8 @@
 mod enrolled_host;
 mod native_fixture;
 mod personal_plain_set;
+mod prompts_after_unload;
+mod reloaded_thread;
 mod saved_session_fork;
 
 use std::{
@@ -112,13 +114,21 @@ impl ManagedCodexStack {
     }
 
     async fn start_host(&self) -> CollaborationRuntime {
+        self.start_host_with(Some(enrolled_host::fixture_bridge()))
+            .await
+    }
+
+    async fn start_host_with(&self, bridge: Option<McpStdioBridge>) -> CollaborationRuntime {
         self.start_enrolled(
             &self.enrolled,
             &self.native,
             &self.service,
             self.root.path(),
             &self.wire,
-            vec![],
+            enrolled_host::HostPrograms {
+                bridge,
+                providers: vec![],
+            },
         )
         .await
     }

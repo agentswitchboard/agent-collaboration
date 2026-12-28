@@ -18,6 +18,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// How long the Router may take to answer `method`. It waits 90 seconds for Codex to open a
+/// thread, and its answer has the reason when Codex does not.
+fn response_limit(method: &str) -> Duration {
+    let opens_a_session = matches!(method, "session/new" | "session/load");
+    Duration::from_secs(if opens_a_session { 120 } else { 30 })
+}
 const FRAME_LIMIT: usize = 64 * 1024 * 1024;
 
 /// What happens to the agent's setup updates (history replay and session notices)
@@ -406,7 +412,7 @@ impl AcpConversation {
         output: &str,
     ) -> Result<Value, ClientError> {
         let id = self.submit(method, params, input).await?;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(response_limit(method), async {
             loop {
                 let frame = self.read().await?;
                 if frame.get("method").is_some() {

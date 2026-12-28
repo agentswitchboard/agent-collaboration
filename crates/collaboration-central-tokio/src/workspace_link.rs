@@ -61,12 +61,12 @@ pub struct WorkspaceLink {
 
 impl WorkspaceLink {
     pub fn new(host: Arc<TokioWorkspaceHost>) -> Self {
+        let stop = CancellationToken::new();
+        let tasks = TaskTracker::new();
+        host.push_registry
+            .bind_link_tasks(tasks.clone(), stop.clone());
         Self {
-            state: Arc::new(LinkState {
-                host,
-                stop: CancellationToken::new(),
-                tasks: TaskTracker::new(),
-            }),
+            state: Arc::new(LinkState { host, stop, tasks }),
         }
     }
 

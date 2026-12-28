@@ -9,7 +9,7 @@ use std::{
 use codex_acp_adapter::{HeldBindingCheckout, NativeRefusalLog, UnmaterializedBindingStore};
 use codex_native_integration::{
     NativeConnectionError as Error, NativeOperation as Op, NativePayloadSchemas,
-    NativeProtocolConnection as Connection,
+    NativeProtocolConnection as Connection, required_tool_server_failure,
 };
 use futures_util::{FutureExt, future::BoxFuture};
 use provider_session_machines::native_scheduled_prompt::{
@@ -169,15 +169,13 @@ impl NativeScheduledPromptRunner {
             retired: admission.retirement(),
             deadline,
         };
-        attempt
-            .before_start(async {
-                self.holder
-                    .restore_managed_bearer(&thread)
-                    .await
-                    .map_err(|_| Error::OutcomeUnknown)
-            })
+        let restored = attempt
+            .before_start(async { Ok(self.holder.restore_managed_bearer(&thread).await) })
             .await
             .map_err(|_| Refusal::SessionBusy)?;
+        if let Err(error) = restored {
+            return Err(attempt.refusal_without_tools(&error).await);
+        }
         match self.holder.checkout(&thread) {
             HeldBindingCheckout::Busy => Err(Refusal::SessionBusy),
             HeldBindingCheckout::Ready(mut binding) => {
@@ -208,10 +206,30 @@ impl NativeScheduledPromptRunner {
                 let mut machine = Machine::new(Entry::PersistedOrLive);
                 machine.on_read_thread(attempt.read(&mut connection).await)?;
                 require_schedulable(&self.holder, &thread, self.clock.as_ref(), deadline).await?;
-                let params = json!({"threadId":thread});
+                let config = attempt
+                    .before_start(async { Ok(self.holder.managed_thread_config(&thread).await) })
+                    .await
+                    .map_err(|_| Refusal::SessionBusy)?;
+                let config = match config {
+                    Ok(config) => config,
+                    Err(error) => return Err(attempt.refusal_without_tools(&error).await),
+                };
+                let params = match config {
+                    Some(config) => json!({"threadId":thread,"config":config}),
+                    None => json!({"threadId":thread}),
+                };
                 let resume = attempt
                     .request(&mut connection, Op::ResumeThread, params)
                     .await;
+                if resume.is_err()
+                    && let Some(reason) = connection
+                        .take_last_rejection()
+                        .as_ref()
+                        .and_then(required_tool_server_failure)
+                {
+                    tracing::warn!(thread, reason, "a scheduled thread cannot have its tools");
+                    return Err(Refusal::SessionBlocked);
+                }
                 machine.on_resume_thread(resume_status(resume, &thread))?;
                 attempt
                     .submit(&mut connection, machine, instruction)
@@ -233,53 +251,10 @@ struct Attempt<'a> {
     deadline: ClockInstant,
 }
 
+#[path = "scheduled_prompt_admission.rs"]
+mod scheduled_prompt_admission;
+
 impl Attempt<'_> {
-    async fn before_start<T>(
-        &self,
-        operation: impl Future<Output = Result<T, Error>>,
-    ) -> Result<T, Error> {
-        if self.clock.monotonic_now() >= self.deadline {
-            return Err(Error::OutcomeUnknown);
-        }
-        tokio::select! {
-            biased;
-            () = self.retired.cancelled() => Err(Error::OutcomeUnknown),
-            result = timeout_at(self.clock, self.deadline, operation) => result.unwrap_or(Err(Error::OutcomeUnknown)),
-        }
-    }
-
-    async fn request(
-        &self,
-        connection: &mut Connection,
-        op: Op,
-        params: Value,
-    ) -> Result<Value, Error> {
-        self.before_start(connection.request_validated(self.schemas, op, params))
-            .await
-    }
-
-    async fn read(&self, connection: &mut Connection) -> Read {
-        let params = json!({"threadId":self.thread,"includeTurns":false});
-        match self.request(connection, Op::ReadThread, params).await {
-            Ok(response) => match thread_status(&response, self.thread) {
-                Some(Status::Idle) => Read::Idle,
-                Some(Status::Active) => Read::Active,
-                Some(Status::NotLoaded) => Read::NotLoaded,
-                Some(Status::Other) => Read::Other,
-                None => Read::InvalidResponse,
-            },
-            Err(Error::Rejected { code }) => {
-                if missing_not_loaded(code, connection.take_last_rejection().as_ref(), self.thread)
-                {
-                    Read::MissingNotLoaded
-                } else {
-                    Read::Rejected
-                }
-            }
-            Err(_) => Read::TransportUnavailable,
-        }
-    }
-
     async fn submit(
         &self,
         connection: &mut Connection,

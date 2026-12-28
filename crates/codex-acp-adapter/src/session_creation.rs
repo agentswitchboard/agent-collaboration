@@ -1,8 +1,6 @@
 //! Fresh Codex session creation and effective-configuration evidence for ACP.
 use crate::{AcpSchemaCatalog, McpConfiguration};
-use codex_native_integration::{
-    NativeConnectionError, NativeOperation, NativePayloadSchemas, NativeProtocolConnection,
-};
+use codex_native_integration::{NativeOperation, NativePayloadSchemas, NativeProtocolConnection};
 use collaboration_protocol::{
     CodexGeneration, OperationId, RouterAccess, SettingsObservation, SettingsObservationSource,
     SettingsUnavailableReason,
@@ -41,13 +39,17 @@ pub enum SessionSetupError {
     NativeRejected,
     #[error("session connection unavailable")]
     Unavailable,
+    #[error("the session was not opened, because the Router cannot give it its tools: {reason}")]
+    ToolServersUnavailable { reason: String },
     #[error("session schema unavailable")]
     SchemaUnavailable,
     #[error("Router host location {location} is unavailable for session grants")]
     HostLocationsUnavailable { location: String },
 }
 mod codex_permission_mode;
+mod native_failure;
 mod router_permission_profile;
+use native_failure::{map_native_failure, map_thread_failure};
 /// Retains one connection and a receipt minted only by successful fresh thread/start.
 mod session_load_adoption;
 use router_permission_profile::{RouterSessionProfile, access_name};
@@ -269,8 +271,8 @@ impl AcpSessionBinding {
         }
         let result = connection
             .request_validated(&inputs.schemas, operation, native)
-            .await
-            .map_err(map_native_failure)?;
+            .await;
+        let result = result.map_err(|error| map_thread_failure(error, &mut connection))?;
         if result.get("model").and_then(Value::as_str) != Some(model.as_str()) {
             return Err(SessionSetupError::ModelMismatch {
                 requested: model.clone(),
@@ -452,12 +454,13 @@ impl AcpSessionBinding {
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
-        Self::load_existing_guarded(catalog, inputs, None).await
+        Self::load_existing_guarded(catalog, inputs, None, None).await
     }
     pub(crate) async fn load_existing_guarded(
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
         barrier: Option<&crate::CancellationBarrier>,
+        tool_servers: Option<&crate::RouterThreadServers>,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
         if !catalog
             .validate("LoadSessionRequest", &inputs.params)
@@ -510,7 +513,7 @@ impl AcpSessionBinding {
             requested_mode: None,
         };
         let response = session
-            .resume_with_receipt(catalog, &inputs.generation, &inputs.params)
+            .resume_with_receipt(catalog, &inputs.generation, &inputs.params, tool_servers)
             .await?;
         match session_load_adoption::native_thread_activity(&response) {
             session_load_adoption::NativeThreadActivity::Idle => {}
@@ -579,14 +582,4 @@ fn observe_settings(
 
 fn unavailable_settings(reason: SettingsUnavailableReason) -> SettingsObservation {
     SettingsObservation::Unavailable { reason }
-}
-
-fn map_native_failure(error: NativeConnectionError) -> SessionSetupError {
-    match error {
-        NativeConnectionError::Unavailable => SessionSetupError::Unavailable,
-        NativeConnectionError::UnavailableWithCause(_) => SessionSetupError::Unavailable,
-        NativeConnectionError::InvalidInput => SessionSetupError::InvalidParameters,
-        NativeConnectionError::Rejected { .. } => SessionSetupError::NativeRejected,
-        _ => SessionSetupError::OutcomeUnknown,
-    }
 }

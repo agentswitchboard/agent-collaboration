@@ -25,10 +25,10 @@ mod approval_workspace_scope;
 
 pub use actor_approval_session_facts::ActorApprovalSessionFacts;
 pub use approval_applying_store::{
-    ApprovalApplyFailure, ApprovalApplyingStore, ApprovalHolderCommand, ApprovalHolderReply,
-    ApprovalNoticeCursor, ApprovalNoticeRecovery, ApprovalReadPage, CallerOfferCompatibility,
-    PersonApprovalStoreOutput, PersonApprovalStoreReply, SessionDecisionApply, SessionReadApply,
-    apply_person_command,
+    ApprovalApplyFailure, ApprovalApplyingStore, ApprovalEndingCursor, ApprovalHolderCommand,
+    ApprovalHolderReply, ApprovalNoticeCursor, ApprovalNoticeRecovery, ApprovalReadPage,
+    CallerOfferCompatibility, PersonApprovalStoreOutput, PersonApprovalStoreReply,
+    SessionDecisionApply, SessionReadApply, apply_person_command,
 };
 pub use approval_collection_values::*;
 pub use approval_commit::{
@@ -37,7 +37,7 @@ pub use approval_commit::{
     CommittedApprovalOffer, PendingApprovalEffects, PendingApprovalReply, SettledApprovalMacCall,
     complete_approval_commit,
 };
-pub use approval_lifecycle::{ApprovalLifecycle, MAX_OUTSTANDING_PER_RUN};
+pub use approval_lifecycle::ApprovalLifecycle;
 pub use approval_lifecycle_values::*;
 pub use approval_session_facts::ApprovalSessionFacts;
 pub use approval_store_scope::{

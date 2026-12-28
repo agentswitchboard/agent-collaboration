@@ -19,3 +19,8 @@ its notice was refused.
 `inbox_custody::closed_session_inbox` checks that closing a recipient stops pending
 automatic notices without deleting the message. It reopens SQLite, checks a refused
 new arrival and its generation-bound receipt, and accepts a fresh message after reopen.
+
+`hung_inventory_handover` checks that when one session inventory hangs during a mark,
+lookup uses at most half of each visit's remaining budget so direct messages and board
+notices for known sessions of other programs still arrive in that mark, while readable
+lists deliver immediately at the mark.

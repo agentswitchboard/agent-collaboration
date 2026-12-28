@@ -286,6 +286,35 @@ impl SocketMacCallState {
         self.finish_as(item, MacCallAttemptPhase::Done)
     }
 
+    /// Releases an in-flight claim that could not enter the socket's typed-call queue
+    /// because all pending typed-call slots were busy, and records saturation so a freed
+    /// place starts recovery. Returns `true` when `have_typed_call_room` is already true
+    /// (a slot freed before this call ran) and recovery should start immediately.
+    ///
+    /// Note: this mark is woken when another approval call finishes or settles. If all 64
+    /// typed-call slots are held solely by non-approval calls (session starts, schedules,
+    /// admissions), their completion does not wake the approval ledger until the next
+    /// approval call finishes or token renewal runs.
+    pub fn defer_for_capacity(
+        &mut self,
+        item: &MacCallDeliveryKey,
+        have_typed_call_room: bool,
+    ) -> bool {
+        self.items.retain(|(existing, phase)| {
+            !(existing == item
+                && matches!(
+                    phase,
+                    MacCallAttemptPhase::InFlight | MacCallAttemptPhase::SettledInFlight
+                ))
+        });
+        let _ = self.saturation.defer(MAX_SOCKET_MAC_CALL_ITEMS);
+        if have_typed_call_room {
+            self.resume_if_capacity()
+        } else {
+            false
+        }
+    }
+
     /// The item settled before a wire write: drop its slot and resume if capacity freed.
     pub fn finish_settled(&mut self, item: &MacCallDeliveryKey) -> bool {
         self.items.retain(|(existing, _)| existing != item);

@@ -41,10 +41,7 @@ pub(super) fn raise_event(
         key: key.clone(),
         raise: Box::new(raise),
         routing,
-        admission: RaiseAdmission {
-            provider_session,
-            outstanding: 0,
-        },
+        admission: RaiseAdmission { provider_session },
     }
 }
 

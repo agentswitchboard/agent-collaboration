@@ -63,10 +63,7 @@ async fn providers(stack: &ManagedCodexStack) -> Vec<Startup> {
     [claude, cursor, agy]
         .into_iter()
         .map(|binding| {
-            Startup::Launch(binding.with_mcp_stdio_bridge(McpStdioBridge {
-                executable: PathBuf::from("/bin/sh"),
-                arguments: vec!["mcp-stdio-bridge".to_owned()],
-            }))
+            Startup::Launch(binding.with_mcp_stdio_bridge(enrolled_host::fixture_bridge()))
         })
         .collect()
 }
@@ -79,7 +76,10 @@ async fn start_target(stack: &ManagedCodexStack, launches: Vec<Startup>) -> Coll
             &stack.service,
             stack.root.path(),
             &stack.wire,
-            launches,
+            enrolled_host::HostPrograms {
+                bridge: Some(enrolled_host::fixture_bridge()),
+                providers: launches,
+            },
         )
         .await
 }

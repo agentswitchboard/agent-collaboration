@@ -215,13 +215,14 @@ actor_policy: codex_acp_adapter::CreateActorPolicy::LocalSessions,
                     &mut catalog,
                     &replaced,
                     &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[]}),
+                    None,
                 )
                 .await;
             assert!(matches!(
                 mismatched,
                 Err(SessionSetupError::ConfigurationMismatch)
             ));
-            let changed_settings = session.resume_with_receipt(&mut catalog, &generation, &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[{"name":"other","command":"/usr/bin/example","args":[],"env":[]}]})).await;
+            let changed_settings = session.resume_with_receipt(&mut catalog, &generation, &json!({"sessionId":"new-thread","cwd":"/work/project","mcpServers":[{"name":"other","command":"/usr/bin/example","args":[],"env":[]}]}), None).await;
             assert!(matches!(
                 changed_settings,
                 Err(SessionSetupError::ConfigurationMismatch)

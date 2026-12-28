@@ -6,7 +6,9 @@
 //! whole Host program seals session secrets with a key in the login Keychain. This test starts
 //! Codex's app server with the arguments that the Host gives it. And both programs get an
 //! environment of their own instead of the Host's.
+mod codex_prompts;
 mod connection_guard;
+mod conversation;
 
 use std::{
     os::unix::fs::PermissionsExt as _,
@@ -23,8 +25,9 @@ use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use codex_router_test_support::stand_in_model::{LIST_CODEX_TOOLS, StandInModel};
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_client::{
-    CollaborationAccess, ConversationClient, ConversationCreateInput, ConversationOperationResult,
-    ConversationPromptInput, PublicPromptContent,
+    CollaborationAccess, ConversationClient, ConversationClientError, ConversationCreateInput,
+    ConversationLoadInput, ConversationOperationResult, ConversationPromptInput,
+    PublicPromptContent,
 };
 use collaboration_protocol::{
     ConversationCreateOutcome, EndpointRef, OperationId, RouterAccess, SessionRef,
@@ -154,6 +157,89 @@ fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProv
     binding
 }
 
+fn ready_at() -> collaboration_protocol::ObservationTimestamp {
+    "2026-12-27T00:00:00Z"
+        .to_owned()
+        .try_into()
+        .expect("backend timestamp")
+}
+
+/// Codex passes on what the bridges write to their stderr.
+const CODEX_LOG: &str = "warn,codex_mcp=info,codex_rmcp_client=info";
+
+/// The name of the test that runs, for the files that it leaves to its reader.
+fn case() -> String {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or_default();
+    name.rsplit("::").next().unwrap_or_default().to_owned()
+}
+
+/// A program that fails says why there. Each start adds to the file.
+fn kept_stderr(program: &str) -> std::fs::File {
+    let file = declared("WHOLE_WAY_OUTPUT").join(format!("{}.{program}.stderr", case()));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .expect("the program's stderr is kept")
+}
+
+/// Codex's app server with the arguments that the Host gives it.
+fn app_server(program: &Path, home: &Path, work: &Path, socket: &Path) -> Child {
+    let mut arguments = Vec::new();
+    for setting in codex_native_integration::router_permission_profile_overrides() {
+        arguments.extend(["-c".to_owned(), setting]);
+    }
+    arguments.extend(["app-server".to_owned(), "--listen".to_owned()]);
+    arguments.push(format!("unix://{}", socket.display()));
+    Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .envs(surroundings(home))
+        .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
+        .current_dir(work)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .env("RUST_LOG", CODEX_LOG)
+        .stderr(kept_stderr("codex"))
+        .kill_on_drop(true)
+        .spawn()
+        .expect("installed Codex starts")
+}
+
+struct InstalledCodex {
+    program: PathBuf,
+    home: PathBuf,
+    socket: PathBuf,
+    identity: codex_native_integration::ExecutableIdentity,
+    export: Arc<codex_native_integration::NativeSchemaExport>,
+    server: Child,
+}
+impl InstalledCodex {
+    async fn listens(&self, clock: &dyn RuntimeClock) {
+        timeout(clock, STEP, async {
+            while tokio::net::UnixStream::connect(&self.socket).await.is_err() {
+                clock.sleep_for(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("Codex listens");
+    }
+
+    async fn serve(&self, runtime: &mut CollaborationRuntime) {
+        runtime
+            .backend_ready(
+                ready_at(),
+                Some(BackendSchemaEvidence {
+                    running_executable: &self.identity,
+                    export: &self.export,
+                }),
+            )
+            .await
+            .expect("Codex is served");
+    }
+}
+
 struct WholeWay {
     central: collaboration_central_tokio::test_support::MachineLinkFixture,
     runtime: CollaborationRuntime,
@@ -164,7 +250,7 @@ struct WholeWay {
     access: CollaborationAccess,
     work: PathBuf,
     router_port: u16,
-    _codex: Child,
+    codex: InstalledCodex,
     _root: tempfile::TempDir,
 }
 
@@ -176,7 +262,11 @@ struct Turn {
 
 impl WholeWay {
     async fn start(plain_set: PlainSet) -> Self {
-        let bridge = declared("CODEX_ROUTER_BINARY");
+        Self::start_with(plain_set, declared("CODEX_ROUTER_BINARY")).await
+    }
+
+    /// `bridge` is the program that Codex starts for each of the Router's servers.
+    async fn start_with(plain_set: PlainSet, bridge: PathBuf) -> Self {
         let clock: Arc<dyn RuntimeClock> = Arc::new(SystemRuntimeClock::new());
         let central_clock = Arc::new(ManualClock::new(clock.utc_now()));
         let central = central_with_ticket_key(central_clock.clone()).await;
@@ -202,26 +292,9 @@ impl WholeWay {
 
         // Codex's server, on the person's settings.
         let backend_socket = base.join("b.sock");
-        let codex = installed("codex").canonicalize().expect("installed Codex");
-        let mut arguments = Vec::new();
-        for setting in codex_native_integration::router_permission_profile_overrides() {
-            arguments.extend(["-c".to_owned(), setting]);
-        }
-        arguments.extend(["app-server".to_owned(), "--listen".to_owned()]);
-        arguments.push(format!("unix://{}", backend_socket.display()));
-        let app_server = Command::new(&codex)
-            .args(arguments)
-            .env_clear()
-            .envs(surroundings(&home))
-            .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
-            .current_dir(&work)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("installed Codex starts");
-        let identity = codex_native_integration::executable_identity(&codex)
+        let program = installed("codex").canonicalize().expect("installed Codex");
+        let server = app_server(&program, &home, &work, &backend_socket);
+        let identity = codex_native_integration::executable_identity(&program)
             .await
             .expect("Codex's identity");
         let export = Arc::new(
@@ -229,16 +302,15 @@ impl WholeWay {
                 .await
                 .expect("Codex's own schema"),
         );
-        timeout(clock.as_ref(), STEP, async {
-            while tokio::net::UnixStream::connect(&backend_socket)
-                .await
-                .is_err()
-            {
-                clock.sleep_for(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("Codex listens");
+        let codex = InstalledCodex {
+            program,
+            home: home.clone(),
+            socket: backend_socket.clone(),
+            identity,
+            export: export.clone(),
+            server,
+        };
+        codex.listens(clock.as_ref()).await;
 
         // The switch of this test: a Host that sees other settings than Codex does knows
         // nothing of the plain set there.
@@ -291,19 +363,7 @@ impl WholeWay {
             )
             .await
             .expect("enrolled Host");
-        runtime
-            .backend_ready(
-                "2026-12-27T00:00:00Z"
-                    .to_owned()
-                    .try_into()
-                    .expect("backend timestamp"),
-                Some(BackendSchemaEvidence {
-                    running_executable: &identity,
-                    export: &export,
-                }),
-            )
-            .await
-            .expect("Codex is served");
+        codex.serve(&mut runtime).await;
         let lead = admitted_lead(&central, &runtime).await;
         let token = InteractiveSessionTokenFiles::new(&router_root)
             .read(LEAD)
@@ -319,136 +379,9 @@ impl WholeWay {
             access: CollaborationAccess::api_with_bearer_token(&service, token),
             work,
             router_port: mcp_bind.port(),
-            _codex: app_server,
+            codex,
             _root: root,
         }
-    }
-
-    fn endpoint(&self, program: &str) -> EndpointRef {
-        EndpointRef {
-            service_id: self.runtime.service_id().clone(),
-            endpoint_id: format!("{program}-local").try_into().expect("endpoint"),
-        }
-    }
-
-    /// `conversation_create` of the Host's own tool server, called by the Lead.
-    async fn create(&self, program: &str) -> SessionRef {
-        let is_codex = program == "codex";
-        let endpoint = self.endpoint(program);
-        let input = ConversationCreateInput {
-            session_kind: None,
-            operation_id: OperationId::generate(),
-            endpoint: endpoint.clone(),
-            working_directory: self.work.clone(),
-            access: RouterAccess::WorkspaceWrite,
-            created_by: self.lead.clone().into(),
-            approver: None,
-            generation: None,
-            model: is_codex.then(|| "gpt-5.6-sol".to_owned()),
-            mode: (!is_codex).then(|| "auto".to_owned()),
-            effort: is_codex.then(|| "medium".to_owned()),
-            fast: None,
-            fork: None,
-            root_message_id: None,
-            work_roots: Vec::new(),
-            full_access_approval_id: None,
-        };
-        let create = async {
-            ConversationClient::connect(&self.access, &endpoint)
-                .await
-                .expect("endpoint is served")
-                .create(input, STEP)
-                .await
-                .unwrap_or_else(|error| panic!("{program} does not start: {error:?}"))
-        };
-        match self.guard.during(create).await {
-            ConversationCreateOutcome::Created { target, .. } => target,
-            other => panic!("{program} did not start: {other:?}"),
-        }
-    }
-
-    /// One turn in which the model asks for `calls`, one after the other.
-    async fn turn(&self, program: &str, target: &SessionRef, mut calls: Vec<Value>) -> Turn {
-        if program == "codex" {
-            calls.insert(0, json!({"script": LIST_CODEX_TOOLS}));
-        }
-        let planned = calls.len();
-        self.model.plan(calls);
-        let input = ConversationPromptInput {
-            operation_id: (program != "codex").then(OperationId::generate),
-            target: target.clone(),
-            working_directory: (program == "codex").then(|| self.work.clone()),
-            requested_by: self.lead.clone().into(),
-            approver: None,
-            message: PublicPromptContent::Agent {
-                sender: self.lead.clone(),
-                text: "go".to_owned().try_into().expect("text"),
-            },
-            effort: None,
-            generation: None,
-            delivery: collaboration_protocol::MessageDelivery::default(),
-        };
-        let prompt = async {
-            ConversationClient::connect(&self.access, &target.endpoint)
-                .await
-                .expect("endpoint is served")
-                .prompt(input, STEP, CancellationToken::new())
-                .await
-        };
-        let ended = self.guard.during(prompt).await;
-        self.keep(target);
-        assert!(
-            matches!(ended, Ok(ConversationOperationResult::Completed { .. })),
-            "{program}: {ended:?}; {:?}",
-            self.model.results()
-        );
-        let mut results = self.model.results();
-        assert_eq!(results.len(), planned, "{program}: {results:?}");
-        if program == "codex" {
-            results.remove(0);
-        }
-        Turn {
-            servers: self.model.offered_servers(),
-            results,
-        }
-    }
-
-    /// Writes what the model was sent and what the calls gave back, for the one who judges.
-    fn keep(&self, target: &SessionRef) {
-        let session = format!(
-            "{}.{}",
-            String::from(target.endpoint.endpoint_id.clone()),
-            String::from(target.session_id.clone())
-        );
-        let folder = declared("WHOLE_WAY_OUTPUT");
-        let case = std::thread::current()
-            .name()
-            .map_or_else(String::new, |name| {
-                name.rsplit("::").next().unwrap_or_default().to_owned()
-            });
-        let requests: String = self
-            .model
-            .requests()
-            .iter()
-            .map(|request| format!("{request}\n"))
-            .collect();
-        std::fs::write(
-            folder.join(format!("{case}.{session}.requests.jsonl")),
-            requests,
-        )
-        .expect("raw requests");
-        let summary = json!({
-            "offeredServers": self.model.offered_servers(),
-            "offeredTools": self.model.offered(),
-            "results": self.model.results(),
-            "portsConnectedTo": self.guard.seen(),
-            "portOfThisHost": self.router_port,
-        });
-        std::fs::write(
-            folder.join(format!("{case}.{session}.seen.json")),
-            serde_json::to_vec_pretty(&summary).expect("summary"),
-        )
-        .expect("summary");
     }
 
     async fn stop(self) {
@@ -593,5 +526,39 @@ async fn without_the_change_helpers_have_both_sets_and_the_plain_one_names_the_o
             "{program}: {refused}"
         );
     }
+    way.stop().await;
+}
+
+/// A Codex session that is loaded again by another app server has its tools as on its first day
+/// (T-0317).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires installed Claude and Codex, signed CODEX_ROUTER_BINARY and WHOLE_WAY_OUTPUT"]
+async fn a_codex_session_that_is_loaded_again_keeps_its_tools() {
+    let mut way = WholeWay::start(PlainSet::LeftOut).await;
+    let session = way.create("codex").await;
+    let endpoints = || call("codex", "router-session", "endpoints_list", json!({}));
+    let first_day = way.turn("codex", &session, vec![endpoints()]).await;
+    assert!(first_day.results[0].contains("claude-local"));
+
+    way.codex_starts_again().await;
+    way.load(&session).await;
+    // The history holds the list and the call of the first day, so the plan starts after them.
+    let calls = vec![
+        endpoints(),
+        json!({"script": LIST_CODEX_TOOLS}),
+        endpoints(),
+    ];
+    let again = way.turn("codex", &session, calls).await;
+
+    let offered = &again.results[1];
+    for tools in ["session", "coordination", "workspace"] {
+        assert!(
+            offered.contains(&format!("mcp__router_{tools}__")),
+            "{offered}"
+        );
+    }
+    assert!(!offered.contains("mcp__agent_router"), "{offered}");
+    let called = &again.results[2];
+    assert!(called.contains("claude-local"), "{called}");
     way.stop().await;
 }

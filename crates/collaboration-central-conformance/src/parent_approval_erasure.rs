@@ -1,7 +1,7 @@
 //! Destination replay and delivery visibility do not depend on the erase alarm.
 use approval_request_protocol::{
     ApprovalDestination, DecideApprovalAsSessionReply, DeliverEndingReply, PassOnApprovalReply,
-    RaiseReply, ReadApprovalForSessionReply, RegisterRunReply,
+    ReadApprovalForSessionReply, RegisterRunReply,
 };
 use central_storage::{SafeInteger, SqlValue, Statement};
 use reqwest_websocket::CloseCode;
@@ -57,17 +57,13 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
             .await?,
         DecideApprovalAsSessionReply::AlreadyDecided { .. }
     ));
-    // An ordinary provider fills the run, so no queued request routes a notice to the parent.
+    // An ordinary provider raises 256 more requests alongside the owed ending (257 open
+    // in the same run), proving no 256 cap refuses the 257th ask.
     let provider = bound_provider(&mut setup.socket, &organization).await?;
-    for ordinal in 100..355 {
+    for ordinal in 100..=355 {
         let queued = provider_ask(&setup.target.router_run, &provider, ordinal)?;
         require_receipt(raise(&mut setup.socket, &organization, queued).await?)?;
     }
-    let next = provider_ask(&setup.target.router_run, &provider, 355)?;
-    assert_eq!(
-        raise(&mut setup.socket, &organization, next.clone()).await?,
-        RaiseReply::TooManyOutstanding {},
-    );
 
     fixture.advance(1).await?;
     assert_eq!(
@@ -82,7 +78,8 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
         setup.decide(id.clone(), late_decision, option(1)?).await?,
         DecideApprovalAsSessionReply::NotVisible {},
     );
-    require_receipt(raise(&mut setup.socket, &organization, next).await?)?;
+    let after_cutoff = provider_ask(&setup.target.router_run, &provider, 356)?;
+    require_receipt(raise(&mut setup.socket, &organization, after_cutoff).await?)?;
     fixture.fixture_write(Statement {
         sql: "UPDATE approval_lifecycle_requests SET ending_json='corrupt expired evidence' WHERE request_id=?",
         args: vec![SqlValue::Text(id.to_string())],

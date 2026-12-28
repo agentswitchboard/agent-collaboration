@@ -39,9 +39,18 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+/// Why a Mac call was skipped locally without writing to the socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalMacCallSkip {
+    /// The socket does not advertise this kind or already holds an attempt for the item.
+    NotNeeded,
+    /// The socket's Mac-call ledger is full (`MAX_SOCKET_MAC_CALL_ITEMS`); a freed place resumes recovery.
+    LedgerFull,
+}
+
 /// A local admission skip or pre-write settlement is a normal outcome, separate from transport failure.
 pub enum ApprovalMacCall<Attempt> {
-    Skipped,
+    Skipped(ApprovalMacCallSkip),
     Settled,
     Attempted(Attempt),
 }
@@ -49,6 +58,7 @@ pub enum ApprovalMacCall<Attempt> {
 /// Outcome of offering a committed ending on a selected physical socket.
 pub enum EndingSendOutcome {
     Settled,
+    LedgerFull,
     Replied(TypedCallResult<Envelope<ApprovalHolderTarget, DeliverEndingReply>>),
 }
 
@@ -67,6 +77,7 @@ pub enum ApprovalAttemptEnd {
     Done,
     Settled,
     Missed,
+    Deferred,
 }
 
 pub struct SelectedApprovalSocket {
@@ -84,6 +95,18 @@ pub trait ApprovalDeliveryTransport: Send + Sync {
         address: &MacCallAddress,
         first_key: Option<&MacCallDeliveryKey>,
     ) -> Option<Arc<crate::SocketApprovalRounds>>;
+    fn rounds_for_machine(
+        &self,
+        machine: &ValidatedMachineConnection,
+    ) -> Option<Arc<crate::SocketApprovalRounds>>;
+    /// Ledger keys already offered (not `Missed`) at the start of a notice recovery pass
+    /// so offering an evicted notice cannot cascade-evict and re-offer earlier `Done` notices.
+    fn excluded_from_recovery_pass(
+        &self,
+        _machine: &ValidatedMachineConnection,
+    ) -> Vec<MacCallDeliveryKey> {
+        Vec::new()
+    }
     fn wait_for_retry(&self) -> LinkCallCompletion;
 
     fn offer_notice(
@@ -191,7 +214,7 @@ where
                         HolderCommand::Stop(_) => HolderReply::Stop(StopReply::AuthorityRefused {
                             refusal: RunRefusal::RunNotRegistered {},
                         }),
-                        HolderCommand::Recover | HolderCommand::DeliveryAnswer { .. } => {
+                        HolderCommand::Recover { .. } | HolderCommand::DeliveryAnswer { .. } => {
                             return Err(corrupt("typed_approval_call.direction"));
                         }
                     };
@@ -200,7 +223,7 @@ where
                     }
                     .into());
                 }
-                (HolderCommand::Recover | HolderCommand::DeliveryAnswer { .. }, _) => {
+                (HolderCommand::Recover { .. } | HolderCommand::DeliveryAnswer { .. }, _) => {
                     return Err(corrupt("typed_approval_call.direction"));
                 }
             };
@@ -256,77 +279,12 @@ where
         }))
     }
 
-    pub(crate) fn recover_round(
-        self,
-        machine: ValidatedMachineConnection,
-        run: Option<RouterRunId>,
-        notices: bool,
-    ) -> LinkCallCompletion {
-        Box::pin(async move {
-            let delivery = self;
-            let mut recovered = CommittedApprovalEffects::default();
-            #[cfg(feature = "test-support")]
-            let has_run = run.is_some();
-            if let Some(run) = run {
-                #[cfg(feature = "test-support")]
-                delivery
-                    .transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::MacEndingRecoveryStarted)
-                    .await;
-                match delivery
-                    .application
-                    .apply_holder(machine.clone(), run, HolderCommand::Recover)
-                    .await
-                {
-                    Ok(HolderApplied::Answer {
-                        reply: HolderReply::Recover(Ok(())),
-                        offers,
-                        ..
-                    }) => recovered = offers,
-                    Ok(HolderApplied::Answer {
-                        reply: HolderReply::Recover(Err(refusal)),
-                        ..
-                    }) => tracing::debug!(
-                        ?refusal,
-                        "registered holder no longer has approval authority"
-                    ),
-                    Ok(HolderApplied::Answer {
-                        reply:
-                            HolderReply::Register(_)
-                            | HolderReply::Raise(_)
-                            | HolderReply::Stop(_)
-                            | HolderReply::DeliveryAnswer,
-                        ..
-                    }) => tracing::error!("approval recovery returned the wrong reply"),
-                    Ok(HolderApplied::AuthorityLapsed(cause)) => {
-                        tracing::debug!(?cause, "registered approval link authority lapsed")
-                    }
-                    Err(failure) => tracing::warn!(?failure, "approval ending recovery failed"),
-                }
-            }
-            if notices {
-                delivery
-                    .collect_notice_pages(&machine, &mut recovered)
-                    .await;
-            }
-            delivery
-                .offer_rounds(recovered, crate::ApprovalTry::Recovery)
-                .await;
-            #[cfg(feature = "test-support")]
-            if has_run {
-                delivery
-                    .transport
-                    .fixture_mac_delivery_event(FixtureMacDeliveryEvent::MacEndingRecoveryFinished)
-                    .await;
-            }
-        })
-    }
-
     pub(crate) async fn offer_one(
         &self,
         offer: CommittedApprovalOffer,
         attempt: crate::ApprovalTry,
-    ) -> bool {
+    ) -> crate::approval_round_offers::OfferOutcome {
+        use crate::approval_round_offers::OfferOutcome;
         let holder = offer.holder_address();
         let target = ApprovalHolderTarget {
             organization_id: holder.organization_id.clone(),
@@ -341,7 +299,13 @@ where
             .await
         {
             Ok(ApprovalMacCall::Attempted(selected)) => selected,
-            Ok(ApprovalMacCall::Skipped | ApprovalMacCall::Settled) => return false,
+            Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::LedgerFull)) => {
+                return OfferOutcome::LedgerFull;
+            }
+            Ok(ApprovalMacCall::Skipped(ApprovalMacCallSkip::NotNeeded)) => {
+                return OfferOutcome::NotNeeded;
+            }
+            Ok(ApprovalMacCall::Settled) => return OfferOutcome::Done,
             Err(failure) => {
                 self.transport.observe(attempt.missed_observation(
                     offer.request_id().clone(),
@@ -350,7 +314,7 @@ where
                     crate::approval_round::call_failure_miss_cause(failure),
                     true,
                 ));
-                return true;
+                return OfferOutcome::Retry;
             }
         };
         let admission = ApprovalHolderAdmission::for_connection(&selected.machine, run.clone());
@@ -358,13 +322,17 @@ where
             Ok(request) => request,
             Err(failure) => {
                 tracing::error!(?failure, "approval ending selected a different holder");
-                return false;
+                return OfferOutcome::Done;
             }
         };
         let answer = match (selected.send)(request.clone()).await {
             Ok(EndingSendOutcome::Settled) => {
                 (selected.finish)(ApprovalAttemptEnd::Settled).await;
-                return false;
+                return OfferOutcome::Done;
+            }
+            Ok(EndingSendOutcome::LedgerFull) => {
+                (selected.finish)(ApprovalAttemptEnd::Deferred).await;
+                return OfferOutcome::LedgerFull;
             }
             Ok(EndingSendOutcome::Replied(TypedCallResult::Answered { reply })) => reply.body,
             Ok(EndingSendOutcome::Replied(TypedCallResult::Refused {
@@ -384,7 +352,7 @@ where
                     false,
                 ));
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
-                return false;
+                return OfferOutcome::Done;
             }
             Err(
                 failure @ (CallFailure::NeverReached
@@ -405,7 +373,7 @@ where
                     true,
                 ));
                 (selected.finish)(ApprovalAttemptEnd::Missed).await;
-                return true;
+                return OfferOutcome::Retry;
             }
         };
         let delivery = self.clone();
@@ -468,7 +436,11 @@ where
             ));
         }
         (selected.finish)(outcome).await;
-        retry
+        if retry {
+            OfferOutcome::Retry
+        } else {
+            OfferOutcome::Done
+        }
     }
 
     async fn apply_correlated_answer(

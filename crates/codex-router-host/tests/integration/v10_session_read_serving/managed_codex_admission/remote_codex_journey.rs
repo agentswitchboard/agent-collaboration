@@ -196,6 +196,15 @@ async fn remote_codex_create_prompt_list_reopen_and_restart_share_one_address() 
     };
     assert_eq!(response.len(), large.len() * 3);
     assert!(response == large.repeat(3));
+    let turns = stack.native.turns();
+    assert_eq!(turns.len(), 4);
+    for (thread, config) in turns {
+        assert_eq!(thread, FIRST_MANAGED_CHAT);
+        super::reloaded_thread::assert_has_our_set_once(&config);
+        let session = &config["mcp_servers"]["router-session"];
+        assert_eq!(session["disabled_tools"], json!(["conversation_close"]));
+        assert_eq!(session["default_tools_approval_mode"], "approve");
+    }
     let frames = stack.native.requests().await;
     let servers = frames
         .iter()
@@ -290,7 +299,10 @@ pub(super) async fn source_host(stack: &ManagedCodexStack) -> SourceHost {
             &service,
             root.path(),
             &source_wire,
-            vec![],
+            enrolled_host::HostPrograms {
+                bridge: Some(enrolled_host::fixture_bridge()),
+                providers: vec![],
+            },
         )
         .await;
     let (caller, _) = admit_lead(stack, &source).await;

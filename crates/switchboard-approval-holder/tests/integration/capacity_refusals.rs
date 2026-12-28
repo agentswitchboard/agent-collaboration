@@ -6,27 +6,27 @@ use switchboard_run_gate::CallAttempt;
 use super::fixtures::{Mac, RESPONDER, RequestEffect, RequestEvent, RequestMachine, try_publish};
 
 #[test]
-fn provider_take_back_releases_before_and_after_capacity_permit() {
-    assert_capacity_withdrawal(RequestEvent::ProviderWithdrew {
+fn provider_take_back_releases_before_and_after_wait_not_saved_permit() {
+    assert_wait_not_saved_withdrawal(RequestEvent::ProviderWithdrew {
         responder: RESPONDER,
     });
 }
 
 #[test]
-fn provider_disconnect_releases_before_and_after_capacity_permit() {
-    assert_capacity_withdrawal(RequestEvent::LocalStop {
+fn provider_disconnect_releases_before_and_after_wait_not_saved_permit() {
+    assert_wait_not_saved_withdrawal(RequestEvent::LocalStop {
         cause: HolderStopCause::ProviderConnectionLost,
     });
 }
 
-fn assert_capacity_withdrawal(withdraw: RequestEvent) {
+fn assert_wait_not_saved_withdrawal(withdraw: RequestEvent) {
     for permitted in [false, true] {
         // Arrange
         let mut mac = Mac::new();
-        mac.wait = WaitState::at_capacity(RESPONDER);
+        mac.wait = WaitState::wait_not_saved(RESPONDER);
         mac.welcome(1);
         mac.registered(1, RegisterRunReply::Registered {});
-        let negative = ProviderReply::LocalNegative(LocalNegative::HolderAtCapacity);
+        let negative = ProviderReply::LocalNegative(LocalNegative::WaitNotSaved);
         let permit = RequestEvent::TakeFinalPermit {
             responder: RESPONDER,
             reply: negative.clone(),

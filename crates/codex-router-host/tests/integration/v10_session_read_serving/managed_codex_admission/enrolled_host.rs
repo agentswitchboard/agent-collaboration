@@ -15,6 +15,18 @@ pub(super) fn socket_directory() -> tempfile::TempDir {
     builder.tempdir().expect("private Host socket directory")
 }
 
+pub(super) fn fixture_bridge() -> McpStdioBridge {
+    McpStdioBridge {
+        executable: PathBuf::from("/bin/sh"),
+        arguments: vec!["mcp-stdio-bridge".to_owned()],
+    }
+}
+
+pub(super) struct HostPrograms {
+    pub(super) bridge: Option<McpStdioBridge>,
+    pub(super) providers: Vec<codex_router_host::ExternalProviderStartup>,
+}
+
 impl ManagedCodexStack {
     pub(super) async fn start_enrolled(
         &self,
@@ -23,7 +35,7 @@ impl ManagedCodexStack {
         service: &Path,
         root: &Path,
         wire: &WireTap,
-        providers: Vec<codex_router_host::ExternalProviderStartup>,
+        HostPrograms { bridge, providers }: HostPrograms,
     ) -> CollaborationRuntime {
         let acp_enabled = !providers.is_empty();
         let router_root = enrolled.root();
@@ -49,10 +61,7 @@ impl ManagedCodexStack {
                     peer_registry_directory: Some(router_root.join("peers")),
                     remote_control_server_name: None,
                     owner_human_id: None,
-                    mcp_stdio_bridge: Some(McpStdioBridge {
-                        executable: PathBuf::from("/bin/sh"),
-                        arguments: vec!["mcp-stdio-bridge".to_owned()],
-                    }),
+                    mcp_stdio_bridge: bridge,
                 },
                 providers,
                 MessageSystemTestStart {

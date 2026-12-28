@@ -126,8 +126,8 @@ pub enum LocalApprovalRefusal {
     WaitStopped(ReplyableStopCause),
     #[error("central refused the raise: {0:?}")]
     RaiseRefused(TerminalRaiseRefusal),
-    #[error("the approval holder has no room")]
-    NoRoom,
+    #[error("the wait's session log record could not be saved")]
+    WaitNotSaved,
 }
 
 /// The stop custody can report in a reply while the provider's slot can still be used.
@@ -162,6 +162,7 @@ pub enum TerminalRaiseRefusal {
     AlreadyEnded(StopReceiptEnding),
     SessionEnded,
     ContentsDiffer,
+    // Retired on current Centrals (T-0261); kept readable for older Centrals.
     TooManyOutstanding,
 }
 
@@ -569,7 +570,7 @@ pub trait ApprovalHarnessPort {
 pub trait ApprovalCustodyPort {
     /// Takes the checked ask and its sole reply right without waiting on central.
     ///
-    /// An unbound or at-capacity ask transfers that right too. Custody sends its local refusal
+    /// An unbound ask transfers that right too. Custody sends its local refusal
     /// through the same permit, start and inline submission path.
     /// An unknown or retired binding is an unregistered-binding composition fault. Custody
     /// resolves a live binding before attempting the central session read.

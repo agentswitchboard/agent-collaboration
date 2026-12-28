@@ -59,6 +59,7 @@ pub enum RaiseReply {
     AlreadyEnded { marker: ErasedApprovalMarker },
     SessionEnded {},
     ContentsDiffer {},
+    // Retired (T-0261): no Central produces this any more; kept readable for older Centrals.
     TooManyOutstanding {},
     AuthorityRefused { refusal: RunRefusal },
 }

@@ -5,6 +5,7 @@
 //! strict UUID validation admits interactive `agy` sessions in O(1) without
 //! opening SQLite or allowing path traversal.
 
+use crate::recipient_inventory_readability::InventoryReadabilityLog;
 use std::{io, path::PathBuf};
 use switchboard_message_custody::recipient_sessions::{
     InventoryRead, SessionId, SessionInventory, SessionInventoryAnswer, SessionInventoryPart,
@@ -16,13 +17,15 @@ const UNAVAILABLE: SessionInventoryAnswer = SessionInventoryAnswer::AtLeast(0);
 /// Resolves interactive Antigravity CLI conversation IDs from `<dir>/<uuid>.db`.
 pub struct AntigravityCliSessionInventory {
     conversations_directory: PathBuf,
+    readability: InventoryReadabilityLog,
 }
 
 impl AntigravityCliSessionInventory {
     #[must_use]
-    pub const fn new(conversations_directory: PathBuf) -> Self {
+    pub fn new(conversations_directory: PathBuf) -> Self {
         Self {
             conversations_directory,
+            readability: InventoryReadabilityLog::new("antigravity_cli"),
         }
     }
 
@@ -36,11 +39,18 @@ impl AntigravityCliSessionInventory {
         }
         let path = self.conversations_directory.join(format!("{canonical}.db"));
         match tokio::fs::symlink_metadata(&path).await {
-            Ok(metadata) => SessionInventoryAnswer::Complete(usize::from(metadata.is_file())),
+            Ok(metadata) => {
+                self.readability.record_readable();
+                SessionInventoryAnswer::Complete(usize::from(metadata.is_file()))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.readability.record_readable();
                 SessionInventoryAnswer::Complete(0)
             }
-            Err(_) => UNAVAILABLE,
+            Err(_) => {
+                self.readability.record_unreadable("metadata_read_failed");
+                UNAVAILABLE
+            }
         }
     }
 }
@@ -62,6 +72,9 @@ impl SessionInventory for AntigravityCliSessionInventory {
             source: SessionInventorySource::AntigravityCli,
             observed: UNAVAILABLE,
             read: self.lookup_session(session_id),
+            on_timeout: Some(Box::new(move || {
+                self.readability.record_unreadable("no_answer_in_time");
+            })),
         }]
     }
 }

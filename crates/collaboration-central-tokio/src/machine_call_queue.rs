@@ -43,44 +43,9 @@ impl ConnectionCalls {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-enum WritePhase {
-    #[default]
-    Queued,
-    Started,
-    Prevented,
-}
-
-#[derive(Default)]
-struct AttemptWrite {
-    phase: Mutex<WritePhase>,
-    prevented: CancellationToken,
-}
-
-impl AttemptWrite {
-    fn start(&self, clock: &dyn RuntimeClock, deadline: ClockInstant) -> bool {
-        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
-        if !matches!(*phase, WritePhase::Queued) || clock.monotonic_now() >= deadline {
-            return false;
-        }
-        *phase = WritePhase::Started;
-        true
-    }
-
-    fn prevent_or_classify(&self) -> CallFailure {
-        let mut phase = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
-        match *phase {
-            WritePhase::Started => CallFailure::AnswerLost,
-            WritePhase::Queued => {
-                *phase = WritePhase::Prevented;
-                drop(phase);
-                self.prevented.cancel();
-                CallFailure::NeverReached
-            }
-            WritePhase::Prevented => CallFailure::NeverReached,
-        }
-    }
-}
+#[path = "machine_call_write.rs"]
+mod machine_call_write;
+use machine_call_write::AttemptWrite;
 
 struct ReplyWaiter {
     address: MacCallAddress,
@@ -96,6 +61,20 @@ pub(crate) enum ApprovalWriteStart {
 pub(crate) enum PendingApprovalOutcome {
     Settled,
     Replied(MacAnswer),
+}
+
+pub(crate) enum EnqueueApprovalError {
+    CapacityFull,
+    Failed(CallFailure),
+}
+
+impl EnqueueApprovalError {
+    fn into_call_failure(self) -> CallFailure {
+        match self {
+            Self::CapacityFull => CallFailure::NeverReached,
+            Self::Failed(failure) => failure,
+        }
+    }
 }
 
 pub(crate) struct QueuedMacCall {
@@ -255,6 +234,15 @@ impl MacCallSender {
         Some(state.rounds.clone())
     }
 
+    pub(crate) fn excluded_from_recovery_pass(&self) -> Vec<MacCallDeliveryKey> {
+        self.calls
+            .state()
+            .delivery
+            .excluded_from_renewal()
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn claim_approval_item(
         &self,
         item: MacCallDeliveryKey,
@@ -273,6 +261,15 @@ impl MacCallSender {
 
     pub(crate) fn settle_approval_item(&self, item: &MacCallDeliveryKey) -> bool {
         self.calls.state().delivery.finish_settled(item)
+    }
+
+    pub(crate) fn defer_approval_item(&self, item: &MacCallDeliveryKey) -> bool {
+        let mut state = self.calls.state();
+        let have_typed_call_room =
+            self.calls.capacity.available_permits() > 0 && self.queue.capacity() > 0;
+        state
+            .delivery
+            .defer_for_capacity(item, have_typed_call_room)
     }
 
     pub(crate) fn reclaim_settled_item(&self, item: &MacCallDeliveryKey) -> bool {
@@ -324,6 +321,7 @@ impl MacCallSender {
             .check_request(&request)
             .map_err(|_| CallFailure::NeverReached)?;
         self.enqueue_on_socket(correlation, deadline, request, address, None)
+            .map_err(EnqueueApprovalError::into_call_failure)
     }
 
     pub(crate) fn enqueue_claimed_approval(
@@ -333,7 +331,7 @@ impl MacCallSender {
         request: MacCall,
         address: MacCallAddress,
         item: MacCallDeliveryKey,
-    ) -> Result<PendingMacCall, CallFailure> {
+    ) -> Result<PendingMacCall, EnqueueApprovalError> {
         self.enqueue_on_socket(correlation, deadline, request, address, Some(item))
     }
 
@@ -344,7 +342,7 @@ impl MacCallSender {
         request: MacCall,
         address: MacCallAddress,
         item: Option<MacCallDeliveryKey>,
-    ) -> Result<PendingMacCall, CallFailure> {
+    ) -> Result<PendingMacCall, EnqueueApprovalError> {
         let (write_started, wait_for_write) = if item.is_some() {
             let (start, wait) = oneshot::channel();
             (Some(start), Some(wait))
@@ -356,7 +354,7 @@ impl MacCallSender {
             .capacity
             .clone()
             .try_acquire_owned()
-            .map_err(|_| CallFailure::NeverReached)?;
+            .map_err(|_| EnqueueApprovalError::CapacityFull)?;
         let (answer, receiver) = oneshot::channel();
         let write = Arc::new(AttemptWrite::default());
         let wire_id = correlation.wire_id().clone();
@@ -373,7 +371,12 @@ impl MacCallSender {
                 item,
                 write: write.clone(),
             })
-            .map_err(|_| CallFailure::NeverReached)?;
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => EnqueueApprovalError::CapacityFull,
+                mpsc::error::TrySendError::Closed(_) => {
+                    EnqueueApprovalError::Failed(CallFailure::NeverReached)
+                }
+            })?;
         Ok(PendingMacCall {
             correlation: wire_id,
             calls: self.calls.clone(),
