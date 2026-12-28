@@ -227,6 +227,7 @@ pub(crate) async fn run_session_setup(inputs: SetupTaskInputs) -> SetupTaskOutpu
                     | SessionSetupError::AccessMismatch { .. }
                     | SessionSetupError::NativeRejected
                     | SessionSetupError::SchemaUnavailable
+                    | SessionSetupError::ToolServersUnavailable { .. }
                     | SessionSetupError::HostLocationsUnavailable { .. }
             );
             let error = if let Some(operation_id) = operation_id.as_ref() {

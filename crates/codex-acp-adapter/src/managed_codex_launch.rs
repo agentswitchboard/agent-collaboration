@@ -59,8 +59,14 @@ impl ManagedCodexLaunch {
         match result {
             Ok(pending) => Ok((pending.target.clone(), pending)),
             Err(error) => {
-                self.discard().await;
-                Err(setup_failure(stage, error))
+                let failure = setup_failure(stage, error);
+                // The record says what the caller hears.
+                let nothing_happened = failure.effect == OperationEffect::None;
+                let _recorded = self
+                    .recorder
+                    .record_failure(&self.operation, nothing_happened)
+                    .await;
+                Err(failure)
             }
         }
     }

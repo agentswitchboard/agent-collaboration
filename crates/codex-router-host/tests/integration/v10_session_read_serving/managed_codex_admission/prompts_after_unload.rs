@@ -1,9 +1,15 @@
 //! A helper that gets a prompt now and then: between two of them nobody is connected to its
 //! thread, so Codex unloads it and forgets its tool servers (T-0317).
 use super::personal_plain_set::PLAIN;
-use super::reloaded_thread::{Created, assert_has_our_set_once, lead_with_token, stop};
+use super::reloaded_thread::{
+    Created, RunningBridge, assert_has_our_set_once, lead_with_token, stop,
+};
 use super::*;
 use collaboration_client::{ConversationPromptInput, NativeObservation};
+use collaboration_protocol::{
+    ConversationOperationShowRequest, ProviderOperationEffect, ProviderOperationStage,
+    ProviderReconciliationState,
+};
 use serde_json::Value;
 
 fn write_plain_settings(stack: &ManagedCodexStack) {
@@ -192,6 +198,22 @@ async fn a_refused_create_and_a_refused_prompt_say_why_and_the_next_ones_work() 
         .expect_err("the session cannot have its tools");
     let refused = format!("{refused:?}");
     assert!(refused.contains(CODEXS_REASON), "{refused}");
+    let recorded =
+        CollaborationClient::connect_fixture(&stack.service, "show", stack.clock.clone())
+            .await
+            .expect("session API")
+            .with_bearer_token(token.clone())
+            .show_provider_conversation_operation(ConversationOperationShowRequest {
+                operation_id: CREATE_REFUSED.to_owned().try_into().expect("operation"),
+            })
+            .await
+            .expect("the refused create is kept");
+    assert_eq!(recorded.stage, ProviderOperationStage::Terminal);
+    assert_eq!(recorded.effect, ProviderOperationEffect::None);
+    assert_eq!(
+        recorded.reconciliation,
+        ProviderReconciliationState::NotReconcilable
+    );
     stack.native.refuse_threads(false);
     let session = Created::by(&stack, lead, token, CREATE_FIRST).await;
     prompt(&stack, &session).await;
@@ -208,5 +230,64 @@ async fn a_refused_create_and_a_refused_prompt_say_why_and_the_next_ones_work() 
     let turns = configs_of_turns(&stack);
     assert_eq!(turns.len(), 2, "nothing ran without the tools");
     turns.iter().for_each(assert_has_our_set_once);
+    stop(stack, runtime).await;
+}
+
+/// A Host that starts has no credential for a closed session. Who watches the session gives it
+/// none and does not load its thread; once open again it has its tools at the next prompt.
+#[tokio::test]
+async fn a_watcher_gives_a_closed_session_no_credential_and_does_not_load_it() {
+    let stack = ManagedCodexStack::start().await;
+    write_plain_settings(&stack);
+    let runtime = stack.start_host().await;
+    let session = Created::by_a_lead(&stack, &runtime).await;
+    prompt(&stack, &session).await;
+    session.close(&stack).await;
+    runtime.shutdown().await.expect("first Host shutdown");
+    let runtime = stack.start_host().await;
+    assert_eq!(session.credential(&stack), None);
+    let before = stack.native.requests().await.len();
+    let access =
+        CollaborationAccess::api_with_bearer_token(&stack.service, session.lead_token.clone());
+
+    let watcher = NativeObservation::attach(&access, session.target.clone()).await;
+
+    assert!(watcher.is_err(), "a closed session was loaded");
+    assert_eq!(session.credential(&stack), None);
+    let requests = stack.native.requests().await;
+    assert!(
+        requests[before..]
+            .iter()
+            .all(|request| request["method"] != "thread/resume")
+    );
+    session.reopen(&stack).await;
+    prompt(&stack, &session).await;
+    assert_has_our_set_once(&configs_of_turns(&stack)[1]);
+    stop(stack, runtime).await;
+}
+
+/// Codex drops the thread of a closed session with its bridges. The next load starts new ones,
+/// which call with the credential that the session still has.
+#[tokio::test]
+async fn a_session_reopened_after_codex_dropped_its_thread_has_bridges_that_call() {
+    let stack = ManagedCodexStack::start().await;
+    write_plain_settings(&stack);
+    let runtime = stack.start_host().await;
+    let session = Created::by_a_lead(&stack, &runtime).await;
+    prompt(&stack, &session).await;
+    let first_day = session.credential(&stack);
+    assert!(first_day.is_some());
+
+    session.close(&stack).await;
+    stack.native.unloaded(FIRST_MANAGED_CHAT).await;
+    session.reopen(&stack).await;
+    prompt(&stack, &session).await;
+
+    assert_eq!(session.credential(&stack), first_day);
+    let server = &configs_of_turns(&stack)[1]["mcp_servers"]["router-workspace"];
+    let mut bridge = RunningBridge::start(&stack, server).await;
+    let listed = bridge.list_workspaces().await;
+    assert!(listed.to_string().contains(SESSION_WORKSPACE), "{listed}");
+    bridge.stop().await;
     stop(stack, runtime).await;
 }

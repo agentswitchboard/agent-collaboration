@@ -4,8 +4,8 @@
 //! Codex remembers no tool servers, so such a load is given the thread's own on its way.
 use crate::UnmaterializedThreadHolder;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
-use std::{io, sync::Arc};
+use serde_json::{Map, Value, json};
+use std::{borrow::Cow, io, sync::Arc};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -13,8 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Forwards established channels without replaying work. Only a `thread/resume` for a thread of
-/// `threads` is decoded; every other payload passes as it is.
+/// Forwards established channels without replaying work. With `threads`, the method of a client's
+/// request is read; only a `thread/resume` is decoded whole, and only one for a thread of the
+/// Router changes.
 /// Each direction retains at most one message while awaiting its destination.
 pub async fn relay_native_channels(
     frontend: WebSocketStream<UnixStream>,
@@ -90,15 +91,12 @@ async fn with_thread_servers(
     let Message::Text(text) = &message else {
         return Ok(message);
     };
-    if !text.contains("thread/resume") {
+    if !loads_a_thread(text) {
         return Ok(message);
     }
     let Ok(mut request) = serde_json::from_str::<Value>(text) else {
         return Ok(message);
     };
-    if request.get("method").and_then(Value::as_str) != Some("thread/resume") {
-        return Ok(message);
-    }
     let Some(thread) = request.pointer("/params/threadId").and_then(Value::as_str) else {
         return Ok(message);
     };
@@ -120,22 +118,44 @@ async fn with_thread_servers(
     let Some(params) = request.get_mut("params").and_then(Value::as_object_mut) else {
         return Ok(message);
     };
-    merge(
-        params.entry("config").or_insert_with(|| json!({})),
-        Value::Object(servers),
-    );
+    set_servers(params.entry("config").or_insert(Value::Null), servers);
     Ok(Message::text(request.to_string()))
 }
 
-/// Puts `ours` into `theirs`, name by name; what is only in `theirs` stays.
-fn merge(theirs: &mut Value, ours: Value) {
-    match (theirs, ours) {
-        (Value::Object(theirs), Value::Object(ours)) => {
-            for (name, value) in ours {
-                merge(theirs.entry(name).or_insert(Value::Null), value);
-            }
-        }
-        (theirs, ours) => *theirs = ours,
+/// Reads the method alone, in whatever way JSON spells it, and keeps nothing of the rest.
+fn loads_a_thread(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Request<'text> {
+        #[serde(borrow)]
+        method: Option<Cow<'text, str>>,
+    }
+    serde_json::from_str::<Request<'_>>(text)
+        .is_ok_and(|request| request.method.as_deref() == Some("thread/resume"))
+}
+
+const SERVERS: &str = "mcp_servers";
+
+/// Puts the servers of `ours` into the client's settings of a thread. A server of the thread is
+/// what the Router says, whole: the client can neither change it nor switch it off. The client's
+/// other settings and servers stay.
+fn set_servers(theirs: &mut Value, mut ours: Map<String, Value>) {
+    let Some(Value::Object(ours)) = ours.remove(SERVERS) else {
+        return;
+    };
+    if !theirs.is_object() {
+        *theirs = json!({});
+    }
+    let Some(theirs) = theirs.as_object_mut() else {
+        return;
+    };
+    // Codex reads `mcp_servers.<name>.enabled` as one key too.
+    theirs.retain(|key, _| {
+        let mut path = key.split('.');
+        path.next() != Some(SERVERS) || path.next().is_none_or(|name| !ours.contains_key(name))
+    });
+    match theirs.entry(SERVERS).or_insert(Value::Null) {
+        Value::Object(servers) => servers.extend(ours),
+        servers => *servers = Value::Object(ours),
     }
 }
 
@@ -179,3 +199,7 @@ pub async fn connect_native_relay(
     };
     relay_native_channels(pair.0, pair.1, retired, threads).await
 }
+
+#[cfg(test)]
+#[path = "native_channel_relay_test.rs"]
+mod tests;
