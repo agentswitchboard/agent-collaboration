@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use switchboard_session_payloads::{BoundedText, Item, ItemId, PartId, SessionEventRecord};
+use switchboard_session_payloads::{BoundedText, Item, ItemId, PartId, SessionEventRecord, TurnId};
 use workspace_ids::{HistoryId, SessionReadAddress};
 
 use crate::frame_ordinal::FrameOrdinal;
@@ -65,6 +65,8 @@ wire_enum! {
             ordinal: FrameOrdinal,
             history_id: HistoryId,
             as_of: IssuedPosition,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            open_turn_id: Option<TurnId>,
             items: Vec<Item>,
         },
         /// The whole text so far of one open part, sent once when the reader joins.

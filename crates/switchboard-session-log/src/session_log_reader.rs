@@ -178,6 +178,31 @@ impl SessionLogReader {
         .await
     }
 
+    /// Read the turn boundary and items at the same event in one SQLite snapshot.
+    pub async fn items_and_turn_as_of(
+        &self,
+        history: &SessionLogHistoryId,
+        cut: ItemCut,
+        window: PlaceWindow,
+    ) -> Result<(Vec<ItemAsOf>, Option<switchboard_session_payloads::TurnId>), SessionLogStoreError>
+    {
+        let mut snapshot = self
+            .pool
+            .begin()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        let turn =
+            pinned_reads::open_turn_as_of(&mut snapshot, &self.codec, history, cut.event_number)
+                .await?;
+        let items =
+            pinned_reads::items_as_of(&mut snapshot, &self.codec, history, cut, window).await?;
+        snapshot
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok((items, turn))
+    }
+
     pub async fn items_as_of(
         &self,
         history: &SessionLogHistoryId,

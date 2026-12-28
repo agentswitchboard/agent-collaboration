@@ -393,6 +393,13 @@ async fn session_client_tools_enforce_version_and_ticket_scope_before_effects() 
             .expect("RPC");
         assert_eq!(response["error"]["code"], -32602, "{tool}");
     }
+    assert_eq!(
+        rig.call("session_settings_change", &capabilities, &owner)
+            .await
+            .2,
+        json!({"kind":"refused"}),
+        "an empty change must be rejected even for the owner"
+    );
     assert_eq!(rig.session.directory_lookups(), before);
     for (person, rights, reason) in [
         (OWNER, WorkspacePermissions::Read, "notDriver"),
@@ -466,6 +473,12 @@ async fn settings_load_an_idle_saved_session_but_codex_stays_unloaded() {
         let after = rig.call("session_capabilities", &view, &owner).await.2;
         if program == AgentProgram::Codex {
             assert!(before.get("workingDirectory").is_none());
+            for action in ["changeSettings", "findFiles", "fork", "compact", "attach"] {
+                assert_eq!(
+                    before["can"][action]["no"], "routerNotConnected",
+                    "{before}"
+                );
+            }
             let files = rig
                 .call(
                     "session_files_find",

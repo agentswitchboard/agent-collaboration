@@ -92,6 +92,7 @@ mod provider_setting_application;
 mod provider_settings_catalog_codec;
 mod provider_transport_diagnostics;
 mod provider_update_kind;
+mod provider_usage;
 mod session_event_sink;
 mod session_start_folders;
 #[cfg(feature = "test-support")]

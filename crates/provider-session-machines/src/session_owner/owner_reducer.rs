@@ -116,6 +116,7 @@ impl OwnerTransition {
             OwnerEvent::Create(progress) => self.create_progress(progress),
             OwnerEvent::ConnectionLost => self.connection_lost(),
             OwnerEvent::ObservedActivity { run, activity } => self.observe_activity(run, activity),
+            OwnerEvent::SessionSettled(run) => self.session_settled(run),
             OwnerEvent::RunLost(run) => self.run_lost(run, super::RouteRetirement::RunLost),
             OwnerEvent::ConnectionAttached => Err(OwnerRejection::IgnoredLate),
             OwnerEvent::Prepare(progress) => self.restore_preparation(progress),
@@ -283,7 +284,18 @@ impl OwnerTransition {
                 self.terminal_recorded(write, outcome)
             }
             SessionStoreResult::RestoreSetup { run, outcome } => {
-                self.restore_setup_read(run, outcome)
+                let result = match outcome {
+                    super::EffectOutcome::Applied => Ok(()),
+                    super::EffectOutcome::Failed | super::EffectOutcome::Unknown => {
+                        Err(super::RestoreFailure::LocalPrerequisite {
+                            stage: super::PreparationStage::SavedSetup,
+                        })
+                    }
+                };
+                self.restore_setup_read(run, result)
+            }
+            SessionStoreResult::RestoreSetupClosed(run) => {
+                self.restore_setup_read(run, Err(super::RestoreFailure::Closed))
             }
             SessionStoreResult::Dispatch { input, outcome } => {
                 self.dispatch_marked(&input, outcome)

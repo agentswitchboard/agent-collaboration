@@ -9,7 +9,7 @@ use session_event_model::{ItemCorrelation, ItemFamily, SourceItemKey};
 use switchboard_session_payloads::{ItemId, TurnId};
 
 use super::super::router_user_message::AwaitedEcho;
-use super::{OpenGroup, PlacedBy, PlacedItem, TypedItemView};
+use super::{ItemLogStep, OpenGroup, PlacedBy, PlacedItem, TypedItemView};
 
 /// Exact prior state for every allocator field touched while staging one owner batch.
 #[derive(Default)]
@@ -76,12 +76,14 @@ impl TypedAllocatorUndo {
 impl TypedItemView {
     /// Resets the allocator on projection replacement while retaining in-flight items (fixed id,
     /// order, group, and local handle) of the same continuing running turn (F3, S3).
-    pub(super) fn reset_allocator_impl(
+    /// The returned step belongs at the reset's exact position in the log plan,
+    /// so earlier facts in the same batch and rollback see the same boundary.
+    pub(in crate::provider_session_event_hub) fn reset_allocator_impl(
         &mut self,
         replace_items: bool,
         active_turn_id: Option<&str>,
         turn_running: bool,
-    ) {
+    ) -> Option<ItemLogStep> {
         if let Some(undo) = &mut self.allocator_undo {
             undo.record_turn(&self.current_turn);
             undo.record_open_group(&self.open_group);
@@ -100,7 +102,7 @@ impl TypedItemView {
         }
         if !replace_items {
             self.open_group = None;
-            return;
+            return None;
         }
         if turn_running && let Some(turn) = &preserved_turn {
             let drop_orders: Vec<u64> = self
@@ -184,6 +186,21 @@ impl TypedItemView {
             self.order_by_correlation.clear();
             self.local_ids.clear();
             self.next_order = 0;
+        }
+        Some(
+            self.log_reset_step(
+                self.items
+                    .values()
+                    .map(|placed| placed.item.id.clone())
+                    .collect(),
+            ),
+        )
+    }
+
+    pub(super) fn log_reset_step(&self, continuing: HashSet<ItemId>) -> ItemLogStep {
+        ItemLogStep::Reset {
+            continuing,
+            named: self.named_ids.values().cloned().collect(),
         }
     }
 

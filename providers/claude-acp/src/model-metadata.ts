@@ -197,9 +197,11 @@ export function decorateSessionMethods(
     "newSession",
     "loadSession",
     "resumeSession",
+    "unstable_forkSession",
     "setSessionConfigOption",
   ]) {
     const original = agent[methodName];
+    if (methodName === "unstable_forkSession" && typeof original !== "function") continue;
     if (typeof original !== "function")
       throw new Error(`Qualified Claude agent lacks ${methodName}`);
     agent[methodName] = async (params: unknown): Promise<unknown> => {

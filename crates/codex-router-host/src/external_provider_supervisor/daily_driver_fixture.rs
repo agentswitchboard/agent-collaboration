@@ -3,13 +3,8 @@ use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
 use central_storage::{
     AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
 };
-use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
 use serde_json::json;
-use std::sync::Arc;
 use switchboard_credentials_store::{CredentialsStore, SessionCredentialWrite};
-use switchboard_message_system::test_support::{
-    EnrolledFixtureMac, KnownRecipient, RunningFixtureMac,
-};
 
 pub(super) fn script(
     path: &std::path::Path,
@@ -136,51 +131,7 @@ use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderRegistrationState;
 use tokio::sync::Mutex;
 
-pub(super) async fn enroll(
-    clock: &Arc<router_clock::ManualClock>,
-) -> (MachineLinkFixture, EnrolledFixtureMac, RunningFixtureMac) {
-    let central = start_session_link_fixture(clock.clone())
-        .await
-        .expect("central fixture");
-    let central_ref = &central;
-    let enrolled = EnrolledFixtureMac::enroll(
-        central.root_path(),
-        "daily-commands",
-        clock.clone(),
-        central.organization_id.as_str().parse().expect("org id"),
-        |machine| async move {
-            let (enrollment, token) = central_ref
-                .grant_machine(machine.as_str(), "019f0000-0000-7000-8000-00000000cf99")
-                .await
-                .expect("grant machine");
-            (
-                enrollment.parse().expect("enrollment id"),
-                switchboard_machine_enrollment::SecretValue::new(token).expect("secret"),
-            )
-        },
-    )
-    .await;
-    central
-        .allow_session_workspace(enrolled.address.machine_id.as_str())
-        .await
-        .expect("allow session workspace");
-    let dial = switchboard_central_link::DialAddress::test_loopback(
-        &central
-            .url(central.organization_id.as_str())
-            .replacen("http://", "ws://", 1),
-    )
-    .expect("loopback dial address");
-    let mac = enrolled
-        .start(
-            dial,
-            clock.clone(),
-            Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-            None,
-        )
-        .await;
-
-    (central, enrolled, mac)
-}
+pub(super) use crate::provider_test_support::enroll_session_mac as enroll;
 
 pub(super) async fn create_parent(
     supervisor: &crate::ExternalProviderSupervisor,

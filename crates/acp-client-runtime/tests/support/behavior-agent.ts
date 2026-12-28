@@ -48,7 +48,7 @@ await agent.initialize("behavior-fixture", {
       : {}),
     promptCapabilities: {
       image: true,
-      ...(dailyCommands ? { embeddedContext: true } : {}),
+      ...(clientOffers && compactCase !== "claude-offers" ? { embeddedContext: true } : {}),
       ...(workFramesProfile ? { audio: true, embeddedContext: true } : {}),
     },
     _meta: { steering: { supported: true } },
@@ -65,6 +65,22 @@ if (requiresConnectionAuthentication) {
 }
 let sequence = 0;
 let held: Record<string, unknown> | undefined;
+/** Checks a large image byte by byte and names only its size, to keep the receipt small. */
+function withoutLargeImageBytes(prompt: unknown): unknown {
+  if (!Array.isArray(prompt)) return prompt;
+  const image = field(prompt[1], "data");
+  if (typeof image !== "string" || image.length <= 1024) return prompt;
+  const bytes = Buffer.from(image, "base64");
+  const expected = Buffer.alloc(10 * 1024 * 1024);
+  expected.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (!bytes.equals(expected)) throw new Error("unexpected attachment bytes");
+  return [
+    prompt[0],
+    { type: field(prompt[1], "type"), verifiedBytes: bytes.length },
+    ...prompt.slice(2),
+  ];
+}
+
 function recordReleaseDiagnostic(
   event: string,
   details: Readonly<Record<string, unknown>> = {},
@@ -514,7 +530,11 @@ for (;;) {
       );
     }
     if (dailyCommands && text === "verify the attached pair") {
-      appendFileSync(receipt, JSON.stringify({ method: "fixture/file-prompt", prompt }) + "\n");
+      const observed = withoutLargeImageBytes(prompt);
+      appendFileSync(
+        receipt,
+        JSON.stringify({ method: "fixture/file-prompt", prompt: observed }) + "\n",
+      );
     }
     if (lifecycleProfile) {
       if (text === "hold" && held !== undefined) {

@@ -128,7 +128,11 @@ const CHECKPOINT: &str = "tool updates settled with prompt open";
 async fn checkpoint(root: &std::path::Path) -> ToolTurn {
     let mut turn = ToolTurn::start().await;
     turn.send(running("done")).await;
-    turn.send(running("busy")).await;
+    turn.send(terminal("busy")).await;
+    let mut first_output = shell_description("busy", "pwd -P");
+    first_output["status"] = json!("in_progress");
+    first_output["rawOutput"] = json!("partial");
+    turn.send(first_output).await;
     turn.send(completed("done")).await;
     let path = turn
         .session
@@ -199,6 +203,7 @@ async fn a_kill_keeps_the_result_and_interrupts_only_the_running_call() {
         Event::TurnStarted { turn_id },
         Event::ItemOpened { item: first },
         Event::ItemOpened { item: second },
+        Event::ItemOpened { item: described },
         Event::ItemFinished { item: saved },
         Event::ItemInterrupted { item: interrupted },
         Event::TurnInterrupted { turn_id: lost },
@@ -209,7 +214,12 @@ async fn a_kill_keeps_the_result_and_interrupts_only_the_running_call() {
     assert_eq!(turn_id, lost);
     assert_ne!(first.id, second.id);
     assert_eq!(first.id, saved.id);
+    assert_eq!(second.id, described.id);
     assert_eq!(second.id, interrupted.id);
+    assert_eq!(tool(second).title.as_ref().unwrap().text(), "Terminal");
+    assert_eq!(tool(described).title.as_ref().unwrap().text(), "pwd -P");
+    assert_eq!(tool(interrupted).action, tool(described).action);
+    assert_eq!(tool(interrupted).title, tool(described).title);
     assert!(has_result(saved, "result"));
     assert!(matches!(tool(interrupted).state, ToolState::Running { .. }));
 }
@@ -460,4 +470,199 @@ async fn loading_the_same_completed_call_again_leaves_every_log_event_unchanged(
         assert_eq!(log.durable_cut(&key, 0).await.unwrap().unwrap(), before);
     })
     .await;
+}
+
+fn terminal(id: &str) -> Value {
+    json!({"sessionUpdate":"tool_call","toolCallId":id,"name":"Bash","title":"Terminal",
+        "kind":"execute","status":"pending","rawInput":{}})
+}
+
+fn shell_description(id: &str, command: &str) -> Value {
+    json!({"sessionUpdate":"tool_call_update","toolCallId":id,"title":command,
+        "rawInput":{"command":command,"cwd":"/work/example"},"locations":[{"path":"/work/example/file"}]})
+}
+
+fn running_update(id: &str, output: &str) -> Value {
+    json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"in_progress","rawOutput":output})
+}
+
+#[tokio::test]
+async fn claude_terminal_shows_its_command_at_approval_then_streams_once_and_records_usage() {
+    within_steps(2_000_000, "running tool", check_claude_terminal()).await;
+}
+
+async fn check_claude_terminal() {
+    use switchboard_session_payloads::{SessionBody, UsageAmount, UsageMetric, UsageScope};
+    let mut turn = ToolTurn::start().await;
+    let board = ProviderIdentity::session_to_board(&turn.session.target).unwrap();
+    turn.send(terminal("shell")).await;
+    turn.send(shell_description("shell", "p")).await;
+    turn.send(shell_description("shell", "pw")).await;
+    turn.send(shell_description("shell", "pwd")).await;
+    let before = turn.records().await;
+    let [
+        Event::TurnStarted { turn_id },
+        Event::ItemOpened { item: first },
+        Event::ItemOpened { item: input },
+    ] = before.as_slice()
+    else {
+        panic!("input streamed too many saves: {before:?}")
+    };
+    assert_eq!(tool(first).title.as_ref().unwrap().text(), "Terminal");
+    assert_eq!(tool(input).title.as_ref().unwrap().text(), "p");
+    let wait = ApprovalWaitRecord {
+        private_ref: Uuid::now_v7().to_string(),
+        turn_id: Some(turn_id.clone()),
+        item_id: Some("shell".parse().unwrap()),
+    };
+    turn.log
+        .force_wait_open(
+            session_log_input(&board),
+            wait.clone(),
+            Uuid::now_v7().to_string(),
+        )
+        .await
+        .unwrap();
+    let waiting = turn.records().await;
+    let [
+        ..,
+        Event::ItemOpened { item: described },
+        Event::ApprovalWaitOpened { .. },
+    ] = waiting.as_slice()
+    else {
+        panic!("wait missed description: {waiting:?}")
+    };
+    assert!(
+        matches!(&tool(described).action,ToolAction::Shell{command,..} if command.text()=="pwd")
+    );
+    turn.log.record_wait_closed(wait).await.unwrap();
+    turn.send(shell_description("shell", "pwd -P")).await;
+    let mut live = turn
+        .log
+        .capture_head_and_subscribe(&turn.key)
+        .await
+        .unwrap()
+        .unwrap();
+    turn.send(running_update("shell", "abc")).await;
+    let SessionLiveChange::Saved(event) = live.changes.try_recv().unwrap() else {
+        panic!("description first")
+    };
+    let Event::ItemOpened { item } = event.record.payload else {
+        panic!("running description")
+    };
+    assert_eq!(item.id, first.id);
+    assert_eq!(item.order, first.order);
+    assert_eq!(item.first_seen_at_ms, first.first_seen_at_ms);
+    assert_eq!(item.turn, first.turn);
+    assert!(matches!(
+        tool(&item).state,
+        ToolState::Running {
+            output_so_far: None
+        }
+    ));
+    assert_eq!(tool(&item).title.as_ref().unwrap().text(), "pwd -P");
+    assert!(matches!(
+        live.changes.try_recv().unwrap(),
+        SessionLiveChange::PartRevision {
+            part_revision: 1,
+            ..
+        }
+    ));
+    assert!(
+        matches!(live.changes.try_recv().unwrap(),SessionLiveChange::TextAdded(piece) if piece.from_byte==0 && piece.text=="abc")
+    );
+    turn.send(shell_description("shell", "pwd -L")).await;
+    turn.send(running_update("shell", "abcdef")).await;
+    assert!(
+        matches!(live.changes.try_recv().unwrap(),SessionLiveChange::TextAdded(piece) if piece.from_byte==3 && piece.text=="def")
+    );
+    assert!(matches!(
+        live.changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    let snapshot = turn
+        .session
+        .hub
+        .typed_items_snapshot_live(&board)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot
+            .items
+            .iter()
+            .filter(|entry| entry.id == item.id)
+            .count(),
+        1
+    );
+
+    let usage = json!({"sessionUpdate":"usage_update","used":21430,"size":1000000,"cost":{"amount":0.0014490600000000003,"currency":"USD"}});
+    turn.send(usage.clone()).await;
+    let used = turn.records().await;
+    turn.send(usage).await;
+    assert_eq!(turn.records().await, used);
+    assert_eq!(
+        used.iter()
+            .filter(|row| matches!(row, Event::ItemOpened { .. }))
+            .count(),
+        4
+    );
+    let readings: Vec<_> = used
+        .iter()
+        .filter_map(|row| match row {
+            Event::ItemFinished {
+                item:
+                    Item {
+                        body:
+                            ItemBody::Session {
+                                body: SessionBody::Usage { reading },
+                            },
+                        ..
+                    },
+            } => Some(reading),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(readings.len(), 2);
+    assert_eq!(readings[0].metric, UsageMetric::ContextUsed);
+    assert_eq!(readings[0].scope, UsageScope::Session);
+    assert!(
+        matches!(readings[0].amount,UsageAmount::Count{value,capacity:Some(capacity)} if value.get()==21430 && capacity.get()==1000000)
+    );
+    assert_eq!(readings[1].metric, UsageMetric::Cost);
+    assert_eq!(readings[1].scope, UsageScope::Session);
+    assert!(
+        matches!(&readings[1].amount,UsageAmount::Money{amount,currency} if amount.as_str()=="0.0014490600000000003" && currency.as_str()=="USD")
+    );
+    turn.send(completed("shell")).await;
+    let last = turn.records().await;
+    let Some(Event::ItemFinished { item: finished }) = last.last() else {
+        panic!("finished")
+    };
+    assert_eq!(finished.id, item.id);
+    assert_eq!(tool(finished).title.as_ref().unwrap().text(), "pwd -L");
+    turn.finish().await;
+}
+
+#[tokio::test]
+async fn an_input_after_output_waits_for_completion_without_restarting_the_part() {
+    within_steps(2_000_000, "late tool input", async {
+        let mut turn = ToolTurn::start().await;
+        turn.send(terminal("late")).await;
+        turn.send(running_update("late","abc")).await;
+        let mut live=turn.log.capture_head_and_subscribe(&turn.key).await.unwrap().unwrap();
+        let [part] = live.open_parts.as_slice() else {panic!("one output part")};
+        assert_eq!(part.text,"abc");
+        turn.send(shell_description("late","pwd")).await;
+        turn.send(running_update("late","abcdef")).await;
+        assert!(matches!(live.changes.try_recv().unwrap(),SessionLiveChange::TextAdded(piece)
+            if piece.item_id == part.item_id && piece.part_revision == part.part_revision && piece.from_byte==3 && piece.text=="def"));
+        assert!(matches!(live.changes.try_recv(),Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        turn.send(completed("late")).await;
+        let events=turn.records().await;
+        let [Event::TurnStarted{..},Event::ItemOpened{item:opened},Event::ItemFinished{item:finished}]=events.as_slice() else {panic!("unexpected save: {events:?}")};
+        assert_eq!(opened.id,finished.id);
+        assert_eq!(tool(opened).title.as_ref().unwrap().text(),"Terminal");
+        assert_eq!(tool(finished).title.as_ref().unwrap().text(),"pwd");
+        turn.finish().await;
+    }).await;
 }

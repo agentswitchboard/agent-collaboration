@@ -137,6 +137,23 @@ impl SessionCommandService {
             if new_prompt.encoded_bytes > INLINE_PROMPT_MAX_BYTES {
                 return unrecorded(CommandRefusalCode::PromptTooLarge);
             }
+            if !ids.is_empty() {
+                let text = new_prompt
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        AdmittedPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                if let Err(reason) = crate::attachment_upload::check_prompt_frame(
+                    &admitted.log_key,
+                    &new_prompt.parts,
+                    &text,
+                ) {
+                    return unrecorded(reason);
+                }
+            }
             return core.decide_prompt(state, admitted, new_prompt).await;
         }
         if matches!(

@@ -508,14 +508,12 @@ async fn named_steer_is_refused_when_the_turn_ends_before_its_mark_returns() {
 
 #[tokio::test]
 async fn named_steer_reports_stale_generation_after_its_marked_run_is_replaced() {
-    use collaboration_contracts::ProviderConversationBackend as _;
-    use collaboration_protocol::{
-        ConversationCloseRequest, ConversationOperationFailureKind,
-        ConversationOperationSettlement, ConversationOperationWaitOutput, ProviderOperationEffect,
-    };
+    use collaboration_protocol::{ConversationOperationFailureKind, ProviderOperationEffect};
     use provider_session_machines::{
         session_lifecycle_machine::SessionLifecycle,
-        session_owner::{OwnerInput, RestoreDisposition, RevokeReason, SessionOwnerReply},
+        session_owner::{
+            OwnerEvent, OwnerInput, RestoreDisposition, RevokeReason, SessionOwnerReply,
+        },
     };
 
     let rig = managed_notice_fixture(
@@ -553,28 +551,16 @@ async fn named_steer_reports_stale_generation_after_its_marked_run_is_replaced()
         .await
         .expect("foreground ended");
 
-    let close = OperationId::generate();
-    rig.supervisor
-        .close(ConversationCloseRequest {
-            operation_id: close.clone(),
-            target: rig.target.clone(),
-            generation: None,
-            requested_by: requester().into(),
-            approver: requester().into(),
-        })
+    // Losing the run leaves the saved session open for delivery to restore
+    // while the old steer's mark receipt is still paused.
+    owner
+        .report_event(OwnerEvent::RunLost(old))
+        .expect("report the loss of the marked run");
+    owner
+        .snapshots()
+        .wait_for(|snapshot| snapshot.lifecycle == SessionLifecycle::NotLoaded { last: old })
         .await
-        .expect("close accepted");
-    assert!(matches!(
-        wait_for_fixture_operation(&rig, close)
-            .await
-            .expect("close settled")
-            .output,
-        ConversationOperationWaitOutput::Available {
-            settlement: ConversationOperationSettlement::Closed { .. }
-        }
-    ));
-    // The same operation-owned recovery used when the ACP delivery route
-    // loads a stored session. A separate user load rightly refuses here.
+        .expect("the marked run retired");
     let restored = owner
         .restore_for_delivery(uuid::Uuid::now_v7())
         .await

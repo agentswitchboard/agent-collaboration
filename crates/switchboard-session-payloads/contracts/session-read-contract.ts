@@ -1,10 +1,10 @@
-// Generated from the published schemas of session-read-contract-v1-r10. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r11. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
 export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
 
-export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue");
+export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue" | "routerNotConnected");
 
 export type AgentCommand = { description: string; inputHint?: (string | null); name: string };
 
@@ -164,7 +164,7 @@ export type FollowEnd = ({ kind: "refused" } | { ending: AuthorizedSessionEnding
 /**
  * One frame of a follow stream. Frames are numbered from 1 within one follow call.
  */
-export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: SessionPosition; record: SessionEventRecord } | { asOf: IssuedPosition; historyId: HistoryId; items: Array<Item>; kind: "baseline"; ordinal: FrameOrdinal } | { itemId: ItemId; kind: "openText"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: BoundedText } | { fromByte: number; itemId: ItemId; kind: "textAddition"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: string } | { kind: "waitingListChanged"; ordinal: FrameOrdinal } | { end: FollowEnd; kind: "end"; ordinal: FrameOrdinal });
+export type FollowFrame = ({ kind: "event"; ordinal: FrameOrdinal; position: SessionPosition; record: SessionEventRecord } | { asOf: IssuedPosition; historyId: HistoryId; items: Array<Item>; kind: "baseline"; openTurnId?: (TurnId | null); ordinal: FrameOrdinal } | { itemId: ItemId; kind: "openText"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: BoundedText } | { fromByte: number; itemId: ItemId; kind: "textAddition"; ordinal: FrameOrdinal; partId: PartId; partRevision: number; text: string } | { kind: "waitingListChanged"; ordinal: FrameOrdinal } | { end: FollowEnd; kind: "end"; ordinal: FrameOrdinal });
 
 /**
  * The caller's request to follow one session.
@@ -320,7 +320,7 @@ export type ObservedWaitRequest = ({ kind: "redacted" } | { approvalRequestId: A
  * One page. Every item is its latest saved body at or before `as_of`; text still being
  * written is never merged in. The reader refuses a page that breaks [`PageBodyError`]'s rules.
  */
-export type PageBody = { asOf: IssuedPosition; historyId: HistoryId; hit?: (HitMatch | null); items: Array<Item>; newer: PageEdge; older: PageEdge; pinId: PinId };
+export type PageBody = { asOf: IssuedPosition; historyId: HistoryId; hit?: (HitMatch | null); items: Array<Item>; newer: PageEdge; older: PageEdge; openTurnId?: (TurnId | null); pinId: PinId };
 
 /**
  * What lies past one edge of a page, under the same pin.
@@ -458,7 +458,7 @@ export type SessionEventEncoding = "plainJson";
 /**
  * What a saved event says. The session log adds its own event kinds beside these.
  */
-export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string });
+export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string } | { kind: "turnChanged"; outcome?: (TurnOutcome | null); state: TurnState; turnId: TurnId } | { kind: "approvalsChanged"; turnId?: (TurnId | null) });
 
 /**
  * One saved event of a session's log.
@@ -567,6 +567,10 @@ export type ToolState = ({ kind: "pending" } | { kind: "running"; outputSoFar?: 
  * The name of a turn to which an item belongs.
  */
 export type TurnId = string;
+
+export type TurnOutcome = "lost";
+
+export type TurnState = ("running" | "ended" | "interrupted");
 
 /**
  * Why an authorized read cannot be answered now; the reader may retry later.

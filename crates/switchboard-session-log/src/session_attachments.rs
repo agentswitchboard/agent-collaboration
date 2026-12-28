@@ -5,7 +5,10 @@ use crate::{
     WaitingEntryChange,
 };
 use sqlx::{Row, SqliteConnection};
-use switchboard_session_payloads::AttachmentId;
+use switchboard_session_payloads::{
+    AttachmentId,
+    session_client::{AttachmentMediaType, AttachmentName},
+};
 use workspace_ids::PersonId;
 
 pub const LIFETIME_MS: i64 = 600_000;
@@ -83,6 +86,8 @@ impl SessionLogStore {
         input: Upload,
         now: i64,
     ) -> Result<Option<StoredUpload>, Error> {
+        AttachmentName::parse(&input.name).ok_or(Error::InvalidRow("name"))?;
+        AttachmentMediaType::parse(&input.media_type).ok_or(Error::InvalidRow("media_type"))?;
         let id = self.ids.mint_text(now);
         let expiry = now.saturating_add(LIFETIME_MS);
         let size = i64::try_from(input.body.len()).map_err(|_| Error::InvalidRow("raw_bytes"))?;
@@ -139,11 +144,16 @@ impl SessionLogStore {
         row.map(|r| {
             let bytes = u64::try_from(r.try_get::<i64, _>("raw_bytes").map_err(Error::from_sqlx)?)
                 .map_err(|_| Error::InvalidRow("raw_bytes"))?;
+            let name = AttachmentName::parse(r.try_get("name").map_err(Error::from_sqlx)?)
+                .ok_or(Error::InvalidRow("name"))?;
+            let media_type =
+                AttachmentMediaType::parse(r.try_get("media_type").map_err(Error::from_sqlx)?)
+                    .ok_or(Error::InvalidRow("media_type"))?;
             Ok(AttachmentBody {
                 part: AdmittedPart::Attachment {
                     attachment_id: id.clone(),
-                    media_type: r.try_get("media_type").map_err(Error::from_sqlx)?,
-                    name: r.try_get("name").map_err(Error::from_sqlx)?,
+                    media_type: media_type.as_str().to_owned(),
+                    name: name.as_str().to_owned(),
                     bytes,
                 },
                 hash: r.try_get("raw_sha512").map_err(Error::from_sqlx)?,

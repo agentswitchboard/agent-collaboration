@@ -154,6 +154,15 @@ impl SessionCommandService {
         principal: &VerifiedReadPrincipal,
         request: SettingsChangeRequest,
     ) -> GuardedReply<ClientReply<SettingsChange>> {
+        let first = if request.model.is_some() {
+            ClientSetting::Model
+        } else if request.effort.is_some() {
+            ClientSetting::Effort
+        } else if request.mode.is_some() {
+            ClientSetting::Mode
+        } else {
+            return denied(NotAdmitted::Refused);
+        };
         let core = &self.core;
         if request.read_version != ReadContractVersion::V2
             || !core.agent.owns_machine(principal.person_id())
@@ -186,13 +195,6 @@ impl SessionCommandService {
             applied: SessionChoices::default(),
             current: view.current,
             refused: None,
-        };
-        let first = if request.model.is_some() {
-            ClientSetting::Model
-        } else if request.effort.is_some() {
-            ClientSetting::Effort
-        } else {
-            ClientSetting::Mode
         };
         if view.agent_program == AgentProgram::Codex {
             result.refused = Some(SettingRefusal {
@@ -234,28 +236,26 @@ impl SessionCommandService {
                 (ClientSetting::Effort, request.effort),
                 (ClientSetting::Mode, request.mode),
             ];
-            if changes.iter().any(|(_, value)| value.is_some()) {
-                if !core.gate.holds(&admitted.fence) {
-                    return denied(NotAdmitted::Refused);
-                }
-                if view.state == AgentLoadState::NotLoaded {
-                    if matches!(
-                        core.agent.restore_session(key).await,
-                        crate::RestoreOutcome::Restored
-                    ) && let Some(loaded) = core
-                        .agent
-                        .capabilities_for_client(key, true, true, true)
-                        .await
-                        && loaded.state == AgentLoadState::Loaded
-                    {
-                        result.current = loaded.current;
-                    } else {
-                        result.refused = Some(SettingRefusal {
-                            setting: first,
-                            reason: SettingReason::NotKnown,
-                            detail: "Could not load this session.".into(),
-                        });
-                    }
+            if !core.gate.holds(&admitted.fence) {
+                return denied(NotAdmitted::Refused);
+            }
+            if view.state == AgentLoadState::NotLoaded {
+                if matches!(
+                    core.agent.restore_session(key).await,
+                    crate::RestoreOutcome::Restored
+                ) && let Some(loaded) = core
+                    .agent
+                    .capabilities_for_client(key, true, true, true)
+                    .await
+                    && loaded.state == AgentLoadState::Loaded
+                {
+                    result.current = loaded.current;
+                } else {
+                    result.refused = Some(SettingRefusal {
+                        setting: first,
+                        reason: SettingReason::NotKnown,
+                        detail: "Could not load this session.".into(),
+                    });
                 }
             }
             for (setting, value) in changes {

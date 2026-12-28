@@ -13,7 +13,8 @@ use switchboard_session_log::{
     attachment_records::{StoredUpload, Upload},
 };
 use switchboard_session_payloads::{
-    AttachmentId, CommandRefusalCode as Code, StageId, session_client::AttachmentLimits,
+    AttachmentId, CommandRefusalCode as Code, StageId,
+    session_client::{AttachmentLimits, AttachmentMediaType, AttachmentName, MAX_ACP_FRAME_BYTES},
 };
 
 pub(crate) fn old_stage(state: &OwnerState, id: &StageId, version: ReadContractVersion) -> bool {
@@ -28,27 +29,24 @@ fn has_files(m: &BeginStageRequest) -> bool {
 }
 
 fn matches_media(media: &str, body: &[u8]) -> bool {
-    match media {
-        "image/png" => body.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => body.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a"),
-        "image/webp" => body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP"),
-        "application/pdf" => body.starts_with(b"%PDF-"),
-        _ => false,
+    match AttachmentMediaType::parse(media) {
+        Some(AttachmentMediaType::Png) => body.starts_with(b"\x89PNG\r\n\x1a\n"),
+        Some(AttachmentMediaType::Jpeg) => body.starts_with(b"\xff\xd8\xff"),
+        Some(AttachmentMediaType::Gif) => {
+            body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a")
+        }
+        Some(AttachmentMediaType::Webp) => {
+            body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP")
+        }
+        Some(AttachmentMediaType::Pdf) => body.starts_with(b"%PDF-"),
+        None => false,
     }
 }
 fn check_file_description(m: &BeginStageRequest) -> Result<(), Code> {
     if m.is_text
         || !m.attachments.is_empty()
-        || !matches!(
-            m.media_type.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
-        )
-        || m.name.is_empty()
-        || m.name.len() > 200
-        || matches!(m.name.as_str(), "." | "..")
-        || m.name.contains(['/', '\\'])
-        || m.name.chars().any(char::is_control)
+        || AttachmentMediaType::parse(&m.media_type).is_none()
+        || AttachmentName::parse(&m.name).is_none()
         || !m.encoded_len.get().is_multiple_of(4)
     {
         return Err(Code::ContentUnsupported);
@@ -61,6 +59,70 @@ fn check_limits(m: &BeginStageRequest, limits: &AttachmentLimits) -> Result<(), 
         return Err(Code::ContentUnsupported);
     }
     if m.encoded_len.get() > limits.max_bytes.div_ceil(3) * 4 {
+        return Err(Code::PromptTooLarge);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct JsonBytes(u64);
+
+impl std::io::Write for JsonBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reserve the larger steering envelope even when a queued prompt will start a turn.
+/// Base64 needs no JSON escaping. Count each file's padding separately and let the
+/// JSON encoder count text escapes without constructing another copy of the frame.
+pub(crate) fn check_prompt_frame(
+    key: &SessionLogKey,
+    parts: &[AdmittedPart],
+    text: &str,
+) -> Result<(), Code> {
+    use serde_json::json;
+    let mut blocks = Vec::new();
+    let mut bytes = JsonBytes::default();
+    for part in parts {
+        let AdmittedPart::Attachment {
+            attachment_id,
+            media_type,
+            bytes: raw,
+            ..
+        } = part
+        else {
+            continue;
+        };
+        bytes.0 = bytes.0.saturating_add(raw.div_ceil(3).saturating_mul(4));
+        blocks.push(if media_type == AttachmentMediaType::Pdf.as_str() {
+            json!({"type":"resource","resource":{"uri":format!("attachment:{attachment_id}"),"mimeType":media_type,"blob":""}})
+        } else {
+            json!({"type":"image","mimeType":media_type,"data":""})
+        });
+    }
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.push(json!({"type":"text","text":""}));
+        serde_json::to_writer(&mut bytes, text).map_err(|_| Code::ContentUnsupported)?;
+        bytes.0 -= 2; // The empty string in the block already includes its quotes.
+    }
+    let session = key.hub_session().map_or(key.as_str(), |(_, _, id)| id);
+    let envelope = json!({
+        "jsonrpc":"2.0", "id":"00000000-0000-7000-8000-000000000000",
+        "method":"_session/steering",
+        "params":{"sessionId":session,"prompt":blocks,
+            "_meta":{"steering":{"idleBehavior":"promptRequired"}}}
+    });
+    serde_json::to_writer(&mut bytes, &envelope).map_err(|_| Code::ContentUnsupported)?;
+    // Include the newline delimiter of the ACP transport.
+    if bytes.0 >= u64::try_from(MAX_ACP_FRAME_BYTES).unwrap_or(u64::MAX) {
         return Err(Code::PromptTooLarge);
     }
     Ok(())
@@ -212,7 +274,16 @@ impl CommandCore {
     pub(crate) async fn delivery_files(
         &self,
         d: &Delivery<'_>,
+        text: &str,
     ) -> Result<Vec<AgentAttachment>, Code> {
+        // Inline text alone is already bounded by the command's 384 KiB cap.
+        if d.prompt
+            .parts
+            .iter()
+            .any(|part| !matches!(part, AdmittedPart::Text { .. }))
+        {
+            check_prompt_frame(&d.log_key, &d.prompt.parts, text)?;
+        }
         let mut files = Vec::new();
         let mut limits = None;
         for part in &d.prompt.parts {

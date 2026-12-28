@@ -29,6 +29,7 @@ pub enum ScheduledLoad {
     Missing,
     Unsupported,
     SessionNotFound,
+    Blocked,
     Busy,
 }
 
@@ -273,6 +274,7 @@ impl ScheduledPromptRunner {
             ScheduledLoad::Missing
             | ScheduledLoad::Unsupported
             | ScheduledLoad::SessionNotFound => return Err(StartFailureReason::SessionGone),
+            ScheduledLoad::Blocked => return Err(StartFailureReason::SessionBlocked),
             ScheduledLoad::Busy => return Err(StartFailureReason::SessionBusy),
         }
         let snapshot = self

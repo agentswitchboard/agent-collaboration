@@ -24,7 +24,9 @@ pub use decimal_count::{DecimalCount, DecimalTextError};
 pub use first_seen_at_ms::{FirstSeenAtMs, FirstSeenAtMsError};
 pub use item_identifiers::{GroupId, ItemId, ItemIdentifierError, ItemOrder, PartId, TurnId};
 pub use money_reading::{MoneyAmount, MoneyAmountError, MoneyCurrency, MoneyCurrencyError};
-pub use session_event_record::{SessionEventEncoding, SessionEventPayload, SessionEventRecord};
+pub use session_event_record::{
+    SessionEventEncoding, SessionEventPayload, SessionEventRecord, TurnOutcome, TurnState,
+};
 pub use session_item::{
     AssistantBody, GroupPlace, Item, ItemBody, PlanEntry, PlanEntryPriority, PlanEntryState,
     SessionBody, UserBody,

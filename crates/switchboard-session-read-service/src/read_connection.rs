@@ -179,7 +179,7 @@ impl ReadConnection {
         {
             ReceiptDetail::Status(version)
         } else {
-            ReceiptDetail::StepOnly
+            ReceiptDetail::StepOnly(version)
         }
     }
 
@@ -325,6 +325,8 @@ impl ReadConnection {
         position: &'cut CapturedPosition,
     ) -> PageCut<'cut> {
         PageCut {
+            include_open_turn: request.read_version == ReadContractVersion::V2
+                && matches!(request.selector, PageSelector::Newest),
             address: &request.address,
             pin_id,
             position,

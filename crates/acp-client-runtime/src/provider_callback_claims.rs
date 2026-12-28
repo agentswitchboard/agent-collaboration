@@ -108,8 +108,8 @@ impl ProviderCallbackClaims {
         let Ok(mut value) = serde_json::from_str::<Value>(&frame) else {
             return Some(frame);
         };
+        let mut changed = crate::provider_usage::preserve_cost(&frame, &mut value);
         let mut active = self.active();
-        let mut changed = false;
         if let Some(entries) = value.as_array_mut() {
             if entries.is_empty() {
                 return Some(frame);

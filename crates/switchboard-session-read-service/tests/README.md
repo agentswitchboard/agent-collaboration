@@ -13,6 +13,9 @@ journey belong to other deliverables.
 - `concurrent_reads` holds a commit across client reads and tests a workspace change at release.
 - `follow_join` pauses between live subscription and the saved head. It checks saved positions,
   copied and buffered text, late publications, replacement, restart and the byte limit.
+  The T-0138 Claude recording in `integration/claude_follow.json` keeps all 182 event positions,
+  kinds and correlations. Surrogate IDs, item bodies and command text replace live content.
+  The model checks newest pages, historical baselines, resumed and live frames, and frozen v1 bytes.
 - `v22_page_limits`: Router-wide pin exhaustion and release, whole-item continuation in both
   directions, distinct queue versions on all 64 pins, and byte limits including waiting
   prompts on ordinary and around pages.
