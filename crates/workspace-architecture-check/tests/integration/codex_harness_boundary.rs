@@ -5,7 +5,7 @@ fn inspect_sources(dir: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            inspect_sources(&path)?
+            inspect_sources(&path)?;
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             let source = fs::read_to_string(&path)?;
             let compact: String = source.split_whitespace().collect();
@@ -16,11 +16,12 @@ fn inspect_sources(dir: &Path) -> std::io::Result<()> {
                 "codex_router_host",
                 "switchboard_harness_controller",
             ] {
-                assert!(
-                    !compact.contains(forbidden),
-                    "{} imports {forbidden}",
-                    path.display()
-                );
+                if compact.contains(forbidden) {
+                    return Err(std::io::Error::other(format!(
+                        "{} imports {forbidden}",
+                        path.display()
+                    )));
+                }
             }
         }
     }
@@ -28,9 +29,9 @@ fn inspect_sources(dir: &Path) -> std::io::Result<()> {
 }
 
 #[test]
-fn codex_harness_is_independent() -> Result<(), Box<dyn std::error::Error>> {
+fn codex_harness_is_independent() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let meta = super::read_metadata(&root, &["--all-features"])?;
+    let meta = super::read_metadata(&root, &["--all-features"]).unwrap();
     for package in &meta.packages {
         if !meta.workspace_members.contains(&package.id) {
             continue;
@@ -67,6 +68,5 @@ fn codex_harness_is_independent() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    inspect_sources(&root.join("crates/codex-app-server-harness/src"))?;
-    Ok(())
+    inspect_sources(&root.join("crates/codex-app-server-harness/src")).unwrap();
 }

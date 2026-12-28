@@ -1,5 +1,6 @@
 //! Offers remain revocable until the caller's final question under the writer lock.
-use super::*;
+use super::{Binding, HarnessRequestPayloads, json, lock, mpsc};
+use crate::work_frame::{InputKind, Work};
 use switchboard_harness_contracts::{
     ApprovalLease, ApprovalLeaseBinding, ApprovalLeaseRefusalReason, AuthorizationTarget,
     BeforeOfferApprovalLeaseRefusal, CancelDrainStart, CancelDrainWait, DispatchAuthorization,
@@ -11,22 +12,6 @@ use switchboard_harness_contracts::{
 use switchboard_harness_shared_mechanics::run_ledger::{
     HandOverCheck, HandOverCommit, OfferRefusal,
 };
-pub(crate) enum Work {
-    Unsubscribe,
-    Input {
-        auth: DispatchAuthorization,
-        turn: TurnId,
-        kind: InputKind,
-        input: Vec<Value>,
-        reply: ReservedWorkReply,
-    },
-    Interrupt(TurnId),
-}
-#[derive(Clone, Copy)]
-pub(crate) enum InputKind {
-    Prompt,
-    Steer(SteerIdlePolicy),
-}
 impl<P: HarnessRequestPayloads> Binding<P> {
     fn install(
         &self,
@@ -65,11 +50,19 @@ impl<P: HarnessRequestPayloads> Binding<P> {
         let HarnessContent::Input(blocks) = content else {
             return Err(WorkOfferRefusal::PreparationFailed);
         };
-        let input=blocks.iter().map(|block|match block{
- PromptContent::Text{text}=>Ok(json!({"type":"text","text":text.as_str(),"text_elements":[]})),
- PromptContent::ResourceLink{uri,name,..}=>Ok(json!({"type":"text","text":format!("{} ({})",name.as_str(),uri.as_str()),"text_elements":[]})),
- _=>Err(WorkOfferRefusal::PreparationFailed)
- }).collect::<Result<Vec<_>,_>>()?;
+        let input = blocks
+            .iter()
+            .map(|block| {
+                let text = match block {
+                    PromptContent::Text { text } => text.as_str().to_owned(),
+                    PromptContent::ResourceLink { uri, name, .. } => {
+                        format!("{} ({})", name.as_str(), uri.as_str())
+                    }
+                    _ => return Err(WorkOfferRefusal::PreparationFailed),
+                };
+                Ok(json!({"type":"text","text":text,"text_elements":[]}))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if input.is_empty() {
             return Err(WorkOfferRefusal::PreparationFailed);
         }

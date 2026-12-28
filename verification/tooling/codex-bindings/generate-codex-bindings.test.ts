@@ -36,10 +36,12 @@ test("two offline generations match the committed shared binding closure", (): v
   assert.deepEqual(renderCodexBindings(schema, pairing), generated);
   const source = [...generated.values()].join("\n");
   const definitions = source.match(/^\/\/ #\/definitions\/v2\/\w+$/gm);
-  assert.equal(definitions?.length, 143);
-  assert.equal(new Set(definitions).size, 143);
-  assert.equal(source.match(/impl super::CodexRequest for /g)?.length, 9);
-  assert.equal(source.match(/impl super::CodexServerNotification for /g)?.length, 8);
+  assert.equal(definitions?.length, 202);
+  assert.equal(new Set(definitions).size, 202);
+  assert.equal(source.match(/impl super::CodexRequest for /g)?.length, 15);
+  assert.equal(source.match(/impl super::CodexServerNotification for /g)?.length, 12);
+  assert.equal(source.match(/pub const METHOD: &'static str/g)?.length, 5);
+  assert.match(source, /r#type: Option<Option<String>>/);
   for (const [name, module] of generated) assert.ok(rustLineCount(module) < 1000, name);
   checkCodexBindings(committed, generated, `${committed}.rs`);
 });

@@ -1,5 +1,10 @@
 //! Open under an exact attempt. Publish history before handing the connection to the reader.
-use super::*;
+use super::{
+    Active, Arc, BTreeMap, Binding, CapabilityReport, CodexServerRequest, Connection,
+    ConnectionInputs, Failure, HarnessRequestPayloads, HeldThread, History,
+    SessionCreatedSetupFact, SessionHarnessPayloads, SessionLifecyclePort, SessionSettings, Value,
+    Work, items, json, live_session, lock, mpsc,
+};
 use std::num::NonZeroUsize;
 use switchboard_harness_contracts::{
     AcceptedRunSettings, ActivationRefusal, ActivationSetup, CloseAttempt, CloseFact,
@@ -44,8 +49,13 @@ fn open_parameters(
     let mut params =
         json!({"cwd":setup.cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
     if !setup.work_roots.roots.is_empty() {
-        params["config"] =
-            json!({"sandbox_workspace_write":{"writable_roots":setup.work_roots.roots}})
+        params
+            .as_object_mut()
+            .ok_or(LifecycleRefusal::Encoding)?
+            .insert(
+                "config".into(),
+                json!({"sandbox_workspace_write":{"writable_roots":setup.work_roots.roots}}),
+            );
     }
     if let Some(auth) = &setup.mcp_session_auth {
         let path = auth
@@ -63,8 +73,17 @@ fn open_parameters(
             "--bearer-token-file".into(),
             path.to_str().ok_or(LifecycleRefusal::Encoding)?.to_owned(),
         ]);
-        params["config"]["mcp_servers"] =
-            json!({(bridge.name.clone()):{"command":bridge.executable,"args":args}});
+        params
+            .as_object_mut()
+            .ok_or(LifecycleRefusal::Encoding)?
+            .entry("config")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(LifecycleRefusal::Encoding)?
+            .insert(
+                "mcp_servers".into(),
+                json!({(bridge.name.clone()):{"command":bridge.executable,"args":args}}),
+            );
     }
     Ok(params)
 }
@@ -85,9 +104,14 @@ async fn prepare(
         (id, history)
     } else {
         let mut start = params.clone();
-        start["ephemeral"] = json!(false);
+        start
+            .as_object_mut()
+            .ok_or(Failure::Invalid)?
+            .insert("ephemeral".into(), json!(false));
         let result = connection.request::<ThreadStartParams>(start).await?;
-        let id = result["thread"]["id"]
+        let id = result
+            .pointer("/thread/id")
+            .unwrap_or(&Value::Null)
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or(Failure::Invalid)?;
@@ -160,9 +184,11 @@ async fn publish_opening(
                 RestoreVia::Load => {
                     let mut history = Vec::new();
                     for row in &held.history.items {
-                        let done = row["item"]["status"] != "inProgress"
+                        let done = row.pointer("/item/status").unwrap_or(&Value::Null)
+                            != "inProgress"
                             && (!row["completedAtMs"].is_null()
-                                || row["item"]["type"] == "userMessage"
+                                || row.pointer("/item/type").unwrap_or(&Value::Null)
+                                    == "userMessage"
                                 || held.history.turns.iter().any(|t| {
                                     t["id"] == row["turnId"] && t["status"] != "inProgress"
                                 }));

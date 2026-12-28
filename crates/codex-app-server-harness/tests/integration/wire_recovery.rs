@@ -1,0 +1,416 @@
+use super::wire_fixture::*;
+use serde_json::{Value, json};
+use session_event_model::TypedItemFact;
+use switchboard_approval_ports::MacWaitCause;
+use switchboard_harness_contracts::{
+    ActivationSetup, DispatchResult, LifecycleFact, ObservedRunActivity, OpeningFact,
+    OpeningFailure, ProviderWireFailureKind, ReplayCompleteness, RestoredOpening,
+    SessionObservation, StreamTurn, WireOutcome, WorkReply,
+};
+
+#[tokio::test]
+async fn a_live_writer_and_missing_rollout_are_different_even_with_same_error_code() {
+    let mut rig = Rig::new();
+    for live in [true, false] {
+        let reply = rig.open(true);
+        let mut peer = rig.accept().await;
+        let resume = peer.read("thread/resume").await;
+        assert_eq!(resume["params"]["excludeTurns"], true);
+        peer.send(json!({"id":resume["id"],"error":{"code":-32600,"message":"no rollout"}}))
+            .await;
+        let read = peer.read("thread/read").await;
+        if live {
+            peer.send(json!({"id":read["id"],"result":{"thread":{"id":thread(),"status":{"type":"notLoaded"}}}})).await
+        } else {
+            peer.send(json!({"id":read["id"],"error":{"code":-32600,"message":"thread not found"}}))
+                .await
+        }
+        let OpeningFact::RestoreFailed { failure, .. } = reply.await.unwrap() else {
+            panic!("unexpected restore")
+        };
+        match failure {
+            OpeningFailure::Refused(reason) if live => assert_eq!(
+                reason.kind,
+                ProviderWireFailureKind::Recognized {
+                    explanation: "live elsewhere"
+                }
+            ),
+            OpeningFailure::ProviderError(reason) if !live => {
+                assert_eq!(reason.kind, ProviderWireFailureKind::SessionNotFound)
+            }
+            other => panic!("wrong refusal {other:?}"),
+        }
+    }
+    rig.finish().await
+}
+#[tokio::test]
+async fn a_socket_cut_before_the_first_turn_does_not_start_a_replacement() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    peer.fence().await;
+    drop(peer);
+    let Some(LifecycleFact::StreamFlush { observations, .. }) = rig.observations.recv().await
+    else {
+        panic!("expected notice")
+    };
+    assert!(
+        matches!(observations.first(),Some(SessionObservation::Item(TypedItemFact::Drafted{body:session_event_model::DraftItemBody::Session(switchboard_session_payloads::SessionBody::Notice{text}),..})) if text.contains("before its first turn"))
+    );
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::RunObservationFailed { .. })
+    ));
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn missing_header_for_an_acknowledged_turn_never_leaves_the_caller_waiting() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    peer.fence().await;
+    drop(peer);
+    let mut next = rig.reconnect().await;
+    next.history(vec![], vec![]).await;
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Unknown,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::RunObservationFailed { .. })
+    ));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn stale_and_standalone_requests_cannot_borrow_the_active_turn() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let result = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    let mut stale = command();
+    stale["params"]["turnId"] = json!("prior");
+    peer.send(stale).await;
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":0,"result":{"decision":"decline"}})
+    );
+    peer.send(json!({"id":"0","method":"mcpServer/elicitation/request","params":{"mode":"form","threadId":thread(),"serverName":"demo","turnId":null,"message":"confirm","requestedSchema":{"type":"object","properties":{}}}})).await;
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":"0","result":{"action":"decline"}})
+    );
+    assert!(rig.admitted.try_recv().is_err());
+    peer.send(completion()).await;
+    assert!(matches!(
+        result.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_steer_joins_one_final_result_only_for_the_same_turn() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    let steer = rig.offer(2, true);
+    let request = peer.answer("turn/steer", json!({"turnId":native()})).await;
+    assert_eq!(request["expectedTurnId"], native());
+    peer.send(completion()).await;
+    let WorkReply::Dispatch(DispatchResult::InputsFinished {
+        primary,
+        credited,
+        outcome: WireOutcome::Confirmed(_),
+    }) = primary.await.unwrap()
+    else {
+        panic!("no combined receipt")
+    };
+    assert_eq!(
+        primary,
+        auth(
+            1,
+            switchboard_harness_contracts::AuthorizationTarget::NewTurn
+        )
+    );
+    assert_eq!(
+        credited,
+        vec![(
+            auth(
+                2,
+                switchboard_harness_contracts::AuthorizationTarget::ExistingTurn { turn: turn() }
+            ),
+            WireOutcome::Confirmed(())
+        )]
+    );
+    assert!(steer.await.is_err());
+    rig.finish().await;
+}
+fn user(client: &Value) -> Value {
+    json!({"turnId":native(),"item":{"type":"userMessage","id":"user","clientId":client,"content":[{"type":"text","text":"input-1"}]}})
+}
+fn agent() -> Value {
+    json!({"turnId":native(),"item":{"type":"agentMessage","id":"agent","text":"recovered"}})
+}
+#[tokio::test]
+async fn lost_start_reply_is_correlated_by_client_id_without_retry() {
+    for found in [false, true] {
+        let mut rig = Rig::new();
+        let mut peer = rig.create().await;
+        let result = rig.offer(1, false);
+        let start = peer.read("turn/start").await;
+        drop(peer);
+        let mut next = rig.reconnect().await;
+        let client = if found {
+            start["params"]["clientUserMessageId"].clone()
+        } else {
+            json!("foreign")
+        };
+        next.history(
+            vec![completion()["params"]["turn"].clone()],
+            vec![user(&client), agent()],
+        )
+        .await;
+        let WorkReply::Dispatch(DispatchResult::PromptFinished { outcome, .. }) =
+            result.await.unwrap()
+        else {
+            panic!("missing settlement")
+        };
+        if found {
+            assert!(
+                matches!(outcome,WireOutcome::Confirmed(ref done) if done.response=="recovered")
+            )
+        } else {
+            assert_eq!(outcome, WireOutcome::Unknown)
+        }
+        next.fence().await;
+        rig.finish().await
+    }
+}
+#[tokio::test]
+async fn approval_survives_a_cut_and_resolution_either_side_of_the_ending() {
+    for ended_offline in [false, true] {
+        let mut rig = Rig::new();
+        let mut peer = rig.create().await;
+        let result = rig.offer(1, false);
+        let start = peer.answer("turn/start", json!({"turn":active()})).await;
+        peer.send(command()).await;
+        let ask = rig.admitted.recv().await.unwrap();
+        drop(peer);
+        let mut next = rig.reconnect().await;
+        let header = if ended_offline {
+            completion()["params"]["turn"].clone()
+        } else {
+            active()
+        };
+        next.history(vec![header], vec![user(&start["clientUserMessageId"])])
+            .await;
+        if !ended_offline {
+            next.send(command()).await
+        }
+        next.fence().await;
+        assert!(rig.admitted.try_recv().is_err());
+        next.send(
+            json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":0}}),
+        )
+        .await;
+        let (wait, cause) = rig.ended.recv().await.unwrap().into_parts();
+        assert_eq!(ask.waiting_request(), &wait);
+        assert_eq!(cause, MacWaitCause::AgentAskWithdrawn);
+        if !ended_offline {
+            next.send(completion()).await
+        }
+        assert!(matches!(
+            result.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::PromptFinished {
+                outcome: WireOutcome::Confirmed(_),
+                ..
+            })
+        ));
+        next.fence().await;
+        assert!(rig.ended.try_recv().is_err());
+        rig.finish().await
+    }
+}
+#[tokio::test]
+async fn steer_refusals_never_credit_the_prompt_or_send_a_replacement() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    for (seq, message) in [
+        (2, "no active turn to steer"),
+        (3, "wrong expected turn id"),
+        (4, "wrong expected turn id"),
+        (5, "no active turn to steer"),
+    ] {
+        let result = rig.offer(seq, true);
+        let steer = peer.read("turn/steer").await;
+        assert_eq!(steer["params"]["expectedTurnId"], native());
+        peer.send(json!({"id":steer["id"],"error":{"code":-32600,"message":message}}))
+            .await;
+        assert!(matches!(
+            result.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::SteerFinished {
+                outcome: WireOutcome::Refused,
+                ..
+            })
+        ));
+    }
+    peer.send(completion()).await;
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    for n in 6..8 {
+        let refused = rig.offer(n, true);
+        assert!(matches!(
+            refused.await.unwrap(),
+            WorkReply::Dispatch(DispatchResult::SteerNeedsPrompt(_))
+        ));
+    }
+    peer.fence().await;
+    rig.finish().await
+}
+#[tokio::test]
+async fn interleaved_pages_and_live_turn_emit_one_copy() {
+    let mut rig = Rig::new();
+    let result = rig.open(true);
+    let mut peer = rig.accept().await;
+    peer.resume().await;
+    let params = peer
+        .answer(
+            "thread/turns/list",
+            json!({"data":[{"id":"old","status":"completed"}],"nextCursor":"turns"}),
+        )
+        .await;
+    assert_eq!(params["sortDirection"], "asc");
+    peer.send(json!({"method":"turn/started","params":{"threadId":thread(),"turn":active()}}))
+        .await;
+    assert_eq!(
+        peer.answer(
+            "thread/turns/list",
+            json!({"data":[active()],"nextCursor":null})
+        )
+        .await["cursor"],
+        "turns"
+    );
+    let row = user(&json!("another-client"));
+    peer.answer("thread/items/list",json!({"data":[{"turnId":"old","item":{"type":"agentMessage","id":"earlier","text":"first"}}],"nextCursor":"items"})).await;
+    peer.send(json!({"method":"item/completed","params":{"threadId":thread(),"turnId":native(),"item":row["item"]}})).await;
+    assert_eq!(
+        peer.answer(
+            "thread/items/list",
+            json!({"data":[row,{"turnId":"bad"}],"nextCursor":null})
+        )
+        .await["cursor"],
+        "items"
+    );
+    let OpeningFact::Restored {
+        run,
+        opening: RestoredOpening::Loaded { replay, .. },
+    } = result.await.unwrap()
+    else {
+        panic!("history failed")
+    };
+    assert!(
+        matches!(replay,ReplayCompleteness::Incomplete{skipped_updates} if skipped_updates.get()==1)
+    );
+    let Some(LifecycleFact::Replay { history, .. }) = rig.observations.recv().await else {
+        panic!("no replay")
+    };
+    let ids: Vec<_> = history
+        .iter()
+        .filter_map(|observation| match observation {
+            SessionObservation::Item(TypedItemFact::Completed { correlation }) => {
+                Some(correlation.source_key.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        ["earlier", "user"].map(|id| session_event_model::SourceItemKey::AgentNamed(id.into()))
+    );
+    rig.activate(&mut peer, ActivationSetup::Restored(run))
+        .await;
+    peer.send(json!({"method":"item/completed","params":{"threadId":thread(),"turnId":native(),"item":agent()["item"]}})).await;
+    peer.send(completion()).await;
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::ObservedActivity {
+            activity: ObservedRunActivity::Running,
+            ..
+        })
+    ));
+    assert!(
+        matches!(rig.observations.recv().await,Some(LifecycleFact::StreamFlush{turn:StreamTurn::Observed(None),observations,..}) if observations.len()==2)
+    );
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::ObservedActivity {
+            activity: ObservedRunActivity::Idle,
+            ..
+        })
+    ));
+    rig.finish().await
+}
+
+#[tokio::test]
+async fn a_full_reader_and_backpressured_writer_deliver_one_answer() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let result = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    let mut ask = command();
+    // Neither the request nor the matching reply fits in the 512-byte pipe.
+    let key = "k".repeat(2048);
+    ask["id"] = json!(key);
+    peer.send(ask.clone()).await;
+    let wait = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    let steer = rig.offer(2, true);
+    let call = peer.read("turn/steer").await;
+    // Fill the complete interleaved-notification budget while the RPC is outstanding.
+    for n in 0..512 {
+        peer.send(
+            json!({"method":"thread/status/changed","params":{"threadId":thread(),"sequence":n}}),
+        )
+        .await;
+    }
+    rig.approve(wait);
+    peer.send(json!({"id":call["id"],"error":{"code":-32600,"message":"not accepted"}}))
+        .await;
+    assert!(matches!(
+        steer.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::SteerFinished {
+            outcome: WireOutcome::Refused,
+            ..
+        })
+    ));
+    let reply = peer.receive().await;
+    assert_eq!(reply, json!({"id":key,"result":{"decision":"accept"}}));
+    peer.send(ask).await;
+    peer.fence().await;
+    assert!(rig.admitted.try_recv().is_err());
+    peer.send(completion()).await;
+    assert!(matches!(
+        result.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    rig.finish().await
+}

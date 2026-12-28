@@ -7,8 +7,6 @@ use switchboard_harness_contracts::{CancelDrainReport, CancelReservationRefusal}
 
 use provider_session_machines::session_owner::{DispatchAuthorization, DispatchResult};
 #[cfg(test)]
-use switchboard_harness_contracts::CancelDrainWait;
-#[cfg(test)]
 use switchboard_harness_contracts::{CancelDrainStart, ReplyAdmission, WorkReply};
 #[cfg(test)]
 use tokio_util::task::TaskTracker;

@@ -442,12 +442,12 @@ export const rows: InventoryRow[] = [
     fixedBy: "D1",
   },
   {
-    file: `${R}approval_turn_cancellation.rs`,
-    line: 99,
+    file: `${R}test_support/fixture_policy.rs`,
+    line: 95,
     owner: "router-vocabulary",
     kind: "approval-table",
     defines:
-      "cancel reason turnCancelled passed as a string literal to InteractionPort::cancel_all, whose reason parameter is &'static str (interaction_port.rs:64), instead of the typed InteractionCancelReason (session-event-model session_event.rs); same pattern as codex-router-host acp_interaction_port.rs:152",
+      "The ACP test fixture maps StopRequestsCause::TurnCancelled to the literal turnCancelled for InteractionPort::cancel_all (interaction_port.rs:98). Production custody passes the typed cause.",
     usedBy: [{ part: "N6" }, { part: "N7" }],
     duplicateGroup: null,
     disposition: "duplicate",

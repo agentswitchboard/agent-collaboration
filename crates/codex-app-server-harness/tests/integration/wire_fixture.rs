@@ -1,0 +1,359 @@
+//! A socket per connection. Each scenario drives both ends by messages and clock registrations.
+use super::fixture::{Events, id, receipt, scoped_provider};
+use codex_app_server_harness::{
+    ByteStream, CodexApprovalHarness, CodexScope, ConnectFuture, SocketConnector,
+};
+use futures_util::{SinkExt, StreamExt};
+use provider_session_machines::harness_lifecycle::{SessionHarnessPayloads, SessionLifecycleFact};
+use router_clock::{ManualClock, RuntimeClock};
+use serde_json::{Value, json};
+use std::{path::Path, sync::Arc, time::Duration};
+use switchboard_approval_ports::{
+    ApprovalAsk, ApprovalCustodyPort, ApprovalHarnessPort, MacWaitEnded, ProviderAskEnding,
+    ReplyHandleUnavailable, ReplyHandoverKind, ReplyKind, ReplySubmissionKind, WaitingRequestId,
+    approval_value_builders,
+};
+use switchboard_harness_contracts::*;
+use tokio::{
+    io::DuplexStream,
+    sync::{mpsc, oneshot},
+};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+use tokio_util::task::TaskTracker;
+
+struct Sockets(mpsc::UnboundedSender<DuplexStream>);
+impl SocketConnector for Sockets {
+    fn connect<'a>(&'a self, _: &'a Path) -> ConnectFuture<'a> {
+        let (client, server) = tokio::io::duplex(512);
+        self.0.send(server).unwrap();
+        Box::pin(async move {
+            let stream: Box<dyn ByteStream> = Box::new(client);
+            Ok(stream)
+        })
+    }
+}
+struct Observations(mpsc::UnboundedSender<SessionLifecycleFact>);
+impl EventPort<SessionLifecycleFact> for Observations {
+    fn send<'a>(&'a self, event: SessionLifecycleFact) -> EventSendFuture<'a>
+    where
+        SessionLifecycleFact: 'a,
+    {
+        Box::pin(async move { self.0.send(event).map_err(|_| EventRefusal::Stopped) })
+    }
+}
+struct Custody {
+    admitted: mpsc::UnboundedSender<ApprovalAsk>,
+    ended: mpsc::UnboundedSender<MacWaitEnded>,
+}
+impl ApprovalCustodyPort for Custody {
+    fn admit_ask(&self, ask: ApprovalAsk) {
+        self.admitted.send(ask).unwrap()
+    }
+    fn wait_ended(&self, end: MacWaitEnded) {
+        let _sent = self.ended.send(end);
+    }
+    fn reply_handle_unavailable(&self, _: ReplyHandleUnavailable) {}
+}
+pub struct Rig {
+    pub binding: Box<dyn OwnerHarnessBinding<SessionHarnessPayloads<()>>>,
+    pub clock: Arc<ManualClock>,
+    links: mpsc::UnboundedReceiver<DuplexStream>,
+    pub observations: mpsc::UnboundedReceiver<SessionLifecycleFact>,
+    pub admitted: mpsc::UnboundedReceiver<ApprovalAsk>,
+    pub ended: mpsc::UnboundedReceiver<MacWaitEnded>,
+    harness: Arc<CodexApprovalHarness>,
+    tasks: TaskTracker,
+    lease: Option<Box<dyn ApprovalLease>>,
+}
+pub fn owner() -> OwnerAddress {
+    OwnerAddress {
+        incarnation: OwnerIncarnation(id(1)),
+        connection_epoch: ConnectionEpoch(id(2)),
+    }
+}
+pub fn generation() -> SessionGeneration {
+    SessionGeneration::from_number(1)
+}
+fn setup() -> OpenSetup {
+    OpenSetup {
+        cwd: "/fixture".into(),
+        work_roots: SessionWorkRoots::default(),
+        scratch_folder: None,
+        mcp_session_auth: None,
+    }
+}
+pub fn auth(n: u64, target: AuthorizationTarget) -> DispatchAuthorization {
+    DispatchAuthorization {
+        incarnation: owner().incarnation,
+        run: generation(),
+        input_id: InputId::new(id(100 + n).to_string()).unwrap(),
+        authorization_seq: 1,
+        target,
+    }
+}
+pub fn thread() -> String {
+    id(8).to_string()
+}
+pub fn native() -> String {
+    id(9).to_string()
+}
+pub fn command() -> Value {
+    json!({"id":0,"method":"item/commandExecution/requestApproval","params":{"kind":"command","itemId":"item","threadId":thread(),"turnId":native(),"command":"echo fixture","startedAtMs":1,"cwd":"/fixture"}})
+}
+pub fn completion() -> Value {
+    json!({"method":"turn/completed","params":{"threadId":thread(),"turn":{"id":native(),"status":"completed","items":[]}}})
+}
+pub fn active() -> Value {
+    json!({"id":native(),"status":"inProgress","items":[]})
+}
+pub fn turn() -> TurnId {
+    TurnId(id(6))
+}
+pub struct Peer(WebSocketStream<DuplexStream>);
+impl Peer {
+    pub async fn send(&mut self, frame: Value) {
+        self.0
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap()
+    }
+    pub async fn receive(&mut self) -> Value {
+        let frame = self.0.next().await.unwrap().unwrap();
+        serde_json::from_str(frame.to_text().unwrap()).unwrap()
+    }
+    pub async fn read(&mut self, method: &str) -> Value {
+        let call = self.receive().await;
+        assert_eq!(call["method"], method, "{call}");
+        call
+    }
+    pub async fn answer(&mut self, method: &str, result: Value) -> Value {
+        let request = self.read(method).await;
+        self.send(json!({"id":request["id"],"result":result})).await;
+        request["params"].clone()
+    }
+    pub async fn resume(&mut self) {
+        let params = self
+            .answer(
+                "thread/resume",
+                json!({"thread":{"id":thread(),"turns":[]}}),
+            )
+            .await;
+        assert_eq!(params["excludeTurns"], true);
+        assert_eq!(params["threadId"], thread())
+    }
+    pub async fn history(&mut self, turns: Vec<Value>, items: Vec<Value>) {
+        self.answer("thread/turns/list", json!({"data":turns,"nextCursor":null}))
+            .await;
+        self.answer("thread/items/list", json!({"data":items,"nextCursor":null}))
+            .await;
+    }
+    pub async fn fence(&mut self) {
+        self.send(json!({"method":"unknown/request","id":"marker","params":{}}))
+            .await;
+        let answer = self.receive().await;
+        assert_eq!(answer["id"], "marker");
+        assert_eq!(answer["error"]["code"], -32601);
+    }
+}
+impl Rig {
+    pub fn new() -> Self {
+        let (tx, links) = mpsc::unbounded_channel();
+        let (admit, admitted) = mpsc::unbounded_channel();
+        let (end, ended) = mpsc::unbounded_channel();
+        let (values, _, bindings) = approval_value_builders();
+        let harness = Arc::new(CodexApprovalHarness::new(Arc::new(values)));
+        let scope = CodexScope {
+            owner: owner().incarnation,
+            harness: harness.clone(),
+            custody: Arc::new(Custody {
+                admitted: admit,
+                ended: end,
+            }),
+            binding: bindings.allocate_session_binding(id(7).to_string().parse().unwrap()),
+        };
+        let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
+        let tasks = TaskTracker::new();
+        let provider = scoped_provider(
+            Arc::new(Sockets(tx)),
+            Default::default(),
+            clock.clone(),
+            tasks.clone(),
+            Some(scope),
+        );
+        let binding = provider.bind(owner(), Arc::new(Events));
+        let (_, observations) = mpsc::unbounded_channel();
+        Self {
+            binding,
+            clock,
+            links,
+            observations,
+            admitted,
+            ended,
+            harness,
+            tasks,
+            lease: None,
+        }
+    }
+    fn events(&mut self) -> Arc<Observations> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.observations = rx;
+        Arc::new(Observations(tx))
+    }
+    pub fn open(&mut self, restore: bool) -> oneshot::Receiver<OpeningFact> {
+        let request = if restore {
+            OpenRequest::Restore {
+                owner: owner(),
+                run: RunAttempt {
+                    generation: generation(),
+                    attempt: LoadAttempt(id(4)),
+                },
+                session: HarnessSessionId(thread()),
+                via: RestoreVia::Load,
+                setup: setup(),
+                requested_mode: None,
+            }
+        } else {
+            OpenRequest::Create {
+                owner: owner(),
+                attempt: CreateAttempt(id(5)),
+                registration: CreateRegistration::Standalone,
+                setup: setup(),
+                requested: Default::default(),
+            }
+        };
+        let events = self.events();
+        let (reply, received) = receipt();
+        self.binding
+            .open(request, reply, events, Box::pin(std::future::pending()))
+            .unwrap();
+        received
+    }
+    pub async fn accept(&mut self) -> Peer {
+        let stream = self.links.recv().await.unwrap();
+        let mut peer = Peer(tokio_tungstenite::accept_async(stream).await.unwrap());
+        peer.answer("initialize", json!({})).await;
+        peer.read("initialized").await;
+        peer
+    }
+    pub async fn reconnect(&mut self) -> Peer {
+        let step = Duration::from_millis(100);
+        self.clock
+            .not_due_check_now(self.clock.monotonic_now().after(step))
+            .await;
+        self.clock.advance(step).unwrap();
+        let mut peer = self.accept().await;
+        peer.resume().await;
+        peer
+    }
+    pub async fn activate(&mut self, peer: &mut Peer, setup: ActivationSetup) {
+        let events = self.events();
+        self.binding
+            .activate(
+                setup,
+                AcceptedRunSettings {
+                    catalogue: Arc::default(),
+                    router_auto_requested: false,
+                },
+                events,
+                Box::pin(std::future::pending()),
+            )
+            .unwrap();
+        peer.answer("account/read", json!({"account":null})).await;
+    }
+    pub async fn create(&mut self) -> Peer {
+        let opened = self.open(false);
+        let mut peer = self.accept().await;
+        peer.answer("thread/start", json!({"thread":{"id":thread()}}))
+            .await;
+        let OpeningFact::Created { attempt, .. } = opened.await.unwrap() else {
+            panic!("not created")
+        };
+        let (reply, rx) = receipt();
+        self.binding
+            .configure_created(attempt, reply, Box::pin(std::future::pending()))
+            .unwrap();
+        assert!(matches!(
+            rx.await.unwrap(),
+            CreatedSetupFact::Configured { .. }
+        ));
+        self.activate(
+            &mut peer,
+            ActivationSetup::Created {
+                attempt,
+                generation: generation(),
+            },
+        )
+        .await;
+        peer
+    }
+    pub fn offer(&mut self, seq: u64, steer: bool) -> oneshot::Receiver<WorkReply> {
+        let (reply, received) = receipt();
+        let content = [PromptContent::Text {
+            text: PromptText::try_new(format!("input-{seq}")).unwrap(),
+        }];
+        let input = HarnessContent::Input(&content);
+        let authorization = if steer {
+            auth(seq, AuthorizationTarget::ExistingTurn { turn: turn() })
+        } else {
+            auth(seq, AuthorizationTarget::NewTurn)
+        };
+        if steer {
+            self.binding
+                .offer_steer(authorization.clone(), input, SteerIdlePolicy::Refuse, reply)
+                .unwrap()
+        } else {
+            self.binding.set_scope(TurnMembership::Provisional {
+                run: generation(),
+                turn: turn(),
+            });
+            self.lease = Some(
+                self.binding
+                    .install_approval_lease_before_offer(
+                        ExactTurn {
+                            run: TransportRun {
+                                incarnation: owner().incarnation,
+                                generation: generation(),
+                            },
+                            turn: turn(),
+                        },
+                        (),
+                    )
+                    .unwrap(),
+            );
+            self.binding
+                .offer_prompt(authorization.clone(), turn(), input, reply)
+                .unwrap()
+        }
+        assert_eq!(
+            self.binding.hand_over(&authorization, &mut || true),
+            Ok(DispatchResult::Taken(authorization))
+        );
+        received
+    }
+    pub fn approve(&self, wait: WaitingRequestId) {
+        use approval_request_protocol::{DecidedBy, HolderEnding, OfferedOptionId};
+        let (_, builder, _) = approval_value_builders();
+        let kind = ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+            ending: HolderEnding::Decided {
+                answer: OfferedOptionId::new(1).unwrap(),
+                by: DecidedBy::Person {
+                    person_id: id(2).to_string().parse().unwrap(),
+                },
+            },
+        });
+        let result = self
+            .harness
+            .submit_started_reply(builder.started_reply_submission(wait, kind));
+        assert_eq!(
+            result.kind(),
+            ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+        );
+    }
+    pub async fn finish(mut self) {
+        self.lease.take();
+        self.binding.retire(generation());
+        drop(self.binding);
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+}

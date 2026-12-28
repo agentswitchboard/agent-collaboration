@@ -159,6 +159,7 @@ fn rate_limit_read_supports_null_and_explicit_capabilities() {
         NullableGetAccountRateLimitsParams(Some(GetAccountRateLimitsParams {
             exclude_reset_credit_details: Some(false),
             supports_luna_reserve: Some(true),
+            thread_id: None,
         }))
     );
     assert!(serde_json::from_str::<NullableGetAccountRateLimitsParams>("[]").is_err());

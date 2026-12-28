@@ -20,12 +20,19 @@ impl Connection {
                 let mut params =
                     json!({"threadId":thread,"cursor":cursor,"sortDirection":"asc","limit":11});
                 let page = if turns {
-                    params["itemsView"] = json!("notLoaded");
+                    params
+                        .as_object_mut()
+                        .ok_or(Failure::Invalid)?
+                        .insert("itemsView".into(), json!("notLoaded"));
                     self.request::<ThreadTurnsListParams>(params).await?
                 } else {
                     self.request::<ThreadItemsListParams>(params).await?
                 };
-                let data = page["data"].as_array().ok_or(Failure::Invalid)?;
+                let data = page
+                    .get("data")
+                    .unwrap_or(&Value::Null)
+                    .as_array()
+                    .ok_or(Failure::Invalid)?;
                 if data.len() > 11 {
                     return Err(Failure::Invalid);
                 }
@@ -33,7 +40,7 @@ impl Connection {
                     let id = if turns {
                         &row["id"]
                     } else {
-                        &row["item"]["id"]
+                        row.pointer("/item/id").unwrap_or(&Value::Null)
                     };
                     let Some(key) = id.as_str().filter(|id| !id.is_empty()) else {
                         history.skipped += 1;
@@ -50,7 +57,7 @@ impl Connection {
                         history.items.push(row.clone())
                     }
                 }
-                cursor = page["nextCursor"].clone();
+                cursor = page.get("nextCursor").unwrap_or(&Value::Null).clone();
                 if cursor.is_null() {
                     break;
                 }

@@ -1,11 +1,11 @@
 //! A reader spans socket repairs. A repeated JSON id addresses its original wait.
-use super::*;
+use super::{CancellationToken, Failure, HarnessRequestPayloads, Value, json, lock};
 use crate::{
     live_session::Reader,
     machines::{RequestEvent, RequestState},
-    reply_slots::{Admission, NativeReply},
+    reply_slots::{Admission, NativeReply, Pending},
 };
-use switchboard_approval_ports::{ApprovalToolCallId, WaitingRequestId};
+use switchboard_approval_ports::ApprovalToolCallId;
 use switchboard_harness_approval_custody::approval_response_barrier::ResponseCommitDisposition;
 use vendor_protocol::codex::{
     CommandExecutionRequestApprovalParams as Command,
@@ -13,29 +13,6 @@ use vendor_protocol::codex::{
     McpServerElicitationRequestParams as Elicitation,
     PermissionsRequestApprovalParams as Permissions, ToolRequestUserInputParams as Input,
 };
-
-struct Pending {
-    state: RequestState,
-    wait: Option<WaitingRequestId>,
-    withdrawn: CancellationToken,
-    method: &'static str,
-    params: Value,
-}
-pub(crate) struct Requests {
-    entries: BTreeMap<String, Pending>,
-    sender: mpsc::UnboundedSender<NativeReply>,
-    pub answers: mpsc::UnboundedReceiver<NativeReply>,
-}
-impl Default for Requests {
-    fn default() -> Self {
-        let (sender, answers) = mpsc::unbounded_channel();
-        Self {
-            entries: BTreeMap::new(),
-            sender,
-            answers,
-        }
-    }
-}
 
 fn method_of(method: &str, params: &Value) -> Option<&'static str> {
     let wire = params.to_string();
@@ -81,12 +58,17 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         }
     }
     pub(crate) async fn server_request(&mut self, frame: Value) -> Result<(), Failure> {
-        let id = &frame["id"];
+        let id = frame.get("id").unwrap_or(&Value::Null);
         if !(id.is_string() || id.is_i64()) {
             return Err(Failure::Invalid);
         }
-        let params = &frame["params"];
-        let Some(method) = frame["method"].as_str().and_then(|m| method_of(m, params)) else {
+        let params = frame.get("params").unwrap_or(&Value::Null);
+        let Some(method) = frame
+            .get("method")
+            .unwrap_or(&Value::Null)
+            .as_str()
+            .and_then(|m| method_of(m, params))
+        else {
             return self.held.connection.send(json!({"id":id,"error":{"code":-32601,"message":"Unsupported or invalid server request"}})).await;
         };
         if params["threadId"] != self.held.session.0 {
@@ -196,7 +178,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         // A late answer can never grant a command after its turn has ended.
         let active = answer.guard.scope_is_active()
             && self.native.is_some()
-            && self.native.as_deref() == slot.params["turnId"].as_str();
+            && self.native.as_deref() == slot.params.get("turnId").unwrap_or(&Value::Null).as_str();
         let result = answer.guard.commit(|disposition| match disposition {
             ResponseCommitDisposition::Open if active => answer.result,
             ResponseCommitDisposition::Open

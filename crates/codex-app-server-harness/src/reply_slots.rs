@@ -1,6 +1,8 @@
 //! The holder claims each reply once. Neither a revoked nor a withdrawn slot can grant.
+use crate::machines::RequestState;
 use approval_request_protocol::{ApprovalOffer, HolderEnding, QuestionAnswer, QuestionOffer};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -17,6 +19,32 @@ use switchboard_harness_approval_custody::{
 };
 use switchboard_harness_contracts::{ExactTurn, OwnerIncarnation, SessionGeneration, TurnId};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// A reader retains the id and decision across socket changes for this thread.
+pub(crate) struct Pending {
+    pub(crate) state: RequestState,
+    pub(crate) wait: Option<WaitingRequestId>,
+    pub(crate) withdrawn: CancellationToken,
+    pub(crate) method: &'static str,
+    pub(crate) params: Value,
+}
+pub(crate) struct Requests {
+    pub(crate) entries: BTreeMap<String, Pending>,
+    pub(crate) sender: mpsc::UnboundedSender<NativeReply>,
+    pub answers: mpsc::UnboundedReceiver<NativeReply>,
+}
+impl Default for Requests {
+    fn default() -> Self {
+        let (sender, answers) = mpsc::unbounded_channel();
+        Self {
+            entries: BTreeMap::new(),
+            sender,
+            answers,
+        }
+    }
+}
+
 /// Only an answer matching this offer can produce a successful native response.
 pub struct NativeAnswerTable {
     pub(super) offer: ProviderAskOffer,

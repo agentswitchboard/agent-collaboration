@@ -247,7 +247,10 @@ impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> OwnerApprovalB
     pub fn observe_scope_drain(
         &self,
         session: &str,
-    ) -> Option<(Vec<PendingTurnResponse>, impl Future<Output = ()> + use<P>)> {
+    ) -> Option<(
+        Vec<PendingTurnResponse>,
+        impl Future<Output = ()> + use<P, S>,
+    )> {
         let responses = Arc::clone(&self.active.lock().ok()?.get(session)?.responses);
         let pending = responses.pending_responses();
         Some((pending, async move { responses.wait_drained().await }))
@@ -257,7 +260,7 @@ impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> OwnerApprovalB
     pub fn scope_lock_probe(
         &self,
         session: &str,
-    ) -> Option<impl Fn() -> bool + Send + Sync + use<P>> {
+    ) -> Option<impl Fn() -> bool + Send + Sync + use<P, S>> {
         let scopes = self.active.clone();
         let responses = Arc::clone(&scopes.lock().ok()?.get(session)?.responses);
         Some(move || scopes.try_lock().is_ok() && responses.lock_available_for_test())
@@ -311,6 +314,17 @@ impl<P: HarnessRequestPayloads, S: ConnectionApprovalScopeHandle> OwnerApprovalB
         change: TurnMembership,
     ) {
         self.apply_membership(session, incarnation, change);
+    }
+
+    /// End the failed child epoch without permanently retiring the owner.
+    pub fn connection_lost_for_run(&self, session: &str, run: TransportRun) {
+        self.end_matching(
+            session,
+            |context| {
+                context.incarnation == run.incarnation && context.generation == run.generation
+            },
+            StopRequestsCause::ConnectionLost,
+        );
     }
 
     pub fn retire_run(&self, session: &str, run: TransportRun) {

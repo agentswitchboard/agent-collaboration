@@ -1,9 +1,9 @@
 //! The writer publishes each taken input once. Recovery consults the persisted client id.
-use super::*;
+use super::{Failure, HarnessRequestPayloads, History, Value, Work, json};
 use crate::{
     live_session::Reader,
     machines::{TurnEvent, TurnState},
-    work::InputKind,
+    work_frame::InputKind,
 };
 use switchboard_harness_contracts::{
     DispatchAuthorization, DispatchResult, PromptCompletion, ReservedWorkReply, SteerIdlePolicy,
@@ -58,7 +58,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             .items
             .iter()
             .find(|row| {
-                row["item"]["type"] == "userMessage" && row["item"]["clientId"] == pending.client_id
+                row.pointer("/item/type").unwrap_or(&Value::Null) == "userMessage"
+                    && row.pointer("/item/clientId").and_then(Value::as_str)
+                        == Some(pending.client_id.as_str())
             })
             .and_then(|row| row["turnId"].as_str());
         if let Some(id) = id {
@@ -148,7 +150,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     .await
                 {
                     Ok(result) => {
-                        let native = result["turn"]["id"]
+                        let native = result
+                            .pointer("/turn/id")
+                            .unwrap_or(&Value::Null)
                             .as_str()
                             .filter(|id| !id.is_empty())
                             .ok_or(Failure::Invalid)?;
@@ -193,9 +197,17 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     return Ok(());
                 };
                 let client_id = (link.inputs.next_id)().to_string();
-                let result=link.request::<TurnSteerParams>(json!({"threadId":thread,"input":input,"expectedTurnId":target,"clientUserMessageId":client_id})).await;
+                let params = json!({
+                    "threadId":thread, "input":input,
+                    "expectedTurnId":target, "clientUserMessageId":client_id
+                });
+                let result = link.request::<TurnSteerParams>(params).await;
                 match result {
-                    Ok(value) if value["turnId"] == *target => primary.steer = Some((auth, reply)),
+                    Ok(value)
+                        if value.get("turnId").and_then(Value::as_str) == Some(target.as_str()) =>
+                    {
+                        primary.steer = Some((auth, reply))
+                    }
                     Err(Failure::Refused(-32600, _)) => {
                         reply.send(WorkReply::Dispatch(DispatchResult::SteerFinished {
                             authorization: auth,
@@ -207,9 +219,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                             authorization: auth,
                             outcome: WireOutcome::Unknown,
                         }));
-                        if let Err(error) = other {
-                            return Err(error);
-                        }
+                        other?;
                     }
                 }
             }

@@ -86,7 +86,12 @@ impl Model {
             Action::Answer(id) | Action::Resolve(id) if self.pending.remove(&id) => {
                 self.settled.insert(id);
             }
-            _ => {}
+            Action::Prompt
+            | Action::Steer
+            | Action::Request(_)
+            | Action::Answer(_)
+            | Action::Resolve(_)
+            | Action::Reconnect => {}
         }
     }
 }
@@ -201,7 +206,7 @@ fn reconnect_preserves_writer_and_request_custody(case: hegel::TestCase) {
                     assert!(link.advance(event))
                 }
             }
-            _ => {}
+            Action::Open | Action::Request(_) | Action::Reconnect => {}
         }
         assert_eq!(
             ledger.current_turn(run),

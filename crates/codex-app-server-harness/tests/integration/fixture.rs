@@ -138,6 +138,15 @@ pub fn provider(
     clock: Arc<dyn router_clock::RuntimeClock>,
     tasks: TaskTracker,
 ) -> Provider {
+    scoped_provider(connector, socket, clock, tasks, None)
+}
+pub fn scoped_provider(
+    connector: Arc<dyn SocketConnector>,
+    socket: PathBuf,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+    tasks: TaskTracker,
+    scope: Option<codex_app_server_harness::CodexScope>,
+) -> Provider {
     let next = AtomicU64::new(20);
     Provider::new(
         ConnectionInputs {
@@ -150,7 +159,7 @@ pub fn provider(
             bridge: None,
         },
         Arc::new(Policy),
-        Arc::new(|_| None),
+        Arc::new(move |_| scope.clone()),
         tasks,
     )
 }

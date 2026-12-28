@@ -1,7 +1,12 @@
 //! Native item ids are stable across updates, replay and reconnect.
 use serde_json::{Value, json};
 use session_event_model::{
-    DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact, item_size_bounds::*,
+    DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact,
+    item_size_bounds::{
+        COMMAND_CAP, KeptOutput, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, PATH_CAP,
+        ReportedFileChange, SHORT_FIELD_CAP, TITLE_CAP, bounded_file_changes, bounded_head,
+        bounded_head_and_tail, bounded_raw_input,
+    },
 };
 use std::collections::HashMap;
 use switchboard_session_payloads::{
@@ -18,16 +23,25 @@ fn files(item: &Value) -> ToolAction {
             .flatten()
             .filter_map(|row| {
                 let path = row["path"].as_str()?;
-                let change = match row["kind"]["type"].as_str() {
+                let change = match row.pointer("/kind/type").unwrap_or(&Value::Null).as_str() {
                     Some("add") => FileChangeKind::Added,
                     Some("delete") => FileChangeKind::Removed,
-                    _ if row["kind"]["move_path"].is_string() => {
+                    _ if row
+                        .pointer("/kind/move_path")
+                        .unwrap_or(&Value::Null)
+                        .is_string() =>
+                    {
                         FileChangeKind::Moved { from: path.into() }
                     }
                     _ => FileChangeKind::Changed,
                 };
                 Some(ReportedFileChange {
-                    path: row["kind"]["move_path"].as_str().unwrap_or(path).into(),
+                    path: row
+                        .pointer("/kind/move_path")
+                        .unwrap_or(&Value::Null)
+                        .as_str()
+                        .unwrap_or(path)
+                        .into(),
                     change,
                     old: None,
                     new: row["diff"].as_str().unwrap_or_default(),
@@ -100,7 +114,9 @@ fn tool(kind: &str, item: &Value, done: bool) -> AssistantBody {
     let exit_code = item["exitCode"]
         .as_i64()
         .and_then(|n| i32::try_from(n).ok());
-    let message = item["error"]["message"]
+    let message = item
+        .pointer("/error/message")
+        .unwrap_or(&Value::Null)
         .as_str()
         .map(|s| bounded_head(s, TITLE_CAP));
     let state = if !done || item["status"] == "inProgress" {
@@ -258,7 +274,7 @@ fn usage(params: &Value) -> Vec<TypedItemFact> {
     let Some(turn) = params["turnId"].as_str() else {
         return vec![];
     };
-    let total = &params["tokenUsage"]["total"];
+    let total = params.pointer("/tokenUsage/total").unwrap_or(&Value::Null);
     [
         ("inputTokens", UsageMetric::InputTokens),
         ("outputTokens", UsageMetric::OutputTokens),

@@ -11,6 +11,6 @@ error[E0277]: the trait bound `ModelListResponse: CodexRequest` is not satisfied
             LogoutAccountParams
             ModelListParams
             NullableGetAccountRateLimitsParams
+            ThreadItemsListParams
             ThreadReadParams
-            ThreadResumeParams
-            TurnStartParams
+          and $N others

@@ -123,7 +123,7 @@ impl Connection {
                     self.pending.push_back(msg);
                     continue;
                 }
-                if msg["id"] != id {
+                if msg.get("id").and_then(Value::as_str) != Some(id.as_str()) {
                     return Err(Failure::Invalid);
                 }
                 if let Some(error) = msg.get("error") {
@@ -151,10 +151,15 @@ impl Connection {
         id: &HarnessSessionId,
         mut params: Value,
     ) -> Result<(), Failure> {
-        params["threadId"] = json!(id.0);
-        params["excludeTurns"] = json!(true);
+        let fields = params.as_object_mut().ok_or(Failure::Invalid)?;
+        fields.insert("threadId".into(), json!(id.0));
+        fields.insert("excludeTurns".into(), json!(true));
         match self.request::<codex::ThreadResumeParams>(params).await {
-            Ok(result) if result["thread"]["id"] == id.0 => Ok(()),
+            Ok(result)
+                if result.pointer("/thread/id").and_then(Value::as_str) == Some(id.0.as_str()) =>
+            {
+                Ok(())
+            }
             Ok(_) => Err(Failure::Invalid),
             Err(Failure::Refused(-32600, hint)) => {
                 match self
@@ -164,8 +169,10 @@ impl Connection {
                     .await
                 {
                     Ok(r)
-                        if r["thread"]["id"] == id.0
-                            && r["thread"]["status"]["type"] == "notLoaded" =>
+                        if r.pointer("/thread/id").and_then(Value::as_str)
+                            == Some(id.0.as_str())
+                            && r.pointer("/thread/status/type").unwrap_or(&Value::Null)
+                                == "notLoaded" =>
                     {
                         Err(Failure::LiveElsewhere)
                     }
@@ -191,7 +198,12 @@ impl Connection {
             let page = self
                 .request::<codex::ModelListParams>(json!({"limit":50,"cursor":cursor}))
                 .await?;
-            for model in page["data"].as_array().ok_or(Failure::Invalid)? {
+            for model in page
+                .get("data")
+                .unwrap_or(&Value::Null)
+                .as_array()
+                .ok_or(Failure::Invalid)?
+            {
                 let value = model["id"].as_str().ok_or(Failure::Invalid)?.to_owned();
                 if model["isDefault"] == true {
                     selected = Some(value.clone())
@@ -201,7 +213,7 @@ impl Connection {
                     value,
                 });
             }
-            cursor = page["nextCursor"].clone();
+            cursor = page.get("nextCursor").unwrap_or(&Value::Null).clone();
             if cursor.is_null() {
                 break;
             }

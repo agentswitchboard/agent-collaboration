@@ -14,6 +14,7 @@ pub mod machines;
 mod server_lookup;
 mod turn_work;
 mod work;
+mod work_frame;
 use connection::{Connection, Failure};
 use history::History;
 use provider_session_machines::harness_lifecycle::{
@@ -38,7 +39,7 @@ use switchboard_harness_contracts::{
 use switchboard_harness_shared_mechanics::run_ledger::RunLedger;
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use work::Work;
+use work_frame::Work;
 
 pub struct CodexAppServerHarnessProvider<P: HarnessRequestPayloads> {
     inputs: Arc<ConnectionInputs>,

@@ -1,5 +1,9 @@
 //! One task owns a connection until the generation retires.
-use super::*;
+use super::{
+    Arc, CodexScope, CodexServerRequest, Connection, Failure, HarnessRequestPayloads, HeldThread,
+    History, OwnerApprovalBindings, ProviderAuthStatus, SessionLifecyclePort, Value, Work, items,
+    json, mpsc,
+};
 use crate::machines::{LinkEvent, LinkState, TurnEvent, TurnState};
 use std::{collections::HashSet, time::Duration};
 use switchboard_harness_contracts::{
@@ -9,7 +13,7 @@ use switchboard_harness_contracts::{
 use vendor_protocol::codex::ThreadUnsubscribeParams;
 
 pub(crate) struct Reader<P: HarnessRequestPayloads> {
-    pub(crate) requests: crate::server_requests::Requests,
+    pub(crate) requests: crate::reply_slots::Requests,
     initialized: bool,
     pub(crate) items: items::ItemStream,
     pub(crate) prompt: Option<crate::turn_work::PendingPrompt>,
@@ -34,7 +38,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
     ) -> Self {
         let materialized = !held.history.turns.is_empty();
         Self {
-            requests: crate::server_requests::Requests::default(),
+            requests: crate::reply_slots::Requests::default(),
             initialized: false,
             items: items::ItemStream::default(),
             prompt: None,
@@ -67,12 +71,12 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         let mut delay = Duration::from_millis(100);
         let deadline = clock.monotonic_now().after(Duration::from_secs(10));
         loop {
+            if !self.materialized {
+                return Err(Failure::NotFound);
+            }
             if !self.held.connection.server.liveness.is_alive() {
                 self.link.advance(LinkEvent::Gone);
                 return Err(Failure::Lost);
-            }
-            if !self.materialized {
-                return Err(Failure::NotFound);
             }
             self.link.advance(LinkEvent::Alive);
             let attempt = async {
@@ -146,14 +150,18 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         if frame.get("id").is_some() && frame.get("method").is_some() {
             return self.server_request(frame).await;
         }
-        let params = &frame["params"];
+        let params = frame.get("params").unwrap_or(&Value::Null);
         if params["threadId"] != self.held.session.0 {
             return Ok(());
         }
-        match frame["method"].as_str() {
+        match frame.get("method").unwrap_or(&Value::Null).as_str() {
             Some("serverRequest/resolved") => self.resolved(&params["requestId"]),
             Some("turn/started") => {
-                let id = params["turn"]["id"].as_str().ok_or(Failure::Invalid)?;
+                let id = params
+                    .pointer("/turn/id")
+                    .unwrap_or(&Value::Null)
+                    .as_str()
+                    .ok_or(Failure::Invalid)?;
                 if self.finished.contains(id) || self.native.as_deref() == Some(id) {
                     return Ok(());
                 }
@@ -164,7 +172,11 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 }
             }
             Some("turn/completed") => {
-                let id = params["turn"]["id"].as_str().ok_or(Failure::Invalid)?;
+                let id = params
+                    .pointer("/turn/id")
+                    .unwrap_or(&Value::Null)
+                    .as_str()
+                    .ok_or(Failure::Invalid)?;
                 if self.native.as_deref() == Some(id) && self.turn.advance(TurnEvent::End) {
                     self.finished.insert(id.into());
                     self.native = None;
@@ -177,11 +189,16 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             }
             Some(method) => {
                 if method == "item/completed"
-                    && params["item"]["type"] == "agentMessage"
+                    && params.pointer("/item/type").unwrap_or(&Value::Null) == "agentMessage"
                     && params["turnId"].as_str() == self.native.as_deref()
                     && let Some(p) = &mut self.prompt
                 {
-                    p.response = params["item"]["text"].as_str().unwrap_or_default().into();
+                    p.response = params
+                        .pointer("/item/text")
+                        .unwrap_or(&Value::Null)
+                        .as_str()
+                        .unwrap_or_default()
+                        .into();
                 }
                 let facts = self.items.observe(method, params);
                 self.flush(params["turnId"].as_str(), facts).await?;
@@ -191,30 +208,45 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         Ok(())
     }
     async fn reconcile(&mut self, history: History) -> Result<(), Failure> {
+        if let Some(native) = self.native.as_deref()
+            && !history.turns.iter().any(|row| row["id"] == native)
+        {
+            // A partial snapshot cannot prove a still-running or completed turn.
+            return Err(Failure::Invalid);
+        }
         self.recover_prompt(&history);
         for row in &history.items {
-            let done = row["item"]["status"] != "inProgress"
+            let done = row.pointer("/item/status").unwrap_or(&Value::Null) != "inProgress"
                 && (!row["completedAtMs"].is_null()
-                    || row["item"]["type"] == "userMessage"
+                    || row.pointer("/item/type").unwrap_or(&Value::Null) == "userMessage"
                     || history
                         .turns
                         .iter()
                         .any(|t| t["id"] == row["turnId"] && t["status"] != "inProgress"));
             let facts = self.items.update(&row["item"], done);
             if self.link == LinkState::Connected && self.initialized {
-                if row["item"]["type"] == "agentMessage"
+                if row.pointer("/item/type").unwrap_or(&Value::Null) == "agentMessage"
                     && row["turnId"].as_str() == self.native.as_deref()
                     && let Some(p) = &mut self.prompt
                 {
-                    p.response = row["item"]["text"].as_str().unwrap_or_default().into();
+                    p.response = row
+                        .pointer("/item/text")
+                        .unwrap_or(&Value::Null)
+                        .as_str()
+                        .unwrap_or_default()
+                        .into();
                 }
                 self.flush(row["turnId"].as_str(), facts).await?;
             }
         }
         self.initialized = true;
         for turn in history.turns {
-            let id = turn["id"].as_str().ok_or(Failure::Invalid)?;
-            let method = if turn["status"] == "inProgress" {
+            let id = turn
+                .get("id")
+                .unwrap_or(&Value::Null)
+                .as_str()
+                .ok_or(Failure::Invalid)?;
+            let method = if turn.get("status").unwrap_or(&Value::Null) == "inProgress" {
                 "turn/started"
             } else if self.native.as_deref() == Some(id) {
                 "turn/completed"
@@ -240,7 +272,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             .request::<vendor_protocol::codex::GetAccountParams>(json!({"refreshToken":false}))
             .await
         {
-            let _admission = owner.report_connection_auth(auth_status(&result["account"]["type"]));
+            let _admission = owner.report_connection_auth(auth_status(
+                result.pointer("/account/type").unwrap_or(&Value::Null),
+            ));
         }
         let initial = std::mem::take(&mut self.held.history);
         if self.reconcile(initial).await.is_err() {
@@ -248,10 +282,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         }
         loop {
             let step = tokio::select! {
-                biased;
                 frame = self.held.connection.receive() => match frame {
-                    Ok(value) if value["method"]=="account/updated" => {
-                       let _admission=owner.report_connection_auth(auth_status(&value["params"]["authMode"]));
+                    Ok(value) if value.get("method").unwrap_or(&Value::Null)=="account/updated" => {
+                       let _admission=owner.report_connection_auth(auth_status(value.pointer("/params/authMode").unwrap_or(&Value::Null)));
                        Ok(())
                     }
                     Ok(value) => self.observe(value).await,
@@ -286,7 +319,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 }
                 self.settle_unknown();
                 if self.link == LinkState::HarnessGone {
-                    self.approvals.stop_connection();
+                    self.approvals
+                        .connection_lost_for_run(&self.held.session.0, self.run);
                     let _sent = owner.report_harness_gone().await;
                 } else {
                     let _sent = self

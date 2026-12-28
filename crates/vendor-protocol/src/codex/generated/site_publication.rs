@@ -121,7 +121,7 @@ codex_object! {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "super::deserialize_present",
         )]
-        type: Option<Option<String>>,
+        r#type: Option<Option<String>>,
         #[serde(
             rename = "updated_at",
             default,
@@ -283,7 +283,7 @@ codex_object! {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "super::deserialize_present",
         )]
-        type: Option<Option<String>>,
+        r#type: Option<Option<String>>,
         #[serde(
             rename = "updated_at",
             default,

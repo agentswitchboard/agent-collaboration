@@ -1,8 +1,12 @@
+#![cfg(test)]
 //! Transport and lifecycle observations exercise the public provider.
 mod fixture;
 mod installed;
 mod scripted;
 mod simulated;
+mod wire_fixture;
+mod wire_history;
+mod wire_recovery;
 use codex_app_server_harness::machines::{CodexReconnectMachine, LinkEvent, LinkState};
 use state_machine_core::StateMachine;
 #[test]
