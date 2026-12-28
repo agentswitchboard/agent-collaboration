@@ -257,7 +257,9 @@ export async function selectAgentIfAvailable(screen: Screen, needle: string): Pr
 }
 
 export async function selectModelIfAvailable(screen: Screen, needle: string): Promise<boolean> {
+  const variant = () => pickerText(screen).includes("Select variant");
   const open = () =>
+    !variant() &&
     modalOpen(screen, /Select model|Search models|favorite ctrl\+f|No results found/iu);
   await screen.command("Switch model");
   await waitFor(screen, "model picker", open);
@@ -281,17 +283,23 @@ export async function selectModelIfAvailable(screen: Screen, needle: string): Pr
   await waitFor(screen, "model picker to close", () => !open());
   if (missing) return false;
   await runtimeClock.delay(250);
-  const variant = () => pickerText(screen).includes("Select variant");
   if (variant()) {
     screen.send("Enter");
-    await waitFor(screen, "variant picker to close", () => !variant());
+    await waitFor(
+      screen,
+      "variant picker to close",
+      () => !variant() && !modalOpen(screen, /Select variant/u),
+    );
+    await runtimeClock.delay(200);
   }
   return true;
 }
 
 export async function selectHaiku(screen: Screen): Promise<void> {
   await screen.command("Switch model");
-  const open = () => modalOpen(screen, /favorite ctrl\+f|Select model|Search models/u);
+  const open = () =>
+    !pickerText(screen).includes("Select variant") &&
+    modalOpen(screen, /favorite ctrl\+f|Select model|Search models/u);
   await waitFor(screen, "model picker", open);
   const searchable = pickerText(screen).includes("Search models");
   if (searchable) {
@@ -338,7 +346,11 @@ async function confirmHaikuVariant(screen: Screen): Promise<void> {
   await runtimeClock.delay(250);
   if (screen.raw().includes("Select variant")) {
     screen.send("Enter");
-    await waitFor(screen, "variant picker to close", (text) => !text.includes("Select variant"));
+    await waitFor(
+      screen,
+      "variant picker to close",
+      () => !pickerText(screen).includes("Select variant") && !modalOpen(screen, /Select variant/u),
+    );
     await runtimeClock.delay(200);
   }
 }

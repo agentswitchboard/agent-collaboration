@@ -147,8 +147,19 @@ async function focusAnswer(screen: Screen): Promise<void> {
       screen.send("Down");
       await runtimeClock.delay(80);
     }
-    if (!onOther() && screen.flat().includes("↑ ↓ choose"))
-      throw new Error("Question did not offer Other…");
+    if (!onOther()) {
+      const onFreeText = () =>
+        screen
+          .raw()
+          .split("\n")
+          .some((line) => />\s*.*(?:Type my answer|free-text)/iu.test(line));
+      for (let move = 0; move < 8 && !onFreeText(); move++) {
+        screen.send("Up");
+        await runtimeClock.delay(80);
+      }
+      if (!onOther() && !onFreeText() && screen.flat().includes("↑ ↓ choose"))
+        throw new Error("Question did not offer Other… or a free-text choice");
+    }
     screen.send("Enter");
     await waitFor(screen, "free text following choices", (text) =>
       text.includes("Type your answer"),

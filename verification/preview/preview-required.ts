@@ -46,11 +46,11 @@ export function requiredChecksForChanges(input: {
     input.tui.length > 0 ||
     input.router.some((path) => path.startsWith("verification/preview/preview-tui"))
   ) {
-    const requireCodexChat = codex || input.tui.some((path) => /codex/iu.test(path));
+    const appCodex = input.tui.some((path) => /codex/iu.test(path));
     for (let step = 1; step <= 9; step++) {
-      if (step !== 4 || requireCodexChat) required.push("app " + step);
+      if (step !== 4 || appCodex) required.push("app " + step);
     }
-  } else if (codex && input.tuiIncluded) required.push("app 4");
+  }
   return required;
 }
 

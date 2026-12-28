@@ -125,8 +125,32 @@ test("color-only agent and model matches can be confirmed", async () => {
   assert.deepEqual(model.actions, ["Switch model", "Luna", "Enter"]);
 });
 
+test("an immediate variant picker gets one Enter and must lose its esc bar", async () => {
+  const screen = scriptedScreen(
+    "",
+    "Search models",
+    "Search models\nHydrogen",
+    "Select variant                                   esc",
+  );
+  const raw = screen.raw;
+  let closePolls = 0;
+  screen.raw = () => (screen.actions.length === 4 && closePolls < 2 ? "    esc" : raw());
+  screen.flat = () => {
+    if (screen.actions.length === 4) closePolls++;
+    return screen.raw().replace(/\s+/gu, " ");
+  };
+  assert.equal(await selectModelIfAvailable(screen, "Hydrogen"), true);
+  assert.deepEqual(screen.actions, ["Switch model", "Hydrogen", "Enter", "Enter"]);
+  assert.equal(closePolls, 2);
+});
+
 test("Haiku search confirms a variant or dismisses empty results", async () => {
-  const variant = scriptedScreen("", "Search models", "Search models\nHaiku", "Select variant");
+  const variant = scriptedScreen(
+    "",
+    "Search models",
+    "Search models\nHaiku",
+    "Select variant   esc",
+  );
   await selectHaiku(variant);
   assert.deepEqual(variant.actions, ["Switch model", "Haiku", "Enter", "Enter"]);
   const empty = scriptedScreen("", "Search models", "Search models\nNo results found");
@@ -268,8 +292,45 @@ test("questions scroll past two visible choices to highlight Other…", async ()
   ]);
 });
 
-test("a choice list without Other… never confirms an unrelated answer", async () => {
-  const screen = scriptedScreen(...Array<string>(9).fill("↑ ↓ choose Enter confirm\n> A"));
-  await assert.rejects(fillQuestions(screen), /Question did not offer Other…/u);
-  assert.deepEqual(screen.actions, Array<string>(8).fill("Down"));
+test("Type my answer without Other… requires an editable answer field", async () => {
+  const choices = "↑ ↓ choose Enter confirm\n";
+  for (const editable of [true, false]) {
+    const screen = scriptedScreen(
+      ...Array<string>(9).fill(choices + "  Type my answer\n> A"),
+      choices + "> Type my answer\n  A",
+      editable ? "Question 1/2 Type your answer" : "Question 1/2",
+      "Question 1/2 v2.4-alpha",
+      "Question 2/2 Type your answer",
+      "Question 2/2 two-fields-ok",
+    );
+    const selection = [...Array<string>(8).fill("Down"), "Up", "Enter"];
+    if (editable) {
+      await fillQuestions(screen);
+      assert.deepEqual(screen.actions, [
+        ...selection,
+        "v2.4-alpha",
+        "Enter",
+        "two-fields-ok",
+        "Enter",
+      ]);
+    } else {
+      await assert.rejects(
+        fillQuestions(screen),
+        /timed out waiting for free text following choices/u,
+      );
+      assert.deepEqual(screen.actions, selection);
+    }
+  }
+});
+
+test("a choice list without a text option never confirms an unrelated answer", async () => {
+  const screen = scriptedScreen(...Array<string>(17).fill("↑ ↓ choose Enter confirm\n> A"));
+  await assert.rejects(
+    fillQuestions(screen),
+    /Question did not offer Other… or a free-text choice/u,
+  );
+  assert.deepEqual(screen.actions, [
+    ...Array<string>(8).fill("Down"),
+    ...Array<string>(8).fill("Up"),
+  ]);
 });

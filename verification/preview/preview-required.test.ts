@@ -22,7 +22,7 @@ test("website and unrelated paths keep the baseline, provider paths add their ow
     assert.deepEqual(changes(router), [...baseline, codex]);
     assert.deepEqual(
       requiredChecksForChanges({ router, website: [], tui: [], tuiIncluded: true }),
-      [...baseline, codex, "app 4"],
+      [...baseline, codex],
     );
   }
   for (const path of ["providers/x", "crates/acp-client-runtime/y"])
@@ -40,7 +40,7 @@ test("website and unrelated paths keep the baseline, provider paths add their ow
     ]);
 });
 
-test("app and driver changes require step 4 only for Codex changes", () => {
+test("app and driver changes require step 4 only for Codex changes in the app", () => {
   const driver = ["verification/preview/preview-tui-driver.ts"];
   const all = [...baseline, ...Array.from({ length: 9 }, (_, index) => "app " + (index + 1))];
   const general = all.filter((id) => id !== "app 4");
@@ -54,7 +54,7 @@ test("app and driver changes require step 4 only for Codex changes", () => {
   assert.deepEqual(changes(["crates/codex-router-proxy/src/lib.rs"], ["src/app.rs"]), [
     ...baseline,
     codex,
-    ...all.slice(baseline.length),
+    ...general.slice(baseline.length),
   ]);
 });
 
