@@ -12,6 +12,7 @@ pub(crate) struct History {
     pub turns: Vec<Value>,
     pub items: Vec<Value>,
     pub skipped: usize,
+    pub truncated_active_turn: Option<String>,
     pub finished: HashSet<String>,
 }
 impl History {
@@ -27,14 +28,22 @@ impl History {
 impl Connection {
     pub async fn history(&mut self, thread: &str) -> Result<History, Failure> {
         let mut history = History::default();
-        let mut bytes = 0usize;
+        // Each walk has its own budget so turn headers cannot displace the
+        // client message required to recover a lost turn/start response.
+        let mut item_boundary = None;
         for turns in [true, false] {
+            let mut bytes = 0usize;
+            let rows = if turns {
+                &mut history.turns
+            } else {
+                &mut history.items
+            };
             let mut cursor = Value::Null;
             let mut seen = HashSet::new();
             let mut identities = HashSet::new();
-            loop {
+            'pages: loop {
                 let mut params =
-                    json!({"threadId":thread,"cursor":cursor,"sortDirection":"asc","limit":11});
+                    json!({"threadId":thread,"cursor":cursor,"sortDirection":"desc","limit":11});
                 let page = if turns {
                     params
                         .as_object_mut()
@@ -52,13 +61,17 @@ impl Connection {
                 if data.len() > 11 {
                     return Err(Failure::Invalid);
                 }
-                for row in data {
+                for (index, row) in data.iter().enumerate() {
                     let size = row.to_string().len();
-                    if bytes.saturating_add(size) > MAX_BYTES
-                        || history.turns.len() + history.items.len() >= MAX_ROWS
-                    {
-                        history.skipped += 1;
-                        continue;
+                    if bytes.saturating_add(size) > MAX_BYTES || rows.len() == MAX_ROWS {
+                        if !turns {
+                            item_boundary = row["turnId"].as_str().map(str::to_owned);
+                        }
+                        history.skipped += data.len() - index;
+                        if page.get("nextCursor").is_some_and(|v| !v.is_null()) {
+                            history.skipped += 1;
+                        }
+                        break 'pages;
                     }
                     let id = if turns {
                         &row["id"]
@@ -77,18 +90,26 @@ impl Connection {
                         if row["status"] != "inProgress" {
                             history.finished.insert(key.into());
                         }
-                        history.turns.push(row.clone())
+                        rows.push(row.clone())
                     } else if row["outputDeferred"] == true || !row["turnId"].is_string() {
                         history.skipped += 1
                     } else {
-                        history.items.push(row.clone())
+                        rows.push(row.clone())
                     }
                 }
                 cursor = page.get("nextCursor").unwrap_or(&Value::Null).clone();
                 if cursor.is_null() {
                     break;
                 }
-                if seen.len() + 1 >= MAX_PAGES {
+                if rows.len() == MAX_ROWS || bytes >= MAX_BYTES || seen.len() + 1 >= MAX_PAGES {
+                    // At a page boundary the cursor hides the next row's turn.
+                    // Use the oldest retained item's turn without fetching past the cap.
+                    if !turns {
+                        item_boundary = rows
+                            .last()
+                            .and_then(|row| row["turnId"].as_str())
+                            .map(str::to_owned);
+                    }
                     // The cursor proves at least one more row. Do not guess the unseen count.
                     history.skipped += 1;
                     break;
@@ -97,7 +118,13 @@ impl Connection {
                     return Err(Failure::Invalid);
                 }
             }
+            rows.reverse();
         }
+        history.truncated_active_turn = item_boundary.filter(|id| {
+            history.turns.iter().any(|turn| {
+                turn["status"] == "inProgress" && turn["id"].as_str() == Some(id.as_str())
+            })
+        });
         history.skipped += std::mem::take(&mut self.skipped_notifications);
         Ok(history)
     }

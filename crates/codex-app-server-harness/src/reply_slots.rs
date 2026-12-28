@@ -21,7 +21,7 @@ use switchboard_harness_approval_custody::{
 use switchboard_harness_contracts::{
     ExactTurn, OwnerIncarnation, SessionGeneration, TransportRun, TurnId,
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 /// Only an answer matching this offer can produce a successful native response.
@@ -94,7 +94,15 @@ enum Phase {
     Open(AnswerEncoder),
     Decided { result: Value, sent: bool },
 }
+// Held callbacks reserve from the same budget as open and decided records.
+pub(crate) const REQUEST_LIMIT: usize = 512;
+pub(crate) struct AwaitingLease {
+    pub request: NativeRequest,
+    pub deadline: router_clock::ClockInstant,
+    pub capacity: Option<OwnedSemaphorePermit>,
+}
 struct Record {
+    _capacity: OwnedSemaphorePermit,
     request: NativeRequest,
     turn: ExactTurn,
     phase: Phase,
@@ -139,12 +147,14 @@ struct Registry {
 pub struct CodexApprovalHarness {
     values: Arc<HarnessApprovalValues>,
     registry: Mutex<Registry>,
+    capacity: Arc<Semaphore>,
 }
 impl CodexApprovalHarness {
     pub fn new(values: Arc<HarnessApprovalValues>) -> Self {
         Self {
             values,
             registry: Mutex::default(),
+            capacity: Arc::new(Semaphore::new(REQUEST_LIMIT)),
         }
     }
     // Each caller queues under the mutation lock. One caller drains outside it, including
@@ -268,7 +278,15 @@ pub(crate) struct Admission {
     pub wake: Arc<Notify>,
 }
 impl CodexScope {
-    pub(crate) fn admit(&self, request: NativeRequest, ask: Admission) -> Option<()> {
+    pub(crate) fn reserve_request(&self) -> Option<OwnedSemaphorePermit> {
+        self.harness.capacity.clone().try_acquire_owned().ok()
+    }
+    pub(crate) fn admit(
+        &self,
+        request: NativeRequest,
+        ask: Admission,
+        capacity: OwnedSemaphorePermit,
+    ) -> Option<()> {
         if self.owner != ask.turn.run.incarnation || request.key.run != ask.turn.run {
             return None;
         }
@@ -284,8 +302,7 @@ impl CodexScope {
         };
         let wait = message.waiting_request().clone();
         let mut registry = crate::lock(&self.harness.registry);
-        if registry.slots.len() >= 512
-            || registry.effects.len() >= 512
+        if registry.effects.len() >= REQUEST_LIMIT
             || registry.slots.contains_key(&wait)
             || !ask.guard.scope_is_active()
         {
@@ -294,6 +311,7 @@ impl CodexScope {
         registry.slots.insert(
             wait,
             Record {
+                _capacity: capacity,
                 request,
                 turn: ask.turn,
                 phase: Phase::Open(ask.table.encode),
@@ -378,9 +396,9 @@ impl CodexScope {
             Some(MacWaitCause::AgentAskWithdrawn),
         )
     }
-    pub(crate) fn reconcile(&self, run: TransportRun) {
+    pub(crate) fn withdraw_unrepeated_open_requests(&self, run: TransportRun) {
         self.end(
-            |s| s.turn.run == run && !s.reoffered,
+            |s| s.turn.run == run && !s.reoffered && matches!(s.phase, Phase::Open(_)),
             Some(MacWaitCause::AgentAskWithdrawn),
         )
     }

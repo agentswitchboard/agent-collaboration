@@ -186,7 +186,7 @@ async fn lost_start_reply_is_correlated_by_client_id_without_retry() {
         };
         next.history(
             vec![completion()["params"]["turn"].clone()],
-            vec![user(&client), agent()],
+            vec![agent(), user(&client)],
         )
         .await;
         let WorkReply::Dispatch(DispatchResult::PromptFinished { outcome, .. }) =
@@ -206,17 +206,19 @@ async fn lost_start_reply_is_correlated_by_client_id_without_retry() {
     }
 }
 #[tokio::test]
-async fn delayed_reoffer_reuses_the_decision_only_before_the_two_second_deadline() {
-    for repeated_in_time in [true, false] {
+async fn only_unanswered_requests_expire_after_two_seconds_without_a_repeat() {
+    for repeat_at in [Some(1999), Some(2001), None] {
         let mut rig = Rig::new();
         let mut peer = rig.create().await;
         let primary = rig.offer(1, false);
         peer.answer("turn/start", json!({"turn":active()})).await;
         peer.send(command()).await;
         let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
-        rig.approve(original.clone());
         let answer = json!({"id":0,"result":{"decision":"accept"}});
-        assert_eq!(peer.receive().await, answer);
+        if repeat_at.is_some() {
+            rig.approve(original.clone());
+            assert_eq!(peer.receive().await, answer);
+        }
         drop(peer);
         let mut next = rig.reconnect().await;
         next.history(vec![active()], vec![]).await;
@@ -224,7 +226,10 @@ async fn delayed_reoffer_reuses_the_decision_only_before_the_two_second_deadline
         rig.clock.advance(Duration::from_millis(1999)).unwrap();
         next.fence().await;
         assert!(rig.ended.try_recv().is_err(), "closed before the deadline");
-        let current = if repeated_in_time {
+        let current = if let Some(at) = repeat_at {
+            rig.clock.advance(Duration::from_millis(at - 1999)).unwrap();
+            next.fence().await;
+            assert!(rig.ended.try_recv().is_err(), "decided request expired");
             next.send(command()).await;
             assert_eq!(next.receive().await, answer);
             next.send(command()).await;
@@ -404,6 +409,14 @@ async fn steer_refusals_never_credit_the_prompt_or_send_a_replacement() {
             WorkReply::Dispatch(DispatchResult::SteerNeedsPrompt(_))
         ));
     }
+    let fallback = rig.offer_with_idle(
+        8,
+        true,
+        switchboard_harness_contracts::SteerIdlePolicy::AllowOwnerPrompt,
+    );
+    assert!(matches!(fallback.await.unwrap(), WorkReply::Dispatch(
+        DispatchResult::PromptRequired {authorization, replacement_turn}
+    ) if authorization == auth(8,switchboard_harness_contracts::AuthorizationTarget::ExistingTurn{turn:turn()}) && replacement_turn != turn()));
     peer.fence().await;
     rig.finish().await
 }
@@ -416,27 +429,31 @@ async fn interleaved_pages_and_live_turn_emit_one_copy() {
     let params = peer
         .answer(
             "thread/turns/list",
-            json!({"data":[{"id":"old","status":"completed"}],"nextCursor":"turns"}),
+            json!({"data":[active()],"nextCursor":"turns"}),
         )
         .await;
-    assert_eq!(params["sortDirection"], "asc");
+    assert_eq!(params["sortDirection"], "desc");
     peer.send(json!({"method":"turn/started","params":{"threadId":thread(),"turn":active()}}))
         .await;
     assert_eq!(
         peer.answer(
             "thread/turns/list",
-            json!({"data":[active()],"nextCursor":null})
+            json!({"data":[{"id":"old","status":"completed"}],"nextCursor":null})
         )
         .await["cursor"],
         "turns"
     );
     let row = user(&json!("another-client"));
-    peer.answer("thread/items/list",json!({"data":[{"turnId":"old","item":{"type":"agentMessage","id":"earlier","text":"first"}}],"nextCursor":"items"})).await;
+    peer.answer(
+        "thread/items/list",
+        json!({"data":[row,{"turnId":"bad"}],"nextCursor":"items"}),
+    )
+    .await;
     peer.send(json!({"method":"item/completed","params":{"threadId":thread(),"turnId":native(),"item":row["item"]}})).await;
     assert_eq!(
         peer.answer(
             "thread/items/list",
-            json!({"data":[row,{"turnId":"bad"}],"nextCursor":null})
+            json!({"data":[{"turnId":"old","item":{"type":"agentMessage","id":"earlier","text":"first"}}],"nextCursor":null})
         )
         .await["cursor"],
         "items"

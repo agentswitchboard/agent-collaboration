@@ -1,8 +1,8 @@
 //! A socket per connection. Each scenario drives both ends by messages and clock registrations.
-use super::fixture::{Events, id, receipt, routed_provider};
+use super::fixture::{id, receipt, routed_provider};
 use codex_app_server_harness::{
     ByteStream, CodexApprovalHarness, CodexScope, CodexServer, CodexServerLookup,
-    CodexServerRequest, ConnectFuture, CreationClaim, EmptyClaim, LookupFuture, SocketConnector,
+    CodexServerRequest, ConnectFuture, CreationClaim, LookupFuture, SocketConnector,
 };
 use futures_util::{SinkExt, StreamExt};
 use provider_session_machines::harness_lifecycle::{SessionHarnessPayloads, SessionLifecycleFact};
@@ -22,9 +22,51 @@ use tokio::{
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::task::TaskTracker;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use session_event_model::ProviderAuthStatus;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+#[derive(Default)]
+struct ChildState {
+    dead: AtomicBool,
+    reported: tokio::sync::Notify,
+}
+impl codex_app_server_harness::AppServerLiveness for ChildState {
+    fn is_alive(&self) -> bool {
+        !self.dead.load(Ordering::Acquire)
+    }
+}
+impl HarnessOwnerEvents<ProviderAuthStatus> for ChildState {
+    fn report_harness_gone(&self) -> EventSendFuture<'_> {
+        Box::pin(async {
+            self.reported.notify_one();
+            Ok(())
+        })
+    }
+    fn report_connection_auth(&self, _: ProviderAuthStatus) -> CallbackAdmission {
+        CallbackAdmission::Admitted
+    }
+}
+#[derive(Default)]
+struct Claims {
+    settled: AtomicU64,
+    dropped: AtomicU64,
+}
+struct RecordingClaim(Arc<Claims>);
+impl CreationClaim for RecordingClaim {
+    fn settle(self: Box<Self>, session: &HarnessSessionId) {
+        assert_eq!(session.0, thread());
+        self.0.settled.fetch_add(1, Ordering::Release);
+    }
+}
+impl Drop for RecordingClaim {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::Release);
+    }
+}
 #[derive(Default)]
 struct ServerRoute {
+    claims: Arc<Claims>,
+    child: Arc<ChildState>,
     epoch: AtomicU64,
     address: AtomicU64,
 }
@@ -34,14 +76,14 @@ impl CodexServerLookup for ServerRoute {
             let claim: Option<Box<dyn CreationClaim>> = match request {
                 CodexServerRequest::Existing(_) => None,
                 CodexServerRequest::New { .. } | CodexServerRequest::Fork { .. } => {
-                    Some(Box::new(EmptyClaim))
+                    Some(Box::new(RecordingClaim(self.claims.clone())))
                 }
             };
             Ok(CodexServer {
                 epoch: id(500 + self.epoch.load(Ordering::Acquire)),
                 socket_path: self.address.load(Ordering::Acquire).to_string().into(),
                 claim,
-                liveness: Arc::new(Events),
+                liveness: self.child.clone(),
             })
         })
     }
@@ -57,13 +99,21 @@ impl SocketConnector for Sockets {
         })
     }
 }
-struct Observations(mpsc::UnboundedSender<SessionLifecycleFact>);
+type EventPause = Arc<std::sync::Mutex<Option<oneshot::Receiver<()>>>>;
+struct Observations(mpsc::UnboundedSender<SessionLifecycleFact>, EventPause);
 impl EventPort<SessionLifecycleFact> for Observations {
     fn send<'a>(&'a self, event: SessionLifecycleFact) -> EventSendFuture<'a>
     where
         SessionLifecycleFact: 'a,
     {
-        Box::pin(async move { self.0.send(event).map_err(|_| EventRefusal::Stopped) })
+        Box::pin(async move {
+            let release = self.1.lock().unwrap().take();
+            self.0.send(event).map_err(|_| EventRefusal::Stopped)?;
+            if let Some(release) = release {
+                release.await.map_err(|_| EventRefusal::Stopped)?;
+            }
+            Ok(())
+        })
     }
 }
 struct Custody {
@@ -96,6 +146,7 @@ impl ApprovalCustodyPort for Custody {
 }
 pub struct Rig {
     route: Arc<ServerRoute>,
+    pause: EventPause,
     pub binding: Box<dyn OwnerHarnessBinding<SessionHarnessPayloads<()>>>,
     pub clock: Arc<ManualClock>,
     links: mpsc::UnboundedReceiver<DuplexStream>,
@@ -178,6 +229,16 @@ impl Peer {
         self.send(json!({"id":request["id"],"result":result})).await;
         request["params"].clone()
     }
+    pub async fn resume_with_request(&mut self, request: Value) {
+        let call = self.read("thread/resume").await;
+        // Queue both frames before flushing so the reader cannot install a lease first.
+        self.0
+            .feed(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        self.send(json!({"id":call["id"],"result":{"thread":{"id":thread(),"turns":[]}}}))
+            .await;
+    }
     pub async fn resume(&mut self) {
         let params = self
             .answer(
@@ -189,10 +250,12 @@ impl Peer {
         assert_eq!(params["threadId"], thread())
     }
     pub async fn history(&mut self, turns: Vec<Value>, items: Vec<Value>) {
-        self.answer("thread/turns/list", json!({"data":turns,"nextCursor":null}))
-            .await;
-        self.answer("thread/items/list", json!({"data":items,"nextCursor":null}))
-            .await;
+        for (method, data) in [("thread/turns/list", turns), ("thread/items/list", items)] {
+            let params = self
+                .answer(method, json!({"data":data,"nextCursor":null}))
+                .await;
+            assert_eq!(params["sortDirection"], "desc");
+        }
     }
     pub async fn fence(&mut self) {
         self.send(json!({"method":"unknown/request","id":"marker","params":{}}))
@@ -232,10 +295,11 @@ impl Rig {
             tasks.clone(),
             Some(scope),
         );
-        let binding = provider.bind(owner(), Arc::new(Events));
+        let binding = provider.bind(owner(), route.child.clone());
         let (_, observations) = mpsc::unbounded_channel();
         Self {
             binding,
+            pause: Arc::default(),
             route,
             clock,
             links,
@@ -250,7 +314,12 @@ impl Rig {
     fn events(&mut self) -> Arc<Observations> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.observations = rx;
-        Arc::new(Observations(tx))
+        Arc::new(Observations(tx, self.pause.clone()))
+    }
+    pub fn hold_next_event(&self) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        *self.pause.lock().unwrap() = Some(rx);
+        tx
     }
     pub fn open(&mut self, restore: bool) -> oneshot::Receiver<OpeningFact> {
         let request = if restore {
@@ -294,6 +363,15 @@ impl Rig {
     pub fn migrate(&self) {
         self.route.address.fetch_add(1, Ordering::Release);
     }
+    pub async fn lose_child_during_backoff(&self) {
+        let step = Duration::from_millis(100);
+        self.clock
+            .not_due_check_now(self.clock.monotonic_now().after(step))
+            .await;
+        self.route.child.dead.store(true, Ordering::Release);
+        self.clock.advance(step).unwrap();
+        self.route.child.reported.notified().await;
+    }
     pub async fn reconnect(&mut self) -> Peer {
         self.advance_reconnect().await;
         let mut peer = self.accept().await;
@@ -326,9 +404,12 @@ impl Rig {
             .unwrap();
     }
     pub fn observe_turn(&mut self) {
+        self.observe_as(turn());
+    }
+    pub fn observe_as(&mut self, turn: TurnId) {
         self.binding.set_scope(TurnMembership::ObservedEligible {
             run: generation(),
-            turn: turn(),
+            turn,
         });
         self.lease = Some(
             self.binding
@@ -338,7 +419,7 @@ impl Rig {
                             incarnation: owner().incarnation,
                             generation: generation(),
                         },
-                        turn: turn(),
+                        turn,
                     },
                     (),
                 )
@@ -365,7 +446,14 @@ impl Rig {
         self.observe_turn();
         peer
     }
+    pub fn claim_counts(&self) -> (u64, u64) {
+        (
+            self.route.claims.settled.load(Ordering::Acquire),
+            self.route.claims.dropped.load(Ordering::Acquire),
+        )
+    }
     pub async fn create(&mut self) -> Peer {
+        let (settled, dropped) = self.claim_counts();
         let opened = self.open(false);
         let mut peer = self.accept().await;
         peer.answer("thread/start", json!({"thread":{"id":thread()}}))
@@ -381,6 +469,7 @@ impl Rig {
             rx.await.unwrap(),
             CreatedSetupFact::Configured { .. }
         ));
+        assert_eq!(self.claim_counts(), (settled, dropped));
         self.activate(
             &mut peer,
             ActivationSetup::Created {
@@ -389,9 +478,18 @@ impl Rig {
             },
         )
         .await;
+        assert_eq!(self.claim_counts(), (settled + 1, dropped + 1));
         peer
     }
     pub fn offer(&mut self, seq: u64, steer: bool) -> oneshot::Receiver<WorkReply> {
+        self.offer_with_idle(seq, steer, SteerIdlePolicy::Refuse)
+    }
+    pub fn offer_with_idle(
+        &mut self,
+        seq: u64,
+        steer: bool,
+        idle: SteerIdlePolicy,
+    ) -> oneshot::Receiver<WorkReply> {
         let (reply, received) = receipt();
         let content = [PromptContent::Text {
             text: PromptText::try_new(format!("input-{seq}")).unwrap(),
@@ -404,7 +502,7 @@ impl Rig {
         };
         if steer {
             self.binding
-                .offer_steer(authorization.clone(), input, SteerIdlePolicy::Refuse, reply)
+                .offer_steer(authorization.clone(), input, idle, reply)
                 .unwrap()
         } else {
             self.binding.set_scope(TurnMembership::Provisional {
@@ -438,7 +536,7 @@ impl Rig {
     pub fn assert_fenced(&self, wait: WaitingRequestId) {
         let (_, builder, _) = approval_value_builders();
         let reply =
-            ReplyKind::LocalRefusal(switchboard_approval_ports::LocalApprovalRefusal::NoRoom);
+            ReplyKind::LocalRefusal(switchboard_approval_ports::LocalApprovalRefusal::WaitNotSaved);
         let outcome = self
             .harness
             .submit_started_reply(builder.started_reply_submission(wait, reply));

@@ -37,10 +37,10 @@ use std::{
 };
 use switchboard_harness_approval_custody::{OwnerApprovalBindings, OwnerCancelDrainExecutor};
 use switchboard_harness_contracts::{
-    AcceptedRunSettings, CatalogueFact, CatalogueRequest, HarnessOwnerEvents, HarnessOwnerRecovery,
-    HarnessProvider, HarnessSessionId, InputId, LifecycleRefusal, LifecycleReply, OpenAttempt,
-    OwnerAddress, OwnerEvidence, OwnerHarnessBinding, OwnerIncarnation, OwnerInputEvidence,
-    RequestPolicy, TransportRun,
+    AcceptedRunSettings, CatalogueFact, CatalogueRequest, ExactTurn, HarnessOwnerEvents,
+    HarnessOwnerRecovery, HarnessProvider, HarnessSessionId, InputId, LifecycleRefusal,
+    LifecycleReply, OpenAttempt, OwnerAddress, OwnerEvidence, OwnerHarnessBinding,
+    OwnerIncarnation, OwnerInputEvidence, RequestPolicy, TransportRun,
 };
 use switchboard_harness_shared_mechanics::run_ledger::RunLedger;
 use thread_history::History;
@@ -84,13 +84,23 @@ struct Route {
     stopped: CancellationToken,
 }
 #[derive(Clone, Default)]
-struct ObservedLease(Arc<Mutex<Option<switchboard_harness_contracts::ExactTurn>>>);
+struct ObservedLease {
+    installed: Arc<Mutex<Option<(ExactTurn, router_clock::ClockInstant)>>>,
+    changed: Arc<tokio::sync::Notify>,
+}
 impl ObservedLease {
-    fn matches(&self, turn: switchboard_harness_contracts::ExactTurn) -> bool {
-        *lock(&self.0) == Some(turn)
+    fn current(&self) -> Option<(ExactTurn, router_clock::ClockInstant)> {
+        *lock(&self.installed)
+    }
+    fn matches(&self, turn: ExactTurn) -> bool {
+        self.current().is_some_and(|(current, _)| current == turn)
+    }
+    fn install(&self, turn: ExactTurn, at: router_clock::ClockInstant) {
+        *lock(&self.installed) = Some((turn, at));
+        self.changed.notify_one();
     }
     fn clear(&self) {
-        *lock(&self.0) = None;
+        *lock(&self.installed) = None;
     }
 }
 struct Active {

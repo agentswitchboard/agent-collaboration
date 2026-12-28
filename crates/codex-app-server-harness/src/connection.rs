@@ -120,11 +120,13 @@ impl Connection {
         .map_err(|_| Failure::Lost)?
         .map_err(|_| Failure::Lost)
     }
-    pub async fn read(&mut self) -> Result<Value, Failure> {
+    pub async fn read(&mut self) -> Result<(ClockInstant, Value), Failure> {
         loop {
             match self.socket.next().await {
                 Some(Ok(Message::Text(data))) => {
-                    return serde_json::from_str(&data).map_err(|_| Failure::Invalid);
+                    let received_at = self.inputs.clock.monotonic_now();
+                    let frame = serde_json::from_str(&data).map_err(|_| Failure::Invalid)?;
+                    return Ok((received_at, frame));
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 _ => return Err(Failure::Lost),
@@ -138,7 +140,7 @@ impl Connection {
     }
     // Progress can be recovered from a snapshot or final item. Never displace a turn
     // boundary or callback with a delta, even when the peer streams during a page RPC.
-    async fn buffer(&mut self, msg: Value) -> Result<(), Failure> {
+    async fn buffer(&mut self, received_at: ClockInstant, msg: Value) -> Result<(), Failure> {
         fn critical(frame: &Value) -> bool {
             frame.get("id").is_some()
                 || matches!(
@@ -146,8 +148,6 @@ impl Connection {
                     Some("turn/started" | "turn/completed" | "serverRequest/resolved")
                 )
         }
-        // A steer RPC can outlast the re-offer window even when the request arrived in time.
-        let received_at = self.inputs.clock.monotonic_now();
         let size = msg.to_string().len();
         while self.pending.len() >= 512 || self.pending_bytes.saturating_add(size) > LIMIT {
             if let Some(index) = self.pending.iter().position(|(_, _, item)| !critical(item)) {
@@ -205,9 +205,9 @@ impl Connection {
         let clock = self.inputs.clock.clone();
         router_clock::timeout(clock.as_ref(), Duration::from_secs(30), async {
             loop {
-                let msg = self.read().await?;
+                let (received_at, msg) = self.read().await?;
                 if msg.get("method").is_some() {
-                    self.buffer(msg).await?;
+                    self.buffer(received_at, msg).await?;
                     continue;
                 }
                 if msg.get("id").and_then(Value::as_str) != Some(id.as_str()) {

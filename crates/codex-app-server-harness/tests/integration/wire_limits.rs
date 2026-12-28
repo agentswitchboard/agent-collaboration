@@ -7,7 +7,8 @@ use serde_json::json;
 use switchboard_approval_ports::MacWaitCause;
 use switchboard_harness_contracts::{
     ActivationSetup, CloseAttempt, CloseFact, DispatchResult, LifecycleFact, ObservedRunActivity,
-    OpeningFact, ReplayCompleteness, RestoredOpening, RunAttempt, WireOutcome, WorkReply,
+    OpeningFact, ReplayCompleteness, RestoredOpening, RunAttempt, SessionObservation, WireOutcome,
+    WorkReply,
 };
 
 #[tokio::test]
@@ -153,14 +154,23 @@ async fn a_loaded_turn_without_a_lease_declines_and_reports_why() {
     let mut rig = Rig::new();
     let opening = rig.open(true);
     let mut peer = rig.accept().await;
-    peer.resume().await;
-    peer.send(command()).await;
+    peer.resume_with_request(command()).await;
     peer.history(vec![active()], vec![]).await;
     let OpeningFact::Restored { run, .. } = opening.await.unwrap() else {
         panic!("no restore")
     };
     rig.activate(&mut peer, ActivationSetup::Restored(run))
         .await;
+    peer.fence().await;
+    rig.clock
+        .advance(std::time::Duration::from_millis(4999))
+        .unwrap();
+    peer.send(command()).await;
+    peer.fence().await;
+    assert!(rig.admitted.try_recv().is_err());
+    rig.clock
+        .advance(std::time::Duration::from_millis(1))
+        .unwrap();
     assert_eq!(
         peer.receive().await,
         json!({"id":0,"result":{"decision":"decline"}})
@@ -220,7 +230,7 @@ async fn overflow_during_a_page_walk_keeps_completion_and_reports_omissions() {
 }
 
 #[tokio::test]
-async fn row_limit_returns_a_counted_prefix_across_pages() {
+async fn row_limit_reports_the_omitted_older_items_across_pages() {
     let mut rig = Rig::new();
     let opening = rig.open(true);
     let mut peer = rig.accept().await;
@@ -231,7 +241,7 @@ async fn row_limit_returns_a_counted_prefix_across_pages() {
     )
     .await;
     for page in 0..373 {
-        let rows=(0..11).map(|n|json!({"turnId":"prior","item":{"type":"agentMessage","id":format!("item-{}",page*11+n),"text":"x"}})).collect::<Vec<_>>();
+        let rows=(0..11).map(|n|json!({"turnId":"prior","item":{"type":"agentMessage","id":format!("item-{}",4102 - (page*11+n)),"text":"x"}})).collect::<Vec<_>>();
         let cursor = if page == 372 {
             serde_json::Value::Null
         } else {
@@ -254,14 +264,19 @@ async fn row_limit_returns_a_counted_prefix_across_pages() {
     else {
         panic!("no replay")
     };
-    // 4,103 items, with one header sharing the 4,096-row budget.
+    // 4,103 items. The separate header does not consume an item slot.
     assert!(
-        matches!(replay,ReplayCompleteness::Incomplete{skipped_updates} if skipped_updates.get()==8)
+        matches!(replay,ReplayCompleteness::Incomplete{skipped_updates} if skipped_updates.get()==7)
     );
     let Some(LifecycleFact::Replay { history, .. }) = rig.observations.recv().await else {
         panic!("no history")
     };
-    assert_eq!(history.len(), 2 * 4095);
+    assert_eq!(history.len(), 2 * 4096);
+    for (event, id) in [(history.get(1), "item-7"), (history.last(), "item-4102")] {
+        assert!(
+            matches!(event, Some(SessionObservation::Item(session_event_model::TypedItemFact::Completed {correlation})) if correlation.source_key == session_event_model::SourceItemKey::AgentNamed(id.into()))
+        );
+    }
     rig.finish().await
 }
 
@@ -289,4 +304,172 @@ async fn a_missing_repair_snapshot_fences_the_outstanding_wait() {
     ));
     rig.assert_fenced(wait);
     rig.finish().await
+}
+
+#[tokio::test]
+async fn decision_handed_over_during_repair_waits_for_a_late_matching_request() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    peer.send(command()).await;
+    let wait = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    drop(peer);
+    rig.advance_reconnect().await;
+    // The replacement WebSocket cannot handshake until the scripted peer accepts it.
+    rig.approve(wait.clone());
+    let mut next = rig.accept().await;
+    next.resume().await;
+    next.history(vec![active()], vec![]).await;
+    next.fence().await;
+    rig.clock
+        .advance(std::time::Duration::from_secs(10))
+        .unwrap();
+    next.fence().await;
+    assert!(rig.ended.try_recv().is_err());
+    next.send(command()).await;
+    assert_eq!(
+        next.receive().await,
+        json!({"id":0,"result":{"decision":"accept"}})
+    );
+    next.send(command()).await;
+    next.fence().await;
+    assert!(rig.admitted.try_recv().is_err());
+    next.send(completion()).await;
+    assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, wait);
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn resolved_or_completed_while_held_never_asks_after_lease_installation() {
+    for completed in [false, true] {
+        let mut rig = Rig::new();
+        let opening = rig.open(true);
+        let mut peer = rig.accept().await;
+        peer.resume_with_request(command()).await;
+        peer.history(vec![active()], vec![]).await;
+        let OpeningFact::Restored { run, .. } = opening.await.unwrap() else {
+            panic!("restore failed")
+        };
+        rig.activate(&mut peer, ActivationSetup::Restored(run))
+            .await;
+        assert!(matches!(
+            rig.observations.recv().await,
+            Some(LifecycleFact::ObservedActivity {
+                activity: ObservedRunActivity::Running,
+                ..
+            })
+        ));
+        peer.fence().await;
+        peer.send(if completed {
+            completion()
+        } else {
+            json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":0}})
+        })
+        .await;
+        peer.fence().await;
+        if !completed {
+            rig.observe_turn();
+        }
+        rig.clock
+            .advance(std::time::Duration::from_secs(5))
+            .unwrap();
+        peer.fence().await;
+        assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn child_death_during_backoff_reaches_the_owner_and_ends_the_wait() {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    peer.send(command()).await;
+    let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    drop(peer);
+    rig.lose_child_during_backoff().await;
+    assert_eq!(
+        rig.ended.try_recv().unwrap().into_parts(),
+        (original, MacWaitCause::AgentConnectionLost)
+    );
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Unknown,
+            ..
+        })
+    ));
+    assert!(rig.observations.try_recv().is_err());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn held_requests_are_bounded_and_resolutions_free_capacity() {
+    let mut rig = Rig::new();
+    let opening = rig.open(true);
+    let mut peer = rig.accept().await;
+    peer.resume().await;
+    peer.history(vec![active()], vec![]).await;
+    let OpeningFact::Restored { run, .. } = opening.await.unwrap() else {
+        panic!("restore failed")
+    };
+    rig.activate(&mut peer, ActivationSetup::Restored(run))
+        .await;
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::ObservedActivity {
+            activity: ObservedRunActivity::Running,
+            ..
+        })
+    ));
+    let mut request = command();
+    for id in 0..=512 {
+        request["id"] = json!(id);
+        peer.send(request.clone()).await;
+    }
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":512,"result":{"decision":"decline"}})
+    );
+    assert!(rig.admitted.try_recv().is_err());
+    for id in 0..512 {
+        peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":id}})).await;
+    }
+    request["id"] = json!(513);
+    peer.send(request).await;
+    peer.fence().await;
+    rig.observe_turn();
+    let only = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    rig.approve(only.clone());
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":513,"result":{"decision":"accept"}})
+    );
+    peer.send(completion()).await;
+    peer.fence().await;
+    assert_eq!(rig.ended.try_recv().unwrap().into_parts().0, only);
+    assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn cancelled_creation_drops_the_claim_before_activation_without_settling_it() {
+    let mut rig = Rig::new();
+    let opening = rig.open(false);
+    let mut peer = rig.accept().await;
+    peer.read("thread/start").await;
+    assert_eq!(rig.claim_counts(), (0, 0));
+    rig.binding.retire(generation());
+    assert!(opening.await.is_err());
+    assert_eq!(rig.claim_counts(), (0, 1));
+    rig.finish().await;
 }

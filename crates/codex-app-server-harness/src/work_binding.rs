@@ -113,7 +113,9 @@ impl<P: HarnessRequestPayloads> ApprovalLeaseBinding<P::Context> for Binding<P> 
         let active = state.active.as_ref().filter(|a| a.run == turn.run).ok_or(
             ObservedTurnApprovalLeaseRefusal(ApprovalLeaseRefusalReason::ContextUnavailable),
         )?;
-        *lock(&active.observed_lease.0) = Some(turn);
+        active
+            .observed_lease
+            .install(turn, self.inputs.clock.monotonic_now());
         Ok(lease)
     }
 }

@@ -7,6 +7,7 @@ mod simulated;
 mod wire_fixture;
 mod wire_history;
 mod wire_limits;
+mod wire_paging;
 mod wire_recovery;
 use codex_app_server_harness::session_machines::{CodexReconnectMachine, LinkEvent, LinkState};
 use state_machine_core::StateMachine;

@@ -183,6 +183,15 @@ async fn publish_opening(
                 },
                 RestoreVia::Load => {
                     let mut history = Vec::new();
+                    // Load publishes the gap with replay. Resume and socket repair
+                    // publish it through the live reader instead.
+                    if let Some(turn) = held.history.truncated_active_turn.take() {
+                        history.extend(
+                            item_projection::truncated_turn_notice(&turn)
+                                .into_iter()
+                                .map(SessionObservation::Item),
+                        );
+                    }
                     for row in &held.history.items {
                         let done = held.history.is_complete(row);
                         let facts = item_projection::project(&row["item"], done);

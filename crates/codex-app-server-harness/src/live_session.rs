@@ -3,9 +3,14 @@ use super::{
     Arc, CodexScope, Failure, HarnessRequestPayloads, HeldThread, History, OwnerApprovalBindings,
     ProviderAuthStatus, SessionLifecyclePort, Value, Work, item_projection, json, mpsc,
 };
+use crate::reply_slots::AwaitingLease;
 use crate::session_machines::{LinkEvent, LinkState, TurnEvent, TurnState};
+use futures_util::FutureExt;
 use router_clock::ClockInstant;
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 use switchboard_harness_contracts::{
     HarnessOwnerEvents, LifecycleFact, ObservedRunActivity, RequestPolicy, SessionObservation,
     StreamTurn, TransportRun,
@@ -19,7 +24,8 @@ const REQUEST_REOFFER_GRACE: Duration = Duration::from_secs(2);
 pub(crate) struct Reader<P: HarnessRequestPayloads> {
     pub(crate) answers: Arc<tokio::sync::Notify>,
     pub(crate) observed_lease: super::ObservedLease,
-    reoffer_deadline: Option<ClockInstant>,
+    pub(crate) awaiting_lease: VecDeque<AwaitingLease>,
+    pub(crate) running_reported_at: Option<ClockInstant>,
     initialized: bool,
     pub(crate) items: item_projection::ItemStream,
     pub(crate) prompt: Option<crate::turn_work::PendingPrompt>,
@@ -47,7 +53,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         Self {
             answers: Arc::default(),
             observed_lease,
-            reoffer_deadline: None,
+            awaiting_lease: VecDeque::new(),
+            running_reported_at: None,
             initialized: false,
             items: item_projection::ItemStream::default(),
             prompt: None,
@@ -79,7 +86,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         )
         .await;
     }
-    pub fn end_requests(&self, gone: bool) {
+    pub fn end_requests(&mut self, gone: bool) {
+        self.awaiting_lease.clear();
         if let Some(scope) = self.approvals.approval_custody() {
             scope.run_ended(self.run, gone)
         }
@@ -88,6 +96,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         if let Some(scope) = self.approvals.approval_custody() {
             scope.begin_repair(self.run)
         }
+        // No question was published for these socket-local callbacks. Only a
+        // repeated frame may be answered on the replacement socket.
+        self.awaiting_lease.clear();
         self.link.advance(LinkEvent::Cut);
         let inputs = self.held.connection.inputs.clone();
         let clock = inputs.clock.clone();
@@ -104,6 +115,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             self.link.advance(LinkEvent::Alive);
             let attempt = async {
                 clock.sleep_for(delay).await;
+                if !self.held.connection.server.liveness.is_alive() {
+                    return Err(Failure::Lost);
+                }
                 let mut next = self
                     .held
                     .connection
@@ -119,7 +133,12 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 self.held.connection = next;
                 Ok(history)
             };
-            match router_clock::timeout_at(clock.as_ref(), deadline, attempt).await {
+            let result = router_clock::timeout_at(clock.as_ref(), deadline, attempt).await;
+            if !self.held.connection.server.liveness.is_alive() {
+                self.link.advance(LinkEvent::Gone);
+                return Err(Failure::Lost);
+            }
+            match result {
                 Ok(Ok(history)) => {
                     self.link.advance(LinkEvent::Loaded);
                     return Ok(history);
@@ -169,20 +188,25 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             .await
             .map_err(|_| Failure::Lost)
     }
-    fn expire_missing_requests(&mut self, at: ClockInstant) {
-        if let Some(deadline) = self.reoffer_deadline
-            && at >= deadline
-        {
-            self.reoffer_deadline = None;
-            if let Some(scope) = self.approvals.approval_custody() {
-                scope.reconcile(self.run);
-            }
+    async fn receive_frame(
+        &mut self,
+        frame: Result<(ClockInstant, Value), Failure>,
+        owner: &dyn HarnessOwnerEvents<ProviderAuthStatus>,
+    ) -> Result<(), Failure> {
+        let (received_at, value) = frame?;
+        if value.get("method").and_then(Value::as_str) == Some("account/updated") {
+            let _admission = owner.report_connection_auth(auth_status(
+                value.pointer("/params/authMode").unwrap_or(&Value::Null),
+            ));
+            return Ok(());
         }
+        if value.get("id").is_some() && value.get("method").is_some() {
+            return self.server_request(value, received_at).await;
+        }
+        self.observe(value).await
     }
+
     async fn observe(&mut self, frame: Value) -> Result<(), Failure> {
-        if frame.get("id").is_some() && frame.get("method").is_some() {
-            return self.server_request(frame).await;
-        }
         let params = frame.get("params").unwrap_or(&Value::Null);
         if params["threadId"] != self.held.session.0 {
             return Ok(());
@@ -201,7 +225,9 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 self.materialized = true;
                 if self.turn.advance(TurnEvent::Other) {
                     self.native = Some(id.into());
-                    self.activity(ObservedRunActivity::Running).await?
+                    self.activity(ObservedRunActivity::Running).await?;
+                    self.running_reported_at =
+                        Some(self.held.connection.inputs.clock.monotonic_now());
                 }
             }
             Some("turn/completed") => {
@@ -214,8 +240,10 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                     if let Some(scope) = self.approvals.approval_custody() {
                         scope.turn_ended(self.run, id)
                     }
+                    self.awaiting_lease.clear();
                     let usage = self.items.finish_turn(id);
                     self.flush(Some(id), usage).await?;
+                    self.running_reported_at = None;
                     self.observed_lease.clear();
                     self.finished.clear();
                     self.finished.insert(id.into());
@@ -261,6 +289,10 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             return Err(Failure::Invalid);
         }
         self.finished.clone_from(&history.finished);
+        if let Some(turn) = &history.truncated_active_turn {
+            self.flush(Some(turn), item_projection::truncated_turn_notice(turn))
+                .await?;
+        }
         for row in &history.items {
             if self.initialized
                 && row["turnId"].as_str() != self.native.as_deref()
@@ -329,36 +361,58 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             return;
         }
         let clock = self.held.connection.inputs.clock.clone();
+        let changed = self.observed_lease.changed.clone();
+        let mut reoffer_deadline: Option<ClockInstant> = None;
+        let mut resumed = false;
         loop {
-            // Drain RPC-interleaved frames before dispatching new work.
-            let step = if let Some((received_at, frame)) = self.held.connection.pop_buffered() {
-                self.expire_missing_requests(received_at);
-                self.observe(frame).await
+            let step = if let Some(frame) = self.held.connection.pop_buffered() {
+                self.receive_frame(Ok(frame), owner.as_ref()).await
             } else {
-                self.expire_missing_requests(clock.monotonic_now());
-                let deadline = self.reoffer_deadline;
-                tokio::select! {
-                    () = async {
-                        if let Some(at) = deadline {
-                            clock.sleep_until(at).await;
+                // The grace period starts on returning to socket reads, after
+                // snapshot reconciliation and all RPC-interleaved frames.
+                if resumed {
+                    reoffer_deadline = self
+                        .native
+                        .as_ref()
+                        .map(|_| clock.monotonic_now().after(REQUEST_REOFFER_GRACE));
+                    resumed = false;
+                }
+                let lease_deadline = self.awaiting_lease.front().map(|held| held.deadline);
+                let deadline = reoffer_deadline.into_iter().chain(lease_deadline).min();
+                let due = deadline.is_some_and(|at| clock.monotonic_now() >= at);
+                let leased = lease_deadline.is_some() && self.observed_lease.current().is_some();
+                if due || leased {
+                    // A blocked event receiver can leave a repeat or a resolution
+                    // ready on the socket. Only an idle read proves absence.
+                    if let Some(frame) =
+                        tokio::task::unconstrained(self.held.connection.read()).now_or_never()
+                    {
+                        self.receive_frame(frame, owner.as_ref()).await
+                    } else {
+                        if reoffer_deadline.is_some_and(|at| clock.monotonic_now() >= at) {
+                            reoffer_deadline = None;
+                            if let Some(scope) = self.approvals.approval_custody() {
+                                scope.withdraw_unrepeated_open_requests(self.run);
+                            }
                         }
-                    }, if deadline.is_some() => continue,
-                    frame = self.held.connection.read() => match frame {
-                        Ok(value) if value.get("method").unwrap_or(&Value::Null)=="account/updated" => {
-                           let _admission=owner.report_connection_auth(auth_status(value.pointer("/params/authMode").unwrap_or(&Value::Null)));
-                           Ok(())
+                        if leased || lease_deadline.is_some_and(|at| clock.monotonic_now() >= at) {
+                            self.service_held_request().await
+                        } else {
+                            continue;
                         }
-                        Ok(value) => {
-                            // The timer and a new request can become ready in the same poll.
-                            self.expire_missing_requests(clock.monotonic_now());
-                            self.observe(value).await
-                        },
-                        Err(error) => Err(error),
-                    },
-                    () = self.answers.notified() => self.send_decisions().await,
-                    work = receiver.recv() => match work {
-                        Some(frame) => self.dispatch(frame).await,
-                        None => return,
+                    }
+                } else {
+                    tokio::select! {
+                        () = async {
+                            if let Some(at) = deadline { clock.sleep_until(at).await; }
+                        }, if deadline.is_some() => continue,
+                        () = changed.notified(), if lease_deadline.is_some() => continue,
+                        frame = self.held.connection.read() => self.receive_frame(frame,owner.as_ref()).await,
+                        () = self.answers.notified() => self.send_decisions().await,
+                        work = receiver.recv() => match work {
+                            Some(work) => self.dispatch(work).await,
+                            None => return,
+                        }
                     }
                 }
             };
@@ -366,10 +420,7 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                 match self.repair().await {
                     Ok(history) => {
                         if self.reconcile(history).await.is_ok() {
-                            self.reoffer_deadline = self
-                                .native
-                                .as_ref()
-                                .map(|_| clock.monotonic_now().after(REQUEST_REOFFER_GRACE));
+                            resumed = true;
                             continue;
                         }
                     }

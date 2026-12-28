@@ -193,6 +193,17 @@ fn facts(key: &str, family: ItemFamily, body: DraftItemBody, done: bool) -> Vec<
     }
     facts
 }
+pub(crate) fn truncated_turn_notice(turn: &str) -> Vec<TypedItemFact> {
+    facts(
+        &format!("{turn}/history-gap"),
+        ItemFamily::SessionNote,
+        DraftItemBody::Session(SessionBody::Notice {
+            text: "Older parts of this turn are not shown.".into(),
+        }),
+        true,
+    )
+}
+
 pub(crate) fn project(item: &Value, done: bool) -> Vec<TypedItemFact> {
     let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
         return vec![];

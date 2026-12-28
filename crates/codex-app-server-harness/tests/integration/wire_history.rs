@@ -1,11 +1,17 @@
 //! Model one live turn using input receipts and server-side observations, independently
 //! of the run ledger, the state tables and the implementation's deduplication keys.
-use super::{fixture::receipt, wire_fixture::*};
+use super::{
+    fixture::receipt,
+    wire_fixture::*,
+    wire_paging::{Cap, recover_newest_turn},
+};
 use hegel::generators as gs;
 use serde_json::json;
+use std::time::Duration;
 use switchboard_harness_contracts::{
-    AuthorizationTarget, CancelDrainStart, CancelDrainWait, DispatchResult, ReplyAdmission,
-    StopReason, WireOutcome, WorkReply,
+    ActivationSetup, AuthorizationTarget, CancelDrainStart, CancelDrainWait, DispatchResult,
+    LifecycleFact, ObservedRunActivity, OpeningFact, ReplyAdmission, StopReason, WireOutcome,
+    WorkReply,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -14,7 +20,8 @@ enum Action {
     Reconnect,
     Resolve,
     Answer,
-    Steer,
+    SteerAccepted,
+    SteerRefused,
     Stop,
 }
 #[derive(Default)]
@@ -24,6 +31,7 @@ struct Model {
     resolved: usize,
     answered: usize,
     refused: usize,
+    accepted: usize,
     stopped: bool,
 }
 impl Model {
@@ -35,7 +43,8 @@ impl Model {
             }
             Action::Resolve if self.outstanding.take().is_some() => self.resolved += 1,
             Action::Answer if self.outstanding.take().is_some() => self.answered += 1,
-            Action::Steer => self.refused += 1,
+            Action::SteerRefused => self.refused += 1,
+            Action::SteerAccepted => self.accepted += 1,
             Action::Stop => {
                 self.stopped = true;
                 if self.outstanding.take().is_some() {
@@ -55,6 +64,22 @@ fn drawn_wire_history() {
         .settings(hegel::Settings::new().test_cases(300))
         .run();
     eprintln!("Wire required {required:?}, drawn actions {varied:?}");
+    assert!(
+        required.long_threads > 0
+            && required.slow_receivers > 0
+            && required.late_decisions > 0
+            && required.late_leases > 0
+    );
+    assert!(
+        varied.histories > 0
+            && varied.requests > 0
+            && varied.answers > 0
+            && varied.closed_without_answer > 0
+            && varied.refused_steers > 0
+            && varied.accepted_steers > 0
+            && varied.reconnects > 0
+            && varied.stops > 0
+    );
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +89,7 @@ struct ActionCounts {
     answers: usize,
     closed_without_answer: usize,
     refused_steers: usize,
+    accepted_steers: usize,
     reconnects: usize,
     stops: usize,
 }
@@ -71,12 +97,13 @@ struct ActionCounts {
 fn run_history(case: &hegel::TestCase, required: &mut Coverage, varied: &mut ActionCounts) {
     let count = case.draw(gs::integers::<u8>().min_value(2).max_value(12));
     let actions = (0..count)
-        .map(|_| match case.draw(gs::integers::<u8>().max_value(5)) {
+        .map(|_| match case.draw(gs::integers::<u8>().max_value(6)) {
             0 => Action::Request,
             1 => Action::Reconnect,
             2 => Action::Resolve,
             3 => Action::Answer,
-            4 => Action::Steer,
+            4 => Action::SteerRefused,
+            5 => Action::SteerAccepted,
             _ => Action::Stop,
         })
         .collect::<Vec<_>>();
@@ -100,7 +127,7 @@ async fn drive(actions: Vec<Action>, counts: &mut ActionCounts) {
     peer.answer("turn/start", json!({"turn":active()})).await;
     let mut expected = Model::default();
     let mut wait = None;
-    let mut observed = (0, 0, 0, 0);
+    let mut observed = (0, 0, 0, 0, 0);
     let mut ask = command();
     for (index, action) in actions.into_iter().enumerate() {
         expected.step(action);
@@ -144,20 +171,25 @@ async fn drive(actions: Vec<Action>, counts: &mut ActionCounts) {
                     observed.2 += 1;
                 }
             }
-            Action::Steer => {
+            Action::SteerRefused | Action::SteerAccepted => {
                 let outcome = rig.offer(sequence, true);
                 let request = peer.read("turn/steer").await;
                 assert_eq!(request["params"]["expectedTurnId"], native());
-                peer.send(json!({"id":request["id"],"error":{"code":-32600,"message":"refusal"}}))
+                let expected_reply = if matches!(action, Action::SteerAccepted) {
+                    peer.send(json!({"id":request["id"],"result":{"turnId":native()}}))
+                        .await;
+                    observed.4 += 1;
+                    WireOutcome::Confirmed(())
+                } else {
+                    peer.send(
+                        json!({"id":request["id"],"error":{"code":-32600,"message":"refusal"}}),
+                    )
                     .await;
-                assert!(matches!(
-                    outcome.await.unwrap(),
-                    WorkReply::Dispatch(DispatchResult::SteerFinished {
-                        outcome: WireOutcome::Refused,
-                        ..
-                    })
-                ));
-                observed.3 += 1;
+                    observed.3 += 1;
+                    WireOutcome::Refused
+                };
+                assert!(matches!(outcome.await.unwrap(), WorkReply::Dispatch(
+                    DispatchResult::SteerFinished { outcome, .. }) if outcome == expected_reply));
             }
             Action::Stop => {
                 let cancel = auth(sequence, AuthorizationTarget::ExistingTurn { turn: turn() });
@@ -198,7 +230,8 @@ async fn drive(actions: Vec<Action>, counts: &mut ActionCounts) {
                 expected.asks,
                 expected.resolved,
                 expected.answered,
-                expected.refused
+                expected.refused,
+                expected.accepted
             )
         );
         assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
@@ -239,6 +272,7 @@ async fn drive(actions: Vec<Action>, counts: &mut ActionCounts) {
     counts.answers += observed.2;
     counts.closed_without_answer += observed.1;
     counts.refused_steers += observed.3;
+    counts.accepted_steers += observed.4;
     counts.stops += usize::from(expected.stopped);
 }
 
@@ -259,12 +293,16 @@ struct Coverage {
     steers: u32,
     restart: u32,
     loaded: u32,
+    slow_receivers: u32,
+    late_decisions: u32,
+    late_leases: u32,
+    long_threads: u32,
 }
 impl Coverage {
     fn record(self, totals: &mut Self) {
-        assert_eq!(self.requests, 5);
+        assert_eq!(self.requests, 7);
         assert_eq!(self.requests, self.closed);
-        assert_eq!(self.decisions, 2);
+        assert_eq!(self.decisions, 3);
         assert_eq!(
             (self.open_cuts, self.decided_cuts, self.lost_writes),
             (1, 1, 1)
@@ -287,6 +325,10 @@ impl Coverage {
         totals.steers += self.steers;
         totals.restart += self.restart;
         totals.loaded += self.loaded;
+        totals.slow_receivers += self.slow_receivers;
+        totals.late_decisions += self.late_decisions;
+        totals.late_leases += self.late_leases;
+        totals.long_threads += self.long_threads;
     }
 }
 async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
@@ -325,8 +367,14 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     next.cut_during_reply().await;
     reach.lost_writes += 1;
     let mut next = rig.reconnect().await;
-    next.send(request.clone()).await;
     next.history(vec![active()], vec![]).await;
+    next.fence().await;
+    rig.clock
+        .advance(Duration::from_millis(2001 + u64::from(salt)))
+        .unwrap();
+    next.fence().await;
+    assert!(rig.ended.try_recv().is_err());
+    next.send(request.clone()).await;
     assert_eq!(
         next.receive().await,
         json!({"id":request["id"],"result":{"decision":"accept"}})
@@ -334,7 +382,14 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     reach.decided_cuts += 1;
     next.fence().await;
     assert!(rig.admitted.try_recv().is_err());
-    // A peer resolved it offline. There is no historical resolution notification.
+    reach.late_decisions += 1;
+    next.send(json!({"method":"serverRequest/resolved","params":{"threadId":thread(),"requestId":request["id"]}})).await;
+    assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, first);
+    reach.closed += 1;
+    next.send(command()).await;
+    let unanswered = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    reach.requests += 1;
+    // A peer resolved this unanswered request offline. No historical notification.
     drop(next);
     let mut next = rig.reconnect().await;
     next.history(vec![active()], vec![]).await;
@@ -343,7 +398,7 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     rig.clock
         .advance(std::time::Duration::from_secs(2))
         .unwrap();
-    assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, first);
+    assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, unanswered);
     reach.closed += 1;
     reach.offline_resolution += 1;
     next.send(command()).await;
@@ -440,9 +495,29 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
     assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, old);
     reach.closed += 1;
     rig.binding.retire(generation());
-    let mut peer = rig.load_running().await;
+    let opened = rig.open(true);
+    let mut peer = rig.accept().await;
+    peer.resume_with_request(command()).await;
+    peer.history(vec![active()], vec![]).await;
+    let OpeningFact::Restored { run, .. } = opened.await.unwrap() else {
+        panic!("no restore")
+    };
+    rig.activate(&mut peer, ActivationSetup::Restored(run))
+        .await;
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::ObservedActivity {
+            activity: ObservedRunActivity::Running,
+            ..
+        })
+    ));
     reach.loaded += 1;
-    peer.send(command()).await;
+    peer.fence().await;
+    assert!(rig.admitted.try_recv().is_err());
+    rig.clock
+        .advance(Duration::from_millis(4999 - u64::from(salt)))
+        .unwrap();
+    rig.observe_turn();
     let fresh = rig.admitted.recv().await.unwrap().waiting_request().clone();
     assert_ne!(old, fresh);
     reach.requests += 1;
@@ -453,11 +528,68 @@ async fn exercise_critical_edges(repeats: u8, salt: u8) -> Coverage {
         peer.receive().await,
         json!({"id":0,"result":{"decision":"accept"}})
     );
+    peer.send(command()).await;
+    peer.fence().await;
+    assert!(rig.admitted.try_recv().is_err());
+    reach.late_leases += 1;
     peer.send(completion()).await;
     assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, fresh);
     reach.closed += 1;
     peer.fence().await;
     assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
     rig.finish().await;
+    slow_receiver_preserves_ready_repeat(salt).await;
+    reach.requests += 1;
+    reach.decisions += 1;
+    reach.closed += 1;
+    reach.slow_receivers += 1;
+    recover_newest_turn(Cap::Pages, salt).await;
+    reach.long_threads += 1;
     reach
+}
+
+async fn slow_receiver_preserves_ready_repeat(salt: u8) {
+    let mut rig = Rig::new();
+    let mut peer = rig.create().await;
+    let primary = rig.offer(1, false);
+    peer.answer("turn/start", json!({"turn":active()})).await;
+    peer.send(command()).await;
+    let original = rig.admitted.recv().await.unwrap().waiting_request().clone();
+    drop(peer);
+    let mut next = rig.reconnect().await;
+    next.history(vec![active()], vec![]).await;
+    next.fence().await;
+    let release = rig.hold_next_event();
+    next.send(json!({"method":"item/completed","params":{"threadId":thread(),"turnId":native(),"item":{"type":"agentMessage","id":"slow","text":"buffered"}}})).await;
+    assert!(matches!(
+        rig.observations.recv().await,
+        Some(LifecycleFact::StreamFlush { .. })
+    ));
+    // Both frames fit the pipe. The repeat is behind a ready notification.
+    next.send(json!({"method":"thread/status/changed","params":{"threadId":thread()}}))
+        .await;
+    next.send(command()).await;
+    rig.clock
+        .advance(Duration::from_millis(2001 + u64::from(salt)))
+        .unwrap();
+    release.send(()).unwrap();
+    next.fence().await;
+    assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
+    rig.approve(original.clone());
+    assert_eq!(
+        next.receive().await,
+        json!({"id":0,"result":{"decision":"accept"}})
+    );
+    next.send(completion()).await;
+    assert_eq!(rig.ended.recv().await.unwrap().into_parts().0, original);
+    assert!(matches!(
+        primary.await.unwrap(),
+        WorkReply::Dispatch(DispatchResult::PromptFinished {
+            outcome: WireOutcome::Confirmed(_),
+            ..
+        })
+    ));
+    next.fence().await;
+    assert!(rig.admitted.try_recv().is_err() && rig.ended.try_recv().is_err());
+    rig.finish().await;
 }

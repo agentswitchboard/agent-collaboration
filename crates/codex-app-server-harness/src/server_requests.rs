@@ -2,7 +2,7 @@
 use super::{CancellationToken, Failure, HarnessRequestPayloads, Value, json};
 use crate::{
     live_session::Reader,
-    reply_slots::{Admission, NativeRequest, RequestKey},
+    reply_slots::{Admission, AwaitingLease, NativeRequest, REQUEST_LIMIT, RequestKey},
     session_machines::TurnState,
 };
 use switchboard_approval_ports::ApprovalToolCallId;
@@ -12,6 +12,10 @@ use vendor_protocol::codex::{
     McpServerElicitationRequestParams as Elicitation,
     PermissionsRequestApprovalParams as Permissions, ToolRequestUserInputParams as Input,
 };
+
+// On resume the server can repeat a callback before Running reaches the owner.
+// Give the owner five seconds to bind the observed turn without blocking reads.
+const OBSERVED_LEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn method_of(method: &str, params: &Value) -> Option<&'static str> {
     let wire = params.to_string();
@@ -52,12 +56,18 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             id: id.clone(),
         }
     }
-    pub(crate) fn resolved(&self, id: &Value) {
+    pub(crate) fn resolved(&mut self, id: &Value) {
+        self.awaiting_lease
+            .retain(|held| &held.request.key.id != id);
         if let Some(scope) = self.approvals.approval_custody() {
             scope.resolved(&self.key(id))
         }
     }
-    pub(crate) async fn server_request(&mut self, frame: Value) -> Result<(), Failure> {
+    pub(crate) async fn server_request(
+        &mut self,
+        frame: Value,
+        received_at: router_clock::ClockInstant,
+    ) -> Result<(), Failure> {
         let id = frame.get("id").ok_or(Failure::Invalid)?;
         if !(id.is_string() || id.is_i64()) {
             return Err(Failure::Invalid);
@@ -87,6 +97,54 @@ impl<P: HarnessRequestPayloads> Reader<P> {
         if scope.as_ref().is_some_and(|s| s.reoffer(&request)) {
             return Ok(());
         }
+        if let Some(index) = self
+            .awaiting_lease
+            .iter()
+            .position(|held| held.request.key == request.key)
+        {
+            if self
+                .awaiting_lease
+                .get(index)
+                .is_some_and(|held| held.request.method == method && held.request.params == *params)
+            {
+                return Ok(());
+            }
+            self.awaiting_lease.remove(index);
+        }
+        let capacity = scope.as_ref().and_then(super::CodexScope::reserve_request);
+        // A callback buffered during resume cannot use up the owner's lease
+        // window before the owner has even received Running.
+        let start = self
+            .running_reported_at
+            .map_or(received_at, |at| at.max(received_at));
+        self.route_request(
+            AwaitingLease {
+                request,
+                capacity,
+                deadline: start.after(OBSERVED_LEASE_WAIT),
+            },
+            true,
+        )
+        .await
+    }
+
+    pub(crate) async fn service_held_request(&mut self) -> Result<(), Failure> {
+        if let Some(held) = self.awaiting_lease.pop_front() {
+            self.route_request(held, false).await?;
+        }
+        Ok(())
+    }
+
+    async fn route_request(&mut self, held: AwaitingLease, can_wait: bool) -> Result<(), Failure> {
+        let AwaitingLease {
+            request,
+            capacity,
+            deadline,
+        } = held;
+        let method = request.method;
+        let id = request.key.id.clone();
+        let params = &request.params;
+        let scope = self.approvals.approval_custody();
         let current = params["turnId"]
             .as_str()
             .is_some_and(|id| Some(id) == self.native.as_deref());
@@ -101,11 +159,28 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                                 TurnState::RouterTurn => {
                                     self.prompt.as_ref().is_some_and(|p| p.turn == exact.turn)
                                 }
-                                TurnState::PairedClientTurn => self.observed_lease.matches(exact),
+                                TurnState::PairedClientTurn => self
+                                    .observed_lease
+                                    .current()
+                                    .is_some_and(|(turn, at)| turn == exact && at < deadline),
                                 TurnState::Idle => false,
                             }
                     })
             });
+        if current
+            && self.turn == TurnState::PairedClientTurn
+            && context.is_none()
+            && can_wait
+            && self.awaiting_lease.len() < REQUEST_LIMIT
+            && (scope.is_none() || capacity.is_some())
+        {
+            self.awaiting_lease.push_back(AwaitingLease {
+                request,
+                capacity,
+                deadline,
+            });
+            return Ok(());
+        }
         let withdrawn = CancellationToken::new();
         let item = params["itemId"].as_str();
         let changes = item
@@ -118,7 +193,8 @@ impl<P: HarnessRequestPayloads> Reader<P> {
             })
             .unwrap_or_default();
 
-        if let (Some(context), Some(scope)) = (&context, scope.as_ref())
+        let tool = item.and_then(ApprovalToolCallId::from_agent);
+        if let (Some(context), Some(scope), Some(capacity)) = (&context, scope.as_ref(), capacity)
             && let Some(turn) = context.exact_turn()
             && let Ok(table) = crate::permission_translation::translate(method, params, &changes)
             && let Ok(nonce) = (self.held.connection.inputs.next_id)().to_string().parse()
@@ -134,11 +210,12 @@ impl<P: HarnessRequestPayloads> Reader<P> {
                         turn,
                         nonce,
                         table,
-                        tool: item.and_then(ApprovalToolCallId::from_agent),
+                        tool,
                         guard,
                         withdrawn,
                         wake: self.answers.clone(),
                     },
+                    capacity,
                 )
                 .is_some()
         {
