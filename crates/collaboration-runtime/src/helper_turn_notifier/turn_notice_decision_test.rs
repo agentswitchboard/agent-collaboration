@@ -18,17 +18,21 @@ fn session(machine_tail: u16, id: &str) -> SessionRef {
     }
 }
 
-fn observe_target(id: &str) -> collaboration_protocol::SessionRef {
+fn observe_target_on(endpoint_id: &str, id: &str) -> collaboration_protocol::SessionRef {
     collaboration_protocol::SessionRef {
         endpoint: collaboration_protocol::EndpointRef {
             service_id: "019f0000-0000-7000-8000-000000000099"
                 .to_owned()
                 .try_into()
                 .unwrap(),
-            endpoint_id: "claude-local".to_owned().try_into().unwrap(),
+            endpoint_id: endpoint_id.to_owned().try_into().unwrap(),
         },
         session_id: id.to_owned().try_into().unwrap(),
     }
+}
+
+fn observe_target(id: &str) -> collaboration_protocol::SessionRef {
+    observe_target_on("claude-local", id)
 }
 
 fn input(id: &str) -> InputId {
@@ -100,6 +104,20 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
             "lost its turn: the Router could not see how it ended",
         ),
         (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::Unknown(StopReason::PROVIDER_IDLE.to_owned()),
+                local_cause: None,
+            },
+            "finished its turn",
+        ),
+        (
+            HelperTurnOutcome::Ended {
+                stop_reason: StopReason::Unknown("custom_provider_code".to_owned()),
+                local_cause: None,
+            },
+            "ended its turn, for a reason the Router does not know: \"custom_provider_code\"",
+        ),
+        (
             HelperTurnOutcome::ApprovalUnavailable,
             "ended its turn: it needed an answer or an approval that nobody could give",
         ),
@@ -109,22 +127,76 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
         ),
     ];
 
-    let target = observe_target("helper-1");
-    let target_json = serde_json::to_string(&target).unwrap();
-    for (outcome, expected_phrase) in cases {
-        assert_eq!(outcome_phrase(&outcome), expected_phrase);
-        let with_title =
-            format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &target, &outcome)
+    // 1. Provider helpers (Claude, Cursor, Antigravity): every non-RouterStopped end names
+    //    `events_observe, target <Serde JSON>`; RouterStopped never names the tool and always
+    //    includes `(session <id>)`.
+    for endpoint_id in ["claude-local", "cursor-local", "antigravity-local"] {
+        let target = observe_target_on(endpoint_id, "helper-1");
+        let target_json = serde_json::to_string(&target).unwrap();
+        for (outcome, expected_phrase) in &cases {
+            assert_eq!(outcome_phrase(outcome), *expected_phrase);
+            let with_title =
+                format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &target, outcome)
+                    .unwrap();
+            let expected = if matches!(outcome, HelperTurnOutcome::RouterStopped) {
+                format!(
+                    "Router notice: your helper \"Code Reviewer\" (session helper-1) {expected_phrase}. To go on, load it if it is not loaded, and send it the next prompt."
+                )
+            } else {
+                format!(
+                    "Router notice: your helper \"Code Reviewer\" {expected_phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+                )
+            };
+            assert_eq!(with_title, expected, "endpoint={endpoint_id}");
+            assert!(!with_title.contains('\n'));
+            if matches!(outcome, HelperTurnOutcome::RouterStopped) {
+                assert!(!with_title.contains("events_observe"));
+            }
+        }
+        let stopped_no_title =
+            format_helper_turn_notice(None, "helper-1", &target, &HelperTurnOutcome::RouterStopped)
                 .unwrap();
+        assert_eq!(
+            stopped_no_title,
+            "Router notice: your helper (session helper-1) was cut off because the Router stopped. To go on, load it if it is not loaded, and send it the next prompt."
+        );
+    }
+
+    // 2. Codex helpers (`codex-local`): never name `events_observe`, always include
+    //    `(session <id>)`, ask with the next prompt (loading first if not loaded) for ordinary
+    //    ends and load-then-prompt on Router stop.
+    let codex_target = observe_target_on("codex-local", "helper-1");
+    for (outcome, expected_phrase) in &cases {
+        let with_title =
+            format_helper_turn_notice(Some("Code Reviewer"), "helper-1", &codex_target, outcome)
+                .unwrap();
+        let expected_tail = if matches!(outcome, HelperTurnOutcome::RouterStopped) {
+            "To go on, load it if it is not loaded, and send it the next prompt."
+        } else {
+            "Ask it for its result with the next prompt; load it first if it is not loaded."
+        };
         assert_eq!(
             with_title,
             format!(
-                "Router notice: your helper \"Code Reviewer\" {expected_phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+                "Router notice: your helper \"Code Reviewer\" (session helper-1) {expected_phrase}. {expected_tail}"
             )
         );
+        assert!(!with_title.contains("events_observe"));
         assert!(!with_title.contains('\n'));
+
+        let without_title =
+            format_helper_turn_notice(None, "helper-1", &codex_target, outcome).unwrap();
+        assert_eq!(
+            without_title,
+            format!(
+                "Router notice: your helper (session helper-1) {expected_phrase}. {expected_tail}"
+            )
+        );
+        assert!(!without_title.contains("events_observe"));
     }
 
+    let target = observe_target("helper-1");
+    let target_json = serde_json::to_string(&target).unwrap();
     let without_title =
         format_helper_turn_notice(None, "helper-1", &target, &normal_end()).unwrap();
     assert_eq!(

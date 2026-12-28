@@ -5,10 +5,10 @@ use std::path::Path;
 use collaboration_central_conformance::session_link_scenarios::SESSION_WORKSPACE;
 use collaboration_contracts::ProviderConversationBackend as _;
 use collaboration_protocol::{
-    ConversationCreateRequest, ConversationOperationSettlement, ConversationOperationWaitOutput,
-    ConversationOperationWaitRequest, EndpointRef, OperationId, PositiveSeconds, ProviderIdentity,
-    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
-    SessionRef as HubSessionRef,
+    ConversationCreateRequest, ConversationLoadRequest, ConversationOperationSettlement,
+    ConversationOperationWaitOutput, ConversationOperationWaitRequest, EndpointRef, OperationId,
+    PositiveSeconds, ProviderIdentity, ProviderRequestedPolicy, ProviderRequestedSettings,
+    ProviderWorkingDirectory, RouterAccess, SessionRef as HubSessionRef,
 };
 use router_clock::{ClockInstant, ManualClock, RuntimeClock as _};
 use runtime_primitives::{Clock as _, SyncTime};
@@ -291,11 +291,49 @@ pub(super) fn prompts_sent_to_session(receipt_path: &Path, session_id: &str) -> 
         .collect()
 }
 
+pub(super) async fn load_session(stack: &V10Stack, target: &HubSessionRef, operation_id: &str) {
+    let supervisor = stack.supervisor();
+    supervisor
+        .load(ConversationLoadRequest {
+            operation_id: operation(operation_id),
+            target: target.clone(),
+            generation: None,
+            working_directory: ProviderWorkingDirectory::try_from(
+                stack.work_directory().display().to_string(),
+            )
+            .expect("working directory"),
+            requested_by: stack.owner(),
+            approver: stack.owner(),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WorkspaceWrite,
+            },
+        })
+        .await
+        .expect("load submitted");
+    let waited = supervisor
+        .wait(ConversationOperationWaitRequest {
+            operation_id: operation(operation_id),
+            timeout_seconds: PositiveSeconds::try_from(30).expect("seconds"),
+        })
+        .await
+        .expect("load wait answered");
+    assert!(
+        matches!(
+            waited.output,
+            ConversationOperationWaitOutput::Available {
+                settlement: ConversationOperationSettlement::Loaded { .. }
+            }
+        ),
+        "session load did not settle cleanly: {:?}",
+        waited.output
+    );
+}
+
 pub(super) fn cut_off_notice(helper: &HubSessionRef) -> String {
-    let target = serde_json::to_string(helper).expect("helper SessionRef serializes");
+    let helper_id = String::from(helper.session_id.clone());
     format!(
-        "Router notice: your helper was cut off because the Router stopped. \
-         Read what it said with events_observe, target {target}, or send it the next prompt."
+        "Router notice: your helper (session {helper_id}) was cut off because the Router stopped. \
+         To go on, load it if it is not loaded, and send it the next prompt."
     )
 }
 
@@ -307,15 +345,21 @@ pub(super) fn finished_notice(helper: &HubSessionRef) -> String {
     )
 }
 
-/// Extracts the real `Authorization: Bearer ...` header issued to the first created session
-/// (the parent) on its `router-session` MCP server from `behavior-agent`'s `session/new` receipt.
+/// Extracts the real `Authorization: Bearer ...` header issued to a session on its
+/// `router-session` MCP server from `behavior-agent`'s receipt (matching the first `session/new`
+/// on initial start, or `session/load` / `session/resume` for `session_id` after restart).
 pub(super) fn parent_session_authorization(receipt_path: &Path) -> String {
     let content = std::fs::read_to_string(receipt_path).expect("read live agent receipt");
     content
         .lines()
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|frame| frame.get("method").and_then(Value::as_str) == Some("session/new"))
+        .find(|frame| {
+            matches!(
+                frame.get("method").and_then(Value::as_str),
+                Some("session/new" | "session/load" | "session/resume")
+            )
+        })
         .and_then(|frame| {
             frame
                 .pointer("/params/mcpServers")

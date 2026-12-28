@@ -87,9 +87,9 @@ pub enum HelperParentResolution {
         observe_target: collaboration_protocol::SessionRef,
         parent: HelperParentLookup,
     },
-    /// The helper's parent is on another Mac (only its Central id is stored locally; cross-Mac
-    /// delivery requires Central lookup).
-    RemoteParentOnAnotherMac,
+    /// The helper's parent has a `parent_central_session_id` that is not known on this Mac
+    /// (for example a Lead on another Mac or a retired local credential).
+    ParentNotKnownOnThisMac,
     NotApplicable,
     Unreadable(String),
 }

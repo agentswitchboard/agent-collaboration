@@ -201,11 +201,14 @@ async fn scheduled_codex_run_reports_start_and_end_to_helper_turn_notifier() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].helper.session_id.as_str(), THREAD);
     assert_eq!(sent[0].parent.session_id.as_str(), "lead-session");
-    assert!(
-        sent[0].body.as_str().contains("finished its turn"),
-        "scheduled Codex run must notify parent with finished its turn: {}",
-        sent[0].body.as_str()
+    assert_eq!(
+        sent[0].body.as_str(),
+        format!(
+            "Router notice: your helper (session {THREAD}) finished its turn. \
+             Ask it for its result with the next prompt; load it first if it is not loaded."
+        )
     );
+    assert!(!sent[0].body.as_str().contains("events_observe"));
 }
 
 #[tokio::test]
@@ -262,11 +265,15 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
 
         let sent = ports.sent.lock().unwrap();
         assert_eq!(sent.len(), 1, "case={case}");
-        assert!(
-            sent[0].body.as_str().contains(expected_phrase),
-            "case={case}: expected '{expected_phrase}', got: {}",
-            sent[0].body.as_str()
+        assert_eq!(
+            sent[0].body.as_str(),
+            format!(
+                "Router notice: your helper (session {THREAD}) {expected_phrase}. \
+                 Ask it for its result with the next prompt; load it first if it is not loaded."
+            ),
+            "case={case}"
         );
+        assert!(!sent[0].body.as_str().contains("events_observe"));
     }
 
     // 3. Clean Router stop in the middle of a scheduled Codex run: stop_for_router_shutdown()
@@ -306,14 +313,14 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
 
         let sent = ports.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
-        assert!(
-            sent[0]
-                .body
-                .as_str()
-                .contains("was cut off because the Router stopped"),
-            "clean stop mid-scheduled-run must report Router stopped: {}",
-            sent[0].body.as_str()
+        assert_eq!(
+            sent[0].body.as_str(),
+            format!(
+                "Router notice: your helper (session {THREAD}) was cut off because the Router stopped. \
+                 To go on, load it if it is not loaded, and send it the next prompt."
+            )
         );
+        assert!(!sent[0].body.as_str().contains("events_observe"));
     }
 
     // 4. Clean Router stop in the middle of an interactive Codex prompt turn:
@@ -431,13 +438,13 @@ async fn scheduled_codex_run_reports_stopped_approval_unavailable_and_clean_rout
 
         let sent = ports.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
-        assert!(
-            sent[0]
-                .body
-                .as_str()
-                .contains("was cut off because the Router stopped"),
-            "clean stop mid-Codex-prompt must report Router stopped: {}",
-            sent[0].body.as_str()
+        assert_eq!(
+            sent[0].body.as_str(),
+            format!(
+                "Router notice: your helper (session {THREAD}) was cut off because the Router stopped. \
+                 To go on, load it if it is not loaded, and send it the next prompt."
+            )
         );
+        assert!(!sent[0].body.as_str().contains("events_observe"));
     }
 }

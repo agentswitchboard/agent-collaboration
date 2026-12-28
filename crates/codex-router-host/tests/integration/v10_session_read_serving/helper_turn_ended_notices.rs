@@ -21,10 +21,11 @@ use tokio_util::sync::CancellationToken;
 use super::live_session::{prompt, submit_prompt};
 use support::{
     DELIVERY_POLL_ATTEMPTS, call_served_observe_as_parent, cut_off_notice, finished_notice,
-    message_address, move_clock, parent_session_authorization, parse_notice_observe_call,
-    prompts_sent_to_session, read_direct_inbox_bodies, restart_and_inspect,
-    start_runtime_and_inspect, start_stack_with_parent_and_helper, step_mark_expecting_flush,
-    step_minute_marks, wait_for_direct_inbox_nonempty, wait_for_open_helper_turn,
+    load_session, message_address, move_clock, parent_session_authorization,
+    parse_notice_observe_call, prompts_sent_to_session, read_direct_inbox_bodies,
+    restart_and_inspect, start_runtime_and_inspect, start_stack_with_parent_and_helper,
+    step_mark_expecting_flush, step_minute_marks, wait_for_direct_inbox_nonempty,
+    wait_for_open_helper_turn,
 };
 
 /// Joined Host, injected clock (`DESIGN-2.md` §10):
@@ -252,6 +253,10 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
     let _ = step_minute_marks(&mut stack, 2).await;
 
     let expected_notice = cut_off_notice(&helper);
+    assert!(
+        !expected_notice.contains("events_observe"),
+        "cut-off notice after restart must not name events_observe: {expected_notice}"
+    );
     let inbox_after_first = wait_for_direct_inbox_nonempty(&stack, &parent).await;
     assert_eq!(
         inbox_after_first,
@@ -266,8 +271,62 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
     let inbox_after_second = read_direct_inbox_bodies(&stack, &parent).await;
     assert_eq!(
         inbox_after_second,
-        vec![expected_notice],
+        vec![expected_notice.clone()],
         "second start after clean stop must add no duplicate notice"
+    );
+
+    // Confirm Finding 1 live after restart: `events_observe` on the restarted helper before a new
+    // prompt returns no helper words (empty in-memory hub history), which is why the cut-off
+    // notice does not name it.
+    load_session(&stack, &parent, "019f0000-0000-7000-8000-00000000e304").await;
+    let parent_auth = parent_session_authorization(stack.live_agent_receipt());
+    let helper_target = serde_json::to_value(&helper).expect("helper target JSON");
+    let after_restart_observed =
+        call_served_observe_as_parent(&stack, "events_observe", helper_target, &parent_auth).await;
+    assert_eq!(
+        after_restart_observed["result"]["structuredContent"]["attached"], true,
+        "parent can attach to restarted helper: {after_restart_observed}"
+    );
+    assert!(
+        !after_restart_observed["result"]["structuredContent"]["events"]
+            .to_string()
+            .contains("before"),
+        "events_observe after restart must not have pre-restart helper words: \
+         {after_restart_observed}"
+    );
+
+    // Verify what the cut-off notice says ("To go on, load it if it is not loaded, and send it
+    // the next prompt."): loading the helper and sending the next prompt after restart works,
+    // completes a turn, and produces a live finished notice whose `events_observe` target now
+    // returns the helper's words.
+    load_session(&stack, &helper, "019f0000-0000-7000-8000-00000000e305").await;
+    prompt(
+        &stack,
+        &helper,
+        "019f0000-0000-7000-8000-00000000e306",
+        "continue after restart",
+    )
+    .await;
+    step_mark_expecting_flush(&mut stack).await;
+    let _ = step_minute_marks(&mut stack, 1).await;
+
+    let inbox_after_continue = read_direct_inbox_bodies(&stack, &parent).await;
+    let expected_finished = finished_notice(&helper);
+    assert_eq!(
+        inbox_after_continue,
+        vec![expected_finished, expected_notice],
+        "sending the next prompt after restart must finish and notify parent with events_observe"
+    );
+    let (tool_name, observe_target) = parse_notice_observe_call(&inbox_after_continue[0]);
+    assert_eq!(tool_name, "events_observe");
+    let observed_after_continue =
+        call_served_observe_as_parent(&stack, tool_name, observe_target, &parent_auth).await;
+    let events_serialized =
+        observed_after_continue["result"]["structuredContent"]["events"].to_string();
+    assert!(
+        events_serialized.contains("before") && events_serialized.contains("after"),
+        "events_observe on the post-restart finished turn must return the helper's words: \
+         {observed_after_continue}"
     );
 
     stack.stop().await;

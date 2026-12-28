@@ -296,8 +296,8 @@ impl HelperTurnNoticePorts for HostHelperTurnNoticePorts {
                     observe_target,
                     parent: HelperParentLookup::Session(parent),
                 },
-                Ok(LocalDelegateParentWithTarget::RemoteParentOnAnotherMac) => {
-                    HelperParentResolution::RemoteParentOnAnotherMac
+                Ok(LocalDelegateParentWithTarget::ParentNotKnownOnThisMac) => {
+                    HelperParentResolution::ParentNotKnownOnThisMac
                 }
                 Ok(LocalDelegateParentWithTarget::HumanOrNoneOrSelf) => {
                     HelperParentResolution::NotApplicable

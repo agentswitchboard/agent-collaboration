@@ -153,3 +153,226 @@ async fn an_idle_session_gets_no_new_event_on_restart() {
     assert!(!report.closed_anything());
     assert_eq!(head.newest_event_number, 1);
 }
+
+#[derive(Clone, Default)]
+struct CapturedWarnings(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedWarnings {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write(line)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A damaged `started_event_id` or `created_at` column on an open turn must never block or panic
+/// restart repair: every open turn is closed, good turns still enter `closed_turns`, and each
+/// damaged turn logs one warning line naming its history and turn.
+#[tokio::test]
+async fn damaged_notice_columns_never_block_or_panic_repair_and_good_turns_are_still_reported() {
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let (folder, mut store, key) = store_with_session("damaged-notice-columns").await;
+    let turn_ids = [
+        "turn-good-1",
+        "turn-bad-event",
+        "turn-bad-created",
+        "turn-good-2",
+    ];
+    let turn_events: Vec<_> = turn_ids
+        .iter()
+        .map(|turn_id| {
+            event(
+                &store,
+                SessionLogEventPayload::TurnStarted {
+                    turn_id: (*turn_id).parse().expect("turn id"),
+                },
+            )
+        })
+        .collect();
+    store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events: turn_events,
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit four open turns");
+    let history_id = store
+        .head(&key)
+        .await
+        .expect("head")
+        .expect("session")
+        .history_id;
+
+    // Damage `started_event_id` (BLOB in TEXT column) on one turn and `created_at` (TEXT in
+    // INTEGER column) on another, leaving two healthy open turns alongside them.
+    {
+        let db_path = folder.path().join(crate::SESSION_LOG_FILE_NAME);
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .expect("open session log to damage columns");
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut conn)
+            .await
+            .expect("disable foreign keys for fixture corruption");
+        let damaged_event = sqlx::query(
+            "UPDATE session_turns SET started_event_id = X'deadbeef' WHERE turn_id = 'turn-bad-event'",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("damage started_event_id")
+        .rows_affected();
+        assert_eq!(damaged_event, 1);
+        let damaged_created = sqlx::query(
+            "UPDATE session_turns SET created_at = 'not-an-integer' WHERE turn_id = 'turn-bad-created'",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("damage created_at")
+        .rows_affected();
+        assert_eq!(damaged_created, 1);
+        conn.close().await.expect("close raw sqlite connection");
+    }
+
+    let log = CapturedWarnings::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let report = {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        store.repair_open_work(AT_MS + 9_999).await.expect("repair")
+    };
+
+    // All four open turns are closed without panicking; only the two good turns are told.
+    assert_eq!(report.turns, 4);
+    assert_eq!(
+        report.closed_turns,
+        vec![
+            crate::RepairedTurn {
+                session: key.clone(),
+                turn_id: "turn-good-1".parse().expect("turn id"),
+                started_at_ms: AT_MS,
+            },
+            crate::RepairedTurn {
+                session: key.clone(),
+                turn_id: "turn-good-2".parse().expect("turn id"),
+                started_at_ms: AT_MS,
+            },
+        ]
+    );
+
+    // Verify all four rows are now closed in SQLite.
+    {
+        let db_path = folder.path().join(crate::SESSION_LOG_FILE_NAME);
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&db_path)
+                .read_only(true),
+        )
+        .await
+        .expect("reopen session log read-only");
+        let open_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_turns WHERE history_id = ? AND turn_state = 'open'",
+        )
+        .bind(history_id.as_str())
+        .fetch_one(&mut conn)
+        .await
+        .expect("count open turns");
+        assert_eq!(open_count, 0, "all four turns must be closed");
+        let interrupted_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_turns WHERE history_id = ? AND turn_state = 'interrupted'",
+        )
+        .bind(history_id.as_str())
+        .fetch_one(&mut conn)
+        .await
+        .expect("count interrupted turns");
+        assert_eq!(interrupted_count, 4);
+        conn.close().await.expect("close read-only connection");
+    }
+
+    // Each damaged turn emitted one warning line naming both history and turn.
+    let captured = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let warn_lines: Vec<_> = captured
+        .lines()
+        .filter(|line| line.contains("WARN"))
+        .collect();
+    assert_eq!(
+        warn_lines.len(),
+        2,
+        "expected exactly one warning per damaged turn: {captured}"
+    );
+    assert!(
+        warn_lines
+            .iter()
+            .any(|line| line.contains(history_id.as_str()) && line.contains("turn-bad-event")),
+        "missing warning for damaged started_event_id: {captured}"
+    );
+    assert!(
+        warn_lines
+            .iter()
+            .any(|line| line.contains(history_id.as_str()) && line.contains("turn-bad-created")),
+        "missing warning for damaged created_at: {captured}"
+    );
+
+    let second = store
+        .repair_open_work(AT_MS + 10_000)
+        .await
+        .expect("second repair");
+    assert!(!second.closed_anything());
+    assert!(second.closed_turns.is_empty());
+
+    // A damaged `turn_id` column (which repair itself needs) must return an error via
+    // `SessionLogStoreError::from_sqlx`, never panic.
+    let (bad_id_folder, mut bad_id_store, bad_id_key) = store_with_session("damaged-turn-id").await;
+    let bad_turn = event(
+        &bad_id_store,
+        SessionLogEventPayload::TurnStarted {
+            turn_id: "turn-corrupt-id".parse().expect("turn id"),
+        },
+    );
+    bad_id_store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: bad_id_key,
+                events: vec![bad_turn],
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit turn for damaged turn_id test");
+    {
+        let db_path = bad_id_folder.path().join(crate::SESSION_LOG_FILE_NAME);
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .expect("open session log to damage turn_id");
+        let updated = sqlx::query(
+            "UPDATE session_turns SET turn_id = X'deadbeef' WHERE turn_id = 'turn-corrupt-id'",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("damage turn_id")
+        .rows_affected();
+        assert_eq!(updated, 1);
+        conn.close().await.expect("close raw sqlite connection");
+    }
+    let error = bad_id_store
+        .repair_open_work(AT_MS + 11_000)
+        .await
+        .expect_err("damaged turn_id must return an error without panicking");
+    assert!(
+        matches!(error, crate::SessionLogStoreError::Store { .. }),
+        "expected SQLite store error for damaged turn_id, got: {error:?}"
+    );
+}

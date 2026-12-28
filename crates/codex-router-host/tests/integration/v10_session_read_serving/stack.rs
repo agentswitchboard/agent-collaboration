@@ -546,6 +546,10 @@ impl V10Stack {
                     .launch
                     .environment
                     .push(("BEHAVIOR_MCP_HTTP".to_owned(), "1".to_owned()));
+                binding
+                    .launch
+                    .environment
+                    .push(("BEHAVIOR_PERSIST_SESSIONS".to_owned(), "1".to_owned()));
             }
             providers.push(codex_router_host::ExternalProviderStartup::Launch(binding));
         }

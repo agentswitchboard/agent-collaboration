@@ -118,15 +118,15 @@ where
 /// `parent_central_session_id` is recorded, which includes enrolled local Leads on this Mac as
 /// well as remote Leads on another Mac (`provider_session_registration_store.rs`). Looking up
 /// `central_id` in this Mac's `credentials.sqlite` resolves a local Lead on this Mac (`Some(row)`
-/// on `machine`) and distinguishes a Lead on another Mac (`None` or another machine) without
-/// reporting a generic lookup failure.
+/// on `machine`) and distinguishes a Lead not known on this Mac (`None` or another machine)
+/// without reporting a generic lookup failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LocalDelegateParentWithTarget {
     LocalSession {
         observe_target: ProviderRef,
         parent: SessionRef,
     },
-    RemoteParentOnAnotherMac,
+    ParentNotKnownOnThisMac,
     HumanOrNoneOrSelf,
 }
 
@@ -164,10 +164,10 @@ pub(crate) async fn resolve_local_delegate_parent_with_target(
                 .await
                 .map_err(|_| DelegateParentReadError::Store)?;
             let Some(row) = row else {
-                return Ok(LocalDelegateParentWithTarget::RemoteParentOnAnotherMac);
+                return Ok(LocalDelegateParentWithTarget::ParentNotKnownOnThisMac);
             };
             if &row.machine_id != machine {
-                return Ok(LocalDelegateParentWithTarget::RemoteParentOnAnotherMac);
+                return Ok(LocalDelegateParentWithTarget::ParentNotKnownOnThisMac);
             }
             SessionRef {
                 machine_id: row.machine_id,

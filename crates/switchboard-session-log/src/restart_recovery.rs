@@ -238,17 +238,22 @@ async fn repair_history(
             item: with_saved_text(item, &drafts),
         });
     }
-    let session_key: String = sqlx::query_scalar(
+    // The session key, `started_event_id`, and `created_at` serve only the helper turn notice:
+    // never let a damaged notice column or missing header block or panic restart repair.
+    let (session, session_key_problem) = match sqlx::query_scalar::<_, String>(
         "SELECT headers.session_key \
          FROM session_histories AS histories \
          JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
          WHERE histories.history_id = ?",
     )
     .bind(history_id)
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await
-    .map_err(SessionLogStoreError::from_sqlx)?;
-    let session = SessionLogKey::new(session_key);
+    {
+        Ok(Some(session_key)) => (Some(SessionLogKey::new(session_key)), None),
+        Ok(None) => (None, Some("session header missing".to_owned())),
+        Err(error) => (None, Some(error.to_string())),
+    };
     let turns = sqlx::query(
         "SELECT turn_id, started_event_id, created_at FROM session_turns \
          WHERE history_id = ? AND turn_state = 'open' ORDER BY turn_row_id",
@@ -257,19 +262,52 @@ async fn repair_history(
     .fetch_all(&mut *transaction)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    let mut closed_turns = Vec::with_capacity(turns.len());
+    // Collected locally and exposed in `report.closed_turns` only after this history's
+    // transaction commits below.
+    let mut pending_closed_turns = Vec::with_capacity(turns.len());
     for row in &turns {
-        let turn_id: String = row.get(0);
-        let started_event_id: String = row.get(1);
-        let created_at: i64 = row.get(2);
+        let turn_id: String = row.try_get(0).map_err(SessionLogStoreError::from_sqlx)?;
         let parsed: switchboard_session_payloads::TurnId = turn_id
             .parse()
             .map_err(|_| SessionLogStoreError::InvalidRow("turn_id"))?;
-        let started_at_ms = uuid_v7_timestamp_ms(&started_event_id).unwrap_or(created_at);
         events.push(SessionLogEventPayload::TurnInterrupted {
             turn_id: parsed.clone(),
         });
-        closed_turns.push(RepairedTurn {
+        let Some(session) = session.as_ref() else {
+            tracing::warn!(
+                %history_id,
+                turn_id = %parsed.as_str(),
+                reason = session_key_problem.as_deref().unwrap_or("unknown"),
+                "skipping repaired turn notice: session key could not be read"
+            );
+            continue;
+        };
+        let started_event_id: String = match row.try_get(1) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(
+                    %history_id,
+                    turn_id = %parsed.as_str(),
+                    %error,
+                    "skipping repaired turn notice: started_event_id could not be read"
+                );
+                continue;
+            }
+        };
+        let created_at: i64 = match row.try_get(2) {
+            Ok(timestamp) => timestamp,
+            Err(error) => {
+                tracing::warn!(
+                    %history_id,
+                    turn_id = %parsed.as_str(),
+                    %error,
+                    "skipping repaired turn notice: created_at could not be read"
+                );
+                continue;
+            }
+        };
+        let started_at_ms = uuid_v7_timestamp_ms(&started_event_id).unwrap_or(created_at);
+        pending_closed_turns.push(RepairedTurn {
             session: session.clone(),
             turn_id: parsed,
             started_at_ms,
@@ -329,7 +367,7 @@ async fn repair_history(
         items: item_count,
         turns: u64::try_from(turns.len()).unwrap_or(u64::MAX),
         waits: u64::try_from(waits.len()).unwrap_or(u64::MAX),
-        closed_turns,
+        closed_turns: pending_closed_turns,
         ..SessionLogRepairReport::default()
     })
 }

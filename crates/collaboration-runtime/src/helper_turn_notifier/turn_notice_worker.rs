@@ -348,11 +348,11 @@ async fn dispatch_candidate(
             observe_target,
             parent,
         } => (helper, observe_target, parent),
-        HelperParentResolution::RemoteParentOnAnotherMac => {
+        HelperParentResolution::ParentNotKnownOnThisMac => {
             tracing::warn!(
                 helper_session = %candidate.session_id,
                 turn_id = %candidate.turn_id,
-                "helper turn-ended notice skipped: the Lead is on another Mac"
+                "helper turn-ended notice skipped: the Lead is not known on this Mac"
             );
             return session_id;
         }

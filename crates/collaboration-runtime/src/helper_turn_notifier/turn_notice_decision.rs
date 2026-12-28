@@ -324,11 +324,46 @@ pub fn helper_turn_request_id(
         .ok()
 }
 
-/// Exact single-paragraph wording for a helper turn-ended notice (`CHANGE-5.md` §1).
+/// How a Lead can follow up after a helper's turn ends (`CHANGE-6.md` §1).
 ///
-/// The `events_observe` target JSON is serialized with Serde from `observe_target`; the helper
-/// session id appears once more in the prose (`(session <id>)`) only if `helper_session_id`
-/// differs from `observe_target.session_id`.
+/// Decided by type from the helper's endpoint program and the turn-end kind — never by searching
+/// rendered text:
+/// - `HelperTurnOutcome::RouterStopped` (any program): the notice arrives after a Router restart
+///   when in-memory provider history is empty, so `events_observe` would return no helper words.
+/// - Provider helper (`ClaudeCode`, `Cursor`, `Antigravity`) whose turn ended in this Router run:
+///   in-memory provider history holds the helper's words, so `events_observe` with Serde `target`
+///   JSON works.
+/// - Codex (or any non-provider endpoint) whose turn ended in this Router run: `events_observe`
+///   resumes the thread and discards the resume response, returning only future events.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HelperNoticeFollowUp {
+    ObserveWithTarget,
+    AskWithNextPrompt,
+    ContinueAfterRouterStop,
+}
+
+fn notice_follow_up(
+    observe_target: &collaboration_protocol::SessionRef,
+    outcome: &HelperTurnOutcome,
+) -> HelperNoticeFollowUp {
+    if matches!(outcome, HelperTurnOutcome::RouterStopped) {
+        return HelperNoticeFollowUp::ContinueAfterRouterStop;
+    }
+    let endpoint_id = String::from(observe_target.endpoint.endpoint_id.clone());
+    if collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_some() {
+        HelperNoticeFollowUp::ObserveWithTarget
+    } else {
+        HelperNoticeFollowUp::AskWithNextPrompt
+    }
+}
+
+/// Exact single-paragraph wording for a helper turn-ended notice (`CHANGE-5.md` §1, `CHANGE-6.md` §1).
+///
+/// Names `events_observe` with Serde `target` JSON only for provider helpers (`claude-local`,
+/// `cursor-local`, `antigravity-local`) whose turn ended in this Router run (omitting the extra
+/// `(session <id>)` in prose when `helper_session_id` matches `observe_target.session_id`).
+/// Without the target JSON (Codex helpers and any Router-stop/restart cut-off notice), the helper
+/// session id always stands in the text.
 #[must_use]
 pub fn format_helper_turn_notice(
     title: Option<&str>,
@@ -336,20 +371,41 @@ pub fn format_helper_turn_notice(
     observe_target: &collaboration_protocol::SessionRef,
     outcome: &HelperTurnOutcome,
 ) -> Option<String> {
-    let target_json = serde_json::to_string(observe_target).ok()?;
-    let target_session_id = String::from(observe_target.session_id.clone());
-    let extra_session = (helper_session_id != target_session_id).then_some(helper_session_id);
     let phrase = outcome_phrase(outcome);
     let cleaned_title = title.and_then(clean_inline_title);
-    let subject = match (cleaned_title, extra_session) {
+    match notice_follow_up(observe_target, outcome) {
+        HelperNoticeFollowUp::ObserveWithTarget => {
+            let target_json = serde_json::to_string(observe_target).ok()?;
+            let target_session_id = String::from(observe_target.session_id.clone());
+            let extra_session =
+                (helper_session_id != target_session_id).then_some(helper_session_id);
+            let subject = format_subject(cleaned_title, extra_session);
+            Some(format!(
+                "Router notice: {subject} {phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
+            ))
+        }
+        HelperNoticeFollowUp::AskWithNextPrompt => {
+            let subject = format_subject(cleaned_title, Some(helper_session_id));
+            Some(format!(
+                "Router notice: {subject} {phrase}. Ask it for its result with the next prompt; load it first if it is not loaded."
+            ))
+        }
+        HelperNoticeFollowUp::ContinueAfterRouterStop => {
+            let subject = format_subject(cleaned_title, Some(helper_session_id));
+            Some(format!(
+                "Router notice: {subject} {phrase}. To go on, load it if it is not loaded, and send it the next prompt."
+            ))
+        }
+    }
+}
+
+fn format_subject(cleaned_title: Option<String>, session_id: Option<&str>) -> String {
+    match (cleaned_title, session_id) {
         (Some(title), Some(id)) => format!("your helper \"{title}\" (session {id})"),
         (Some(title), None) => format!("your helper \"{title}\""),
         (None, Some(id)) => format!("your helper (session {id})"),
         (None, None) => "your helper".to_owned(),
-    };
-    Some(format!(
-        "Router notice: {subject} {phrase}. Read what it said with events_observe, target {target_json}, or send it the next prompt."
-    ))
+    }
 }
 
 /// Human phrase for each turn end outcome (`DESIGN-2.md` §9, `CHANGE-1.md` §2).
