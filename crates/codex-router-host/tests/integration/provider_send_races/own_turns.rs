@@ -1,4 +1,4 @@
-//! Every delivery while Claude works by itself (T-0244): it does what it does to an idle
+//! Every delivery while Claude works by itself: it does what it does to an idle
 //! session, and the agent's own turn has one start and one end.
 
 use super::*;

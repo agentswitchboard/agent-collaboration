@@ -109,7 +109,7 @@ async fn session_created_after_startup_arms_itself() {
     assert_eq!(recorded(receipt, "session/cancel"), 0, "no cancel");
 }
 
-/// T-0244: when Claude works by itself after a turn, the 55 minutes count from the end of that
+/// When Claude works by itself after a turn, the 55 minutes count from the end of that
 /// work. The timer that was armed at the end of the real turn sends nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_agents_own_turn_moves_the_warm_prompt_to_its_own_end() {

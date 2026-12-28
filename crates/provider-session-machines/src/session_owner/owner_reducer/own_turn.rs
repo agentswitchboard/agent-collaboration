@@ -1,5 +1,5 @@
 //! A turn the program runs by itself, without a prompt: Claude answers when a command it
-//! moved to the background ends (T-0244).
+//! moved to the background ends.
 //!
 //! It is an observed fact beside the owner's own turn, which stays idle. So every prompt,
 //! steer, setting and close is decided as if the program did nothing, and an end that never

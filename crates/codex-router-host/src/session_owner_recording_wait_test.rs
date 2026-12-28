@@ -1,6 +1,9 @@
 //! Prompts in the line while the session log is behind, through the real owner, store and log.
 use super::full_probe::full_receipt;
 use super::*;
+use provider_session_machines::session_owner::{
+    EffectInProgress, SessionOwnerRefusal, SessionOwnerRejection,
+};
 use sqlx::{SqliteConnection, sqlite::SqliteConnectOptions};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -122,6 +125,26 @@ async fn behind_after_the_mark(trouble: Trouble) {
         };
         assert!(reason.contains(cause), "{reason}");
     }
+    // Whoever wants to start at once is told at once, and takes no place.
+    let direct = setup.input(&owner, fixed_turn(93)).await;
+    let refused = owner
+        .start_delivery(
+            direct.clone(),
+            PreparedPrompt::plain(vec![PromptContent::text("direct".into()).unwrap()]),
+            prompt(&direct),
+        )
+        .await;
+    let Err(OwnerDoorError::Refused {
+        rejection:
+            SessionOwnerRejection::Refused(SessionOwnerRefusal::EffectInProgress(
+                EffectInProgress::QueuedPrompts | EffectInProgress::PromptDispatch,
+            )),
+        ..
+    }) = refused
+    else {
+        panic!("a direct prompt waits behind the line");
+    };
+    assert_eq!(owner.snapshots().borrow().queue.len(), 2);
     // A restart now would find a prompt that was not sent.
     loop {
         let saved = store.lock().await.inspect(&operation(&first)).await;

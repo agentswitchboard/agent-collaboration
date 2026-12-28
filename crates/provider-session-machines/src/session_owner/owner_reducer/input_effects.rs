@@ -70,12 +70,8 @@ impl OwnerTransition {
         if self.next.cell.settings_held() {
             return Err(SessionOwnerRefusal::SettingsUnresolved.into());
         }
-        let earlier_work_waits = self.next.ports.delivery_evidence.contains_key(&input.input)
-            && matches!(admission, PromptAdmission::DeliveryAuto { .. })
-            && (!self.next.prompts.is_empty() || self.next.setting.is_some())
-            && self.next.turn() == SessionTurn::Idle;
         let queued = admission == PromptAdmission::Queue
-            || earlier_work_waits
+            || self.waits_behind_earlier_work(&input.input, admission)
             || matches!(self.next.lifecycle(), SessionLifecycle::Loading { .. })
             || matches!(
                 (admission, self.next.turn()),
@@ -109,7 +105,9 @@ impl OwnerTransition {
         }
         if admission == PromptAdmission::Direct
             && self.is_live(input.generation)
-            && let Some(blocker) = self.prompt_blocker()
+            && let Some(blocker) = self.prompt_blocker().or_else(|| {
+                (!self.next.prompts.is_empty()).then_some(EffectInProgress::QueuedPrompts)
+            })
         {
             return Err(SessionOwnerRefusal::EffectInProgress(blocker).into());
         }
@@ -159,6 +157,23 @@ impl OwnerTransition {
             },
         );
         self.drive_prompt_line()
+    }
+
+    /// On an idle session: something else comes first, so this prompt takes a place behind it and
+    /// its caller is told that it waits. It cannot pass an earlier prompt, whoever sent it.
+    fn waits_behind_earlier_work(&self, input: &InputId, admission: PromptAdmission) -> bool {
+        let a_prompt_waits = !self.next.prompts.is_empty();
+        self.next.turn() == SessionTurn::Idle
+            && match admission {
+                PromptAdmission::Auto { .. } => a_prompt_waits,
+                PromptAdmission::DeliveryAuto { .. } => {
+                    self.next.ports.delivery_evidence.contains_key(input)
+                        && (a_prompt_waits || self.next.setting.is_some())
+                }
+                PromptAdmission::Direct
+                | PromptAdmission::DirectWhenIdle
+                | PromptAdmission::Queue => false,
+            }
     }
 
     pub(super) fn require_new_input(&self, input: &InputId) -> OwnerResult {

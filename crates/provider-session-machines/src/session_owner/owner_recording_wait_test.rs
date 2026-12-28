@@ -26,6 +26,10 @@ enum Answer {
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Prompt,
+    /// The delivery that a caller gets when it names none.
+    AutoPrompt,
+    /// A caller that wants to be refused when it cannot start at once.
+    DirectPrompt,
     LogBehind,
     LogCaughtUp,
     StoreAnswers(Answer),
@@ -59,6 +63,8 @@ struct Line {
     marked: BTreeSet<Uuid>,
     parked: Option<(OwnerInput, Uuid)>,
     undo_armed: Vec<OwnerInput>,
+    /// Callers that know where their prompt is: it waits, it was sent, or it ended.
+    answered: BTreeSet<Uuid>,
     running: Option<DispatchAuthorization>,
     submitted: Vec<OwnerInput>,
     sent: Vec<Uuid>,
@@ -80,6 +86,7 @@ impl Line {
             marked: BTreeSet::new(),
             parked: None,
             undo_armed: Vec::new(),
+            answered: BTreeSet::new(),
             running: None,
             submitted: Vec::new(),
             sent: Vec::new(),
@@ -124,6 +131,11 @@ impl Line {
                 self.lane.push_back(Write::Mark(input));
                 None
             }
+            // A prompt that starts at once is marked whatever the log does.
+            OwnerEffect::Store(SessionStoreRequest::MarkDispatch(mark)) => {
+                self.lane.push_back(Write::Mark(mark.input));
+                None
+            }
             OwnerEffect::Store(SessionStoreRequest::UndoDispatch(input)) => {
                 self.lane.push_back(Write::Undo(input));
                 None
@@ -152,6 +164,13 @@ impl Line {
                 self.caller_hears(reply);
                 None
             }
+            OwnerEffect::InputQueued(input) => {
+                assert!(
+                    self.answered.insert(input.operation),
+                    "told twice that it waits"
+                );
+                None
+            }
             _ => None,
         }
     }
@@ -168,6 +187,7 @@ impl Line {
         assert!(!self.sent.contains(&input.operation), "sent twice");
         assert!(self.running.is_none(), "two turns at once");
         self.sent.push(input.operation);
+        self.answered.insert(input.operation);
         self.running = Some(authorization.clone());
         OwnerEvent::Dispatch(DispatchResult::Taken(authorization))
     }
@@ -180,9 +200,11 @@ impl Line {
             _ => return,
         };
         assert!(
-            !matches!(end, End::NotSent(RevokeReason::RecordingBehind(_))),
+            !matches!(end, End::NotSent(RevokeReason::RecordingBehind(_)))
+                || !self.answered.contains(&input.operation),
             "a prompt of the line ended because the log is behind"
         );
+        self.answered.insert(input.operation);
         let earlier = self.ended.insert(input.operation, end);
         assert_eq!(earlier, None, "a prompt ends once");
     }
@@ -207,17 +229,50 @@ impl Line {
             }
         };
         match step {
-            Step::Prompt => {
+            Step::Prompt | Step::AutoPrompt | Step::DirectPrompt => {
                 if self.closed {
                     return;
                 }
+                let admission = if matches!(step, Step::AutoPrompt) {
+                    if self.parked.is_some() {
+                        mark("auto behind a parked prompt");
+                    }
+                    if self
+                        .open_prompts()
+                        .iter()
+                        .any(|ahead| self.returning(ahead.operation))
+                    {
+                        mark("auto behind one on its way back");
+                    }
+                    PromptAdmission::Auto {
+                        steering_supported: false,
+                    }
+                } else if matches!(step, Step::DirectPrompt) {
+                    PromptAdmission::Direct
+                } else {
+                    PromptAdmission::Queue
+                };
                 let number = self.number();
                 let input = input(self.generation, number);
-                self.submitted.push(input.clone());
-                self.deliver(OwnerEvent::Command(SessionOwnerCommand::Prompt {
-                    input,
-                    admission: PromptAdmission::Queue,
-                }));
+                let prompt = OwnerEvent::Command(SessionOwnerCommand::Prompt {
+                    input: input.clone(),
+                    admission,
+                });
+                // Refused at once, as `auto` is while a turn runs that takes no steer, and
+                // `direct` behind anything: the caller has its answer.
+                if decide(&self.owner, prompt.clone()).is_err() {
+                    if matches!(step, Step::DirectPrompt) && self.parked.is_some() {
+                        mark("direct refused behind a parked prompt");
+                    }
+                    return;
+                }
+                if matches!(step, Step::DirectPrompt) {
+                    // A cancelled prompt has left the line before its caller hears of it.
+                    let line = self.owner.snapshot().queue;
+                    assert!(line.is_empty(), "direct took a place behind {line:?}");
+                }
+                self.submitted.push(input);
+                self.deliver(prompt);
             }
             Step::LogBehind => {
                 self.behind = true;
@@ -293,12 +348,27 @@ impl Line {
                 }));
             }
         }
+        self.nobody_waits_without_an_answer();
         for operation in &self.sent {
             if self.put_back.contains(operation) {
                 mark("sent after it was put back");
             } else {
                 mark("sent");
             }
+        }
+    }
+
+    /// While the line stands still, everyone in it knows. Only the head can be without an answer,
+    /// and only for as long as the store writes its mark.
+    fn nobody_waits_without_an_answer(&self) {
+        for input in self.open_prompts() {
+            let in_the_store = self.lane.iter().any(
+                |write| matches!(write, Write::Mark(marks) | Write::Undo(marks) if *marks == input),
+            );
+            assert!(
+                self.answered.contains(&input.operation) || in_the_store,
+                "nobody told the caller of {input:?}"
+            );
         }
     }
 
@@ -339,7 +409,7 @@ impl Line {
     }
 
     /// The log is current, the store answers and every turn ends: nothing may be left over.
-    fn let_everything_end(&mut self) {
+    fn let_everything_end(&mut self, reach: Option<&Mutex<ReachTracker>>) {
         for _ in 0..1_000 {
             if self.open_prompts().is_empty() {
                 return;
@@ -350,7 +420,7 @@ impl Line {
                 Step::UndoDeadline,
                 Step::TurnEnds,
             ] {
-                self.apply(step, None);
+                self.apply(step, reach);
             }
         }
         panic!("prompts never end: {:?}", self.owner.snapshot().queue);
@@ -364,6 +434,9 @@ fn a_line_keeps_its_prompts_while_the_log_is_behind() {
     let reach = Mutex::new(ReachTracker::new(&[
         "sent",
         "sent after it was put back",
+        "auto behind a parked prompt",
+        "auto behind one on its way back",
+        "direct refused behind a parked prompt",
         "parked before the mark",
         "behind between the mark and the send",
         "undo failed",
@@ -385,6 +458,9 @@ fn a_line_keeps_its_prompts_while_the_log_is_behind() {
         let step = hegel::one_of!(
             gs::just(Step::Prompt),
             gs::just(Step::Prompt),
+            gs::just(Step::AutoPrompt),
+            gs::just(Step::AutoPrompt),
+            gs::just(Step::DirectPrompt),
             gs::just(Step::LogBehind),
             gs::just(Step::LogBehind),
             gs::just(Step::LogCaughtUp),
@@ -404,7 +480,7 @@ fn a_line_keeps_its_prompts_while_the_log_is_behind() {
         for step in steps {
             line.apply(step, Some(&reach));
         }
-        line.let_everything_end();
+        line.let_everything_end(Some(&reach));
         let place = |operation: &Uuid| {
             line.submitted
                 .iter()
@@ -493,4 +569,83 @@ fn a_new_prompt_to_an_idle_session_is_refused_with_the_reason() {
             .display_detail()
             .contains("Send the prompt again when saving has caught up")
     );
+}
+
+/// The delivery that a caller gets when it names none. Whether it waits follows from the line.
+#[test]
+fn a_prompt_behind_a_waiting_one_takes_its_place_and_its_caller_hears_why() {
+    for on_its_way_back in [false, true] {
+        let mut line = Line::new();
+        if on_its_way_back {
+            line.apply(Step::Prompt, None);
+            line.apply(Step::LogBehind, None);
+            line.apply(Step::StoreAnswers(Answer::Applied), None);
+            assert!(line.returning(line.submitted[0].operation));
+        } else {
+            line.apply(Step::LogBehind, None);
+            line.apply(Step::Prompt, None);
+            assert!(line.parked.is_some());
+        }
+        let ahead = line.submitted[0].clone();
+        let behind = input(line.generation, 50);
+        let direct = OwnerEvent::Command(SessionOwnerCommand::Prompt {
+            input: input(line.generation, 51),
+            admission: PromptAdmission::Direct,
+        });
+        let busy = if on_its_way_back {
+            EffectInProgress::PromptDispatch
+        } else {
+            EffectInProgress::QueuedPrompts
+        };
+        assert!(matches!(
+            decide(&line.owner, direct),
+            Err(SessionOwnerRejection::Refused(SessionOwnerRefusal::EffectInProgress(blocker)))
+                if blocker == busy
+        ));
+
+        let effects = command(
+            &mut line.owner,
+            SessionOwnerCommand::Prompt {
+                input: behind.clone(),
+                admission: PromptAdmission::Auto {
+                    steering_supported: false,
+                },
+            },
+        );
+
+        assert!(effects.contains(&OwnerEffect::InputQueued(behind.clone())));
+        let snapshot = line.owner.snapshot();
+        let places: Vec<_> = snapshot
+            .queue
+            .iter()
+            .map(|entry| entry.input.clone())
+            .collect();
+        assert_eq!(places, [ahead.clone(), behind.clone()]);
+        assert_eq!(snapshot.recording_wait_of(behind.operation), Some(BEHIND));
+
+        line.submitted.push(behind.clone());
+        line.answered.insert(behind.operation);
+        line.let_everything_end(None);
+        assert_eq!(line.sent, [ahead.operation, behind.operation]);
+    }
+}
+
+/// D41 stays: with nothing before it, the same prompt would start at once, so it is refused.
+#[test]
+fn an_auto_prompt_with_an_empty_line_is_still_refused_while_the_log_is_behind() {
+    let mut line = Line::new();
+    line.apply(Step::LogBehind, None);
+    line.apply(Step::AutoPrompt, None);
+    line.lane
+        .iter()
+        .for_each(|write| assert!(matches!(write, Write::Mark(_))));
+    line.apply(Step::StoreAnswers(Answer::Applied), None);
+    line.apply(Step::StoreAnswers(Answer::Applied), None);
+
+    let operation = line.submitted[0].operation;
+    assert_eq!(
+        line.ended.get(&operation),
+        Some(&End::NotSent(RevokeReason::RecordingBehind(BEHIND)))
+    );
+    assert_eq!(line.sent, Vec::<Uuid>::new());
 }
