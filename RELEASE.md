@@ -339,7 +339,7 @@ satisfies a `draft` surface only where §3.4–§3.6 explicitly permit it.
 
 ## 4. Production Cloudflare Cutover (Standing Promotion After Staging Pass, §0.1)
 
-Execute automatically once a 100% PASS staging receipt is recorded (with any remaining non-standing `draft` surface or unverified boundary reconciled under §3.7) — do not pause to ask the owner for per-release approval ([§0.1](#0-authorization--safety-boundaries)). While §3.5 is `draft`, it needs no per-release Owner Waiver: run the standing zero-mutation read-only production TUI smoke after deployment under [§4.3](#43-post-deploy-inventory-diff--live-continuity) and record the remaining hosted-staging gap under §3.7.
+Execute automatically once a 100% PASS staging receipt is recorded (with any remaining non-standing `draft` surface or unverified boundary reconciled under §3.7) — do not pause to ask the owner for per-release approval ([§0.1](#0-authorization--safety-boundaries)). While the hosted staging TUI journey in §3.5 is `draft`, it needs no per-release Owner Waiver: run the standing zero-mutation read-only production TUI smoke after deployment under [§4.3](#43-post-deploy-inventory-diff--live-continuity) and record the remaining hosted-staging gap under §3.7.
 
 Before cutover, run the check below against the exact staging evidence.
 Append `--self-hosted-report`, `--self-hosted-provenance` and, for a changed
@@ -421,8 +421,9 @@ candidate, the deploy action at that Worker's step is
   (`before == after`) leave both name checks open.
 - Verify local production Mac `codex-router` PIDs are untouched and `codex-router enrollment status` reports `enrolled, connected`.
 - **Read-only production TUI/gateway smoke (§3.5).** For a Central
-  release, run the smoke after deployment if §3.5 is `draft` or staging
-  cannot reproduce a production-edge defect. Execute automatically under
+  release, run the smoke after deployment if the hosted staging TUI journey in
+  §3.5 is `draft` or staging cannot reproduce a production-edge defect.
+  Execute automatically under
   [§0.1](#0-authorization--safety-boundaries) standing promotion (zero
   per-release owner approval required) while strictly enforcing §3.5's
   zero-mutation bounds: read-only session listing and single-session read
