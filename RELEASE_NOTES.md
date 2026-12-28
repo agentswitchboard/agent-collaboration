@@ -1,14 +1,15 @@
 # Release Notes
 
-## 0.1.272
+## 0.1.275
 
-<<<<<<< HEAD
 **Approvals**
 
 - There is no limit on how many approvals can be open. Before, the 257th open request of a Router was refused and nobody was asked. (#745)
 - When a session ends, or when a stopped Router starts again, all of its open requests end, however many there are. (#745)
 
 Install Central first, then the Macs. Either works with an older version of the other; whichever side is older still refuses the 257th request. Nothing stored changes. The order of installation of 0.1.259 still holds.
+
+## 0.1.272
 
 **Waiting prompts**
 
