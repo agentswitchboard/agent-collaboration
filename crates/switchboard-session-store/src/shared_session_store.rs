@@ -11,7 +11,6 @@ use switchboard_session_store_contracts::{
     ProviderRegistrationState, ProviderSessionBinding, ProviderSessionEnding,
     ProviderSessionRecord, ReadableProviderRegistration, SessionDesiredState, SessionStore,
     SessionStoreGuard, SessionStoreReadPort, StoreFuture, StoredUncertainOperation,
-    StoredUncertainOperationsScan,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use workspace_ids::{CentralSessionId, SessionId};
@@ -37,6 +36,20 @@ impl SessionStore for SharedSessionStore {
 }
 
 impl SessionStoreReadPort for SharedSessionStore {
+    fn archived_session<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .await
+                .archived_session(id)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn session_desired_state_by_id<'call>(
         &'call self,
         session_id: &'call SessionId,
@@ -124,6 +137,12 @@ impl SessionStoreReadPort for SharedSessionStore {
 }
 
 impl SessionStoreGuard for LockedProviderOperationStore {
+    fn archived_session<'a>(
+        &'a mut self,
+        id: &'a SessionId,
+    ) -> StoreFuture<'a, Option<switchboard_session_store_contracts::ArchivedSession>> {
+        Box::pin(async move { self.0.archived_session(id).await.map_err(Into::into) })
+    }
     fn set_session_desired_state<'call>(
         &'call mut self,
         target: &'call SessionRef,
@@ -133,6 +152,18 @@ impl SessionStoreGuard for LockedProviderOperationStore {
         Box::pin(async move {
             self.0
                 .set_session_desired_state(target, desired_state, updated_at_ms)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn session_state_for_target<'call>(
+        &'call mut self,
+        target: &'call SessionRef,
+    ) -> StoreFuture<'call, Option<(SessionDesiredState, u64)>> {
+        Box::pin(async move {
+            self.0
+                .session_state_for_target(target)
                 .await
                 .map_err(Into::into)
         })
@@ -239,18 +270,6 @@ impl SessionStoreGuard for LockedProviderOperationStore {
         Box::pin(async move {
             self.0
                 .stored_uncertain_operations(binding)
-                .await
-                .map_err(Into::into)
-        })
-    }
-
-    fn stored_uncertain_operations_scan<'call>(
-        &'call mut self,
-        binding: &'call ProviderBindingIdentity,
-    ) -> StoreFuture<'call, StoredUncertainOperationsScan> {
-        Box::pin(async move {
-            self.0
-                .stored_uncertain_operations_scan(binding)
                 .await
                 .map_err(Into::into)
         })

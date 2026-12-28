@@ -82,6 +82,10 @@ pub enum ProviderWireFailureKind {
     UnsupportedMethod,
     InvalidParams,
     RequestCancelled,
+    /// A refusal that the program's own behaviour recognised, in the Router's words.
+    Recognized {
+        explanation: &'static str,
+    },
     Rejected,
     RestoreFailed,
     RestoreRefused,
@@ -98,6 +102,7 @@ impl ProviderWireFailure {
                 | ProviderWireFailureKind::ResourceNotFound
                 | ProviderWireFailureKind::UnsupportedMethod
                 | ProviderWireFailureKind::InvalidParams
+                | ProviderWireFailureKind::Recognized { .. }
         )
     }
 }

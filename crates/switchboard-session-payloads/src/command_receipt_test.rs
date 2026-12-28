@@ -29,6 +29,7 @@ fn a_digest_must_be_sixty_four_lower_case_hex_digits() {
 #[test]
 fn a_receipt_status_round_trips_and_refuses_unknown_fields() {
     let status = CommandReceiptStatus {
+        waiting_reason: None,
         state: CommandReceiptState::Refused,
         turn_id: None,
         refusal: Some(CommandRefusalCode::SteerUnsupported),

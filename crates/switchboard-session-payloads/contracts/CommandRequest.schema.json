@@ -1,0 +1,526 @@
+{
+  "$defs": {
+    "AttachmentGeneration": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "CommandAction": {
+      "description": "What the command asks the session to do.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "compactSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "closeSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reopenSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "archiveSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Start a turn if idle, steer the running turn if one runs (R74, daemon-gateway-tui\nD20). Never queued unless asked.",
+          "properties": {
+            "kind": {
+              "const": "autoPrompt",
+              "type": "string"
+            },
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/PromptPart"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "$ref": "#/$defs/PromptSettings"
+            }
+          },
+          "required": [
+            "kind",
+            "parts",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Start a turn only if the session is still as the request names it (R64).",
+          "properties": {
+            "expectedIdleState": {
+              "$ref": "#/$defs/ExpectedIdleState"
+            },
+            "kind": {
+              "const": "explicitStart",
+              "type": "string"
+            },
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/PromptPart"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "$ref": "#/$defs/PromptSettings"
+            }
+          },
+          "required": [
+            "kind",
+            "parts",
+            "settings",
+            "expectedIdleState"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Put text into the named running turn, or refuse (R65).",
+          "properties": {
+            "kind": {
+              "const": "explicitSteer",
+              "type": "string"
+            },
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/PromptPart"
+              },
+              "type": "array"
+            },
+            "targetTurnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "parts",
+            "targetTurnId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Put a prompt in the waiting list (R66).",
+          "properties": {
+            "kind": {
+              "const": "queuePrompt",
+              "type": "string"
+            },
+            "parts": {
+              "items": {
+                "$ref": "#/$defs/PromptPart"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "$ref": "#/$defs/PromptSettings"
+            }
+          },
+          "required": [
+            "kind",
+            "parts",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Release and deliver one waiting entry now (R66, R67).",
+          "properties": {
+            "expectedVersion": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "sendQueuedNow",
+              "type": "string"
+            },
+            "targetRequestId": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "required": [
+            "kind",
+            "targetRequestId",
+            "expectedVersion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Delete one waiting entry before it is claimed (R67).",
+          "properties": {
+            "expectedVersion": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "deleteQueued",
+              "type": "string"
+            },
+            "targetRequestId": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "required": [
+            "kind",
+            "targetRequestId",
+            "expectedVersion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take one waiting entry back to the composer (R67).",
+          "properties": {
+            "expectedVersion": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "pullBackQueued",
+              "type": "string"
+            },
+            "targetRequestId": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "required": [
+            "kind",
+            "targetRequestId",
+            "expectedVersion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Let every paused entry run again (D35, D37).",
+          "properties": {
+            "kind": {
+              "const": "resumeQueue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop the named turn only (R68).",
+          "properties": {
+            "kind": {
+              "const": "interruptTurn",
+              "type": "string"
+            },
+            "targetTurnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "required": [
+            "kind",
+            "targetTurnId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Set the Router's own title for the session (R75).",
+          "properties": {
+            "kind": {
+              "const": "renameSession",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fork the session at a user message, or whole (R76).",
+          "properties": {
+            "cutItemId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ItemId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "forkSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Undo, redo or revert to a message: refused in M4 (R77).",
+          "properties": {
+            "kind": {
+              "const": "rewindSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExpectedIdleState": {
+      "additionalProperties": false,
+      "description": "The idle state the sender saw, which an explicit start names (R64, A21).",
+      "properties": {
+        "historyId": {
+          "$ref": "#/$defs/HistoryId"
+        },
+        "issuedAtMs": {
+          "description": "When the sender read that state, on the sender's UTC milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastEventNumber": {
+          "description": "The newest saved event number the sender saw.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastTurnId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last turn the sender saw, if any."
+        }
+      },
+      "required": [
+        "historyId",
+        "lastEventNumber",
+        "issuedAtMs"
+      ],
+      "type": "object"
+    },
+    "HistoryId": {
+      "description": "One Router-minted saved history of a session; a destructive replacement makes a new one.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "ItemId": {
+      "description": "A stable name for an item within a session.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PromptPart": {
+      "description": "One part of a prompt, in order.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PromptSettings": {
+      "additionalProperties": false,
+      "description": "The settings chosen for a prompt, where the request named them (R80).",
+      "properties": {
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ReadContractVersion": {
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "RequestId": {
+      "description": "One idempotent caller-supplied request or operation identifier.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "SessionId": {
+      "description": "One agent conversation, as its provider (Claude Code, Codex) minted it:\nstored as given, 1 to 4096 UTF-8 bytes without NUL.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionReadAddress": {
+      "additionalProperties": false,
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
+      "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "attachmentGeneration"
+      ],
+      "type": "object"
+    },
+    "TurnId": {
+      "description": "The name of a turn to which an item belongs.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One command for one session, from one sender, under one request id.",
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/CommandAction"
+    },
+    "address": {
+      "$ref": "#/$defs/SessionReadAddress"
+    },
+    "displayAlias": {
+      "description": "The sending screen's own row id for the message, shown and never addressed (D44).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiresAtMs": {
+      "description": "When the request stops being admissible, on the sender's UTC milliseconds.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "readVersion": {
+      "$ref": "#/$defs/ReadContractVersion"
+    },
+    "requestId": {
+      "$ref": "#/$defs/RequestId",
+      "description": "Made by the sender before it sends; one per send (D44)."
+    },
+    "senderSequence": {
+      "description": "This sender's prompt order, from 1, when the action is a prompt (R69).",
+      "format": "uint64",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "address",
+    "readVersion",
+    "requestId",
+    "expiresAtMs",
+    "action"
+  ],
+  "title": "CommandRequest",
+  "type": "object"
+}

@@ -263,7 +263,15 @@ async fn permanent_end_is_saved_and_repeat_reopen_never_calls_central() {
     );
     let directory = registrar.saved_read_directory_for_test();
     let session_id = "lead".parse().unwrap();
-    assert!(directory.locate(&session_id).await.is_some());
+    assert!(directory.locate(&session_id).await.is_none());
+    let history = directory
+        .history(&session_id)
+        .await
+        .expect("archived history");
+    assert_eq!(
+        history.workspace_id,
+        Some(fixture.attachment.workspace_id.clone())
+    );
     assert_eq!(
         directory
             .saved_session(&session_id)

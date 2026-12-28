@@ -84,3 +84,15 @@ async fn a_fork_killed_before_its_registration_is_unknown_and_never_retried() {
         assert!(rig.central.registrations().is_empty(), "{kill_at}");
     }
 }
+
+#[tokio::test]
+async fn a_kill_inside_the_fork_receipt_transaction_never_reaches_the_agent() {
+    let run = kill_child("fork", "ClaimSave:EventInserted");
+    assert!(run.effects().is_empty());
+    let (rig, session) = run.reopen().await;
+    assert!(matches!(
+        ask(&rig, &session).await,
+        RequestStatusOutcome::NotAdmitted { .. }
+    ));
+    assert_eq!(rig.agent.forks(), 0);
+}

@@ -255,6 +255,39 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn a_cold_fork_starts_the_pinned_worker_without_placing_the_parent() {
+    let rig = Rig::new();
+    let parent = session("cold-parent");
+    rig.accounts
+        .pins
+        .lock()
+        .unwrap()
+        .insert(parent.clone(), profile(2));
+    let (worker, guard) = rig
+        .pool
+        .fork_worker(&parent, rig.spawner.as_ref())
+        .await
+        .unwrap();
+    assert!(worker.is_live());
+    assert_eq!(
+        rig.spawner
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        [profile(2)]
+    );
+    assert!(rig.pool.door_for(&parent).is_none());
+    assert!(rig.active().is_empty());
+    assert_eq!(rig.load(), 1);
+    drop(guard);
+    assert_eq!(rig.load(), 0);
+    assert!(rig.pool.door_for(&parent).is_none());
+}
+
+#[tokio::test]
 async fn a_created_session_holds_its_load_until_it_closes_and_leaves_the_active_set() {
     let rig = Rig::new();
     let one = rig.create(1, "one").await;

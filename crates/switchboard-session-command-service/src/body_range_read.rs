@@ -74,6 +74,7 @@ impl SessionCommandService {
         let reply = match body {
             Ok(read) => SessionCallResponse::Ok {
                 address: request.address,
+                unreadable_waiting: None,
                 waiting_prompts: Vec::new(),
                 body: match read {
                     BodyBlobRead::Bytes { total_bytes, bytes } => BodyRangeBody::Range {

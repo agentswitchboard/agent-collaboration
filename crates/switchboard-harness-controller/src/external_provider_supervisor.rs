@@ -59,6 +59,7 @@ mod provider_conversation_create;
 pub mod provider_create_result;
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod provider_create_result;
+mod provider_fork;
 pub mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_create_result::provider_create_failure;
@@ -76,7 +77,7 @@ pub use provider_settings_control::snapshot_settings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod supervisor_test_pauses;
 test_visible! { pub(crate) use provider_operation_failure::runtime_failure; }
-use provider_operation_failure::{admission_failure, invalid_setting_failure};
+use provider_operation_failure::{admission_failure, create_failure, invalid_setting_failure};
 
 use crate::provider_operation_custody::CustodyEnd;
 use crate::provider_operation_settlement::{

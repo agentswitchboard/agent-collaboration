@@ -1,15 +1,15 @@
 //! `cargo run -p codex-router-test-support --example export_acp_schema -- <out.json>`
 //!
-//! Writes the ACP true definition (D0 R50, Y1): the JSON Schema of the ACP library the Router
-//! compiles, `agent-client-protocol` 2.2.0 with `agent-client-protocol-schema` 1.9.1, built with
-//! the same features the Router builds it with (none of the `unstable_*` features).
+//! Exports the Router's ACP JSON Schema (D0 R50, Y1). The Router builds
+//! `agent-client-protocol` 2.2.0 and `agent-client-protocol-schema` 1.9.1 with
+//! `unstable_session_fork` as the only unstable feature.
 //!
 //! The root type and the schemars settings are upstream's own generator, copied from
 //! `schema-generator/src/main.rs` at the schema crate's release commit
-//! `7e87dc205a7325bd07d0249fd20bb7486ee6ba95` (the `.cargo_vcs_info.json` of 1.9.1), in its stable
-//! v1 configuration: `AcpTypes` and `root_schema_value()`, with no publication rewrite (upstream
-//! rewrites only under `unstable_protocol_v2`). The output is written exactly as upstream writes
-//! `schema/v1/schema.json`: pretty JSON, no trailing newline.
+//! `7e87dc205a7325bd07d0249fd20bb7486ee6ba95` (the `.cargo_vcs_info.json` of 1.9.1).
+//! The v1 generator uses `AcpTypes` and `root_schema_value()` with the Router's fork
+//! feature enabled. It writes pretty JSON without a trailing newline or the v2
+//! publication rewrite.
 
 use agent_client_protocol::schema::v1::{
     AgentNotification, AgentRequest, AgentResponse, ClientNotification, ClientRequest,
@@ -55,6 +55,10 @@ enum ClientOutgoingMessage {
 #[serde(untagged)]
 #[schemars(title = "Agent Client Protocol")]
 #[expect(dead_code, reason = "Only the schema of the type is generated.")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Upstream's generator type, copied unchanged (it allows this lint); never instantiated."
+)]
 enum AcpTypes {
     Agent(JsonRpcMessage<AgentOutgoingMessage>),
     Client(JsonRpcMessage<ClientOutgoingMessage>),

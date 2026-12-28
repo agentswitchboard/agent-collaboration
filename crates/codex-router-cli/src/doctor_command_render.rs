@@ -3,9 +3,10 @@
 use std::io::Write;
 
 use super::{
-    EnrollmentDoctorReport, HostDoctorReport, LocalDoctorReport, ProviderBinaryReport,
-    ProviderVersionStatus, SettingsStatus,
+    AgentSkillDoctorReport, EnrollmentDoctorReport, HostDoctorReport, LocalDoctorReport,
+    ProviderBinaryReport, ProviderVersionStatus, SettingsStatus,
 };
+use switchboard_agent_skill::SkillState;
 
 pub(super) fn write_text_report(
     stdout: &mut impl Write,
@@ -125,6 +126,43 @@ pub(super) fn write_text_report(
             )?,
         }
         write_provider_version(stdout, provider)?;
+    }
+    write_agent_skills(stdout, &report.agent_skills)
+}
+
+fn write_agent_skills(
+    stdout: &mut impl Write,
+    report: &AgentSkillDoctorReport,
+) -> std::io::Result<()> {
+    let (enabled, skills) = match report {
+        AgentSkillDoctorReport::Looked { enabled, skills } => (enabled, skills),
+        AgentSkillDoctorReport::CannotLook { problem } => {
+            return writeln!(stdout, "agent skills: {problem}");
+        }
+    };
+    let enabled = match enabled {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "agent-skill.json cannot be read",
+    };
+    writeln!(stdout, "agent skills: {enabled}")?;
+    for skill in skills {
+        let state = match &skill.state {
+            SkillState::Current => "current",
+            SkillState::Outdated => {
+                "from another version; the Router brings it up to date at its next start"
+            }
+            SkillState::Missing => "missing",
+            SkillState::PersonsOwn => "your own, left as it is",
+            SkillState::NotUsable(reason) => reason,
+            SkillState::NotUsed => "not used on this Mac",
+        };
+        writeln!(
+            stdout,
+            "  {} {}: {state}",
+            skill.program.name(),
+            skill.skill
+        )?;
     }
     Ok(())
 }

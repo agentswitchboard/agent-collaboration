@@ -89,7 +89,7 @@ fn follow_starts_after_a_page_a_position_or_a_baseline() {
         ),
     ] {
         let request = format!(
-            r#"{{"address":{ADDRESS},"start":{start},"maxBytes":1048576,"readVersion":1}}"#
+            r#"{{"address":{ADDRESS},"start":{start},"maxBytes":1048576,"readVersion":2}}"#
         );
         assert_literal(
             &request,
@@ -97,7 +97,7 @@ fn follow_starts_after_a_page_a_position_or_a_baseline() {
                 address: address(),
                 start: expected,
                 max_bytes: 1_048_576.try_into().unwrap(),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         );
     }

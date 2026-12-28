@@ -86,7 +86,7 @@ async fn search(
                     words: words.parse().expect("words"),
                 },
                 limit: limit(10),
-                read_version: ReadContractVersion::FIRST,
+                read_version: ReadContractVersion::SERVED,
             },
         )
         .await

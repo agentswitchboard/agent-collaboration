@@ -33,7 +33,7 @@ fn page(session: &TestSession, selector: PageSelector, bytes: u32) -> PageReques
     PageRequest {
         address: session.address.clone(),
         selector,
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
         limit: limit(3),
         max_bytes: limit(bytes),
     }
@@ -55,7 +55,7 @@ async fn fresh_reads(
     };
     let inspect = InspectRequest {
         address: session.address.clone(),
-        read_version: ReadContractVersion::FIRST,
+        read_version: ReadContractVersion::SERVED,
     };
     tokio::join!(
         newest_page(connection, &reader, session, 3),
