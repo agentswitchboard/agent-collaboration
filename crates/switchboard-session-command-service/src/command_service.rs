@@ -558,3 +558,12 @@ fn stage_command(verb: &switchboard_session_calls::StagedVerb) -> crate::SavedSe
         StagedVerb::Queue => crate::SavedSessionCommand::Queue,
     }
 }
+
+impl switchboard_session_read_service::WaitingReasonPort for SessionCommandService {
+    fn subscribe(
+        &self,
+        key: &switchboard_session_log::SessionLogKey,
+    ) -> tokio::sync::watch::Receiver<Option<switchboard_session_read_service::PassingWait>> {
+        self.core.waiting_updates(key).subscribe()
+    }
+}

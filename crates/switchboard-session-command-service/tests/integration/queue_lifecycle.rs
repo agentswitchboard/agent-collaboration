@@ -280,7 +280,7 @@ async fn reconnect_after_close(refused: bool) {
     let (session, ids) = waiting_pastes(&rig, 1).await;
     Change::Offline.apply(&rig.feed);
     rig.end_turn(&session).await;
-    check_pastes(&rig, &session, &ids, None).await;
+    super::recovery::check_pastes_with_runnable(&rig, &session, &ids, None, &ids).await;
 
     // A second driver can close while the original sender's floor is still missing.
     let mut partial = snapshot(reconnect_id());
@@ -310,7 +310,14 @@ async fn reconnect_after_close(refused: bool) {
         // Reopening elsewhere must not revive the old automatic release.
         rig.agent.set_loaded(true);
     }
-    check_pastes(&rig, &session, &ids, None).await;
+    super::recovery::check_pastes_with_runnable(
+        &rig,
+        &session,
+        &ids,
+        None,
+        if refused { &ids } else { &[] },
+    )
+    .await;
     let watches = Watches::start(&rig);
     sync(&rig.feed, snapshot(fixture_feed_epoch()));
     if refused {
@@ -353,11 +360,7 @@ async fn idle_reopen_before_recovery(authority: bool) {
         fall_behind(&rig, &session).await;
     }
     rig.end_turn(&session).await;
-    let expected = if authority {
-        WaitingState::Paused
-    } else {
-        WaitingState::Queued
-    };
+    let expected = WaitingState::Queued;
     assert!(matches!(rig.waiting(&session).await.as_slice(), [e] if e.state == expected));
     for change in [SessionControl::Close, SessionControl::Reopen] {
         assert_eq!(

@@ -155,3 +155,14 @@ pub trait ApprovalWaitDisclosure: Send + Sync {
         private_ref: &str,
     ) -> Option<ApprovalRequestId>;
 }
+
+/// A queue-wide wait, applicable only to runnable entries.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PassingWait {
+    pub reason: switchboard_session_payloads::WaitingReason,
+}
+
+/// The owner supplies a snapshot and subsequent changes without acquiring its command lock.
+pub trait WaitingReasonPort: Send + Sync {
+    fn subscribe(&self, key: &SessionLogKey) -> watch::Receiver<Option<PassingWait>>;
+}

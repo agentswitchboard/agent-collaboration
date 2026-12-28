@@ -113,6 +113,13 @@ impl AfterStop {
 /// second record: it is lost on restart, and the log alone decides every answer after one.
 #[derive(Default)]
 pub(crate) struct OwnerState {
+    /// Only a provider-record failure needs the directory commit wake.
+    pub(crate) awaiting_record: bool,
+    /// A refused handover cannot be tried again while its atomic hand-back is unsaved.
+    pub(crate) pending_hold: Option<(
+        workspace_ids::RequestId,
+        Vec<switchboard_session_log::SessionLogEventPayload>,
+    )>,
     /// R68: the turn a stop was sent for; no next turn starts until it settles.
     pub(crate) stop_fence: Option<TurnId>,
     pub(crate) after_stop: AfterStop,
@@ -131,7 +138,8 @@ pub(crate) struct OwnerState {
     pub(crate) renewals: BTreeMap<String, switchboard_session_log::QueuedAuthority>,
     /// A restart begins with a paused queue and no observation yet.
     pub(crate) closures_seen: Option<u64>,
-    pub(crate) authority_wait: Option<AuthorityWait>,
+    /// Last ready epoch observed while the sender could not be checked.
+    pub(crate) authority_wait: Option<u64>,
 }
 
 impl OwnerState {
@@ -175,12 +183,6 @@ impl OwnerState {
     }
 }
 
-/// Only entries runnable before this outage may be released on reconnect.
-pub(crate) struct AuthorityWait {
-    pub(crate) ready_count: u64,
-    pub(crate) entries: Vec<workspace_ids::RequestId>,
-}
-
 /// A stop sent once while the disk could not write (D46): who sent it, what it said and the
 /// turn it stopped, so its repeat gets the same answer and sends nothing, and any other request
 /// under its id is refused.
@@ -188,6 +190,20 @@ pub(crate) struct UnrecordedStop {
     pub(crate) sender: PersonId,
     pub(crate) content_sha256: Sha256Hex,
     pub(crate) turn_id: TurnId,
+}
+
+struct SessionOwner {
+    commands: Arc<tokio::sync::Mutex<OwnerState>>,
+    wait: tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>>,
+}
+
+impl Default for SessionOwner {
+    fn default() -> Self {
+        Self {
+            commands: Arc::default(),
+            wait: tokio::sync::watch::channel(None).0,
+        }
+    }
 }
 
 pub(crate) struct CommandCore {
@@ -209,7 +225,7 @@ pub(crate) struct CommandCore {
     /// The room every open stage holds (R60, M19).
     pub(crate) stage_reservations: StageReservations,
     pub(crate) last_skipped_titles: Mutex<switchboard_session_log::SkippedTitles>,
-    owners: Mutex<BTreeMap<SessionLogKey, Arc<tokio::sync::Mutex<OwnerState>>>>,
+    owners: Mutex<BTreeMap<SessionLogKey, SessionOwner>>,
 }
 
 /// A command for a session the caller may act on, admitted in the one order.
@@ -282,13 +298,44 @@ impl CommandCore {
 
     /// The one owner of `session`: commands for it are decided one at a time.
     pub(crate) fn owner(&self, session: &SessionLogKey) -> Arc<tokio::sync::Mutex<OwnerState>> {
-        Arc::clone(
-            self.owners
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(session.clone())
-                .or_default(),
-        )
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(session.clone())
+            .or_default()
+            .commands
+            .clone()
+    }
+
+    pub(crate) fn waiting_updates(
+        &self,
+        key: &SessionLogKey,
+    ) -> tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default()
+            .wait
+            .clone()
+    }
+
+    pub(crate) fn report_wait(
+        &self,
+        key: &SessionLogKey,
+        reason: Option<switchboard_session_payloads::WaitingReason>,
+    ) {
+        if reason != Some(switchboard_session_payloads::WaitingReason::TextUnreadable) {
+            self.writer.cancel_text_retry(key, None);
+        }
+        let next = reason.map(|reason| switchboard_session_read_service::PassingWait { reason });
+        self.waiting_updates(key).send_if_modified(|current| {
+            if *current == next {
+                return false;
+            }
+            *current = next;
+            true
+        });
     }
 
     /// Every session's owner made so far, for a sweep across all of them.
@@ -297,7 +344,7 @@ impl CommandCore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|(session, owner)| (session.clone(), Arc::clone(owner)))
+            .map(|(session, owner)| (session.clone(), Arc::clone(&owner.commands)))
             .collect()
     }
 

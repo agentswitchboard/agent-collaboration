@@ -69,8 +69,8 @@ pub(crate) enum DeliveryOrigin<'a> {
         record_refusal: Option<CommandRefusalCode>,
         order: u32,
         version: u32,
-        /// This entry was handed back in this pass and is tried once more.
-        retrying: bool,
+        /// A fresh read may clear each transient condition once for this entry.
+        retried: &'a [CommandRefusalCode],
     },
 }
 
@@ -100,13 +100,19 @@ pub(crate) fn command_sender(delivery: &Delivery<'_>) -> crate::command_ports::C
 
 /// What came of a delivery attempt, for the owner's queue and its answer.
 pub(crate) enum Delivered {
+    HandBackOwed(Vec<SessionLogEventPayload>),
+    TextUnreadable,
+    Hold {
+        reason: switchboard_session_payloads::WaitingReason,
+        hand_back: Option<CommandRefusalCode>,
+    },
     Answered(CommandEnding),
     /// Nothing was sent and the entry waits again. `paused` is the queue pause saved with it.
     HandedBack {
         reason: CommandRefusalCode,
         paused: Option<QueuePauseReason>,
     },
-    /// A saved hand-back already includes the pause. Otherwise the owner owes it.
+    /// Only changed rights pause the queue. An incomplete feed just waits for ready.
     PauseForAuthority {
         saved: bool,
         retry_after: Option<u64>,

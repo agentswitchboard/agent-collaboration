@@ -254,11 +254,8 @@ async fn idle_close_while_dispatch_is_blocked(reason: BlockedBy) {
             title: "log health".to_owned(),
         })
     };
-    let expected = match reason {
-        BlockedBy::Authority => {
-            gate.authority_lost();
-            WaitingState::Paused
-        }
+    match reason {
+        BlockedBy::Authority => gate.authority_lost(),
         BlockedBy::Recording => {
             let mut holder = rig.second_connection("session-log.sqlite").await;
             sqlx::query("BEGIN IMMEDIATE")
@@ -271,15 +268,14 @@ async fn idle_close_while_dispatch_is_blocked(reason: BlockedBy) {
                 .expect_err("busy log");
             sqlx::Connection::close(holder).await.expect("release log");
             assert!(rig.writer.recording_health(&session.key).is_behind());
-            WaitingState::Queued
         }
-    };
+    }
     drop(held);
     rig.service.dispatch_waiting(&session.key).await;
     let held = rig.service.hold_command_owner_for_test(&session.key).await;
     let before = rig.waiting(&session).await;
     assert!(
-        matches!(before.as_slice(), [entry] if entry.request_id == id && entry.state == expected),
+        matches!(before.as_slice(), [entry] if entry.request_id == id && entry.state == WaitingState::Queued),
         "{before:?}"
     );
     close_and_reopen(&rig, &session, true).await;

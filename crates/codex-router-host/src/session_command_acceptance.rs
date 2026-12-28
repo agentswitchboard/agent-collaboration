@@ -16,6 +16,7 @@ pub(super) enum Taken {
     Into(OwnerTurnId),
     /// The provider started a new turn instead (R65); its id is read from the owner after.
     ProviderStarted,
+    AgentSignInRequired,
     NotNow(CommandRefusalCode),
     Refused(CommandRefusalCode),
     Lost,
@@ -97,12 +98,12 @@ fn unsent_failure(kind: collaboration_protocol::ConversationOperationFailureKind
         | Kind::Unavailable
         | Kind::ProtocolViolation
         | Kind::OutcomeUnknown => Taken::NotNow(Code::SessionStateChanged),
+        Kind::AuthenticationRequired => Taken::AgentSignInRequired,
         Kind::CrossWorkspaceDelegateDenied
         | Kind::MachineOwnerNotMember
         | Kind::CreatorNotAllowed
         | Kind::DefaultNotAllowed
         | Kind::NoAllowedWorkspace
-        | Kind::AuthenticationRequired
         | Kind::NotAuthorized
         | Kind::PermissionRejected => Taken::Refused(Code::PermissionWithdrawn),
         Kind::Ambiguous

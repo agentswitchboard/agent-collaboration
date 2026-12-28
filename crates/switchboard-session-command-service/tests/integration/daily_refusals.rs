@@ -204,6 +204,7 @@ async fn archived_repeats_and_status_read_the_original_log_without_effects() {
         assert_eq!(
             rig.outcome(&sender, &session, &request.request_id).await,
             RequestStatusOutcome::OnRecord {
+                waiting_reason: None,
                 event_number: receipt.receipt_event_number,
                 standing,
                 refusal
@@ -275,6 +276,7 @@ async fn an_explicit_start_rejects_a_head_advanced_by_a_refusal() {
     assert_eq!(
         rig.outcome(&who, &session, &rewind.request_id).await,
         RequestStatusOutcome::OnRecord {
+            waiting_reason: None,
             event_number: number,
             standing: RequestStanding::Refused,
             refusal: Some(Reason::RewindUnsupported)

@@ -270,13 +270,19 @@ impl CommandCore {
             .filter(|entry| entry.state == WaitingState::Queued)
             .map(|entry| entry.request_id)
             .collect();
+        let pause = if archive {
+            QueuePauseReason::UserInterrupt
+        } else {
+            QueuePauseReason::SessionClosed
+        };
         if waiting.has_queued
             && self
                 .save(
                     key,
                     "",
                     vec![command(CommandEvent::QueuePaused {
-                        reason: QueuePauseReason::UserInterrupt,
+                        reason: pause,
+                        waiting_reason: pause.waiting_reason(),
                     })],
                 )
                 .await
@@ -285,6 +291,7 @@ impl CommandCore {
             return unknown;
         }
         if waiting.has_queued {
+            self.report_wait(key, None);
             self.step(CommandStep::QueueChangeFlushed);
         }
         let live = self.agent.live_state(key).await;
@@ -341,6 +348,7 @@ impl CommandCore {
             };
         }
         state.settle_closed_turn(live);
+        self.report_wait(key, None);
         self.finish_action(admitted, id)
             .await
             .map_or(unknown, |event_number| CommandEnding::Closed {
@@ -360,37 +368,80 @@ impl CommandCore {
         };
         let key = &admitted.log_key;
         state.authority_wait = None;
-        let Ok(entries) = self.writer.waiting_prompts(key).await else {
+        if self
+            .end_waiting_prompts(state, key, Reason::SessionArchived)
+            .await
+            .is_err()
+        {
             return unknown;
-        };
-        // The startup sweep reclaims bodies we cannot identify from damaged entries.
-        let readable = entries
-            .entries
-            .into_iter()
-            .map(|entry| (entry.request_id.to_string(), Some(entry.prompt.parts)));
-        let damaged = entries
-            .unreadable_request_ids
-            .into_iter()
-            .map(|id| (id, None));
-        for (request_id, parts) in readable.chain(damaged) {
-            let ending = command(CommandEvent::Ended {
-                outcome: CommandEndOutcome::FailedBeforeEffect {
-                    reason: Reason::SessionArchived,
-                },
-            });
-            if self.save(key, &request_id, vec![ending]).await.is_err() {
-                return unknown;
-            }
-            state.renewals.remove(&request_id);
-            if let Some(parts) = parts {
-                self.release_bodies(&parts).await;
-            }
         }
-
         self.finish_action(admitted, id)
             .await
             .map_or(unknown, |event_number| CommandEnding::Archived {
                 event_number,
             })
+    }
+
+    pub(crate) async fn end_waiting_prompts(
+        &self,
+        state: &mut OwnerState,
+        key: &switchboard_session_log::SessionLogKey,
+        reason: Reason,
+    ) -> Result<(), crate::queue_commands::RecordingBlocked> {
+        use crate::queue_commands::RecordingBlocked;
+        self.settle_queue_obligations(state, key).await?;
+        let entries = self
+            .writer
+            .waiting_prompts(key)
+            .await
+            .map_err(|_| RecordingBlocked)?;
+
+        // The startup sweep reclaims bodies we cannot identify from damaged entries.
+        let readable = entries.entries.into_iter().map(|entry| {
+            (
+                entry.request_id.to_string(),
+                Some((entry.prompt.parts, entry.hold_reason)),
+            )
+        });
+        let damaged = entries
+            .unreadable_request_ids
+            .into_iter()
+            .map(|id| (id, None));
+        for (request_id, entry) in readable.chain(damaged) {
+            let uncertain = match &entry {
+                Some((_, reason)) => {
+                    *reason == Some(switchboard_session_payloads::WaitingReason::MayHaveBeenSent)
+                }
+                None => self
+                    .writer
+                    .receipt(key, &request_id)
+                    .await
+                    .map_err(|_| RecordingBlocked)?
+                    .is_some_and(|receipt| {
+                        receipt.state == switchboard_session_payloads::CommandReceiptState::Claimed
+                    }),
+            };
+            let ending = if uncertain {
+                command(CommandEvent::EntryChanged {
+                    target_request_id: request_id.parse().map_err(|_| RecordingBlocked)?,
+                    change: WaitingEntryChange::Cancelled,
+                })
+            } else {
+                command(CommandEvent::Ended {
+                    outcome: CommandEndOutcome::FailedBeforeEffect { reason },
+                })
+            };
+            if self.save(key, &request_id, vec![ending]).await.is_err() {
+                return Err(RecordingBlocked);
+            }
+            state.renewals.remove(&request_id);
+            if let Some((parts, _)) = entry {
+                self.release_bodies(&parts).await;
+            }
+        }
+
+        state.authority_wait = None;
+        self.report_wait(key, None);
+        Ok(())
     }
 }

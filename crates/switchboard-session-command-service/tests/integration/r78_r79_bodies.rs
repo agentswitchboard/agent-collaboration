@@ -12,7 +12,7 @@ use switchboard_session_calls::{
     SessionCallResponse, StageResponse, StagedVerb,
 };
 use switchboard_session_command_service::sha256_hex;
-use switchboard_session_payloads::{CommandRefusalCode, StageId};
+use switchboard_session_payloads::{CommandReceiptState, StageId, WaitingReason};
 use switchboard_session_ports::{SessionCommandPort, VerifiedReadPrincipal};
 
 use crate::support::command_rig::{
@@ -235,5 +235,10 @@ async fn a_body_changed_after_its_receipt_never_reaches_the_agent() {
         .await
         .expect("receipt")
         .expect("on record");
-    assert_eq!(receipt.refusal, Some(CommandRefusalCode::BodyHashMismatch));
+    assert_eq!(receipt.state, CommandReceiptState::Paused);
+    assert_eq!(receipt.refusal, None);
+    let waiting = rig.waiting(&session).await;
+    assert_eq!(waiting, rig.rebuilt(&session).await);
+    assert!(matches!(waiting.as_slice(), [entry]
+        if entry.request_id == request_id && entry.hold_reason == Some(WaitingReason::TextDamaged)));
 }

@@ -390,6 +390,16 @@ pub(super) async fn write_released_log(path: &Path, events: &[EventRow], queue: 
     }
     write_history(&mut db, DAMAGED, "damaged", &prompt_events(18, 1)).await;
     write_receipt(&mut db, DAMAGED, (18, "placed", 1, 3, Some(318), None)).await;
+    // A separate session died between a queued claim and its answer.
+    let orphan = [
+        (40, queued(1, "queued", inline_part())),
+        (
+            40,
+            command(json!({"kind":"claimed","turnId":id(340),"admissionId":id(540)})),
+        ),
+    ];
+    write_history(&mut db, 4000, "orphan", &orphan).await;
+    write_receipt(&mut db, 4000, (40, "claimed", 1, 2, Some(340), None)).await;
     write_history(&mut db, QUEUE, "queue", queue).await;
     for &row in QUEUE_RECEIPTS {
         write_receipt(&mut db, QUEUE, row).await;

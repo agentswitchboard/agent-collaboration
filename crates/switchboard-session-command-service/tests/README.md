@@ -12,6 +12,14 @@
   `fork_reasons` checks the saved reason and replay for a fork refused before
   dispatch or by the agent. It also checks that a permanent writer refusal gets
   one readback and a stopped writer schedules no retry.
+  `waiting_reasons` checks the queue, follow and status responses by version and permission.
+  Both campaigns draw holds during histories with other waiting prompts.
+  They check retained text, uncertain receipts, authorized removal and idle progress
+  after subsequent actions. Only generated histories count toward reach.
+  `queue_interleavings` covers edits during outages, placement backpressure,
+  restart, uncertain removal, truthful wait reasons and the overflow boundary.
+  `queue_text_retry` checks session isolation, retry deadlines, removal and
+  shutdown when the writer cannot read a queued prompt's text.
   The queue durability cases cover hand-back, damaged entries, recovery after
   recording stalls, and the effects of close, archive, compaction and fork.
   `saved_lifecycle` checks close, explicit reopen and archive across the two

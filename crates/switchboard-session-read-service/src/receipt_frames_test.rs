@@ -12,6 +12,7 @@ const REQUEST: &str = "019f0000-0000-7000-8000-000000000101";
 fn queued() -> SessionLogEventPayload {
     SessionLogEventPayload::Command {
         command: CommandEvent::Queued {
+            waiting_reason: None,
             receipt: CommandReceipt {
                 sender: "019f0000-0000-7000-8000-0000000000aa".parse().unwrap(),
                 content_sha256: "a".repeat(64).parse().unwrap(),

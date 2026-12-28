@@ -67,6 +67,7 @@ fn loaded(
 ) -> LoadResponse {
     SessionCallResponse::Ok {
         address: address.clone(),
+        unreadable_waiting: None,
         waiting_prompts: Vec::new(),
         body: LoadBody {
             operation_id,

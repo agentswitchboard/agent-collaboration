@@ -255,7 +255,7 @@ async fn only_a_success_of_its_own_session_retries_a_persistently_failed_claim()
 
 /// The writer publishes progress before it answers a save. Inspect it once
 /// before starting the listener so a missing wake fails at the save boundary.
-async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
+pub(super) async fn pending_wakes(rig: &Rig) -> Vec<switchboard_session_log::SessionLogKey> {
     tokio::select! {
         biased;
         ready = rig.writer.recording_wakes() => ready,
@@ -308,8 +308,16 @@ async fn cross_session_save(elapsed: Duration, stalled: bool) {
         reached = at_commit => reached.expect("other session reached commit"),
     }
     rig.clock.advance(elapsed).expect("advance");
-    let live = rig.agent.hold_next_live_state();
+    // Both cases observe the ending. Only the on-time save permits the
+    // subsequent dispatch read before the other session finishes saving.
+    let ending = rig.agent.hold_next_live_state();
     let mut end = std::pin::pin!(rig.end_turn(&session));
+    tokio::select! {
+        _ = &mut end => panic!("turn end skipped the cancellation check"),
+        () = ending.arrived() => {}
+    }
+    let live = rig.agent.hold_next_live_state();
+    ending.release();
     if stalled {
         assert_eq!(
             rig.writer.recording_health(&session.key),
@@ -639,4 +647,91 @@ async fn recovery_after_an_unseen_close_wakes_the_same_dispatch_pass() {
     assert_eq!(rig.waiting(&session).await, before);
     assert_eq!(rig.agent.prompt_calls_for(&id), 0);
     assert!(pending_wakes(&rig).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_directory_commit_settles_a_pending_ending_without_a_log_write() {
+    use switchboard_session_payloads::CommandRefusalCode as Code;
+    let rig = Rig::open().await;
+    let watches = Watches::start(&rig);
+    let session = rig.add_session("settling", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let id = enqueue(&rig, &session, "keep").await;
+    rig.agent.refuse_new_work(Code::RecordingBehind);
+    let head = rig.newest(&session).await;
+    rig.end_turn(&session).await;
+    assert_eq!(head, rig.newest(&session).await);
+    rig.agent.refuse_new_work(Code::SessionEnded);
+    rig.directory.record_changed();
+    while !rig.waiting(&session).await.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        rig.writer
+            .receipt(&session.key, id.as_str())
+            .await
+            .expect("read")
+            .expect("receipt")
+            .refusal,
+        Some(Code::SessionEnded)
+    );
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    watches.close().await;
+}
+
+#[tokio::test]
+async fn a_body_read_failure_retries_on_the_live_listener() {
+    let rig = Rig::open().await;
+    let watches = Watches::start(&rig);
+    let session = rig.add_session("unreadable", Some(&workspace(1))).await;
+    rig.agent.begin_turn(turn("busy"));
+    let sender =
+        crate::support::command_rig::driver(crate::support::command_rig::person(1), &workspace(1));
+    let body = super::two_kib_body(7);
+    let (id, _) = super::stage(&rig, &sender, &session, &body).await;
+    super::alter_log(
+        &rig,
+        "ALTER TABLE session_body_blobs RENAME COLUMN full_bytes TO hidden_size",
+    )
+    .await;
+    rig.end_turn(&session).await;
+    assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+    let head = rig.newest(&session).await;
+    for _ in 0..4 {
+        rig.clock
+            .advance(BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("probe while unreadable");
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.newest(&session).await, head);
+        assert_eq!(rig.agent.prompt_calls_for(&id), 0);
+        assert_eq!(
+            rig.waiting(&session)
+                .await
+                .first()
+                .expect("waiting")
+                .hold_reason,
+            None
+        );
+    }
+    super::alter_log(
+        &rig,
+        "ALTER TABLE session_body_blobs RENAME COLUMN hidden_size TO full_bytes",
+    )
+    .await;
+    for _ in 0..2000 {
+        rig.clock
+            .advance(BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("advance");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        if rig.agent.running().is_some() {
+            break;
+        }
+    }
+    assert_eq!(rig.agent.prompt_for(&id).expect("delivered").text, body);
+    assert_eq!(rig.agent.prompt_calls_for(&id), 1);
+    watches.close().await;
 }

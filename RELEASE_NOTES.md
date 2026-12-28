@@ -1,5 +1,15 @@
 # Release Notes
 
+## 0.1.272
+
+**Waiting prompts**
+
+- A prompt that waits says why it has not been sent, and it stays in the list until a person sends, takes back or deletes it. Before, one that could not be sent was dropped with its text. (#726)
+- After a stop, a close or a restart of the Router, waiting prompts are held with the reason and go on when a person resumes them.
+- When it is not known whether a prompt was sent, it says so and is never sent a second time by itself.
+
+**Stored data** gets a new column when the Router starts; nothing is removed.
+
 ## 0.1.271
 
 **Sessions**

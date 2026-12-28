@@ -24,6 +24,7 @@ fn queue_prompt(order: u32) -> CommandEvent {
         workspaces: Vec::new(),
     };
     CommandEvent::Queued {
+        waiting_reason: None,
         receipt: CommandReceipt {
             sender: authority.person_id.clone(),
             content_sha256: "0".repeat(64).parse().expect("digest"),
@@ -115,6 +116,7 @@ async fn concurrent_captures_match_the_queue_at_their_own_committed_event() {
         (
             "",
             CommandEvent::QueuePaused {
+                waiting_reason: None,
                 reason: QueuePauseReason::UserInterrupt,
             },
             None,

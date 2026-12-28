@@ -30,6 +30,16 @@ impl SessionCommandService {
             Ok(desired) => desired,
             Err(reason) => return previous.unwrap_or_else(|| unrecorded(reason)),
         };
+        if (state.pending_hold.is_some()
+            || state.pause_owed == Some(switchboard_session_log::QueuePauseReason::SessionClosed))
+            && !matches!(request.action, CommandAction::InterruptTurn { .. })
+            && !self
+                .core
+                .observe_closures(state, &admitted.log_key, closed_count)
+                .await
+        {
+            return unrecorded(CommandRefusalCode::RecordingBehind);
+        }
         if archive && desired == crate::SavedAdmission::CompletingArchive {
             return self
                 .complete_saved_archive(state, admitted, &request, previous)

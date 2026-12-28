@@ -148,6 +148,8 @@ impl HubPlacement {
 /// How a start or a steer ended at the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlacementOutcome {
+    /// The provider refused before effect because its account needs sign-in.
+    AgentSignInRequired,
     /// The agent took the prompt and the hub placed its user message.
     Placed(HubPlacement),
     /// Nothing was sent. A waiting prompt can be tried again.

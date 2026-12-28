@@ -437,6 +437,7 @@ async fn exchanges(stack: &V10Stack, target: &SessionRef, ticket: &str, cli: &Pa
             FollowFrame::OpenText { item_id, .. } | FollowFrame::TextAddition { item_id, .. } => {
                 assert_ne!(item_id, first.id)
             }
+            FollowFrame::WaitingListChanged { .. } => {}
             FollowFrame::Baseline { .. } => panic!("duplicate baseline"),
             FollowFrame::End { .. } | FollowFrame::Event { .. } => panic!("lost durable follow"),
         }

@@ -19,6 +19,7 @@ use workspace_ids::RequestId;
 /// How the agent answers a start or a steer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Placement {
+    SignInRequired,
     /// It takes the prompt and the hub gives its user message the next place.
     Place,
     /// It refuses before any effect.
@@ -505,6 +506,7 @@ impl CommandAgentPort for MadeUpAgent {
             }
             Placement::Refuse(reason) => PlacementOutcome::Refused(reason),
             Placement::NotNow(reason) => return ready(PlacementOutcome::NotNow(reason)),
+            Placement::SignInRequired => return ready(PlacementOutcome::AgentSignInRequired),
             Placement::Lost => {
                 script.running = Some(turn_id.clone());
                 PlacementOutcome::Lost
@@ -553,6 +555,7 @@ impl CommandAgentPort for MadeUpAgent {
             (Placement::Place, None) => PlacementOutcome::Refused(CommandRefusalCode::TurnEnded),
             (Placement::Refuse(reason), _) => PlacementOutcome::Refused(reason),
             (Placement::NotNow(reason), _) => return ready(PlacementOutcome::NotNow(reason)),
+            (Placement::SignInRequired, _) => PlacementOutcome::AgentSignInRequired,
             (Placement::Lost, _) => PlacementOutcome::Lost,
         };
         script.prompts.push(prompt.clone());

@@ -1,4 +1,6 @@
 //! A saved state survives a new command owner. The model does not call the production gate.
+use crate::queue_hold_steps::{Edit, HOLDS, HeldPrompt, Hold, HoldStep, idle_progress};
+use crate::r67_r66_bodies_and_bytes::QueueFault;
 use crate::support::{
     authority_feed::{snapshot, sync},
     command_rig::{Rig, TestSession, auto, driver, interrupt, person, queue, workspace},
@@ -198,6 +200,9 @@ enum Operation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Step {
+    Fault(QueueFault),
+    Hold(HoldStep),
+    Edit(Edit),
     Prompt,
     Queue,
     Close,
@@ -318,13 +323,38 @@ async fn history(
     let sender = driver(person(1), &workspace(1));
     let mut state = State::Open;
     let mut accepted = Vec::<RequestId>::new();
+    let mut holds = Vec::<HeldPrompt>::new();
     let version = ReadContractVersion::V2;
     rig.agent.enable_compact();
-    let mut has_waiting = false;
+    let mut prior = rig.waiting(&session).await;
     for _ in 0..count {
-        let step = draw(state, rig.agent.running().is_some(), has_waiting);
+        let step = draw(state, rig.agent.running().is_some(), !prior.is_empty());
         let before = rig.agent.call_count();
         match step {
+            Step::Fault(fault) => {
+                assert!(prior.is_empty());
+                accepted.extend(Box::pin(fault.exercise(&rig, &session)).await);
+            }
+            Step::Hold(hold) => {
+                if state != State::Open
+                    || (hold.kind == Hold::Withdrawn
+                        && holds.iter().any(|h| h.kind == Hold::Withdrawn))
+                {
+                    continue;
+                }
+                let held = Box::pin(hold.exercise(&rig, &session)).await;
+                accepted.push(held.neighbour.clone());
+                holds.push(held);
+            }
+            Step::Edit(edit) => {
+                let Some(held) = holds
+                    .iter_mut()
+                    .find(|h| !h.removed && (edit != Edit::Send || h.kind == Hold::Uncertain))
+                else {
+                    continue;
+                };
+                Box::pin(held.edit(&rig, &session, edit)).await;
+            }
             Step::Lost(op, applied) => {
                 let eligible = match op {
                     Operation::Fork => true,
@@ -364,7 +394,11 @@ async fn history(
                 let action = if step == Step::Resume {
                     Action::ResumeQueue
                 } else {
-                    let Some(entry) = rig.waiting(&session).await.into_iter().next() else {
+                    let Some(entry) = prior
+                        .iter()
+                        .find(|e| !holds.iter().any(|h| h.id == e.request_id))
+                        .cloned()
+                    else {
                         continue;
                     };
                     Action::SendQueuedNow {
@@ -505,7 +539,25 @@ async fn history(
         }
         let waiting = rig.waiting(&session).await;
         assert_eq!(waiting, rig.rebuilt(&session).await);
-        has_waiting = !waiting.is_empty();
+        for hold in &holds {
+            hold.check(&rig, &session, &waiting, state == State::Archived)
+                .await;
+        }
+        if state == State::Open {
+            idle_progress(&rig, &waiting);
+        }
+        if !matches!(step, Step::Resume | Step::SendNow) {
+            for held in prior
+                .iter()
+                .filter(|e| e.state == WaitingState::Paused && accepted.contains(&e.request_id))
+            {
+                assert_eq!(
+                    rig.agent.prompt_calls_for(&held.request_id),
+                    0,
+                    "held neighbour started after {step:?}"
+                );
+            }
+        }
         for id in &accepted {
             let calls = rig.agent.prompt_calls_for(id);
             let pending = waiting.iter().any(|e| e.request_id == *id);
@@ -523,6 +575,7 @@ async fn history(
                 "prompt {id} after {step:?}"
             );
         }
+        prior = waiting;
     }
 }
 
@@ -563,7 +616,7 @@ fn fixed_saved_state_histories_cover_both_lost_reply_outcomes() {
             &coverage,
         )));
     }
-    assert_reached_all(coverage);
+    assert_reached_all(coverage, false);
 }
 
 #[path = "saved_lifecycle_draw.rs"]
@@ -578,40 +631,105 @@ fn generated_saved_state_histories_keep_prompts_and_fork_at_most_once() {
     let coverage = Mutex::new(Coverage::default());
     let seed = RandomState::new().hash_one("saved lifecycle");
     eprintln!("saved lifecycle seed={seed:#x}");
-    hegel::Hegel::new(|case| {
-        let mut opening = Some(case.draw(hegel::generators::sampled_from(vec![
-            Step::Prompt,
-            Step::Compact,
-            Step::Queue,
-            Step::Lost(Operation::Compact, true),
-            Step::Close,
-            Step::Lost(Operation::Compact, false),
-        ])));
-        runtime.block_on(Box::pin(history(
-            14,
-            |state, running, waiting| {
-                opening
-                    .take()
-                    .unwrap_or_else(|| draw::next(&case, state, running, waiting))
-            },
-            &coverage,
-        )));
-    })
-    .settings(hegel::Settings::new().test_cases(64).seed(Some(seed)))
-    .run();
-    assert_reached_all(coverage);
+    // Eleven groups of five and nine unrestricted histories, 64 total.
+    for (index, (target, cases)) in draw::groups().enumerate() {
+        let group_seed = seed ^ u64::try_from(index).expect("group");
+        eprintln!("lifecycle {target:?} seed={group_seed:#x} cases={cases}");
+        hegel::Hegel::new(|case| {
+            let mut opening = draw::opening(&case, target).into_iter();
+            let mut try_uncertain = false;
+            runtime.block_on(Box::pin(history(
+                24,
+                |state, running, waiting| {
+                    if let Some(step) = opening.next() {
+                        return step;
+                    }
+                    if std::mem::take(&mut try_uncertain) {
+                        return Step::Edit(Edit::Send);
+                    }
+                    let step = draw::next(&case, state, running, waiting);
+                    try_uncertain = matches!(step,Step::Hold(hold) if hold.kind==Hold::Uncertain);
+                    step
+                },
+                &coverage,
+            )));
+        })
+        .settings(
+            hegel::Settings::new()
+                .test_cases(cases)
+                .seed(Some(group_seed)),
+        )
+        .run();
+    }
+    assert_reached_all(coverage, true);
 }
 
-fn assert_reached_all(coverage: Mutex<Coverage>) {
+fn assert_reached_all(coverage: Mutex<Coverage>, generated: bool) {
     let hits = coverage.into_inner().expect("coverage");
     eprintln!(
         "saved lifecycle states={:?} steps={:?}",
         hits.states, hits.steps
     );
+    let minimum = if generated { 5 } else { 1 };
     for state in [State::Open, State::Closed, State::Archived] {
-        assert!(hits.states.get(&state).is_some_and(|n| *n > 0), "{state:?}");
+        assert!(
+            hits.states.get(&state).is_some_and(|n| *n >= minimum),
+            "{state:?}"
+        );
     }
-    for step in steps() {
-        assert!(hits.steps.get(&step).is_some_and(|n| *n > 0), "{step:?}");
+    if generated {
+        let mut close = 0;
+        let mut stop = 0;
+        let mut stop_while_behind = 0;
+        let mut known = 0;
+        let mut unknown = 0;
+        for (step, n) in &hits.steps {
+            match step {
+                Step::Fault(QueueFault::CloseWhileOwed { .. }) => close += n,
+                Step::Fault(QueueFault::StopWhileOwed { .. }) => stop += n,
+                Step::Fault(QueueFault::StopWhileBehind { .. }) => stop_while_behind += n,
+                Step::Fault(QueueFault::PartialFeed { known: true, .. }) => known += n,
+                Step::Fault(QueueFault::PartialFeed { known: false, .. }) => unknown += n,
+                _ => {}
+            }
+        }
+        let send = hits
+            .steps
+            .get(&Step::Edit(Edit::Send))
+            .copied()
+            .unwrap_or_default();
+        eprintln!(
+            "lifecycle reached close={close} stop={stop} stop_while_behind={stop_while_behind} known={known} unknown={unknown} uncertain_send={send}"
+        );
+        assert!(
+            stop_while_behind >= 5,
+            "no outside stop during a recording delay"
+        );
+        assert!(
+            [close, stop, known, unknown, send]
+                .into_iter()
+                .all(|count| count >= 5)
+        );
+        for kind in HOLDS {
+            let count: usize = hits
+                .steps
+                .iter()
+                .filter_map(|(step, n)| {
+                    matches!(step,Step::Hold(hold) if hold.kind==kind).then_some(*n)
+                })
+                .sum();
+            eprintln!("lifecycle hold {kind:?}={count}");
+            assert!(count >= 5, "too few {kind:?}");
+        }
+    }
+    for step in steps().into_iter().chain(
+        [Step::Edit(Edit::Delete), Step::Edit(Edit::Pull)]
+            .into_iter()
+            .filter(|_| generated),
+    ) {
+        assert!(
+            hits.steps.get(&step).is_some_and(|n| *n >= minimum),
+            "{step:?}"
+        );
     }
 }

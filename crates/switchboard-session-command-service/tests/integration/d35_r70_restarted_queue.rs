@@ -279,7 +279,7 @@ async fn after_a_restart_send_now_delivers_a_prompt_whose_senders_ticket_expired
 }
 
 #[tokio::test]
-async fn after_a_restart_a_prompt_pauses_while_central_cannot_be_asked_and_runs_once_it_can() {
+async fn after_a_restart_a_prompt_waits_while_central_cannot_be_asked_and_runs_once_it_can() {
     let rig = Rig::open().await;
     let shared = workspace(1);
     let session = rig
@@ -319,8 +319,8 @@ async fn after_a_restart_a_prompt_pauses_while_central_cannot_be_asked_and_runs_
             .iter()
             .map(|entry| (entry.request_id.clone(), entry.state))
             .collect::<Vec<_>>(),
-        vec![(second.clone(), WaitingState::Paused)],
-        "the queue pauses rather than refusing"
+        vec![(second.clone(), WaitingState::Queued)],
+        "the queue waits for Central"
     );
     assert_eq!(refusal_of(&rig, &session, &second).await, None);
     assert_eq!(
