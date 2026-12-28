@@ -1,3 +1,4 @@
+import { withApprovalNote, withRouterToolApprovals } from "./approval-watcher.ts";
 import { findString } from "./board.ts";
 import { CheckList, type CheckRow } from "./report.ts";
 import type { Caller, RouterCli } from "./router-cli.ts";
@@ -57,8 +58,15 @@ async function checkProgram(
       "--text",
       requestToMessage(caller, mark),
     ]);
-    await messageArrives(cli, mark, ARRIVAL_SECONDS);
-    return { value: true, observed: `due ${at.toISOString()}, ${mark} arrived` };
+    const { answeredCount } = await withRouterToolApprovals(
+      cli,
+      { marks: [mark], sessionIds: [turn.session.sessionId] },
+      () => messageArrives(cli, mark, ARRIVAL_SECONDS),
+    );
+    return {
+      value: true,
+      observed: withApprovalNote(`due ${at.toISOString()}, ${mark} arrived`, answeredCount),
+    };
   });
   await list.run("a schedule runs", async () => {
     const mark = newMark("schedule");
@@ -84,11 +92,21 @@ async function checkProgram(
     const scheduleId = findString(answer, "scheduleId");
     if (scheduleId === undefined) throw new Error("the answer names no schedule");
     try {
-      await messageArrives(cli, mark, ARRIVAL_SECONDS);
+      const { answeredCount } = await withRouterToolApprovals(
+        cli,
+        { marks: [mark], sessionIds: [turn.session.sessionId] },
+        () => messageArrives(cli, mark, ARRIVAL_SECONDS),
+      );
+      return {
+        value: true,
+        observed: withApprovalNote(
+          `due ${due.toISOString()}, ${mark} arrived; disabled`,
+          answeredCount,
+        ),
+      };
     } finally {
       await cli.call(["schedule", "disable", "--schedule-id", scheduleId]);
     }
-    return { value: true, observed: `due ${due.toISOString()}, ${mark} arrived; disabled` };
   });
   await list.run("it can be closed", async () => {
     await closeSession(cli, turn.session);

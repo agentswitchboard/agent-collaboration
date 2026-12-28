@@ -1,6 +1,10 @@
 use super::{select_verified_router_executable_sync, verify_router_executable_sync};
-use std::os::unix::fs::{PermissionsExt, symlink};
-use switchboard_local_peer_auth::{OwnProgram, OwnProgramPolicy};
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
+#[cfg(target_os = "macos")]
+use switchboard_local_peer_auth::OwnProgram;
+use switchboard_local_peer_auth::OwnProgramPolicy;
 
 #[cfg(target_os = "macos")]
 fn current_router_policy() -> OwnProgramPolicy {

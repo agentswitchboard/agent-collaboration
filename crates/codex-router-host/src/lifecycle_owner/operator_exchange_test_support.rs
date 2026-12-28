@@ -108,7 +108,7 @@ pub(crate) async fn serve_one_operator_exchange_with_rex(
             connection_permits,
             own_program_policy: config.own_program_policy().clone(),
             peer_tracker: Arc::new(switchboard_local_peer_auth::PeerVerificationTracker::new()),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             initial_peer_admitted: None,
         },
     );

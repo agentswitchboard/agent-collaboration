@@ -33,7 +33,7 @@ pub struct AcpChannelListener {
     codex_turn_observer: Option<Arc<dyn codex_acp_adapter::CodexPromptTurnObserver>>,
     #[cfg(test)]
     fail_accept: bool,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     initial_peer_admitted: Option<tokio::sync::watch::Sender<usize>>,
 }
 impl AcpChannelListener {
@@ -64,11 +64,11 @@ impl AcpChannelListener {
             codex_turn_observer: None,
             #[cfg(test)]
             fail_accept: false,
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             initial_peer_admitted: None,
         })
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     #[must_use]
     pub(crate) fn with_initial_peer_admitted_watch(
         mut self,
@@ -143,7 +143,7 @@ impl AcpChannelListener {
                     #[cfg(test)]
                     let probe = codex_acp_adapter::test_support::binding_preservation::current()
                         .filter(|probe| probe.is_armed());
-                    #[cfg(test)]
+                    #[cfg(all(test, target_os = "macos"))]
                     let initial_peer_admitted = self.initial_peer_admitted.clone();
                     tasks.spawn(async move {
                         let initial_peer = crate::verify_unix_socket_peer(
@@ -158,7 +158,7 @@ impl AcpChannelListener {
                         if initial_peer.is_none() {
                             return Ok(());
                         }
-                        #[cfg(test)]
+                        #[cfg(all(test, target_os = "macos"))]
                         if let Some(sender) = &initial_peer_admitted {
                             sender.send_modify(|count| *count += 1);
                         }

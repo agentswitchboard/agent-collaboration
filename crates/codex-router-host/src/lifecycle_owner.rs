@@ -614,7 +614,7 @@ impl HostRuntime {
                             connection_permits: Arc::clone(&connection_permits),
                             own_program_policy: config.own_program_policy().clone(),
                             peer_tracker: Arc::clone(&operator_peer_tracker),
-                            #[cfg(test)]
+                            #[cfg(all(test, target_os = "macos"))]
                             initial_peer_admitted: None,
                         },
                     );

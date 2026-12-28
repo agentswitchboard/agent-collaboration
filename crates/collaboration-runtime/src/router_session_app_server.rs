@@ -84,7 +84,7 @@ pub struct RouterSessionAppServerListener {
     pre_auth_permits: Arc<Semaphore>,
     own_program_policy: OwnProgramPolicy,
     peer_tracker: Arc<PeerVerificationTracker>,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     initial_peer_admitted: Option<tokio::sync::watch::Sender<usize>>,
 }
 
@@ -102,12 +102,12 @@ impl RouterSessionAppServerListener {
             pre_auth_permits: Arc::new(Semaphore::new(APP_SERVER_PRE_AUTH_CONNECTION_LIMIT)),
             own_program_policy: OwnProgramPolicy::for_current_build(),
             peer_tracker: Arc::new(PeerVerificationTracker::new()),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             initial_peer_admitted: None,
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     #[must_use]
     pub(crate) fn with_initial_peer_admitted_watch(
         mut self,
@@ -143,7 +143,7 @@ impl RouterSessionAppServerListener {
                     let context = Arc::clone(&self.context);
                     let policy = self.own_program_policy.clone();
                     let peer_tracker = Arc::clone(&self.peer_tracker);
-                    #[cfg(test)]
+                    #[cfg(all(test, target_os = "macos"))]
                     let initial_peer_admitted = self.initial_peer_admitted.clone();
                     connections.spawn(async move {
                         let initial_peer = crate::verify_unix_socket_peer(
@@ -158,7 +158,7 @@ impl RouterSessionAppServerListener {
                         if initial_peer.is_none() {
                             return;
                         }
-                        #[cfg(test)]
+                        #[cfg(all(test, target_os = "macos"))]
                         if let Some(sender) = &initial_peer_admitted {
                             sender.send_modify(|count| *count += 1);
                         }
