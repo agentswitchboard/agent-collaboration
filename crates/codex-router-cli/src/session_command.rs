@@ -7,6 +7,7 @@
 #[path = "session_workspace_command.rs"]
 mod workspace;
 use codex_router_host::{AdmissionSelection, WorkspaceAction, WorkspaceReply, WorkspaceSource};
+use collaboration_client::RexPaneOfChat;
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use codex_router_host::{
@@ -179,42 +180,49 @@ pub(crate) fn resolve_admission<'env>(
     })
 }
 
+/// The pane to bind, when the admitted chat is the one that runs this command in Rex.
 fn rex_binding_request(
     arguments: &SessionAdmitArguments,
     resolved: &ResolvedAdmission,
     context: &crate::CliContext,
 ) -> Option<OperatorRequest> {
-    let present = |name: &str| context.env_var(name).filter(|s| !s.trim().is_empty());
-    if arguments.session_id.is_some()
-        || present(SWITCHBOARD_SESSION_VARIABLE).is_some()
-        || !HARNESS_VARIABLES.iter().any(|(key, harness)| {
-            *harness == resolved.harness && present(key) == Some(resolved.session_id.as_str())
+    let pane = RexPaneOfChat::from_environment(|name| context.env_var(name).map(OsString::from))?;
+    (arguments.session_id.is_none()
+        && pane.session_id == resolved.session_id
+        && pane.harness == resolved.harness)
+        .then_some(OperatorRequest::BindRexSurface {
+            session_id: pane.session_id,
+            harness: pane.harness.to_owned(),
+            rex_server: pane.rex_server,
+            rex_block: pane.rex_block,
         })
-    {
-        return None;
-    }
-    Some(OperatorRequest::BindRexSurface {
-        session_id: resolved.session_id.clone(),
-        harness: resolved.harness.clone(),
-        rex_server: present("REX_SERVER")?.to_owned(),
-        rex_block: present("REX_BLOCK")?.to_owned(),
-    })
 }
 
+/// Whether the chat's Rex pane is bound, and if not, why.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum RexBinding {
+    Bound,
+    NotBound { reason: String },
+}
+
+/// Nothing for a chat outside Rex. Whatever the answer, the admission itself stands.
 async fn bind_after_admission(
     socket: &std::path::Path,
     request: Option<OperatorRequest>,
     clock: &dyn router_clock::RuntimeClock,
-) -> Option<bool> {
+) -> Option<RexBinding> {
     let request = request?;
-    Some(
-        request_operator_terminal(socket, request.clone(), clock, ADMIT_REQUEST_DEADLINE)
-            .await
-            .is_ok_and(|reply| {
-                reply.request() == &request
-                    && reply.classification() == TerminalClassification::Succeeded
-            }),
-    )
+    let answer =
+        request_operator_terminal(socket, request.clone(), clock, ADMIT_REQUEST_DEADLINE).await;
+    let reason = match answer {
+        Ok(reply) if reply.request() != &request => "the Router answered another request".into(),
+        Ok(reply) if reply.classification() == TerminalClassification::Succeeded => {
+            return Some(RexBinding::Bound);
+        }
+        Ok(reply) => reply.message().to_owned(),
+        Err(error) => error.to_string(),
+    };
+    Some(RexBinding::NotBound { reason })
 }
 
 /// Runs one `codex-router session` command. The clock made here is the one
@@ -226,17 +234,42 @@ pub(crate) async fn run_session_command<W: std::io::Write>(
 ) -> Result<(), crate::CliError> {
     let clock = router_clock::SystemRuntimeClock::new();
     match command {
-        SessionCommand::Defaults(command) => command.run(stdout).await,
+        SessionCommand::Defaults(command) => {
+            let router_root = command.router_root.clone();
+            let done = command.run(stdout).await;
+            announce_rex_pane(router_root, context, &clock).await;
+            done
+        }
         SessionCommand::Admit(arguments) => {
             run_session_admit(arguments, context, &clock, stdout).await
         }
         SessionCommand::RequestFullAccess(arguments) => {
-            crate::session_full_access_command::run_request_full_access(arguments, &clock, stdout)
-                .await
+            let router_root = arguments.router_root.clone();
+            let done = crate::session_full_access_command::run_request_full_access(
+                arguments, &clock, stdout,
+            )
+            .await;
+            announce_rex_pane(router_root, context, &clock).await;
+            done
         }
         SessionCommand::Help => {
             write!(stdout, "{SESSION_ADMIT_HELP}").map_err(crate::CliError::Stdout)
         }
+    }
+}
+
+/// Every command of an admitted chat tells its pane when it is done; `admit` asks for it and
+/// shows the answer.
+async fn announce_rex_pane(
+    router_root: Option<PathBuf>,
+    context: &crate::CliContext,
+    clock: &dyn router_clock::RuntimeClock,
+) {
+    let pane = RexPaneOfChat::from_environment(|name| context.env_var(name).map(OsString::from));
+    if let Some(pane) = pane
+        && let Ok(router_root) = crate::router_root_or_default(router_root)
+    {
+        pane.announce(&router_root, clock).await;
     }
 }
 
@@ -471,6 +504,8 @@ struct AdmissionReport<'a, Summary> {
     summary: &'a Summary,
     #[serde(rename = "rex_bound", skip_serializing_if = "Option::is_none")]
     rex_bound: Option<bool>,
+    #[serde(rename = "rex_reason", skip_serializing_if = "Option::is_none")]
+    rex_reason: Option<&'a str>,
     workspace_source: WorkspaceSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_url: Option<&'a str>,
@@ -494,6 +529,7 @@ fn write_pending_admission<W: std::io::Write>(
             &AdmissionReport {
                 summary: pending,
                 rex_bound: None,
+                rex_reason: None,
                 workspace_source: source,
                 approval_url: approval_url.ok(),
                 approval_url_warning: approval_url.err().map(ToString::to_string),
@@ -535,7 +571,7 @@ fn write_pending_admission<W: std::io::Write>(
 fn write_admission<W: std::io::Write>(
     stdout: &mut W,
     admitted: &AdmittedSessionSummary,
-    rex_bound: Option<bool>,
+    rex: Option<RexBinding>,
     json: bool,
     source: WorkspaceSource,
 ) -> std::io::Result<()> {
@@ -544,7 +580,11 @@ fn write_admission<W: std::io::Write>(
             &mut *stdout,
             &AdmissionReport {
                 summary: admitted,
-                rex_bound,
+                rex_bound: rex.as_ref().map(|rex| *rex == RexBinding::Bound),
+                rex_reason: match &rex {
+                    Some(RexBinding::NotBound { reason }) => Some(reason),
+                    Some(RexBinding::Bound) | None => None,
+                },
                 workspace_source: source,
                 approval_url: None,
                 approval_url_warning: None,
@@ -552,8 +592,10 @@ fn write_admission<W: std::io::Write>(
         )?;
         return writeln!(stdout);
     }
-    if let Some(bound) = rex_bound {
-        writeln!(stdout, "rex_bound: {bound}")?;
+    match rex {
+        Some(RexBinding::Bound) => writeln!(stdout, "rex_bound: true")?,
+        Some(RexBinding::NotBound { reason }) => writeln!(stdout, "rex_bound: false ({reason})")?,
+        None => {}
     }
     if admitted.already_admitted {
         writeln!(

@@ -1,7 +1,7 @@
 //! Only the adapter can see terminal text or construct an input operation.
 use crate::domain::{
-    ComposerState, RexInstanceId, RexInteractiveHarness, RexNudgeKind, RexSessionId,
-    RexUnavailableReason, VerifiedRexTarget,
+    ComposerState, Foreground, OpenChat, RexInstanceId, RexInteractiveHarness, RexKeys,
+    RexSessionId, RexUnavailableReason, SavedRexPane, VerifiedRexTarget,
 };
 use std::{future::Future, pin::Pin};
 use workspace_ids::SessionRef;
@@ -9,12 +9,6 @@ use workspace_ids::SessionRef;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type RexResult<'a, T> = BoxFuture<'a, Result<T, RexUnavailableReason>>;
 
-pub struct Foreground {
-    pub pid: i32,
-    pub user_id: u32,
-    pub name: String,
-    pub script: Option<String>,
-}
 pub struct TerminalState {
     pub canonical: bool,
     pub echo: bool,
@@ -50,16 +44,53 @@ pub trait RexDeliveryPort: Send + Sync {
         harness: RexInteractiveHarness,
     ) -> RexResult<'a, ComposerState>;
     fn process<'a>(&'a self, target: &'a VerifiedRexTarget) -> RexResult<'a, Option<Foreground>>;
-    fn send_atomic_nudge<'a>(
-        &'a self,
-        target: &'a VerifiedRexTarget,
-        kind: RexNudgeKind,
-    ) -> RexResult<'a, ()>;
+    fn type_keys<'a>(&'a self, target: &'a VerifiedRexTarget, keys: RexKeys) -> RexResult<'a, ()>;
+}
+/// What a program itself says about one of its runs.
+pub trait OpenChatPort: Send + Sync {
+    fn open_chat(
+        &self,
+        harness: RexInteractiveHarness,
+        pid: i32,
+        started_at_ms: i64,
+    ) -> BoxFuture<'_, OpenChat>;
+}
+/// What the operating system says about a process number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessStart {
+    AtMs(i64),
+    /// No such process of ours.
+    Gone,
+    /// The system gave no answer in time, which says nothing about the process.
+    NoAnswer,
 }
 pub trait ProcessIncarnationPort: Send + Sync {
     fn owner_uid(&self) -> u32;
-    fn started_at_ms(&self, pid: i32) -> BoxFuture<'_, Option<i64>>;
-    fn is_same_or_descendant(&self, caller: i32, ancestor: i32) -> BoxFuture<'_, bool>;
+    fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart>;
+    /// The caller itself, its parent and so on, from one look at all processes.
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>>;
+}
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct RexBindingStoreError(pub String);
+type SavedPanes = Vec<(SessionRef, SavedRexPane)>;
+/// Where bindings outlive the Router: one pane for each chat, and one chat for each pane. A saved
+/// chat takes the place of the earlier one in its pane.
+pub trait RexBindingStorePort: Send + Sync {
+    fn load(&self) -> BoxFuture<'_, Result<SavedPanes, RexBindingStoreError>>;
+    fn save<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        pane: SavedRexPane,
+    ) -> BoxFuture<'a, Result<(), RexBindingStoreError>>;
+    /// Whether this binding still has its row: a full store lets old ones go, and a closed chat
+    /// loses its own.
+    fn is_saved(&self, binding: uuid::Uuid) -> BoxFuture<'_, Result<bool, RexBindingStoreError>>;
+    fn remove<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        binding: uuid::Uuid,
+    ) -> BoxFuture<'a, Result<(), RexBindingStoreError>>;
 }
 #[derive(Debug)]
 pub struct AdmittedSessionLookupError;

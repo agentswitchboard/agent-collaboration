@@ -29,6 +29,7 @@ mod provider_load_error_e2e;
 mod provider_observation_commands;
 mod provider_session_list_cli;
 mod provider_source_actions;
+mod rex_pane_announcement_cli;
 mod served_board_commands;
 mod served_board_write_commands;
 mod served_command_groups;

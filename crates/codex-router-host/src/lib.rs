@@ -248,6 +248,7 @@ pub use operator_messages::decode_operator_frame;
 pub use operator_messages::decode_operator_request;
 pub use operator_messages::encode_operator_frame;
 pub use operator_messages::encode_operator_request;
+pub use operator_messages::{RexChatReport, RexPaneReport, RexPanesReport, RexTryReport};
 pub use owned_router::ROUTER_SHUTDOWN_TIMEOUT;
 pub use owned_router::RouterChild;
 pub use owned_router::RouterOwnership;

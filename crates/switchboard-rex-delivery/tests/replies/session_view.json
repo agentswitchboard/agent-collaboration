@@ -1,0 +1,43 @@
+{
+  "revision": 1,
+  "session_id": "session:019f0000-0000-7000-8000-000000000101",
+  "label": "claude",
+  "active_window_id": "window:019f0000-0000-7000-8000-000000000104",
+  "windows": [
+    {
+      "window_id": "window:019f0000-0000-7000-8000-000000000104",
+      "label": "Window 00000001",
+      "focused_block_id": "block:019f0000-0000-7000-8000-000000000102",
+      "layers": [
+        {
+          "layer_id": "layer:019f0000-0000-7000-8000-000000000105",
+          "kind": "tiled",
+          "bounds": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "layout": {
+            "rect": [
+              0,
+              0,
+              1,
+              1
+            ],
+            "block_id": "block:019f0000-0000-7000-8000-000000000102"
+          },
+          "blocks": [
+            {
+              "block_id": "block:019f0000-0000-7000-8000-000000000102",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "019f0000-0000-7000-8000-000000000103"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
