@@ -51,7 +51,9 @@ async fn native_user_receipts_confirm_start_and_injected_steer_but_not_refusal()
         backend.clone(),
         super::test_support::model_catalog(tokio::sync::watch::channel(Vec::new()).1),
     ));
-    let listener = RouterSessionAppServerListener::bind(&socket, context).expect("bind");
+    let listener = RouterSessionAppServerListener::bind(&socket, context)
+        .expect("bind")
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(listener.run(shutdown.clone()));
     let (mut client, _) = client_async(
@@ -226,7 +228,9 @@ async fn resync_preserves_two_image_steer_receipts_without_cross_stamping_or_dup
         backend.clone(),
         super::test_support::model_catalog(tokio::sync::watch::channel(Vec::new()).1),
     ));
-    let listener = RouterSessionAppServerListener::bind(&socket, context).expect("bind");
+    let listener = RouterSessionAppServerListener::bind(&socket, context)
+        .expect("bind")
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(listener.run(shutdown.clone()));
     let (mut client, _) = client_async(

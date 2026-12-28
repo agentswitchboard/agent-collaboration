@@ -6,10 +6,7 @@ use codex_acp_adapter::{
     AcpConnectionContext, AcpOutputSender, AcpRouterChannels, AcpSessionRoute as _, QueuedAcpFrame,
     bounded_acp_output,
 };
-use collaboration_runtime::{
-    ProviderAcpSessionRoute, RouterSessionAppServerContext,
-    serve_router_session_app_server_connection,
-};
+use collaboration_runtime::{ProviderAcpSessionRoute, RouterSessionAppServerContext};
 use futures_util::{SinkExt as _, StreamExt as _};
 use provider_session_machines::session_turn_machine::SessionTurn;
 use serde_json::{Value, json};
@@ -302,7 +299,12 @@ async fn literal_native_steer_reports_idle_after_the_real_take_fence() {
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept native caller");
-        serve_router_session_app_server_connection(stream, context)
+        collaboration_runtime::serve_router_session_app_server_connection_with_policy(
+            stream,
+            context,
+            crate::collaboration_runtime::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(),
+            Arc::new(switchboard_local_peer_auth::PeerVerificationTracker::new()),
+        )
             .await
             .expect("serve native caller");
     });

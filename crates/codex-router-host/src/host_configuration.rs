@@ -85,6 +85,7 @@ pub struct HostConfig {
     external_provider_startups: Vec<crate::ExternalProviderStartup>,
     harness_accounts_v2: bool,
     provider_operation_retention_days: Option<NonZeroU32>,
+    own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
     deadlines: HostDeadlines,
     #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
     message_system_fixture: Option<crate::HostMessageSystemFixture>,
@@ -138,6 +139,7 @@ impl HostConfig {
             external_provider_startups: Vec::new(),
             harness_accounts_v2: false,
             provider_operation_retention_days: None,
+            own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy::for_current_build(),
             deadlines: inputs.deadlines,
             #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
             message_system_fixture: None,
@@ -328,6 +330,22 @@ impl HostConfig {
     #[must_use]
     pub fn managed_executable(&self) -> &Path {
         &self.managed_executable
+    }
+
+    /// Injects the single local-program verification policy shared by this Host and
+    /// every listener it binds.
+    #[must_use]
+    pub fn with_own_program_policy(
+        mut self,
+        policy: switchboard_local_peer_auth::OwnProgramPolicy,
+    ) -> Self {
+        self.own_program_policy = policy;
+        self
+    }
+
+    #[must_use]
+    pub const fn own_program_policy(&self) -> &switchboard_local_peer_auth::OwnProgramPolicy {
+        &self.own_program_policy
     }
 
     /// Returns bounded runtime deadlines.

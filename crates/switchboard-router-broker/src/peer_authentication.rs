@@ -1,11 +1,15 @@
 use crate::BrokerRole;
 use std::{io, os::fd::AsFd};
 pub use switchboard_local_peer_auth::ReleaseVersion;
-use switchboard_local_peer_auth::{PeerPolicy, verify_connected_peer};
+#[cfg(all(target_os = "macos", any(test, feature = "fixture-broker")))]
+use switchboard_local_peer_auth::hardened_policy;
+use switchboard_local_peer_auth::{
+    OwnProgram, PeerPolicy, SWITCHBOARD_TEAM_ID, verify_connected_peer,
+};
 use tokio::net::UnixStream;
 
 /// Apple Developer ID team that signs every broker peer.
-pub const TEAM: &str = "974QD84WVC";
+pub const TEAM: &str = SWITCHBOARD_TEAM_ID;
 /// Oldest sealed `CFBundleShortVersionString` a release gateway may carry.
 pub const MIN_GATEWAY_VERSION: ReleaseVersion = ReleaseVersion::new(0, 1, 0);
 /// Oldest sealed `CFBundleShortVersionString` a release daemon may carry. The
@@ -31,25 +35,17 @@ impl PeerBinary {
     /// Checked in this order; the first matching signature decides the role.
     const ALL: [Self; 2] = [Self::Gateway, Self::Daemon];
 
+    const fn own_program(self) -> OwnProgram {
+        match self {
+            Self::Gateway => OwnProgram::Gateway,
+            Self::Daemon => OwnProgram::Daemon,
+        }
+    }
+
     fn role(self) -> BrokerRole {
         match self {
             Self::Gateway => BrokerRole::Gateway,
             Self::Daemon => BrokerRole::Daemon,
-        }
-    }
-
-    fn release_identifier(self) -> &'static str {
-        match self {
-            Self::Gateway => "dev.shravansunder.agentstudio-gateway",
-            Self::Daemon => "dev.shravansunder.agentstudio-daemon",
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    fn debug_identifier(self) -> &'static str {
-        match self {
-            Self::Gateway => "dev.shravansunder.agentstudio-gateway.debug",
-            Self::Daemon => "dev.shravansunder.agentstudio-daemon.debug",
         }
     }
 
@@ -61,31 +57,11 @@ impl PeerBinary {
     }
 }
 
-/// Developer ID, exact identifier, hardened runtime and no entitlements.
-fn hardened_policy<'a>(
-    identifier: &'a str,
-    allowed_cdhashes: Option<&'a [[u8; 20]]>,
-    min_version: Option<ReleaseVersion>,
-) -> PeerPolicy<'a> {
-    PeerPolicy {
-        identifier,
-        team_id: TEAM,
-        allowed_cdhashes,
-        min_version,
-        require_hardened_runtime: true,
-        require_empty_entitlements: true,
-        allowed_entitlements: &[],
-    }
-}
-
 /// Release peers are not pinned to a CDHash; each must seal at least its own
 /// minimum version in its signed `Info.plist`.
 pub(crate) fn release_policy_for(peer: PeerBinary) -> PeerPolicy<'static> {
-    hardened_policy(
-        peer.release_identifier(),
-        None,
-        Some(peer.min_release_version()),
-    )
+    peer.own_program()
+        .release_policy(Some(peer.min_release_version()))
 }
 
 pub struct MacOsPeerAuthenticator(Profile);
@@ -117,7 +93,7 @@ impl MacOsPeerAuthenticator {
         match &self.0 {
             Profile::Release => release_policy_for(peer),
             #[cfg(debug_assertions)]
-            Profile::Debug => hardened_policy(peer.debug_identifier(), None, None),
+            Profile::Debug => peer.own_program().debug_policy(),
             #[cfg(all(target_os = "macos", any(test, feature = "fixture-broker")))]
             Profile::SignedTest(pin) => hardened_policy(
                 "dev.shravansunder.test.integration",

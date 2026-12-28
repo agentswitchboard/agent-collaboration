@@ -57,7 +57,7 @@ async fn lag_replays_missed_item_and_turn_completion() -> Result<(), Box<dyn std
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -284,7 +284,7 @@ async fn concrete_hub_epoch_resync_reattaches_same_tui_socket()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -409,7 +409,7 @@ async fn resume_running_turn_uses_one_snapshot_and_receives_later_deltas()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });
@@ -543,7 +543,7 @@ async fn turn_events_keep_flowing_while_prompt_submission_is_in_flight()
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
-        serve_router_session_app_server_connection(stream, context)
+        serve_test_app_server_connection(stream, context)
             .await
             .expect("serve client");
     });

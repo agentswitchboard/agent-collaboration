@@ -56,7 +56,8 @@ async fn auth_file_atomic_rotation_reloads_once_and_refuses_account_switch()
         managed_executable: executable,
         deadlines: HostDeadlines::production(),
     })
-    .with_collaboration_directory(directory.path().join("collaboration"), home.clone());
+    .with_collaboration_directory(directory.path().join("collaboration"), home.clone())
+    .with_own_program_policy(crate::operator_client::test_own_program_policy());
     let mut runtime = tokio::spawn(HostRuntime::run(
         config,
         ManagedChildLaunchPlans::new(

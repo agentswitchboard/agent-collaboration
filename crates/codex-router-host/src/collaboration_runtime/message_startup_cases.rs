@@ -92,6 +92,8 @@ async fn start_host_with_providers(
             remote_access: None,
             harness_accounts_v2: false,
             provider_operation_retention_days: None,
+            own_program_policy:
+                super::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(),
         },
         providers,
         Arc::new(collaboration_mcp::FixedRouterExecutableRelation(

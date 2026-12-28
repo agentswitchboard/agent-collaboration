@@ -82,9 +82,13 @@ pub(crate) struct ServedApi {
     tool_calls: ToolCallRegistry,
     task: JoinHandle<io::Result<()>>,
     publication: Option<ManifestPublication>,
+    readiness_proof: Option<crate::ReadinessProof>,
 }
 
 impl ServedApi {
+    pub(crate) fn readiness_proof(&self) -> Option<&crate::ReadinessProof> {
+        self.readiness_proof.as_ref()
+    }
     pub(crate) async fn tcp(config: &CollaborationApiConfig) -> Self {
         Self::tcp_at(config, "127.0.0.1:0").await
     }
@@ -154,6 +158,9 @@ impl ServedApi {
     ) -> Self {
         let listener = TcpListener::bind(address).await.expect("bind loopback TCP");
         let address = listener.local_addr().expect("loopback address");
+        let readiness_proof = proxy_authority
+            .as_ref()
+            .map(|_| crate::ReadinessProof::from_random_bytes([0x5a; 32]));
         let mut api =
             crate::collaboration_api_router::collaboration_api_router_with_pending_waiters(
                 config,
@@ -162,6 +169,7 @@ impl ServedApi {
                         allow_switchboard_ticket: true,
                         address,
                         proxy_authority,
+                        readiness_proof: readiness_proof.clone(),
                     },
                     None => CollaborationApiListener::LoopbackTcp {
                         allow_switchboard_ticket: true,
@@ -188,6 +196,7 @@ impl ServedApi {
             tool_calls,
             task,
             publication: None,
+            readiness_proof,
         }
     }
 
@@ -207,6 +216,7 @@ impl ServedApi {
             tool_calls,
             task,
             publication: None,
+            readiness_proof: None,
         }
     }
 

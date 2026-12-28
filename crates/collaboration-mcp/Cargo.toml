@@ -58,12 +58,14 @@ workspace-ids.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+subtle = "2.6.1"
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+switchboard-local-peer-auth.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-session-store-contracts.workspace = true

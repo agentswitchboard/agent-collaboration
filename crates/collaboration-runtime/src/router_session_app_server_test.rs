@@ -42,7 +42,7 @@ async fn check_history_read_availability(
     ));
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
-        serve_router_session_app_server_connection(stream, context).await?;
+        serve_test_app_server_connection(stream, context).await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
     let stream = UnixStream::connect(&socket_path).await?;
@@ -181,7 +181,7 @@ async fn startup_methods_have_the_exact_remote_wire_shapes()
     let server = tokio::spawn(async move {
         for _ in 0..8 {
             let (stream, _) = listener.accept().await.expect("accept client");
-            serve_router_session_app_server_connection(stream, Arc::clone(&context))
+            serve_test_app_server_connection(stream, Arc::clone(&context))
                 .await
                 .expect("serve request");
         }
@@ -629,7 +629,8 @@ async fn listener_serves_a_private_provider_socket() -> Result<(), Box<dyn std::
         Arc::clone(&backend) as Arc<dyn SessionEventHub>,
         super::test_support::model_catalog(tokio::sync::watch::channel(Vec::new()).1),
     ));
-    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(listener.run(shutdown.clone()));
     scripted_exchange(&socket_path, "initialize", Some(json!({}))).await?;
@@ -661,7 +662,8 @@ async fn web_socket_streams_turn_start_and_interrupt_from_hub()
         Arc::clone(&backend) as Arc<dyn SessionEventHub>,
         super::test_support::model_catalog(tokio::sync::watch::channel(Vec::new()).1),
     ));
-    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(listener.run(shutdown.clone()));
     let stream = UnixStream::connect(&socket_path).await?;
@@ -831,7 +833,8 @@ async fn unbound_model_list_ignores_changes_to_another_catalog()
         Arc::clone(&backend) as Arc<dyn SessionEventHub>,
         super::test_support::model_catalog(catalog_reader),
     ));
-    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?;
+    let listener = RouterSessionAppServerListener::bind(&socket_path, context)?
+        .with_own_program_policy(test_app_server_policy());
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(listener.run(shutdown.clone()));
 

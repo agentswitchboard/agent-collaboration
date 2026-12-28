@@ -159,14 +159,17 @@ pub(crate) struct Unauthorized;
 pub(crate) fn check_listener_credentials(
     headers: &HeaderMap,
     daemon: bool,
+    proxied: bool,
     allow_ticket: bool,
 ) -> Result<(), Unauthorized> {
     let authorization = single_header(headers, axum::http::header::AUTHORIZATION.as_str())?;
     let ticket = authorization.and_then(|value| value.strip_prefix(SWITCHBOARD_TICKET_SCHEME));
-    if (!allow_ticket && ticket.is_some())
-        || (daemon
-            && (ticket.and_then(credential_text).is_none()
-                || headers.contains_key(LOCAL_OWNER_PROOF_HEADER)))
+    if !allow_ticket && ticket.is_some() {
+        return Err(Unauthorized);
+    }
+    if (daemon || proxied)
+        && (ticket.and_then(credential_text).is_none()
+            || headers.contains_key(LOCAL_OWNER_PROOF_HEADER))
     {
         return Err(Unauthorized);
     }

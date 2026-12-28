@@ -465,6 +465,7 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
             "workspace-model",
             "sqlite-storage-maintenance",
             "router-clock",
+            "switchboard-local-peer-auth",
         ],
     ),
     (

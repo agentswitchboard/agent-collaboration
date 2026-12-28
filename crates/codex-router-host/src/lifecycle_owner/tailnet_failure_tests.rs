@@ -42,6 +42,7 @@ async fn tailscale_failure_settles_actual_owned_children_before_returning_host_e
         std::io::Error::other("owned Serve child exited after ready"),
         ShutdownContext {
             activation: &mut None,
+            active_router_restore: &mut None,
             active_update: &mut None,
             pending_identity: &mut None,
             retained_updater: &mut None,

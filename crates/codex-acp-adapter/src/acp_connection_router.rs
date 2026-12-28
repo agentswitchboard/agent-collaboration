@@ -20,6 +20,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub type AcpRouteFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
+/// Async peer gate evaluated once after the first ACP frame is read and before any
+/// initialization or routing runs. Returning `false` closes the connection immediately.
+pub type AcpFirstRequestGate =
+    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send>;
 
 enum RouteOutput {
     Frame {
@@ -125,6 +129,19 @@ pub async fn serve_acp_router_connection_until<
     routes: Vec<Box<dyn AcpSessionRoute>>,
     stop: tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
+    serve_acp_router_connection_until_with_gate(stream, routes, stop, None).await
+}
+
+/// Same as [`serve_acp_router_connection_until`], evaluating `first_request_gate` once
+/// immediately after the first ACP frame is read and before anything is done with it.
+pub async fn serve_acp_router_connection_until_with_gate<
+    TStream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+>(
+    stream: TStream,
+    routes: Vec<Box<dyn AcpSessionRoute>>,
+    stop: tokio_util::sync::CancellationToken,
+    mut first_request_gate: Option<AcpFirstRequestGate>,
+) -> io::Result<()> {
     let (wire, mut connection) = acp_connection_channels();
     let closed = connection.closed.clone();
     let frontend_close = AcpFrontendClose {
@@ -207,6 +224,16 @@ pub async fn serve_acp_router_connection_until<
                 },
                 incoming = connection.input.recv() => {
                     let Some(frame) = incoming else { break Ok(()); };
+                    if let Some(gate) = first_request_gate.take() {
+                        let allowed = tokio::select! {
+                            _ = connection.closed.cancelled() => false,
+                            _ = stop.cancelled() => false,
+                            allowed = gate() => allowed,
+                        };
+                        if !allowed {
+                            break Ok(());
+                        }
+                    }
                     if frame.get("jsonrpc") != Some(&json!("2.0")) {
                         connection.output.send(rpc_error(Value::Null, -32600, "Invalid ACP envelope")).await?;
                         continue;

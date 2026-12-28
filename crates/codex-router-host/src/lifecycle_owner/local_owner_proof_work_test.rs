@@ -44,7 +44,17 @@ struct OperatorDispatch {
 impl OperatorDispatch {
     async fn new() -> Self {
         let root = tempfile::tempdir().expect("router root");
-        let executable = PathBuf::from("/bin/sh");
+        let executable = std::env::current_exe().expect("current exe");
+        #[cfg(target_os = "macos")]
+        let own_program_policy = {
+            let pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                switchboard_local_peer_auth::OwnProgram::Router,
+            )
+            .expect("signed test binary");
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![pin])
+        };
+        #[cfg(not(target_os = "macos"))]
+        let own_program_policy = switchboard_local_peer_auth::OwnProgramPolicy::for_current_build();
         let config = HostConfig::new(crate::HostConfigInputs {
             coordination_paths: crate::HostCoordinationPaths::for_router_root(root.path()),
             router_endpoint: "127.0.0.1:9".parse().expect("router address"),
@@ -52,7 +62,8 @@ impl OperatorDispatch {
             app_server_socket: root.path().join("app.sock"),
             managed_executable: executable.clone(),
             deadlines: crate::HostDeadlines::production(),
-        });
+        })
+        .with_own_program_policy(own_program_policy);
         let identity = codex_native_integration::executable_identity(&executable)
             .await
             .expect("executable identity");
@@ -136,6 +147,7 @@ impl OperatorDispatch {
         handle_operator_work(
             OperatorWork {
                 peer: None,
+                verified_program: None,
                 request,
                 response: sender,
                 reexecuting_ack,
@@ -149,6 +161,8 @@ impl OperatorDispatch {
                 mcp_listen_address: None,
                 child_launch_plans: &self.plans,
                 update_inputs: &self.updates,
+                last_good_router_executable: Some(self.executable.clone()),
+                active_router_restore_active: false,
                 active_app_server_restart: &mut active_app_server_restart,
                 active_router_restart: &mut active_router_restart,
                 active_update: &mut active_update,
@@ -162,7 +176,6 @@ impl OperatorDispatch {
                     ),
                 )),
                 local_owner_proofs: &self.proofs,
-                clock: Arc::clone(&self.clock) as Arc<dyn RuntimeClock>,
                 interactive_admission: None,
                 connection_tasks: &mut connection_tasks,
             },
@@ -181,13 +194,89 @@ impl OperatorDispatch {
         frames
     }
 
-    /// The terminal answer of one `IssueLocalOwnerProof`.
+    /// Issues a proof directly through the proof helper (exercising generation, rotation,
+    /// and enrollment validation while `host.sock` refuses `IssueLocalOwnerProof`).
     async fn issue(&mut self) -> crate::HostTerminalResponse {
-        let frames = self.dispatch(OperatorRequest::IssueLocalOwnerProof).await;
-        let [OperatorFrame::Terminal(answer)] = frames.as_slice() else {
-            panic!("one terminal answer: {frames:?}");
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        super::issue_local_owner_proof(
+            self.proofs.issuer(),
+            self.config
+                .coordination_paths()
+                .router_root()
+                .map(|root| root.join(CREDENTIALS_DATABASE)),
+            Arc::clone(&self.clock) as Arc<dyn RuntimeClock>,
+            self.state.snapshot(),
+            sender,
+        )
+        .await;
+        let frame = receiver.try_recv().expect("one terminal answer");
+        let OperatorFrame::Terminal(answer) = frame else {
+            panic!("one terminal answer: {frame:?}");
         };
-        answer.clone()
+        answer
+    }
+
+    async fn dispatch_as(
+        &mut self,
+        request: OperatorRequest,
+        verified_program: Option<switchboard_local_peer_auth::OwnProgram>,
+    ) -> Vec<OperatorFrame> {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let (_ack, reexecuting_ack) = tokio::sync::oneshot::channel();
+        let mut app_server = None;
+        let mut router_child = None;
+        let mut active_app_server_restart = None;
+        let mut active_router_restart = None;
+        let mut active_update = None;
+        let mut active_host_replacement = None;
+        let mut active_status = None;
+        let mut connection_tasks = tokio::task::JoinSet::new();
+        handle_operator_work(
+            OperatorWork {
+                peer: None,
+                verified_program,
+                request,
+                response: sender,
+                reexecuting_ack,
+            },
+            OperatorRuntimeContext {
+                rex_binding: None,
+                state: &mut self.state,
+                app_server: &mut app_server,
+                router_child: &mut router_child,
+                config: &self.config,
+                mcp_listen_address: None,
+                child_launch_plans: &self.plans,
+                update_inputs: &self.updates,
+                last_good_router_executable: Some(self.executable.clone()),
+                active_router_restore_active: false,
+                active_app_server_restart: &mut active_app_server_restart,
+                active_router_restart: &mut active_router_restart,
+                active_update: &mut active_update,
+                active_host_replacement: &mut active_host_replacement,
+                active_status: &mut active_status,
+                update_drain_active: false,
+                router_executable_observer: Arc::new(tokio::sync::Mutex::new(
+                    crate::RouterExecutableObserver::capture(
+                        Ok(self.executable.clone()),
+                        "test".to_owned(),
+                    ),
+                )),
+                local_owner_proofs: &self.proofs,
+                interactive_admission: None,
+                connection_tasks: &mut connection_tasks,
+            },
+        )
+        .await;
+        while let Some(finished) = connection_tasks.join_next().await {
+            finished.expect("operator connection task");
+        }
+        drop(active_router_restart);
+        let mut frames = Vec::new();
+        while let Ok(frame) = receiver.try_recv() {
+            frames.push(frame);
+        }
+        frames
     }
 }
 
@@ -281,4 +370,31 @@ async fn no_proof_is_issued_without_an_enrollment_that_names_its_owner() {
         "{}",
         answer.message()
     );
+}
+
+#[tokio::test]
+async fn host_sock_refuses_issue_local_owner_proof_to_every_program() {
+    use switchboard_local_peer_auth::OwnProgram;
+    let mut host = OperatorDispatch::new().await;
+    host.enroll(Some(OWNER)).await;
+
+    let callers = [
+        None,
+        Some(OwnProgram::Router),
+        Some(OwnProgram::Collaboration),
+        Some(OwnProgram::Sessions),
+        Some(OwnProgram::Gateway),
+        Some(OwnProgram::Daemon),
+    ];
+    for caller in callers {
+        let frames = host
+            .dispatch_as(OperatorRequest::IssueLocalOwnerProof, caller)
+            .await;
+        let [OperatorFrame::Terminal(answer)] = frames.as_slice() else {
+            panic!("expected one terminal refusal for {caller:?}: {frames:?}");
+        };
+        assert_eq!(answer.classification(), TerminalClassification::Failed);
+        assert!(answer.local_owner_proof().is_none());
+        assert_eq!(answer.message(), "this proof is not given out at present");
+    }
 }

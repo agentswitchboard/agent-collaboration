@@ -54,7 +54,22 @@ async fn acp_listener_cleans_its_owned_socket_after_shutdown() {
         Arc::new(collaboration_runtime::UnavailableConversationOperationRecorder),
         Arc::new(codex_acp_adapter::test_support::recording_scratch_scopes::RecordingScratchScopes::default()),
     )
-    .unwrap();
+    .unwrap()
+    .with_own_program_policy({
+        #[cfg(target_os = "macos")]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(vec![
+                switchboard_local_peer_auth::PinnedTestProgram::current_process(
+                    switchboard_local_peer_auth::OwnProgram::Router,
+                )
+                .unwrap(),
+            ])
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            switchboard_local_peer_auth::OwnProgramPolicy::for_current_build()
+        }
+    });
     let stop = CancellationToken::new();
     let task = tokio::spawn(listener.run(stop.clone()));
     let client = tokio::net::UnixStream::connect(&path).await.unwrap();

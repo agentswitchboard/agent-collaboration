@@ -49,6 +49,24 @@ use update_reexec_fixture::run_update_with_blocked_installer_case;
 use update_reexec_fixture::terminal_classification;
 use update_reexec_fixture::wait_for_process_id;
 
+fn pinned_router_policy()
+-> Result<switchboard_local_peer_auth::OwnProgramPolicy, Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        let pin = switchboard_local_peer_auth::PinnedTestProgram::current_process(
+            switchboard_local_peer_auth::OwnProgram::Router,
+        )
+        .map_err(|_| std::io::Error::other("signed test binary identity unavailable"))?;
+        Ok(switchboard_local_peer_auth::OwnProgramPolicy::pinned_test(
+            vec![pin],
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(switchboard_local_peer_auth::OwnProgramPolicy::for_current_build())
+    }
+}
+
 #[tokio::test]
 async fn update_matrix_uses_exact_managed_executable_and_preserves_children_before_activation()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -232,7 +250,8 @@ async fn invalid_host_restart_executable_fails_before_child_teardown()
             app_server_socket,
             managed_executable,
             deadlines: fixture_host_deadlines()?,
-        }),
+        })
+        .with_own_program_policy(pinned_router_policy()?),
         ManagedChildLaunchPlans::new(None, app_server),
         ManagedUpdateInputs::production(),
     ));
@@ -310,16 +329,13 @@ async fn host_restart_exec_failure_releases_singleton_after_settling_children()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TestDirectory::new("host-restart-exec-failure")?;
     let router = PersistentRouterHealthFixture::start().await?;
-    let invalid_executable = directory.path().join("invalid-codex-router");
-    std::fs::write(&invalid_executable, b"#!/missing/interpreter\n")?;
-    std::fs::set_permissions(&invalid_executable, std::fs::Permissions::from_mode(0o700))?;
     let current_executable = std::env::current_exe()?;
     let identity = codex_native_integration::executable_identity(&current_executable).await?;
     let app_server_socket = directory.path().join("app.sock");
     let app_server_log = directory.path().join("app-pids.log");
     std::fs::write(&app_server_log, b"")?;
     let app_server = AppServerLaunchPlan::new(
-        ChildCommandSpec::new(current_executable)
+        ChildCommandSpec::new(current_executable.clone())
             .with_arguments([
                 "--exact",
                 &crate::child_test_selector(
@@ -339,6 +355,9 @@ async fn host_restart_exec_failure_releases_singleton_after_settling_children()
         directory.path().join("instance.lock"),
     );
     let test_process_id = std::process::id();
+    // Pass an oversized argument so execve fails with E2BIG after both signature
+    // checks and child teardown have completed.
+    let oversized_arg = "x".repeat(2 * 1024 * 1024);
     let mut runtime = tokio::spawn(HostRuntime::run(
         HostConfig::new(HostConfigInputs {
             coordination_paths: coordination_paths.clone(),
@@ -347,11 +366,13 @@ async fn host_restart_exec_failure_releases_singleton_after_settling_children()
             app_server_socket,
             managed_executable: directory.path().join("unused-managed-codex"),
             deadlines: fixture_host_deadlines()?,
-        }),
+        })
+        .with_own_program_policy(pinned_router_policy()?),
         ManagedChildLaunchPlans::new(None, app_server),
-        ManagedUpdateInputs::production().with_replacement_command(ChildCommandSpec::new(
-            PathBuf::from("/configured/old/codex-router"),
-        )),
+        ManagedUpdateInputs::production().with_replacement_command(
+            ChildCommandSpec::new(PathBuf::from("/configured/old/codex-router"))
+                .with_arguments([oversized_arg]),
+        ),
     ));
 
     let mut runtime_observed = false;
@@ -373,7 +394,7 @@ async fn host_restart_exec_failure_releases_singleton_after_settling_children()
         let frames = send_operator_request(
             coordination_paths.operator_socket(),
             OperatorRequest::RestartHost {
-                executable: invalid_executable,
+                executable: current_executable,
             },
             Duration::from_secs(20),
         )
@@ -474,7 +495,8 @@ async fn explicit_host_restart_child_entrypoint() -> Result<(), Box<dyn std::err
             app_server_socket,
             managed_executable: PathBuf::from("/unused/managed-codex"),
             deadlines: fixture_host_deadlines()?,
-        }),
+        })
+        .with_own_program_policy(pinned_router_policy()?),
         ManagedChildLaunchPlans::new(None, app_server),
         ManagedUpdateInputs::production().with_replacement_command(replacement),
     ))

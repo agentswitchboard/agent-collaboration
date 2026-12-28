@@ -15,7 +15,7 @@ async fn node_tap_n1_ignored_client_notification_without_id() {
     // Arrange: a live connection loop over an in-process socket pair.
     let backend = ScriptedSessionBackend::new().expect("backend");
     let (client, server) = UnixStream::pair().expect("pair");
-    let task = tokio::spawn(serve_router_session_app_server_connection(
+    let task = tokio::spawn(serve_test_app_server_connection(
         server,
         new_context(&backend),
     ));
@@ -51,7 +51,7 @@ async fn node_tap_n1_connection_refused_config_write() {
     // Arrange: a live connection loop over an in-process socket pair.
     let backend = ScriptedSessionBackend::new().expect("backend");
     let (client, server) = UnixStream::pair().expect("pair");
-    let task = tokio::spawn(serve_router_session_app_server_connection(
+    let task = tokio::spawn(serve_test_app_server_connection(
         server,
         new_context(&backend),
     ));

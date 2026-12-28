@@ -24,9 +24,11 @@ use session_event_model::SessionEvent;
 use std::{
     collections::{HashMap, HashSet},
     io,
+    os::fd::AsFd,
     path::{Path, PathBuf},
     sync::Arc,
 };
+use switchboard_local_peer_auth::{OwnProgram, OwnProgramPolicy, PeerVerificationTracker};
 use tokio::{
     net::UnixStream,
     sync::{Semaphore, mpsc},
@@ -73,10 +75,17 @@ impl RouterSessionAppServerContext {
     }
 }
 
+const APP_SERVER_PRE_AUTH_CONNECTION_LIMIT: usize = 64;
+
 pub struct RouterSessionAppServerListener {
     socket: PrivateSocketListener,
     context: Arc<RouterSessionAppServerContext>,
     permits: Arc<Semaphore>,
+    pre_auth_permits: Arc<Semaphore>,
+    own_program_policy: OwnProgramPolicy,
+    peer_tracker: Arc<PeerVerificationTracker>,
+    #[cfg(test)]
+    initial_peer_admitted: Option<tokio::sync::watch::Sender<usize>>,
 }
 
 impl RouterSessionAppServerListener {
@@ -90,7 +99,28 @@ impl RouterSessionAppServerListener {
             socket: PrivateSocketListener::bind(socket_path)?,
             context,
             permits: Arc::new(Semaphore::new(32)),
+            pre_auth_permits: Arc::new(Semaphore::new(APP_SERVER_PRE_AUTH_CONNECTION_LIMIT)),
+            own_program_policy: OwnProgramPolicy::for_current_build(),
+            peer_tracker: Arc::new(PeerVerificationTracker::new()),
+            #[cfg(test)]
+            initial_peer_admitted: None,
         })
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_initial_peer_admitted_watch(
+        mut self,
+        sender: tokio::sync::watch::Sender<usize>,
+    ) -> Self {
+        self.initial_peer_admitted = Some(sender);
+        self
+    }
+
+    #[must_use]
+    pub fn with_own_program_policy(mut self, policy: OwnProgramPolicy) -> Self {
+        self.own_program_policy = policy;
+        self
     }
 
     pub async fn run(self, shutdown: CancellationToken) -> io::Result<()> {
@@ -106,13 +136,45 @@ impl RouterSessionAppServerListener {
                         Ok(pair) => pair,
                         Err(error) => break Err(error),
                     };
-                    let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+                    let Ok(pre_auth_permit) = Arc::clone(&self.pre_auth_permits).try_acquire_owned() else {
                         continue;
                     };
+                    let permits = Arc::clone(&self.permits);
                     let context = Arc::clone(&self.context);
+                    let policy = self.own_program_policy.clone();
+                    let peer_tracker = Arc::clone(&self.peer_tracker);
+                    #[cfg(test)]
+                    let initial_peer_admitted = self.initial_peer_admitted.clone();
                     connections.spawn(async move {
-                        let _permit = permit;
-                        let _result = serve_router_session_app_server_connection(stream, context).await;
+                        let initial_peer = crate::verify_unix_socket_peer(
+                            stream.as_fd().try_clone_to_owned(),
+                            policy.clone(),
+                            &OwnProgram::APP_PROGRAMS,
+                            "router-sessions",
+                            &peer_tracker,
+                        )
+                        .await;
+                        drop(pre_auth_permit);
+                        if initial_peer.is_none() {
+                            return;
+                        }
+                        #[cfg(test)]
+                        if let Some(sender) = &initial_peer_admitted {
+                            sender.send_modify(|count| *count += 1);
+                        }
+                        let Ok(_permit) = permits.try_acquire_owned() else {
+                            return;
+                        };
+                        let _result = serve_app_server_connection(
+                            stream,
+                            context,
+                            policy,
+                            peer_tracker,
+                            false,
+                            #[cfg(test)]
+                            None,
+                        )
+                        .await;
                     });
                 }
             }
@@ -236,9 +298,27 @@ pub async fn serve_router_session_app_server_connection(
     stream: UnixStream,
     context: Arc<RouterSessionAppServerContext>,
 ) -> Result<(), AppServerConnectionError> {
+    serve_router_session_app_server_connection_with_policy(
+        stream,
+        context,
+        OwnProgramPolicy::for_current_build(),
+        Arc::new(PeerVerificationTracker::new()),
+    )
+    .await
+}
+
+pub async fn serve_router_session_app_server_connection_with_policy(
+    stream: UnixStream,
+    context: Arc<RouterSessionAppServerContext>,
+    own_program_policy: OwnProgramPolicy,
+    peer_tracker: Arc<PeerVerificationTracker>,
+) -> Result<(), AppServerConnectionError> {
     serve_app_server_connection(
         stream,
         context,
+        own_program_policy,
+        peer_tracker,
+        true,
         #[cfg(test)]
         None,
     )
@@ -248,8 +328,25 @@ pub async fn serve_router_session_app_server_connection(
 async fn serve_app_server_connection(
     stream: UnixStream,
     context: Arc<RouterSessionAppServerContext>,
+    own_program_policy: OwnProgramPolicy,
+    peer_tracker: Arc<PeerVerificationTracker>,
+    verify_on_accept: bool,
     #[cfg(test)] model_dispatch: Option<mpsc::UnboundedSender<Value>>,
 ) -> Result<(), AppServerConnectionError> {
+    if verify_on_accept
+        && crate::verify_unix_socket_peer(
+            stream.as_fd().try_clone_to_owned(),
+            own_program_policy.clone(),
+            &OwnProgram::APP_PROGRAMS,
+            "router-sessions",
+            &peer_tracker,
+        )
+        .await
+        .is_none()
+    {
+        return Ok(());
+    }
+    let mut peer_fd_for_first_request = Some(stream.as_fd().try_clone_to_owned());
     let mut websocket = accept_async(stream).await?;
     let (event_sender, mut event_receiver) =
         mpsc::channel::<(SessionRef, Result<HubEvent, ()>)>(64);
@@ -408,6 +505,20 @@ async fn serve_app_server_connection(
         };
         let frame = frame?;
         if matches!(frame, Message::Close(_)) {
+            break;
+        }
+        if let Some(peer_fd) = peer_fd_for_first_request.take()
+            && crate::verify_unix_socket_peer(
+                peer_fd,
+                own_program_policy.clone(),
+                &OwnProgram::APP_PROGRAMS,
+                "router-sessions",
+                &peer_tracker,
+            )
+            .await
+            .is_none()
+        {
+            let _ = websocket.close(None).await;
             break;
         }
         let Message::Text(text) = frame else {
@@ -593,6 +704,39 @@ pub(crate) use methods::thread_alias;
 use methods::{
     handle_app_server_request, handle_app_server_thread_request, handle_app_server_turn_request,
 };
+
+#[cfg(test)]
+pub(crate) fn test_app_server_policy() -> OwnProgramPolicy {
+    #[cfg(target_os = "macos")]
+    {
+        OwnProgramPolicy::pinned_test(vec![
+            switchboard_local_peer_auth::PinnedTestProgram::current_process(OwnProgram::Gateway)
+                .expect("test binary must be signed to pin Gateway"),
+        ])
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        OwnProgramPolicy::for_current_build()
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn serve_test_app_server_connection(
+    stream: UnixStream,
+    context: Arc<RouterSessionAppServerContext>,
+) -> Result<(), AppServerConnectionError> {
+    serve_router_session_app_server_connection_with_policy(
+        stream,
+        context,
+        test_app_server_policy(),
+        Arc::new(PeerVerificationTracker::new()),
+    )
+    .await
+}
+
+#[cfg(test)]
+#[path = "router_session_app_server_peer_auth_test.rs"]
+mod peer_auth_tests;
 
 #[cfg(test)]
 #[path = "router_session_app_server_blocking_test.rs"]

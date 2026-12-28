@@ -1,7 +1,7 @@
 use super::{Check, PeerAuthError::Rejected, PeerPolicy, ReleaseVersion, VerifiedPeer};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::{null, null_mut};
-type Ref = *const std::ffi::c_void;
+pub(crate) type Ref = *const std::ffi::c_void;
 type Output = *mut Ref;
 type Hash = [u8; 20];
 #[link(name = "Security", kind = "framework")]
@@ -24,22 +24,29 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 #[expect(unsafe_code, reason = "CoreFoundation ABI")]
 unsafe extern "C" {
-    fn CFRelease(value: Ref);
-    fn CFDataCreate(a: Ref, p: *const u8, n: isize) -> Ref;
+    pub(crate) fn CFRelease(value: Ref);
+    pub(crate) fn CFDataCreate(a: Ref, p: *const u8, n: isize) -> Ref;
     fn CFURLCreateFromFileSystemRepresentation(a: Ref, p: *const u8, n: isize, dir: u8) -> Ref;
     fn CFStringCreateWithCString(a: Ref, p: *const std::ffi::c_char, enc: u32) -> Ref;
     fn CFDictionaryCreate(a: Ref, k: *const Ref, v: *const Ref, n: isize, kc: Ref, vc: Ref) -> Ref;
     fn CFDictionaryGetValue(d: Ref, k: Ref) -> Ref;
-    fn CFDictionaryGetCount(d: Ref) -> isize;
+    pub(crate) fn CFDictionaryGetCount(d: Ref) -> isize;
     fn CFNumberGetValue(n: Ref, kind: isize, out: *mut i64) -> u8;
     fn CFDataGetLength(d: Ref) -> isize;
     fn CFDataGetBytePtr(d: Ref) -> *const Hash;
-    fn CFGetTypeID(value: Ref) -> usize;
-    fn CFDictionaryGetTypeID() -> usize;
+    pub(crate) fn CFGetTypeID(value: Ref) -> usize;
+    pub(crate) fn CFDictionaryGetTypeID() -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFStringGetCString(s: Ref, buf: *mut std::ffi::c_char, n: isize, enc: u32) -> u8;
+    pub(crate) fn CFPropertyListCreateWithData(
+        allocator: Ref,
+        data: Ref,
+        options: usize,
+        format: *mut isize,
+        error: Output,
+    ) -> Ref;
 }
-struct Owned(Ref);
+pub(crate) struct Owned(pub(crate) Ref);
 impl Drop for Owned {
     fn drop(&mut self) {
         #[expect(unsafe_code, reason = "one retain per Create or Copy")]
@@ -48,7 +55,7 @@ impl Drop for Owned {
         }
     }
 }
-fn owned(value: Ref) -> Check<Owned> {
+pub(crate) fn owned(value: Ref) -> Check<Owned> {
     require(!value.is_null())?;
     Ok(Owned(value))
 }
@@ -101,6 +108,7 @@ fn requirement(id: &str, team: &str) -> Check<Owned> {
         copied(|out| SecRequirementCreateWithString(text.0, 0, out))
     }
 }
+
 pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
     #[expect(unsafe_code, reason = "URL and code held through check")]
     unsafe {
@@ -112,7 +120,7 @@ pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
         signing_identity(&code, false, rule)
     }
 }
-fn check_token_uids([_, e, _, r, ..]: [u32; 8], uid: u32) -> Check<(u32, u32)> {
+pub(crate) fn check_token_uids([_, e, _, r, ..]: [u32; 8], uid: u32) -> Check<(u32, u32)> {
     (e == uid && r == uid).then_some((e, r)).ok_or(Rejected)
 }
 pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check<VerifiedPeer> {
@@ -148,6 +156,11 @@ const FORBIDDEN_SIG: i64 = CS_ADHOC | CS_LINKER_SIGNED;
 const FORBIDDEN_STATUS: i64 = FORBIDDEN_SIG | CS_GET_TASK_ALLOW | CS_INVALID_ALLOWED | CS_DEBUGGED;
 // Keep runtime-only peers usable until both signing pipelines ship hard and kill.
 const REQUIRED_HARDENED: i64 = CS_RUNTIME;
+pub(crate) fn kernel_status_allowed(status: u32, hardened: bool) -> bool {
+    let status = i64::from(status);
+    let hardened_ok = !hardened || status & REQUIRED_HARDENED == REQUIRED_HARDENED;
+    status & CS_VALID == CS_VALID && status & FORBIDDEN_STATUS == 0 && hardened_ok
+}
 fn flags_allowed(signature: i64, status: Option<i64>, hardened: bool) -> bool {
     let hardened_ok = |word: i64| !hardened || word & REQUIRED_HARDENED == REQUIRED_HARDENED;
     signature & FORBIDDEN_SIG == 0
