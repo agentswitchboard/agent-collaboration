@@ -29,6 +29,10 @@ pnpm --dir review install --frozen-lockfile
 node review/src/review-checks.ts [--base <rev>] [--head <rev>]
 ```
 
+As of 2026-12-28, `review/sunstack.lint.json` pins `typesafe/jev-1.14` because
+the workspace guardrail and zero data retention policy admit that OpenRouter
+System One model and block `typesafe/jev-1.16`, which `jev-latest` selects.
+
 The default head is `HEAD` and the default base is
 `git merge-base origin/main <head>`. Each revision must be a non-empty value
 that is not shaped like an option; each is resolved to a commit on its own, and
@@ -81,7 +85,8 @@ pnpm --dir review run test
 sunstack lint --config review/sunstack.lint.json --check
 ```
 
-The tests make no model requests. They run the configuration on the small Rust
+The tests use a loopback HTTP server for successful and blocked model responses.
+They run the configuration on the small Rust
 tree in `test-fixtures/` (admission, the pieces each evidence kind selects, and
 a mechanical pass on a one-request budget), and drive git and the command's exit
 codes in temporary git repositories with a stub in place of the SDK runner.
