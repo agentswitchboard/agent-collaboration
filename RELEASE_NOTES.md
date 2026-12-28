@@ -15,6 +15,13 @@
 - **They have the Router's tools once.** If you had added the Router's tools to your own Antigravity settings, a session that the Router started had each of them twice.
 - Your own chats in Antigravity, Claude Code and Codex keep their tools, and your settings are not changed.
 
+**Sessions on your other Mac**
+
+- A session can start a helper or a normal session on another of your enrolled Macs in the same workspace, prompt it, close it and open it again, with Claude Code, Codex, Cursor and Antigravity. (#759)
+- An answer that is lost on the way is not sent twice: the same call with the same ID gets its result once the Macs are connected again. (#759)
+- Full access cannot be started on another Mac, and between workspaces you can send messages but not start or control sessions. (#759)
+- **Order:** Central first, then the Macs. A Mac on an older version refuses these calls instead of doing something else. (#759)
+
 ## 0.1.276
 
 **Codex sessions that the Router starts**
