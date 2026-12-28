@@ -1,7 +1,55 @@
+import { readFileSync } from "node:fs";
+import { checkDeployTemplate } from "../../../verification/tooling/check-central-worker-bundle.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import template from "../cloudflare.config.ts";
 import linkTemplate from "../cloudflare-link.config.ts";
+
+const tooling = readFileSync(new URL("../wrangler.config.ts", import.meta.url), "utf8");
+for (const [file, { worker }] of [
+  ["cloudflare.config.ts", template],
+  ["cloudflare-link.config.ts", linkTemplate],
+]) {
+  test(file + " persists redacted invocation logs without private configuration", () => {
+    const source = readFileSync(new URL("../" + file, import.meta.url), "utf8");
+    assert.deepEqual(worker.observability, {
+      enabled: true,
+      redactQueryString: true,
+      logs: { enabled: true, headSamplingRate: 1, invocationLogs: true, persist: true },
+    });
+    for (const key of ["accountId", "domains", "routes", "secrets"]) {
+      assert.equal(Object.hasOwn(worker, key), false);
+    }
+    assert.match(worker.name, /^replace-[a-z-]+$/);
+    assert.deepEqual(
+      Object.keys(worker.env).sort(),
+      worker === template.worker
+        ? ["CENTRAL", "KEK_LEDGER", "SIGN_IN_KEYS", "WORKSPACE_STORE"]
+        : ["CENTRAL", "KEK_LEDGER"],
+    );
+    for (const binding of Object.values(worker.env)) {
+      assert.deepEqual(Object.keys(binding).sort(), ["exportName", "type", "worker"]);
+      assert.match(binding.worker, /^replace-[a-z-]+$/);
+      assert.match(binding.type, /^(durable-object|worker)$/);
+    }
+    assert.match(worker.entrypoint, /^build(-link)?\/index\.js$/);
+    assert.doesNotMatch(
+      JSON.stringify(worker).replace(worker.entrypoint, ""),
+      /@|[a-z0-9-]+\.[a-z]{2,}|[a-f0-9]{32}|secret/i,
+    );
+    assert.equal(checkDeployTemplate(source, tooling), undefined);
+    for (const invalid of [
+      source.replace(/observability: \{[\s\S]*?\n    \},/, ""),
+      source.replace(/(logs:\s*\{\s*enabled:) true/, "$1 false"),
+      source.replace("redactQueryString: true,", ""),
+    ]) {
+      assert.equal(
+        checkDeployTemplate(invalid, tooling),
+        "Worker deploy template must enable observability logs with query-string redaction",
+      );
+    }
+  });
+}
 
 test("the public deployment template binds each workspace store to its SQLite object class", () => {
   assert.deepEqual(template.worker.env.WORKSPACE_STORE, {

@@ -79,6 +79,24 @@ test("deploy templates refuse public routes, private values, and rebundling", ()
   );
 });
 
+const observabilityError =
+  "Worker deploy template must enable observability logs with query-string redaction";
+
+test("deploy templates require redacted, persisted invocation logs at full sampling", (): void => {
+  for (const invalid of [
+    baseline.config.replace(/observability: .*?, vars:/, "vars:"),
+    baseline.config.replace("observability:", "unrelated:"),
+    baseline.config.replace("enabled: true", "enabled: false"),
+    baseline.config.replace("logs: { enabled: true", "logs: { enabled: false"),
+    baseline.config.replace("headSamplingRate: 1", "headSamplingRate: 0.1"),
+    baseline.config.replace("invocationLogs: true", "invocationLogs: false"),
+    baseline.config.replace("persist: true", "persist: false"),
+    baseline.config.replace("redactQueryString: true,", ""),
+  ]) {
+    assert.equal(checkDeployTemplate(invalid, baseline.tooling), observabilityError, invalid);
+  }
+});
+
 test("a production bundle carrying any storage test-support marker is refused", (): void => {
   for (const marker of testSupportMarkers) {
     const root = mkdtempSync(join(tmpdir(), "worker-bundle-guard-"));
@@ -154,6 +172,7 @@ function selectionFixture(): { root: string; defaultDirectory: string; selectedD
   writeFileSync(join(root, "Cargo.toml"), baseline.cargo);
   writeFileSync(join(worker, "README.md"), baseline.readme);
   writeFileSync(join(worker, "cloudflare.config.ts"), baseline.config);
+  writeFileSync(join(worker, "cloudflare-link.config.ts"), baseline.config);
   writeFileSync(join(worker, "wrangler.config.ts"), baseline.tooling);
   for (const directory of [defaultDirectory, selectedDirectory]) {
     writeFileSync(join(directory, "index.js"), "// clean production fixture");
@@ -310,6 +329,12 @@ test("production roles check JavaScript and Wasm independently", (): void => {
     assert.equal(check("link", objects, []), 1);
     assert.equal(check("link", [], objects), 1);
     assert.equal(check("invalid", [], []), 2);
+    writeFileSync(
+      join(root, "crates/collaboration-central-cloudflare/cloudflare-link.config.ts"),
+      baseline.config.replace(/observability: .*?, vars:/, "vars:"),
+    );
+    assert.equal(check("link", [], []), 1);
+    assert.equal(check("central", objects, objects), 0);
   } finally {
     rmSync(root, { recursive: true });
   }

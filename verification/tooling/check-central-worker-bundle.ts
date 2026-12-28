@@ -22,6 +22,39 @@ export const tlsProviderMarkers: readonly string[] = [
   "/ring-0.",
 ];
 
+const loggedTemplate = z.object({
+  worker: z.object({
+    observability: z.strictObject({
+      enabled: z.literal(true),
+      redactQueryString: z.literal(true),
+      logs: z.strictObject({
+        enabled: z.literal(true),
+        headSamplingRate: z.literal(1),
+        invocationLogs: z.literal(true),
+        persist: z.literal(true),
+      }),
+    }),
+  }),
+});
+
+// Read the templates' literal subset without executing code from the checkout.
+// Preserve quoted values while removing comments and normalizing keys and trailing commas.
+function hasRedactedInvocationLogs(source: string): boolean {
+  const literal = source
+    .replace(/^\s*\/\/.*$/gm, "")
+    .replace(/^\s*export\s+default\s+/, "")
+    .replace(/;\s*$/, "")
+    .replace(/"(?:\\.|[^"\\])*"|\b\w+(?=\s*:)|,(?=\s*[}\]])/g, (token): string => {
+      if (token.startsWith('"')) return token;
+      return token === "," ? "" : JSON.stringify(token);
+    });
+  try {
+    return loggedTemplate.safeParse(JSON.parse(literal)).success;
+  } catch {
+    return false;
+  }
+}
+
 export function checkDeployTemplate(
   workerConfig: string,
   toolingConfig: string,
@@ -35,6 +68,8 @@ export function checkDeployTemplate(
   );
   if (textValues.some((value) => value === undefined || !value.startsWith("REPLACE_")))
     return "Worker public template vars must be placeholders";
+  if (!hasRedactedInvocationLogs(workerConfig))
+    return "Worker deploy template must enable observability logs with query-string redaction";
   if (!toolingConfig.includes("noBundle: true"))
     return "Worker deploy tooling must upload the guarded bundle without rebundling";
   return undefined;
@@ -147,8 +182,9 @@ function inspectBundle({
       status: 1,
       message: "Worker bundle contains a retired credential or key-source override",
     };
+  const template = role === "link" ? "cloudflare-link.config.ts" : "cloudflare.config.ts";
   const failure = checkDeployTemplate(
-    read("crates/collaboration-central-cloudflare/cloudflare.config.ts"),
+    read(`crates/collaboration-central-cloudflare/${template}`),
     read("crates/collaboration-central-cloudflare/wrangler.config.ts"),
   );
   if (failure !== undefined) return { status: 1, message: failure };

@@ -10,6 +10,16 @@ export default {
     compatibilityFlags: ["webcrypto_modern_algorithms"],
     workersDev: false,
     previewUrls: false,
+    observability: {
+      enabled: true,
+      redactQueryString: true,
+      logs: {
+        enabled: true,
+        headSamplingRate: 1,
+        invocationLogs: true,
+        persist: true,
+      },
+    },
     env: {
       CENTRAL: { type: "durable-object", worker: "replace-worker-name", exportName: "CentralObject" },
       // Separate restore-domain KEK ledger singleton (named "global"), never inside an org store.

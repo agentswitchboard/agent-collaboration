@@ -9,6 +9,16 @@ export default {
     compatibilityDate: "2026-08-21",
     workersDev: false,
     previewUrls: false,
+    observability: {
+      enabled: true,
+      redactQueryString: true,
+      logs: {
+        enabled: true,
+        headSamplingRate: 1,
+        invocationLogs: true,
+        persist: true,
+      },
+    },
     env: {
       KEK_LEDGER: {
         type: "durable-object",
