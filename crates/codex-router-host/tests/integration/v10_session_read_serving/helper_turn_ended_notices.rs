@@ -2,30 +2,31 @@
 //! `ManualClock`, real Tokio Central, real `CombinedRecipientSessionDirectory`, and real
 //! `HostPushDelivery` (`DESIGN-2.md` §10).
 
+#[path = "helper_turn_ended_notices_observe.rs"]
+mod observe;
 #[path = "helper_turn_ended_notices_support.rs"]
 mod support;
 
 use std::sync::Arc;
 
-use router_clock::RuntimeClock as _;
-use runtime_primitives::Clock as _;
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, DirectMessageWrite, MessageUnitPort, PostText, RequestId,
 };
-use switchboard_message_custody::flush_marks::next_mark_after;
 use switchboard_session_events::{RecordingBudget, SESSION_LOG_FILE_NAME, SessionLogWriter};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
 use tokio_util::sync::CancellationToken;
 
 use super::live_session::{prompt, submit_prompt};
+use observe::{
+    call_served_observe_as_parent, cut_off_notice, finished_notice, parent_session_authorization,
+    parse_cut_off_notice_target, parse_notice_observe_call,
+};
 use support::{
-    DELIVERY_POLL_ATTEMPTS, call_served_observe_as_parent, cut_off_notice, finished_notice,
-    load_session, message_address, move_clock, parent_session_authorization,
-    parse_cut_off_notice_target, parse_notice_observe_call, prompts_sent_to_session,
+    assert_stack_alive, load_session, message_address, prompts_sent_to_session,
     read_direct_inbox_bodies, restart_and_inspect, start_runtime_and_inspect,
     start_stack_with_parent_and_helper, step_mark_expecting_flush, step_minute_marks,
-    wait_for_direct_inbox_nonempty, wait_for_open_helper_turn,
+    trigger_next_handover_mark, wait_for_direct_inbox_nonempty, wait_for_open_helper_turn,
 };
 
 /// Joined Host, injected clock (`DESIGN-2.md` §10):
@@ -115,23 +116,31 @@ async fn helper_turn_end_notifies_parent_once_without_waking_helper_while_ordina
         .expect("ordinary helper direct message accepted");
 
     step_mark_expecting_flush(&mut stack).await;
-    // Advance to the next minute mark so HandoverRunner runs the outcome pass and wait for the
-    // live ACP agent to receive `"Outbox outcomes: 1 accepted."` before advancing further.
-    let outcome_mark = next_mark_after(stack.clock.now());
-    move_clock(&stack.clock, stack.clock.wall_deadline(outcome_mark));
-    let mut helper_prompts_after_ordinary = Vec::new();
-    for _ in 0..DELIVERY_POLL_ATTEMPTS {
+    // Trigger the next HandoverRunner mark once and hold the manual clock at that mark while the
+    // external `behavior-agent.ts` process records `"Outbox outcomes: 1 accepted."` so advancing
+    // another mark can never expire `visit_outcome_sender`'s deadline and drop the outcome.
+    trigger_next_handover_mark(&mut stack).await;
+    let helper_prompts_after_ordinary = loop {
+        assert_stack_alive(&stack, "waiting for ordinary Outbox outcomes delivery");
+        if let Some(mac) = stack.mac.as_mut() {
+            while let Ok(event) = mac.events.try_recv() {
+                if let switchboard_message_custody::custody_task::CustodyTaskEvent::Failed(error) =
+                    event
+                {
+                    panic!("custody task failed while waiting for Outbox outcomes: {error:?}");
+                }
+            }
+        }
         stack.runtime().until_session_log_idle_for_test().await;
-        helper_prompts_after_ordinary =
-            prompts_sent_to_session(stack.live_agent_receipt(), &helper_id);
-        if helper_prompts_after_ordinary
+        let prompts = prompts_sent_to_session(stack.live_agent_receipt(), &helper_id);
+        if prompts
             .iter()
             .any(|text| text.contains("Outbox outcomes: 1 accepted."))
         {
-            break;
+            break prompts;
         }
         tokio::task::yield_now().await;
-    }
+    };
     assert!(
         helper_prompts_after_ordinary
             .iter()

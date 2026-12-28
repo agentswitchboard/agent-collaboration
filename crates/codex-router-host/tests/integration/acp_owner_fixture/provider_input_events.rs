@@ -265,7 +265,7 @@ async fn started_new_turn_uses_the_steer_input_id_and_ends_on_provider_idle() {
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
             env_policy: Default::default(),
-            executable: PathBuf::from("node"),
+            executable: node_test_fixture::node_executable().expect("Node"),
             arguments: vec![
                 STARTED_STEER_FIXTURE.to_owned(),
                 "started".to_owned(),
@@ -625,7 +625,7 @@ async fn steer_started_turn_ending_on_provider_idle_notifies_parent_with_finishe
     let client = AgentSessionClient::initialize(
         ExternalProviderLaunch {
             env_policy: Default::default(),
-            executable: PathBuf::from("node"),
+            executable: node_test_fixture::node_executable().expect("Node"),
             arguments: vec![
                 STARTED_STEER_FIXTURE.to_owned(),
                 "started".to_owned(),

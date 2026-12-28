@@ -316,7 +316,7 @@ impl V10Stack {
                 profile.to_owned(),
             ]
         };
-        let node = PathBuf::from("node");
+        let node = node_test_fixture::node_executable().expect("Node");
         let binding = match endpoint {
             "claude-local" => {
                 let mut binding =
@@ -473,7 +473,7 @@ impl V10Stack {
         let tailscale = match exposure {
             Exposure::LoopbackOnly => None,
             Exposure::Tailscale => Some(TestTailscaleExposure::StandIn(
-                ChildCommandSpec::new(PathBuf::from("node"))
+                ChildCommandSpec::new(node_test_fixture::node_executable().expect("Node"))
                     .with_arguments([TAILSCALE_SERVE_AGENT])
                     .with_environment("TAILNET_TEST_STATE", root.path().join(SERVE_STATE_FILE)),
             )),
@@ -617,7 +617,7 @@ impl V10Stack {
         if let Some(receipt) = &self.live_agent {
             if receipt.ends_with("cursor-offers") {
                 let binding = codex_router_host::ExternalProviderLaunchBinding::cursor(
-                    PathBuf::from("node"),
+                    node_test_fixture::node_executable().expect("Node"),
                     vec![
                         BEHAVIOR_AGENT.to_owned(),
                         receipt
@@ -632,7 +632,7 @@ impl V10Stack {
                 return vec![codex_router_host::ExternalProviderStartup::Launch(binding)];
             }
             let mut binding = codex_router_host::ExternalProviderLaunchBinding::claude(
-                PathBuf::from("node"),
+                node_test_fixture::node_executable().expect("Node"),
                 vec![
                     BEHAVIOR_AGENT.to_owned(),
                     receipt.display().to_string(),
