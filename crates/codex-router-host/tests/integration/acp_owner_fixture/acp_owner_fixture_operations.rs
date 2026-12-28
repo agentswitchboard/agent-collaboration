@@ -358,6 +358,24 @@ impl<P: AcpRequestPayloads> FixtureSession<P> {
     }
 
     pub(super) fn effective_settings(&self) -> EffectiveProviderSettings {
-        self.owner.snapshots().borrow().effective_settings()
+        use provider_session_machines::{ProviderSettingKind, session_owner::ObservedSetting};
+        let current = self.owner.snapshots();
+        let snapshot = current.borrow();
+        let confirmed = |kind| match &snapshot.settings.get(&kind)?.value {
+            ObservedSetting::Confirmed(value) => Some(value.0.clone()),
+            ObservedSetting::LastConfirmed(_) | ObservedSetting::Unknown => None,
+        };
+        EffectiveProviderSettings {
+            mode: confirmed(ProviderSettingKind::Mode),
+            model: confirmed(ProviderSettingKind::Model),
+            effort: confirmed(ProviderSettingKind::Effort),
+            fast: confirmed(ProviderSettingKind::Fast).map(|state| {
+                if state == "off" {
+                    provider_session_machines::FastObserved::Off
+                } else {
+                    provider_session_machines::FastObserved::On
+                }
+            }),
+        }
     }
 }

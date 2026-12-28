@@ -304,7 +304,7 @@ fn assistant_reply(item: &Item, expected: &str) -> bool {
     )
 }
 
-pub(super) async fn next_checked_frame(stream: &mut FollowStream) -> FollowFrame {
+async fn next_checked_frame(stream: &mut FollowStream) -> FollowFrame {
     let message = stream
         .next_message()
         .await

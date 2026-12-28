@@ -302,7 +302,11 @@ pub fn catalogue_evidence(
         (ProviderSettingKind::Effort, observed.effort),
         (
             ProviderSettingKind::Fast,
-            catalog.fast_setting_name().map(str::to_owned),
+            match catalog.fast_observed() {
+                provider_session_machines::FastObserved::Off => Some("off".to_owned()),
+                provider_session_machines::FastObserved::On => Some("on".to_owned()),
+                provider_session_machines::FastObserved::NoOption => None,
+            },
         ),
     ]
     .into_iter()

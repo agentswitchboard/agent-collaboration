@@ -29,8 +29,6 @@ pub enum ProviderModeObservation {
 /// The provider settings snapshot carried in a work readback.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSettingsCatalogRecord {
-    /// Connection-local ingress order of each reported setting. Absent for initial snapshots.
-    pub reported_at: std::collections::BTreeMap<ProviderSettingKind, u64>,
     pub current_mode: Option<String>,
     pub mode_observation: ProviderModeObservation,
     pub modes: Vec<ProviderSettingChoice>,

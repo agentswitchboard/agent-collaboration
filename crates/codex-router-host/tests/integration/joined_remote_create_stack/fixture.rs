@@ -517,13 +517,12 @@ impl MacNode {
         .unwrap()
     }
 
-    async fn close(self) -> tempfile::TempDir {
+    async fn close(self) {
         self.api_shutdown.cancel();
         let _ = self.api_task.await;
         self.served_api.stop().await.unwrap();
         self.supervisor.shutdown().await.unwrap();
         assert_eq!(self.mac.system.close().await, CloseReport::Closed);
-        self.root
     }
 }
 
@@ -574,15 +573,9 @@ impl TwoMacRemoteCreateStack {
     }
 
     pub(super) async fn close(self) {
-        drop(self.close_preserving_mac_a_root().await);
-    }
-
-    /// Keep the files for a cold start after both Hosts and Central have stopped.
-    pub(super) async fn close_preserving_mac_a_root(self) -> tempfile::TempDir {
-        let root = self.mac_a.close().await;
-        drop(self.mac_b.close().await);
+        self.mac_a.close().await;
+        self.mac_b.close().await;
         self.signin.close().await;
         self.central.close().await.unwrap();
-        root
     }
 }

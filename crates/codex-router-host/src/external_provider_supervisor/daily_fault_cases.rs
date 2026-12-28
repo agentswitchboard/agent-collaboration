@@ -59,32 +59,6 @@ pub(super) struct Case<'a> {
 }
 
 impl Case<'_> {
-    /// Subscribe before reading the log so a commit racing the read cannot be missed.
-    pub(super) async fn wait_for_saved(
-        &self,
-        matches: impl Fn(&switchboard_session_log::StoredSessionLogEvent) -> bool,
-    ) {
-        use switchboard_session_events::SessionLiveChange;
-        let mut changes = self.writer.subscribe_live(self.key).unwrap().changes;
-        let saved = self
-            .writer
-            .durable_cut(self.key, 0)
-            .await
-            .unwrap()
-            .expect("parent log");
-        if saved.events.iter().any(&matches) {
-            return;
-        }
-        loop {
-            let entry = changes.recv().await.expect("parent log subscription");
-            if let SessionLiveChange::Saved(row) = entry.change()
-                && matches(row)
-            {
-                return;
-            }
-        }
-    }
-
     pub async fn send(&self, action: Action) -> Ending {
         submit(self.service, self.driver, (self.command)(action)).await
     }
@@ -371,26 +345,17 @@ pub(super) async fn reconnect(
 
 pub(super) async fn await_reconnect(mac: &RunningFixtureMac, clock: &ManualClock) {
     let calls = mac.system.central_calls();
-    use router_clock::RuntimeClock as _;
-    use switchboard_message_system::test_support::DriverWait;
-    let mut registration = calls.subscribe_registered_link();
-    let mut driver = mac.driver_waits.clone();
-    while calls.registered_link().is_err() {
-        // Advance only the backoff the driver actually parked on, never during I/O.
-        let wait = *driver.borrow_and_update();
-        if let DriverWait::SocketlessRetry { until } | DriverWait::RegistrationRetry { until } =
-            wait
-            && until > clock.monotonic_now()
-        {
-            clock
-                .advance(until.saturating_duration_since(clock.monotonic_now()))
-                .unwrap();
+    let mut status = mac.system.status();
+    for _ in 0..120 {
+        if calls.registered_link().is_ok() {
+            return;
         }
         tokio::select! {
-            changed = registration.changed() => changed.expect("registration watch closed"),
-            changed = driver.changed() => changed.expect("link driver stopped"),
+            changed=status.changed()=>changed.unwrap(),
+            ()=async{for _ in 0..1000 {tokio::task::yield_now().await;}}=>clock.advance(Duration::from_secs(1)).unwrap(),
         }
     }
+    panic!("no registered link after reconnect")
 }
 
 pub(super) async fn pinned_parent(

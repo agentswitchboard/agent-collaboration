@@ -9,10 +9,6 @@ use switchboard_session_calls::{
     CommandAction as Action, CommandRequest, PromptPart, PromptSettings, ReadContractVersion,
 };
 
-fn request_id(number: u32) -> String {
-    format!("019f0000-0000-7000-8000-{number:012x}")
-}
-
 async fn submit(
     stack: &V10Stack,
     ticket: &str,
@@ -23,7 +19,9 @@ async fn submit(
     let body = serde_json::to_value(CommandRequest {
         address: stack.address_of(session),
         read_version: ReadContractVersion::SERVED,
-        request_id: request_id(number).parse().expect("request"),
+        request_id: format!("019f0000-0000-7000-8000-{number:012x}")
+            .parse()
+            .expect("request"),
         display_alias: None,
         sender_sequence: None,
         expires_at_ms: u64::MAX,
@@ -235,42 +233,18 @@ async fn a_stalled_fork_releases_the_parent_then_registers_and_replays_once() {
             .expect("deadline");
     });
     assert_eq!(answer["kind"], "mayHaveHappened", "{answer}");
-    let ticket = ticket_credential(&stack.owner_ticket().await);
-    let mut follow = stack
-        .reader
-        .open_follow(
-            &serde_json::json!({
-                "address": stack.address_of(&parent), "readVersion": 2,
-                "start":{"kind":"baselineAsOf"}, "maxBytes":1 << 20
-            }),
-            &ticket,
-        )
-        .await
-        .expect("follow the held fork");
-    use switchboard_session_calls::FollowFrame;
-    use switchboard_session_payloads::{CommandReceiptState, SessionEventPayload};
-    assert!(matches!(
-        super::live_session_items::next_checked_frame(&mut follow).await,
-        FollowFrame::Baseline { .. }
-    ));
-    let fork_id = request_id(8);
     release.send(()).expect("registered task is still owned");
-    loop {
-        match super::live_session_items::next_checked_frame(&mut follow).await {
-            FollowFrame::Event { record, .. } if record.request_id == fork_id => {
-                let SessionEventPayload::ReceiptStatus { status } = record.payload else {
-                    continue;
-                };
-                assert_eq!(status.state, CommandReceiptState::Ended);
-                break;
-            }
-            FollowFrame::End { end, .. } => panic!("follow ended before the fork settled: {end:?}"),
-            _ => {}
-        }
-    }
-    drop(follow);
+    let ticket = ticket_credential(&stack.owner_ticket().await);
     let fork = Action::ForkSession { cut_item_id: None };
-    let saved = submit(&stack, &ticket, &parent, 8, fork.clone()).await;
+    let mut saved = answer;
+    for _ in 0..100_000 {
+        saved = submit(&stack, &ticket, &parent, 8, fork.clone()).await;
+        if saved["kind"] == "forked" {
+            break;
+        }
+        assert_eq!(saved["kind"], "mayHaveHappened");
+        tokio::task::yield_now().await;
+    }
     assert_eq!(saved["kind"], "forked", "{saved}");
     assert_eq!(submit(&stack, &ticket, &parent, 8, fork).await, saved);
     let child = saved["child"]["sessionId"].as_str().expect("child");
@@ -624,40 +598,22 @@ async fn verify_file_delivery(
     )
     .await;
     assert_eq!(started["kind"], "started", "{started}");
-    // The peer writes its receipt synchronously before it answers this turn.
-    // A watch also covers a reply that beat the return from submit.
-    let turn =
-        uuid::Uuid::parse_str(started["turnId"].as_str().expect("started turn")).expect("turn ID");
-    let (_, mut snapshots, _) = stack
-        .supervisor()
-        .session_snapshots_for_id(session.to_owned().try_into().expect("session ID"))
-        .find(|(target, _, _)| {
-            String::from(target.endpoint.endpoint_id.clone())
-                == if cursor {
-                    "cursor-local"
-                } else {
-                    "claude-local"
-                }
-        })
-        .expect("the prompt has a session owner");
-    snapshots
-        .wait_for(|snapshot| {
-            snapshot
-                .last_live_turn
-                .as_ref()
-                .is_some_and(|ended| ended.turn.0 == turn)
-        })
-        .await
-        .expect("owner stopped before the attachment turn ended");
-    let frames = if cursor {
-        read_agent_frames(&stack.work_directory().join("cursor-offers"))
-    } else {
-        agent_methods(stack)
-    };
-    let frame = frames
-        .into_iter()
-        .find(|row| row["method"] == "fixture/file-prompt")
-        .expect("agent received the prompt");
+    let mut frame = None;
+    for _ in 0..100_000 {
+        let frames = if cursor {
+            read_agent_frames(&stack.work_directory().join("cursor-offers"))
+        } else {
+            agent_methods(stack)
+        };
+        frame = frames
+            .into_iter()
+            .find(|row| row["method"] == "fixture/file-prompt");
+        if frame.is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let frame = frame.expect("agent received the prompt");
     let blocks = &frame["prompt"];
     assert_eq!(blocks[0]["text"], "verify the attached pair");
     assert_eq!(blocks[1]["type"], "image");

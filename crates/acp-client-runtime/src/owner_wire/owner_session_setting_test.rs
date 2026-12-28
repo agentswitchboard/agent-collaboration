@@ -102,7 +102,6 @@ fn settle_catalogue_reply(
     };
     let (send_reply, receive_reply) = std::sync::mpsc::channel();
     let offered = CorrelatedSetting {
-        reports: None,
         shape: SettingResponseShape {
             catalog: catalogue,
             kind,
@@ -158,9 +157,8 @@ fn refused_reply_transfers_the_catalogue_acp_held() {
         ModelReasoningUnknown::Malformed,
     );
 
-    let SettingObservation::Refused { catalogue, current } = observation else {
+    let SettingObservation::Refused { catalogue, .. } = observation else {
         panic!("fast remained on after the off request");
     };
-    assert_eq!(current, Some(SettingValueId("on".into())));
     assert_eq!(catalogue, Some(expected));
 }

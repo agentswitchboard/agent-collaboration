@@ -33,7 +33,6 @@ pub(crate) fn catalog_from_session_response(
         },
     );
     let mut catalog = ProviderSettingsCatalog::from_record(ProviderSettingsCatalogRecord {
-        reported_at: Default::default(),
         model_reasoning: connection_models.clone(),
         current_mode,
         mode_observation: provider_session_machines::ProviderModeObservation::FromCatalogue,

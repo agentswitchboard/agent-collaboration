@@ -12,10 +12,6 @@ pub enum WriterState {
 /// An exact, single-use reply. Dropping it sends nothing. A live receiver
 /// always has room, but shutdown may still precede observation.
 pub trait ReservedReply<Reply>: Send {
-    /// A resource needed only until the owner stops waiting. Dropping the
-    /// resource must not prevent delivery of a late answer.
-    fn hold_while_waiting(&self, _guard: Box<dyn Send>) {}
-
     fn send(self: Box<Self>, reply: Reply);
 }
 

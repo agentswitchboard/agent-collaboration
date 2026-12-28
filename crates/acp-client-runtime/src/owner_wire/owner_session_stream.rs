@@ -644,16 +644,6 @@ fn project_update(
     #[cfg(any(test, feature = "test-observation"))]
     observe_tool(&typed.update);
     if let Some(update) = decode_settings_update(&typed.update, behavior) {
-        let update = match params
-            .get(crate::provider_settings_ingress::FRAME)
-            .and_then(serde_json::Value::as_u64)
-        {
-            Some(frame) => ProviderSettingsUpdate::Ordered {
-                frame,
-                update: Box::new(update),
-            },
-            None => update,
-        };
         buffer.facts().push(StreamFact::Catalogue(update));
     }
     let text = match &typed.update {

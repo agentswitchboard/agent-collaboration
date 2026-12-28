@@ -345,17 +345,7 @@ async fn changing_fast_without_a_pending_caller_seeds_unknown_on_replacement() {
     .await
     .unwrap();
     let before = old.snapshots().borrow().clone();
-    let observed = SettingValueId("on".into());
-    assert_eq!(
-        before
-            .settings_catalogue
-            .as_ref()
-            .unwrap()
-            .config_option(Kind::Fast)
-            .unwrap()
-            .current_value,
-        provider_session_machines::ProviderConfigValue::Select("true".into())
-    );
+    let observed = SettingValueId("true".into());
     assert_eq!(
         before.in_flight_settings,
         BTreeMap::from([(

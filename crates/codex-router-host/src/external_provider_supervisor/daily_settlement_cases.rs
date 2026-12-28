@@ -305,26 +305,18 @@ impl Case<'_> {
         };
         let (peer, _) = socket.accept().await.unwrap();
         if matches!(scenario, Scenario::ForkAfterDisconnect) {
-            use provider_session_machines::session_lifecycle_machine::SessionLifecycle;
-            let mut snapshots = self
-                .supervisor
-                .session_owner_for(self.parent)
-                .unwrap()
-                .snapshots();
             drop(peer);
-            snapshots
-                .wait_for(|s| matches!(s.lifecycle, SessionLifecycle::NotLoaded { .. }))
-                .await
-                .expect("the disconnected owner stopped before unloading");
-            let request = (self.command)(fork());
-            let answer = self
-                .service
-                .submit_command(self.driver, request.clone())
-                .await;
-            self.assert_fork_refusal(&request, answer, Reason::ForkUnavailable)
-                .await;
-            self.assert_no_fork_sent();
-            return;
+            for _ in 0..100_000 {
+                if self.supervisor.owner_session_snapshot(self.parent).is_some_and(|s|matches!(s.lifecycle,provider_session_machines::session_lifecycle_machine::SessionLifecycle::NotLoaded{..})){
+                    let request = (self.command)(fork());
+                    let answer = self.service.submit_command(self.driver, request.clone()).await;
+                    self.assert_fork_refusal(&request, answer, Reason::ForkUnavailable).await;
+                    self.assert_no_fork_sent();
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the disconnected owner did not unload");
         }
         if matches!(scenario, Scenario::CompactRefusal) {
             // Enter the real adapter directly while the owner is busy, past

@@ -23,7 +23,7 @@ pub(in crate::session_owner) use owner_pending_ports::*;
 pub use owner_snapshot::*;
 
 pub use switchboard_harness_contracts::{
-    ActivationRefusal, CancelDrainReport, ConnectionEpoch, DispatchResult, FastFollowUp,
+    ActivationRefusal, CancelDrainReport, ConnectionEpoch, DispatchResult, FastReadback,
     InitialSettingFailure, InitialSettingObservation, ObservedRunActivity, OwnerAddress,
     OwnerIncarnation, ProviderWireFailure, ProviderWireFailureKind, SettingReadback,
 };

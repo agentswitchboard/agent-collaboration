@@ -128,9 +128,13 @@ impl CancelDrainReport {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FastFollowUp {
-    pub application: SettingApplication,
-    pub input: InputId,
+pub enum FastReadback {
+    NotOffered,
+    Off,
+    On {
+        application: SettingApplication,
+        input: InputId,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,6 +213,6 @@ pub enum SettingObservation<Catalogue = ProviderSettingsCatalogRecord> {
 pub struct SettingReadback<Catalogue = ProviderSettingsCatalogRecord> {
     pub value: SettingValueId,
     pub catalogue: Arc<Catalogue>,
-    pub fast: Option<FastFollowUp>,
+    pub fast: FastReadback,
     pub mode_reason: Option<PermissionModeReason>,
 }

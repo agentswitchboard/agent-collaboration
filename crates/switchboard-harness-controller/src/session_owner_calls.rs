@@ -66,7 +66,6 @@ struct SteerTarget {
 }
 
 pub struct OwnedSettlement {
-    pub settings: Option<provider_session_machines::EffectiveProviderSettings>,
     pub reply: SessionOwnerReply,
     #[cfg(any(test, feature = "test-support"))]
     pub saved: bool,
@@ -460,7 +459,6 @@ impl SessionOwnerCalls {
         self.accepted(operation, acceptance, caller_wakes.as_deref_mut());
         if let Some(PendingReply { sender, kind }) = lock(&self.replies).remove(&operation) {
             let settlement = OwnedSettlement {
-                settings: caller_wakes.as_ref().and_then(|w| w.settings.clone()),
                 reply,
                 saved,
                 turn_approver: joined.and_then(|target| target.different_approver),

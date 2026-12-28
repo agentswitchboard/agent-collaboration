@@ -594,7 +594,6 @@ async fn named_steer_reports_stale_generation_after_its_marked_run_is_replaced()
         legacy_id.clone(),
         rig.target.clone(),
         crate::session_owner_calls::OwnedSettlement {
-            settings: None,
             reply: SessionOwnerReply::InputUnsent {
                 input: OwnerInput {
                     generation: old,

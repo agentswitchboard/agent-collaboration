@@ -234,23 +234,25 @@ impl Case<'_> {
     }
 
     pub(super) async fn await_fork_refusal(&self, request: &CommandRequest) {
-        use switchboard_session_log::{CommandEvent, SessionLogEventPayload};
-        self.wait_for_saved(|row| {
-            row.record.request_id == request.request_id.as_str()
-                && matches!(
-                    row.record.payload,
-                    SessionLogEventPayload::Command {
-                        command: CommandEvent::Ended { .. }
-                    }
-                )
-        })
-        .await;
-        let repeat = self
-            .service
-            .submit_command(self.driver, request.clone())
-            .await;
-        self.assert_fork_refusal(request, repeat, Reason::ForkUnavailable)
-            .await;
+        for _ in 0..100_000 {
+            let receipt = self
+                .writer
+                .receipt(self.key, request.request_id.as_str())
+                .await
+                .unwrap()
+                .unwrap();
+            if receipt.state == CommandReceiptState::FailedBeforeEffect {
+                let repeat = self
+                    .service
+                    .submit_command(self.driver, request.clone())
+                    .await;
+                self.assert_fork_refusal(request, repeat, Reason::ForkUnavailable)
+                    .await;
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("registration ended without the saved fork refusal")
     }
 
     // Exercise supervisor guards that the Host normally screens out earlier.

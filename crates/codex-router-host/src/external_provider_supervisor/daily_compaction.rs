@@ -155,31 +155,36 @@ pub(super) async fn check(case: &Case<'_>, scenario: Scenario) {
 }
 
 async fn wait_for_turn(case: &Case<'_>, turn: &TurnId, check_reply: bool) {
-    wait_for_end(case, turn, TurnEndOutcome::Ended).await;
-    if check_reply {
-        let saved = case.writer.durable_cut(case.key, 0).await.unwrap().unwrap();
-        assert!(saved.events.iter().any(|row| {
-            let SessionLogEventPayload::ItemFinished { item } = &row.record.payload else {
-                return false;
-            };
-            matches!(&item.body,
-                ItemBody::Assistant { body: AssistantBody::Message { text }, .. }
-                    if text.text() == ANSWER)
-        }));
+    for _ in 0..1000 {
+        let saved = records(case).await;
+        let complete = saved.iter().any(|row| {
+            matches!(&row.record.payload,
+                SessionLogEventPayload::TurnEnded { turn_id, outcome: TurnEndOutcome::Ended }
+                    if turn_id == turn)
+        });
+        if complete {
+            if check_reply {
+                assert!(saved.iter().any(|row| {
+                    let SessionLogEventPayload::ItemFinished { item } = &row.record.payload else {
+                        return false;
+                    };
+                    matches!(&item.body,
+                        ItemBody::Assistant { body: AssistantBody::Message { text }, .. }
+                            if text.text() == ANSWER)
+                }));
+            }
+            return;
+        }
     }
+    panic!("turn did not finish")
 }
 
-async fn wait_for_end(case: &Case<'_>, turn: &TurnId, expected: TurnEndOutcome) {
-    case.wait_for_saved(|row| {
-        if let SessionLogEventPayload::TurnEnded { turn_id, outcome } = &row.record.payload
-            && turn_id == turn
-        {
-            assert_eq!(*outcome, expected);
-            return true;
-        }
-        false
-    })
-    .await;
+async fn records(case: &Case<'_>) -> Vec<switchboard_session_log::StoredSessionLogEvent> {
+    let head = case.writer.head(case.key).await.unwrap().unwrap();
+    case.writer
+        .events_after(&head.history_id, 0, 256)
+        .await
+        .unwrap()
 }
 
 async fn compact_failure(case: &Case<'_>, socket: UnixListener) {
@@ -200,9 +205,26 @@ async fn compact_failure(case: &Case<'_>, socket: UnixListener) {
         frames(case.path)[1]["params"]["prompt"][0]["text"],
         "/compact"
     );
-    wait_for_end(case, turn_id, TurnEndOutcome::Lost).await;
-    assert_eq!(
-        case.service.submit_command(case.driver, request).await,
-        answer
-    );
+    for _ in 0..1000 {
+        if let Some(outcome) =
+            records(case)
+                .await
+                .into_iter()
+                .find_map(|event| match event.record.payload {
+                    SessionLogEventPayload::TurnEnded {
+                        turn_id: id,
+                        outcome,
+                    } if &id == turn_id => Some(outcome),
+                    _ => None,
+                })
+        {
+            assert_eq!(outcome, TurnEndOutcome::Lost);
+            assert_eq!(
+                case.service.submit_command(case.driver, request).await,
+                answer
+            );
+            return;
+        }
+    }
+    panic!("no end of compaction turn")
 }

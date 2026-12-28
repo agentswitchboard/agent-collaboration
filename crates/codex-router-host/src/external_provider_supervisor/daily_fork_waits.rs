@@ -205,114 +205,111 @@ impl Case<'_> {
     }
 
     pub(super) async fn assert_saved_fork(&self, request: CommandRequest) {
-        self.wait_for_saved(|row| {
-            row.record.request_id == request.request_id.as_str()
-                && matches!(
-                    row.record.payload,
-                    Payload::Command {
-                        command: CommandEvent::Ended { .. }
+        for _ in 0..100_000 {
+            let events = self
+                .writer
+                .request_events(self.key, request.request_id.as_str())
+                .await
+                .unwrap();
+            if !matches!(
+                events.last().map(|row| &row.record.payload),
+                Some(Payload::Command {
+                    command: CommandEvent::Ended {
+                        outcome: CommandEndOutcome::Done
                     }
-                )
-        })
-        .await;
-        let events = self
-            .writer
-            .request_events(self.key, request.request_id.as_str())
-            .await
-            .unwrap();
-        assert!(matches!(
-            events.last().map(|row| &row.record.payload),
-            Some(Payload::Command {
-                command: CommandEvent::Ended {
-                    outcome: CommandEndOutcome::Done
-                }
-            })
-        ));
-        assert_eq!(events.len(), 4);
-        assert!(matches!(events[2].record.payload, Payload::Forked { .. }));
-        let answer = self
-            .service
-            .submit_command(self.driver, request.clone())
-            .await;
-        let CommandResponse::Answered {
-            ending:
-                Ending::Forked {
-                    child,
-                    event_number,
-                },
-            ..
-        } = &answer
-        else {
-            panic!("{answer:?}")
-        };
-        assert_eq!(*event_number, events[3].event_number);
-        assert_eq!(child.session_id.as_str(), "child-session");
-        assert_eq!(
-            self.service
+                })
+            ) {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            assert_eq!(events.len(), 4);
+            assert!(matches!(events[2].record.payload, Payload::Forked { .. }));
+            let answer = self
+                .service
                 .submit_command(self.driver, request.clone())
-                .await,
-            answer
-        );
-        let status = self
-            .service
-            .query_request_status(
-                self.driver,
-                switchboard_session_calls::RequestStatusRequest {
-                    address: request.address,
-                    request_id: request.request_id,
-                    read_version: request.read_version,
-                },
-            )
-            .await;
-        assert!(
-            matches!(status, switchboard_session_calls::RequestStatusResponse::Answered {
+                .await;
+            let CommandResponse::Answered {
+                ending:
+                    Ending::Forked {
+                        child,
+                        event_number,
+                    },
+                ..
+            } = &answer
+            else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(*event_number, events[3].event_number);
+            assert_eq!(child.session_id.as_str(), "child-session");
+            assert_eq!(
+                self.service
+                    .submit_command(self.driver, request.clone())
+                    .await,
+                answer
+            );
+            let status = self
+                .service
+                .query_request_status(
+                    self.driver,
+                    switchboard_session_calls::RequestStatusRequest {
+                        address: request.address,
+                        request_id: request.request_id,
+                        read_version: request.read_version,
+                    },
+                )
+                .await;
+            assert!(
+                matches!(status, switchboard_session_calls::RequestStatusResponse::Answered {
                 outcome: switchboard_session_calls::RequestStatusOutcome::OnRecord {
                     event_number: saved_number, standing: switchboard_session_calls::RequestStanding::Ended, ..
                 }, ..
             } if saved_number == events[0].event_number)
-        );
-        let entry = self.directory.locate(&child.session_id).await.unwrap();
-        let head = self.writer.head(&entry.log_key).await.unwrap().unwrap();
-        assert_eq!(
-            head.central_session_id.as_ref(),
-            Some(&child.central_session_id)
-        );
-        assert_eq!(head.history_id.as_str(), child.history_id.as_str());
-        assert!(
-            self.store
-                .lock()
-                .await
-                .list_sessions(&self.parent.endpoint)
-                .await
-                .unwrap()
-                .iter()
-                .any(|row| row.target == self.child())
-        );
-        assert_eq!(central_rows(self.central, "child-session").await.len(), 1);
-        assert!(
-            self.central
-                .host
-                .list_registered_sessions_for_test(&self.central.organization_id)
-                .await
-                .unwrap()
-                .contains(&child.central_session_id)
-        );
-        assert_eq!(
-            self.supervisor
-                .registration_slot()
-                .get()
-                .unwrap()
-                .end_calls_for_test(),
-            0
-        );
-        let recorded = frames(self.path);
-        assert_eq!(
-            recorded
-                .iter()
-                .filter(|v| v["method"] == "session/fork")
-                .count(),
-            1
-        );
-        assert!(!recorded.iter().any(|v| v["method"] == "session/close"));
+            );
+            let entry = self.directory.locate(&child.session_id).await.unwrap();
+            let head = self.writer.head(&entry.log_key).await.unwrap().unwrap();
+            assert_eq!(
+                head.central_session_id.as_ref(),
+                Some(&child.central_session_id)
+            );
+            assert_eq!(head.history_id.as_str(), child.history_id.as_str());
+            assert!(
+                self.store
+                    .lock()
+                    .await
+                    .list_sessions(&self.parent.endpoint)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.target == self.child())
+            );
+            assert_eq!(central_rows(self.central, "child-session").await.len(), 1);
+            assert!(
+                self.central
+                    .host
+                    .list_registered_sessions_for_test(&self.central.organization_id)
+                    .await
+                    .unwrap()
+                    .contains(&child.central_session_id)
+            );
+            assert_eq!(
+                self.supervisor
+                    .registration_slot()
+                    .get()
+                    .unwrap()
+                    .end_calls_for_test(),
+                0
+            );
+            let recorded = frames(self.path);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|v| v["method"] == "session/fork")
+                    .count(),
+                1
+            );
+            assert!(!recorded.iter().any(|v| v["method"] == "session/close"));
+            return;
+        }
+        panic!("no durable fork answer");
     }
 }
