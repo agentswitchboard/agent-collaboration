@@ -232,6 +232,21 @@ async fn a_running_session_moves_into_full_access_once_with_its_owner_approval()
     .await;
     let moved = elevate(Some(approval.clone())).await.unwrap();
     assert_eq!(moved.effective_settings.mode.as_deref(), Some(FULL_ACCESS));
+    let saved = mac_a
+        .store
+        .lock()
+        .await
+        .session_record(&target)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.resume.requested_mode.as_deref(), Some(FULL_ACCESS));
+    assert!(
+        approval_status(&stack, &approval)
+            .await
+            .consumed_at
+            .is_some()
+    );
 
     // Presented again, the used approval changes nothing.
     let replayed = elevate(Some(approval)).await.unwrap_err();
@@ -241,7 +256,10 @@ async fn a_running_session_moves_into_full_access_once_with_its_owner_approval()
         "{replayed:?}"
     );
     assert!(replayed.message.contains("Central refused"), "{replayed:?}");
-    stack.close().await;
+
+    let clock = stack.clock.clone();
+    let root = stack.close_preserving_mac_a_root().await;
+    restore_approved_mode(root.path(), &target, clock).await;
 }
 
 /// Oracle: Central's one 15-minute window for a full-access approval
@@ -740,4 +758,87 @@ async fn a_compiled_request_full_access_approval_is_consumed_once_by_the_served_
     assert!(body.contains("\"isError\":true"), "replayed: {body}");
     assert!(body.contains("authenticationRequired"), "replayed: {body}");
     stack.close().await;
+}
+
+/// Start a new Host provider runtime with only the original SQLite file.
+/// The fresh peer starts in Plan and requires the exact mode and session.
+/// Central is offline and there is no approval id on a load.
+async fn restore_approved_mode(
+    root: &std::path::Path,
+    target: &SessionRef,
+    clock: std::sync::Arc<router_clock::ManualClock>,
+) {
+    use codex_router_host::provider_test_support::{AcpFixtureScript, bind_scripted_provider};
+    use serde_json::json;
+    use std::sync::Arc;
+    use switchboard_session_store::ProviderOperationStore;
+
+    let mut store = ProviderOperationStore::open(&root.join("provider.sqlite"))
+        .await
+        .unwrap();
+    let saved = store.session_record(target).await.unwrap().unwrap();
+    assert_eq!(saved.resume.requested_mode.as_deref(), Some(FULL_ACCESS));
+    let store = Arc::new(tokio::sync::Mutex::new(store));
+    let session = String::from(target.session_id.clone());
+    let script = AcpFixtureScript::new()
+        .expect_request("init", "initialize", json!({"protocolVersion":1}))
+        .respond("init", json!({
+            "protocolVersion":1,
+            "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}
+        }))
+        .expect_request("load","session/load",json!({"sessionId":session}))
+        .respond("load",json!({"modes":{
+            "currentModeId":"plan",
+            "availableModes":[{"id":"plan","name":"Plan"},{"id":FULL_ACCESS,"name":"Full access"}]
+        }}))
+        .expect_request("restore","session/set_mode",json!({"sessionId":session,"modeId":FULL_ACCESS}))
+        .respond("restore",json!({}));
+    let binding = super::fixture::claude_binding(
+        &String::from(target.endpoint.service_id.clone()),
+        "019c0000-0000-7000-8000-00000000e003",
+    );
+    let (supervisor, _hub) = bind_scripted_provider(
+        binding,
+        script.launch(),
+        store,
+        Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+            acp_provider_adapters::ClaudeSkillSource::Annotated,
+        )),
+        clock,
+    )
+    .await
+    .unwrap();
+    let operation_id = OperationId::generate();
+    supervisor
+        .load(collaboration_protocol::ConversationLoadRequest {
+            operation_id: operation_id.clone(),
+            target: target.clone(),
+            generation: None,
+            working_directory: saved.working_directory,
+            requested_policy: saved.requested_policy,
+            requested_by: saved.created_by,
+            approver: saved.approver,
+        })
+        .await
+        .unwrap();
+    let loaded = supervisor
+        .wait(ConversationOperationWaitRequest {
+            operation_id,
+            timeout_seconds: collaboration_protocol::PositiveSeconds::try_from(15).unwrap(),
+        })
+        .await
+        .unwrap();
+    let ConversationOperationWaitOutput::Available {
+        settlement:
+            ConversationOperationSettlement::Loaded {
+                target: restored,
+                effective_settings,
+            },
+    } = &loaded.output
+    else {
+        panic!("expected a restored session, got {:?}", loaded.output);
+    };
+    assert_eq!(restored, target);
+    assert_eq!(effective_settings.mode.as_deref(), Some(FULL_ACCESS));
+    supervisor.shutdown().await.unwrap();
 }

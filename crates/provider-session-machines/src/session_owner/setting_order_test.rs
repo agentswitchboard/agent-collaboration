@@ -139,7 +139,12 @@ impl Reports {
     }
 }
 
-fn restore(state: &mut SessionOwnerState, serial: u64, newer: bool) -> SessionGeneration {
+fn restore(
+    state: &mut SessionOwnerState,
+    serial: u64,
+    newer: bool,
+    outcome: RestoreModeOutcome,
+) -> SessionGeneration {
     let run = open_wire(state, serial);
     let mode = SettingApplication(uuid(serial + 1));
     let fast = SettingApplication(uuid(serial + 2));
@@ -178,7 +183,7 @@ fn restore(state: &mut SessionOwnerState, serial: u64, newer: bool) -> SessionGe
         OwnerEvent::Wire(SessionWireResult::RestoreMode {
             run,
             setting: mode_setting,
-            outcome: RestoreModeOutcome::Confirmed(SettingValueId("default".into())),
+            outcome,
             catalogue: Some(Arc::new(mode_reply)),
         }),
     );
@@ -231,6 +236,27 @@ fn restore(state: &mut SessionOwnerState, serial: u64, newer: bool) -> SessionGe
 }
 
 #[test]
+fn restoring_fast_preserves_the_reason_for_an_unchanged_mode() {
+    let mut state = fresh();
+    command(
+        &mut state,
+        SessionOwnerCommand::SeedKeepFastOff {
+            attempt: SettingApplication(uuid(88)),
+        },
+    );
+    restore(
+        &mut state,
+        100,
+        true,
+        RestoreModeOutcome::ReportedOther(SettingValueId("plan".into())),
+    );
+    assert_eq!(
+        state.snapshot().settings[&Mode].cause,
+        Some(ObservationCause::ReportedOther)
+    );
+}
+
+#[test]
 fn settings_history_across_restore_and_overlapping_changes() {
     let mut reached = ReachTracker::new(&[
         "restore",
@@ -272,7 +298,12 @@ fn run_history(case: &hegel::TestCase, reached: &mut ReachTracker) {
             },
         );
         let newer = case.draw(gs::booleans());
-        let generation = restore(&mut state, serial, newer);
+        let generation = restore(
+            &mut state,
+            serial,
+            newer,
+            RestoreModeOutcome::Confirmed(SettingValueId("default".into())),
+        );
         reports.values = if newer {
             UPDATE
         } else {
@@ -344,7 +375,7 @@ fn run_history(case: &hegel::TestCase, reached: &mut ReachTracker) {
                 writes.push(value.0);
             }
         }
-        reports.saved = Some(reports.values[0]);
+        reports.saved = Some("default");
         assert_eq!(writes.len(), usize::from(serial == 200) + 1);
         reached.mark("saved");
         let next = apply(

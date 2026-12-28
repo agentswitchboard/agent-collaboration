@@ -448,13 +448,17 @@ impl OwnerTransition {
         mode_request: Option<bool>,
     ) -> OwnerResult {
         let SettingReadback {
-            value,
+            value: confirmed,
             catalogue,
             fast,
             mode_reason,
         } = readback;
         let catalogue = self.merged_readback(catalogue);
-        let value = catalogue.setting_value(setting.kind).unwrap_or(value);
+        // Notifications can supersede the live value without changing
+        // which request the setter acknowledged.
+        let value = catalogue
+            .setting_value(setting.kind)
+            .unwrap_or_else(|| confirmed.clone());
         if setting.kind == ProviderSettingKind::Fast {
             let keep_off = crate::provider_settings_catalog::is_fast_off_select_value(&value.0);
             self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
@@ -463,7 +467,7 @@ impl OwnerTransition {
             setting,
             SessionSettingEvent::Applied {
                 application: setting.change.attempt,
-                value: value.clone(),
+                value,
             },
         )?;
         self.observe_catalogue_values(&catalogue.to_session_settings())?;
@@ -476,7 +480,10 @@ impl OwnerTransition {
         if setting.kind == ProviderSettingKind::Mode {
             self.next.ports.mode_reason = mode_reason;
             self.release(SessionOwnerEffect::Store(
-                SessionStoreRequest::RecordConfirmedSetting { setting, value },
+                SessionStoreRequest::RecordConfirmedSetting {
+                    setting,
+                    value: confirmed,
+                },
             ));
             self.wait_for_setting(setting, SettingWait::Store);
         } else if setting.kind == ProviderSettingKind::Model

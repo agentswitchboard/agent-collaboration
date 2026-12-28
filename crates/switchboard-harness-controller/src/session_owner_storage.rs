@@ -306,15 +306,17 @@ impl SessionOwnerStorage {
             }
             SessionStoreRequest::RecordConfirmedSetting { setting, value } => {
                 let asked = lock(&self.explicit_modes).remove(&setting.change.attempt);
+                // The authorized request owns the durable value. The setter's
+                // answer can confirm that request, never substitute another.
                 if setting.kind == ProviderSettingKind::Mode
-                    // Only an explicit change can update the resume record.
-                    // Never turn an unsolicited auto report into authorization.
-                    && asked.as_deref().is_some_and(|requested| requested == value.0
-                        || (requested != "auto" && value.0 != "auto"))
+                    && let Some(requested) = asked.filter(|requested| *requested == value.0)
                 {
                     self.report(
                         address,
-                        || self.lane.offer(owner, SessionStoreWrite::SaveMode(value.0)),
+                        || {
+                            self.lane
+                                .offer(owner, SessionStoreWrite::SaveMode(requested))
+                        },
                         completions,
                         move |receipt| SessionStoreResult::ConfirmedSetting {
                             setting,

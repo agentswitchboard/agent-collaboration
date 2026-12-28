@@ -445,6 +445,11 @@ impl OwnerTransition {
                     }
                     if let Some(value) = merged.setting_value(ProviderSettingKind::Mode)
                         && merged.reported_at.contains_key(&ProviderSettingKind::Mode)
+                        && self
+                            .restore_catalogue()?
+                            .setting_value(ProviderSettingKind::Mode)
+                            .as_ref()
+                            != Some(&value)
                     {
                         self.record_restore_mode(Some(value), None);
                     }

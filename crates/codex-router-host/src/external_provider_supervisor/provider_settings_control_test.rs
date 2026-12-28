@@ -18,7 +18,7 @@ use switchboard_session_store_contracts::ProviderSessionRecord;
 
 struct SettingsFixture {
     store: Arc<Mutex<ProviderOperationStore>>,
-    _root: tempfile::TempDir,
+    _root: Arc<tempfile::TempDir>,
     clock: Arc<ManualClock>,
     supervisor: ExternalProviderSupervisor,
     hub: Arc<ProviderSessionEventHub>,
@@ -43,61 +43,13 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
 }
 
 async fn settings_fixture(session_id: &str, setter: Setter<'_>) -> SettingsFixture {
-    let root = tempfile::tempdir().expect("temporary root");
-    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let mut identity = crate::external_provider_supervisor::tests::binding();
-    identity.runtime.provider = ProviderKind::ClaudeCode;
-    identity.endpoint.endpoint_id = collaboration_protocol::EndpointId::try_from(
-        ProviderKind::ClaudeCode.canonical_endpoint_id().to_owned(),
-    )
-    .expect("endpoint id");
-    let target = SessionRef {
-        endpoint: identity.endpoint.clone(),
-        session_id: SessionId::try_from(session_id.to_owned()).expect("session id"),
-    };
-    let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operation store");
-    let mut record = ProviderSessionRecord {
-        desired_state: Default::default(),
-        target: target.clone(),
-        working_directory: ProviderWorkingDirectory::try_from(root.path().display().to_string())
-            .expect("working directory"),
-        requested_policy: ProviderRequestedPolicy {
-            access: RouterAccess::WriteRestricted,
-        },
-        created_by: target.clone().into(),
-        approver: target.clone().into(),
-        updated_at_ms: 0,
-        resume: Default::default(),
-        antigravity_account_id: None,
-    };
     let restoring = matches!(setter, Setter::Mode { restore: true, .. });
-    if restoring {
-        record.resume.requested_mode = Some("default".into());
-    }
-    let operation = OperationId::generate();
-    store.record_session(&record).await.expect("record session");
-    store
-        .admit(ProviderOperationAdmission {
-            operation_id: operation.clone(),
-            operation_kind: ProviderOperationKind::ConversationLoad,
-            binding: ConversationBindingIdentity::ExternalProvider {
-                binding: identity.clone(),
-            },
-            admitted_at_ms: 0,
-        })
-        .await
-        .expect("admit load");
-    store
-        .record_target(&operation, &target, 0)
-        .await
-        .expect("record target");
-    store
-        .mark_may_have_dispatched(&operation, 0)
-        .await
-        .expect("mark dispatched");
-
+    let session = StoredSession::new(
+        session_id,
+        ProviderKind::ClaudeCode,
+        restoring.then_some("default"),
+    )
+    .await;
     let catalogue = |value: &str| {
         json!({"configOptions": [{
             "id": "model", "name": "Model", "category": "model", "type": "select",
@@ -141,29 +93,13 @@ async fn settings_fixture(session_id: &str, setter: Setter<'_>) -> SettingsFixtu
         }
     };
 
-    let store = Arc::new(Mutex::new(store));
-    let (supervisor, hub) = crate::provider_test_support::bind_scripted_provider(
-        identity,
-        script.launch(),
-        store.clone(),
-        Arc::new(acp_provider_adapters::StandardAcpBehavior),
-        clock.clone(),
-    )
-    .await
-    .expect("bind scripted provider");
-    let owner = supervisor
-        .session_owner_for(&target)
-        .expect("session owner");
-    owner
-        .restore_explicit(
-            operation.as_str().parse().expect("operation uuid"),
-            RestoreVia::Load,
-            Box::new(record.clone()),
-        )
-        .await
-        .expect("restore live session");
-
-    let board_session = ProviderIdentity::session_to_board(&target).expect("board session");
+    let fixture = session
+        .connect(script, Arc::new(acp_provider_adapters::StandardAcpBehavior))
+        .await;
+    let owner = fixture
+        .supervisor
+        .session_owner_for(&fixture.target)
+        .unwrap();
     if restoring {
         owner
             .snapshots()
@@ -189,20 +125,144 @@ async fn settings_fixture(session_id: &str, setter: Setter<'_>) -> SettingsFixtu
         })
     );
     assert!(
-        hub.wait_for_applied_settings(&board_session, &initial_settings)
+        fixture
+            .hub
+            .wait_for_applied_settings(&fixture.board_session, &initial_settings)
             .await,
         "initial load settings must reach owner_hub"
     );
 
-    SettingsFixture {
-        store,
-        _root: root,
-        record,
-        clock,
-        supervisor,
-        hub,
-        target,
-        board_session,
+    fixture
+}
+
+#[path = "provider_mode_persistence_test.rs"]
+mod mode_persistence;
+
+struct StoredSession {
+    root: Arc<tempfile::TempDir>,
+    identity: collaboration_protocol::ProviderBindingIdentity,
+    target: SessionRef,
+}
+
+impl StoredSession {
+    fn empty(session_id: &str, provider: ProviderKind) -> Self {
+        let root = tempfile::tempdir().expect("temporary root");
+
+        let mut identity = crate::external_provider_supervisor::tests::binding();
+        identity.runtime.provider = provider;
+        identity.endpoint.endpoint_id = collaboration_protocol::EndpointId::try_from(
+            provider.canonical_endpoint_id().to_owned(),
+        )
+        .expect("endpoint id");
+        let target = SessionRef {
+            endpoint: identity.endpoint.clone(),
+            session_id: SessionId::try_from(session_id.to_owned()).expect("session id"),
+        };
+        Self {
+            root: Arc::new(root),
+            identity,
+            target,
+        }
+    }
+
+    async fn new(session_id: &str, provider: ProviderKind, prior: Option<&str>) -> Self {
+        let session = Self::empty(session_id, provider);
+        let root = &session.root;
+        let target = session.target.clone();
+        let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+            .await
+            .expect("operation store");
+        let mut record = ProviderSessionRecord {
+            desired_state: Default::default(),
+            target: target.clone(),
+            working_directory: ProviderWorkingDirectory::try_from(
+                root.path().display().to_string(),
+            )
+            .expect("working directory"),
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+            created_by: target.clone().into(),
+            approver: target.clone().into(),
+            updated_at_ms: 0,
+            resume: Default::default(),
+            antigravity_account_id: (provider == ProviderKind::Antigravity)
+                .then(uuid::Uuid::now_v7),
+        };
+
+        record.resume.requested_mode = prior.map(str::to_owned);
+        store.record_session(&record).await.expect("record session");
+        session
+    }
+
+    async fn connect(
+        &self,
+        script: crate::provider_test_support::AcpFixtureScript,
+        behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
+    ) -> SettingsFixture {
+        let root = self.root.clone();
+        let identity = self.identity.clone();
+        let target = self.target.clone();
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let mut store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+            .await
+            .unwrap();
+        let record = store.session_record(&target).await.unwrap().unwrap();
+        let operation = OperationId::generate();
+
+        store
+            .admit(ProviderOperationAdmission {
+                operation_id: operation.clone(),
+                operation_kind: ProviderOperationKind::ConversationLoad,
+                binding: ConversationBindingIdentity::ExternalProvider {
+                    binding: identity.clone(),
+                },
+                admitted_at_ms: 0,
+            })
+            .await
+            .expect("admit load");
+        store
+            .record_target(&operation, &target, 0)
+            .await
+            .expect("record target");
+        store
+            .mark_may_have_dispatched(&operation, 0)
+            .await
+            .expect("mark dispatched");
+
+        let store = Arc::new(Mutex::new(store));
+        let (supervisor, hub) = crate::provider_test_support::bind_scripted_provider(
+            identity,
+            script.launch(),
+            store.clone(),
+            behavior,
+            clock.clone(),
+        )
+        .await
+        .expect("bind scripted provider");
+        let owner = supervisor
+            .session_owner_for(&target)
+            .expect("session owner");
+        owner
+            .restore_explicit(
+                operation.as_str().parse().expect("operation uuid"),
+                RestoreVia::Load,
+                Box::new(record.clone()),
+            )
+            .await
+            .expect("restore live session");
+
+        let board_session = ProviderIdentity::session_to_board(&target).expect("board session");
+        SettingsFixture {
+            store,
+            _root: root,
+            record,
+            clock,
+            supervisor,
+            hub,
+            target,
+            board_session,
+        }
     }
 }
 
@@ -554,8 +614,8 @@ async fn check_mode_change(reply_at: usize, reported_mode: &str, expected_mode: 
         .unwrap();
     assert_eq!(
         saved.resume.requested_mode.as_deref(),
-        Some(expected_mode),
-        "SQLite at reply index {reply_at}"
+        Some("default"),
+        "only the explicitly requested and confirmed mode can be saved at reply index {reply_at}"
     );
     assert_eq!(result.effort.as_deref(), Some("default"));
     let capabilities = fixture
