@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "codex-app-server-harness"
-version = "0.1.273"
+version = "0.1.276"
 dependencies = [
  "approval-request-protocol",
  "futures-util",
@@ -6808,7 +6808,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-approval-custody"
-version = "0.1.273"
+version = "0.1.276"
 dependencies = [
  "session-event-model",
  "switchboard-harness-contracts",
