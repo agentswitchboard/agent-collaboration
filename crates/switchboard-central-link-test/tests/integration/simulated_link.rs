@@ -10,7 +10,7 @@ use axum::serve::Listener;
 use central_link_client::{AdmittedConnection, EnrollmentEnd, ReadyLinkLane};
 use collaboration_central_tokio::{
     WorkspaceLink,
-    test_support::{MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture, start_session_link_fixture},
+    test_support::{MACHINE_LINK_FIXTURE_MACHINE, MachineLinkFixture},
 };
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use switchboard_central_link::{
@@ -93,11 +93,14 @@ impl Listener for SimulatedListener {
 async fn serve_central(
     clock: Arc<ManualClock>,
     trace: Option<SocketFrameTrace>,
+    fixture_slot: Arc<std::sync::Mutex<Option<MachineLinkFixture>>>,
     ready: watch::Sender<Option<Arc<MachineLinkFixture>>>,
     mut stop: watch::Receiver<bool>,
     closed: watch::Sender<bool>,
 ) -> turmoil::Result {
-    let fixture = Arc::new(start_session_link_fixture(clock.clone()).await.unwrap());
+    let mut fixture = fixture_slot.lock().unwrap().take().unwrap();
+    fixture.restart_host().await.unwrap();
+    let fixture = Arc::new(fixture);
     let link = Arc::new(WorkspaceLink::new(fixture.host.clone()));
     let stopping_link = link.clone();
     let listener = SimulatedListener {
@@ -114,7 +117,9 @@ async fn serve_central(
         .await?;
     link.shutdown().await;
     drop(ready.send_replace(None));
-    Arc::into_inner(fixture).unwrap().close().await.unwrap();
+    let mut fixture = Arc::into_inner(fixture).unwrap();
+    fixture.release_stores().await.unwrap();
+    *fixture_slot.lock().unwrap() = Some(fixture);
     closed.send_replace(true);
     Ok(())
 }

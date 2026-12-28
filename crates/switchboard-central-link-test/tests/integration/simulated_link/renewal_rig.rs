@@ -165,16 +165,46 @@ pub(super) struct RenewalRig {
 }
 
 impl RenewalRig {
+    /// Creates and migrates the renewal Mac's identity and enrollment store on
+    /// disk before the simulation starts so `RenewalRig::start` only reopens
+    /// existing files inside Turmoil.
+    pub(super) async fn prepare_stores(root: std::path::PathBuf, clock: Arc<ManualClock>) {
+        let directory = root.join("renewal-mac");
+        if !directory.exists() {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+        }
+        let machine_id = load_or_create_machine_id(&directory, clock.utc_now().timestamp_millis())
+            .await
+            .unwrap();
+        let store = MachineEnrollmentStore::open(
+            &directory.join(CREDENTIALS_DATABASE),
+            KeychainDataKeyCustody::with_keychain(
+                directory.join("secrets"),
+                Arc::new(FixtureKeychain),
+            ),
+            machine_id,
+            clock,
+        )
+        .await
+        .unwrap();
+        store.close().await.unwrap();
+    }
+
     pub(super) async fn start(
         clock: Arc<ManualClock>,
         central: Arc<MachineLinkFixture>,
         config: SignInConfig,
     ) -> Self {
         let directory = central.root_path().join("renewal-mac");
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
-            .unwrap();
+        if !directory.exists() {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+        }
         let machine_id = load_or_create_machine_id(&directory, clock.utc_now().timestamp_millis())
             .await
             .unwrap();
