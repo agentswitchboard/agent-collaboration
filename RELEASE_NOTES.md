@@ -12,6 +12,15 @@
 
 **Only for the Macs.** Nothing changes at Central. At its first start the Mac's store of outgoing messages gets one new column; what is in it stays. After that an older Router no longer starts on this store, so if you want a way back, stop the Router first and copy its databases, together with any `-wal` and `-shm` files. The order of installation of 0.1.259 still holds.
 
+## 0.1.276
+
+**Codex sessions that the Router starts**
+
+- **They keep the Router's tools.** Codex drops a session a minute after nobody is connected to it. Until now the next prompt loaded it without the Router's tools, so a helper on Codex could no longer send messages, use the board or read sessions after its first answer.
+- They have the tools from the first prompt on, also when they take a moment to start. If the tools cannot start, the session is refused with the reason instead of going on without them.
+- Looking at a session no longer loads it without its tools.
+- Your own Codex chats are not changed.
+
 ## 0.1.275
 
 **No limit on open approvals**

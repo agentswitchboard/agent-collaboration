@@ -271,6 +271,147 @@ impl codex_acp_adapter::CodexSessionAccess for ScheduledAccess {
         );
         Box::pin(std::future::ready(Ok(())))
     }
+    fn thread_servers<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, std::io::Result<Option<codex_acp_adapter::RouterThreadServers>>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+}
+
+/// A thread of the Router, whose tool servers Codex has to be given.
+#[derive(Default)]
+struct RouterThread {
+    /// Why the servers cannot be given.
+    failure: Option<std::io::ErrorKind>,
+    /// Closed as soon as the servers were asked for.
+    closes: bool,
+    asked: std::sync::atomic::AtomicBool,
+}
+impl codex_acp_adapter::CodexSessionAccess for RouterThread {
+    fn refuse_unproven(
+        &self,
+        _: collaboration_protocol::OperationId,
+    ) -> collaboration_protocol::ConversationOperationFailure {
+        panic!("a scheduled prompt must not create a session")
+    }
+    fn require_open<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<(), collaboration_protocol::ConversationOperationFailureKind>> {
+        let closed = self.closes && self.asked.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(if closed {
+            Err(collaboration_protocol::ConversationOperationFailureKind::SessionClosed)
+        } else {
+            Ok(())
+        }))
+    }
+    fn restore<'a>(&'a self, _: &'a str) -> BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn thread_servers<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> BoxFuture<'a, std::io::Result<Option<codex_acp_adapter::RouterThreadServers>>> {
+        assert_eq!(session, THREAD);
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(failure) = self.failure {
+            return Box::pin(std::future::ready(Err(failure.into())));
+        }
+        let settings = json!({"agent-router-session": {"enabled": false}});
+        Box::pin(std::future::ready(Ok(Some(
+            codex_acp_adapter::RouterThreadServers {
+                servers: vec![json!({
+                    "name": "router-session", "command": "/bin/bridge", "args": ["file"], "env": [],
+                })],
+                settings: settings.as_object().unwrap().clone(),
+            },
+        ))))
+    }
+}
+
+/// A schedule can be the first to load a thread after Codex started again, and Codex remembers
+/// no servers.
+#[tokio::test]
+async fn a_schedule_that_loads_a_thread_of_the_router_gives_it_its_tool_servers() {
+    let mut fixture = Fixture::new();
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
+    );
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let read = server.read().await;
+    server.reply(&read, thread("notLoaded")).await;
+
+    let resume = server.request("thread/resume").await;
+
+    assert_eq!(
+        resume["params"],
+        json!({"threadId": THREAD, "config": {"mcp_servers": {
+            "router-session": {"command": "/bin/bridge", "args": ["file"], "env": {}},
+            "agent-router-session": {"enabled": false},
+        }}})
+    );
+    server.reply(&resume, thread("idle")).await;
+    server.accept_turn(&fixture.reports).await;
+    server.send(completion("completed")).await;
+    fixture.terminal(task, Outcome::TurnFinished {}).await;
+}
+
+/// "Busy" says that a later try can succeed, so it is not said of a Host without the bridge or
+/// of a session that has been closed.
+#[tokio::test]
+async fn a_schedule_whose_thread_cannot_have_its_tools_says_whether_waiting_helps() {
+    use std::io::ErrorKind;
+    for (failure, closes, expected) in [
+        (ErrorKind::Unsupported, false, SessionBlocked),
+        (ErrorKind::Other, true, SessionBlocked),
+        (ErrorKind::Other, false, SessionBusy),
+    ] {
+        let mut fixture = Fixture::new();
+        Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+            UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread {
+                failure: Some(failure),
+                closes,
+                ..RouterThread::default()
+            })),
+        );
+        let task = fixture.spawn();
+        let mut server = fixture.server().await;
+        let read = server.read().await;
+        server.reply(&read, thread("notLoaded")).await;
+
+        assert!(
+            !matches!(server.0.next().await, Some(Ok(Message::Text(_)))),
+            "Codex loads the thread without its tools"
+        );
+        fixture
+            .check(task, 0, &[Outcome::StartFailed { reason: expected }])
+            .await;
+    }
+}
+
+/// Codex refuses a thread whose required servers do not start. The session is still there, so
+/// "gone" would be false.
+#[tokio::test]
+async fn a_schedule_whose_threads_tools_do_not_start_is_blocked_and_not_gone() {
+    let mut fixture = Fixture::new();
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
+    );
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let read = server.read().await;
+    server.reply(&read, thread("notLoaded")).await;
+    let resume = server.request("thread/resume").await;
+
+    let words = "error resuming thread: required MCP servers failed to initialize: router-session: timed out";
+    server.reject(&resume, words).await;
+
+    let blocked = Outcome::StartFailed {
+        reason: SessionBlocked,
+    };
+    fixture.check(task, 0, &[blocked]).await;
 }
 
 #[tokio::test]

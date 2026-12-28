@@ -13,6 +13,7 @@ mod history_projection;
 mod lazy_codex_session_route;
 mod managed_codex_launch;
 mod mcp_configuration;
+mod router_thread_servers;
 pub use managed_codex_launch::{ManagedCodexLaunch, PendingCodexBinding};
 mod native_prompt_execution;
 mod native_refusal_log;
@@ -46,6 +47,7 @@ pub use prompt_connection_task::{
     run_prompt_task_with_observer,
 };
 pub use queued_frame_budget::{AcpOutputSender, QueuedAcpFrame, bounded_acp_output};
+pub use router_thread_servers::RouterThreadServers;
 pub use scratch_scope_register::{ScratchScopeLease, ScratchScopeRegister};
 pub use session_connection_registry::{
     AcpSessionRegistry, HeldBindingCheckout, SessionRegistryError, UnmaterializedBindingStore,

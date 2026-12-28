@@ -239,6 +239,7 @@ pub(crate) async fn route_codex_sessions(
                         scratch_scopes: Arc::clone(&inputs.scratch_scopes),
                         generation_retirement: loading.as_ref().map_or_else(||inputs.retired.clone(), |lease|lease.claim.as_ref().clone()),
                         session_presence: inputs.holder.session_presence(),
+                        managed_access: inputs.holder.session_access(),
                     };
                     if create_new {
                         let holder=Arc::clone(&inputs.holder);
@@ -418,6 +419,14 @@ pub(crate) fn setup_error(id: Value, failure: &crate::SessionSetupError) -> Valu
                 "kind":"hostLocationsUnavailable","location":location
             }}
         }),
+        // Codex was not asked, or it refused; it holds no thread.
+        crate::SessionSetupError::ToolServersUnavailable { .. } => {
+            let message = failure.to_string();
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message,"data":{
+                "kind":collaboration_protocol::ConversationOperationFailureKind::Unavailable,
+                "stage":"admission","effect":"none","message":message
+            }}})
+        }
         _ => error(id, code, "Native session setup rejected"),
     }
 }

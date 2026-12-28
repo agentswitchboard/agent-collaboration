@@ -2,6 +2,8 @@
 
 mod native_fixture;
 mod personal_plain_set;
+mod prompts_after_unload;
+mod reloaded_thread;
 mod saved_session_fork;
 
 use std::{
@@ -108,6 +110,14 @@ impl ManagedCodexStack {
     }
 
     async fn start_host(&self) -> CollaborationRuntime {
+        self.start_host_with(Some(McpStdioBridge {
+            executable: PathBuf::from("/bin/sh"),
+            arguments: vec!["mcp-stdio-bridge".to_owned()],
+        }))
+        .await
+    }
+
+    async fn start_host_with(&self, bridge: Option<McpStdioBridge>) -> CollaborationRuntime {
         let router_root = self.enrolled.root();
         let export = &self.native.export;
         let fixture = message_system_fixture(
@@ -133,10 +143,7 @@ impl ManagedCodexStack {
                     peer_registry_directory: Some(router_root.join("peers")),
                     remote_control_server_name: None,
                     owner_human_id: None,
-                    mcp_stdio_bridge: Some(McpStdioBridge {
-                        executable: PathBuf::from("/bin/sh"),
-                        arguments: vec!["mcp-stdio-bridge".to_owned()],
-                    }),
+                    mcp_stdio_bridge: bridge,
                 },
                 Vec::new(),
                 MessageSystemTestStart {

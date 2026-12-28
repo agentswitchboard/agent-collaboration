@@ -1,4 +1,5 @@
 //! Native envelope correlation with bounded event retention and no request replay.
+use crate::required_tool_servers::response_limit;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::Path, time::Duration};
@@ -184,7 +185,7 @@ impl NativeProtocolConnection {
                 };
             }
         };
-        let result = tokio::time::timeout(Duration::from_secs(30), exchange)
+        let result = tokio::time::timeout(response_limit(method), exchange)
             .await
             .map_err(|_| {
                 NativeConnectionError::OutcomeUnknownWithCause(

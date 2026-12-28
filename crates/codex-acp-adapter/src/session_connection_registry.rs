@@ -26,6 +26,11 @@ pub trait UnmaterializedBindingStore: Send + Sync {
         None
     }
 
+    /// The Host's access to its managed sessions, when it has any.
+    fn session_access(&self) -> Option<Arc<dyn crate::CodexSessionAccess>> {
+        None
+    }
+
     fn hold(&self, binding: AcpSessionBinding);
     fn checkout(&self, session_id: &str) -> HeldBindingCheckout;
     fn restore(&self, binding: AcpSessionBinding);
