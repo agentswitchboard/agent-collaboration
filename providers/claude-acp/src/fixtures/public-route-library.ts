@@ -2,7 +2,13 @@ import * as z from "zod/mini";
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-const methodNames = ["newSession", "loadSession", "resumeSession", "setSessionConfigOption"];
+const methodNames = [
+  "newSession",
+  "loadSession",
+  "resumeSession",
+  "unstable_forkSession",
+  "setSessionConfigOption",
+];
 const methodSchema = z.enum(methodNames);
 const scenarioSchema = z.object({ params: z.unknown(), methods: z.array(methodSchema) });
 

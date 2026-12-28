@@ -3,8 +3,13 @@ use crate::session_lifecycle_machine::CloseOrigin;
 use hegel::generators as gs;
 use std::collections::BTreeSet;
 
+#[path = "owner_store_model_test.rs"]
+mod store_model;
+use store_model::SavedSetup;
+
 #[derive(Clone)]
 struct Mailbox {
+    saved: SavedSetup,
     owner: SessionOwnerState,
     arrivals: Vec<OwnerEvent>,
     armed: Vec<OwnerDeadline>,
@@ -14,6 +19,7 @@ struct Mailbox {
 impl Mailbox {
     fn new() -> Self {
         Self {
+            saved: SavedSetup::Open,
             owner: fresh(),
             arrivals: Vec::new(),
             armed: Vec::new(),
@@ -31,6 +37,7 @@ impl Mailbox {
         let restore_fences = self.owner.ports.restore_setting_fences.clone();
         if let Ok(commit) = decide(&self.owner, event.clone()) {
             self.owner = commit.next;
+            store_model::check_result(&event, &self.owner, &commit.effects.effects);
             assert_live_commit(before, self.owner.snapshot().lifecycle, &event);
             for effect in commit.effects.effects {
                 self.observe(effect);
@@ -265,52 +272,6 @@ impl Mailbox {
             | OwnerEffect::ProviderStartedTurn(_)
             | OwnerEffect::ReopenRoute(_)
             | OwnerEffect::ForwardTool { .. } => {}
-        }
-    }
-
-    fn observe_store(&mut self, request: SessionStoreRequest) {
-        for outcome in [
-            EffectOutcome::Applied,
-            EffectOutcome::Failed,
-            EffectOutcome::Unknown,
-        ] {
-            let event = match &request {
-                SessionStoreRequest::RecordTerminal { write, .. } => SessionStoreResult::Terminal {
-                    write: *write,
-                    outcome,
-                },
-                SessionStoreRequest::ReadRestoreSetup(run) => {
-                    SessionStoreResult::RestoreSetup { run: *run, outcome }
-                }
-                SessionStoreRequest::MarkDispatch(TurnDispatchMark { input, .. })
-                | SessionStoreRequest::MarkQueuedDispatch(input) => SessionStoreResult::Dispatch {
-                    input: input.clone(),
-                    outcome,
-                },
-                SessionStoreRequest::UndoDispatch(input) => SessionStoreResult::UndoDispatch {
-                    input: input.clone(),
-                    outcome,
-                },
-                SessionStoreRequest::ReconcileLateCancelledPrompt(input) => {
-                    SessionStoreResult::LateCancelledPromptReconciled {
-                        input: input.clone(),
-                        outcome,
-                    }
-                }
-                SessionStoreRequest::MarkSteerDispatch(input) => {
-                    SessionStoreResult::SteerDispatch {
-                        input: input.clone(),
-                        outcome,
-                    }
-                }
-                SessionStoreRequest::RecordConfirmedSetting { setting, .. } => {
-                    SessionStoreResult::ConfirmedSetting {
-                        setting: *setting,
-                        outcome,
-                    }
-                }
-            };
-            self.arrivals.push(OwnerEvent::Store(event));
         }
     }
 }
@@ -827,13 +788,22 @@ fn generated_orders_check_i1_i3_i7_and_i8(case: hegel::TestCase) {
 
     let steps = case.draw(gs::integers::<u8>().min_value(1).max_value(75));
     for number in 20..20 + u64::from(steps) {
-        let choice = case.draw(gs::integers::<u8>().max_value(9));
+        let choice = case.draw(gs::integers::<u8>().max_value(10));
         let generation = mailbox
             .owner
             .cell
             .run_generation()
             .unwrap_or(SessionGeneration::UNTRACKED);
         let command = match choice {
+            10 => {
+                mailbox.saved = case.draw(gs::sampled_from(vec![
+                    SavedSetup::Open,
+                    SavedSetup::Closed,
+                    SavedSetup::Archived,
+                    SavedSetup::SettlementPending,
+                ]));
+                continue;
+            }
             0 => SessionOwnerCommand::Restore {
                 attempt: LoadAttempt(uuid(number)),
                 via: RestoreVia::Load,

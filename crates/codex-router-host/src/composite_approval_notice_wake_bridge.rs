@@ -30,7 +30,6 @@ use crate::{
     },
     provider_acp_session_loading::{
         ProviderSessionLoadOutcome, ProviderSessionLoadRejection, ensure_provider_session_loaded,
-        saved_session_desired_state,
     },
 };
 
@@ -60,20 +59,41 @@ impl ApprovalNoticeWakePort for CompositeWakeBridge {
             let Some(store) = store.upgrade() else {
                 return WakeSavedStateCheck::Unreadable;
             };
-            match store.lock().await.session_record(&target).await {
-                Ok(Some(_)) => {}
-                Ok(None) => return WakeSavedStateCheck::MissingRecord,
-                Err(_) => return WakeSavedStateCheck::Unreadable,
+            let slot = supervisor.registration_slot();
+            let registrar = slot.get();
+            let saved = if let Some(registrar) = registrar {
+                use switchboard_session_registration::SessionCloseReopenError;
+                match registrar.session_state_with_closures(&target).await {
+                    Ok(state) => state,
+                    Err(SessionCloseReopenError::SessionEnded) => {
+                        return WakeSavedStateCheck::ClosedOrArchived;
+                    }
+                    Err(SessionCloseReopenError::NoSuchSession) => {
+                        return WakeSavedStateCheck::MissingRecord;
+                    }
+                    Err(_) => return WakeSavedStateCheck::Unreadable,
+                }
+            } else {
+                let Ok(state) = store.lock().await.session_state_for_target(&target).await else {
+                    return WakeSavedStateCheck::Unreadable;
+                };
+                state
+            };
+            let Some((state, _)) = saved else {
+                return WakeSavedStateCheck::MissingRecord;
+            };
+            if state.authorize(SavedSessionCommand::Wake).is_err() {
+                return WakeSavedStateCheck::ClosedOrArchived;
             }
-            let session_id = String::from(target.session_id.clone());
-            match saved_session_desired_state(&supervisor, &store, &session_id).await {
-                Ok(Some(state)) => match state.authorize(SavedSessionCommand::Wake) {
-                    Ok(()) => WakeSavedStateCheck::Open,
-                    Err(_) => WakeSavedStateCheck::ClosedOrArchived,
-                },
-                Ok(None) => WakeSavedStateCheck::MissingRecord,
-                Err(_) => WakeSavedStateCheck::Unreadable,
+            // The registrar can also find an interactive credential without a managed record.
+            if registrar.is_some() {
+                match store.lock().await.session_record(&target).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return WakeSavedStateCheck::MissingRecord,
+                    Err(_) => return WakeSavedStateCheck::Unreadable,
+                }
             }
+            WakeSavedStateCheck::Open
         })
     }
 
