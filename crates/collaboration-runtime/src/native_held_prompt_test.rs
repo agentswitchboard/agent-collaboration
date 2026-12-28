@@ -22,6 +22,24 @@ async fn router_opened_prompts_only_answer_their_own_turn_and_continue() {
     }
 }
 
+/// Codex asks every client to refresh a sign-in, and an error from the Router would end it.
+#[tokio::test]
+async fn a_sign_in_refresh_during_a_scheduled_turn_is_left_to_the_other_clients() {
+    let f = Fixture::new();
+    let mut peer = f.approvals();
+    let (task, mut server) = f.started("idle").await;
+    server
+        .send(json!({"id":5,"method":"account/chatgptAuthTokens/refresh","params":{"reason":"unauthorized"}}))
+        .await;
+    server.send(completion("completed")).await;
+    f.terminal(task, Outcome::TurnFinished {}).await;
+    assert!(peer.asks.try_recv().is_err());
+    assert!(
+        !matches!(server.0.next().await, Some(Ok(Message::Text(_)))),
+        "nothing was written back"
+    );
+}
+
 #[tokio::test]
 async fn scheduled_observer_does_not_answer_the_original_prompt_owners_request() {
     let f = Fixture::new();

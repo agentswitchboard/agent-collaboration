@@ -1,5 +1,5 @@
 //! The wire keeps native keys and values local. Custody sees only the offered ordinals.
-use crate::NativeAnswerTable;
+use crate::native_answer_table::NativeAnswerTable;
 use acp_client_runtime::approval_bridge::{
     FormReplyOutcome, encode_form_reply, translate_form_request,
 };

@@ -8,8 +8,9 @@ use super::lifecycle_host::{
 };
 use super::{completed, not_sent_reason};
 use collaboration_protocol::{
-    ConversationOperationSettlement, ConversationOperationWaitOutput, OperationId,
-    ProviderOperationEffect, ProviderPromptStopReason,
+    ConversationOperationFailureKind, ConversationOperationSettlement,
+    ConversationOperationWaitOutput, OperationId, ProviderOperationEffect,
+    ProviderPromptStopReason,
 };
 
 /// Oracle: D1 R14 and the Lead's 16 Nov ruling from the Verifier's live V27:
@@ -96,6 +97,11 @@ async fn close_on_an_agent_without_session_close_interrupts_and_closes_it_here()
             )),
             "a queued prompt ends not sent: {waited:?}"
         );
+        let kind = waited
+            .as_ref()
+            .err()
+            .map(|error| conversation_failure(error).kind);
+        assert_eq!(kind, Some(ConversationOperationFailureKind::SessionClosed));
     }
     let refusal = match &later {
         Err(collaboration_client::ConversationClientError::Client(error)) => {

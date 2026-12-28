@@ -8,11 +8,11 @@ use crate::delegate_parent_resolution::{
     LocalDelegateParentWithTarget, provider_session_target,
     resolve_local_delegate_parent_with_target,
 };
-use codex_acp_adapter::{CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome};
+use codex_acp_adapter::{CodexPromptTurnEnded, CodexPromptTurnObserver};
 use collaboration_protocol::UuidIdentity;
 use collaboration_runtime::helper_turn_notifier::{
     HelperParentLookup, HelperParentResolution, HelperTurnFact, HelperTurnNoticePorts,
-    HelperTurnNoticeWrite, HelperTurnNotifier, HelperTurnOutcome, NotifierFuture,
+    HelperTurnNoticeWrite, HelperTurnNotifier, NotifierFuture,
 };
 use router_clock::RuntimeClock;
 use std::sync::{Arc, OnceLock, Weak};
@@ -104,14 +104,10 @@ impl CodexPromptTurnObserver for CodexPromptTurnBridge {
 
     fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
         let at_ms = self.clock.utc_now().timestamp_millis();
-        let outcome = match ended.outcome {
-            CodexPromptTurnOutcome::Turn(turn) => turn.into(),
-            CodexPromptTurnOutcome::ApprovalUnavailable => HelperTurnOutcome::ApprovalUnavailable,
-        };
         self.notifier.observe_fact(HelperTurnFact::TurnEnded {
             session_id: ended.session_id,
             turn_id: ended.turn_id,
-            outcome,
+            outcome: ended.outcome.into(),
             at_ms,
         });
     }

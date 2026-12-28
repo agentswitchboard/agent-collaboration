@@ -484,6 +484,8 @@ impl Attempt<'_> {
             let event = if !self.schemas.validates_server_message(&msg) {
                 Event::InvalidServerMessage
             } else if msg.pointer("/params/threadId").and_then(Value::as_str) != Some(self.thread) {
+                // Also a sign-in refresh, which goes to every client: the first answer, also an
+                // error, ends it, so the person's own Codex answers.
                 Event::Unrelated
             } else if msg.get("id").is_some() {
                 Event::ServerCallback

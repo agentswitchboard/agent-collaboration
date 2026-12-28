@@ -21,10 +21,10 @@ mod managed_codex_launch;
 mod mcp_configuration;
 mod router_thread_servers;
 pub use managed_codex_launch::{ManagedCodexLaunch, PendingCodexBinding};
+mod native_answer_table;
 mod native_prompt_execution;
 mod native_refusal_log;
 mod orphan_drain;
-use codex_approvals::NativeAnswerTable;
 pub use native_refusal_log::NativeRefusalLog;
 mod permission_translation;
 mod prompt_connection_task;
@@ -78,9 +78,7 @@ pub use prompt_content_translation::{
     PromptContentError, TranslatedPrompt, translate_prompt_content,
 };
 pub use prompt_settlement::{NativeInterruptionState, NativePromptTerminal, PromptSettlement};
-pub use prompt_turn_observer::{
-    CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome,
-};
+pub use prompt_turn_observer::{CodexPromptTurnEnded, CodexPromptTurnObserver};
 pub use session_creation::{
     AcpSessionBinding, CreateActorPolicy, SessionSetupError, SessionSetupInputs,
 };

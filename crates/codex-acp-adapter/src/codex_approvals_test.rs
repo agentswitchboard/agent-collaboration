@@ -272,8 +272,9 @@ fn generated_order_of_ask_answer_stop_resolution_and_loss_has_one_outcome() {
         let mut awaiting = false;
         let mut handle = None;
         let mut expected_end = None;
-        for _ in 0..case.draw(gs::integers::<usize>().min_value(1).max_value(24)) {
-            let action = case.draw(gs::integers::<usize>().max_value(4));
+        for _ in 0..case.draw(gs::integers::<usize>().min_value(8).max_value(24)) {
+            // Asking is likelier: only an open ask can be answered, stopped, resolved or lost.
+            let action = [0, 0, 1, 2, 3, 4][case.draw(gs::integers::<usize>().max_value(5))];
             counts[action] += 1;
             let mut expected = None;
             match action {
@@ -355,10 +356,10 @@ fn generated_order_of_ask_answer_stop_resolution_and_loss_has_one_outcome() {
             assert_eq!(custody.harness.slots().len(), usize::from(awaiting));
         }
     })
-    .settings(hegel::Settings::new().test_cases(256).seed(Some(0x57)))
+    .settings(hegel::Settings::new().test_cases(512).database(None))
     .run();
     eprintln!(
-        "seed=0x57 ask/answer/stop/resolved/loss={counts:?}, winners answer/stop/resolved/loss={outcomes:?}"
+        "ask/answer/stop/resolved/loss={counts:?}, winners answer/stop/resolved/loss={outcomes:?}"
     );
     assert!(counts.into_iter().chain(outcomes).all(|n| n > 0));
 }

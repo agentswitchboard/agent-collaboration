@@ -443,9 +443,6 @@ pub fn outcome_phrase(outcome: &HelperTurnOutcome) -> Cow<'static, str> {
                 Cow::Borrowed("lost its turn: the Router could not see how it ended")
             }
         },
-        HelperTurnOutcome::ApprovalUnavailable => Cow::Borrowed(
-            "ended its turn: it needed an answer or an approval that nobody could give",
-        ),
         HelperTurnOutcome::RouterStopped => Cow::Borrowed("was cut off because the Router stopped"),
     }
 }

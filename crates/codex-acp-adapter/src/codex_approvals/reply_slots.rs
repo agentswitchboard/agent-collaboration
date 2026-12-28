@@ -1,6 +1,7 @@
 //! Custody calls into this table synchronously. It never takes the turn admission lock.
 use super::TurnKey;
-use approval_request_protocol::{HolderEnding, QuestionAnswer, QuestionOffer, ToolRequestOffer};
+use crate::native_answer_table::AnswerEncoder;
+use approval_request_protocol::HolderEnding;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -8,7 +9,7 @@ use std::{
 };
 use switchboard_approval_ports::{
     ApprovalHarnessPort, HarnessApprovalValues, LocalSessionBindingId, ProviderAskEnding,
-    ProviderAskOffer, ReplyHandoverKind, ReplyKind, ReplySubmissionKind, ReplySubmissionOutcome,
+    ReplyHandoverKind, ReplyKind, ReplySubmissionKind, ReplySubmissionOutcome,
     StartedReplySubmission, UnstartedWaitRelease, WaitBindingRevocation, WaitReleaseKind,
     WaitReleaseOutcome, WaitingRequestId,
 };
@@ -81,70 +82,6 @@ fn unanswered(reply: &ReplyKind) -> &'static str {
             },
         ) => "Approval request ended without an answer",
         ReplyKind::CentralEnding(_) => "Approval answer does not match the request",
-    }
-}
-
-/// Only an answer matching this offer can produce a successful native response.
-pub struct NativeAnswerTable {
-    pub(super) offer: ProviderAskOffer,
-    pub(super) encode: AnswerEncoder,
-}
-
-type AnswerEncoder = Box<dyn FnOnce(ReplyKind) -> Option<Value> + Send>;
-
-impl NativeAnswerTable {
-    pub fn form(
-        offer: ProviderAskOffer,
-        encode: impl FnOnce(ReplyKind) -> Option<Value> + Send + 'static,
-    ) -> Self {
-        Self {
-            offer,
-            encode: Box::new(encode),
-        }
-    }
-
-    pub fn approval(offer: ToolRequestOffer, responses: Vec<Value>) -> Option<Self> {
-        let options = offer.options().as_slice();
-        if options.len() != responses.len() {
-            return None;
-        }
-        let choices: Vec<_> = options
-            .iter()
-            .map(|option| option.id.clone())
-            .zip(responses)
-            .collect();
-        Some(Self {
-            offer: ProviderAskOffer::ToolRequest { offer },
-            encode: Box::new(move |reply| {
-                let ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
-                    ending: HolderEnding::Decided { answer, .. },
-                }) = reply
-                else {
-                    return None;
-                };
-                choices
-                    .into_iter()
-                    .find_map(|(id, value)| (id == answer).then_some(value))
-            }),
-        })
-    }
-
-    pub fn question(
-        offer: QuestionOffer,
-        encode: impl FnOnce(QuestionAnswer) -> Option<Value> + Send + 'static,
-    ) -> Self {
-        Self {
-            offer: ProviderAskOffer::ProviderQuestion { offer },
-            encode: Box::new(move |reply| {
-                let ReplyKind::CentralEnding(ProviderAskEnding::ProviderQuestion {
-                    ending: HolderEnding::Decided { answer, .. },
-                }) = reply
-                else {
-                    return None;
-                };
-                encode(answer)
-            }),
-        }
     }
 }
 

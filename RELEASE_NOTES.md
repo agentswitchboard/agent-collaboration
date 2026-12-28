@@ -13,6 +13,7 @@
 - **Claude's own answers.** When a command that Claude left in the background ends and Claude answers by itself, that answer is now saved and shown. Before, it was lost. An answer that was cut off this way earlier shows after the first start of this version.
 - **Slow saving.** A prompt that waits in a session's line is no longer dropped when the disk is slow, busy or full. It keeps its place, says why it waits, and is sent when saving has caught up.
 - `conversation prompt --new --effort` sends its first prompt again. Before, the session was created and the prompt refused.
+- A prompt that was waiting when its session is closed now always says that the session was closed.
 - A steer that makes the agent start a new turn is reported as that, with the turn's ID, and no longer as a finished turn.
 
 **Helpers**

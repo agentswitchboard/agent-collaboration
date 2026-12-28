@@ -1,8 +1,8 @@
 use crate::conversation_operation_recorder;
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnEnded, CodexPromptTurnObserver,
-    CodexPromptTurnOutcome, PendingAcpPrompt, PromptCommand, PromptEvent, PromptTaskInputs,
-    SessionSetupInputs, bounded_acp_output, run_prompt_task_with_observer,
+    PendingAcpPrompt, PromptCommand, PromptEvent, PromptTaskInputs, SessionSetupInputs,
+    bounded_acp_output, run_prompt_task_with_observer,
 };
 use codex_native_integration::{
     NativePayloadSchemas, NativeProtocolConnection, NativeSchemaBundle,
@@ -353,7 +353,7 @@ async fn prompt_turn_observer_fires_once_with_session_turn_and_stop_reason() {
             &[CodexPromptTurnEnded {
                 session_id: "thread-a".to_owned(),
                 turn_id: "turn-a".to_owned(),
-                outcome: CodexPromptTurnOutcome::Turn(expected_outcome),
+                outcome: expected_outcome,
             }],
             "observer must fire exactly once for status={status}"
         );
@@ -449,9 +449,9 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             &[CodexPromptTurnEnded {
                 session_id: "thread-a".to_owned(),
                 turn_id: "turn-retired".to_owned(),
-                outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Lost {
+                outcome: TurnOutcome::Lost {
                     reason: TurnLostReason::ProviderRetired,
-                }),
+                },
             }],
             "retired prompt task must report ProviderRetired exactly once"
         );
@@ -521,10 +521,10 @@ async fn prompt_task_observer_reports_retired_cancel_confirmed_and_cancel_not_di
             &[CodexPromptTurnEnded {
                 session_id: "thread-a".to_owned(),
                 turn_id: "turn-cancelled".to_owned(),
-                outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+                outcome: TurnOutcome::Ended {
                     stop_reason: StopReason::Cancelled,
                     local_cause: None,
-                }),
+                },
             }],
             "confirmed cancel must report Cancelled exactly once"
         );
@@ -661,10 +661,10 @@ async fn prompt_task_observer_reports_normal_end_after_unbound_approval() {
         &[CodexPromptTurnEnded {
             session_id: "thread-a".to_owned(),
             turn_id: "turn-approval".to_owned(),
-            outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+            outcome: TurnOutcome::Ended {
                 stop_reason: StopReason::EndTurn,
                 local_cause: None
-            }),
+            },
         }]
     );
     drop(completion);

@@ -211,13 +211,24 @@ async fn app_server_force_escalation_signals_and_reaps_once()
     wait_for_fixture_ready(&event_file).await?;
     let mut app_server = AppServerChild::new(process, identity);
 
-    let fixture_deadlines =
-        AppServerShutdownDeadlines::new(Duration::from_millis(50), Duration::from_secs(2))
-            .ok_or("fixture shutdown deadlines must be ordered")?;
+    let grace = Duration::from_millis(50);
+    let fixture_deadlines = AppServerShutdownDeadlines::new(grace, Duration::from_secs(2))
+        .ok_or("fixture shutdown deadlines must be ordered")?;
+    // The grace passes only once the fixture has written that it got the TERM.
+    tokio::time::pause();
+    let (shutdown, ()) = tokio::join!(
+        app_server.shutdown_with_deadlines(fixture_deadlines),
+        async {
+            while !std::fs::read_to_string(&event_file).is_ok_and(|log| log.ends_with("sigterm\n"))
+            {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(grace).await;
+            tokio::time::resume();
+        }
+    );
     check_equal(
-        app_server
-            .shutdown_with_deadlines(fixture_deadlines)
-            .await?,
+        shutdown?,
         ShutdownOutcome::Killed,
         "SIGTERM-ignoring app-server must use the kill backstop",
     )?;

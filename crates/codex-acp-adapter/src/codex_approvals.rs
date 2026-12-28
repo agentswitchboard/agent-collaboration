@@ -3,7 +3,6 @@
 mod reply_slots;
 use crate::permission_translation::FileChange;
 use collaboration_protocol::{CodexGeneration, EndpointRef, SessionRef, UuidIdentity};
-pub(crate) use reply_slots::NativeAnswerTable;
 pub use reply_slots::{CodexApprovalHarness, NativeReply};
 use reply_slots::{ReplySlot, RequestId};
 use router_clock::RuntimeClock;
@@ -427,6 +426,8 @@ impl CodexTurn {
 
     /// Both writers use this path. Resolution never creates a new ask or an outgoing response.
     pub fn handle_callback(&mut self, message: &Value) -> Option<NativeReply> {
+        // Not ours without our thread: Codex asks every client to refresh a sign-in, and the first
+        // answer, also an error, ends it. The person's own Codex answers.
         if message.pointer("/params/threadId").and_then(Value::as_str)
             != Some(self.key.thread.as_str())
         {
@@ -503,6 +504,15 @@ impl CodexTurn {
     }
     pub fn connection_lost(&mut self) {
         self.finish(MacWaitCause::AgentConnectionLost);
+    }
+
+    /// The stop did not reach Codex, so the turn can go on there and the next load answers what it
+    /// asks. An older generation, or a reader that came since, stays.
+    pub(crate) fn stop_did_not_arrive(&self) {
+        let mut readers = self.registry.readers();
+        if self.key.generation >= self.registry.0.generation.load(Ordering::Relaxed) {
+            readers.entry(self.key.clone()).or_insert(Reader::Orphaned);
+        }
     }
 
     fn finish(&mut self, cause: MacWaitCause) {

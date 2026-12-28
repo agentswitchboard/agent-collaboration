@@ -118,7 +118,9 @@ pub fn retained_prompt(
                     ConversationOperationFailureKind::SettingsUnresolved
                 }
                 RevokeReason::EarlierSendInFlight { .. } => ConversationOperationFailureKind::Busy,
-                RevokeReason::BeingClosed => ConversationOperationFailureKind::SessionClosed,
+                RevokeReason::BeingClosed | RevokeReason::QueueClosed | RevokeReason::Closed => {
+                    ConversationOperationFailureKind::SessionClosed
+                }
                 RevokeReason::NoActiveTurn => ConversationOperationFailureKind::NoActiveTurn,
                 RevokeReason::NamedSteerRunReplaced => {
                     ConversationOperationFailureKind::StaleGeneration
@@ -127,12 +129,10 @@ pub fn retained_prompt(
                 | RevokeReason::RestoreDidNotActivate
                 | RevokeReason::NotLoaded
                 | RevokeReason::QueueCancelled
-                | RevokeReason::QueueClosed
                 | RevokeReason::QueueConnectionLost
                 | RevokeReason::DeliveryEvidenceUnavailable
                 | RevokeReason::RunReplaced
                 | RevokeReason::Cancelled
-                | RevokeReason::Closed
                 | RevokeReason::EnqueueExpired
                 | RevokeReason::RecordingBehind(_)
                 | RevokeReason::ConnectionLost

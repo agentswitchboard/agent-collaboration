@@ -187,30 +187,84 @@ async fn busy_reload_leaves_the_first_readers_wait_and_reply_intact() {
     assert_eq!(reply.result, Ok(json!({"decision":"accept"})));
 }
 
-#[tokio::test]
-async fn losing_an_accepted_prompt_socket_marks_only_its_own_turn_for_recovery() {
-    let ctx = context();
-    let (session, mut first) = resume(&ctx, None, None).await;
+/// A prompt whose turn Codex has accepted, and Codex's end of its socket.
+async fn accepted_prompt(
+    ctx: &DrainContext,
+    catalog: &mut AcpSchemaCatalog,
+) -> (crate::PendingAcpPrompt, Wire) {
+    let (session, mut wire) = resume(ctx, None, None).await;
     let mut session = session.unwrap();
     session.approvals = Some(ctx.approvals.clone());
-    let mut catalog = AcpSchemaCatalog::load().unwrap();
     let params = json!({"sessionId":THREAD,"prompt":[{"type":"text","text":"fixture"}]});
     let (prompt, ()) = tokio::join!(
-        crate::PendingAcpPrompt::start(session, &mut catalog, json!("p"), &params),
+        crate::PendingAcpPrompt::start(session, catalog, json!("p"), &params),
         async {
-            let request = read(&mut first).await;
+            let request = read(&mut wire).await;
             assert_eq!(request["method"], "thread/read");
-            send(&mut first,json!({"id":request["id"],"result":{"thread":{"id":THREAD,"status":{"type":"idle"}}}})).await;
-            let request = read(&mut first).await;
+            send(&mut wire,json!({"id":request["id"],"result":{"thread":{"id":THREAD,"status":{"type":"idle"}}}})).await;
+            let request = read(&mut wire).await;
             assert_eq!(request["method"], "turn/start");
             send(
-                &mut first,
+                &mut wire,
                 json!({"id":request["id"],"result":{"turn":{"id":TURN}}}),
             )
             .await;
         }
     );
-    let mut prompt = prompt.unwrap();
+    (prompt.unwrap(), wire)
+}
+
+/// The socket breaks at the refusal of an open request, or at the interrupt when none is open.
+/// Codex hears of no stop, so what it asks is answered by the next load.
+#[tokio::test]
+async fn a_stop_that_meets_a_broken_socket_leaves_the_turn_for_the_next_load() {
+    for asked in [true, false] {
+        let ctx = context();
+        let mut peer = crate::test_support::native_approval_peer::NativeApprovalPeer::attach(
+            &ctx.approvals,
+            Arc::new(router_clock::ManualClock::new(
+                "2030-01-01T10:00:00Z".parse().unwrap(),
+            )),
+        );
+        let mut catalog = AcpSchemaCatalog::load().unwrap();
+        let (mut prompt, mut first) = accepted_prompt(&ctx, &mut catalog).await;
+        let mut ask = None;
+        if asked {
+            send(&mut first, command(json!(1))).await;
+            assert!(prompt.next_event(&mut catalog).await.unwrap().is_none());
+            ask = peer.asks.recv().await;
+        }
+        drop(first);
+
+        let stopped = prompt.cancel().await.unwrap();
+
+        assert_eq!(
+            stopped["result"]["_meta"]["codex-router/nativeInterruption"]["state"],
+            "unknown"
+        );
+        let ended = ask.map(|ask| {
+            (
+                ask.waiting_request().clone(),
+                switchboard_approval_ports::MacWaitCause::TurnStopRequested,
+            )
+        });
+        assert_eq!(peer.ends.try_recv().ok(), ended);
+        drop(prompt);
+        let mut replacement = load(&ctx, Some(TURN)).await;
+        send(&mut replacement, command(json!(1))).await;
+        assert_eq!(
+            read(&mut replacement).await,
+            json!({"id":1,"error":{"code":-32000,"message":"The original Codex connection was lost"}})
+        );
+        complete(&ctx, &mut replacement).await;
+    }
+}
+
+#[tokio::test]
+async fn losing_an_accepted_prompt_socket_marks_only_its_own_turn_for_recovery() {
+    let ctx = context();
+    let mut catalog = AcpSchemaCatalog::load().unwrap();
+    let (mut prompt, first) = accepted_prompt(&ctx, &mut catalog).await;
     drop(first);
     assert!(matches!(
         prompt.next_event(&mut catalog).await.unwrap(),

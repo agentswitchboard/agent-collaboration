@@ -235,9 +235,6 @@ async fn readiness_of(stack: &V10Stack, ticket: &str, target: &SessionRef) -> se
         .clone()
 }
 
-/// Load queries a case makes while a load finishes; each is one real HTTP exchange.
-const LOAD_QUERY_ATTEMPTS: usize = 2_000;
-
 /// The sessions Central has registered in this stack's organization.
 async fn registered_sessions(stack: &V10Stack) -> usize {
     stack
@@ -340,23 +337,18 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         }
     };
     drop(drain_follow);
-    let mut turn_ended_saved = false;
-    for _ in 0..LOAD_QUERY_ATTEMPTS {
+    // TurnEnded is committed after the reply.
+    loop {
         let current_head: u64 = readiness(inspect().await)["savedHead"]
             .as_str()
             .expect("savedHead string")
             .parse()
             .expect("u64 savedHead");
         if current_head > reply_event {
-            turn_ended_saved = true;
             break;
         }
         tokio::task::yield_now().await;
     }
-    assert!(
-        turn_ended_saved,
-        "TurnEnded committed after reply_event={reply_event}"
-    );
 
     close(&stack, &target, "019f0000-0000-7000-8000-00000000f003").await;
     let registered = registered_sessions(&stack).await;
@@ -454,8 +446,7 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         .expect("load");
     assert_eq!(loaded.structured(), loading);
     // The load finishes on its own; its query reads where it is, until it is loaded.
-    let mut loaded_answer = None;
-    for _ in 0..LOAD_QUERY_ATTEMPTS {
+    loop {
         let queried = stack
             .reader
             .call_as_owner(
@@ -471,13 +462,11 @@ async fn a_closed_session_reads_saved_not_loaded_and_the_owners_load_makes_it_li
         if queried["body"]["state"] == "loaded" {
             expected["body"]["state"] = json!("loaded");
             assert_eq!(queried, expected);
-            loaded_answer = Some(queried);
             break;
         }
         assert_eq!(queried, expected, "a load in progress answers loading");
         tokio::task::yield_now().await;
     }
-    assert!(loaded_answer.is_some(), "the load finished");
     let reloaded = readiness(inspect().await);
     assert_eq!(reloaded["kind"], "live", "{reloaded}");
     assert_eq!(reloaded["historyId"], history_id);

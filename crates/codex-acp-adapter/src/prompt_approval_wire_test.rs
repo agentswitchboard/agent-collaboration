@@ -331,3 +331,22 @@ async fn a_timeout_and_an_unbound_form_fail_separately_then_a_new_ask_can_be_ans
         "end_turn"
     );
 }
+
+/// Codex asks every client to refresh a sign-in, and an error from the Router would end it.
+#[tokio::test]
+async fn a_sign_in_refresh_during_a_turn_is_left_to_the_other_clients() {
+    let mut p = start().await;
+    send(
+        &mut p.wire,
+        json!({"id":5,"method":"account/chatgptAuthTokens/refresh","params":{"reason":"unauthorized"}}),
+    )
+    .await;
+    // Its next frame is the read after the turn's end, so nothing was written back.
+    let id = final_read(&mut p.wire).await;
+    receipt(&mut p.wire, id).await;
+    let result = p.task.await.unwrap();
+    assert_eq!(result.terminal.unwrap()["result"]["stopReason"], "end_turn");
+    assert!(p.peer.asks.try_recv().is_err());
+    drop(result.binding);
+    super::closed_without_reply(&mut p.wire).await;
+}

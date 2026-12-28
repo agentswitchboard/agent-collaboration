@@ -2,12 +2,11 @@ use super::test_support::Reports;
 use super::*;
 use crate::helper_turn_notifier::{
     HelperParentLookup, HelperParentResolution, HelperTurnFact, HelperTurnNoticePorts,
-    HelperTurnNoticeWrite, HelperTurnNotifier, HelperTurnOutcome, NotifierFuture,
+    HelperTurnNoticeWrite, HelperTurnNotifier, NotifierFuture,
 };
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, CodexPromptTurnEnded, CodexPromptTurnObserver,
-    CodexPromptTurnOutcome, PromptTaskInputs, SessionSetupInputs, bounded_acp_output,
-    run_prompt_task_with_observer,
+    PromptTaskInputs, SessionSetupInputs, bounded_acp_output, run_prompt_task_with_observer,
     test_support::conversation_operation_recorder::AcceptingConversationRecorder,
 };
 use codex_native_integration::NativeSchemaBundle;
@@ -354,16 +353,10 @@ async fn scheduled_codex_run_reports_stop_completion_after_refusal_and_clean_rou
                 self.started.notify_one();
             }
             fn observe_turn_ended(&self, ended: CodexPromptTurnEnded) {
-                let outcome = match ended.outcome {
-                    CodexPromptTurnOutcome::Turn(turn) => turn.into(),
-                    CodexPromptTurnOutcome::ApprovalUnavailable => {
-                        HelperTurnOutcome::ApprovalUnavailable
-                    }
-                };
                 self.notifier.observe_fact(HelperTurnFact::TurnEnded {
                     session_id: ended.session_id,
                     turn_id: ended.turn_id,
-                    outcome,
+                    outcome: ended.outcome.into(),
                     at_ms: 1_893_492_005_000,
                 });
             }
@@ -576,10 +569,10 @@ async fn resumed_prompts_keep_custody_and_end_once_after_answer_or_stop() {
             CodexPromptTurnEnded {
                 session_id: THREAD.into(),
                 turn_id: turn.into(),
-                outcome: CodexPromptTurnOutcome::Turn(TurnOutcome::Ended {
+                outcome: TurnOutcome::Ended {
                     stop_reason,
                     local_cause: None
-                })
+                }
             }
         );
         assert!(peer.asks.try_recv().is_err());

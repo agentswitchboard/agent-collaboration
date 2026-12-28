@@ -1,5 +1,5 @@
 //! Translate validated Codex callbacks directly into custody offers and exact native replies.
-use crate::NativeAnswerTable;
+use crate::native_answer_table::NativeAnswerTable;
 use approval_request_protocol::{
     Label, Location, OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime,
     ProposedChange, ToolInput, ToolKind, ToolRequestOffer, ToolRequestOfferFields,
