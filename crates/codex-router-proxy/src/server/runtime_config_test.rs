@@ -153,3 +153,34 @@ fn runtime_defers_expired_history_to_next_period_and_keeps_exact_cutoff() {
     assert_eq!(wait_for_batch("active_session_history_compaction"), 1);
     assert_eq!(remaining_events(), ["boundary", "boundary"]);
 }
+
+/// The accounts for a model request are chosen from this store while its client waits.
+#[test]
+fn a_running_proxy_does_not_wait_for_a_lock_when_it_chooses_an_account() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let config = LoopbackRouterRuntimeConfig::new_tokenless(
+        LoopbackBindAddress::new("127.0.0.1", 0).expect("loopback bind"),
+        UpstreamEndpoint::new("http://127.0.0.1:1/v1").expect("unused upstream"),
+        directory.path().join("state.sqlite"),
+        directory.path().join("secrets"),
+    );
+    let (sender, _completions) = mpsc::channel();
+    let router =
+        LoopbackRouterRuntime::start_for_test_with_maintenance_completion_sender(config, sender)
+            .expect("router should start");
+    let runtime = router.runtime.as_ref().expect("router runtime");
+
+    let lock_wait_ms: i64 = runtime.block_on(async {
+        let mut connection = router
+            .selection_state_store
+            .acquire_connection_for_test()
+            .await
+            .expect("a connection");
+        sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("SQLite tells its wait")
+    });
+
+    assert_eq!(lock_wait_ms, 0);
+}
