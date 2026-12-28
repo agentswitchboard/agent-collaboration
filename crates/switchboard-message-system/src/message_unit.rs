@@ -522,7 +522,10 @@ impl MessageUnit {
             link_run,
             Some(aux_task),
         );
-        let (front, custody) = custody_task(custody, custody_events);
+        let (front, custody) = custody_task(
+            custody,
+            crate::silent_write_logging::SilentWriteLogSink::wrap(custody_events),
+        );
         Ok(Self {
             driver,
             custody: Arc::new(custody),

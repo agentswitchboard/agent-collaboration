@@ -275,6 +275,14 @@ impl ConversationClient {
             input.prompt_operation_id.as_ref(),
             "prompt",
         )?;
+        // The prompt would refuse it too, but only after the session exists.
+        if matches!(create_client, Self::ExternalProvider(_)) && input.prompt_effort.is_some() {
+            return Err(unsupported(
+                &endpoint,
+                "promptEffort",
+                "omit promptEffort for this provider endpoint; create.effort sets the session's effort",
+            ));
+        }
         let created = tokio::select! {
             _ = cancel.cancelled() => return Err(ConversationClientError::CallerCancelled { operation_id: create_operation_id }),
             result = create_client.create(input.create, timeout) => result?,

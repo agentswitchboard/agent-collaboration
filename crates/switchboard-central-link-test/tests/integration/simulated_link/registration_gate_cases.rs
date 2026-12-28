@@ -455,6 +455,7 @@ async fn orphan_claims_wait_for_registration(link: SimulatedLink, trace: SocketF
                     },
                     request: request.clone(),
                     flush_at_ms: mark,
+                    notify_sender: true,
                 },
                 created,
             )

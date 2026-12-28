@@ -393,7 +393,7 @@ async fn assert_queued_entry_not_sent(seeded_state: SeededUncertainty) {
     );
     assert_eq!(
         queued_before,
-        Some(collaboration_protocol::ConversationOperationQueueState::RouterQueued),
+        Some(collaboration_protocol::ConversationOperationQueueState::QUEUED),
         "{seeded_state:?}: it waited in the session's line"
     );
     let failure = match settled {

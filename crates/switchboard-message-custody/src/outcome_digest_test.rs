@@ -14,10 +14,14 @@ use workspace_model::{
     central_mail::{
         CentralMailAnswer, CentralMailRefusal, CentralMailResult, MessageOutcome, MessageRefusal,
     },
+    message_wait::MessageWaitReason,
 };
 
 use super::{OutcomeDigest, WriteOutcomeEntry, WriteOutcomeSummary};
-use crate::custody_link::outbox_driver::{AppliedSenderNotice, FlushReport, FlushedWriteAnswer};
+use crate::{
+    custody_link::outbox_driver::{AppliedSenderNotice, FlushReport, FlushedWriteAnswer},
+    outcome_summary::{CheckedWait, DeliveryExplanation},
+};
 
 fn machine() -> MachineId {
     "019f0000-0000-7000-8000-0000000000bb".parse().unwrap()
@@ -46,9 +50,11 @@ fn accepted(caller: &SessionRef, index: u8) -> FlushedWriteAnswer {
     FlushedWriteAnswer {
         request: request(index),
         caller: Caller::Session(caller.clone()),
+        target: Some(OutboxWriteTarget::Session { to: session(9) }),
         reply: ReplyPayload::Mail(CentralMailResult::Done(CentralMailAnswer::Queued {
             message_id: message(index),
         })),
+        notify_sender: true,
     }
 }
 
@@ -56,9 +62,11 @@ fn refused(caller: &SessionRef, index: u8) -> FlushedWriteAnswer {
     FlushedWriteAnswer {
         request: request(index),
         caller: Caller::Session(caller.clone()),
+        target: Some(OutboxWriteTarget::Session { to: session(9) }),
         reply: ReplyPayload::Mail(CentralMailResult::Refused(
             CentralMailRefusal::RecipientSessionEnded { target: session(9) },
         )),
+        notify_sender: true,
     }
 }
 
@@ -68,6 +76,7 @@ fn ended(caller: &SessionRef, index: u8, reason: OutboxCancellation) -> EndedWri
         request_id: request(index),
         target: OutboxWriteTarget::Session { to: session(9) },
         reason,
+        notify_sender: true,
     }
 }
 
@@ -81,6 +90,7 @@ fn delivery(caller: &SessionRef, index: u8, outcome: MessageOutcome) -> AppliedS
             outcome,
             reported_at: chrono::DateTime::from_timestamp_millis(1_763_380_800_000).unwrap(),
         },
+        notify_sender: true,
     }
 }
 
@@ -189,6 +199,83 @@ fn a_delivered_message_central_never_saw_read_is_worded_delivered_not_confirmed_
 }
 
 #[test]
+fn a_message_that_still_waits_names_its_own_cutoff_and_why() {
+    // Arrange: one message its Mac has not taken, one its Mac holds.
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let still_waiting = |arrived_at| MessageOutcome::StillWaiting {
+        arrived_at,
+        cutoff: "2030-01-08T09:30:00Z".parse().unwrap(),
+    };
+    digest.record_flush_report(&FlushReport {
+        sender_notices: vec![
+            delivery(&sender, 8, still_waiting(None)),
+            delivery(
+                &sender,
+                9,
+                still_waiting(Some("2030-01-01T09:31:00Z".parse().unwrap())),
+            ),
+        ],
+        ..FlushReport::default()
+    });
+    let mut summary = digest.take_all().remove(&sender).unwrap();
+
+    // Act: only the message its Mac holds has a stored reason to ask for.
+    let asked: Vec<_> = summary.pending_explanations().collect();
+    let [explanation] = asked.as_slice() else {
+        panic!("expected one question: {asked:?}")
+    };
+    assert_eq!(**explanation, DeliveryExplanation::Pending(message(9)));
+    let unexplained = summary.format_text();
+    for explanation in summary.pending_explanations() {
+        *explanation = DeliveryExplanation::Checked(Some(CheckedWait {
+            reason: MessageWaitReason::NotOpen,
+            cutoff: "2030-01-08T09:30:00Z".parse().unwrap(),
+        }));
+    }
+
+    // Assert
+    let away = format!(
+        "Outbox outcomes: 0 accepted; delivery {}: still waiting (trying until 2030-01-08 09:30 UTC); its Mac is away; delivery {}: still waiting (trying until 2030-01-08 09:30 UTC); ",
+        request(8),
+        request(9)
+    );
+    assert_eq!(unexplained, format!("{away}delivered, not confirmed seen."));
+    assert_eq!(
+        summary.format_text(),
+        format!("{away}the session is not open.")
+    );
+}
+
+#[test]
+fn an_ending_replaces_the_still_waiting_line_for_the_same_message() {
+    // Arrange
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let waiting = MessageOutcome::StillWaiting {
+        arrived_at: None,
+        cutoff: "2030-01-08T09:30:00Z".parse().unwrap(),
+    };
+
+    // Act
+    for outcome in [waiting, MessageOutcome::DeliveryNotConfirmed] {
+        digest.record_flush_report(&FlushReport {
+            sender_notices: vec![delivery(&sender, 8, outcome)],
+            ..FlushReport::default()
+        });
+    }
+
+    // Assert
+    assert_eq!(
+        digest.take_all()[&sender].format_text(),
+        format!(
+            "Outbox outcomes: 0 accepted; delivery {}: not delivered, cancelled.",
+            request(8)
+        )
+    );
+}
+
+#[test]
 fn failures_alone_still_state_zero_accepted_and_workspace_refusals_use_their_reason() {
     // Arrange
     let sender = session(2);
@@ -196,10 +283,12 @@ fn failures_alone_still_state_zero_accepted_and_workspace_refusals_use_their_rea
     let workspace_refusal = FlushedWriteAnswer {
         request: request(1),
         caller: Caller::Session(sender.clone()),
+        target: None,
         reply: ReplyPayload::Workspace(WorkspaceReply {
             result: WorkspaceResult::Refused(RefusalReason::SessionEnded),
             actors: Vec::new(),
         }),
+        notify_sender: true,
     };
 
     // Act
@@ -232,7 +321,9 @@ fn unsettled_answers_and_person_callers_record_nothing() {
     let unavailable = FlushedWriteAnswer {
         request: request(1),
         caller: Caller::Session(sender),
+        target: None,
         reply: ReplyPayload::Mail(CentralMailResult::CentralUnavailable),
+        notify_sender: true,
     };
     let from_person = FlushedWriteAnswer {
         caller: person(),
@@ -432,4 +523,63 @@ fn any_minute_of_outcomes_makes_at_most_one_exact_entry_per_sender(case: hegel::
         }
     }
     assert!(digest.take_all().is_empty());
+}
+
+#[test]
+fn silent_writes_skip_the_outcome_digest_while_ordinary_writes_keep_it() {
+    let sender = session(1);
+    let mut digest = OutcomeDigest::default();
+    let silent_accepted = FlushedWriteAnswer {
+        notify_sender: false,
+        ..accepted(&sender, 1)
+    };
+    let silent_refused = FlushedWriteAnswer {
+        notify_sender: false,
+        ..refused(&sender, 2)
+    };
+    let silent_ended = EndedWrite {
+        notify_sender: false,
+        ..ended(&sender, 3, OutboxCancellation::NotSentWithin15Minutes)
+    };
+    let silent_delivery = AppliedSenderNotice {
+        notify_sender: false,
+        ..delivery(&sender, 4, MessageOutcome::DeliveryNotConfirmed)
+    };
+
+    let report = FlushReport {
+        answered: vec![silent_accepted, silent_refused],
+        ended: vec![silent_ended],
+        sender_notices: vec![silent_delivery],
+        issues: Vec::new(),
+    };
+    digest.record_flush_report(&report);
+    assert!(
+        digest.take_all().is_empty(),
+        "notify_sender = false must never enter the sender's outcome digest"
+    );
+    let logged = super::silent_write_reports(&report);
+    assert_eq!(logged.len(), 3);
+    assert!(matches!(
+        &logged[0],
+        super::SilentWriteReport::Refused { request_id, .. } if *request_id == request(2)
+    ));
+    assert!(matches!(
+        &logged[1],
+        super::SilentWriteReport::Ended { request_id, .. } if *request_id == request(3)
+    ));
+    assert!(matches!(
+        &logged[2],
+        super::SilentWriteReport::DeliveryNotice { request_id, .. } if *request_id == request(4)
+    ));
+
+    let ordinary = FlushReport {
+        answered: vec![accepted(&sender, 5)],
+        ..FlushReport::default()
+    };
+    digest.record_flush_report(&ordinary);
+    assert!(super::silent_write_reports(&ordinary).is_empty());
+    assert_eq!(
+        digest.take_all()[&sender].format_text(),
+        "Outbox outcomes: 1 accepted."
+    );
 }

@@ -15,7 +15,6 @@ use switchboard_coordination_ports::message_tools::{
     DirectMessageWrite, MessageUnitPort, PostText, SessionRef,
 };
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
-use switchboard_session_store::StoredDelegateParent;
 use workspace_ids::RequestId;
 
 fn notice_request_id(
@@ -86,7 +85,7 @@ impl MessageUnitExhaustionDelivery {
                 .map_err(|_| Error::Unavailable)?,
         };
         self.messages
-            .submit(&caller, write)
+            .submit_silent(caller.address(), write)
             .await
             .map_err(|_| Error::Unavailable)?;
         Ok(())
@@ -110,33 +109,25 @@ impl ProviderSessionAccountPinStore {
     where
         F: Future<Output = Result<SessionRef, Error>> + Send,
     {
-        let target = self.target(session).await?;
-        let creator = self
-            .store
-            .lock()
-            .await
-            .delegate_parent(&target)
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .ok_or(Error::Unavailable)?;
-        let parent = match creator {
-            StoredDelegateParent::Human { .. } => return Ok(DelegateParent::Human),
-            StoredDelegateParent::RemoteCentralSession(id) => resolve(id).await?,
-            StoredDelegateParent::LocalSession(parent) => SessionRef {
-                machine_id: self.machine.clone(),
-                session_id: String::from(parent.session_id)
-                    .parse()
-                    .map_err(|_| Error::Unavailable)?,
-            },
-        };
-        if parent == *session
-            || (parent.machine_id == self.machine
-                && parent.session_id.as_str() == String::from(target.session_id))
+        use crate::delegate_parent_resolution::{ResolvedDelegateParent, resolve_delegate_parent};
+        match resolve_delegate_parent(
+            &self.store,
+            &self.service_id,
+            &self.machine,
+            session,
+            resolve,
+        )
+        .await
+        .map_err(|_| Error::Unavailable)?
         {
-            tracing::warn!("refused self-directed exhaustion notice");
-            return Err(Error::Unavailable);
+            ResolvedDelegateParent::Human => Ok(DelegateParent::Human),
+            ResolvedDelegateParent::Session(parent) => Ok(DelegateParent::Session(parent)),
+            ResolvedDelegateParent::SelfParent => {
+                tracing::warn!("refused self-directed exhaustion notice");
+                Err(Error::Unavailable)
+            }
+            ResolvedDelegateParent::None => Err(Error::Unavailable),
         }
-        Ok(DelegateParent::Session(parent))
     }
 }
 
@@ -144,18 +135,12 @@ impl ExhaustionRoutes for AccountExhaustionNoticeBridge {
     async fn parent_of(&self, delegate: &SessionRef) -> Result<DelegateParent, Error> {
         self.pins
             .delegate_parent(delegate, |central| async move {
-                let store = self.credentials.get().ok_or(Error::Unavailable)?;
-                let row = store
-                    .lock()
-                    .await
-                    .lookup_session_credential_by_central_id(&central)
-                    .await
-                    .map_err(|_| Error::Unavailable)?
-                    .ok_or(Error::Unavailable)?;
-                Ok(SessionRef {
-                    machine_id: row.machine_id,
-                    session_id: row.agent_session_id,
-                })
+                crate::delegate_parent_resolution::resolve_remote_parent_from_credentials(
+                    &self.credentials,
+                    &central,
+                )
+                .await
+                .map_err(|_| Error::Unavailable)
             })
             .await
     }

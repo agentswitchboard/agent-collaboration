@@ -21,6 +21,7 @@
 
 mod daily_commands;
 mod harness_accounts_enrollment;
+mod helper_turn_ended_notices;
 mod host_socket_owner_proof;
 mod live_claude_haiku;
 mod live_session;

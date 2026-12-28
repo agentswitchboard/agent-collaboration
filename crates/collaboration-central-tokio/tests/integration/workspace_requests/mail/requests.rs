@@ -60,7 +60,7 @@ async fn direct_send_wake_and_schedule_refuse_an_unregistered_session() {
 
     let wake = Operation::SetWake {
         target: unregistered.clone(),
-        due_at: fleet_mail::message_deadline::direct_receipt_mark(
+        due_at: fleet_mail::message_deadline::direct_still_waiting_mark(
             router_clock::RuntimeClock::utc_now(fixture.clock.as_ref()),
             router_clock::RuntimeClock::utc_now(fixture.clock.as_ref()),
         )

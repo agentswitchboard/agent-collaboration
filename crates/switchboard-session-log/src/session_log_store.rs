@@ -8,8 +8,8 @@ use switchboard_session_payloads::Item;
 use workspace_ids::{CentralSessionId, WorkspaceId};
 
 use crate::{
-    DraftBounds, SessionLogCodec, SessionLogEventId, SessionLogEventPayload, SessionLogEventRecord,
-    SessionLogHistoryId, SessionLogIdMint, SessionLogKey, SessionLogStoreError,
+    DraftBounds, SessionLogCodec, SessionLogEventId, SessionLogEventRecord, SessionLogHistoryId,
+    SessionLogIdMint, SessionLogKey, SessionLogStoreError,
     draft_journal::{DraftText, current_history, item_draft_texts},
     pinned_reads::{self, HistoryStanding, ItemAsOf, PlaceWindow},
     restart_recovery::{self, SessionLogRepairReport},
@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+#[path = "readable_view.rs"]
+mod readable_view;
 #[path = "saved_rows.rs"]
 mod saved_rows;
 pub(crate) use saved_rows::{read_events_after, read_head};
@@ -323,91 +325,11 @@ impl SessionLogStore {
                 .map_err(SessionLogStoreError::from_sqlx)?;
         row.map(|row| {
             Ok((
-                SessionLogHistoryId::from_stored(row.get(0))?,
-                stored_count(row.get(1), "event_number")?,
+                SessionLogHistoryId::from_stored(row.try_get(0)?)?,
+                stored_count(row.try_get(1)?, "event_number")?,
             ))
         })
         .transpose()
-    }
-
-    /// The kept view of a history, in place order (R35).
-    pub async fn view(
-        &mut self,
-        history_id: &SessionLogHistoryId,
-    ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
-        let rows = sqlx::query(
-            "SELECT items.place, items.item_state, events.event_number, events.format_version, \
-                    events.encoding, events.event_kind, events.request_id, events.body \
-             FROM session_items AS items \
-             JOIN session_events AS events ON events.event_id = items.latest_event_id \
-             WHERE items.history_id = ? ORDER BY items.place, items.item_id",
-        )
-        .bind(history_id.as_str())
-        .fetch_all(self.connection.get().await?)
-        .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        rows.into_iter()
-            .map(|row| {
-                let record = self
-                    .codec
-                    .decode(row.get(3), row.get(4), row.get(5), row.get(6), row.get(7))
-                    .map_err(SessionLogStoreError::Decode)?;
-                let item =
-                    record
-                        .payload
-                        .item()
-                        .cloned()
-                        .ok_or(SessionLogStoreError::InvalidRow(
-                            "view row event has no item",
-                        ))?;
-                Ok(SessionLogViewRow {
-                    place: stored_count(row.get(0), "place")?,
-                    state: decode_kind(row.get(1))?,
-                    latest_event_number: stored_count(row.get(2), "event_number")?,
-                    item,
-                })
-            })
-            .collect()
-    }
-
-    /// The view as rebuilt from the history's events alone, from the first event (R35).
-    pub async fn rebuild_view_from_log(
-        &mut self,
-        history_id: &SessionLogHistoryId,
-    ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
-        let mut rows: std::collections::BTreeMap<String, SessionLogViewRow> =
-            std::collections::BTreeMap::new();
-        let mut after = 0;
-        loop {
-            let page = self.events_after(history_id, after, 512).await?;
-            let Some(last) = page.last() else { break };
-            after = last.event_number;
-            for event in page {
-                let state = match &event.record.payload {
-                    SessionLogEventPayload::ItemOpened { .. } => ItemState::Open,
-                    SessionLogEventPayload::ItemFinished { .. }
-                    | SessionLogEventPayload::ItemCorrected { .. } => ItemState::Finished,
-                    SessionLogEventPayload::ItemInterrupted { .. } => ItemState::Interrupted,
-                    _ => continue,
-                };
-                if let Some(item) = event.record.payload.item() {
-                    rows.insert(
-                        item.id.as_str().to_owned(),
-                        SessionLogViewRow {
-                            place: item.order.get(),
-                            state,
-                            latest_event_number: event.event_number,
-                            item: item.clone(),
-                        },
-                    );
-                }
-            }
-        }
-        let mut rebuilt: Vec<SessionLogViewRow> = rows.into_values().collect();
-        rebuilt.sort_by(|left, right| {
-            (left.place, left.item.id.as_str()).cmp(&(right.place, right.item.id.as_str()))
-        });
-        Ok(rebuilt)
     }
 
     /// The text so far of each open part of one item.
@@ -420,7 +342,9 @@ impl SessionLogStore {
         else {
             return Ok(Vec::new());
         };
-        item_draft_texts(self.connection.get().await?, &history_id, item_id).await
+        item_draft_texts(self.connection.get().await?, &history_id, item_id)
+            .await
+            .map_err(|failure| failure.error)
     }
 
     /// How many draft rows the log holds, across every journal.
@@ -458,7 +382,8 @@ impl SessionLogStore {
         .await
     }
 
-    /// One item of `history_id` as of saved event `as_of`.
+    /// One item of `history_id` as of saved event `as_of`. Unlike a page, which shows a notice, an
+    /// item that cannot be read is an error here.
     pub async fn item_as_of(
         &mut self,
         history_id: &SessionLogHistoryId,
@@ -517,12 +442,12 @@ impl SessionLogStore {
         rows.into_iter()
             .map(|row| {
                 Ok(StoredApprovalWait {
-                    private_ref: row.get(0),
-                    history_id: SessionLogHistoryId::from_stored(row.get(1))?,
-                    turn_id: row.get(2),
-                    item_id: row.get(3),
-                    router_run_id: row.get(4),
-                    local_state: decode_kind(row.get(5))?,
+                    private_ref: row.try_get(0)?,
+                    history_id: SessionLogHistoryId::from_stored(row.try_get(1)?)?,
+                    turn_id: row.try_get(2)?,
+                    item_id: row.try_get(3)?,
+                    router_run_id: row.try_get(4)?,
+                    local_state: decode_kind(row.try_get(5)?)?,
                 })
             })
             .collect()

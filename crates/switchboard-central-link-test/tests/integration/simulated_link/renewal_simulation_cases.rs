@@ -21,17 +21,15 @@ use central_link_client::EnrollmentEnd;
 use collaboration_central_tokio::test_support::MachineLinkFixture;
 use router_clock::ManualClock;
 use switchboard_machine_enrollment::EnrollmentEnd as StoredEnding;
-use tokio::sync::watch;
 
 use super::{
-    CENTRAL, MAC,
     fault_dice::FaultDice,
     renewal_rig::{RenewalRig, SIGN_IN_WAIT, UNNAMED_RETRY},
     renewal_sign_in::{
         Delivery, FamilyEffect, FamilySnapshot, INITIAL_REFRESH, SignInConfig, SignInExchange,
         SignInStep,
     },
-    serve_central,
+    simulation_runner::{SimulationConfig, run_central_simulation},
 };
 
 pub(super) const ROTATED_REFRESH: &str = "sim-refresh-1";
@@ -47,35 +45,19 @@ where
     Running: Future<Output = ()> + 'static,
 {
     let clock = Arc::new(ManualClock::new("2030-03-17T17:46:40Z".parse().unwrap()));
-    let mut simulation = turmoil::Builder::new()
-        .enable_tokio_io()
-        .rng_seed(seed)
-        .simulation_duration(Duration::from_secs(300))
-        .build();
-    let (ready, mut central) = watch::channel(None);
-    let (stop, stopped) = watch::channel(false);
-    let (closed, mut central_closed) = watch::channel(false);
-    simulation.host(CENTRAL, {
-        let clock = clock.clone();
-        move || {
-            serve_central(
-                clock.clone(),
-                None,
-                ready.clone(),
-                stopped.clone(),
-                closed.clone(),
-            )
-        }
-    });
-    simulation.client(MAC, async move {
-        let fixture = central.wait_for(Option::is_some).await?.clone().unwrap();
-        case(clock, fixture).await;
-        stop.send_replace(true);
-        let _ = central_closed.wait_for(|closed| *closed).await?;
-        Ok(())
-    });
-    let outcome = simulation.run();
-    assert!(outcome.is_ok(), "seed {seed}: {outcome:?}");
+    let prepare_clock = clock.clone();
+    run_central_simulation(
+        SimulationConfig {
+            seed,
+            duration: Duration::from_secs(300),
+            clock,
+            trace: None,
+        },
+        move |fixture| RenewalRig::prepare_stores(fixture.root_path().to_owned(), prepare_clock),
+        case,
+        |simulation| simulation.run(),
+        move |outcome| format!("seed {seed}: {outcome:?}"),
+    );
 }
 
 pub(super) fn config(replay_window: Duration, steps: Vec<SignInStep>) -> SignInConfig {

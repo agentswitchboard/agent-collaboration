@@ -48,7 +48,8 @@ enum ConversationCommand {
     /// returns `running` with exit code 0 and a follow-up command. Use `conversation prompt --new`
     /// to create a conversation and submit its first input in one command. To prompt an existing
     /// conversation, pass its SessionRef JSON with `--to`; an open session that is not loaded is
-    /// loaded first. Permission requests are refused.
+    /// loaded first. Permission requests go to the session's parent, or to the organization's
+    /// people.
     Prompt(PromptArguments),
     /// Load an existing conversation binding and wait for its settlement.
     Load(LoadArguments),

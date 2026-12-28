@@ -69,6 +69,13 @@ pub(super) struct HostMessageInventory {
     /// The hub every provider session publishes to; the command owner asks it for places.
     pub(super) provider_hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
     pub(super) provider_delivery: Option<Arc<crate::ProviderAcpDeliveryRoute>>,
+    /// Non-blocking handle and inbox for helper turn-ended notices (T-0286).
+    pub(super) helper_turn_notifier:
+        collaboration_runtime::helper_turn_notifier::HelperTurnNotifier,
+    pub(super) helper_turn_inbox:
+        collaboration_runtime::helper_turn_notifier::HelperTurnNotifierInbox,
+    /// Open turns closed by startup repair before any session owner attached.
+    pub(super) repaired_turns: Vec<switchboard_session_events::RepairedTurn>,
     /// Stops the command owner's title publisher and turn-end watches.
     pub(super) shutdown: tokio_util::sync::CancellationToken,
 }
@@ -80,6 +87,9 @@ pub(super) struct HostMessageServices {
     pub(super) account_credentials: crate::external_provider_supervisor::NoticeCredentials,
     pub(super) account_messages:
         Option<crate::account_exhaustion_notice_bridge::MessageUnitExhaustionDelivery>,
+    pub(super) helper_turn_notifier:
+        Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
+    pub(super) helper_turn_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) rex_binding: Option<crate::rex_composition::RexHostBinding>,
     pub(super) broker: Option<super::broker_composition::BrokerServing>,
     pub(super) system: Option<MessageSystem>,
@@ -190,10 +200,21 @@ pub(super) async fn start_message_services(
             )
             .with_interactive_sessions(Arc::downgrade(&interactive_sessions)),
     );
-    let composed_approvals = inventories.provider_supervisor.as_ref().map(|supervisor| {
+    let approval_record = inventories
+        .provider_supervisor
+        .as_ref()
+        .map(|supervisor| supervisor.approval_session_record())
+        .or_else(|| {
+            provider_store_for_warm.as_ref().map(|_| {
+                switchboard_session_registration::ApprovalSessionRecord::new(Arc::downgrade(
+                    &inventories.registration,
+                ))
+            })
+        });
+    let composed_approvals = approval_record.map(|record| {
         super::approval_startup::compose_approval_core(
             clock.clone(),
-            supervisor.approval_session_record(),
+            record,
             Arc::clone(&inventories.session_log),
             inventories.approval_log_effects.clone(),
         )
@@ -244,6 +265,18 @@ pub(super) async fn start_message_services(
         events = events.with_outbox_store(bound.store.clone());
     }
     if let Some(approvals) = &composed_approvals {
+        let endpoint = collaboration_protocol::EndpointRef {
+            service_id: service_id.clone(),
+            endpoint_id: "codex-local"
+                .to_owned()
+                .try_into()
+                .map_err(io::Error::other)?,
+        };
+        inventories
+            .unmaterialized_threads
+            .approvals()
+            .attach(endpoint, approvals.codex_attachment.clone())
+            .map_err(io::Error::other)?;
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
     // The notice port reads the credentials store
@@ -326,6 +359,7 @@ pub(super) async fn start_message_services(
         proof_provider: proof_provider.clone(),
         directory: directory.clone(),
         clock: clock.clone(),
+        helper_turn_notifier: Some(inventories.helper_turn_notifier.clone()),
     });
     events = events.with_approval_notice_delivery(Arc::new(
         crate::composite_approval_notice_delivery::CompositeApprovalNoticeDeliveryPort::new(
@@ -391,7 +425,7 @@ pub(super) async fn start_message_services(
                 inventories.mcp_tokens.clone(),
                 router_root.clone(),
             )),
-            service_id,
+            service_id.clone(),
             tokio_util::sync::CancellationToken::new(),
         )
         .with_workspace_preferences(crate::router_settings::workspace_preferences(&router_root))
@@ -458,6 +492,28 @@ pub(super) async fn start_message_services(
         }
     }
     let front = system.front();
+    let (helper_turn_notifier, helper_turn_task) = match provider_store_for_warm.as_ref() {
+        Some(store) => {
+            crate::helper_turn_notifier_wiring::feed_repaired_turns(
+                &inventories.helper_turn_notifier,
+                &inventories.repaired_turns,
+            );
+            let ports = Arc::new(
+                crate::helper_turn_notifier_wiring::HostHelperTurnNoticePorts::new(
+                    Arc::downgrade(store),
+                    service_id.clone(),
+                    front.clone(),
+                    notice_credentials.clone(),
+                    Arc::clone(&inventories.session_log),
+                    inventories.helper_turn_notifier.stop_waiting_token(),
+                )
+                .with_registration(Arc::downgrade(&inventories.registration)),
+            );
+            let task = tokio::spawn(inventories.helper_turn_inbox.into_task(ports).run());
+            (Some(inventories.helper_turn_notifier), Some(task))
+        }
+        None => (None, None),
+    };
     let admission = v0_message_admission(front.clone(), directory, clock.clone());
     let calls = system.central_calls();
     let wake = WakeCoordinator::new(calls.clone(), proof_provider.clone(), clock.clone());
@@ -512,6 +568,8 @@ pub(super) async fn start_message_services(
                 Arc::new(front.clone()),
             )
         }),
+        helper_turn_notifier,
+        helper_turn_task,
         broker,
         system: Some(system),
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),

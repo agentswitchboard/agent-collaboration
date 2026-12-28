@@ -255,14 +255,14 @@ pub(crate) async fn search(
     rows.into_iter()
         .map(|row| {
             Ok(SearchHit {
-                session_key: row.get(0),
-                history_id: row.get(1),
-                item_id: row.get(2),
-                event_id: row.get(3),
-                speaker: decode_kind(row.get::<&str, _>(4))?,
-                event_number: crate::session_rows::stored_count(row.get(5), "event_number")?,
-                place: crate::session_rows::stored_count(row.get(6), "place")?,
-                snippet: row.get(7),
+                session_key: row.try_get(0)?,
+                history_id: row.try_get(1)?,
+                item_id: row.try_get(2)?,
+                event_id: row.try_get(3)?,
+                speaker: decode_kind(row.try_get::<&str, _>(4)?)?,
+                event_number: crate::session_rows::stored_count(row.try_get(5)?, "event_number")?,
+                place: crate::session_rows::stored_count(row.try_get(6)?, "place")?,
+                snippet: row.try_get(7)?,
             })
         })
         .collect()

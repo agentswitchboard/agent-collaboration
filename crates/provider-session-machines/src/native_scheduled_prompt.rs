@@ -1,17 +1,9 @@
 //! Decisions for one native scheduled attempt. Only the runtime owns time and connections.
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeEntryMode {
     HeldUnmaterialized,
     PersistedOrLive,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeThreadOwnership {
-    /// Idle can outlive a previous connection. An attending client gets time to answer.
-    LoadedAtRead,
-    RouterOpened,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,8 +17,6 @@ pub enum NativeStartRefusal {
 pub enum NativeRunFailureKind {
     TurnStopped,
     SessionEnded,
-    ApprovalUnavailable,
-    ApprovalUnanswered,
     ProtocolViolation,
 }
 
@@ -92,12 +82,8 @@ pub enum NativeTurnStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeObservationEvent {
     InvalidServerMessage,
-    ServerCallback {
-        request_key: String,
-        matched_turn: bool,
-    },
-    ServerRequestResolved(String),
-    ApprovalGraceElapsed(String),
+    ServerCallback,
+    ServerRequestResolved,
     TurnCompleted(NativeTurnStatus),
     Unrelated,
     ConnectionLostOrRetired,
@@ -106,13 +92,8 @@ pub enum NativeObservationEvent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservationDecision {
     Ignore,
-    StartApprovalGrace(String),
-    ClearApprovalGrace(String),
-    RefuseCallbackAndFail {
-        request_key: String,
-        interrupt_turn: bool,
-        kind: NativeRunFailureKind,
-    },
+    HandleCallback,
+    WithdrawRequest,
     Finish,
     Fail(NativeRunFailureKind),
 }
@@ -120,10 +101,10 @@ pub enum ObservationDecision {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
     Reading,
-    Resuming(NativeThreadOwnership),
-    Ready(NativeThreadOwnership),
-    Submitting(NativeThreadOwnership),
-    Observing(NativeThreadOwnership),
+    Resuming,
+    Ready,
+    Submitting,
+    Observing,
     RefusedBeforeSubmission,
     EndedAfterSubmission,
 }
@@ -131,28 +112,21 @@ enum Phase {
 pub struct NativeScheduleRunMachine {
     phase: Phase,
     entry: NativeEntryMode,
-    pending: BTreeMap<String, bool>,
 }
 
 impl NativeScheduleRunMachine {
     pub fn new(entry: NativeEntryMode) -> Self {
         let phase = match entry {
-            NativeEntryMode::HeldUnmaterialized => {
-                Phase::Ready(NativeThreadOwnership::RouterOpened)
-            }
+            NativeEntryMode::HeldUnmaterialized => Phase::Ready,
             NativeEntryMode::PersistedOrLive => Phase::Reading,
         };
-        Self {
-            phase,
-            entry,
-            pending: BTreeMap::new(),
-        }
+        Self { phase, entry }
     }
 
     pub fn submission_started(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Submitting(_) | Phase::Observing(_) | Phase::EndedAfterSubmission
+            Phase::Submitting | Phase::Observing | Phase::EndedAfterSubmission
         )
     }
 
@@ -165,15 +139,14 @@ impl NativeScheduleRunMachine {
             return Err(NativeStartRefusal::SessionBusy);
         }
         self.phase = Phase::RefusedBeforeSubmission;
-        let ownership = match read {
-            Read::Idle => NativeThreadOwnership::LoadedAtRead,
-            Read::NotLoaded | Read::MissingNotLoaded => NativeThreadOwnership::RouterOpened,
+        match read {
+            Read::Idle | Read::NotLoaded | Read::MissingNotLoaded => {}
             Read::Rejected => return Err(NativeStartRefusal::SessionGone),
             Read::Active | Read::Other | Read::InvalidResponse | Read::TransportUnavailable => {
                 return Err(NativeStartRefusal::SessionBusy);
             }
         };
-        self.phase = Phase::Resuming(ownership);
+        self.phase = Phase::Resuming;
         Ok(())
     }
 
@@ -182,12 +155,12 @@ impl NativeScheduleRunMachine {
         resume: NativeResumeObservation,
     ) -> Result<(), NativeStartRefusal> {
         use NativeResumeObservation as Resume;
-        let Phase::Resuming(ownership) = self.phase else {
+        let Phase::Resuming = self.phase else {
             return Err(NativeStartRefusal::SessionBusy);
         };
         self.phase = Phase::RefusedBeforeSubmission;
         match resume {
-            Resume::IdleNoInProgressTurn => self.phase = Phase::Ready(ownership),
+            Resume::IdleNoInProgressTurn => self.phase = Phase::Ready,
             Resume::NotLoaded | Resume::Rejected => return Err(NativeStartRefusal::SessionGone),
             Resume::ActiveOrInProgressTurn
             | Resume::OtherOrInvalid
@@ -197,10 +170,10 @@ impl NativeScheduleRunMachine {
     }
 
     pub fn on_begin_submission(&mut self) -> bool {
-        let Phase::Ready(ownership) = self.phase else {
+        let Phase::Ready = self.phase else {
             return false;
         };
-        self.phase = Phase::Submitting(ownership);
+        self.phase = Phase::Submitting;
         true
     }
 
@@ -212,13 +185,13 @@ impl NativeScheduleRunMachine {
         use NativeReadObservation as Read;
         use NativeStartRefusal::{SessionBusy, SessionGone};
         use NativeStartTurnObservation as Start;
-        let Phase::Submitting(ownership) = self.phase else {
+        let Phase::Submitting = self.phase else {
             return None;
         };
         self.phase = Phase::EndedAfterSubmission;
         let (reason, held) = match start {
             Start::Accepted => {
-                self.phase = Phase::Observing(ownership);
+                self.phase = Phase::Observing;
                 return Some(StartTurnDecision::TurnAccepted);
             }
             Start::AcceptedMissingTurnId | Start::AmbiguousOrTimeout => {
@@ -253,7 +226,7 @@ impl NativeScheduleRunMachine {
         use NativeObservationEvent as Event;
         use NativeRunFailureKind as Failure;
         use ObservationDecision as Decision;
-        let Phase::Observing(ownership) = self.phase else {
+        let Phase::Observing = self.phase else {
             return Decision::Ignore;
         };
         let terminal = match event {
@@ -264,42 +237,9 @@ impl NativeScheduleRunMachine {
             Event::TurnCompleted(
                 NativeTurnStatus::Interrupted | NativeTurnStatus::Failed | NativeTurnStatus::Other,
             ) => Decision::Fail(Failure::TurnStopped),
-            Event::ServerCallback {
-                request_key,
-                matched_turn,
-            } => match ownership {
-                NativeThreadOwnership::RouterOpened => Decision::RefuseCallbackAndFail {
-                    request_key,
-                    interrupt_turn: matched_turn,
-                    kind: Failure::ApprovalUnavailable,
-                },
-                NativeThreadOwnership::LoadedAtRead => {
-                    if self.pending.contains_key(&request_key) {
-                        return Decision::Ignore;
-                    }
-                    self.pending.insert(request_key.clone(), matched_turn);
-                    return Decision::StartApprovalGrace(request_key);
-                }
-            },
-            Event::ServerRequestResolved(key) => {
-                return if self.pending.remove(&key).is_some() {
-                    Decision::ClearApprovalGrace(key)
-                } else {
-                    Decision::Ignore
-                };
-            }
-            Event::ApprovalGraceElapsed(request_key) => {
-                let Some(interrupt_turn) = self.pending.remove(&request_key) else {
-                    return Decision::Ignore;
-                };
-                Decision::RefuseCallbackAndFail {
-                    request_key,
-                    interrupt_turn,
-                    kind: Failure::ApprovalUnanswered,
-                }
-            }
+            Event::ServerCallback => return Decision::HandleCallback,
+            Event::ServerRequestResolved => return Decision::WithdrawRequest,
         };
-        self.pending.clear();
         self.phase = Phase::EndedAfterSubmission;
         terminal
     }

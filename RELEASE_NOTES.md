@@ -1,5 +1,44 @@
 # Release Notes
 
+## 0.1.279
+
+**Codex sessions can ask**
+
+- **A Codex session that needs permission asks its parent, and waits for the answer.** Commands, file changes, wider permissions, tools of other servers, questions and forms arrive with the parent's other approvals, whole and not shortened. Before, the Router refused each one and the turn ended without a word.
+- A "no" goes back to Codex and its turn goes on. When nobody answers, Codex hears that the request failed, not that a person refused. Codex's two permanent permissions are not offered.
+- Known limit: a request that Codex reserves for a human is refused by Codex itself.
+
+**Answers and prompts that were lost**
+
+- **Claude's own answers.** When a command that Claude left in the background ends and Claude answers by itself, that answer is now saved and shown. Before, it was lost. An answer that was cut off this way earlier shows after the first start of this version.
+- **Slow saving.** A prompt that waits in a session's line is no longer dropped when the disk is slow, busy or full. It keeps its place, says why it waits, and is sent when saving has caught up.
+- `conversation prompt --new --effort` sends its first prompt again. Before, the session was created and the prompt refused.
+- A prompt that was waiting when its session is closed now always says that the session was closed.
+- A steer that makes the agent start a new turn is reported as that, with the turn's ID, and no longer as a finished turn.
+
+**Helpers**
+
+- A session that starts a helper gets one message when the helper's turn ends: which helper, and whether it finished, was stopped, refused, reached a limit, failed or was cut off. The message says how to go on. (#747)
+- When the Router stops or crashes while a helper works, the session that started it is told once the Router runs again.
+- **Known limits:** a session on another Mac than its helper is not told yet; a Codex helper is reported for prompts and schedules of the Router only.
+
+**Messages and the board**
+
+- **A direct message waits seven days for its recipient** instead of 15 minutes. If it still waits after 15 minutes, the sender is told once, with the reason and the time at which it ends.
+- Posting to an open thread joins it in the same step.
+
+**Damaged records**
+
+- One damaged entry in a session's history no longer keeps the Router from starting or hides the rest of the page. It is shown as "This part could not be read." and stays as it is stored.
+- A turn whose reply text could not be captured says so. It no longer looks like an empty answer.
+
+**Commands and the terminal client**
+
+- A command that only reads the account store waits for a short lock instead of failing with "database is locked".
+- The terminal client can send a large picture in a few seconds.
+
+**Order: Central first, then the Macs at once.** Until a Mac is updated, a message to it waits 15 minutes at most, and as a sender it reads "not delivered" after 15 minutes although the message still waits. **There is no way back without a copy:** an older Router does not open the changed store of outgoing messages. If you want one, stop the Router first and copy its databases together with any `-wal` and `-shm` files.
+
 ## 0.1.278
 
 **Prompts to open sessions**

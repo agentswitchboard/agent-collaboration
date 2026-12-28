@@ -26,6 +26,7 @@ pub mod schedule_run_port;
 mod schedule_run_reporter;
 pub mod schedule_tool_port;
 mod session_admission_approved_driver;
+mod silent_write_logging;
 mod status;
 mod status_reason;
 mod stop_part;

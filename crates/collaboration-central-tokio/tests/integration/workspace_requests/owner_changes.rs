@@ -290,14 +290,6 @@ async fn r32_self_join_roles_and_promotion_allow_posts_but_adding_others_names_c
         body: "Participation".to_owned().try_into().unwrap(),
         addressees: vec![],
     };
-    assert_eq!(
-        call(&f.host, &other, Some(f.workspace.clone()), 2043, post())
-            .await
-            .result,
-        m::WorkspaceResult::Refused(m::RefusalReason::NotParticipant {
-            thread_id: thread.clone()
-        })
-    );
     let promoted = call(
         &f.host,
         &other,

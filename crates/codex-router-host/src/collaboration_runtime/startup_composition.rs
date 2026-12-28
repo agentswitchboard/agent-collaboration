@@ -99,10 +99,12 @@ impl CollaborationRuntime {
         )
         .await
         .map_err(io::Error::other)?;
-        session_log
+        let startup_repair = session_log
             .run_startup_recovery()
             .await
             .map_err(io::Error::other)?;
+        let (helper_turn_notifier, helper_turn_inbox) =
+            collaboration_runtime::helper_turn_notifier::HelperTurnNotifier::channel();
         // The writer outlives every listener and provider session: it stops last (lifecycle).
         let draft_journal = session_log.attach_draft_journal(
             switchboard_session_events::DraftLayoutRollout::ReplaceThenAppend,
@@ -175,6 +177,11 @@ impl CollaborationRuntime {
         let provider_retirements = startup.retirements;
         let external_provider_supervisor = startup.supervisor;
         let provider_session_hub = startup.hub;
+        if let Some(hub) = &provider_session_hub {
+            hub.install_turn_fact_observer(std::sync::Arc::new(
+                crate::helper_turn_notifier_wiring::HubTurnFactBridge(helper_turn_notifier.clone()),
+            ));
+        }
 
         let provider_endpoints = startup
             .endpoints
@@ -260,6 +267,7 @@ impl CollaborationRuntime {
         let provider_cache_warms = crate::provider_cache_warm::compose_provider_cache_warms(
             startup.cache_warm_endpoints,
             gate.clone(),
+            Some(helper_turn_notifier.clone()),
             message_roots.is_some(),
             external_provider_supervisor.as_ref(),
             provider_store.as_ref(),
@@ -338,6 +346,12 @@ impl CollaborationRuntime {
             std::sync::Arc::clone(&open_scratch_scopes)
                 as std::sync::Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
         )?
+        .with_codex_turn_observer(std::sync::Arc::new(
+            crate::helper_turn_notifier_wiring::CodexPromptTurnBridge::new(
+                helper_turn_notifier.clone(),
+                worker_clock.clone(),
+            ),
+        ))
         .with_connection_budget(permits);
         if !provider_face_endpoints.is_empty() && external_provider_supervisor.is_some() {
             owner_human_id =
@@ -367,7 +381,8 @@ impl CollaborationRuntime {
             native_backend,
             unmaterialized_threads.clone(),
             worker_clock.clone(),
-        );
+        )
+        .with_helper_turn_notifier(helper_turn_notifier.clone());
         let schedule_executor = super::message_startup::schedule_executor(
             provider_store.as_ref(),
             external_provider_supervisor.as_ref(),
@@ -422,6 +437,9 @@ impl CollaborationRuntime {
                 owner_human_id: owner_human_id.clone(),
                 provider_hub: command_hub,
                 provider_delivery: provider_delivery_route.clone(),
+                helper_turn_notifier,
+                helper_turn_inbox,
+                repaired_turns: startup_repair.closed_turns,
                 shutdown: shutdown.clone(),
             },
         )
@@ -540,6 +558,8 @@ impl CollaborationRuntime {
             rex_binding: message_services.rex_binding,
             interactive_admission,
             provider_cache_warms,
+            helper_turn_notifier: message_services.helper_turn_notifier,
+            helper_turn_notifier_task: message_services.helper_turn_task,
             provider_delivery_route,
             session_commands,
             session_delivery_router,

@@ -38,6 +38,8 @@ pub enum ScheduledSubmission {
     Started,
     ProviderStarted,
     Unsent,
+    /// Not sent, because the session log is behind.
+    RecordingBehind,
     QueuePlanChanged,
     Queued,
     Steered,
@@ -180,6 +182,14 @@ impl ScheduledPromptRunner {
                     reporter
                         .report(ScheduleRunOutcome::StartFailed {
                             reason: StartFailureReason::SessionBusy,
+                        })
+                        .await;
+                    return;
+                }
+                SubmissionEvidence::RecordingBehind => {
+                    reporter
+                        .report(ScheduleRunOutcome::StartFailed {
+                            reason: StartFailureReason::SessionBlocked,
                         })
                         .await;
                     return;
@@ -331,6 +341,7 @@ impl ScheduledPromptRunner {
 enum SubmissionEvidence {
     Started,
     Unsent,
+    RecordingBehind,
     Ambiguous,
 }
 
@@ -339,6 +350,7 @@ fn submission_evidence(receipt: ScheduledSubmission) -> SubmissionEvidence {
         ScheduledSubmission::Started | ScheduledSubmission::ProviderStarted => {
             SubmissionEvidence::Started
         }
+        ScheduledSubmission::RecordingBehind => SubmissionEvidence::RecordingBehind,
         ScheduledSubmission::Unsent
         | ScheduledSubmission::QueuePlanChanged
         | ScheduledSubmission::Failed(ProviderOperationEffect::None) => SubmissionEvidence::Unsent,

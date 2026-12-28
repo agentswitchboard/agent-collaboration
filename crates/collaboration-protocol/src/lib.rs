@@ -34,7 +34,7 @@ pub use provider_conversation_contract::{
     ProviderOperationKind, ProviderOperationStage, ProviderPermissionOutcome,
     ProviderPromptStopReason, ProviderReconciliationState, ProviderRequestedPolicy,
     ProviderRequestedSettings, ProviderRuntimeIdentity, ProviderSettingName,
-    ProviderSettingsMappingStatus, ProviderTransport, ProviderWorkingDirectory,
+    ProviderSettingsMappingStatus, ProviderTransport, ProviderWorkingDirectory, QueueWait,
     RequestedSessionKind,
 };
 pub use provider_identity::ProviderIdentity;

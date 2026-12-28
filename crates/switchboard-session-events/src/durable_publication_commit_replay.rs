@@ -58,6 +58,9 @@ pub(super) fn spawn_commit_offer(
     } = entry.input;
     tokio::spawn(async move {
         turn.wait().await;
+        if let Some(hub) = registration.hub() {
+            hub.tell_turn_facts(registration.session(), &hub_facts, durable.as_deref());
+        }
         let durable_end = durable
             .as_ref()
             .and_then(|events| events.last())

@@ -119,6 +119,7 @@ pub struct EndedWrite {
     pub request_id: RequestId,
     pub target: OutboxWriteTarget,
     pub reason: crate::OutboxCancellation,
+    pub notify_sender: bool,
 }
 #[cfg(test)]
 #[path = "outbox_views_test.rs"]

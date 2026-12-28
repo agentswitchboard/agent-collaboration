@@ -496,38 +496,69 @@ pub(super) async fn send_and_wait_for_answer(
             }
         }
     }
-    let receipt_mark = next_mark_after(mark);
-    let receipt_wake = wake_for_mark(
+    wait_for_receipt_across_marks(
+        target.clock,
         target.anchor,
-        receipt_mark,
-        jitter.jitter_millis(receipt_mark),
-    );
-    if target.clock.monotonic_now() < receipt_wake {
-        target.clock.not_due_check_now(receipt_wake).await;
-    }
-    move_clock(target.clock, receipt_wake)?;
+        target.machine,
+        mark,
+        || async {
+            let status = call_coordination(
+                target.client,
+                target.mcp_addr,
+                target.bearer,
+                "message_status",
+                json!({"callerSessionId": from, "requestId": request_id}),
+            )
+            .await?;
+            Ok(structured_content(&status)?.clone())
+        },
+    )
+    .await
+}
+
+/// Steps from mark to mark until Central reports the recipient receipt (or refusal).
+/// The Mac arms a receipt wake at every mark even when no receipt is ready yet, so an
+/// early advance can miss a late inbox save; advancing until the following mark is armed
+/// lets a receipt that lands a mark late arrive on the next mark with no step counting.
+pub(super) async fn wait_for_receipt_across_marks<Ask, Asking>(
+    clock: &ManualClock,
+    anchor: WelcomeClockAnchor,
+    machine: &MachineId,
+    flush_mark: SyncTime,
+    mut ask_status: Ask,
+) -> Result<Value, String>
+where
+    Ask: FnMut() -> Asking,
+    Asking: std::future::Future<Output = Result<Value, String>>,
+{
+    let jitter = MachineFlushJitter::new(machine);
+    let mut receipt_mark = next_mark_after(flush_mark);
     loop {
-        let status = call_coordination(
-            target.client,
-            target.mcp_addr,
-            target.bearer,
-            "message_status",
-            json!({"callerSessionId": from, "requestId": request_id}),
-        )
-        .await?;
-        let status_content = structured_content(&status)?;
+        let receipt_wake = wake_for_mark(anchor, receipt_mark, jitter.jitter_millis(receipt_mark));
+        if clock.monotonic_now() < receipt_wake {
+            clock.not_due_check_now(receipt_wake).await;
+        }
+        move_clock(clock, receipt_wake)?;
+        let following_mark = next_mark_after(receipt_mark);
+        let following_wake =
+            wake_for_mark(anchor, following_mark, jitter.jitter_millis(following_mark));
+        if clock.monotonic_now() < following_wake {
+            clock.not_due_check_now(following_wake).await;
+        }
+        let status_content = ask_status().await?;
         if status_content
             .pointer("/value/kind")
             .and_then(Value::as_str)
             == Some("refused")
         {
-            return Ok(status_content.clone());
+            return Ok(status_content);
         }
         let delivery_kind = status_content
             .pointer("/value/delivery/value/kind")
             .and_then(Value::as_str);
         if matches!(delivery_kind, Some("delivered" | "seen" | "refused")) {
-            return Ok(status_content.clone());
+            return Ok(status_content);
         }
+        receipt_mark = following_mark;
     }
 }

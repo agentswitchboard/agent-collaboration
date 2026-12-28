@@ -93,7 +93,7 @@ impl ProviderQueueOperationRegistry {
             .filter(|operation| {
                 operation.target == target
                     && !operation.started
-                    && operation.state == ConversationOperationQueueState::RouterQueued
+                    && operation.state == ConversationOperationQueueState::QUEUED
             })
             .count()
             .saturating_add(1);
@@ -108,7 +108,7 @@ impl ProviderQueueOperationRegistry {
                 target,
                 binding,
                 queued_at_ms: self.now_ms(),
-                state: ConversationOperationQueueState::RouterQueued,
+                state: ConversationOperationQueueState::QUEUED,
                 terminal_at_ms: None,
                 input_id,
                 preview,
@@ -159,7 +159,7 @@ impl ProviderQueueOperationRegistry {
             .filter(|operation| {
                 &operation.target == target
                     && !operation.started
-                    && operation.state == ConversationOperationQueueState::RouterQueued
+                    && operation.state == ConversationOperationQueueState::QUEUED
             })
             .collect::<Vec<_>>();
         pending.sort_by_key(|operation| operation.sequence);
@@ -190,7 +190,7 @@ impl ProviderQueueOperationRegistry {
             .iter_mut()
             .find(|(_, operation)| &operation.target == target && &operation.input_id == input_id)
             .ok_or(ProviderQueueCancellationError::NotQueued)?;
-        if operation.started || operation.state != ConversationOperationQueueState::RouterQueued {
+        if operation.started || operation.state != ConversationOperationQueueState::QUEUED {
             return Err(ProviderQueueCancellationError::NotQueued);
         }
         operation.state = ConversationOperationQueueState::NotSubmitted {
@@ -211,7 +211,7 @@ impl ProviderQueueOperationRegistry {
         let Some(operation) = operations.get_mut(operation_id) else {
             return false;
         };
-        if operation.started || operation.state != ConversationOperationQueueState::RouterQueued {
+        if operation.started || operation.state != ConversationOperationQueueState::QUEUED {
             return false;
         }
         operation.started = true;
@@ -284,7 +284,7 @@ impl ProviderQueueOperationRegistry {
                     ConversationOperationQueueState::NotSubmitted { reason } => {
                         Some(reason.clone())
                     }
-                    ConversationOperationQueueState::RouterQueued => None,
+                    ConversationOperationQueueState::RouterQueued { .. } => None,
                 });
             if let Some(reason) = reason {
                 return reason;
@@ -361,7 +361,9 @@ fn sanitized_text_preview(text: &str) -> String {
         .collect()
 }
 
-fn timestamp_from_millis(milliseconds: i64) -> Result<ObservationTimestamp, &'static str> {
+pub(crate) fn timestamp_from_millis(
+    milliseconds: i64,
+) -> Result<ObservationTimestamp, &'static str> {
     let timestamp = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(milliseconds)
         .ok_or("provider queue timestamp is outside the supported range")?
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);

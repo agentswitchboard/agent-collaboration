@@ -98,7 +98,7 @@ async fn a_cancel_between_the_end_of_the_load_and_the_owner_has_the_prompt() {
     assert_eq!(shown.stage, ProviderOperationStage::Admitted);
     assert_eq!(
         shown.queue_state,
-        Some(ConversationOperationQueueState::RouterQueued)
+        Some(ConversationOperationQueueState::QUEUED)
     );
     assert_eq!(shown.input_id, admitted.operation.input_id);
     assert!(shown.input_id.is_some());

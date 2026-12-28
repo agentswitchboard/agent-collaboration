@@ -30,7 +30,14 @@ impl MessageUnitPort for Observations {
         caller: &'a AdmittedLocalSession,
         write: DirectMessageWrite,
     ) -> MessageOperationFuture<'a, MessageSendOutcome> {
-        assert_ne!(&write.to, caller.address());
+        self.submit_silent(caller.address(), write)
+    }
+    fn submit_silent<'a>(
+        &'a self,
+        sender: &'a SessionRef,
+        write: DirectMessageWrite,
+    ) -> MessageOperationFuture<'a, MessageSendOutcome> {
+        assert_ne!(&write.to, sender);
         let outcome = MessageSendOutcome::Answered {
             request_id: write.request_id.clone(),
             message_id: String::from(key(7)).parse().unwrap(),

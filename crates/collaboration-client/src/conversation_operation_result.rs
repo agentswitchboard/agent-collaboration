@@ -1,7 +1,7 @@
 //! Client-neutral completion and pending evidence for conversation work.
 use collaboration_protocol::{
-    ConversationOutputUnavailableReason, EffectiveProviderSettings, MessageText, OperationId,
-    SessionRef,
+    ConversationOutputUnavailableReason, EffectiveProviderSettings, MessageText, NonEmptyText,
+    OperationId, QueueWait, SessionRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,17 +47,46 @@ pub enum ConversationOperationResult {
 impl ConversationOperationResult {
     /// A prompt waiting in its session's line, with the follow-up R12 names.
     #[must_use]
-    pub fn queued(operation_id: OperationId, target: SessionRef) -> Self {
+    pub fn queued(
+        operation_id: OperationId,
+        target: SessionRef,
+        waiting: Option<&QueueWait>,
+    ) -> Self {
         let target_json = serde_json::to_string(&target).unwrap_or_default();
         let operation = operation_id.as_str();
+        let why = waiting.map_or(
+            "the session is in a turn, so this message waits in its line and starts a turn when the running one ends.",
+            |wait| wait.reason.as_str(),
+        );
         let follow_up = format!(
-            "Queued: the session is in a turn, so this message waits in its line and starts a turn when the running one ends. Wait for it: agent-collaboration conversation operation wait --operation-id {operation}; cancel it: agent-collaboration conversation cancel --target '{target_json}' --target-operation-id {operation}; or interrupt the running turn: agent-collaboration conversation cancel --target '{target_json}' --target-operation-id <the running turn's operation ID>"
+            "Queued: {why} Wait for it: agent-collaboration conversation operation wait --operation-id {operation}; cancel it: agent-collaboration conversation cancel --target '{target_json}' --target-operation-id {operation}; or interrupt the running turn: agent-collaboration conversation cancel --target '{target_json}' --target-operation-id <the running turn's operation ID>"
         );
         Self::Queued {
             operation_id,
             target,
             follow_up,
         }
+    }
+
+    /// What a caller is told in words when its steer started a new turn: the result says the steer
+    /// arrived, never that the turn ended or what it answered.
+    #[must_use]
+    pub fn started_turn_receipt(&self) -> Option<String> {
+        let Self::Completed {
+            settlement:
+                ConversationSettlement {
+                    detail: ConversationSettlementDetail::ProviderSteerStartedTurn { turn_id },
+                    ..
+                },
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(format!(
+            "Steer started a new turn ({}); the agent is still running. Read its progress and reply with events_observe (items between turnStarted and turnEnded for this turnId).",
+            String::from(turn_id.clone())
+        ))
     }
 
     #[must_use]
@@ -156,6 +185,12 @@ pub enum ConversationSettlementDetail {
     ProviderSteered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_approver: Option<collaboration_protocol::ProviderIdentity>,
+    },
+    /// The agent answered the steer by starting a new turn, which is still running. Read its
+    /// progress and reply with `events_observe`: the items between `turnStarted` and `turnEnded`
+    /// for this `turnId`.
+    ProviderSteerStartedTurn {
+        turn_id: NonEmptyText,
     },
 }
 

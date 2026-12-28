@@ -345,6 +345,14 @@ impl OutboxStorage for FaultyOutbox {
         self.inner.sender_outcome(caller, request)
     }
 
+    fn should_notify_sender<'call>(
+        &'call mut self,
+        caller: &'call Caller,
+        request: &'call RequestId,
+    ) -> OutboxFuture<'call, bool> {
+        self.inner.should_notify_sender(caller, request)
+    }
+
     fn sent_without_answer(&mut self) -> OutboxFuture<'_, StoreScan<Vec<UnansweredOutboxClaim>>> {
         self.plan.wrap(
             FaultSite::SentWithoutAnswer,

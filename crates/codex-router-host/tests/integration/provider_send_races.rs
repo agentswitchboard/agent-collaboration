@@ -50,6 +50,7 @@ use crate::provider_conversation_submission::submit_provider_create;
 use crate::provider_fixture_launch;
 
 mod direct_supervisor;
+mod own_turns;
 use direct_supervisor::DirectSupervisor;
 
 /// How long a prompt call waits for its settlement before answering with what
@@ -141,7 +142,7 @@ fn send_end(answer: &PromptAnswer, operation_id: &OperationId) -> SendEnd {
 
 fn router_queued(snapshot: Option<&ConversationOperationSnapshot>) -> bool {
     snapshot.is_some_and(|snapshot| {
-        snapshot.queue_state == Some(ConversationOperationQueueState::RouterQueued)
+        snapshot.queue_state == Some(ConversationOperationQueueState::QUEUED)
     })
 }
 

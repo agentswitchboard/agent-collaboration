@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE mail_messages\nSET state=?, failure_reason=?, updated_at=?, delivered_arrived_at=?,\n    seen_completed_at=?, still_waiting_notified_at=?, cancel_due_at=?, deadline_settled_at=?\nWHERE message_id=? AND message_kind='direct' AND target_machine_id=? AND state=?\n  AND deadline_settled_at IS ? AND still_waiting_notified_at IS ?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "4d445f50730c8846fa4f6841dd06861fccb2df63f56eef9aaddb602a902fad93"
+}

@@ -1,6 +1,6 @@
 use super::*;
 #[tokio::test]
-async fn native_callback_after_frontend_eof_interrupts_turn_and_finishes_actor() {
+async fn native_callback_after_frontend_eof_fails_alone_and_finishes_actor() {
     std::fs::create_dir_all(TEST_SCRATCH).unwrap();
     std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket =
@@ -45,18 +45,19 @@ async fn native_callback_after_frontend_eof_interrupts_turn_and_finishes_actor()
         callback_rx.await.unwrap();
         wire.send(Message::Text(json!({"id":901,"method":"item/unknown/request","params":{"threadId":"thread-callback","turnId":"turn-callback"}}).to_string().into())).await?;
 
-        let interrupt = read_native_request(&mut wire).await;
-        assert_eq!(interrupt["method"], "turn/interrupt");
+        let reply = read_native_request(&mut wire).await;
         assert_eq!(
-            interrupt["params"],
-            json!({"threadId":"thread-callback","turnId":"turn-callback"})
+            reply,
+            json!({"id":901,"error":{"code":-32000,"message":"Unsupported Codex request"}})
         );
-        reply_native(
-            &mut wire,
-            &interrupt,
-            json!({"turn":{"id":"turn-callback","status":"interrupted"}}),
-        )
-        .await;
+        wire.send(Message::Text(json!({"method":"turn/completed","params":{"threadId":"thread-callback","turn":{"id":"turn-callback","status":"completed"}}}).to_string().into())).await?;
+        let read = read_native_request(&mut wire).await;
+        assert_eq!(read["method"], "thread/read");
+        assert_eq!(
+            read["params"],
+            json!({"threadId":"thread-callback","includeTurns":false})
+        );
+        reply_native(&mut wire,&read,json!({"thread":{"id":"thread-callback","model":"fixture","reasoningEffort":"medium","createdAt":1,"updatedAt":1}})).await;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
 

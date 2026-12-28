@@ -48,7 +48,7 @@ async fn delivery_journey(fixture: &Fixture) -> Result<()> {
     let offered = fixture::receive(&mut original.socket).await?;
     if !matches!(&offered, DataFrame::Deliver {
         message, sender: ResolvedSender::Session { session: sender, display_name: None, machine_label: Some(label) }, time_left: Some(time_left), target_generation: Some(generation),
-    } if message.message_id() == message_id && message.target() == &session && sender == &session && *generation == central_link_protocol::AttachmentGeneration::INITIAL && u32::from(*time_left) == 900_000 && !label.as_str().is_empty())
+    } if message.message_id() == message_id && message.target() == &session && sender == &session && *generation == central_link_protocol::AttachmentGeneration::INITIAL && u32::from(*time_left) == 604_800_000 && !label.as_str().is_empty())
     {
         return Err("the Worker did not push the accepted record with the resolved sender".into());
     }
@@ -234,7 +234,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
     };
     let zero = offered_request(
         "019f0000-0000-7000-8000-00000000cfa0",
-        accepted - chrono::Duration::minutes(16),
+        accepted - chrono::Duration::days(7) - chrono::Duration::minutes(1),
     )?;
     let (_, replies) = live.batch(vec![zero]).await?;
     let [DataFrame::Reply { result, .. }] = replies.as_slice() else {
@@ -288,7 +288,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
         return Err("the positive control was not accepted".into());
     };
     assert!(
-        matches!(fixture::receive(&mut live.socket).await?, DataFrame::Deliver { message, time_left: Some(time_left), .. } if message.message_id() == message_id && u32::from(time_left) == 900_000)
+        matches!(fixture::receive(&mut live.socket).await?, DataFrame::Deliver { message, time_left: Some(time_left), .. } if message.message_id() == message_id && u32::from(time_left) == 604_800_000)
     );
     live.socket.send(Message::Text("ping".into())).await?;
     assert!(
@@ -297,7 +297,7 @@ async fn zero_time_offer_journey(fixture: &Fixture) -> Result<()> {
 
     let mut reopened = ConnectedLink::open_with_session(fixture).await?;
     assert!(
-        matches!(fixture::receive(&mut reopened.socket).await?, DataFrame::Deliver { message, time_left: Some(time_left), .. } if message.message_id() == message_id && u32::from(time_left) == 900_000)
+        matches!(fixture::receive(&mut reopened.socket).await?, DataFrame::Deliver { message, time_left: Some(time_left), .. } if message.message_id() == message_id && u32::from(time_left) == 604_800_000)
     );
     reopened.socket.send(Message::Text("ping".into())).await?;
     assert!(
@@ -373,7 +373,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
     let seed = store.run_batch(StatementBatch {
         statements: vec![GuardedStatement {
             statement: central_storage::Statement {
-                sql: "WITH RECURSIVE seed(idx) AS (SELECT 1 UNION ALL SELECT idx+1 FROM seed WHERE idx<?) INSERT INTO mail_messages (message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at) SELECT printf('019f0000-0000-7000-8000-%012x',idx),sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at FROM mail_messages JOIN seed WHERE message_id=?",
+                sql: "WITH RECURSIVE seed(idx) AS (SELECT 1 UNION ALL SELECT idx+1 FROM seed WHERE idx<?) INSERT INTO mail_messages (message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at,still_waiting_due_at) SELECT printf('019f0000-0000-7000-8000-%012x',idx),sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,cancel_due_at,sender_request_id,delivery_window_ends_at,still_waiting_due_at FROM mail_messages JOIN seed WHERE message_id=?",
                 args: vec![SqlValue::Integer(i64::try_from(page_size)?.try_into()?), SqlValue::Text(message_id.to_string())],
             },
             expect: RowExpectation::Any,
@@ -418,7 +418,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
             || offer_json
                 .get("timeLeft")
                 .and_then(serde_json::Value::as_u64)
-                != Some(838_000)
+                != Some(604_738_000)
         {
             return Err(
                 format!("unexpected direct offer fields or time left: {offer_text}").into(),
@@ -435,7 +435,7 @@ async fn backlog_page_journey(fixture: &Fixture) -> Result<()> {
         else {
             return Err("expected another direct offer across the backlog page boundary".into());
         };
-        if u32::from(time_left) != 838_000 || !offered.insert(message.message_id().clone()) {
+        if u32::from(time_left) != 604_738_000 || !offered.insert(message.message_id().clone()) {
             return Err("a backlog offer had stale time left or repeated a message".into());
         }
         receipt_ids.push(message.message_id().clone());

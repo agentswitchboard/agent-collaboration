@@ -10,6 +10,7 @@ mod direct_store_port;
 pub mod direct_store_reads;
 mod direct_store_sender;
 pub mod direct_store_writes;
+mod direct_transition_apply;
 mod due_queries;
 mod mail_write_failure;
 pub mod message_deadline;

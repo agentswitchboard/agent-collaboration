@@ -97,6 +97,7 @@ mod workspace_request_reply;
 mod workspace_request_status;
 mod workspace_rule_dispatch;
 mod workspace_rule_inputs;
+mod workspace_thread_post_join;
 
 mod central_mail_requests;
 mod central_request_targets;

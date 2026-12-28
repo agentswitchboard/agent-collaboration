@@ -24,6 +24,7 @@ use admission_support::{
     DelegateHolder, FixtureKey, MessageDeliveryTarget, UUID_CLAUDE_PEER_SCRIPT, call_coordination,
     call_coordination_status, captured_bearer, close_managed_claude, http_client,
     send_and_wait_for_answer, start_managed_claude, structured_content,
+    wait_for_receipt_across_marks,
 };
 use approval_request_protocol::{HolderEnding, OfferedOptionId, PrivateEnding};
 use central_link_client::WelcomeClockAnchor;
@@ -530,4 +531,67 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     native_backend.abort();
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn receipt_one_mark_late_arrives_on_the_following_mark() {
+    use std::sync::atomic::AtomicBool;
+    use switchboard_message_custody::flush_clock::{
+        FlushJitter as _, MachineFlushJitter, wake_for_mark,
+    };
+    use switchboard_message_custody::flush_marks::next_mark_after;
+
+    let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
+    let anchor = WelcomeClockAnchor {
+        central_time: clock.utc_now(),
+        observed_at: clock.monotonic_now(),
+    };
+    let machine: MachineId = "019f0000-0000-7000-8000-00000000295a".parse().unwrap();
+    let jitter = MachineFlushJitter::new(&machine);
+    let flush_mark =
+        runtime_primitives::SyncTime::from_unix_millis(clock.utc_now().timestamp_millis() + 5_000);
+    let mark2 = next_mark_after(flush_mark);
+    let mark3 = next_mark_after(mark2);
+    let mark4 = next_mark_after(mark3);
+    let wake2 = wake_for_mark(anchor, mark2, jitter.jitter_millis(mark2));
+    let wake3 = wake_for_mark(anchor, mark3, jitter.jitter_millis(mark3));
+    let wake4 = wake_for_mark(anchor, mark4, jitter.jitter_millis(mark4));
+    let delivered = Arc::new(AtomicBool::new(false));
+    let mac = tokio::spawn({
+        let clock = Arc::clone(&clock);
+        let delivered = Arc::clone(&delivered);
+        async move {
+            // Mark 2 fires before the inbox has saved the offer: no receipt yet.
+            clock.sleep_until(wake2).await;
+            // Mark 3 flushes the one-mark-late receipt before arming mark 4.
+            clock.sleep_until(wake3).await;
+            delivered.store(true, Ordering::Release);
+            clock.sleep_until(wake4).await;
+        }
+    });
+    let asks = Arc::new(AtomicUsize::new(0));
+    let status = wait_for_receipt_across_marks(&clock, anchor, &machine, flush_mark, || {
+        let delivered = Arc::clone(&delivered);
+        let asks = Arc::clone(&asks);
+        async move {
+            asks.fetch_add(1, Ordering::AcqRel);
+            let kind = if delivered.load(Ordering::Acquire) {
+                "delivered"
+            } else {
+                "queued"
+            };
+            Ok(json!({"kind": "returned", "value": {"kind": "answered", "delivery": {"kind": "checked", "value": {"kind": kind}}}}))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        status
+            .pointer("/value/delivery/value/kind")
+            .and_then(Value::as_str),
+        Some("delivered")
+    );
+    assert_eq!(asks.load(Ordering::Acquire), 2);
+    assert_eq!(clock.monotonic_now(), wake3);
+    mac.abort();
 }

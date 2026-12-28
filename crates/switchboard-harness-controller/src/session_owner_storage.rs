@@ -380,6 +380,7 @@ impl SessionOwnerStorage {
 
 #[path = "session_owner_dispatch_mark.rs"]
 mod dispatch_mark;
+pub(crate) use dispatch_mark::RECORDING_WAIT_NOTICE;
 
 fn lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock()

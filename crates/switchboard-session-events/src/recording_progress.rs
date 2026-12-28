@@ -1,6 +1,7 @@
 //! One listener for recording progress and session-local text retries. It
 //! sleeps until the earliest deadline or a change to the set of wakes.
 use super::{SessionLogKey, SessionLogMemberOutcome, SessionLogWriter, WriterRequest};
+use crate::recording_health::{RecordingBehind, RecordingBehindReason};
 use crate::session_saves::RetryDelay;
 use router_clock::ClockInstant;
 use std::collections::BTreeMap;
@@ -44,6 +45,31 @@ impl RecordingProgress {
 }
 
 impl SessionLogWriter {
+    /// Why this session's recording is behind, and for how long; `None` while it keeps up.
+    #[must_use]
+    pub fn recording_behind(&self, session: &SessionLogKey) -> Option<RecordingBehind> {
+        if !*self.ready.borrow() {
+            return Some(RecordingBehind {
+                reason: RecordingBehindReason::Recovering,
+                behind_for: None,
+            });
+        }
+        self.health_state()
+            .behind(session, self.clock.monotonic_now(), self.budget)
+    }
+
+    /// Ends when this session's recording keeps up, at once if it does already. Any number of
+    /// callers may wait, beside the one that takes [`Self::recording_wakes`].
+    pub async fn until_recording_current(&self, session: &SessionLogKey) {
+        // Subscribed before the first look: what changes in between is seen by `changed`.
+        let mut changes = self.may_be_current.subscribe();
+        while self.recording_behind(session).is_some() {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Wait for a successful save of this session or recovery of the file.
     pub fn wait_for_recording(&self, session: &SessionLogKey) {
         self.progress.send_if_modified(|progress| {
