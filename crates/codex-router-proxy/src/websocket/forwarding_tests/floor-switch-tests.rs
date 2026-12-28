@@ -185,10 +185,8 @@ async fn assert_held_floor_switch_socket_outcome(outcome: HeldSwitchOutcome) {
     );
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("fixture affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("fixture affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: selected_account.clone(),

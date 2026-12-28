@@ -124,7 +124,7 @@ export function stopRequest(request: Raise_Serialize): StopRequest {
   const binding = {
     requestId: request.requestId,
     routerRun: request.holder.routerRun,
-    contentsDigest: createHash("sha256").update(canonical).digest("base64url"),
+    contentsDigest: createHash("sha512").update(canonical).digest("base64url"),
   };
   return { ...binding, kind: "provider", cause: "askReplaced" };
 }

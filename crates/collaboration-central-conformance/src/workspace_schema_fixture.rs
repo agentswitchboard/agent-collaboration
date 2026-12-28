@@ -147,7 +147,7 @@ pub fn registered_session_rows(
         enrollment,
         workspace,
         now,
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     )
 }
 
@@ -209,9 +209,15 @@ pub fn fixture_session_binding(
     central_session_id: workspace_ids::CentralSessionId,
 ) -> (central_link_protocol::SessionRequestProof, String) {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use sha2::{Digest, Sha256};
-    let entropy: [u8; 32] = Sha256::digest(central_session_id.as_str().as_bytes()).into();
-    let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(entropy));
+    use sha2::{Digest, Sha512};
+    let seed = Sha512::new()
+        .chain_update(b"switchboard/fixture-session-secret/v1\0")
+        .chain_update(central_session_id.as_str().as_bytes())
+        .finalize();
+    let mut entropy = [0_u8; 32];
+    let (secret_bytes, _) = seed.split_at(entropy.len());
+    entropy.copy_from_slice(secret_bytes);
+    let hash = URL_SAFE_NO_PAD.encode(Sha512::digest(entropy));
     let proof = central_link_protocol::SessionRequestProof {
         central_session_id,
         secret: fleet_identity_protocol::SessionSecret::from_bytes(&entropy),

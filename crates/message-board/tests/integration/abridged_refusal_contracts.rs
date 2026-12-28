@@ -1,5 +1,5 @@
 use message_board::*;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 #[test]
 fn ambiguous_subject_evidence_is_a_bounded_non_exhaustive_prefix() {
@@ -19,7 +19,7 @@ fn ambiguous_subject_evidence_is_a_bounded_non_exhaustive_prefix() {
     );
     let full_digest = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&assignments).unwrap())
+        Sha512::digest(serde_json::to_vec(&assignments).unwrap())
     );
     assert_eq!(evidence["digest"], full_digest);
     let decoded: TrailRefusal = serde_json::from_value(wire.clone()).unwrap();
@@ -37,10 +37,10 @@ fn evidence_digest_matches_the_canonical_full_list_fixture() {
         ),
     ];
     let evidence = AbridgedEvidence::from_full(entries);
-    // Independently encoded canonical JSON and SHA-256, not the production helper.
+    // Independently encoded canonical JSON and SHA-512, not the production helper.
     assert_eq!(
         evidence.digest().as_str(),
-        "9ad17d5358a2327ba790b9338ea427a11bbb06952cc1e0833ad999a0597e43cd"
+        "f6cc6e8a58ad8b9cc215c57acd426d786516c878718d6ba6bfcef8d204b36ecba4ca842e60a93d29ad6d433ee2f1a7cd1d4ec65550a080b84f237239c2bb4e40"
     );
     assert!(!evidence.is_abridged());
     assert_eq!(evidence.total_count(), 2);
@@ -55,7 +55,7 @@ fn authoritative_evidence_decode_rejects_inconsistent_or_open_shapes() {
     for (key, value) in [
         ("totalCount", serde_json::json!(3)),
         ("abridged", serde_json::json!(true)),
-        ("digest", serde_json::json!("0".repeat(64))),
+        ("digest", serde_json::json!("0".repeat(128))),
         ("unexpected", serde_json::json!(true)),
     ] {
         let mut corrupt = full.clone();

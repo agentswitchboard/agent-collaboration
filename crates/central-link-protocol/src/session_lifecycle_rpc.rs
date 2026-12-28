@@ -196,7 +196,10 @@ impl Rpc for CheckSessionStartEligibilityRpc {
     type Reply = fleet_identity_protocol::SessionStartEligibility;
 }
 impl CorrelatedRpc for CheckSessionStartEligibilityRpc {
-    type ReplyContext = (workspace_ids::WorkspaceId, Option<[u8; 32]>);
+    type ReplyContext = (
+        workspace_ids::WorkspaceId,
+        Option<fleet_identity_protocol::SessionStartBinding>,
+    );
     type CheckedReply = Self::Reply;
     type InvalidReply = SessionReplyMismatch;
     fn reply_context(request: &Self::Request) -> Self::ReplyContext {

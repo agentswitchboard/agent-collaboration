@@ -116,7 +116,7 @@ fn mac_calls_classify_announceable_kinds_check_mac_and_run_and_build_matching_re
     };
     let ending_body: DeliverEndingRequest = serde_json::from_value(json!({
         "requestId": "01934a50-1000-7000-8000-000000000010",
-        "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "ending": {"kind": "providerApproval", "ending": {"kind": "timedOut"}}
     }))
     .unwrap();

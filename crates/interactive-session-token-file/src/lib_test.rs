@@ -23,11 +23,10 @@ fn mode_of(path: &Path) -> u32 {
 }
 
 #[test]
-fn the_file_name_is_the_lowercase_sha256_of_the_exact_session_id() {
-    // SHA-256("abc"), FIPS 180-2 test vector.
+fn the_file_name_uses_the_domain_separated_sha512_prefix() {
     assert_eq!(
         token_file_name("abc"),
-        "session-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.token"
+        "session-9af602c277c0871cccacd8082db61cab.token"
     );
     assert_ne!(token_file_name("Abc"), token_file_name("abc"));
 }
@@ -267,7 +266,7 @@ fn every_session_id_names_one_file_inside_the_token_directory(case: hegel::TestC
         .and_then(|rest| rest.strip_suffix(".token"))
         .unwrap();
 
-    assert_eq!(hex.len(), 64);
+    assert_eq!(hex.len(), 32);
     assert!(
         hex.bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

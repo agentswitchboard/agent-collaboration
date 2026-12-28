@@ -397,7 +397,7 @@ mod tests {
             created.secret().expose_secret(),
             loaded.secret().expose_secret()
         );
-        assert_eq!(created.secret().expose_secret().len(), 64);
+        assert_eq!(created.secret().expose_secret().len(), 128);
         assert!(
             created
                 .secret()
@@ -412,6 +412,25 @@ mod tests {
             ROUTER_AFFINITY_HASH_SECRET_KEY
         );
         assert!(!format!("{created:?}").contains(created.secret().expose_secret()));
+    }
+
+    #[test]
+    fn affinity_secret_uses_v2_and_rejects_a_legacy_value_under_the_new_key() {
+        let test_root = TestRoot::new("affinity-secret-v2");
+        let store = must_ok(FileSecretStore::open(test_root.path()));
+        let legacy = SecretString::new("a".repeat(64));
+        let old_key = must_ok(SecretKey::new("router_affinity_hash_secret.v1"));
+        must_ok(store.write_secret(&old_key, &legacy));
+
+        let created = must_ok(load_or_create_router_affinity_hash_secret(&store));
+        assert_eq!(created.origin(), RouterAffinityHashSecretOrigin::CreatedNew);
+        let key = must_ok(SecretKey::new("router_affinity_hash_secret.v2"));
+        assert_eq!(must_ok(store.read_secret(&key)).expose_secret().len(), 128);
+        must_ok(store.write_secret(&key, &legacy));
+        assert!(matches!(
+            load_or_create_router_affinity_hash_secret(&store),
+            Err(crate::model::SecretStoreError::InvalidSecretPayload { .. })
+        ));
     }
 
     #[test]

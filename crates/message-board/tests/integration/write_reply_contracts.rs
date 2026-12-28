@@ -24,10 +24,10 @@ fn cooldown_wire_code_is_shared_by_gate_and_board_errors() {
 
 #[test]
 fn unread_reader_state_is_outside_the_stored_decision() {
-    let reply = json!({"result":{"kind":"decided","decision":{"kind":"accepted","effects":{"entries":[],"totalCount":0,"digest":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","next":null},"change":"alreadySo"}},"reader":{"subject":{"kind":"project","id":"01890f2e-7b4c-7cc0-98c4-000000000001"},"readThrough":{"epoch":1,"position":3},"unreadCount":1,"unread":[{"kind":"task","id":"01890f2e-7b4c-7cc0-98c4-000000000002"}]}});
+    let reply = json!({"result":{"kind":"decided","decision":{"kind":"accepted","effects":{"entries":[],"totalCount":0,"digest":"b25b294cb4deb69ea00a4c3cf3113904801b6015e5956bd019a8570b1fe1d6040e944ef3cdee16d0a46503ca6e659a25f21cf9ceddc13f352a3c98138c15d6af","next":null},"change":"alreadySo"}},"reader":{"subject":{"kind":"project","id":"01890f2e-7b4c-7cc0-98c4-000000000001"},"readThrough":{"epoch":1,"position":3},"unreadCount":1,"unread":[{"kind":"task","id":"01890f2e-7b4c-7cc0-98c4-000000000002"}]}});
     let parsed: WriteReply = serde_json::from_value(reply.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), reply);
-    assert!(serde_json::from_value::<RequestDecision>(json!({"kind":"accepted","effects":{"entries":[],"totalCount":0,"digest":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","next":null},"change":"alreadySo","reader":null})).is_err());
+    assert!(serde_json::from_value::<RequestDecision>(json!({"kind":"accepted","effects":{"entries":[],"totalCount":0,"digest":"b25b294cb4deb69ea00a4c3cf3113904801b6015e5956bd019a8570b1fe1d6040e944ef3cdee16d0a46503ca6e659a25f21cf9ceddc13f352a3c98138c15d6af","next":null},"change":"alreadySo","reader":null})).is_err());
 }
 #[test]
 fn fleet_reply_has_no_project_reader_state() {

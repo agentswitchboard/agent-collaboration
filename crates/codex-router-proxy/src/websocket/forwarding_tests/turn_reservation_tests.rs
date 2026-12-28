@@ -34,10 +34,8 @@ async fn response_completed_releases_active_reservation_before_socket_closes() {
         reservation_handle,
         None,
     );
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: selected_account.clone(),
@@ -160,10 +158,8 @@ async fn same_socket_request_after_completion_reserves_pinned_account_again() {
         "responses".to_owned(),
         reservation_handle,
     );
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: selected_account.clone(),
@@ -304,10 +300,8 @@ async fn same_socket_immediate_request_after_completion_has_fresh_active_load() 
         "responses".to_owned(),
         reservation_handle,
     );
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: selected_account.clone(),

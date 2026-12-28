@@ -12,7 +12,7 @@ use crate::model::SecretKey;
 use crate::model::SecretStoreError;
 
 /// Stable secret-store key for the router affinity HMAC secret.
-pub const ROUTER_AFFINITY_HASH_SECRET_KEY: &str = "router_affinity_hash_secret.v1";
+pub const ROUTER_AFFINITY_HASH_SECRET_KEY: &str = "router_affinity_hash_secret.v2";
 
 static LOAD_OR_CREATE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -96,7 +96,7 @@ fn parse_loaded_secret(
 }
 
 fn generate_router_affinity_hash_secret() -> Result<RouterAffinityHashSecret, SecretStoreError> {
-    let mut bytes = [0_u8; 32];
+    let mut bytes = [0_u8; 64];
     read_os_random(&mut bytes)?;
     RouterAffinityHashSecret::new(lowercase_hex(&bytes)).map_err(|error| {
         SecretStoreError::InvalidSecretPayload {

@@ -97,7 +97,7 @@ async fn register_live(central: &Runtime, target: &SessionRef, number_key: u32) 
         _ => format!("019f0000-0000-7000-8000-0000000e{number_key:04x}"),
     };
     execute(central, "INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)", vec![text(central_id), text(stamp), text(stamp)]).await;
-    execute(central, "INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,?4,?2,?3,?4,1,?5,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?6,?7,?8)",
+    execute(central, "INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,?4,?2,?3,?4,1,?5,'codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?6,?7,?8)",
         vec![text(central_id), text(&target.machine_id), text(&enrollment_id), text(&target.session_id), text(&workspace), text(stamp), text(stamp), text(stamp)]).await;
 }
 

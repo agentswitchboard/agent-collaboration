@@ -270,7 +270,8 @@ fn registered_service_call_and_reply_frames_keep_closed_concrete_schemas() {
         "routerRun": "019f0000-0000-7000-8000-000000000004"
     });
     let run = &holder["routerRun"];
-    let digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let digest =
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let specimens = [
         (
             FrameDirection::ToCentral,

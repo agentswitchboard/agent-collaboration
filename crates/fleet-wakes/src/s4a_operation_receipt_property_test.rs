@@ -121,7 +121,7 @@ fn the_fingerprint_separates_requests_and_ignores_nothing_they_carry() {
                 let left = request_fingerprint(&drawn_operation(id, first)).unwrap();
                 let right = request_fingerprint(&drawn_operation(id, second)).unwrap();
                 assert_eq!(left == right, first == second, "{id} {first} {second}");
-                assert_eq!(left.len(), 64);
+                assert_eq!(left.len(), 128);
             }
         }
     }
@@ -171,6 +171,9 @@ fn a_stored_receipt_whose_answer_belongs_to_another_kind_of_write_is_corrupt() {
         ..receipt
     };
     assert_eq!(fitting.stored().unwrap().decode().unwrap(), fitting);
+    let mut legacy = fitting.stored().unwrap();
+    legacy.request_fingerprint.truncate(64);
+    assert!(matches!(legacy.decode(), Err(StoreFailure::Corrupt { .. })));
 }
 
 #[test]

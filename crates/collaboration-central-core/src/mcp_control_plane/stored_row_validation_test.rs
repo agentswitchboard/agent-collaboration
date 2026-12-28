@@ -45,6 +45,58 @@ async fn only_attachment(world: &World) -> McpAttachmentId {
         .unwrap()
 }
 
+#[tokio::test]
+async fn poll_refuses_a_legacy_or_malformed_stored_token_hash()
+-> Result<(), Box<dyn std::error::Error>> {
+    let world = org_world().await;
+    let plane = world.plane();
+    let call = pending(
+        &plane
+            .evaluate_and_start(
+                &world.session_caller(),
+                "linear__create_issue",
+                json!({"title": "Bug"}),
+                None,
+                at(10),
+            )
+            .await?
+            .reply,
+    );
+
+    let stored = world
+        .store
+        .text("SELECT poll_token_hash FROM mcp_operations")
+        .await;
+    if stored.len() != 128 {
+        return Err("expected a full poll token digest".into());
+    }
+    if !matches!(
+        plane
+            .poll_decision(&call.operation, &call.token, at(11))
+            .await?,
+        central_link_protocol::mcp_control_plane_rpc::McpPortalReply::Pending { .. }
+    ) {
+        return Err("the valid token should still be pending".into());
+    }
+    for invalid in ["a".repeat(64), "A".repeat(128), "z".repeat(128)] {
+        world
+            .store
+            .seed(&format!(
+                "UPDATE mcp_operations SET poll_token_hash='{invalid}'"
+            ))
+            .await;
+        if !matches!(
+            plane
+                .poll_decision(&call.operation, &call.token, at(11))
+                .await,
+            Err(StoreFailure::Corrupt { .. })
+        ) {
+            return Err("malformed poll token hash must be reported as corrupt".into());
+        }
+    }
+    Ok(())
+}
+
 fn set_pin(value: &str) -> String {
     format!("UPDATE mcp_tool_approval_details SET required_approver_person_id={value}")
 }

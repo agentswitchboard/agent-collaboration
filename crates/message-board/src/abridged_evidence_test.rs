@@ -8,11 +8,18 @@ fn task() -> TaskId {
         .unwrap()
 }
 fn full_digest() -> CanonicalHash {
-    // Independent SHA-256 of the literal canonical JSON array containing task().
-    "363157e0c22f58267430874d4c97cbb10b1110f7210e568ad3b135db559723cb"
+    // Independent SHA-512 of the literal canonical JSON array containing task().
+    "e56b37959ba227e72245e294c3c1b8d98c414047cc45e500a4d55dce897c855c152bba60e013649b9cf7ab3a1d6fbf8965b318c4f6b170e94875d59ab4a80902"
         .to_owned()
         .try_into()
         .unwrap()
+}
+
+#[test]
+fn canonical_hash_rejects_legacy_width_on_the_wire_and_in_storage() {
+    let legacy = "a".repeat(64);
+    assert!(serde_json::from_value::<CanonicalHash>(serde_json::json!(legacy)).is_err());
+    assert!(CanonicalHash::try_from(legacy).is_err());
 }
 
 #[test]
@@ -29,7 +36,7 @@ fn complete_evidence_parts_keep_the_literal_commitment_and_match_serde_validatio
         .unwrap(),
         evidence
     );
-    let bad: CanonicalHash = "00".repeat(32).try_into().unwrap();
+    let bad: CanonicalHash = "00".repeat(64).try_into().unwrap();
     assert_eq!(
         AbridgedEvidence::from_parts(vec![task()], 1, bad.clone(), false),
         Err(EvidenceValidationError::Digest)
@@ -40,7 +47,7 @@ fn complete_evidence_parts_keep_the_literal_commitment_and_match_serde_validatio
 
 #[test]
 fn abridged_parts_preserve_the_unknown_full_digest_and_maximum_total() {
-    let digest: CanonicalHash = "ab".repeat(32).try_into().unwrap();
+    let digest: CanonicalHash = "ab".repeat(64).try_into().unwrap();
     let entries = vec![task(); 256];
     let evidence =
         AbridgedEvidence::from_parts(entries.clone(), u64::MAX, digest.clone(), true).unwrap();

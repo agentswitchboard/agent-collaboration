@@ -27,10 +27,8 @@ async fn exact_forwarded_response_create_renews_session_affinity() {
         0,
     )
     .unwrap_or_else(|_| panic!("test affinity publication should succeed"));
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext::new(affinity_secret, account_id, 1)
         .with_session_affinity_activity_handle(Some(published.activity_handle().clone()));
     let registry = WebSocketRevocationRegistry::new();
@@ -180,10 +178,8 @@ async fn assert_forwarded_recognized_frame_renews(
         0,
     )
     .unwrap_or_else(|_| panic!("test affinity publication should succeed"));
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext::new(affinity_secret, account_id, 1)
         .with_session_affinity_activity_handle(Some(published.activity_handle().clone()));
     let registry = WebSocketRevocationRegistry::new();

@@ -25,7 +25,7 @@ pub use admission::{
     PersonAdmissionFacts, PersonFloor, PersonFloorState, SECOND_FACTOR_WINDOW_SECONDS,
     admission_before_person, decide_admission, request_time_refusal,
 };
-pub use compact_jwt::{sha256_url, uuid_v7};
+pub use compact_jwt::{sha256_url, sha512_url, uuid_v7};
 pub use refusal::PersonRequestRefusal;
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
 pub use signed_claims::{PersonClaims, PersonTokenHeader, ProofClaims, ProofHeader};

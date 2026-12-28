@@ -32,7 +32,8 @@ mod bounds;
 pub(super) const ORG_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000010";
 pub(super) const ENROLLMENT_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000011";
 const REQUEST_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000012";
-const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const DIGEST: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 pub(super) fn handled_endings() -> HandledMacCalls {
     HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap()

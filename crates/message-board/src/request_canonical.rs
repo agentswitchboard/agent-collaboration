@@ -1,7 +1,7 @@
 //! Hash the typed semantic request, excluding its request identity.
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::borrow::Cow;
 
 use crate::{
@@ -37,8 +37,8 @@ pub fn canonical_hash(request: &ProjectRequest) -> Result<CanonicalHash, Canonic
         operation: &operation,
     };
     let encoded = serde_json::to_vec(&semantic)?;
-    let digest = Sha256::digest(encoded);
-    Ok(CanonicalHash::try_from(format!("{digest:x}"))?)
+    let digest = Sha512::digest(encoded);
+    Ok(CanonicalHash::from_sha512(digest.into()))
 }
 
 /// The directory hash omits the initial description; creating-input identity includes it.
@@ -57,10 +57,7 @@ pub fn creation_hash(
         &request.acting_for,
         request.protocol_version,
     ))?;
-    Ok(CanonicalHash::try_from(format!(
-        "{:x}",
-        Sha256::digest(bytes)
-    ))?)
+    Ok(CanonicalHash::from_sha512(Sha512::digest(bytes).into()))
 }
 
 fn canonical_operation(operation: &BoardOperation) -> Cow<'_, BoardOperation> {

@@ -257,7 +257,7 @@ fn codex_thread_id_selects_its_managed_session_token() {
 
     assert_eq!(
         managed,
-        service.join("mcp-tokens/managed-199e6eaad11cf1df5f24013fd2e094543179953527a8f70b4a073b1d1748370e.token")
+        service.join("mcp-tokens/managed-365e7df364e30c9f0502cf0a9863f8f9.token")
     );
     assert_eq!(sidekick.as_deref().map(String::as_str), Some(TOKEN));
     assert_eq!(

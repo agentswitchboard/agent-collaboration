@@ -81,7 +81,7 @@ async fn affinity_owner_persistence_uses_buffered_write_class_with_freshness_lab
     let repository = Arc::new(RecordingDbWriteRepository::default());
     let actor = DbWriteActor::start(repository.clone(), 4);
     let owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("a".repeat(64))
+        AffinityKeyHash::new("a".repeat(128))
             .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
         account_id("acct_affinity_actor"),
         7,
@@ -236,7 +236,7 @@ async fn active_mirror_queue_pressure_does_not_consume_affinity_owner_capacity()
     assert_eq!(active_queued_result, DbWriteEnqueueResult::Enqueued);
 
     let affinity_owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("b".repeat(64))
+        AffinityKeyHash::new("b".repeat(128))
             .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
         account_id,
         7,
@@ -295,7 +295,7 @@ async fn session_affinity_queue_pressure_does_not_consume_affinity_owner_capacit
         DbWriteEnqueueResult::Enqueued
     );
     let owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("b".repeat(64))
+        AffinityKeyHash::new("b".repeat(128))
             .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
         account_id("acct_affinity_separate_capacity"),
         1,
@@ -340,7 +340,7 @@ async fn closed_session_affinity_queue_does_not_close_critical_affinity_queue() 
         DbWriteEnqueueResult::ClosedDegraded
     );
     let owner = PreviousResponseAffinityOwnerRecord::new(
-        AffinityKeyHash::new("c".repeat(64))
+        AffinityKeyHash::new("c".repeat(128))
             .unwrap_or_else(|error| panic!("test affinity hash should validate: {error}")),
         account_id("acct_critical_still_open"),
         1,

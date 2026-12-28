@@ -5,7 +5,7 @@ use fleet_identity_protocol::{
     EndFleetSession, EndFleetSessionReply, EndSessionTarget, RegisterFleetSessionReply,
     RegisterSessionRefusal, RouterEndCause,
 };
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 use super::fixtures::{
     Operation, Receipt, SessionStoreFixture, answered_register, delegate, register, registered,
@@ -54,7 +54,8 @@ async fn only_the_secrets_hash_is_stored_and_answers_without_a_new_secret_surviv
         .unwrap();
 
     // Assert
-    assert_eq!(stored, URL_SAFE_NO_PAD.encode(Sha256::digest([1_u8; 32])));
+    assert_eq!(stored.len(), 86);
+    assert_eq!(stored, URL_SAFE_NO_PAD.encode(Sha512::digest([1_u8; 32])));
     assert_ne!(stored, secret.expose_secret());
     assert_eq!(
         refusal,
@@ -78,6 +79,34 @@ async fn only_the_secrets_hash_is_stored_and_answers_without_a_new_secret_surviv
             .await,
         1
     );
+}
+
+#[tokio::test]
+async fn a_legacy_session_hash_is_corrupt_even_for_the_correct_secret()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut store = SessionStoreFixture::new().await;
+    let (parent, secret) = registered(
+        store
+            .apply(Operation::Register(register("parent")), 0)
+            .await?,
+    );
+    let legacy = URL_SAFE_NO_PAD.encode([0_u8; 32]);
+    if legacy.len() != 43 {
+        return Err("legacy fixture must be 43 characters".into());
+    }
+    sqlx::query("UPDATE actor_machine_sessions SET secret_hash=?")
+        .bind(legacy)
+        .execute(&mut store.open().await)
+        .await?;
+
+    let child = delegate("child", &parent, &secret, None);
+    if !matches!(
+        store.apply(Operation::Register(child), 1).await,
+        Err(SessionServiceError::Store(StoreFailure::Corrupt { .. }))
+    ) {
+        return Err("expected a corrupt stored session for the old hash width".into());
+    }
+    Ok(())
 }
 
 #[tokio::test]

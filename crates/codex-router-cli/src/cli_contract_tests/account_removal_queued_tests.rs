@@ -90,7 +90,7 @@ fn account_remove_discards_queued_account_owned_writes() {
         must_ok(
             state
                 .write_previous_response_owner(&PreviousResponseAffinityOwnerRecord::new(
-                    must_ok(AffinityKeyHash::new("a".repeat(64))),
+                    must_ok(AffinityKeyHash::new("a".repeat(128))),
                     removed_account.clone(),
                     1,
                     RouteBand::Responses,

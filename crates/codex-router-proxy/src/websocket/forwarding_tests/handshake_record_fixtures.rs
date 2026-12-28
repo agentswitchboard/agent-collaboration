@@ -118,10 +118,8 @@ pub(super) struct FixedAffinitySecretProvider {
 impl FixedAffinitySecretProvider {
     pub(super) fn new() -> Self {
         Self {
-            secret: RouterAffinityHashSecret::new(
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            )
-            .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}")),
+            secret: RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+                .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}")),
         }
     }
 }

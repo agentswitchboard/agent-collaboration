@@ -259,7 +259,7 @@ async fn ended_rows_read_as_cancelled_hold_no_text_and_are_pruned() {
             .unwrap();
         let body_free = json!({"requestId": write.request.as_str(), "target": {
             "kind": "thread", "workspaceId": uuid_v7(60_001), "threadId": uuid_v7(60_002)},
-            "contentDigest": "0".repeat(64)});
+            "contentDigest": "0".repeat(128)});
         sqlx::query(
             "UPDATE outbox_items SET item_state = ?, payload_json = ? WHERE request_id = ?",
         )
@@ -522,7 +522,7 @@ async fn an_invalid_stored_row_is_refused_not_coerced() {
         .await;
     let body_free = json!({"requestId": write.request.as_str(), "target": {
         "kind": "thread", "workspaceId": uuid_v7(60_001), "threadId": uuid_v7(60_002)},
-        "contentDigest": "0".repeat(64)});
+        "contentDigest": "0".repeat(128)});
     sqlx::query("UPDATE outbox_items SET payload_json = ?, outcome_json = NULL")
         .bind(body_free.to_string())
         .execute(&mut store.connection)

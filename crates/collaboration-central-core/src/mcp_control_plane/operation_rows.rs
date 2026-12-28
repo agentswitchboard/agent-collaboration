@@ -46,6 +46,17 @@ pub(crate) struct OperationRow {
     pub created_at: Timestamp,
 }
 
+fn decode_poll_token_hash(value: &str) -> Result<String, StoreFailure> {
+    if value.len() != 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(corrupt("mcp_operations.poll_token_hash"));
+    }
+    Ok(value.to_owned())
+}
+
 fn decode_operation(row: &StoredRow<'_>) -> Result<OperationRow, StoreFailure> {
     let state = row.code("state_kind", McpOperationStateKind::from_stored)?;
     let approval: Option<McpToolApprovalId> = row.optional_parsed("approval_id")?;
@@ -132,7 +143,10 @@ fn decode_operation(row: &StoredRow<'_>) -> Result<OperationRow, StoreFailure> {
         status,
         approval,
         revision: row.counter("revision")?,
-        poll_token_hash: row.optional_text("poll_token_hash")?.map(str::to_owned),
+        poll_token_hash: row
+            .optional_text("poll_token_hash")?
+            .map(decode_poll_token_hash)
+            .transpose()?,
         expires_at: row.time("expires_at")?,
         created_at: row.time("created_at")?,
     })

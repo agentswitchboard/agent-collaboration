@@ -387,7 +387,7 @@ impl<Host: CentralStore> McpControlPlane<'_, Host> {
     }
 
     /// A poll token Vault seals into its poll capability: two minted UUIDv7s'
-    /// randomness, stored only as its SHA-256.
+    /// randomness, stored only as its SHA-512.
     pub(crate) fn mint_poll_token(&self) -> Result<String, StoreFailure> {
         Ok(format!(
             "{}.{}",

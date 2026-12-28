@@ -193,6 +193,17 @@ mod tests {
             Some("upstream-token")
         );
 
+        assert_eq!(
+            envelope.as_str().split_once('.').map(|(_, mac)| mac.len()),
+            Some(86)
+        );
+        // Same signing key and payload with the former HMAC-SHA256 tag.
+        let legacy = "eyJhY2NvdW50X2lkIjoiYWNjdF9wcmltYXJ5IiwidXBzdHJlYW1fdG9rZW4iOiJ1cHN0cmVhbS10b2tlbiJ9.LAlpRuygzVfIpccvabUEud8hTb-C8PUiY5U2L4hmYcU";
+        assert_eq!(
+            codec.decode_str(legacy),
+            Err(crate::turn_state::TurnStateError::InvalidSignature)
+        );
+
         let tampered = envelope.as_str().replace('a', "b");
         assert!(codec.decode_str(&tampered).is_err());
     }

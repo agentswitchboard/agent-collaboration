@@ -123,7 +123,7 @@ impl StoredReceipt {
         if time(&self.updated_at, "automation_operation_receipts.updated_at")? != recorded_at {
             return Err(corrupt("automation_operation_receipts.updated_at"));
         }
-        let fingerprint_fits = self.request_fingerprint.len() == 64
+        let fingerprint_fits = self.request_fingerprint.len() == 128
             && self
                 .request_fingerprint
                 .bytes()

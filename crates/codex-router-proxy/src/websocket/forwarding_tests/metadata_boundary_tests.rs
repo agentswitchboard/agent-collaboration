@@ -74,10 +74,8 @@ async fn completion_releases_before_blocked_affinity_recording() {
     };
     assert_eq!(active_sessions(), 1);
 
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: selected_account.clone(),
@@ -133,10 +131,8 @@ async fn completion_releases_before_blocked_affinity_recording() {
 
 #[test]
 fn websocket_metadata_scan_ignores_oversized_late_affinity_and_completion_fields() {
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let account_id = AccountId::new("acct_selected")
         .unwrap_or_else(|error| panic!("test account id should parse: {error}"));
     let context = WebSocketAffinityOwnerContext {

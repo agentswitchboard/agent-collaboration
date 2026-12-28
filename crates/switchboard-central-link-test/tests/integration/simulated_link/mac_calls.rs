@@ -24,7 +24,8 @@ use super::{
     MACHINE_LINK_FIXTURE_MACHINE, SimulatedLink, run_link_case, run_link_case_with_handled_calls,
 };
 
-const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const DIGEST: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 fn handled_endings() -> HandledMacCalls {
     HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap()

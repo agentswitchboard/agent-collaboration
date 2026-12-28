@@ -49,6 +49,11 @@ fn owner() -> CentralCreateGrantAuthority {
 fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
     let store = Arc::new(PendingRemoteCreateGrants::new());
     let grant = SessionCreateGrant::from_bytes(&[0x11; 32]);
+    use sha2::{Digest, Sha512};
+    assert_eq!(
+        super::grant_digest(&grant).as_slice(),
+        Sha512::digest(grant.expose_secret().as_bytes()).as_slice()
+    );
     let _guard = store.register(
         &grant,
         PendingCreateGrantBinding {

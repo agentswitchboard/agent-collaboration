@@ -131,7 +131,7 @@ fn ending_request(target: ApprovalHolderTarget) -> Result<EndingRequest> {
         target,
         body: serde_json::from_value(json!({
             "requestId": ENDING_REQUEST,
-            "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "ending": {"kind":"providerApproval","ending":{"kind":"timedOut"}},
         }))?,
     })

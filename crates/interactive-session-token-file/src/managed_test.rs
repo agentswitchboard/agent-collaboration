@@ -18,7 +18,7 @@ fn managed_file_names_use_the_exact_session_id_and_a_separate_namespace() {
     assert_eq!(path.parent(), Some(files.directory().as_path()));
     assert_eq!(
         path.file_name().unwrap(),
-        "managed-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.token"
+        "managed-9af602c277c0871cccacd8082db61cab.token"
     );
     assert_ne!(files.path_for("abc"), files.path_for("Abc"));
     assert!(is_managed_token_file_name(path.file_name().unwrap()));
@@ -27,7 +27,7 @@ fn managed_file_names_use_the_exact_session_id_and_a_separate_namespace() {
     )));
     assert!(!is_managed_token_file_name(OsStr::new(&format!(
         "managed-{}.token",
-        "A".repeat(64)
+        "A".repeat(32)
     ))));
     assert!(is_managed_temp_file_name(OsStr::new(
         ".managed-00112233445566778899aabbccddeeff.tmp"

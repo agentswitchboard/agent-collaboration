@@ -413,7 +413,7 @@ pub(super) async fn async_http_affinity_scan_stops_at_explicit_bounds_without_ga
         Err(error) => panic!("test account id should validate: {error}"),
     };
     let affinity_secret = match codex_router_core::affinity::RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "0123456789abcdef".repeat(8),
     ) {
         Ok(secret) => secret,
         Err(error) => panic!("test affinity secret should validate: {error}"),

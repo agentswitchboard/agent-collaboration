@@ -2,7 +2,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 #[derive(
     Clone,
@@ -28,7 +28,7 @@ pub enum ApprovalDigestError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("an approval digest must be unpadded base64url for exactly 32 bytes")]
+#[error("an approval digest must be unpadded base64url for exactly 64 bytes")]
 pub struct InvalidApprovalDigest;
 
 /// Canonical JSON for the approval seam, using the signed-intent rules.
@@ -83,8 +83,8 @@ fn write_canonical(value: &Value, output: &mut String) -> Result<(), ApprovalDig
     Ok(())
 }
 
-pub fn sha256_url(bytes: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
+pub fn sha512_url(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(Sha512::digest(bytes))
 }
 
 macro_rules! approval_digest {
@@ -93,6 +93,7 @@ macro_rules! approval_digest {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
         #[serde(try_from = "String", into = "String")]
         #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+        #[schemars(extend("pattern" = "^[A-Za-z0-9_-]{85}[AQgw]$"))]
         pub struct $digest(String);
 
         impl $digest {
@@ -107,11 +108,11 @@ macro_rules! approval_digest {
             type Error = InvalidApprovalDigest;
 
             fn try_from(encoded: String) -> Result<Self, Self::Error> {
-                if encoded.len() != 43 {
+                if encoded.len() != 86 {
                     return Err(InvalidApprovalDigest);
                 }
                 let bytes = URL_SAFE_NO_PAD.decode(&encoded).map_err(|_| InvalidApprovalDigest)?;
-                if bytes.len() == 32 && URL_SAFE_NO_PAD.encode(&bytes) == encoded {
+                if bytes.len() == 64 && URL_SAFE_NO_PAD.encode(&bytes) == encoded {
                     Ok(Self(encoded))
                 } else {
                     Err(InvalidApprovalDigest)
@@ -139,5 +140,5 @@ impl RequestContentsDigest {
 
 fn digest_wire(value: &impl Serialize) -> Result<String, ApprovalDigestError> {
     let json = serde_json::to_value(value).map_err(|_| ApprovalDigestError::Serialization)?;
-    Ok(sha256_url(canonical_json(&json)?.as_bytes()))
+    Ok(sha512_url(canonical_json(&json)?.as_bytes()))
 }

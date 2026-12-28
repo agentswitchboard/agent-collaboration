@@ -30,15 +30,17 @@ fn immutable_raise_bytes_are_fixed_for_each_request_kind() {
 
 #[test]
 fn digest_wire_encodings_are_canonical_and_do_not_accept_hex_or_padding() {
-    let valid = "A".repeat(43);
+    let valid = "A".repeat(86);
     assert!(RequestContentsDigest::try_from(valid.clone()).is_ok());
 
     for malformed in [
         format!("{valid}="),
+        "A".repeat(43),
         "f".repeat(64),
-        "A".repeat(42),
-        format!("{}+", "A".repeat(42)),
-        format!("{}B", "A".repeat(42)),
+        "f".repeat(128),
+        "A".repeat(85),
+        format!("{}+", "A".repeat(85)),
+        format!("{}B", "A".repeat(85)),
     ] {
         assert!(serde_json::from_value::<RequestContentsDigest>(json!(&malformed)).is_err());
     }

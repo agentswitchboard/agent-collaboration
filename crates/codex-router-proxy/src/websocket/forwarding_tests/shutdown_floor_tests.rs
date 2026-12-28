@@ -82,10 +82,8 @@ async fn weekly_floor_notification_sends_existing_reconnect_signal_and_closes_so
     );
     let revocation = session.cancellation().clone();
     let session_shutdown = CancellationToken::new();
-    let affinity_secret = RouterAffinityHashSecret::new(
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
+    let affinity_secret = RouterAffinityHashSecret::new("0123456789abcdef".repeat(8))
+        .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
         affinity_secret,
         account_id: selected_account.clone(),

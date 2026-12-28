@@ -181,7 +181,7 @@ impl NativeApprovalStoreFixture {
                  current_agent_session_id, attachment_generation, workspace_id, agent_program, session_kind, creator_kind,
                  secret_hash, secret_binding_state, session_state, registered_at, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?1, ?2, ?3, ?1, 1, ?4, 'codex', 'ordinary', 'operator',
-                 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
+                 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
              ON CONFLICT (central_session_id) DO NOTHING",
         )
         .bind(session.session_id.as_str())

@@ -102,7 +102,7 @@ pub(super) fn ending_target(machine: &MachineId, run: &RouterRunId) -> ApprovalH
 pub(super) fn ending_call(target: ApprovalHolderTarget) -> Box<MacCall> {
     let body: DeliverEndingRequest = serde_json::from_value(json!({
         "requestId": "01934a50-1000-7000-8000-000000000010",
-        "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "ending": {"kind": "providerApproval", "ending": {"kind": "timedOut"}}
     }))
     .unwrap();

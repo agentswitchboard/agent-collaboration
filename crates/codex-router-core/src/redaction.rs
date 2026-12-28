@@ -5,7 +5,7 @@ use std::fmt;
 use serde::Serialize;
 use serde::Serializer;
 use sha2::Digest;
-use sha2::Sha256;
+use sha2::Sha512;
 
 use crate::ids::AccountId;
 
@@ -135,8 +135,8 @@ pub fn is_safe_configured_label(configured_label: &str, account_id: &AccountId) 
 }
 
 fn account_id_tag(account_id: &AccountId) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codex-router:safe-account-label:v1:");
+    let mut hasher = Sha512::new();
+    hasher.update(b"codex-router:safe-account-label:v2:");
     hasher.update(account_id.as_str().as_bytes());
     lowercase_hex(&hasher.finalize())
 }
@@ -192,7 +192,7 @@ mod tests {
         let second = safe_account_label("Bearer secret-token", &account_id);
 
         assert_eq!(first, second);
-        assert!(first.as_str().starts_with("acct-"));
+        assert_eq!(first.as_str(), "acct-0b7280bba5e2");
         assert_eq!(first.as_str().len(), "acct-".len() + 12);
         let suffix = match first.as_str().strip_prefix("acct-") {
             Some(suffix) => suffix,

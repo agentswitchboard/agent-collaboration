@@ -26,7 +26,10 @@ fn create_intent_keeps_its_canonical_bytes_and_digest() {
         canonical,
         r#"{"operation":"CreateWorkspace","operationId":"019a3dce-2000-7000-8000-000000000003","organization":"019a3dce-2000-7000-8000-000000000001","params":{"description":"Fixture description","name":"Fixture workspace"},"target":"019a3dce-2000-7000-8000-000000000001","v":1}"#
     );
-    assert_eq!(digest, "1CguPwMG2K0cqmSsdO63vc2Jtp1so2d8_9t1scVvtjY");
+    assert_eq!(
+        digest,
+        "Ymh3YLCKAbwWrwGV8H0x4NbrxTKfwp-qNAi_gu4h3aUUTk1ZFroug-YePb8QQdbjx2i5B4LuLsEQgdLzKvMtHA"
+    );
 }
 
 #[test]

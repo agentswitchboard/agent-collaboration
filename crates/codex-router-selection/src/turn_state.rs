@@ -8,10 +8,10 @@ use hmac::Hmac;
 use hmac::Mac;
 use serde::Deserialize;
 use serde::Serialize;
-use sha2::Sha256;
+use sha2::Sha512;
 use thiserror::Error;
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha512 = Hmac<Sha512>;
 
 /// Opaque signed turn-state envelope.
 #[derive(Clone, Eq, PartialEq)]
@@ -125,7 +125,7 @@ impl TurnStateEnvelopeCodec {
     }
 
     fn sign_segment(&self, payload_segment: &str) -> Result<String, TurnStateError> {
-        let mut mac = HmacSha256::new_from_slice(self.signing_key.expose_secret().as_bytes())
+        let mut mac = HmacSha512::new_from_slice(self.signing_key.expose_secret().as_bytes())
             .map_err(|_| TurnStateError::InvalidSignature)?;
         mac.update(payload_segment.as_bytes());
         let signature = mac.finalize().into_bytes();
@@ -141,7 +141,7 @@ impl TurnStateEnvelopeCodec {
         let signature = URL_SAFE_NO_PAD
             .decode(signature_segment)
             .map_err(|_| TurnStateError::Malformed)?;
-        let mut mac = HmacSha256::new_from_slice(self.signing_key.expose_secret().as_bytes())
+        let mut mac = HmacSha512::new_from_slice(self.signing_key.expose_secret().as_bytes())
             .map_err(|_| TurnStateError::InvalidSignature)?;
         mac.update(payload_segment.as_bytes());
         mac.verify_slice(&signature)

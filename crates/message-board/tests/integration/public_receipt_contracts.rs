@@ -122,7 +122,7 @@ fn public_complete_page_keeps_the_canonical_digest_check() {
     let valid: public::DecisionEffectsPage = serde_json::from_value(expected.clone()).unwrap();
     assert_eq!(serde_json::to_value(valid).unwrap(), expected);
     let mut invalid = expected;
-    invalid["digest"] = json!("0".repeat(64));
+    invalid["digest"] = json!("0".repeat(128));
     assert!(serde_json::from_value::<public::DecisionEffectsPage>(invalid).is_err());
 }
 

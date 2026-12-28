@@ -184,7 +184,7 @@ async fn previous_response_affinity_owner_retention_deletes_one_bounded_batch_be
                 source_transport, created_unix_seconds
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
-        .bind(format!("{row_index:064x}"))
+        .bind(format!("{row_index:0128x}"))
         .bind(RouteBand::Responses.as_str())
         .bind("acct_retention")
         .bind(1_i64)
@@ -195,8 +195,8 @@ async fn previous_response_affinity_owner_retention_deletes_one_bounded_batch_be
         .unwrap_or_else(|error| panic!("old affinity owner should seed: {error}"));
     }
     for (hash, created_at) in [
-        ("a".repeat(64), cutoff_unix_seconds),
-        ("b".repeat(64), cutoff_unix_seconds + 1),
+        ("a".repeat(128), cutoff_unix_seconds),
+        ("b".repeat(128), cutoff_unix_seconds + 1),
     ] {
         sqlx::query(
             "INSERT INTO previous_response_affinity_owners (
@@ -264,11 +264,11 @@ async fn previous_response_affinity_owner_retention_deletes_one_bounded_batch_be
         retained_rows,
         vec![
             (
-                "a".repeat(64),
+                "a".repeat(128),
                 i64::try_from(cutoff_unix_seconds).expect("cutoff fits")
             ),
             (
-                "b".repeat(64),
+                "b".repeat(128),
                 i64::try_from(cutoff_unix_seconds + 1).expect("cutoff fits")
             ),
         ]

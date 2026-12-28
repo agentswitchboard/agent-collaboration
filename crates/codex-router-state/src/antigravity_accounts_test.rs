@@ -13,6 +13,11 @@ async fn principal_uniqueness_and_recovery_fence_survive_reopen() {
     let label = AntigravityAccountLabel::parse("first").unwrap();
     let home = AntigravityProfileHome::parse(root.path()).unwrap();
     let principal = EnrolledPrincipal::from_status(" Example ").unwrap();
+    assert_eq!(principal.digest().len(), 128);
+    assert!(matches!(
+        EnrolledPrincipal::from_stored("a".repeat(64), principal.redacted().to_owned()),
+        Err(RegistryError::Invalid("principal_key"))
+    ));
     store
         .register_antigravity_account(id, &label, &home, &principal, now)
         .await

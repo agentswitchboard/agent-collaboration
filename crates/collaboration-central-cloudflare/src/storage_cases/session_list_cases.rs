@@ -12,7 +12,8 @@ use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use super::{FIXED_TIME, FIXTURE_WORKSPACE, SessionCaseError};
 
-const UNUSED_SECRET_HASH: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const UNUSED_SECRET_HASH: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 pub(super) fn registered_session_json(record: RegisteredSessionRecord) -> Value {
     let kind = match record.kind {

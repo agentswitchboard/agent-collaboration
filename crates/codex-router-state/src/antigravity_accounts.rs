@@ -1,7 +1,7 @@
 //! The native client owns credentials. Only the enrolled principal's digest and
 //! display hint cross the account registry boundary.
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -128,7 +128,7 @@ impl EnrolledPrincipal {
         &self.key.0
     }
     pub(crate) fn from_stored(digest: String, hint: String) -> Result<Self> {
-        if digest.len() != 64
+        if digest.len() != 128
             || !digest
                 .bytes()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
@@ -160,7 +160,7 @@ impl EnrolledPrincipal {
             return Err(RegistryError::Invalid("principal"));
         }
         Ok(Self {
-            key: PrincipalKey(format!("{:x}", Sha256::digest(normalized.as_bytes()))),
+            key: PrincipalKey(format!("{:x}", Sha512::digest(normalized.as_bytes()))),
             hint: format!("{initial}***"),
         })
     }

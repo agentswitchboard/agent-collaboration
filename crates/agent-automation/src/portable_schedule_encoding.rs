@@ -1,7 +1,7 @@
 //! Closed JSONL records and an exact-byte footer detect damage, not trusted authorship.
 use crate::{PackageError, PortableSchedulePackage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 #[derive(Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -31,7 +31,7 @@ enum PortableRecord<TTarget, TEndpoint> {
     },
     PackageEnd {
         record_count: u32,
-        sha256: String,
+        sha512: String,
     },
 }
 pub fn encode_schedule_package<TTarget: Clone + Serialize, TEndpoint: Clone + Serialize>(
@@ -71,7 +71,7 @@ pub fn encode_schedule_package<TTarget: Clone + Serialize, TEndpoint: Clone + Se
     }
     let footer = PortableRecord::<TTarget, TEndpoint>::PackageEnd {
         record_count: u32::try_from(records.len()).map_err(|_| PackageError::InvalidRecord)?,
-        sha256: format!("{:x}", Sha256::digest(result.as_bytes())),
+        sha512: format!("{:x}", Sha512::digest(result.as_bytes())),
     };
     result.push_str(&serde_json::to_string(&footer).map_err(|_| PackageError::InvalidRecord)?);
     result.push('\n');
@@ -108,7 +108,7 @@ pub fn decode_schedule_package<TTarget: DeserializeOwned, TEndpoint: Deserialize
     let footer = records.pop().ok_or(PackageError::InvalidEncoding)?;
     let PortableRecord::PackageEnd {
         record_count,
-        sha256,
+        sha512,
     } = footer
     else {
         return Err(PackageError::InvalidEncoding);
@@ -119,7 +119,7 @@ pub fn decode_schedule_package<TTarget: DeserializeOwned, TEndpoint: Deserialize
         .copied()
         .collect::<String>();
     if usize::try_from(record_count).ok() != Some(records.len())
-        || sha256 != format!("{:x}", Sha256::digest(content.as_bytes()))
+        || sha512 != format!("{:x}", Sha512::digest(content.as_bytes()))
     {
         return Err(PackageError::IntegrityMismatch);
     }
