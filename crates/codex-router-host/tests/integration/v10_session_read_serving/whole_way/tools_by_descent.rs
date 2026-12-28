@@ -26,7 +26,9 @@ use switchboard_harness_baseline::RouterTools;
 use tokio::process::Command;
 use tokio_tungstenite::{client_async, tungstenite::Message};
 
-use super::{LEAD, PlainSet, STEP, Started, WholeWay, call, installed, private_directory, text};
+use super::{
+    LEAD, PlainSet, STEP, Started, WholeWay, call, declared, installed, private_directory, text,
+};
 
 const RUNS_AS_A_ROUTER: &str = "TOOLS_BY_DESCENT_RUNS_AS_A_ROUTER";
 const PLAIN: [&str; 3] = [
@@ -307,7 +309,9 @@ async fn an_antigravity_session_of_a_router_has_the_session_set_alone() {
     if !runs_as_a_router("an_antigravity_session_of_a_router_has_the_session_set_alone").await {
         return;
     }
-    let way = WholeWay::start_with(PlainSet::LeftOut, Started::ClaudeAndAntigravity).await;
+    let bridge = declared("CODEX_ROUTER_BINARY");
+    let started = Started::ClaudeAndAntigravity;
+    let way = WholeWay::start_with(PlainSet::LeftOut, bridge, started).await;
     let session = way.create("antigravity").await;
 
     let helper = json!({"tool": "invoke_subagent", "input": {
@@ -425,7 +429,9 @@ async fn a_persons_codex_chat_in_the_shared_server_keeps_the_plain_set() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires installed Antigravity, Claude and Codex, signed CODEX_ROUTER_BINARY and WHOLE_WAY_OUTPUT"]
 async fn chats_that_a_person_opens_in_a_terminal_keep_the_plain_set() {
-    let way = WholeWay::start_with(PlainSet::LeftOut, Started::ClaudeAndAntigravity).await;
+    let bridge = declared("CODEX_ROUTER_BINARY");
+    let started = Started::ClaudeAndAntigravity;
+    let way = WholeWay::start_with(PlainSet::LeftOut, bridge, started).await;
     let model = way.model.origin();
     let list = |program| {
         vec![call(

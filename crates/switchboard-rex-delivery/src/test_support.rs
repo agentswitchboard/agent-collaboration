@@ -46,6 +46,8 @@ pub struct Surface {
     pub saved: Vec<(SessionRef, SavedRexPane)>,
     /// What stood in the input line each time something was typed.
     pub typed_over: Vec<(RexKeys, ComposerState)>,
+    /// Wakes waiters whenever a nudge is appended to `sent`.
+    pub sent_notify: Arc<tokio::sync::Notify>,
 }
 impl Default for Surface {
     fn default() -> Self {
@@ -75,6 +77,7 @@ impl Default for Surface {
             sent: Vec::new(),
             saved: Vec::new(),
             typed_over: Vec::new(),
+            sent_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 }
@@ -83,6 +86,9 @@ pub struct FakeRex(pub Arc<Mutex<Surface>>);
 impl FakeRex {
     pub fn state(&self) -> MutexGuard<'_, Surface> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn sent_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.state().sent_notify)
     }
     fn read<T: Send + 'static>(
         &self,
@@ -248,12 +254,18 @@ impl RexDeliveryPort for FakeRex {
                 (RexKeys::Enter, ComposerState::HoldsOurLine(kind)) => Some(kind),
                 (RexKeys::Line(_) | RexKeys::Enter, _) => None,
             };
-            if let Some(kind) = submitted {
+            let sent_notify = if let Some(kind) = submitted {
                 surface.sent.push((t.block().as_str().into(), kind));
                 surface.composer = ComposerState::Empty;
-            }
+                Some(Arc::clone(&surface.sent_notify))
+            } else {
+                None
+            };
             let after_line = matches!(keys, RexKeys::Line(_)).then(|| surface.after_line.take());
             drop(surface);
+            if let Some(notify) = sent_notify {
+                notify.notify_waiters();
+            }
             if let Some(change) = after_line.flatten() {
                 change();
             }

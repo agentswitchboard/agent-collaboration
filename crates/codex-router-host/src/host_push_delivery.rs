@@ -23,6 +23,8 @@ use crate::{
     },
     composite_notice_delivery::CompositeManagedNoticePort,
     composite_wake_delivery::{CompositeWakeDeliveryPort, WakeDeliveryTiers},
+    external_provider_supervisor::NoticeCredentials,
+    saved_session_program::lookup_saved_program,
 };
 
 /// The Codex and Claude Code routes the Host's message router already serves, shared
@@ -35,6 +37,7 @@ pub(crate) struct HostTextRoutes {
 }
 
 pub(crate) struct HostPushDelivery {
+    pub(crate) credentials: NoticeCredentials,
     pub(crate) endpoints: Arc<dyn switchboard_message_custody::handover_notice::AdmittedEndpoint>,
     pub(crate) fallback:
         Option<Arc<dyn switchboard_message_custody::fallback_nudge::FallbackNudgePort>>,
@@ -71,6 +74,7 @@ impl HostPushDelivery {
                 )),
                 Arc::new(ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))),
             )
+            .with_saved_program(lookup_saved_program(self.credentials.clone()))
             .with_endpoints(self.endpoints.clone())
             .with_fallback(self.fallback.clone()),
         )
@@ -103,6 +107,7 @@ impl HostPushDelivery {
                     ),
                 },
             )
+            .with_saved_program(lookup_saved_program(self.credentials.clone()))
             .with_fallback(self.fallback.clone()),
         )
     }
@@ -120,3 +125,7 @@ impl HostPushDelivery {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "host_push_delivery_test.rs"]
+mod tests;

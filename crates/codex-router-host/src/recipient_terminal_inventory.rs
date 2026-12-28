@@ -1,5 +1,6 @@
 //! Serializes fresh, target-specific terminal observations for mail custody.
 
+use crate::recipient_inventory_readability::InventoryReadabilityLog;
 use claude_code_peer_messaging::{
     ClaudeCodeSessionRegistry, PeerCensusAnswer, PeerCensusOutcome, PeerSessionCensus,
 };
@@ -32,6 +33,7 @@ pub struct ClaudeTerminalSessionInventory {
     clock: Arc<dyn RuntimeClock>,
     events: Arc<dyn CustodyEventSink>,
     permit: Arc<Semaphore>,
+    readability: InventoryReadabilityLog,
 }
 
 impl ClaudeTerminalSessionInventory {
@@ -46,6 +48,7 @@ impl ClaudeTerminalSessionInventory {
             clock,
             events,
             permit: Arc::new(Semaphore::new(1)),
+            readability: InventoryReadabilityLog::new("claude_terminal"),
         }
     }
 
@@ -80,13 +83,18 @@ impl ClaudeTerminalSessionInventory {
         tokio::pin!(budget);
         let permit = tokio::select! {
             biased;
-            () = &mut budget => return UNAVAILABLE,
+            () = &mut budget => {
+                self.readability.record_unreadable("no_answer_in_time");
+                return UNAVAILABLE;
+            }
             permit = Arc::clone(&self.permit).acquire_owned() => permit,
         };
         let Ok(permit) = permit else {
+            self.readability.record_unreadable("permit_closed");
             return UNAVAILABLE;
         };
         if self.clock.monotonic_now() >= deadline {
+            self.readability.record_unreadable("no_answer_in_time");
             return UNAVAILABLE;
         }
 
@@ -121,8 +129,24 @@ impl ClaudeTerminalSessionInventory {
         });
         tokio::select! {
             biased;
-            answer = &mut worker => answer.unwrap_or_else(|_| SessionInventoryAnswer::AtLeast(progress.load(Ordering::Acquire))),
-            () = &mut budget => SessionInventoryAnswer::AtLeast(progress.load(Ordering::Acquire)),
+            answer = &mut worker => match answer {
+                Ok(answer @ SessionInventoryAnswer::Complete(_)) => {
+                    self.readability.record_readable();
+                    answer
+                }
+                Ok(answer @ SessionInventoryAnswer::AtLeast(_)) => {
+                    self.readability.record_unreadable("registry_unreadable");
+                    answer
+                }
+                Err(_) => {
+                    self.readability.record_unreadable("worker_failed");
+                    SessionInventoryAnswer::AtLeast(progress.load(Ordering::Acquire))
+                }
+            },
+            () = &mut budget => {
+                self.readability.record_unreadable("no_answer_in_time");
+                SessionInventoryAnswer::AtLeast(progress.load(Ordering::Acquire))
+            }
         }
     }
 }
@@ -202,6 +226,9 @@ impl SessionInventory for ClaudeTerminalSessionInventory {
             source: SessionInventorySource::ClaudeTerminal,
             observed: UNAVAILABLE,
             read: self.lookup(target, deadline),
+            on_timeout: Some(Box::new(move || {
+                self.readability.record_unreadable("no_answer_in_time");
+            })),
         }]
     }
 }

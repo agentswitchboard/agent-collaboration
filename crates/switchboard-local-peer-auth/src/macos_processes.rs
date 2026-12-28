@@ -116,8 +116,8 @@ pub(crate) fn program_holding(
 }
 
 /// A program that starts another one copies itself first. Until the copy has become the other
-/// program it has the name and all connections of the first. Antigravity starts the bridges of a
-/// session at the moment in which it connects to its other servers.
+/// program it has the name and all connections of the first. Antigravity was seen in this state while
+/// it connected to its tool servers at the start of a session.
 fn is_copy_of(copy: &Process, run: &ProgramRun, program: &Process) -> bool {
     copy.parent == run.process && copy.name == program.name
 }
