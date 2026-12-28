@@ -1,4 +1,4 @@
-//! V11 rows 2 & 3: IDs, frozen contents, session binding, held-while-not-ready, and 256 cap.
+//! V11 rows 2 & 3: IDs, frozen contents, session binding, held-while-not-ready, and uncapped waits.
 
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use approval_request_protocol::{
 use router_clock::{ManualClock, RuntimeClock as _};
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks as _, ClockApprovalIdMint, LinkAttemptDisposition, LinkCallAnswer,
-    MAX_OUTSTANDING_WAITS, RunGateEvent,
+    RunGateEvent,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort as _, LocalApprovalRefusal, MacWaitCause, ReplyKind,
@@ -385,34 +385,24 @@ fn pre_authority_awaiting_run_wait_sends_local_refusal_on_replyable_stop_only() 
 }
 
 #[test]
-fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstanding() {
+fn admits_past_256_waits_and_still_reads_legacy_central_too_many_outstanding() {
+    const OVER_FORMER_CAP: usize = 257;
     let rig = TestRig::new(4);
     let link1 = rig.make_ready(1);
 
-    // Admit 256 waits (fills capacity).
-    let mut waits = Vec::with_capacity(MAX_OUTSTANDING_WAITS);
-    for idx in 0..MAX_OUTSTANDING_WAITS {
+    // Admit 257 waits: no local cap refuses the 257th ask.
+    let mut waits = Vec::with_capacity(OVER_FORMER_CAP);
+    for idx in 0..OVER_FORMER_CAP {
         let (wait_id, ask) = rig.make_ask(rig.binding.clone(), &format!("Ask {idx}"));
         rig.service.admit_ask(ask);
         waits.push(wait_id);
     }
-    assert_eq!(rig.service.outstanding_count(), MAX_OUTSTANDING_WAITS);
-    assert_eq!(rig.link.raises().len(), MAX_OUTSTANDING_WAITS);
+    assert_eq!(rig.service.outstanding_count(), OVER_FORMER_CAP);
+    assert_eq!(rig.link.raises().len(), OVER_FORMER_CAP);
+    assert!(rig.harness.take_submissions().is_empty());
 
-    // 257th ask gets local NoRoom, nothing raised, nothing queued.
-    let (wait_257, ask_257) = rig.make_ask(rig.binding.clone(), "Ask 257");
-    rig.service.admit_ask(ask_257);
-    assert_eq!(rig.link.raises().len(), MAX_OUTSTANDING_WAITS);
-    let subs = rig.harness.take_submissions();
-    assert_eq!(subs.len(), 1);
-    assert_eq!(subs[0].waiting_request, wait_257);
-    assert_eq!(
-        subs[0].reply,
-        ReplyKind::LocalRefusal(LocalApprovalRefusal::NoRoom)
-    );
-
-    // Central answering TooManyOutstanding on wait 0 delivers RaiseRefused(TooManyOutstanding)
-    // (distinct from NoRoom) and frees 1 slot.
+    // An older Central answering TooManyOutstanding on wait 0 still delivers
+    // RaiseRefused(TooManyOutstanding) and closes that wait cleanly.
     let first_raise = rig.link.raises()[0].clone();
     rig.service.on_attempt_settled(
         &waits[0],
@@ -428,10 +418,10 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
             TerminalRaiseRefusal::TooManyOutstanding
         ))
     );
-    assert_eq!(rig.service.outstanding_count(), MAX_OUTSTANDING_WAITS - 1);
+    assert_eq!(rig.service.outstanding_count(), OVER_FORMER_CAP - 1);
 
-    // Wait 1 with an earlier AnswerLost retries after five seconds and gets TooManyOutstanding,
-    // owing HolderRefusedLocally stop and keeping its place until Central answers the stop.
+    // Wait 1 with an earlier AnswerLost retries after five seconds and gets legacy
+    // TooManyOutstanding, owing HolderRefusedLocally stop until Central answers the stop.
     let second_raise = rig.link.raises()[1].clone();
     rig.service.on_attempt_settled(
         &waits[1],
@@ -440,7 +430,7 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
     );
     assert_eq!(
         rig.link.raises().len(),
-        MAX_OUTSTANDING_WAITS,
+        OVER_FORMER_CAP,
         "AnswerLost does not trigger an immediate retry"
     );
     *rig.link.now.lock().unwrap() = rig.service.next_retry_deadline().unwrap();
@@ -462,9 +452,9 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
             ..
         }
     ));
-    assert_eq!(rig.service.outstanding_count(), MAX_OUTSTANDING_WAITS - 1);
+    assert_eq!(rig.service.outstanding_count(), OVER_FORMER_CAP - 1);
 
-    // Once Central settles the owed Stop, the place is returned.
+    // Once Central settles the owed Stop, the wait closes cleanly.
     let stop_call = rig.link.stops()[0].call.clone();
     rig.service.on_attempt_settled(
         &waits[1],
@@ -477,7 +467,7 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
             },
         })),
     );
-    assert_eq!(rig.service.outstanding_count(), MAX_OUTSTANDING_WAITS - 2);
+    assert_eq!(rig.service.outstanding_count(), OVER_FORMER_CAP - 2);
 
     // Clean stop on wait 2 verifies LocalStop works while others are held.
     rig.service.wait_ended(
@@ -485,6 +475,36 @@ fn capacity_limit_256_delivers_no_room_distinct_from_central_too_many_outstandin
             .wait_ended(waits[2].clone(), MacWaitCause::TurnStopRequested),
     );
     let _ = rig.harness.take_submissions();
+}
+
+#[test]
+fn new_mac_still_reads_0_1_257_central_too_many_outstanding_wire_frame() {
+    let rig = TestRig::new(14);
+    rig.make_ready(1);
+    let (wait_id, ask) = rig.make_ask(rig.binding.clone(), "Legacy Central wire test");
+    rig.service.admit_ask(ask);
+    let raise = rig.link.raises()[0].clone();
+
+    // Literal wire JSON emitted by a 0.1.257 Central when its 256 cap was hit.
+    let legacy_reply: RaiseReply =
+        serde_json::from_str(r#"{"kind":"tooManyOutstanding"}"#).expect("parse legacy wire reply");
+    assert_eq!(legacy_reply, RaiseReply::TooManyOutstanding {});
+
+    rig.service.on_attempt_settled(
+        &wait_id,
+        raise.call,
+        LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(legacy_reply)),
+    );
+    let subs = rig.harness.take_submissions();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].waiting_request, wait_id);
+    assert_eq!(
+        subs[0].reply,
+        ReplyKind::LocalRefusal(LocalApprovalRefusal::RaiseRefused(
+            TerminalRaiseRefusal::TooManyOutstanding
+        ))
+    );
+    assert_eq!(rig.service.outstanding_count(), 0);
 }
 
 #[path = "approval_retry_test.rs"]

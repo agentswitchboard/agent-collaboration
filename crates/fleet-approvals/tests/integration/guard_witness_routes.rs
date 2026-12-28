@@ -19,9 +19,6 @@ use super::{
     native_session_approval_fixture::NativeSessionApprovalFixture,
 };
 
-const OUTSTANDING_COUNT: &str =
-    include_str!("../../src/queries/read_outstanding_approval_count.sql");
-
 #[tokio::test]
 async fn a_requester_without_a_route_is_refused_before_its_liveness_is_read() {
     // Arrange: the session owner has no record of this requester.
@@ -96,7 +93,7 @@ async fn the_session_owner_refuses_an_unknown_requester_as_ended() {
 }
 
 #[tokio::test]
-async fn a_requester_routed_to_itself_is_refused_before_capacity_is_read() {
+async fn a_requester_routed_to_itself_is_refused_before_writing() {
     // Arrange: the session owner records the requester as its own parent.
     let (fixture, holder, requester) = fixture_with_owner().await;
     fixture
@@ -128,8 +125,8 @@ async fn a_requester_routed_to_itself_is_refused_before_capacity_is_read() {
         "{reply:?}"
     );
     assert!(
-        !evidence.sql_reads.contains(&OUTSTANDING_COUNT),
-        "a requester routed to itself was admitted to the capacity count"
+        evidence.sql_writes.is_empty(),
+        "a requester routed to itself wrote to the store"
     );
     assert_eq!(snapshot(&fixture).await, before);
 }

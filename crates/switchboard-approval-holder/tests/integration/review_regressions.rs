@@ -515,14 +515,14 @@ fn stop_digest_conflict_is_reported_as_unresolved_independently_of_writer() {
 }
 
 #[test]
-fn local_capacity_refusal_is_never_raised_and_uses_the_exact_writer_once() {
+fn local_wait_not_saved_refusal_is_never_raised_and_uses_the_exact_writer_once() {
     let mut mac = ready();
-    mac.wait = WaitState::at_capacity(RESPONDER);
-    let reply = ProviderReply::LocalNegative(LocalNegative::HolderAtCapacity);
+    mac.wait = WaitState::wait_not_saved(RESPONDER);
+    let reply = ProviderReply::LocalNegative(LocalNegative::WaitNotSaved);
     assert_eq!(
         mac.wait.claimed_reply(),
         Some((&RESPONDER, &reply)),
-        "local capacity is distinct from a Central refusal"
+        "local wait-not-saved refusal is distinct from a Central refusal"
     );
     assert_eq!(
         try_publish(&mac.wait, &mac.gate, CallAttempt::new(1)),

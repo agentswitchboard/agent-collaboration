@@ -4,7 +4,9 @@
 //! Each test gives recovery a holder, a row or a population that one guard alone refuses.
 use approval_request_protocol::{RaiseReply, RunRefusal, StopReply};
 use central_storage::{CorruptReason, StoreFailure};
-use fleet_approvals::{ApprovalApplyFailure, ApprovalHolderAdmission, ApprovalHolderScope};
+use fleet_approvals::{
+    ApprovalApplyFailure, ApprovalEndingCursor, ApprovalHolderAdmission, ApprovalHolderScope,
+};
 
 use super::{
     approval_store_cases::{fixture_with_owner, raise_and_commit, snapshot},
@@ -15,11 +17,14 @@ use super::{
 async fn recover(
     fixture: &NativeApprovalStoreFixture,
     holder: &ApprovalHolderScope,
-) -> Result<Result<(), RunRefusal>, ApprovalApplyFailure> {
+) -> Result<Result<Option<ApprovalEndingCursor>, RunRefusal>, ApprovalApplyFailure> {
     let (reply, _) = fixture
         .apply(None, async |store| {
             store
-                .recover_owed_approval_endings(&ApprovalHolderAdmission::for_fixture_scope(holder))
+                .recover_owed_approval_endings(
+                    &ApprovalHolderAdmission::for_fixture_scope(holder),
+                    None,
+                )
                 .await
         })
         .await;
@@ -62,7 +67,10 @@ async fn a_recovered_row_reporting_another_holder_is_corrupt() {
     let (reply, _) = fixture
         .apply_with_read_fault(fault, async |store| {
             store
-                .recover_owed_approval_endings(&ApprovalHolderAdmission::for_fixture_scope(&holder))
+                .recover_owed_approval_endings(
+                    &ApprovalHolderAdmission::for_fixture_scope(&holder),
+                    None,
+                )
                 .await
         })
         .await;
@@ -128,7 +136,7 @@ async fn recovery_ignores_settled_endings_beyond_the_outstanding_bound() {
 
     // Assert
     assert!(
-        matches!(reply, Ok(Ok(()))),
+        matches!(reply, Ok(Ok(None))),
         "recovery selected settled endings: {reply:?}"
     );
 }

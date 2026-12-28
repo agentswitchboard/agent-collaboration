@@ -171,7 +171,7 @@ fn reason_of_local_refusal(refusal: LocalApprovalRefusal) -> Option<NoAnswerReas
     match refusal {
         LocalApprovalRefusal::UnregisteredSessionBinding
         | LocalApprovalRefusal::UnknownCentralSession
-        | LocalApprovalRefusal::NoRoom => Some(NoAnswerReason::NotAsked),
+        | LocalApprovalRefusal::WaitNotSaved => Some(NoAnswerReason::NotAsked),
         LocalApprovalRefusal::WaitStopped(cause) => match cause {
             ReplyableStopCause::TurnStopped
             | ReplyableStopCause::SessionClosed

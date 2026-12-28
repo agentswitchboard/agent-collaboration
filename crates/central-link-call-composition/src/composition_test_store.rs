@@ -77,7 +77,7 @@ pub(crate) fn organization() -> OrganizationId {
 }
 
 pub(crate) struct CompositionStore {
-    directory: PathBuf,
+    directory: Option<PathBuf>,
     pool: SqlitePool,
 }
 
@@ -103,7 +103,32 @@ impl CompositionStore {
             .await
             .unwrap();
         sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
-        Self { directory, pool }
+        Self {
+            directory: Some(directory),
+            pool,
+        }
+    }
+
+    /// Real migrated SQLite in memory (same schema, foreign keys, and transactions, without
+    /// per-commit filesystem fsync) for high-iteration property and stress tests.
+    pub(crate) async fn open_in_memory() -> Self {
+        let options = SqliteConnectOptions::new()
+            .in_memory(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        fleet_storage_schema::workspace_migrations::central_migrator()
+            .run(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(SEED).execute(&pool).await.unwrap();
+        Self {
+            directory: None,
+            pool,
+        }
     }
 
     /// The seeded machine's connection, restored against its enrollment rows at the epoch.
@@ -138,6 +163,55 @@ impl CompositionStore {
     /// One count over the committed store.
     pub(crate) async fn count(&self, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+
+    /// A live delegate session of `parent`, registered and committed at `at_ms`.
+    pub(crate) async fn register_delegate_session(
+        &self,
+        machine: &ValidatedMachineConnection,
+        agent: &str,
+        parent: &CentralSessionId,
+        parent_secret: SessionSecret,
+        number: u8,
+        at_ms: i64,
+    ) -> (CentralSessionId, SessionSecret) {
+        let mut loan = self.loan().await;
+        let request = RegisterFleetSession {
+            agent_session_id: agent.parse().unwrap(),
+            workspace_id: None,
+            agent_program: HarnessKind::Codex,
+            session_kind: SessionKind::Delegate {
+                parent: parent.clone(),
+            },
+            creator: SessionCreator::Session {
+                session_id: parent.clone(),
+                presented: fleet_identity_protocol::PresentedSessionSecret::Secret {
+                    secret: parent_secret,
+                },
+            },
+            mode: RegisterMode::Initial {},
+            title: None,
+        };
+        let ids = CountingIds(AtomicU64::new(0x9000 + 0x100 * u64::from(number)));
+        let mut engine_ids = TestEngineIds(&ids);
+        let mut context = Context {
+            now: EngineTime::from_timestamp_millis(at_ms).unwrap(),
+            ids: &mut engine_ids,
+        };
+        let registered = SessionService::in_transaction(&mut loan)
+            .register(machine, request, &mut context, &mut SeededSecrets(number))
+            .await
+            .unwrap();
+        loan.commit().await;
+        let SessionCallOutcome::Answered(RegisterFleetSessionReply::Registered {
+            central_session_id,
+            secret,
+            ..
+        }) = registered
+        else {
+            panic!("the delegate session must register, got {registered:?}");
+        };
+        (central_session_id, secret)
     }
 
     /// A live ordinary session of the seeded machine, `agent`, registered and committed at
@@ -304,7 +378,9 @@ impl crate::EngineAlarmMarking for TestLoan {
 
 impl Drop for CompositionStore {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        if let Some(directory) = &self.directory {
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 }
 
@@ -385,9 +461,14 @@ impl ApprovalStoreTransaction for TestLoan {
     async fn approval_decision_caller(
         &mut self,
         _organization: &OrganizationId,
-        _actor: &ApprovalActor,
+        actor: &ApprovalActor,
     ) -> Result<ActorIdentityId, StoreFailure> {
-        panic!("these composition steps resolve no deciding actor")
+        let id = match actor {
+            ApprovalActor::Person(person) => person.as_str(),
+            ApprovalActor::Session(session) => session.session_id.as_str(),
+        };
+        id.parse()
+            .map_err(|_| fleet_runtime_ports::workspace_decode_error::corrupt("test_actor"))
     }
 }
 

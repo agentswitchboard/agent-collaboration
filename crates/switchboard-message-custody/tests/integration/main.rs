@@ -20,6 +20,7 @@ mod faulty_outbox;
 mod fixture_session_proof;
 mod flush_reanchor;
 mod generated_mark_histories;
+mod hung_inventory_handover;
 mod inbox_custody;
 mod inbox_expiry;
 mod inbox_read_is_seen;

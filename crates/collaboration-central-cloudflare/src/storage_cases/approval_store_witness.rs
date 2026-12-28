@@ -346,11 +346,12 @@ async fn apply_command(
         }
         ApprovalWitnessCommand::Recover { holder } => {
             let applied = applying_store
-                .recover_owed_approval_endings(&ApprovalHolderAdmission::for_fixture_scope(
-                    &holder.into(),
-                ))
+                .recover_owed_approval_endings(
+                    &ApprovalHolderAdmission::for_fixture_scope(&holder.into()),
+                    None,
+                )
                 .await?;
-            applied_json(applied, |reply| json!(reply))
+            applied_json(applied, |reply| json!(reply.map(|_| ())))
         }
         _ => return Err(WitnessFailure::Storage),
     };
