@@ -1,5 +1,20 @@
 # Release Notes
 
+## 0.1.280
+
+**Prompts to open sessions**
+
+- **One prompt is enough.** After a session was reopened or the Router restarted, a prompt was refused with "not loaded" until the caller loaded the session. Now the prompt waits, the session is loaded once with its own folder and access, and the prompt is sent.
+- Several prompts wait for the same load and keep their order. A waiting prompt can be cancelled. If the load fails or the session is closed, the prompt is not sent and the reason is given.
+- An explicit load or resume that meets a running load gets the result of that load.
+- A prompt that meets a close is told that the session is closed, not that it is busy.
+- Steering a session without a running turn still loads nothing.
+
+**Antigravity sessions that the Router starts**
+
+- **They have the Router's tools once.** If you had added the Router's tools to your own Antigravity settings, a session that the Router started had each of them twice.
+- Your own chats in Antigravity, Claude Code and Codex keep their tools, and your settings are not changed.
+
 ## 0.1.276
 
 **Codex sessions that the Router starts**
