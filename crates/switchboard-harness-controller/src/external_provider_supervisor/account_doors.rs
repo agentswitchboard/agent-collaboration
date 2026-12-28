@@ -60,6 +60,13 @@ pub trait EndpointDoorPoolPort: Send + Sync {
         model: Option<&'a str>,
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<CreateSeat<'a>>>;
+    fn fork_worker<'a>(
+        &'a self,
+        builder: DoorBuilder,
+        target: &'a SessionRef,
+        operation: &'a OperationId,
+        account: Option<Uuid>,
+    ) -> BoxFuture<'a, DoorResult<(Door, Option<DispatchLease>)>>;
     fn passive<'a>(
         &'a self,
         target: &'a SessionRef,

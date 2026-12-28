@@ -234,6 +234,7 @@ pub async fn restart_pauses(path: &Path) -> usize {
             matches!(
                 command,
                 CommandEvent::QueuePaused {
+                    waiting_reason: Some(switchboard_session_payloads::WaitingReason::Restarted),
                     reason: QueuePauseReason::Restart
                 }
             )

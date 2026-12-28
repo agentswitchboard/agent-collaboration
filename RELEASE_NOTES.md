@@ -1,5 +1,33 @@
 # Release Notes
 
+## 0.1.272
+
+**Waiting prompts**
+
+- A prompt that waits says why it has not been sent, and it stays in the list until a person sends, takes back or deletes it. Before, one that could not be sent was dropped with its text. (#726)
+- After a stop, a close or a restart of the Router, waiting prompts are held with the reason and go on when a person resumes them.
+- When it is not known whether a prompt was sent, it says so and is never sent a second time by itself.
+
+**Stored data** gets a new column when the Router starts; nothing is removed.
+
+## 0.1.271
+
+**Sessions**
+
+- The terminal client can now copy, compact, close, reopen and archive a session through the same call that sends a prompt. (#669)
+- A copy also works from a closed and from an archived session. The original is neither loaded nor changed.
+- A closed or archived session stays that way after a restart of the Router. An archived one can still be read and copied; everything else is refused with the reason.
+- After a reopen nothing starts by itself: prompts that waited go on when a person resumes them.
+
+**Stored data** gets new columns when the Router starts; nothing is removed.
+
+## 0.1.270
+
+- A session that could not be started no longer blocks later starts of the same program. Before, one refused start of Cursor held back every other one until Cursor's program was started again. This also holds for refused starts that an older version has stored.
+- When Cursor does not trust a folder yet, the answer says so and what to do: open the folder once in Cursor's own terminal program and trust it, then start the session again.
+- When a message has to wait because the end of earlier work on the session is unknown, the answer advises a reconcile only where that helps, and otherwise says what does.
+- When a session cannot be started on another Mac, the answer names the program and where to look there.
+
 ## 0.1.269
 
 **The skill comes with the Router**

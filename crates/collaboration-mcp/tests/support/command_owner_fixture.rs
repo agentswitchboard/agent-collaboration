@@ -23,11 +23,40 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 struct AgentWithRunningTurn;
 
 impl CommandAgentPort for AgentWithRunningTurn {
+    fn compact_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _turn: &'a TurnId,
+        _sender: switchboard_session_command_service::CommandSender,
+    ) -> PortCall<'a, switchboard_session_command_service::CompactOutcome> {
+        Box::pin(std::future::ready(
+            switchboard_session_command_service::CompactOutcome::Unsupported,
+        ))
+    }
+    fn save_control<'a>(
+        &'a self,
+        _: &'a SessionLogKey,
+        _: switchboard_session_command_service::SessionControl,
+    ) -> PortCall<'a, switchboard_session_command_service::ControlOutcome> {
+        Box::pin(std::future::ready(
+            switchboard_session_command_service::ControlOutcome::Lost,
+        ))
+    }
     fn check_saved_state<'call>(
         &'call self,
         _session: &'call SessionLogKey,
-    ) -> PortCall<'call, Result<(), switchboard_session_payloads::CommandRefusalCode>> {
-        Box::pin(std::future::ready(Ok(())))
+        _: switchboard_session_command_service::SavedSessionCommand,
+    ) -> PortCall<
+        'call,
+        Result<
+            (switchboard_session_command_service::SavedAdmission, u64),
+            switchboard_session_payloads::CommandRefusalCode,
+        >,
+    > {
+        Box::pin(std::future::ready(Ok((
+            switchboard_session_command_service::SavedAdmission::Allowed,
+            0,
+        ))))
     }
 
     fn live_state<'call>(
@@ -39,7 +68,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
                 last_ended: None,
                 loaded: true,
                 turn: AgentTurn::Running("turn-running".parse::<TurnId>().ok()?),
-                capabilities: AgentCapabilities::default(),
+                capabilities: Some(AgentCapabilities::default()),
             })
         })
     }
@@ -79,6 +108,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
 
     fn fork_session<'call>(
         &'call self,
+        _person: &'call workspace_ids::PersonId,
         _session: &'call SessionLogKey,
         _cut: Option<&'call ItemId>,
     ) -> PortCall<'call, ForkOutcome> {
@@ -100,6 +130,17 @@ impl CentralTitles {
 }
 
 impl CentralSessionCommandPort for CentralTitles {
+    fn end_session<'a>(
+        &'a self,
+        _session: &'a SessionLogKey,
+        _generation: workspace_ids::AttachmentGeneration,
+    ) -> PortCall<'a, Result<switchboard_session_command_service::ArchiveOutcome, CentralRefused>>
+    {
+        Box::pin(std::future::ready(Err(CentralRefused(
+            "end unavailable".into(),
+        ))))
+    }
+
     fn publish_title<'call>(
         &'call self,
         _session: &'call SessionLogKey,
@@ -112,10 +153,10 @@ impl CentralSessionCommandPort for CentralTitles {
         Box::pin(async { Ok(()) })
     }
 
-    fn register_forked_session<'call>(
+    fn fork_binding<'call>(
         &'call self,
         _child: &'call ForkedChild,
-    ) -> PortCall<'call, Result<CentralSessionId, CentralRefused>> {
+    ) -> PortCall<'call, Result<Option<CentralSessionId>, CentralRefused>> {
         Box::pin(async { Err(CentralRefused("no forks in this fixture".to_owned())) })
     }
 }

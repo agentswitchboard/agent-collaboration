@@ -205,7 +205,7 @@ impl SocketHost {
                 session_id: LOCAL_SESSION.parse().expect("session id"),
                 attachment_generation: AttachmentGeneration::INITIAL,
             },
-            read_version: ReadContractVersion::FIRST,
+            read_version: ReadContractVersion::SERVED,
         };
         self.reader
             .call(

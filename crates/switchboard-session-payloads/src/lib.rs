@@ -17,7 +17,7 @@ mod usage_reading;
 pub use bounded_text::{BoundedText, BoundedTextError};
 pub use command_receipt::{
     BodyBlobId, CommandReceiptState, CommandReceiptStatus, CommandRefusalCode, CommandTextError,
-    LargeBodyRef, Sha256Hex, StageId,
+    LargeBodyRef, Sha256Hex, StageId, WaitingReason, WaitingReasonKind,
 };
 pub use decimal_count::{DecimalCount, DecimalTextError};
 pub use first_seen_at_ms::{FirstSeenAtMs, FirstSeenAtMsError};

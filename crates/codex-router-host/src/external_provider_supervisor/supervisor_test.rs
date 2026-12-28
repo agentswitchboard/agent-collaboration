@@ -8,6 +8,8 @@ mod owner_skill_queue_tests;
 mod persistence_overlay_tests;
 #[path = "tests/reconcile_reservation_test.rs"]
 mod reconcile_reservation_tests;
+#[path = "tests/refused_start_test.rs"]
+mod refused_start_tests;
 #[path = "tests/restore_recovery_test.rs"]
 pub(super) mod restore_recovery_tests;
 #[path = "tests/steered_input_join_test.rs"]

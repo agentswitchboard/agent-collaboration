@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\nSET desired_state = ?, closed_at_ms = ?, updated_at_ms = MAX(updated_at_ms, ?),\n    closed_count = closed_count + ?\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n  AND (registration_phase IS NULL OR registration_phase = 'registered')\n  AND desired_state != 'archived'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "f28d6231f0a9159b9c0b00125ff158e819945758e32cb5bd5448f3b08e411103"
+}
