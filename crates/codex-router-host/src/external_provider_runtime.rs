@@ -165,6 +165,11 @@ impl ExternalProviderRuntime {
         Arc::new(move || Box::new(wire.hold_writer_capacity_for_test()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_taken_reply(&self) -> acp_client_runtime::owner_wire::OpeningAsyncPause {
+        self.client.owner_wire().hold_taken_reply_for_test()
+    }
+
     #[cfg(all(debug_assertions, test))]
     pub(crate) fn pause_work_handover_for_test(
         &self,

@@ -139,12 +139,14 @@ impl OwnerTransition {
             .as_ref()
             .ok_or(OwnerRejection::IgnoredLate)?;
         let mut catalogue = current.as_ref().clone();
+        let ordered = matches!(update, ProviderSettingsUpdate::Ordered { .. });
         catalogue.apply_update(update);
-        if !self.accepts_stream_setting(ProviderSettingKind::Mode) {
+        if !ordered && !self.accepts_stream_setting(ProviderSettingKind::Mode) {
             catalogue.apply_late_setting_readback(ProviderSettingKind::Mode, current);
         }
         let settings = catalogue.to_session_settings();
         self.observe_catalogue_values(&settings)?;
+        self.observe_fast_value(&catalogue);
         self.publish_accepted_catalogue(run, Arc::new(catalogue));
         Ok(())
     }

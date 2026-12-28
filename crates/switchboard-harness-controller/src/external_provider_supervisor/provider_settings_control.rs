@@ -310,30 +310,61 @@ pub(crate) async fn apply(
         }
         RemoteEffect::Applied => {}
     }
-    let snapshot = owner.snapshots().borrow().clone();
-    if let Some(expected) = snapshot.projection.settings.as_ref()
-        && let Ok(board_session) = ProviderIdentity::session_to_board(&request.target)
-    {
-        let confirmed = supervisor
-            .inner
-            .owner_hub
-            .wait_for_applied_settings(&board_session, expected)
-            .await;
-        if !confirmed {
-            return Err(ProviderSettingsFailure {
-                kind: ProviderSettingsFailureKind::Unavailable,
-                stage: None,
-                target: Some(request.target),
-                message: "provider applied the setting, but local session projection did not confirm it before the wait expired"
-                    .into(),
-                setting: Some(request.setting),
-                value: Some(request.value),
-                advertised: Vec::new(),
+    // The Hub may have already advanced beyond the first snapshot by the
+    // time it accepts a reader. Follow changes under one original deadline.
+    let mut snapshots = owner.snapshots();
+    let board = ProviderIdentity::session_to_board(&request.target).ok();
+    let confirm = async {
+        loop {
+            let snapshot = snapshots.borrow_and_update().clone();
+            // A committed setter can finish recording while this run closes.
+            // An unloaded owner has no settings projection left to wait for.
+            if matches!(snapshot.lifecycle, SessionLifecycle::Live { generation: live } if live != generation)
+            {
+                return None;
             }
-            .into());
+            if let (Some(expected), Some(board)) =
+                (snapshot.projection.settings.as_ref(), board.as_ref())
+            {
+                tokio::select! {
+                    biased;
+                    changed = snapshots.changed() => {
+                        changed.ok()?;
+                        continue;
+                    }
+                    confirmed = supervisor.inner.owner_hub.wait_for_applied_settings(board, expected) => {
+                        if !confirmed {
+                            return None;
+                        }
+                    }
+                }
+            }
+            let current = snapshots.borrow();
+            if current.lifecycle == snapshot.lifecycle
+                && current.projection.settings == snapshot.projection.settings
+            {
+                return Some(snapshot_settings(&current));
+            }
         }
-    }
-    let observed = snapshot_settings(&snapshot);
+    };
+    let observed = router_clock::timeout(
+        supervisor.inner.clock.as_ref(),
+        switchboard_session_events::SETTINGS_SYNC_WAIT,
+        confirm,
+    )
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| ProviderSettingsFailure {
+        kind: ProviderSettingsFailureKind::Unavailable,
+        stage: None,
+        target: Some(request.target.clone()),
+        message: "provider applied the setting, but local session projection did not confirm it before the wait expired"
+            .into(),
+        setting: Some(request.setting),
+        value: Some(request.value),
+        advertised: Vec::new(),
+    })?;
     Ok(result(request.target, record, observed))
 }
 #[expect(

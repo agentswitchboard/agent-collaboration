@@ -33,6 +33,7 @@ fn advertised_record(
             current_value: ProviderConfigValue::Boolean(true),
             choices: Vec::new(),
         }],
+        reported_at: Default::default(),
         model_reasoning: ModelReasoningMetadata::Unknown(reasoning),
     }
 }

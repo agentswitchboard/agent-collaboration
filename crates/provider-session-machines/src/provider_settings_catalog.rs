@@ -20,6 +20,13 @@ pub use switchboard_harness_contracts::{
     ProviderModeObservation, ProviderSettingsCatalogRecord, ProviderSettingsUpdate,
 };
 
+const SETTINGS: [ProviderSettingKind; 4] = [
+    ProviderSettingKind::Mode,
+    ProviderSettingKind::Model,
+    ProviderSettingKind::Effort,
+    ProviderSettingKind::Fast,
+];
+
 /// Last options advertised by a provider session, with its catalogue operations.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProviderSettingsCatalog(Arc<ProviderSettingsCatalogRecord>);
@@ -61,6 +68,39 @@ impl ProviderSettingsCatalog {
 impl ProviderSettingsCatalog {
     pub fn apply_update(&mut self, update: ProviderSettingsUpdate) {
         match update {
+            ProviderSettingsUpdate::Ordered { frame, update } => {
+                let previous = self.clone();
+                let mode_only = matches!(*update, ProviderSettingsUpdate::CurrentMode(_));
+                self.apply_update(*update);
+                let reports_mode =
+                    mode_only || self.config_option(ProviderSettingKind::Mode).is_some();
+                for kind in SETTINGS {
+                    if kind == ProviderSettingKind::Mode && !reports_mode {
+                        self.apply_late_setting_readback(kind, &previous);
+                        continue;
+                    }
+                    if mode_only && kind != ProviderSettingKind::Mode {
+                        continue;
+                    }
+                    if previous
+                        .reported_at
+                        .get(&kind)
+                        .is_some_and(|last| *last > frame)
+                    {
+                        self.apply_late_setting_readback(kind, &previous);
+                    } else {
+                        self.reported_at.insert(kind, frame);
+                    }
+                }
+                if !mode_only
+                    && previous
+                        .reported_at
+                        .get(&ProviderSettingKind::Model)
+                        .is_some_and(|last| *last > frame)
+                {
+                    self.model_reasoning.clone_from(&previous.model_reasoning);
+                }
+            }
             ProviderSettingsUpdate::CurrentMode(mode) => {
                 self.current_mode = Some(mode.clone());
                 self.mode_observation = ProviderModeObservation::FromCatalogue;
@@ -90,11 +130,35 @@ impl ProviderSettingsCatalog {
         }
     }
 
+    /// Keep the returned choices and provider-specific companion fields.
+    /// Only the setting being changed gets the answer's frame number.
+    /// Independent reports win over incidental values in the reply.
+    pub(crate) fn merge_readback(&self, reply: &Self) -> Self {
+        let mut merged = reply.clone();
+        for kind in SETTINGS {
+            let incoming = reply.reported_at.get(&kind);
+            let current = self.reported_at.get(&kind);
+            if current > incoming {
+                merged.apply_late_setting_readback(kind, self);
+                if kind == ProviderSettingKind::Model {
+                    merged.model_reasoning.clone_from(&self.model_reasoning);
+                }
+            }
+        }
+        merged
+    }
+
     pub(crate) fn apply_late_setting_readback(
         &mut self,
         kind: ProviderSettingKind,
         readback: &Self,
     ) {
+        if let Some(frame) = readback.reported_at.get(&kind) {
+            if self.reported_at.get(&kind).is_some_and(|last| last > frame) {
+                return;
+            }
+            self.reported_at.insert(kind, *frame);
+        }
         if kind == ProviderSettingKind::Mode {
             self.current_mode = readback.effective_settings().mode;
             self.mode_observation = readback.mode_observation;

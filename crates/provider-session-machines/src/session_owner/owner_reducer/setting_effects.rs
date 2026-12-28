@@ -249,6 +249,16 @@ impl OwnerTransition {
         Ok(())
     }
 
+    fn merged_readback(
+        &self,
+        readback: Arc<ProviderSettingsCatalog>,
+    ) -> Arc<ProviderSettingsCatalog> {
+        match self.next.ports.settings_catalogue.as_ref() {
+            Some(current) => Arc::new(current.merge_readback(&readback)),
+            None => readback,
+        }
+    }
+
     fn publish_late_setting_readback(
         &mut self,
         setting: OwnerSetting,
@@ -355,6 +365,7 @@ impl OwnerTransition {
                 self.apply_confirmed_readback(setting, *readback, mode_request)?;
             }
             SettingObservation::Refused { current, catalogue } => {
+                let catalogue = catalogue.map(|reply| self.merged_readback(reply));
                 let fast = setting.kind == ProviderSettingKind::Fast;
                 let confirmed = current.is_some() && !fast;
                 if let Some(value) = current {
@@ -371,9 +382,6 @@ impl OwnerTransition {
                         }
                     };
                     self.apply_setting(setting, event)?;
-                    if confirmed && let Some(readback) = &catalogue {
-                        self.observe_catalogue_values(&readback.to_session_settings())?;
-                    }
                     self.next.ports.observed.insert(
                         setting.kind,
                         SettingEvidence {
@@ -398,6 +406,8 @@ impl OwnerTransition {
                 }
                 if let Some(catalogue) = catalogue {
                     if confirmed {
+                        self.observe_catalogue_values(&catalogue.to_session_settings())?;
+                        self.observe_fast_value(&catalogue);
                         self.publish_accepted_catalogue(setting.change.generation, catalogue);
                     } else {
                         self.publish_late_setting_readback(setting, &catalogue);
@@ -452,15 +462,9 @@ impl OwnerTransition {
                 value: value.clone(),
             },
         )?;
+        let catalogue = self.merged_readback(catalogue);
         self.observe_catalogue_values(&catalogue.to_session_settings())?;
-        self.next.ports.observed.insert(
-            setting.kind,
-            SettingEvidence {
-                value: ObservedSetting::Confirmed(value.clone()),
-                cause: None,
-            },
-        );
-        self.observe_companion_fast(&fast);
+        self.observe_fast_value(&catalogue);
         if let Some(requested) = mode_request {
             self.next.ports.router_auto_requested = requested;
         }
@@ -482,7 +486,7 @@ impl OwnerTransition {
         Ok(())
     }
 
-    fn observe_companion_fast(&mut self, fast: &FastReadback) {
+    pub(super) fn observe_fast_value(&mut self, catalogue: &ProviderSettingsCatalog) {
         if self.setting_fenced(ProviderSettingKind::Fast)
             || self
                 .next
@@ -493,13 +497,13 @@ impl OwnerTransition {
         {
             return;
         }
-        let value = match fast {
-            FastReadback::NotOffered => {
+        let value = match catalogue.fast_observed() {
+            crate::FastObserved::NoOption => {
                 self.next.ports.observed.remove(&ProviderSettingKind::Fast);
                 return;
             }
-            FastReadback::Off => "off",
-            FastReadback::On { .. } => "on",
+            crate::FastObserved::Off => "off",
+            crate::FastObserved::On => "on",
         };
         self.next.ports.observed.insert(
             ProviderSettingKind::Fast,

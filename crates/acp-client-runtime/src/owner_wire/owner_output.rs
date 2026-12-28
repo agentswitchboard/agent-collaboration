@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 pub(crate) struct OwnerAcpOutput {
     pub(super) output: mpsc::Receiver<OrderedOutput<AcpFrame>>,
+    pub(crate) settings: Arc<std::sync::Mutex<crate::provider_settings_ingress::SettingsIngress>>,
     pub(super) restore_updates: Arc<crate::owner_restore_updates::RestoreUpdates>,
     #[cfg(feature = "test-observation")]
     pub(super) drain_pause: Option<super::owner_opening_test_control::AsyncBarrier>,
@@ -156,7 +157,25 @@ impl OwnerAcpOutput {
                     {
                         turn.capture(&replies).await;
                     }
-                    let request = connection.send_request(message);
+                    let (request, tracked) = if matches!(correlation, ResponseKind::Setting(_))
+                        && let Some(session) = message
+                            .params()
+                            .get("sessionId")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    {
+                        // Hold only across synchronous enqueue and id registration.
+                        let mut ledger = self
+                            .settings
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let request = connection.send_request(message);
+                        let id = request.id().clone();
+                        ledger.register(id.clone(), session);
+                        (request, Some((Arc::clone(&self.settings), id)))
+                    } else {
+                        (connection.send_request(message), None)
+                    };
                     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
                     if let Some((authorization, method)) = witness {
                         crate::work_call_observation::record_frame_id(
@@ -181,6 +200,14 @@ impl OwnerAcpOutput {
                                 signals.transport_ended(connection.is_incoming_closed(), error)
                             })
                             .await;
+                        if let (Some((ledger, id)), ResponseKind::Setting(setting)) =
+                            (tracked, &mut correlation)
+                        {
+                            setting.reports = ledger
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .take(&id);
+                        }
                         correlation.complete(response, connection_lost, behavior.as_ref(), &turns);
                     });
                 }

@@ -102,6 +102,7 @@ fn settle_catalogue_reply(
     };
     let (send_reply, receive_reply) = std::sync::mpsc::channel();
     let offered = CorrelatedSetting {
+        reports: None,
         shape: SettingResponseShape {
             catalog: catalogue,
             kind,

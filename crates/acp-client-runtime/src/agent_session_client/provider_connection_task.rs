@@ -254,11 +254,13 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             let (start_writer, writer_ready) = tokio::sync::oneshot::channel();
             let writer_shutdown = connection_retirement.child_token();
             let writer_transport_ending = transport_ending.clone();
+            let settings = Arc::clone(&callback_claims.settings);
             // A forced outer-task abort still asks the independently owned
             // writer to drain. Normal exits also join it below.
             let _stop_writer_on_drop = writer_shutdown.clone().drop_guard();
             let writer = tokio::spawn(async move {
                 let mut owner_output = owner_output;
+                owner_output.settings = settings;
                 match writer_ready.await {
                     Ok((connection, configuration)) => {
                         owner_output

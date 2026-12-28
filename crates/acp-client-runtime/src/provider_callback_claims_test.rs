@@ -477,3 +477,32 @@ fn tracked_unique_id_cancel_still_matches_after_seen_history_overflow() {
         None
     );
 }
+
+#[test]
+fn a_batched_setting_reply_only_orders_the_matching_sessions_reports() {
+    use crate::provider_settings_ingress::FRAME;
+    use provider_session_machines::{ProviderSettingKind, ProviderSettingsCatalog};
+    let claims = test_claims();
+    let id = RequestId::Number(45);
+    claims
+        .settings
+        .lock()
+        .unwrap()
+        .register(id.clone(), "ours".into());
+    let mode = |session: &str, mode: &str| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"_routerSettingsFrame":999,"update":{"sessionUpdate":"current_mode_update","currentModeId":mode}}});
+    let batch = json!([mode("ours","before"),{"jsonrpc":"2.0","id":45,"result":{}},mode("ours","after"),mode("other","unrelated")]);
+    let accepted = claims.incoming(batch.to_string()).unwrap();
+    let entries: Vec<Value> = serde_json::from_str(&accepted).unwrap();
+    assert_eq!(entries[0]["params"][FRAME], 1);
+    assert_eq!(entries[2]["params"][FRAME], 3);
+    let mut catalogue = ProviderSettingsCatalog::default();
+    catalogue.current_mode = Some("answer".into());
+    let reports = claims.settings.lock().unwrap().take(&id).unwrap();
+    reports.apply(
+        &mut catalogue,
+        ProviderSettingKind::Mode,
+        &crate::test_behavior::TestProviderBehavior,
+    );
+    assert_eq!(catalogue.current_mode.as_deref(), Some("after"));
+    assert_eq!(catalogue.reported_at[&ProviderSettingKind::Mode], 3);
+}

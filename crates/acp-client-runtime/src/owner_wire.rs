@@ -197,6 +197,7 @@ impl OwnerAcpWire {
             },
             OwnerAcpOutput {
                 output,
+                settings: Arc::default(),
                 restore_updates,
                 #[cfg(feature = "test-observation")]
                 drain_pause: None,

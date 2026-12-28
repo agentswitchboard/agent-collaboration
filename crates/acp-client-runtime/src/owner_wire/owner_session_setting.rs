@@ -123,6 +123,7 @@ pub(crate) enum SettingCorrelation {
 }
 
 pub(crate) struct CorrelatedSetting {
+    pub(crate) reports: Option<crate::provider_settings_ingress::SettingReports>,
     shape: SettingResponseShape,
     correlation: SettingCorrelation,
 }
@@ -225,6 +226,7 @@ impl OwnerSettingWirePlan {
         (
             self.message,
             CorrelatedSetting {
+                reports: None,
                 shape: self.response,
                 correlation,
             },
@@ -268,6 +270,7 @@ impl CorrelatedSetting {
     ) {
         let Self {
             mut shape,
+            reports,
             correlation,
         } = self;
         let refused = matches!(reply.as_ref(), Some(Err(error)) if !agent_client_protocol::is_incoming_transport_closed(error));
@@ -337,6 +340,9 @@ impl CorrelatedSetting {
                             || shape.accepted_fallback.as_deref() == Some(value.0.as_str())
                     })
                 };
+                if let Some(reports) = reports {
+                    reports.apply(&mut shape.catalog, shape.kind, behavior);
+                }
                 let observation = if let Some(value) = confirmed {
                     let mode_reason = shape.mode_confirmation.and_then(|mode| {
                         if shape.accepted_fallback.as_deref() == Some(value.0.as_str()) {

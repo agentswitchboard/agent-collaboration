@@ -23,9 +23,14 @@ struct SettingsFixture {
     hub: Arc<ProviderSessionEventHub>,
     target: SessionRef,
     board_session: message_board::SessionRef,
+    record: ProviderSessionRecord,
 }
 
 async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
+    settings_fixture(session_id, None).await
+}
+
+async fn settings_fixture(session_id: &str, reply_at: Option<(usize, &str)>) -> SettingsFixture {
     let root = tempfile::tempdir().expect("temporary root");
     let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let mut identity = crate::external_provider_supervisor::tests::binding();
@@ -94,14 +99,19 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
                 "agentInfo": {"name": "settings-sync-fixture", "version": "1"}
             }),
         )
-        .expect_request("load", "session/load", json!({"sessionId": session_id}))
-        .respond("load", catalogue("old"))
-        .expect_terminal_request(
-            "setter",
-            "session/set_config_option",
-            json!({"sessionId": session_id, "configId": "model", "value": "new"}),
-        )
-        .respond("setter", catalogue("new"));
+        .expect_request("load", "session/load", json!({"sessionId": session_id}));
+    let script = if let Some((index, mode)) = reply_at {
+        mode_change(script, session_id, index, mode)
+    } else {
+        script
+            .respond("load", catalogue("old"))
+            .expect_terminal_request(
+                "setter",
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": "model", "value": "new"}),
+            )
+            .respond("setter", catalogue("new"))
+    };
 
     let (supervisor, hub) = crate::provider_test_support::bind_scripted_provider(
         identity,
@@ -119,7 +129,7 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
         .restore_explicit(
             operation.as_str().parse().expect("operation uuid"),
             RestoreVia::Load,
-            Box::new(record),
+            Box::new(record.clone()),
         )
         .await
         .expect("restore live session");
@@ -132,7 +142,10 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
         .settings
         .clone()
         .expect("initial load settings");
-    assert_eq!(initial_settings.model.as_deref(), Some("old"));
+    assert_eq!(
+        initial_settings.model.as_deref(),
+        Some(if reply_at.is_some() { "sonnet" } else { "old" })
+    );
     assert!(
         hub.wait_for_applied_settings(&board_session, &initial_settings)
             .await,
@@ -141,6 +154,7 @@ async fn scripted_settings_fixture(session_id: &str) -> SettingsFixture {
 
     SettingsFixture {
         _root: root,
+        record,
         clock,
         supervisor,
         hub,
@@ -365,4 +379,201 @@ async fn set_returns_unavailable_when_owner_hub_wait_expires_and_later_readback_
         .shutdown()
         .await
         .expect("supervisor shutdown");
+}
+
+// Claude's plan -> default report from the live session log, shortened.
+fn mode_change(
+    mut script: crate::provider_test_support::AcpFixtureScript,
+    session: &str,
+    reply_at: usize,
+    reported_mode: &str,
+) -> crate::provider_test_support::AcpFixtureScript {
+    let options = |mode: &str, model: &str, effort: &str| {
+        json!([
+            {"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":mode,
+             "options":[{"value":"plan","name":"Plan"},{"value":"default","name":"Manual"}]},
+            {"id":"model","name":"Model","category":"model","type":"select","currentValue":model,
+             "options":[{"value":"sonnet","name":"Sonnet"},{"value":"haiku","name":"Haiku"}]},
+            {"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":effort,
+             "options":[{"value":"high","name":"High"},{"value":"default","name":"Default"}]}
+        ])
+    };
+    script = script
+        .respond(
+            "load",
+            json!({"configOptions":options("plan","sonnet","high")}),
+        )
+        .expect_request(
+            "mode",
+            "session/set_config_option",
+            json!({"sessionId":session,"configId":"mode","value":"default"}),
+        );
+    let updates = [
+        json!({"sessionUpdate":"current_mode_update","currentModeId":"default"}),
+        json!({"sessionUpdate":"config_option_update","configOptions":options(reported_mode,"haiku","default")}),
+    ];
+    for index in 0..=updates.len() {
+        if index == reply_at {
+            script = script.respond(
+                "mode",
+                json!({"configOptions":options("default","sonnet","high")}),
+            );
+        }
+        if let Some(update) = updates.get(index) {
+            script = script.send(json!({
+                "jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":session,"update":update}
+            }));
+        }
+    }
+    script
+}
+
+#[tokio::test]
+async fn claude_mode_answer_before_between_or_after_updates_keeps_the_agents_model() {
+    for reply_at in 0..=2 {
+        check_mode_change(reply_at, "default", "default").await;
+        // A subsequent independent change of the same setting must also win.
+        check_mode_change(
+            reply_at,
+            "plan",
+            if reply_at == 2 { "default" } else { "plan" },
+        )
+        .await;
+    }
+}
+
+async fn check_mode_change(reply_at: usize, reported_mode: &str, expected_mode: &str) {
+    let fixture = settings_fixture("claude-mode", Some((reply_at, reported_mode))).await;
+    let runtime = crate::provider_test_support::fixture_runtime_for(
+        &fixture.supervisor,
+        &fixture.target.endpoint,
+    )
+    .unwrap();
+    // Let the notification reader report both frames before the setter
+    // reply task can run, regardless of their order at the transport.
+    let pause = runtime.pause_taken_reply();
+    let owner = fixture
+        .supervisor
+        .session_owner_for(&fixture.target)
+        .unwrap();
+    let mut seen = owner.snapshots();
+    let human_id = message_board::HumanId::try_from("fixture-owner".to_owned()).unwrap();
+    fixture.supervisor.set_owner_human_id(human_id.clone());
+    let change = fixture.supervisor.change_client_setting(
+        fixture.target.clone(),
+        ProviderIdentity::Human { human_id },
+        switchboard_session_payloads::session_client::ClientSetting::Mode,
+        "default".to_owned(),
+        None,
+    );
+    tokio::pin!(change);
+    tokio::select! {
+        result=&mut change=>panic!("setter ended before reply: {result:?}"),
+        held=pause.reached=>held.unwrap(),
+    }
+    seen.wait_for(|s| {
+        s.projection
+            .settings
+            .as_ref()
+            .is_some_and(|v| v.model.as_deref() == Some("haiku"))
+    })
+    .await
+    .unwrap();
+    pause.release.send(()).unwrap();
+    let result = change.await.unwrap();
+    assert_eq!(
+        result.model.as_deref(),
+        Some("haiku"),
+        "reply index {reply_at}"
+    );
+    assert_eq!(result.mode.as_deref(), Some(expected_mode));
+    assert_eq!(result.effort.as_deref(), Some("default"));
+    let capabilities = fixture
+        .supervisor
+        .client_capabilities(fixture.record, true, true, true)
+        .await
+        .unwrap();
+    assert_eq!(capabilities.current.model.as_deref(), Some("haiku"));
+    assert_eq!(capabilities.current.mode.as_deref(), Some(expected_mode));
+    assert_eq!(capabilities.current.effort.as_deref(), Some("default"));
+    assert_eq!(
+        latest_hub_model(&fixture.hub, fixture.board_session)
+            .await
+            .as_deref(),
+        Some("haiku")
+    );
+    fixture.supervisor.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_newer_value_while_the_hub_is_held_replaces_the_settings_reply() {
+    use provider_session_machines::{
+        provider_settings_catalog::ProviderSettingsUpdate,
+        session_lifecycle_machine::SessionLifecycle, session_owner::OwnerEvent,
+    };
+    let fixture = scripted_settings_fixture("newer-model").await;
+    let owner = fixture
+        .supervisor
+        .session_owner_for(&fixture.target)
+        .unwrap();
+    let held = fixture
+        .hub
+        .hold_history_for_test(fixture.board_session.clone())
+        .await;
+    let mut seen = owner.snapshots();
+    let change = set(
+        &fixture.supervisor,
+        ProviderSettingsSetRequest {
+            target: fixture.target.clone(),
+            actor: fixture.target.clone().into(),
+            setting: ProviderSettingName::Model,
+            value: "new".into(),
+            full_access_approval_id: None,
+        },
+        SettingsTransportAuthority::OwnerSocket,
+    );
+    tokio::pin!(change);
+    tokio::select! {
+        result = &mut change => panic!("hub is still held: {result:?}"),
+        settled = seen.wait_for(|s| !s.setting_in_progress &&
+            s.projection.settings.as_ref().is_some_and(|v| v.model.as_deref()==Some("new"))) => {settled.unwrap();}
+    }
+    tokio::select! {
+        result = &mut change => panic!("hub is still held: {result:?}"),
+        () = fixture.clock.not_due_check_now(ClockInstant::ZERO.after(SETTINGS_SYNC_WAIT)) => {}
+    }
+    let snapshot = seen.borrow().clone();
+    let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
+        panic!("live owner")
+    };
+    let mut options = snapshot.settings_catalogue.unwrap().config_options.clone();
+    options[0].current_value = provider_session_machines::ProviderConfigValue::Select("old".into());
+    owner
+        .report_event(OwnerEvent::CatalogueObserved {
+            run: generation,
+            update: ProviderSettingsUpdate::ConfigOptions {
+                options,
+                model_reasoning: None,
+            },
+        })
+        .unwrap();
+    seen.wait_for(|s| {
+        s.projection
+            .settings
+            .as_ref()
+            .is_some_and(|v| v.model.as_deref() == Some("old"))
+    })
+    .await
+    .unwrap();
+    drop(held);
+    let result = change.await.unwrap();
+    assert_eq!(result.effective_settings.model.as_deref(), Some("old"));
+    assert_eq!(
+        latest_hub_model(&fixture.hub, fixture.board_session)
+            .await
+            .as_deref(),
+        Some("old")
+    );
+    fixture.supervisor.shutdown().await.unwrap();
 }
