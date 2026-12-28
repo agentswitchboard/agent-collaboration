@@ -3,6 +3,10 @@ import { pbkdf2 } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { AcpExchange } from "../../../../verification/fixtures/acp-exchange.ts";
 import { field, textField } from "../../../../verification/exact-json.ts";
+import {
+  fileAppears,
+  startReleaseBarrier,
+} from "../../../../verification/fixtures/release-barrier.ts";
 import { listenForHeldRelease } from "../../../../verification/fixtures/held-release-control.ts";
 import { requireArgument } from "../../../../verification/fixtures/acp-stdio.ts";
 const receipt = requireArgument(2);
@@ -637,6 +641,25 @@ for (;;) {
       request,
       text === "/compact" && compactCase === "cancelled" ? "cancelled" : "end_turn",
     );
+    // As Claude does: the command it left running ends, and it answers by itself.
+    if (text === "leave a command in the background") {
+      startReleaseBarrier(receipt);
+      void fileAppears(`${receipt}.command-ends`).then((): void => {
+        publishUpdate(
+          { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FERTIG" } },
+          sessionId,
+        );
+        publishUpdate(
+          {
+            sessionUpdate: "usage_update",
+            used: 1000,
+            size: 200000,
+            _meta: { "_claude/origin": { kind: "task-notification" } },
+          },
+          sessionId,
+        );
+      });
+    }
   } else if (request.method === "session/cancel") {
     if (releaseSocket !== undefined) appendFileSync(receipt, `${JSON.stringify(request)}\n`);
     if (held === undefined) {

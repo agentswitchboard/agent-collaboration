@@ -1,6 +1,7 @@
 use super::test_support::{BUSY, Reports, failed};
 use super::*;
 use StartFailureReason::{SessionBlocked, SessionBusy, SessionGone};
+use codex_acp_adapter::test_support::native_approval_peer::NativeApprovalPeer;
 use codex_acp_adapter::{
     AcpSchemaCatalog, AcpSessionBinding, SessionSetupInputs,
     test_support::conversation_operation_recorder::AcceptingConversationRecorder,
@@ -12,6 +13,8 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+#[path = "scheduled_file_approval_test.rs"]
+mod file_approval;
 #[path = "scheduled_refusal_warning_test.rs"]
 mod refusal_warning;
 
@@ -71,7 +74,7 @@ fn completion(status: &str) -> Value {
 }
 
 fn approval() -> Value {
-    json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":THREAD,"turnId":TURN}})
+    json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":THREAD,"turnId":TURN,"itemId":"cmd","command":"echo ok","availableDecisions":["accept","cancel"]}})
 }
 
 fn resolution() -> Value {
@@ -482,92 +485,64 @@ async fn only_valid_matching_completed_turn_finishes_even_with_null_notification
 }
 
 #[tokio::test]
-async fn loaded_client_resolves_in_grace_without_router_writes_or_stale_interrupts() {
+async fn loaded_client_resolution_withdraws_the_wait_without_a_late_reply() {
     let f = Fixture::new();
+    let mut peer = f.approvals();
     let (task, mut server) = f.started("idle").await;
     server.send(approval()).await;
-    let deadline = ClockInstant::ZERO.after(Duration::from_secs(60));
-    tokio::select! {
-        () = f.clock.not_due_check_now(deadline) => {}
-        msg = server.receive() => panic!("unexpected response during grace {msg}"),
-    }
-    f.clock.advance(Duration::from_secs(59)).unwrap();
-    f.clock.not_due_check_now(deadline).await;
-    let wait = f.clock.active_waits()[0];
+    let ask = peer.asks.recv().await.unwrap();
     server.send(resolution()).await;
-    f.clock.wait_until_dropped(wait.id).await;
-    assert!(f.clock.active_waits().is_empty());
-    f.clock.advance(Duration::from_secs(1)).unwrap();
+    let (ended, _) = peer.ends.recv().await.unwrap();
+    assert_eq!(&ended, ask.waiting_request());
+    peer.decide(&ask, 1);
     server.send(completion("completed")).await;
     f.terminal(task, Outcome::TurnFinished {}).await;
     assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
 }
 
 #[tokio::test]
-async fn socket_resolution_ready_at_grace_expiry_wins_without_cancel_or_interrupt() {
-    use std::task::{Context, Wake, Waker};
-    struct Readable(tokio::sync::Notify);
-    impl Wake for Readable {
-        fn wake(self: Arc<Self>) {
-            self.0.notify_one();
-        }
-    }
+async fn resolution_of_one_typed_id_never_withdraws_the_other_and_replays_do_not_duplicate() {
     let f = Fixture::new();
-    let mut run = f.runner.try_execute(THREAD, TEXT, f.reports.as_ref());
-    let mut server = tokio::select! {
-        _ = &mut run => panic!("ended before approval"),
-        server = async {
-            let mut server = f.server().await;
-            let resume = server.resume("idle").await;
-            server.reply(&resume,thread("idle")).await;
-            server.accept_turn(&f.reports).await;
-            server.send(approval()).await;
-            f.clock.not_due_check_now(ClockInstant::ZERO.after(Duration::from_secs(60))).await;
-            server
-        } => server
-    };
-    // Observe the socket wake without letting the runner consume it until the timer is due.
-    let ready = Arc::new(Readable(tokio::sync::Notify::new()));
-    let waker = Waker::from(ready.clone());
-    assert!(
-        run.as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    let mut peer = f.approvals();
+    let (task, mut server) = f.started("idle").await;
+    let mut text = approval();
+    text["id"] = json!("0");
+    server.send(approval()).await;
+    server.send(approval()).await;
+    server.send(text).await;
+    let first = peer.asks.recv().await.unwrap();
+    let second = peer.asks.recv().await.unwrap();
     server.send(resolution()).await;
-    ready.0.notified().await;
-    f.clock.advance(Duration::from_secs(60)).unwrap();
-    assert!(futures_util::poll!(&mut run).is_pending());
-    assert!(
-        f.clock.active_waits().is_empty(),
-        "resolution must clear grace before refusal"
+    assert_eq!(peer.ends.recv().await.unwrap().0, *first.waiting_request());
+    assert!(peer.asks.try_recv().is_err());
+    peer.decide(&second, 2);
+    assert_eq!(
+        server.receive().await,
+        json!({"id":"0","result":{"decision":"decline"}})
     );
     server.send(completion("completed")).await;
-    assert_eq!(run.await, ScheduledPromptTierOutcome::Handled);
-    f.reports.check(1, &[accepted(), Outcome::TurnFinished {}]);
-    assert!(!matches!(server.0.next().await, Some(Ok(Message::Text(_)))));
+    f.terminal(task, Outcome::TurnFinished {}).await;
 }
 
 #[tokio::test]
-async fn unanswered_loaded_request_expires_at_sixty_seconds() {
+async fn loaded_wait_survives_the_old_grace_deadline_until_custody_expires_it() {
     let f = Fixture::new();
+    let mut peer = f.approvals();
     let (task, mut server) = f.started("idle").await;
     server.send(approval()).await;
-    let mut wrong = resolution();
-    wrong["params"]["threadId"] = json!(OTHER);
-    server.send(wrong).await;
-    let deadline = ClockInstant::ZERO.after(Duration::from_secs(60));
-    f.clock.not_due_check_now(deadline).await;
-    f.clock.advance(Duration::from_secs(59)).unwrap();
-    f.clock.not_due_check_now(deadline).await;
-    assert!(server.0.next().now_or_never().is_none());
-    f.clock.advance(Duration::from_secs(1)).unwrap();
-    server.cancelled().await;
-    f.terminal(
-        task,
-        failed("The scheduled turn needed an approval that went unanswered."),
-    )
-    .await;
+    let ask = peer.asks.recv().await.unwrap();
+    let mut unrelated = resolution();
+    unrelated["params"]["threadId"] = json!(OTHER);
+    server.send(unrelated).await;
+    for seconds in [59, 1] {
+        f.clock.advance(Duration::from_secs(seconds)).unwrap();
+        assert!(server.0.next().now_or_never().is_none());
+        assert!(f.clock.active_waits().is_empty());
+    }
+    peer.expire(&ask);
+    server.unanswered("Approval request timed out").await;
+    server.send(completion("completed")).await;
+    f.terminal(task, Outcome::TurnFinished {}).await;
 }
 
 #[path = "native_held_prompt_test.rs"]

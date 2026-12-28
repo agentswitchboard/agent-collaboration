@@ -6,6 +6,11 @@ mod acp_connection_router;
 mod acp_connection_transport;
 mod acp_frame_transport;
 mod assistant_text_projection;
+mod codex_approvals;
+pub use codex_approvals::{
+    CodexAdmission, CodexApprovalAttachment, CodexApprovalHarness, CodexApprovals, CodexTurn,
+    NativeReply,
+};
 mod connection_negotiation;
 mod conversation_operation_recorder;
 mod final_reply_selection;
@@ -16,8 +21,10 @@ mod managed_codex_launch;
 mod mcp_configuration;
 mod router_thread_servers;
 pub use managed_codex_launch::{ManagedCodexLaunch, PendingCodexBinding};
+mod native_answer_table;
 mod native_prompt_execution;
 mod native_refusal_log;
+mod orphan_drain;
 pub use native_refusal_log::NativeRefusalLog;
 mod permission_translation;
 mod prompt_connection_task;
@@ -66,14 +73,12 @@ pub use conversation_operation_recorder::{
 pub use history_projection::{HistoryProjectionError, project_history};
 pub use mcp_configuration::{McpConfiguration, McpConfigurationError};
 pub use native_prompt_execution::{PendingAcpPrompt, PromptEvent, PromptExecutionError};
-pub use permission_translation::{PendingPermission, PermissionReply, PermissionTranslationError};
+mod question_translation;
 pub use prompt_content_translation::{
     PromptContentError, TranslatedPrompt, translate_prompt_content,
 };
 pub use prompt_settlement::{NativeInterruptionState, NativePromptTerminal, PromptSettlement};
-pub use prompt_turn_observer::{
-    CodexPromptTurnEnded, CodexPromptTurnObserver, CodexPromptTurnOutcome,
-};
+pub use prompt_turn_observer::{CodexPromptTurnEnded, CodexPromptTurnObserver};
 pub use session_creation::{
     AcpSessionBinding, CreateActorPolicy, SessionSetupError, SessionSetupInputs,
 };

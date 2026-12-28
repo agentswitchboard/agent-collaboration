@@ -1,10 +1,18 @@
-use super::{Fixture, TEXT, THREAD, TURN, approval, failed, resolution};
-use router_clock::ClockInstant;
+use super::{Fixture, Outcome, TEXT, THREAD, TURN, approval, resolution};
 use serde_json::{Value, json};
-use std::{io::Seek as _, sync::Arc, time::Duration};
+use std::{io::Seek as _, sync::Arc};
 
 #[tokio::test]
 async fn only_the_unanswered_scheduled_request_logs_a_refusal() {
+    check_single_refusal(false).await;
+}
+
+#[tokio::test]
+async fn oversized_command_logs_once_and_leaves_the_turn_running() {
+    check_single_refusal(true).await;
+}
+
+async fn check_single_refusal(oversized: bool) {
     let output = Arc::new(tempfile::tempfile().unwrap());
     let subscriber = tracing_subscriber::fmt()
         .json()
@@ -14,6 +22,7 @@ async fn only_the_unanswered_scheduled_request_logs_a_refusal() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
     let fixture = Fixture::new();
+    let mut peer = fixture.approvals();
     let (task, mut server) = fixture.started("idle").await;
     let mut resolved = approval();
     resolved["id"] = json!(1);
@@ -24,22 +33,25 @@ async fn only_the_unanswered_scheduled_request_logs_a_refusal() {
     unanswered["params"]["cwd"] = json!("/private-path");
 
     server.send(resolved).await;
-    let deadline = ClockInstant::ZERO.after(Duration::from_secs(60));
-    fixture.clock.not_due_check_now(deadline).await;
-    let wait = fixture.clock.active_waits()[0];
+    let first = peer.asks.recv().await.unwrap();
     server.send(resolved_notice).await;
-    fixture.clock.wait_until_dropped(wait.id).await;
-    fixture.clock.advance(Duration::from_secs(1)).unwrap();
+    assert_eq!(peer.ends.recv().await.unwrap().0, *first.waiting_request());
+    if oversized {
+        unanswered["params"]["command"] = json!("private-command".repeat(1024 * 1024 / 15 + 1));
+    }
     server.send(unanswered).await;
-    fixture
-        .clock
-        .not_due_check_now(deadline.after(Duration::from_secs(1)))
-        .await;
-    assert_eq!(output.metadata().unwrap().len(), 0);
-    fixture.clock.advance(Duration::from_secs(60)).unwrap();
-    server.cancelled().await;
-    let reason = "The scheduled turn needed an approval that went unanswered.";
-    fixture.terminal(task, failed(reason)).await;
+    let reason = if oversized {
+        "Approval request is too large to send"
+    } else {
+        let ask = peer.asks.recv().await.unwrap();
+        assert_eq!(output.metadata().unwrap().len(), 0);
+        peer.expire(&ask);
+        "Approval request timed out"
+    };
+    server.unanswered(reason).await;
+    assert!(peer.asks.try_recv().is_err());
+    server.send(super::completion("completed")).await;
+    fixture.terminal(task, Outcome::TurnFinished {}).await;
 
     let mut reader = output.as_ref();
     reader.rewind().unwrap();
@@ -58,7 +70,7 @@ async fn only_the_unanswered_scheduled_request_logs_a_refusal() {
             "method":"item/commandExecution/requestApproval",
             "request_id":"0",
             "reason":reason,
-            "interrupt_turn":true
+            "interrupt_turn":false
         })
     );
 }

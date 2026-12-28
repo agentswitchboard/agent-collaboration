@@ -6,16 +6,18 @@ use std::sync::{
 };
 
 use acp_client_runtime::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
+use codex_acp_adapter::{CodexApprovalAttachment, CodexApprovalHarness};
 use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalWaitForceCallbacks,
-    ApprovalWaitLogPort, ClockApprovalIdMint, WaitForceOutcome, WaitLogClose, WaitLogLink,
-    WaitLogOpen,
+    ApprovalWaitLogPort, ClockApprovalIdMint, SessionOwnerApprovalBindings, WaitForceOutcome,
+    WaitLogClose, WaitLogLink, WaitLogOpen,
 };
 use switchboard_approval_ports::{
-    ApprovalCustodyPort, SessionBindingCustodyPort, SessionOwnerApprovalValues,
-    approval_value_builders,
+    ApprovalCustodyPort, ApprovalHarnessPort, ReplySubmissionOutcome, SessionBindingCustodyPort,
+    SessionOwnerApprovalValues, StartedReplySubmission, UnstartedWaitRelease,
+    WaitBindingRevocation, WaitReleaseOutcome, WaitingRequestId, approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
 use switchboard_session_events::{
@@ -26,11 +28,45 @@ use tokio_util::task::TaskTracker;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
 pub struct ComposedApprovalCore {
+    pub codex_attachment: CodexApprovalAttachment,
     pub link_bridge: ApprovalLinkBridge,
     pub acp_attachment: AcpApprovalCustodyAttachment,
     pub session_binding_port:
         Arc<dyn SessionBindingCustodyPort<ManagedAssociation = SessionRef> + Send + Sync>,
     pub owner_values: Arc<SessionOwnerApprovalValues>,
+}
+
+#[derive(Clone)]
+struct ApprovalHarnesses {
+    acp: Arc<AcpApprovalHarness>,
+    codex: Arc<CodexApprovalHarness>,
+}
+
+impl ApprovalHarnesses {
+    fn owner(&self, wait: &WaitingRequestId) -> &dyn ApprovalHarnessPort {
+        if self.codex.owns_wait(wait) {
+            self.codex.as_ref()
+        } else {
+            self.acp.as_ref()
+        }
+    }
+}
+
+impl ApprovalHarnessPort for ApprovalHarnesses {
+    fn submit_started_reply(&self, submission: StartedReplySubmission) -> ReplySubmissionOutcome {
+        self.owner(submission.waiting_request())
+            .submit_started_reply(submission)
+    }
+
+    fn revoke_wait_binding(&self, revocation: WaitBindingRevocation) {
+        self.owner(revocation.waiting_request())
+            .revoke_wait_binding(revocation);
+    }
+
+    fn release_unstarted_wait(&self, release: UnstartedWaitRelease) -> WaitReleaseOutcome {
+        self.owner(release.waiting_request())
+            .release_unstarted_wait(release)
+    }
 }
 
 /// Approval custody's session-log work as the Host owns it: every force and close runs as one
@@ -172,7 +208,9 @@ pub fn compose_approval_core(
 ) -> ComposedApprovalCore {
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
+    let owner_values = Arc::new(owner_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
+    let codex = Arc::new(CodexApprovalHarness::new(harness_values.clone()));
     let link_bridge = ApprovalLinkBridge::new(Arc::clone(&clock));
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
     let wait_log = Arc::new(SessionLogApprovalWaits {
@@ -182,7 +220,10 @@ pub fn compose_approval_core(
 
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
-        (*harness).clone(),
+        ApprovalHarnesses {
+            acp: harness.clone(),
+            codex: codex.clone(),
+        },
         link_bridge.clone(),
         session_record,
         id_mint,
@@ -197,14 +238,34 @@ pub fn compose_approval_core(
         .attach_custody(Arc::downgrade(&force_callbacks));
 
     let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
+    let register = codex.clone();
+    let retire = codex.clone();
+    let bindings = SessionOwnerApprovalBindings::new(
+        custody.clone(),
+        owner_values.clone(),
+        clock.clone(),
+        move |thread, binding| register.register_binding(thread, binding),
+        move |thread, binding| retire.retire_binding(thread, binding),
+    );
+    let closing = bindings.clone();
+    let codex_attachment = CodexApprovalAttachment::new(
+        codex,
+        custody_port.clone(),
+        clock.clone(),
+        move |session, thread, run| bindings.bind_session_run(session, thread, run),
+        move |session, thread, run| {
+            closing.retire_session_run(session, thread, &run);
+        },
+    );
     let acp_attachment =
         AcpApprovalCustodyAttachment::new(custody_port, harness, harness_values, clock);
 
     ComposedApprovalCore {
+        codex_attachment,
         link_bridge,
         acp_attachment,
         session_binding_port: custody,
-        owner_values: Arc::new(owner_values),
+        owner_values,
     }
 }
 

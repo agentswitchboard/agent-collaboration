@@ -245,7 +245,7 @@ impl CentralDispatchWatch {
 /// Every line the test process logs, through `tracing` and `log`, at every level, as the
 /// shipping Router's log composition lets it through.
 #[derive(Clone, Default)]
-pub(super) struct LogCapture(Arc<Mutex<Vec<u8>>>);
+pub(super) struct LogCapture(Arc<Mutex<Vec<u8>>>, Arc<tokio::sync::Notify>);
 
 impl LogCapture {
     /// Installs the capture as the process's one subscriber (nextest runs each case in its own
@@ -305,6 +305,24 @@ impl LogCapture {
     pub(super) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
     }
+
+    /// The first line that has every one of `parts`, as soon as it is written.
+    pub(super) async fn line_with(&self, parts: &[&str]) -> String {
+        loop {
+            let written = self.1.notified();
+            tokio::pin!(written);
+            // Before the text is read: a line that comes in between is not missed.
+            written.as_mut().enable();
+            let text = self.text();
+            if let Some(line) = text
+                .lines()
+                .find(|line| parts.iter().all(|part| line.contains(part)))
+            {
+                return line.to_owned();
+            }
+            written.await;
+        }
+    }
 }
 
 impl Write for LogCapture {
@@ -313,6 +331,7 @@ impl Write for LogCapture {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(bytes);
+        self.1.notify_waiters();
         Ok(bytes.len())
     }
 

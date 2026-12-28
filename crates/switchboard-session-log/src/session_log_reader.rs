@@ -191,9 +191,13 @@ impl SessionLogReader {
             .begin()
             .await
             .map_err(SessionLogStoreError::from_sqlx)?;
-        let turn =
-            pinned_reads::open_turn_as_of(&mut snapshot, &self.codec, history, cut.event_number)
-                .await?;
+        let turn = pinned_reads::displayed_open_turn_as_of(
+            &mut snapshot,
+            &self.codec,
+            history,
+            cut.event_number,
+        )
+        .await?;
         let items =
             pinned_reads::items_as_of(&mut snapshot, &self.codec, history, cut, window).await?;
         snapshot
@@ -225,7 +229,14 @@ impl SessionLogReader {
         item: &str,
         at: u64,
     ) -> Result<Option<ItemAsOf>, SessionLogStoreError> {
-        pinned_reads::item_as_of(&mut *self.acquire().await?, &self.codec, history, item, at).await
+        pinned_reads::displayed_item_as_of(
+            &mut *self.acquire().await?,
+            &self.codec,
+            history,
+            item,
+            at,
+        )
+        .await
     }
 
     pub async fn history_standing(

@@ -419,18 +419,29 @@ pub(super) fn emit_operation_outcome(
     outcome: &ConversationOperationResult,
     json_output: bool,
 ) -> io::Result<()> {
-    if let ConversationOperationResult::Running { follow_up, .. } = outcome
-        && !json_output
-    {
-        writeln!(io::stderr(), "{follow_up}")?;
+    write_operation_outcome(outcome, json_output, &mut io::stdout(), &mut io::stderr())
+}
+
+/// The typed result goes to `output`; what a person does next goes to `guidance`, which `--json`
+/// leaves empty because the result already carries it.
+fn write_operation_outcome(
+    outcome: &ConversationOperationResult,
+    json_output: bool,
+    output: &mut impl Write,
+    guidance: &mut impl Write,
+) -> io::Result<()> {
+    if json_output {
+        let encoded = serde_json::to_string(outcome).map_err(io::Error::other)?;
+        return writeln!(output, "{encoded}");
     }
-    let encoded = if json_output {
-        serde_json::to_string(outcome)
-    } else {
-        serde_json::to_string_pretty(outcome)
+    if let ConversationOperationResult::Running { follow_up, .. } = outcome {
+        writeln!(guidance, "{follow_up}")?;
     }
-    .map_err(io::Error::other)?;
-    writeln!(io::stdout(), "{encoded}")
+    if let Some(receipt) = outcome.started_turn_receipt() {
+        writeln!(guidance, "{receipt}")?;
+    }
+    let encoded = serde_json::to_string_pretty(outcome).map_err(io::Error::other)?;
+    writeln!(output, "{encoded}")
 }
 
 pub(super) fn operation_result_exit(outcome: &ConversationOperationResult) -> i32 {
@@ -458,3 +469,7 @@ pub(super) fn emit_cancel_submission(
     .map_err(io::Error::other)?;
     writeln!(io::stdout(), "{encoded}")
 }
+
+#[cfg(test)]
+#[path = "conversation_client_command_reporting_test.rs"]
+mod conversation_client_command_reporting_test;

@@ -9,26 +9,12 @@
 use session_event_model::{TurnLostReason, TurnOutcome};
 use std::sync::Arc;
 
-/// Outcome of a Router-prompted Codex turn, distinguishing Router-refused approvals from
-/// caller cancellation (`CHANGE-4.md` §3).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CodexPromptTurnOutcome {
-    Turn(TurnOutcome),
-    ApprovalUnavailable,
-}
-
-impl From<TurnOutcome> for CodexPromptTurnOutcome {
-    fn from(outcome: TurnOutcome) -> Self {
-        Self::Turn(outcome)
-    }
-}
-
 /// Observed terminal outcome of a Codex prompt started through the Router (T-0286).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CodexPromptTurnEnded {
     pub session_id: String,
     pub turn_id: String,
-    pub outcome: CodexPromptTurnOutcome,
+    pub outcome: TurnOutcome,
 }
 
 /// Non-blocking observer called when a Router-prompted Codex turn starts and once when it ends.
@@ -61,7 +47,7 @@ impl ObservedPromptTurn {
         }
     }
 
-    pub(crate) fn finish(&mut self, outcome: impl Into<CodexPromptTurnOutcome>) {
+    pub(crate) fn finish(&mut self, outcome: TurnOutcome) {
         if self.ended {
             return;
         }
@@ -69,7 +55,7 @@ impl ObservedPromptTurn {
         self.observer.observe_turn_ended(CodexPromptTurnEnded {
             session_id: self.session_id.clone(),
             turn_id: self.turn_id.clone(),
-            outcome: outcome.into(),
+            outcome,
         });
     }
 }

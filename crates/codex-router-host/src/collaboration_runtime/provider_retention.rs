@@ -3,10 +3,11 @@
 //! first moment the retention rule allows a settled operation to go, and deletes only then.
 use super::{CollaborationRuntime, io};
 use crate::ExternalProviderSupervisor;
+use collaboration_protocol::OperationId;
 use collaboration_runtime::{BatchOutcome, WakeDrivenWorkerLoop, WorkerObservation, WorkerPass};
 use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
-use std::{num::NonZeroU32, sync::Arc};
+use std::{collections::HashSet, num::NonZeroU32, sync::Arc};
 use switchboard_session_store::{
     ProviderOperationStore, ProviderOperationStoreError, provider_operation_retention_cutoff_ms,
 };
@@ -19,8 +20,6 @@ impl CollaborationRuntime {
     ) -> io::Result<u64> {
         let clock = self.clock.clone();
         let now_ms = clock.now().unix_millis();
-        let cutoff_ms = provider_operation_retention_cutoff_ms(now_ms, retention_days)
-            .map_err(io::Error::other)?;
         let protected = self
             .external_provider_supervisor
             .as_ref()
@@ -31,16 +30,13 @@ impl CollaborationRuntime {
         };
         let pruned = {
             let mut store = store.lock().await;
-            let pruned = store
-                .prune_terminal_before(cutoff_ms, &protected)
-                .await
-                .map_err(io::Error::other)?;
-            store
-                .incremental_vacuum_step()
-                .await
-                .map_err(io::Error::other)?;
-            pruned
+            first_prune(&mut store, now_ms, retention_days, &protected).await
         };
+        // Clean-up never decides whether the Router starts. The worker below tries it again.
+        let pruned = pruned.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the first provider operation clean-up failed; the worker retries it");
+            0
+        });
         let (worker_loop, mut pass) = provider_retention_loop(
             Arc::clone(store),
             self.external_provider_supervisor.clone(),
@@ -58,6 +54,19 @@ impl CollaborationRuntime {
         }));
         Ok(pruned)
     }
+}
+
+/// One batch when the Host starts, before the worker takes over.
+async fn first_prune(
+    store: &mut ProviderOperationStore,
+    now_ms: i64,
+    retention_days: Option<NonZeroU32>,
+    protected: &HashSet<OperationId>,
+) -> Result<u64, ProviderOperationStoreError> {
+    let cutoff_ms = provider_operation_retention_cutoff_ms(now_ms, retention_days)?;
+    let pruned = store.prune_terminal_before(cutoff_ms, protected).await?;
+    store.incremental_vacuum_step().await?;
+    Ok(pruned)
 }
 
 #[derive(Debug, thiserror::Error)]

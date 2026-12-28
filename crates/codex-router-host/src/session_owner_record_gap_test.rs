@@ -5,6 +5,8 @@ use tracing_subscriber::layer::SubscriberExt;
 
 #[path = "session_owner_full_probe_test.rs"]
 pub(super) mod full_probe;
+#[path = "session_owner_recording_wait_test.rs"]
+mod recording_wait;
 
 #[tokio::test(flavor = "current_thread")]
 async fn history_held_past_ten_seconds_keeps_the_batch_and_the_owner() {

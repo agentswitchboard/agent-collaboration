@@ -76,6 +76,70 @@ fn codex_prompt_tool_result_exposes_final_reply_without_stream_updates() {
     assert!(structured["settlement"]["detail"].get("updates").is_none());
 }
 
+/// A prompt that settled with `detail` and no stop reason.
+fn settled_prompt(
+    detail: collaboration_client::ConversationSettlementDetail,
+) -> collaboration_client::ConversationOperationResult {
+    let target: collaboration_protocol::SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"},
+        "sessionId":"steered-session"
+    }))
+    .expect("target");
+    collaboration_client::ConversationOperationResult::Completed {
+        target: target.clone(),
+        operation_id: Some(OperationId::generate()),
+        settlement: collaboration_client::ConversationSettlement {
+            target,
+            stop_reason: None,
+            detail,
+        },
+    }
+}
+
+/// Oracle: DESIGN-AND-PLAN §2.3: the receipt is a text block of its own beside the structured
+/// result, so an agent does not read a settled steer as a finished turn.
+#[test]
+fn prompt_tool_says_in_words_that_a_steer_started_a_turn() {
+    let turn = "019f0000-0000-7000-8000-00000000000a";
+    let result = super::conversation_tool_results::conversation_prompt_tool_result(
+        Ok(settled_prompt(
+            collaboration_client::ConversationSettlementDetail::ProviderSteerStartedTurn {
+                turn_id: collaboration_protocol::NonEmptyText::try_from(turn.to_owned())
+                    .expect("turn ID"),
+            },
+        )),
+        None,
+    );
+
+    assert_eq!(result.is_error, Some(false));
+    let answer = serde_json::to_value(&result).expect("tool answer");
+    assert_eq!(
+        answer["structuredContent"]["settlement"]["detail"],
+        serde_json::json!({"kind":"providerSteerStartedTurn","turnId":turn})
+    );
+    assert_eq!(answer["content"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        answer["content"][1]["text"],
+        "Steer started a new turn (019f0000-0000-7000-8000-00000000000a); the agent is still running. Read its progress and reply with events_observe (items between turnStarted and turnEnded for this turnId)."
+    );
+}
+
+/// A steer that joined the running turn started nothing, so no receipt is added.
+#[test]
+fn prompt_tool_adds_no_receipt_when_the_steer_joined_a_turn() {
+    let result = super::conversation_tool_results::conversation_prompt_tool_result(
+        Ok(settled_prompt(
+            collaboration_client::ConversationSettlementDetail::ProviderSteered {
+                turn_approver: None,
+            },
+        )),
+        None,
+    );
+
+    let answer = serde_json::to_value(&result).expect("tool answer");
+    assert_eq!(answer["content"].as_array().map(Vec::len), Some(1));
+}
+
 #[test]
 fn unavailable_provider_error_keeps_catalog_endpoint_reason_and_fix() {
     let operation_id = OperationId::generate();

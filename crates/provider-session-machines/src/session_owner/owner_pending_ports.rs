@@ -11,7 +11,7 @@ use super::{
 };
 use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_owner::owner_reducer::{
-    OwnerProjection, PendingCancelConfirmation, PreviousPromptSettlement,
+    OwnTurn, OwnerProjection, PendingCancelConfirmation, PreviousPromptSettlement,
 };
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
@@ -120,6 +120,7 @@ pub(in crate::session_owner) struct PendingPorts {
     pub steer_replacement: Option<OwnerInput>,
     pub unattributed_running: bool,
     pub provider_started_turn: Option<OwnerInput>,
+    pub own_turn: Option<OwnTurn>,
     pub previous_wire_prompts: BTreeMap<OwnerInput, PreviousPromptSettlement>,
     pub recent_steer: Option<OwnerInput>,
     pub cancel_confirmation: Option<PendingCancelConfirmation>,
@@ -164,6 +165,7 @@ impl PendingPorts {
             steer_replacement: None,
             unattributed_running: false,
             provider_started_turn: None,
+            own_turn: None,
             previous_wire_prompts: BTreeMap::new(),
             recent_steer: None,
             cancel_confirmation: None,

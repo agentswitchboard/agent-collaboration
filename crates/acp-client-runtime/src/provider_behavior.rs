@@ -78,6 +78,13 @@ pub trait ProviderBehavior: Send + Sync {
         SteerWire::RouterExtension
     }
 
+    /// What one `session/update`, read while no turn runs, says about work the agent does
+    /// by itself. The default knows no such work: without a mark for its end, a turn opened
+    /// by a late message would stay open.
+    fn own_turn_signal(&self, _update: &serde_json::Value) -> Option<OwnTurnSignal> {
+        None
+    }
+
     /// How this agent can hear that an ask ended although nobody refused it. The
     /// default keeps ACP's plain `cancelled`, for a program nobody has measured.
     fn no_answer_carrier(&self, _ask: UnansweredAskKind) -> NoAnswerCarrier {
@@ -144,6 +151,15 @@ pub enum McpToolSchemaPatterns {
     /// compatible patterns over HTTP on request, and its stdio bridge rewrites them
     /// (docs/upstream-workarounds/uw-20-antigravity-re2-tool-schema-patterns.md).
     Re2,
+}
+
+/// What an agent's update says about a turn it runs by itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnTurnSignal {
+    /// A piece of an answer, or a tool call.
+    Works,
+    /// The agent's result of that work.
+    Ended,
 }
 
 /// How a steer reaches an agent's running turn.

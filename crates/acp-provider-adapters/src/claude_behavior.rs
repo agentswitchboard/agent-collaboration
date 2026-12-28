@@ -55,6 +55,23 @@ impl ProviderBehavior for ClaudeAcpBehavior {
         // Only the qualified stock integration establishes per-query settings scope.
         matches!(self.source, ClaudeSkillSource::Annotated)
     }
+    fn own_turn_signal(
+        &self,
+        update: &serde_json::Value,
+    ) -> Option<acp_client_runtime::OwnTurnSignal> {
+        use acp_client_runtime::OwnTurnSignal;
+        match update.get("sessionUpdate")?.as_str()? {
+            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" => {
+                Some(OwnTurnSignal::Works)
+            }
+            // claude-agent-acp names who caused a result: a background task, another agent.
+            "usage_update" => update
+                .pointer("/_meta/_claude~1origin")
+                .is_some_and(serde_json::Value::is_object)
+                .then_some(OwnTurnSignal::Ended),
+            _ => None,
+        }
+    }
     fn model_metadata_source(&self) -> acp_client_runtime::ModelMetadataSource {
         acp_client_runtime::ModelMetadataSource::SessionMetadata
     }

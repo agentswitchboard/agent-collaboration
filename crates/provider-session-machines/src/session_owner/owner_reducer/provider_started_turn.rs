@@ -61,6 +61,7 @@ impl OwnerTransition {
         }
         let input = OwnerInput { turn, ..input };
         self.next.ports.provider_started_turn = Some(input.clone());
+        self.own_turn_gives_way();
         self.effects.push(OwnerEffect::CallbackMembership(
             TurnMembership::ObservedEligible { run, turn },
         ));
@@ -215,6 +216,9 @@ impl OwnerTransition {
         turn: TurnId,
         outcome: TurnOutcome,
     ) -> OwnerResult {
+        if self.own_turn_ended(run, turn, outcome.clone()) {
+            return Ok(());
+        }
         let input = self
             .next
             .ports

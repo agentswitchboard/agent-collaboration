@@ -183,6 +183,9 @@ impl SessionRunLifecycleReports {
             SessionLifecycleFact::ObservedActivity { run, activity } if run == generation => {
                 Ok(OwnerEvent::ObservedActivity { run, activity })
             }
+            SessionLifecycleFact::OwnTurnObserved { run, turn } if run == generation => {
+                Ok(OwnerEvent::OwnTurnObserved { run, turn })
+            }
             SessionLifecycleFact::ObservedTurnEnded { run, turn, outcome } if run == generation => {
                 Ok(OwnerEvent::ObservedTurnEnded { run, turn, outcome })
             }

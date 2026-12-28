@@ -116,10 +116,10 @@ pub(crate) async fn read_body(
     let Some(row) = row else {
         return Ok(BodyBlobRead::NotFound);
     };
-    if stored_flag(row.get(0), "released")? {
+    if stored_flag(row.try_get(0)?, "released")? {
         return Ok(BodyBlobRead::Released);
     }
-    let body: Option<Vec<u8>> = row.get(2);
+    let body: Option<Vec<u8>> = row.try_get(2)?;
     let body = body.ok_or(SessionLogStoreError::InvalidRow(
         "unreleased body without bytes",
     ))?;
@@ -160,10 +160,10 @@ pub(crate) async fn full_text_words(
     let Some(row) = row else {
         return Ok(None);
     };
-    if !stored_flag(row.get(0), "is_text")? {
+    if !stored_flag(row.try_get(0)?, "is_text")? {
         return Ok(Some(body_ref.name.clone()));
     }
-    let body: Option<Vec<u8>> = row.get(1);
+    let body: Option<Vec<u8>> = row.try_get(1)?;
     Ok(body.map(|body| String::from_utf8_lossy(&body).into_owned()))
 }
 

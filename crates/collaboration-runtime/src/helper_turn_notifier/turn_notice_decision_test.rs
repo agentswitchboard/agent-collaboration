@@ -118,10 +118,6 @@ fn every_outcome_gets_its_exact_words_and_single_paragraph_format() {
             "ended its turn, for a reason the Router does not know: \"custom_provider_code\"",
         ),
         (
-            HelperTurnOutcome::ApprovalUnavailable,
-            "ended its turn: it needed an answer or an approval that nobody could give",
-        ),
-        (
             HelperTurnOutcome::RouterStopped,
             "was cut off because the Router stopped",
         ),

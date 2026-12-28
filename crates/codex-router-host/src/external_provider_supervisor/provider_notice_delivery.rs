@@ -256,11 +256,15 @@ fn taken_notice_outcome<Failure>(
         Ok(InputAcceptance::Steered { .. } | InputAcceptance::ProviderStarted) => {
             NoticeWriteOutcome::Written { taken_at }
         }
-        // Nothing was written, and a later notice can be: the agent wants a new prompt, or
-        // waits for the answer to one of its own asks.
+        // Nothing was written, and a later notice can be: the agent wants a new prompt, waits
+        // for the answer to one of its own asks, or the session log is behind.
         Ok(InputAcceptance::Unsent {
             reason:
-                Some(RevokeReason::ProviderSteerNeedsPrompt | RevokeReason::ProviderWaitsForAnswer),
+                Some(
+                    RevokeReason::ProviderSteerNeedsPrompt
+                    | RevokeReason::ProviderWaitsForAnswer
+                    | RevokeReason::RecordingBehind(_),
+                ),
         }) => NoticeWriteOutcome::SteerNotInjected,
         Ok(InputAcceptance::Unsent {
             reason: Some(RevokeReason::ProviderSteerRefused),
@@ -286,7 +290,6 @@ fn taken_notice_outcome<Failure>(
                         | RevokeReason::Cancelled
                         | RevokeReason::Closed
                         | RevokeReason::EnqueueExpired
-                        | RevokeReason::RecordingBehind(_)
                         | RevokeReason::ConnectionLost
                         | RevokeReason::TurnEnded
                         | RevokeReason::NamedSteerTurnChanged { .. }

@@ -12,7 +12,7 @@ use collaboration_runtime::scheduled_prompt_runner::{
 };
 use collaboration_runtime::{CompositeScheduledPromptRunner, ScheduledPromptTier};
 use futures_util::future::BoxFuture;
-use provider_session_machines::session_owner::SessionSnapshot;
+use provider_session_machines::session_owner::{RevokeReason, SessionSnapshot};
 use switchboard_coordination_ports::schedule_tools::{ScheduleRunOutcome, StartScheduleRun};
 use switchboard_message_system::schedule_run_port::{
     ScheduleRunExecutionPort, ScheduleRunFuture, ScheduleRunReporter,
@@ -206,6 +206,16 @@ impl ScheduledSessionBackend for ProviderBackend {
             {
                 Ok(InputAcceptance::Started) => ScheduledSubmission::Started,
                 Ok(InputAcceptance::ProviderStarted) => ScheduledSubmission::ProviderStarted,
+                Ok(InputAcceptance::Unsent {
+                    reason: Some(reason @ RevokeReason::RecordingBehind(_)),
+                }) => {
+                    // Central's answers have no word for this one.
+                    tracing::warn!(
+                        reason = %reason.display_detail(),
+                        "a scheduled prompt was not sent"
+                    );
+                    ScheduledSubmission::RecordingBehind
+                }
                 Ok(InputAcceptance::Unsent { .. }) => ScheduledSubmission::Unsent,
                 Ok(InputAcceptance::QueuePlanChanged) => ScheduledSubmission::QueuePlanChanged,
                 Ok(InputAcceptance::Queued) => ScheduledSubmission::Queued,

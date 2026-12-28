@@ -349,7 +349,7 @@ async fn frontend_eof_detaches_active_turn_and_reconnect_is_busy_until_native_id
 }
 
 #[tokio::test]
-async fn native_callback_after_prompt_command_eof_interrupts_active_turn() {
+async fn native_callback_after_prompt_command_eof_fails_alone_and_finishes_actor() {
     std::fs::create_dir_all(TEST_SCRATCH).unwrap();
     std::fs::set_permissions(TEST_SCRATCH, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
@@ -385,18 +385,19 @@ async fn native_callback_after_prompt_command_eof_interrupts_active_turn() {
         callback_rx.await.unwrap();
         wire.send(Message::Text(json!({"method":"item/agentMessage/delta","params":{"threadId":"thread-callback-eof","turnId":"turn-callback-eof","itemId":"message-eof","delta":"discarded after detach"}}).to_string().into())).await.unwrap();
         wire.send(Message::Text(json!({"id":902,"method":"item/unsupported/request","params":{"threadId":"thread-callback-eof","turnId":"turn-callback-eof"}}).to_string().into())).await.unwrap();
-        let interrupt = read_native_request(&mut wire).await;
-        assert_eq!(interrupt["method"], "turn/interrupt");
+        let reply = read_native_request(&mut wire).await;
         assert_eq!(
-            interrupt["params"],
-            json!({"threadId":"thread-callback-eof","turnId":"turn-callback-eof"})
+            reply,
+            json!({"id":902,"error":{"code":-32000,"message":"Unsupported Codex request"}})
         );
-        reply_native(
-            &mut wire,
-            &interrupt,
-            json!({"turn":{"id":"turn-callback-eof","status":"interrupted"}}),
-        )
-        .await;
+        wire.send(Message::Text(json!({"method":"turn/completed","params":{"threadId":"thread-callback-eof","turn":{"id":"turn-callback-eof","status":"completed"}}}).to_string().into())).await.unwrap();
+        let read = read_native_request(&mut wire).await;
+        assert_eq!(read["method"], "thread/read");
+        assert_eq!(
+            read["params"],
+            json!({"threadId":"thread-callback-eof","includeTurns":false})
+        );
+        reply_native(&mut wire,&read,json!({"thread":{"id":"thread-callback-eof","model":"fixture","reasoningEffort":"medium","createdAt":1,"updatedAt":1}})).await;
     });
 
     let connection = NativeProtocolConnection::from_websocket(

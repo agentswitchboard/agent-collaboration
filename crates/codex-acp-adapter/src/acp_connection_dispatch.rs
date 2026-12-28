@@ -227,6 +227,11 @@ pub(crate) async fn route_codex_sessions(
                         .and_then(|session|collaboration_protocol::SessionId::try_from(session.clone()).ok())
                         .map(|id|presence.reserve_load(id,inputs.retired.clone()));
                     let setup=SetupTaskInputs {
+                        drain: inputs.holder.codex_approvals().map(|approvals|crate::orphan_drain::DrainContext{
+                            approvals,
+                            tasks:inputs.holder.host_tasks(),
+                            retired:inputs.retired.clone(),
+                        }),
                         cancellation_barrier,
                         known_session,
                         backend_path: inputs.backend_path.clone(),

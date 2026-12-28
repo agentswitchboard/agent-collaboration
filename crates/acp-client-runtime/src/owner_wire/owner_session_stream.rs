@@ -1,8 +1,8 @@
 //! Decode SDK session updates into stamped owner facts.
 
 use crate::{
-    EventSinkClosed, ExternalProviderRuntimeError, HistoryReplayFuture, ProviderBehavior,
-    ProviderCapabilityReport, SessionEventSink,
+    EventSinkClosed, ExternalProviderRuntimeError, HistoryReplayFuture, OwnTurnSignal,
+    ProviderBehavior, ProviderCapabilityReport, SessionEventSink,
 };
 use crate::{
     acp_transport::TransportRun,
@@ -230,6 +230,8 @@ struct TurnResponse {
 #[derive(Default)]
 struct CapturedTurnResponses {
     projecting: Option<TurnId>,
+    /// The turn this reader reported because the agent works by itself.
+    own_turn: Option<TurnId>,
     turns: std::collections::BTreeMap<TurnId, TurnResponse>,
 }
 
@@ -472,6 +474,7 @@ impl OwnerOpenedSession {
                     let stop_reason = terminal.stop_reason();
                     let mut compact_unconfirmed = false;
                     let was_current = target.wire.current_turn(target.run) == Some(terminal.turn);
+                    captured.own_turn = None;
                     let turn_response = captured.turns.remove(&terminal.turn).unwrap_or_default();
                     if was_current {
                         #[cfg(any(test, feature = "test-observation"))]
@@ -551,6 +554,27 @@ impl OwnerOpenedSession {
             captured.projecting = Some(turn);
             projection.discard_turn_local_cursors();
         }
+        let signal = if turn.is_some() {
+            // The owner ended the agent's own turn when it started this one.
+            captured.own_turn = None;
+            None
+        } else {
+            own_turn_signal(&update, self.behavior.as_ref(), projection)
+        };
+        if signal == Some(OwnTurnSignal::Works) && captured.own_turn.is_none() {
+            let own_turn = TurnId(uuid::Uuid::now_v7());
+            captured.own_turn = Some(own_turn);
+            let observed = SessionLifecycleFact::OwnTurnObserved {
+                run: target.run.generation,
+                turn: own_turn,
+            };
+            if !target.report(observed).await {
+                return Ok(false);
+            }
+        }
+        let ended = captured
+            .own_turn
+            .take_if(|_| signal == Some(OwnTurnSignal::Ended));
         let mut current = turn.map(|turn| captured.turns.entry(turn).or_default());
         let text = project_update(
             update,
@@ -576,8 +600,46 @@ impl OwnerOpenedSession {
         {
             return Ok(false);
         }
+        if let Some(own_turn) = ended {
+            let _output_limited = projection.finish();
+            if !target.flush_facts(&self.buffer, turn).await {
+                return Ok(false);
+            }
+            let end_seen = SessionLifecycleFact::ObservedTurnEnded {
+                run: target.run.generation,
+                turn: own_turn,
+                outcome: session_event_model::TurnOutcome::Ended {
+                    stop_reason: session_event_model::StopReason::EndTurn,
+                    local_cause: None,
+                },
+            };
+            return Ok(target.report(end_seen).await);
+        }
         Ok(target.flush_facts(&self.buffer, turn).await)
     }
+}
+
+/// What `update`, read while no turn runs, says about work the agent does by itself. A tool
+/// call that this run already shows belongs to the turn that began it.
+fn own_turn_signal(
+    update: &SessionMessage,
+    behavior: &dyn ProviderBehavior,
+    projection: &ProviderItemProjection,
+) -> Option<OwnTurnSignal> {
+    let SessionMessage::SessionMessage(Dispatch::Notification(notification)) = update else {
+        return None;
+    };
+    if notification.method() != "session/update" {
+        return None;
+    }
+    let update = notification.params().get("update")?;
+    let known_tool = update
+        .get("toolCallId")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|tool| projection.has_tool_item(tool));
+    behavior
+        .own_turn_signal(update)
+        .filter(|signal| *signal != OwnTurnSignal::Works || !known_tool)
 }
 
 fn project_update(
