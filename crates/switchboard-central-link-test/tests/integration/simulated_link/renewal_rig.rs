@@ -170,12 +170,10 @@ impl RenewalRig {
     /// existing files inside Turmoil.
     pub(super) async fn prepare_stores(root: std::path::PathBuf, clock: Arc<ManualClock>) {
         let directory = root.join("renewal-mac");
-        if !directory.exists() {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&directory)
-                .unwrap();
-        }
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
         let machine_id = load_or_create_machine_id(&directory, clock.utc_now().timestamp_millis())
             .await
             .unwrap();
@@ -199,12 +197,11 @@ impl RenewalRig {
         config: SignInConfig,
     ) -> Self {
         let directory = central.root_path().join("renewal-mac");
-        if !directory.exists() {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&directory)
-                .unwrap();
-        }
+        assert!(
+            directory.is_dir(),
+            "renewal stores must be prepared before the simulation starts: {}",
+            directory.display()
+        );
         let machine_id = load_or_create_machine_id(&directory, clock.utc_now().timestamp_millis())
             .await
             .unwrap();
