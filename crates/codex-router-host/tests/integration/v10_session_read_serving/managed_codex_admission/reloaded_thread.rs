@@ -16,16 +16,12 @@ async fn newest_config(stack: &ManagedCodexStack, method: &str, session: &str) -
     newest.expect("the request reached Codex")["params"]["config"].clone()
 }
 
-/// The thread has our set once, the person's plain set off, and its servers call as itself.
-async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
-    let config = newest_config(stack, "thread/resume", FIRST_MANAGED_CHAT).await;
-    let servers = &config["mcp_servers"];
-    let names: std::collections::BTreeSet<_> = servers
+/// Our three servers, and the person's plain ones switched off.
+pub(super) fn assert_has_our_set_once(config: &Value) {
+    let servers = config["mcp_servers"]
         .as_object()
-        .expect("the thread's servers")
-        .keys()
-        .map(String::as_str)
-        .collect();
+        .expect("the thread's servers");
+    let names: std::collections::BTreeSet<_> = servers.keys().map(String::as_str).collect();
     assert_eq!(
         names,
         std::collections::BTreeSet::from([
@@ -39,6 +35,15 @@ async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
     );
     for tools in ["session", "coordination", "workspace"] {
         assert_eq!(servers[&format!("agent-router-{tools}")]["enabled"], false);
+    }
+}
+
+/// The thread has our set once, the person's plain set off, and its servers call as itself.
+async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
+    let config = newest_config(stack, "thread/resume", FIRST_MANAGED_CHAT).await;
+    assert_has_our_set_once(&config);
+    let servers = &config["mcp_servers"];
+    for tools in ["session", "coordination", "workspace"] {
         let (given, first) = (
             &servers[&format!("router-{tools}")],
             &first_day["mcp_servers"][&format!("router-{tools}")],
@@ -59,29 +64,50 @@ async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
         .await;
 }
 
+/// A chat that a person opened, which the Router lets create sessions, and its token.
+pub(super) async fn lead_with_token(
+    stack: &ManagedCodexStack,
+    runtime: &CollaborationRuntime,
+) -> (SessionRef, zeroize::Zeroizing<String>) {
+    stack.registration_hold.release.cancel();
+    let (lead, _) = admit_lead(stack, runtime).await;
+    let token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
+        .read(INTERACTIVE_LEAD)
+        .expect("interactive file")
+        .expect("interactive bearer");
+    (lead, token)
+}
+
 /// A session that the Lead had the Router create in Codex.
-struct Created {
-    lead: SessionRef,
-    lead_token: zeroize::Zeroizing<String>,
-    target: SessionRef,
+pub(super) struct Created {
+    pub(super) lead: SessionRef,
+    pub(super) lead_token: zeroize::Zeroizing<String>,
+    pub(super) target: SessionRef,
     /// What Codex was given with the new thread.
     first_day: Value,
 }
 
 impl Created {
-    async fn by_a_lead(stack: &ManagedCodexStack, runtime: &CollaborationRuntime) -> Self {
-        stack.registration_hold.release.cancel();
-        let (lead, _) = admit_lead(stack, runtime).await;
-        let lead_token = InteractiveSessionTokenFiles::new(stack.enrolled.root())
-            .read(INTERACTIVE_LEAD)
-            .expect("interactive file")
-            .expect("interactive bearer");
+    pub(super) async fn by_a_lead(
+        stack: &ManagedCodexStack,
+        runtime: &CollaborationRuntime,
+    ) -> Self {
+        let (lead, lead_token) = lead_with_token(stack, runtime).await;
+        Self::by(stack, lead, lead_token, CREATE_FIRST).await
+    }
+
+    pub(super) async fn by(
+        stack: &ManagedCodexStack,
+        lead: SessionRef,
+        lead_token: zeroize::Zeroizing<String>,
+        operation: &str,
+    ) -> Self {
         let access = CollaborationAccess::api_with_bearer_token(&stack.service, lead_token.clone());
         let created = ConversationClient::connect(&access, &lead.endpoint)
             .await
             .expect("Codex endpoint")
             .create(
-                create_input(&lead, &stack.workspace, CREATE_FIRST),
+                create_input(&lead, &stack.workspace, operation),
                 CALL_BUDGET,
             )
             .await
@@ -225,7 +251,7 @@ impl RunningBridge {
     }
 }
 
-async fn stop(stack: ManagedCodexStack, runtime: CollaborationRuntime) {
+pub(super) async fn stop(stack: ManagedCodexStack, runtime: CollaborationRuntime) {
     runtime.shutdown().await.expect("Host shutdown");
     stack.native.close().await;
     stack.central.close().await.expect("Central shutdown");

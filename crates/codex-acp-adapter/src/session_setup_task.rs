@@ -29,10 +29,12 @@ async fn thread_servers(
     session: Option<String>,
 ) -> Result<Option<crate::RouterThreadServers>, SessionSetupError> {
     match (access, session) {
-        (Some(access), Some(session)) => access
-            .thread_servers(&session)
-            .await
-            .map_err(|_| SessionSetupError::Unavailable),
+        (Some(access), Some(session)) => access.thread_servers(&session).await.map_err(|error| {
+            tracing::warn!(session, %error, "a session was not loaded: it cannot have its tools");
+            SessionSetupError::ToolServersUnavailable {
+                reason: error.to_string(),
+            }
+        }),
         _ => Ok(None),
     }
 }

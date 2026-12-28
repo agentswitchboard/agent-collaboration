@@ -534,7 +534,8 @@ impl CollaborationRuntime {
             &inputs.directory.join("codex-native.sock"),
             publication.admission_gate(),
         )?
-        .with_connection_budget(std::sync::Arc::clone(&permits));
+        .with_connection_budget(std::sync::Arc::clone(&permits))
+        .with_router_threads(std::sync::Arc::clone(&unmaterialized_threads));
         let stored = std::sync::Arc::new(codex_acp_adapter::NativeStoredSessions::new(
             inputs.codex_home.clone(),
             String::from(service_id.clone()),

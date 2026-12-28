@@ -1,12 +1,17 @@
 //! What a Codex thread of the Router is given each time Codex loads it, new or not.
 use acp_client_runtime::{McpHttpServer, McpStdioBridge};
 use codex_acp_adapter::RouterThreadServers;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 use switchboard_harness_baseline::RouterTools;
+
+/// Codex gives a server that is not ready one second in a new thread's first turn, and then runs
+/// the turn without its tools. It waits for a required one, and refuses the thread if it does
+/// not come.
+const REQUIRED: &str = "required";
 
 /// The Router's tools for its own threads on the shared Codex server.
 #[derive(Clone)]
@@ -22,16 +27,25 @@ impl CodexThreadTools {
     /// loaded again. It reads Codex's configuration now. `None` without the bridge.
     pub(crate) async fn servers_with(&self, token_file: &Path) -> Option<RouterThreadServers> {
         let bridge = self.bridge.as_ref()?;
+        let mut settings = thread_server_settings(&self.codex_home, |name| {
+            self.servers.iter().any(|server| server.name == name)
+        })
+        .await;
+        for server in &self.servers {
+            let ours = settings
+                .entry(server.name.clone())
+                .or_insert_with(|| json!({}));
+            if let Some(ours) = ours.as_object_mut() {
+                ours.insert(REQUIRED.to_owned(), json!(true));
+            }
+        }
         Some(RouterThreadServers {
             servers: self
                 .servers
                 .iter()
                 .map(|server| server.codex_stdio(bridge, token_file))
                 .collect(),
-            settings: thread_server_settings(&self.codex_home, |name| {
-                self.servers.iter().any(|server| server.name == name)
-            })
-            .await,
+            settings,
         })
     }
 }

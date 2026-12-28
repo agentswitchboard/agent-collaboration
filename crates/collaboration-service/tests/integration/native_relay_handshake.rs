@@ -19,10 +19,9 @@ async fn upgrades_both_transports_without_inserting_native_requests() {
     let retirement = CancellationToken::new();
     let relay_retirement = retirement.clone();
     let relay_path = path.clone();
-    let relay =
-        tokio::spawn(
-            async move { connect_native_relay(frontend, &relay_path, relay_retirement).await },
-        );
+    let relay = tokio::spawn(async move {
+        connect_native_relay(frontend, &relay_path, relay_retirement, None).await
+    });
     let backend_task = tokio::spawn(async move {
         let (stream, _) = backend
             .accept()

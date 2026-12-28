@@ -391,6 +391,29 @@ async fn a_schedule_whose_thread_cannot_have_its_tools_says_whether_waiting_help
     }
 }
 
+/// Codex refuses a thread whose required servers do not start. The session is still there, so
+/// "gone" would be false.
+#[tokio::test]
+async fn a_schedule_whose_threads_tools_do_not_start_is_blocked_and_not_gone() {
+    let mut fixture = Fixture::new();
+    Arc::get_mut(&mut fixture.runner).unwrap().holder = Arc::new(
+        UnmaterializedThreadHolder::with_managed_access(Arc::new(RouterThread::default())),
+    );
+    let task = fixture.spawn();
+    let mut server = fixture.server().await;
+    let read = server.read().await;
+    server.reply(&read, thread("notLoaded")).await;
+    let resume = server.request("thread/resume").await;
+
+    let words = "error resuming thread: required MCP servers failed to initialize: router-session: timed out";
+    server.reject(&resume, words).await;
+
+    let blocked = Outcome::StartFailed {
+        reason: SessionBlocked,
+    };
+    fixture.check(task, 0, &[blocked]).await;
+}
+
 #[tokio::test]
 async fn a_saved_closure_blocks_before_native_connect_and_again_before_turn_start() {
     use collaboration_protocol::ConversationOperationFailureKind as Kind;

@@ -1,7 +1,7 @@
 //! Attach held or persisted Codex sessions while preserving the original binding evidence.
 use super::{
     AcpSchemaCatalog, AcpSessionBinding, CodexGeneration, McpConfiguration, NativeOperation,
-    RouterSessionProfile, SessionSetupError, Value, json, map_native_failure, normalized_directory,
+    RouterSessionProfile, SessionSetupError, Value, json, map_thread_failure, normalized_directory,
 };
 
 impl AcpSessionBinding {
@@ -98,8 +98,8 @@ impl AcpSessionBinding {
                 NativeOperation::ResumeThread,
                 resume_parameters(session_id, profile.as_ref(), servers),
             )
-            .await
-            .map_err(map_native_failure)?;
+            .await;
+        let result = result.map_err(|error| map_thread_failure(error, &mut self.connection))?;
         let thread = result
             .get("thread")
             .ok_or(SessionSetupError::OutcomeUnknown)?;

@@ -143,6 +143,7 @@ fn setup_failure(stage: &str, error: SessionSetupError) -> Box<AdapterOperationF
         kind: match error {
             SessionSetupError::OutcomeUnknown
             | SessionSetupError::Unavailable
+            | SessionSetupError::ToolServersUnavailable { .. }
             | SessionSetupError::SchemaUnavailable => OperationFailureKind::Unavailable,
             SessionSetupError::InvalidParameters => OperationFailureKind::ProtocolViolation,
             _ => OperationFailureKind::Rejected,
@@ -152,6 +153,7 @@ fn setup_failure(stage: &str, error: SessionSetupError) -> Box<AdapterOperationF
             SessionSetupError::InvalidParameters
             | SessionSetupError::SchemaUnavailable
             | SessionSetupError::NativeRejected
+            | SessionSetupError::ToolServersUnavailable { .. }
             | SessionSetupError::HostLocationsUnavailable { .. } => OperationEffect::None,
             _ => OperationEffect::Unknown,
         },
