@@ -5,6 +5,7 @@ import { approvalCommandPrompt } from "./approvals.ts";
 import {
   type ApprovalOfferView,
   findAllowOnceAndDecline,
+  isRouterMcpToolOffer,
   matchesScopedRouterToolOffer,
   offerSearchText,
   readApprovalOffer,
@@ -265,6 +266,40 @@ void test("only an unavailable remote program skips all three remote checks", as
   }
 });
 
+void test("checkSessions closes the answering remote session on its own machine", async () => {
+  const closes: string[][] = [];
+  let mark: string | undefined;
+  const cli = stubCli((args) => {
+    if (args[1] === "create" && args.includes("--target-machine-id")) {
+      return { kind: "created", target: session };
+    }
+    if (args[0] === "approval") return { value: { items: [] } };
+    if (args[1] === "send") {
+      mark = args.at(-1)?.match(/other-mac-[0-9a-f]+/u)?.[0];
+      assert.ok(mark);
+      return {};
+    }
+    if (args[1] === "inbox" && mark) {
+      return { value: { messages: [{ sender: { value: session }, text: mark }] } };
+    }
+    if (args[1] === "close") {
+      closes.push([...args]);
+      return {};
+    }
+    throw new Error("local start unavailable");
+  });
+  const remote = (await checkSessions(cli, caller)).filter(
+    (row) => row.subject === "Cursor, remote",
+  );
+  assert.deepEqual(
+    remote.map(({ status }) => status),
+    ["passed", "passed", "passed"],
+  );
+  assert.deepEqual(closes, [
+    ["conversation", "close", "--target-machine-id", "there", "--target", session.sessionId],
+  ]);
+});
+
 const options = [
   { id: 1, effect: "allow", lasts: { kind: "session" } },
   { id: 0, effect: "allow", lasts: { kind: "thisRequest" } },
@@ -380,6 +415,50 @@ void test("Router approvals match the Codex thread even when Central lists a dif
   }
 });
 
+void test("Cursor titles identify Router tools only without a conflicting tool", async (context) => {
+  const mark = "parent-1234";
+  const offer = { title: "router-coordination: message_send", texts: [mark], options };
+  for (const candidate of [
+    { title: "third-party: message_send" },
+    { title: "router-workspace-extra: thread_post" },
+    { tool: "third-party/evil", title: "Run router-coordination/message_send" },
+  ]) {
+    assert.equal(isRouterMcpToolOffer({ ...offer, ...candidate }), false);
+  }
+  const finished = Promise.withResolvers<string>();
+  context.mock.method(runtimeClock, "delay", (): Promise<void> => {
+    finished.resolve("done");
+    return Promise.withResolvers<void>().promise;
+  });
+  const item = { requestId: "new", sessionId: "central-parent-1", state: { kind: "waiting" } };
+  let lists = 0;
+  const cli = stubCli((args) => {
+    if (args[1] === "list") return { value: { items: lists++ === 0 ? [] : [item] } };
+    if (args[1] === "read") return { value: { view: { offer } } };
+    assert.deepEqual(args, ["approval", "decide", "new", "--option", "0"]);
+    return {};
+  });
+  assert.deepEqual(await withRouterToolApprovals(cli, { marks: [mark] }, () => finished.promise), {
+    value: "done",
+    answeredCount: 1,
+    matchedSessionIds: ["central-parent-1"],
+  });
+});
+
+void test("helper approvals follow the parent session even in a shared folder", () => {
+  const scope = { marks: ["helper-1234"], sessionIds: ["parent-thread", "central-parent-1"] };
+  for (const folder of ["/work/project", "/work/project-other"]) {
+    const offer = {
+      title: "Run tool",
+      tool: "router-session/conversation_create",
+      texts: [folder],
+      options,
+    };
+    assert.equal(matchesScopedRouterToolOffer(offer, scope, "unrelated"), false);
+    assert.equal(matchesScopedRouterToolOffer(offer, scope, "central-parent-1"), true);
+  }
+});
+
 void test("the watcher skips old pages, answers once across polls and stops during a delay", async (context) => {
   const finished = Promise.withResolvers<string>();
   const delays: number[] = [];
@@ -421,9 +500,9 @@ void test("the watcher skips old pages, answers once across polls and stops duri
       };
     throw new Error("decision response lost");
   });
-  assert.equal(
+  assert.deepEqual(
     await withRouterToolApprovals(cli, { marks: [], sessionIds: ["mine"] }, () => finished.promise),
-    "done",
+    { value: "done", answeredCount: 0, matchedSessionIds: ["mine"] },
   );
   assert.deepEqual(delays, [2000, 2000]);
   assert.deepEqual(calls[1], ["approval", "list", "--cursor", "page2"]);
@@ -448,7 +527,7 @@ void test("a failed snapshot leaves approvals untouched and preserves the work e
     withRouterToolApprovals(cli, { marks: ["mark"] }, () =>
       Promise.reject(new Error("work failed")),
     ),
-    /work failed/u,
+    /work failed; approval watcher error: list failed/u,
   );
   assert.equal(calls, 1);
 });

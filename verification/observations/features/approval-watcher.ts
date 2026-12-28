@@ -96,15 +96,15 @@ export function findAllowOnceAndDecline(
   return { allowOnce: allow.id, decline: decline.id };
 }
 
+const ROUTER_SERVER = "(?:agent-)?router-(?:session|coordination|workspace)(?:_[0-9a-f]{8})?";
+const ROUTER_TOOL_RE = new RegExp(`^${ROUTER_SERVER}/\\S+$`, "u");
+const ROUTER_TITLE_RE = new RegExp(`^(?:Run ${ROUTER_SERVER}/|${ROUTER_SERVER}:\\s+)\\S`, "u");
+
 export function isRouterMcpToolOffer(offer: ApprovalOfferView): boolean {
-  return (
-    /^(?:agent-)?router-(?:session|coordination|workspace)(?:_[0-9a-f]{8})?\//u.test(
-      offer.tool ?? "",
-    ) ||
-    /^Run (?:agent-)?router-(?:session|coordination|workspace)(?:_[0-9a-f]{8})?\//u.test(
-      offer.title,
-    )
-  );
+  if (offer.tool != null && offer.tool !== "") {
+    return ROUTER_TOOL_RE.test(offer.tool);
+  }
+  return ROUTER_TITLE_RE.test(offer.title);
 }
 
 export function matchesScopedRouterToolOffer(
@@ -120,50 +120,83 @@ export function matchesScopedRouterToolOffer(
   return scope.marks.some((mark) => mark !== "" && text.includes(mark));
 }
 
+export interface RouterToolApprovalOutcome<T> {
+  readonly value: T;
+  readonly answeredCount: number;
+  readonly matchedSessionIds: readonly string[];
+}
+
+export function withApprovalNote(observed: string, answeredCount: number): string {
+  if (answeredCount === 0) return observed;
+  const noun = answeredCount === 1 ? "approval" : "approvals";
+  return `${observed} (${answeredCount} Router tool ${noun} answered)`;
+}
+
 export async function withRouterToolApprovals<T>(
   cli: RouterCli,
   scope: RouterToolApprovalScope,
   work: () => Promise<T>,
-): Promise<T> {
+): Promise<RouterToolApprovalOutcome<T>> {
+  const matchedSessionIds = new Set<string>();
+  let answeredCount = 0;
+  let lastError: string | undefined;
+  function recordError(error: unknown): void {
+    lastError = error instanceof Error ? error.message : String(error);
+  }
   const ignored = new Set<string>();
   try {
     for await (const { requestId } of waitingRequests(cli)) ignored.add(requestId);
-  } catch {
+  } catch (error) {
     // Without a complete snapshot we cannot distinguish old requests from new ones.
-    return work();
+    recordError(error);
   }
   const answered = new Set<string>();
   const stop = Promise.withResolvers<void>();
-  let stopped = false;
+  let stopped = lastError !== undefined;
 
   async function poll(): Promise<void> {
     for await (const { requestId, sessionId } of waitingRequests(cli)) {
       if (stopped) return;
       if (ignored.has(requestId) || answered.has(requestId)) continue;
-      const offer = await readApprovalOffer(cli, requestId).catch(() => undefined);
+      const offer = await readApprovalOffer(cli, requestId).catch((error: unknown) => {
+        recordError(error);
+        return undefined;
+      });
       if (stopped) return;
       if (offer === undefined || !matchesScopedRouterToolOffer(offer, scope, sessionId)) continue;
       const choice = findAllowOnceAndDecline(offer.options);
       if (choice === undefined) continue;
       answered.add(requestId);
-      await cli
-        .call(["approval", "decide", requestId, "--option", String(choice.allowOnce)])
-        .catch(() => undefined);
+      if (sessionId !== "") matchedSessionIds.add(sessionId);
+      try {
+        await cli.call(["approval", "decide", requestId, "--option", String(choice.allowOnce)]);
+        answeredCount++;
+      } catch (error) {
+        recordError(error);
+      }
     }
   }
 
   async function watch(): Promise<void> {
     while (!stopped) {
-      await poll().catch(() => undefined);
+      await poll().catch(recordError);
       if (!stopped) await Promise.race([runtimeClock.delay(scope.pollMs ?? 2_000), stop.promise]);
     }
   }
   const watcher = watch();
   try {
-    return await work();
-  } finally {
-    stopped = true;
-    stop.resolve();
-    await watcher;
+    let value: T;
+    try {
+      value = await work();
+    } finally {
+      stopped = true;
+      stop.resolve();
+      await watcher;
+    }
+    return { value, answeredCount, matchedSessionIds: [...matchedSessionIds] };
+  } catch (error) {
+    if (lastError === undefined) throw error;
+    const workMsg = error instanceof Error ? error.message : String(error);
+    throw new Error(`${workMsg}; approval watcher error: ${lastError}`, { cause: error });
   }
 }

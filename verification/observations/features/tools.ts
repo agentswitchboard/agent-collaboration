@@ -1,4 +1,4 @@
-import { withRouterToolApprovals } from "./approval-watcher.ts";
+import { withApprovalNote, withRouterToolApprovals } from "./approval-watcher.ts";
 import { CheckList, type CheckRow } from "./report.ts";
 import type { Caller, RouterCli } from "./router-cli.ts";
 import {
@@ -46,7 +46,10 @@ async function checkPost(
     list.notRun(["its board post can be read"], "no thread");
   } else {
     await list.run("its board post can be read", async () => {
-      const { answer } = await withRouterToolApprovals(
+      const {
+        value: { answer },
+        answeredCount,
+      } = await withRouterToolApprovals(
         cli,
         { marks: [post, threadId], sessionIds: [session.sessionId] },
         () =>
@@ -57,7 +60,7 @@ async function checkPost(
           ),
       );
       await orSay(answer, postArrives(cli, threadId, post));
-      return { value: true, observed: `${post} is in the thread` };
+      return { value: true, observed: withApprovalNote(`${post} is in the thread`, answeredCount) };
     });
   }
 }
@@ -71,10 +74,10 @@ async function checkProgram(
   const list = new CheckList("tools", program.name);
   const message = newMark("tools-message");
   const turn = await list.run("a new session starts and answers", async () => {
-    const value = await withRouterToolApprovals(cli, { marks: [message] }, () =>
+    const { value, answeredCount } = await withRouterToolApprovals(cli, { marks: [message] }, () =>
       startAndAsk(cli, program, program.auto, "workspace-write", requestToMessage(caller, message)),
     );
-    return { value, observed: value.answer };
+    return { value, observed: withApprovalNote(value.answer, answeredCount) };
   });
   if (turn === undefined) {
     list.notRun(
