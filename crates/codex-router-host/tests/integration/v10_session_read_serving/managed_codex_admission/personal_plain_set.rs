@@ -4,7 +4,7 @@ use super::*;
 use serde_json::Value;
 
 const PERSONS_OWN: &str = "[mcp_servers.agent-router-session]\ncommand = \"my-own\"\n";
-const PLAIN: &str = r#"[mcp_servers.agent-router-session]
+pub(super) const PLAIN: &str = r#"[mcp_servers.agent-router-session]
 url = "http://127.0.0.1:19742/mcp/session"
 disabled_tools = ["conversation_close"]
 default_tools_approval_mode = "approve"

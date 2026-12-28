@@ -1,7 +1,8 @@
 //! Connect the registration owner to native ACP launch and the Host's token registry.
-use acp_client_runtime::{McpHttpServer, McpStdioBridge};
+use crate::codex_thread_loading::CodexThreadTools;
 use codex_acp_adapter::{
-    CodexSessionAccess, ManagedCodexLaunch, PendingCodexBinding, UnmaterializedBindingStore,
+    CodexSessionAccess, ManagedCodexLaunch, PendingCodexBinding, RouterThreadServers,
+    UnmaterializedBindingStore,
 };
 use collaboration_contracts::{
     CodexConversationCreate, CodexConversationCreateError, CodexConversationCreateFuture,
@@ -51,8 +52,9 @@ impl ManagedCodexBearerPort for CodexBearers {
             && self.0.has_managed_token_file(target)
     }
 
-    fn ensure_bound_if_missing(&self, target: &SessionRef) -> io::Result<()> {
-        self.0.ensure_managed_token_file(target)
+    fn ensure_bound_if_missing(&self, target: &SessionRef) -> io::Result<Option<PathBuf>> {
+        self.0.ensure_managed_token_file(target)?;
+        self.0.router_session_token_file(target)
     }
 
     fn revoke_session(&self, target: &SessionRef) {
@@ -63,6 +65,16 @@ impl ManagedCodexBearerPort for CodexBearers {
 pub(super) struct CodexAccess {
     pub endpoint: EndpointRef,
     pub lifecycle: Arc<ManagedCodexSessionLifecycle<CodexBearers>>,
+    pub tools: CodexThreadTools,
+}
+
+impl CodexAccess {
+    fn target(&self, session_id: &str) -> io::Result<SessionRef> {
+        Ok(SessionRef {
+            endpoint: self.endpoint.clone(),
+            session_id: session_id.to_owned().try_into().map_err(io::Error::other)?,
+        })
+    }
 }
 
 impl CodexSessionAccess for CodexAccess {
@@ -99,10 +111,7 @@ impl CodexSessionAccess for CodexAccess {
         session_id: &'a str,
     ) -> futures_util::future::BoxFuture<'a, io::Result<()>> {
         Box::pin(async move {
-            let target = SessionRef {
-                endpoint: self.endpoint.clone(),
-                session_id: session_id.to_owned().try_into().map_err(io::Error::other)?,
-            };
+            let target = self.target(session_id)?;
             self.lifecycle
                 .require_open_session(&target)
                 .await
@@ -110,7 +119,35 @@ impl CodexSessionAccess for CodexAccess {
             self.lifecycle
                 .ensure_bearer_if_registered(&target)
                 .await
-                .map_err(|failure| io::Error::other(failure.message()))
+                .map(|_| ())
+                .map_err(io::Error::other)
+        })
+    }
+
+    fn thread_servers<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<Option<RouterThreadServers>>> {
+        Box::pin(async move {
+            let token_file = self
+                .lifecycle
+                .ensure_bearer_if_registered(&self.target(session_id)?)
+                .await
+                .map_err(io::Error::other)?;
+            let Some(token_file) = token_file else {
+                return Ok(None);
+            };
+            self.tools
+                .servers_with(&token_file)
+                .await
+                .map(Some)
+                .ok_or_else(|| {
+                    // No later try of this Host can succeed.
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Router stdio bridge unavailable",
+                    )
+                })
         })
     }
 }
@@ -151,10 +188,7 @@ pub(super) struct CodexCreateAdapter {
     pub gate: NativeGenerationGate,
     pub recorder: Arc<dyn codex_acp_adapter::ConversationOperationRecorder>,
     pub scopes: Arc<dyn codex_acp_adapter::ScratchScopeRegister>,
-    pub servers: Vec<McpHttpServer>,
-    /// Where the shared Codex server has its configuration.
-    pub codex_home: PathBuf,
-    pub bridge: Option<McpStdioBridge>,
+    pub tools: CodexThreadTools,
     pub clock: Arc<dyn router_clock::RuntimeClock>,
 }
 
@@ -166,9 +200,7 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
                 .map(|(caller, workspace)| (caller.session().clone(), workspace));
             let launch = NativeLaunch {
                 params: create.session_new,
-                servers: self.servers.clone(),
-                codex_home: self.codex_home.clone(),
-                bridge: self.bridge.clone(),
+                tools: self.tools.clone(),
                 gate: self.gate.clone(),
                 recorder: self.recorder.clone(),
                 scopes: self.scopes.clone(),
@@ -202,9 +234,7 @@ impl CodexConversationCreatePort for CodexCreateAdapter {
 
 struct NativeLaunch {
     params: serde_json::Value,
-    servers: Vec<McpHttpServer>,
-    codex_home: PathBuf,
-    bridge: Option<McpStdioBridge>,
+    tools: CodexThreadTools,
     gate: NativeGenerationGate,
     operation: OperationId,
     endpoint: EndpointRef,
@@ -243,7 +273,9 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         &mut self,
         token_file: PathBuf,
     ) -> Result<(SessionRef, Self::Binding), Box<AdapterOperationFailure>> {
-        let bridge = self.bridge.as_ref().ok_or_else(unavailable)?;
+        if self.tools.bridge.is_none() {
+            return Err(unavailable());
+        }
         let admission = self.gate.acquire().map_err(|_| unavailable())?;
         let schemas = admission
             .schemas()
@@ -252,17 +284,13 @@ impl ManagedCodexLaunchPort for NativeLaunch {
         collaboration_client::prepare_codex_session_new(&self.params)
             .await
             .map_err(|error| Box::new(error.into_parts().0))?;
-        *self.params.get_mut("mcpServers").ok_or_else(unavailable)? = serde_json::Value::Array(
-            self.servers
-                .iter()
-                .map(|server| server.codex_stdio(bridge, &token_file))
-                .collect(),
-        );
-        let server_settings =
-            crate::codex_thread_loading::thread_server_settings(&self.codex_home, |name| {
-                self.servers.iter().any(|server| server.name == name)
-            })
-            .await;
+        let RouterThreadServers { servers, settings } = self
+            .tools
+            .servers_with(&token_file)
+            .await
+            .ok_or_else(unavailable)?;
+        *self.params.get_mut("mcpServers").ok_or_else(unavailable)? =
+            serde_json::Value::Array(servers);
         let native = self.native.insert(ManagedCodexLaunch {
             backend_path: admission.backend_path().to_owned(),
             generation: admission.generation().clone(),
@@ -273,7 +301,7 @@ impl ManagedCodexLaunchPort for NativeLaunch {
             scratch_scopes: self.scopes.clone(),
             operation: self.operation.clone(),
             endpoint: self.endpoint.clone(),
-            server_settings,
+            server_settings: settings,
         });
         native.launch(self.params.take()).await
     }

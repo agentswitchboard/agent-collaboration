@@ -42,6 +42,8 @@ pub enum SessionSetupError {
     NativeRejected,
     #[error("session connection unavailable")]
     Unavailable,
+    #[error("the session was not opened, because the Router cannot give it its tools: {reason}")]
+    ToolServersUnavailable { reason: String },
     #[error("session schema unavailable")]
     SchemaUnavailable,
     #[error("Router host location {location} is unavailable for session grants")]
@@ -362,8 +364,8 @@ impl AcpSessionBinding {
         }
         let result = connection
             .request_validated(&inputs.schemas, operation, native)
-            .await
-            .map_err(map_native_failure)?;
+            .await;
+        let result = result.map_err(|error| map_thread_failure(error, &mut connection))?;
         if result.get("model").and_then(Value::as_str) != Some(model.as_str()) {
             return Err(SessionSetupError::ModelMismatch {
                 requested: model.clone(),
@@ -545,12 +547,13 @@ impl AcpSessionBinding {
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
-        Self::load_existing_guarded(catalog, inputs, None).await
+        Self::load_existing_guarded(catalog, inputs, None, None).await
     }
     pub(crate) async fn load_existing_guarded(
         catalog: &mut AcpSchemaCatalog,
         inputs: SessionSetupInputs,
         barrier: Option<&crate::CancellationBarrier>,
+        tool_servers: Option<&crate::RouterThreadServers>,
     ) -> Result<(Self, Vec<Value>), SessionSetupError> {
         if !catalog
             .validate("LoadSessionRequest", &inputs.params)
@@ -603,7 +606,7 @@ impl AcpSessionBinding {
             requested_mode: None,
         };
         let response = session
-            .resume_with_receipt(catalog, &inputs.generation, &inputs.params)
+            .resume_with_receipt(catalog, &inputs.generation, &inputs.params, tool_servers)
             .await?;
         match session_load_adoption::native_thread_activity(&response) {
             session_load_adoption::NativeThreadActivity::Idle => {}
@@ -739,6 +742,28 @@ async fn normalized_directory(value: &str) -> Result<PathBuf, SessionSetupError>
     .await
     .map_err(|_| SessionSetupError::Unavailable)?
 }
+/// What went wrong with a request that opens a thread. Codex refuses one whose required tool
+/// servers do not come, and then nothing of it is left.
+fn map_thread_failure(
+    error: NativeConnectionError,
+    connection: &mut NativeProtocolConnection,
+) -> SessionSetupError {
+    let rejection = connection.take_last_rejection();
+    match rejection
+        .as_ref()
+        .and_then(codex_native_integration::required_tool_server_failure)
+    {
+        Some(reason) => {
+            tracing::warn!(
+                reason,
+                "Codex did not open a thread: it cannot have its tools"
+            );
+            SessionSetupError::ToolServersUnavailable { reason }
+        }
+        None => map_native_failure(error),
+    }
+}
+
 fn map_native_failure(error: NativeConnectionError) -> SessionSetupError {
     match error {
         NativeConnectionError::Unavailable => SessionSetupError::Unavailable,

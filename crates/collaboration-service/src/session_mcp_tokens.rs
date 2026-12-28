@@ -540,6 +540,27 @@ impl SessionMcpTokenRegistry {
         Ok(())
     }
 
+    /// The file with the credential of a session that the Router launched. `None` for a chat that
+    /// its owner opened and for a session without a credential.
+    pub fn router_session_token_file(&self, session: &SessionRef) -> io::Result<Option<PathBuf>> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match state
+            .bound_by_session
+            .get(session)
+            .and_then(|digest| state.by_digest.get(digest))
+        {
+            Some(TokenEntry::Bound {
+                managed_token_file,
+                holder: TokenHolder::RouterLaunched,
+                ..
+            }) => managed_token_file
+                .clone()
+                .map(Some)
+                .ok_or_else(|| io::Error::other("managed bearer file unavailable")),
+            _ => Ok(None),
+        }
+    }
+
     #[must_use]
     pub fn has_managed_token_file(&self, session: &SessionRef) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
