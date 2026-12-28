@@ -71,7 +71,29 @@ fn evict_delivered_answers_first() {
     assert_eq!(prompts.settled.len(), 256);
     assert!(prompts.entries.contains_key(&request(1).operation_id));
     assert!(!prompts.entries.contains_key(&request(2).operation_id));
+    assert!(!prompts.was_evicted(&request(1).operation_id));
+    assert!(prompts.was_evicted(&request(2).operation_id));
     assert!(prompts.entries.contains_key(&request(257).operation_id));
+}
+
+#[test]
+fn eviction_memory_survives_disconnect_and_forgets_the_oldest_id_at_capacity() {
+    let mut prompts = TargetPrompts::default();
+    for index in 1..=256 + 4096 + 1 {
+        let call = request(index);
+        prompts.start(&call, true);
+        prompts
+            .settle(&call.operation_id, RetainedAnswer::Unknown)
+            .unwrap();
+        prompts.delivered(&call.operation_id);
+    }
+    prompts.disconnect();
+    assert_eq!(prompts.eviction_order.len(), 4096);
+    assert_eq!(prompts.evicted.len(), 4096);
+    assert!(!prompts.was_evicted(&request(1).operation_id));
+    assert!(prompts.was_evicted(&request(2).operation_id));
+    assert!(prompts.was_evicted(&request(4097).operation_id));
+    assert!(!prompts.was_evicted(&request(4098).operation_id));
 }
 
 #[test]

@@ -377,23 +377,23 @@ impl RemoteTurn<'_> {
                         target_session_id: target.session_id.clone(),
                         offset,
                     };
-                    match response(
-                        self.registration
-                            .calls
-                            .call_on::<ReadRemotePromptPartRpc>(
-                                link,
-                                link.enrollment().organization_id.clone(),
-                                request,
-                                self.call_deadline(),
-                            )
-                            .await,
-                    )? {
-                        ReadPromptPartReply::Part {
+                    let reply = self
+                        .registration
+                        .calls
+                        .call_on::<ReadRemotePromptPartRpc>(
+                            link,
+                            link.enrollment().organization_id.clone(),
+                            request,
+                            self.call_deadline(),
+                        )
+                        .await;
+                    match reply {
+                        Call::Answered(ReadPromptPartReply::Part {
                             chunk,
                             offset: received,
                             total_bytes: total,
                             next_offset: next,
-                        } => {
+                        }) => {
                             if total != total_bytes
                                 || received != offset
                                 || chunk.as_str().is_empty()
@@ -403,12 +403,26 @@ impl RemoteTurn<'_> {
                             text.push_str(chunk.as_str());
                             next_offset = next;
                         }
-                        ReadPromptPartReply::OutputUnavailable { reason } => {
+                        Call::Answered(ReadPromptPartReply::OutputUnavailable { reason }) => {
                             return Err(output_error(reason));
                         }
-                        ReadPromptPartReply::Refused { reason } => {
+                        // The turn already finished. Keep its ID so a repeat can
+                        // retrieve the answer without starting a new turn.
+                        Call::Answered(ReadPromptPartReply::Refused {
+                            reason: Refusal::MachineOffline {} | Refusal::Unavailable {},
+                        })
+                        | Call::NotReached(_)
+                        | Call::RefusedByLink(_)
+                        | Call::AnswerLost(_) => {
+                            return Ok(RemotePromptResult::RemotePending {
+                                target,
+                                operation_id,
+                            });
+                        }
+                        Call::Answered(ReadPromptPartReply::Refused { reason }) => {
                             return Err(Error::PromptRefused { reason });
                         }
+                        Call::RefusedByCentral(_) => return Err(Error::AuthenticationRequired),
                     }
                 }
                 if text.len() != total_bytes as usize {

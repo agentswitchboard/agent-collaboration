@@ -114,6 +114,7 @@ impl ProviderSessionRegistration {
             limit: Default::default(),
         };
         let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
+        let mut incomplete = false;
         loop {
             let CentralWorkOutcome::Answered(page) = self
                 .calls
@@ -142,6 +143,7 @@ impl ProviderSessionRegistration {
                         .apply_interactive_ending(link, walk, &target, session)
                         .await
                     {
+                        incomplete = true;
                         tracing::warn!(%error, "skipped an interactive ending that could not be mirrored");
                         continue;
                     }
@@ -153,10 +155,12 @@ impl ProviderSessionRegistration {
                     continue;
                 };
                 if session.agent_session_id.as_str() != String::from(target.session_id.clone()) {
+                    incomplete = true;
                     tracing::warn!(id = %session.central_session_id, "skipped ending for a mismatched agent session");
                     continue;
                 }
                 let Ok(settlement) = crate::calls::stored_settlement(session.settlement) else {
+                    incomplete = true;
                     tracing::warn!(id = %session.central_session_id, "skipped invalid session settlement");
                     continue;
                 };
@@ -179,6 +183,7 @@ impl ProviderSessionRegistration {
                     .await;
                 drop(lease);
                 if !matches!(settled, Ok(true)) {
+                    incomplete = true;
                     tracing::warn!(id = %session.central_session_id, "skipped a provider ending that could not be mirrored");
                     continue;
                 }
@@ -189,18 +194,23 @@ impl ProviderSessionRegistration {
                 return Err(Failure::Unavailable);
             }
             let Some(next) = page.next else {
-                if let Some(pending) = pending {
-                    self.confirm_session_controls(link, pending, close_local, close, reopen)
-                        .await?;
-                }
-                return Ok(());
+                break;
             };
             if pending.is_none() && candidates.is_empty() {
-                return Ok(());
+                break;
             }
             request.since = next.since;
             request.after = Some(next.after);
         }
+        // Finish healthy siblings before reporting that Central still owes a sync.
+        if let Some(pending) = pending {
+            self.confirm_session_controls(link, pending, close_local, close, reopen)
+                .await?;
+        }
+        if incomplete {
+            return Err(Failure::Unavailable);
+        }
+        Ok(())
     }
 }
 

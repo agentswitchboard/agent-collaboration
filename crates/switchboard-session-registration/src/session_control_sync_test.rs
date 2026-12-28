@@ -241,11 +241,9 @@ pub(crate) fn confirmation(call: &CentralCall, unreadable_parent: bool) -> Centr
     })
 }
 
-#[tokio::test]
-async fn full_sync_keeps_unreadable_ending_closed_and_reopens_confirmed_sibling() {
+async fn closed_parent_and_sibling(fixture: &RegistrationFixture) -> ProviderSessionRegistration {
     use switchboard_credentials_store::StoredCredentialState;
-    let fixture = RegistrationFixture::new().await;
-    let registrar = closed_parent(&fixture).await;
+    let registrar = closed_parent(fixture).await;
     fixture
         .save_fixture_credential(
             &registrar,
@@ -269,6 +267,13 @@ async fn full_sync_keeps_unreadable_ending_closed_and_reopens_confirmed_sibling(
             .await
             .unwrap()
     );
+    registrar
+}
+
+#[tokio::test]
+async fn full_sync_keeps_unreadable_ending_closed_and_reopens_confirmed_sibling() {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = closed_parent_and_sibling(&fixture).await;
     let sibling = crate::registration_fixture::session_ref("sibling");
     let reopened = Cell::new(false);
     let confirmations = Cell::new(0);
@@ -361,6 +366,79 @@ async fn single_control_requires_an_authoritative_matching_row_before_reopening(
 }
 
 #[tokio::test]
+async fn skipped_ending_still_walks_the_next_page_and_confirms_remaining_reopens() {
+    let fixture = RegistrationFixture::new().await;
+    let registrar = closed_parent_and_sibling(&fixture).await;
+    let sibling = crate::registration_fixture::session_ref("sibling");
+    let pages = Cell::new(0);
+    let reopened = Cell::new(false);
+    let result = fixture
+        .drive(
+            registrar.sync_session_controls(
+                &fixture.link(),
+                &|_| async { panic!("unexpected retirement") },
+                &|_| async { panic!("unexpected close") },
+                &|target| {
+                    assert_eq!(target, sibling);
+                    assert!(!reopened.replace(true));
+                    ready(())
+                },
+            ),
+            |call| match call {
+                CentralCall::ListClosedMachineSessions(_) => empty_closed(call),
+                CentralCall::EndedSessionsSince(request) => {
+                    pages.set(pages.get() + 1);
+                    let mut page = EndedSessionsPage {
+                        sessions: vec![],
+                        next: None,
+                    };
+                    if let Some(after) = &request.body.after {
+                        assert_eq!(after.as_str(), PARENT_ID);
+                        assert_eq!(request.body.since.as_str(), WHEN);
+                    } else {
+                        page.sessions.push(EndedSession {
+                            central_session_id: PARENT_ID.parse().unwrap(),
+                            agent_session_id: "wrong".parse().unwrap(),
+                            settlement: SessionSettlement::Ended {
+                                cause: EndedSessionCause::Revoked {},
+                                time: WHEN.to_owned().try_into().unwrap(),
+                            },
+                        });
+                        page.next = Some(EndedSessionsCursor {
+                            since: WHEN.to_owned().try_into().unwrap(),
+                            after: PARENT_ID.parse().unwrap(),
+                        });
+                    }
+                    CentralCallReply::EndedSessionsSince(Envelope {
+                        target: request.target.clone(),
+                        body: page,
+                    })
+                }
+                CentralCall::ReadMachineSessionControlState(request) => {
+                    assert_eq!(pages.get(), 2);
+                    let [id] = request.body.central_session_ids() else {
+                        panic!("only the healthy sibling needs confirmation")
+                    };
+                    assert_eq!(id.as_str(), CHILD_ID);
+                    confirmation(call, false)
+                }
+                _ => panic!("unexpected recovery call"),
+            },
+        )
+        .await;
+    assert_eq!(result, Err(Failure::Unavailable));
+    assert!(reopened.get());
+    assert_eq!(
+        registrar.require_open_session(&parent()).await,
+        Err(Failure::SessionClosed)
+    );
+    assert_eq!(
+        registrar.session_desired_state(&sibling).await,
+        Ok(Some(SessionDesiredState::Open))
+    );
+}
+
+#[tokio::test]
 async fn mismatched_ending_keeps_its_target_closed_and_does_not_hide_a_valid_sibling() {
     use crate::registration_fixture::{parent_creator, session_ref};
     use switchboard_session_store_contracts::{ProviderSessionBinding, StoredSessionKind};
@@ -425,7 +503,7 @@ async fn mismatched_ending_keeps_its_target_closed_and_does_not_hide_a_valid_sib
             },
         )
         .await;
-    assert_eq!(result, Ok(()));
+    assert_eq!(result, Err(Failure::Unavailable));
     assert!(retired.get());
     assert_eq!(
         registrar.require_open_session(&parent()).await,

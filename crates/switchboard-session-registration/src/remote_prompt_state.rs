@@ -9,13 +9,14 @@ use collaboration_protocol::{MAX_CONTROL_FRAME_BYTES, MessageText};
 use router_clock::ClockInstant;
 use sha2::{Digest, Sha512};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 use tokio::sync::watch;
 use workspace_ids::{CentralSessionId, SessionId, SessionOperationId, SessionRef};
 
 const MAX_RETAINED_SETTLEMENTS: usize = 256;
+const MAX_REMEMBERED_EVICTIONS: usize = 4096;
 const STAGE_ABANDON_TTL: Duration = Duration::from_secs(300);
 
 pub(super) fn digest(text: &str) -> String {
@@ -129,9 +130,16 @@ pub(super) struct TargetPrompts {
     link: Option<switchboard_message_system::RegisteredWorkLink>,
     entries: HashMap<SessionOperationId, TargetPromptState>,
     settled: VecDeque<SessionOperationId>,
+    // Only IDs survive eviction. Reconnecting keeps this history, restarting clears it.
+    evicted: HashSet<SessionOperationId>,
+    eviction_order: VecDeque<SessionOperationId>,
 }
 
 impl TargetPrompts {
+    pub(super) fn was_evicted(&self, id: &SessionOperationId) -> bool {
+        self.evicted.contains(id)
+    }
+
     pub(super) fn check_link(&mut self, link: &switchboard_message_system::RegisteredWorkLink) {
         if self.link.as_ref() != Some(link) {
             self.disconnect();
@@ -327,6 +335,14 @@ impl TargetPrompts {
                 .unwrap_or(0);
             if let Some(old) = self.settled.remove(position) {
                 self.entries.remove(&old);
+                if self.evicted.insert(old.clone()) {
+                    self.eviction_order.push_back(old);
+                    if self.eviction_order.len() > MAX_REMEMBERED_EVICTIONS
+                        && let Some(expired) = self.eviction_order.pop_front()
+                    {
+                        self.evicted.remove(&expired);
+                    }
+                }
             }
         }
         Some(first)

@@ -63,7 +63,11 @@ impl RemoteSessionRuntime {
                 && record.effect == Effect::Applied
             {
                 RemotePromptOutcome::OutputUnavailable {
-                    reason: RemoteOutputUnavailable::HostRestarted,
+                    reason: if prompts.was_evicted(&request.operation_id) {
+                        RemoteOutputUnavailable::NotRetained
+                    } else {
+                        RemoteOutputUnavailable::HostRestarted
+                    },
                 }
             } else {
                 RemotePromptOutcome::OutcomeUnknown {}

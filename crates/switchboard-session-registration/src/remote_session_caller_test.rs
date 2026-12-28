@@ -391,3 +391,141 @@ async fn a_push_can_settle_while_the_same_id_retry_has_no_answer() {
         matches!(result,Poll::Ready(Ok(RemotePromptResult::RemoteSteered{operation_id,..})) if operation_id==id)
     );
 }
+
+fn completed_first_part(call: &CentralCall) -> CentralCallReply {
+    let CentralCall::PromptRemoteSession(request) = call else {
+        panic!("expected a prompt submission")
+    };
+    let offset = u32::try_from(REMOTE_PROMPT_PART_MAX_BYTES).unwrap();
+    CentralCallReply::PromptRemoteSession(Envelope {
+        target: request.target.clone(),
+        body: Submission::Settled {
+            outcome: Outcome::Completed {
+                stop_reason: "endTurn".into(),
+                first_chunk: "x".repeat(REMOTE_PROMPT_PART_MAX_BYTES).try_into().unwrap(),
+                total_bytes: offset + 1,
+                next_offset: Some(offset),
+            },
+        },
+    })
+}
+
+#[tokio::test]
+async fn multipart_read_preserves_the_operation_only_for_transient_refusals() {
+    for reason in [
+        Refusal::MachineOffline {},
+        Refusal::Unavailable {},
+        Refusal::OperationConflict {},
+    ] {
+        let (fixture, registrar) = caller().await;
+        let prompt = input("finished turn".into());
+        let target = prompt.target.clone();
+        let operation_id = prompt.operation_id.clone();
+        let mut reads = 0;
+        let result = fixture
+            .drive(
+                registrar.prompt_remote_session(&parent(), prompt, Duration::from_secs(90)),
+                |call| {
+                    let CentralCall::ReadRemotePromptPart(read) = call else {
+                        return completed_first_part(call);
+                    };
+                    reads += 1;
+                    assert_eq!(read.body.offset as usize, REMOTE_PROMPT_PART_MAX_BYTES);
+                    assert_eq!(read.body.operation_id.as_str(), operation_id.as_str());
+                    assert_eq!(read.body.target_machine_id, target.machine_id);
+                    assert_eq!(read.body.target_session_id, target.session_id);
+                    CentralCallReply::ReadRemotePromptPart(Envelope {
+                        target: read.target.clone(),
+                        body: ReadPromptPartReply::Refused {
+                            reason: reason.clone(),
+                        },
+                    })
+                },
+            )
+            .await;
+        assert_eq!(reads, 1);
+        if matches!(reason, Refusal::OperationConflict {}) {
+            assert!(matches!(
+                result,
+                Err(Error::PromptRefused {
+                    reason: Refusal::OperationConflict {}
+                })
+            ));
+        } else {
+            assert!(
+                matches!(&result, Ok(RemotePromptResult::RemotePending {
+                target: pending, operation_id: id
+            }) if pending == &target && id == &operation_id),
+                "{reason:?}: {result:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn multipart_link_loss_before_submission_while_queued_or_after_write_returns_pending() {
+    #[derive(Clone, Copy, Debug)]
+    enum DropAt {
+        BeforeRead,
+        Queued,
+        Written,
+    }
+
+    for at in [DropAt::BeforeRead, DropAt::Queued, DropAt::Written] {
+        let (fixture, registrar) = caller().await;
+        let session = parent();
+        let prompt = input("finished turn".into());
+        let target = prompt.target.clone();
+        let operation_id = prompt.operation_id.clone();
+        let mut turn =
+            pin!(registrar.prompt_remote_session(&session, prompt, Duration::from_secs(90)));
+        let settled = tokio::sync::Notify::new();
+        tokio::select! {
+            biased;
+            () = settled.notified() => {},
+            early = fixture.drive(&mut turn, |call| {
+                settled.notify_one();
+                completed_first_part(call)
+            }) => panic!("missing part read: {early:?}"),
+        }
+        match at {
+            DropAt::BeforeRead => {}
+            DropAt::Queued => {
+                assert!(
+                    poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+            }
+            DropAt::Written => {
+                let written = tokio::sync::Notify::new();
+                tokio::select! {
+                    biased;
+                    () = written.notified() => {},
+                    early = fixture.drive(&mut turn, |call| {
+                        let CentralCall::ReadRemotePromptPart(read) = call else {
+                            panic!("expected a later part")
+                        };
+                        assert_eq!(read.body.operation_id.as_str(),operation_id.as_str());
+                        assert_eq!(read.body.offset as usize,REMOTE_PROMPT_PART_MAX_BYTES);
+                        written.notify_one();
+                        // The lane ignores a reply for another RPC, leaving the
+                        // flushed part read unanswered when the link retires.
+                        CentralCallReply::PromptRemoteSession(Envelope {
+                            target:read.target.clone(),
+                            body:Submission::Accepted{operation_id:read.body.operation_id.clone()},
+                        })
+                    }) => panic!("unexpected part result: {early:?}"),
+                }
+            }
+        }
+        fixture.disconnect();
+        let result = turn.await;
+        assert!(
+            matches!(&result, Ok(RemotePromptResult::RemotePending {
+            target: pending, operation_id: id
+        }) if pending == &target && id == &operation_id),
+            "{at:?}: {result:?}"
+        );
+    }
+}
