@@ -24,8 +24,9 @@ mod read_ticket_fixture;
 mod session_read_http_tests;
 
 pub use collaboration_api_router::{
-    CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,
-    DEFAULT_CONCURRENT_REQUESTS, collaboration_api_router, serve_collaboration_api,
+    CallerDescent, CollaborationApiConfig, CollaborationApiListener, CollaborationApiRouter,
+    DEFAULT_CONCURRENT_REQUESTS, LocalCallers, collaboration_api_router, serve_collaboration_api,
+    serve_local_collaboration_api,
 };
 pub use loopback_bind_address::{LoopbackBindAddress, LoopbackBindAddressError};
 pub use native_schema_definitions::NativeSchemaDefinitions;

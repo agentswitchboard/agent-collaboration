@@ -1,4 +1,4 @@
-//! One server on 127.0.0.1 for two model APIs and the Router's tool servers. The model asks
+//! One server on 127.0.0.1 for three model APIs and the Router's tool servers. The model asks
 //! for the planned calls, one after the other, and then ends its turn.
 #![expect(
     clippy::unwrap_used,
@@ -25,6 +25,9 @@ pub const LIST_CODEX_TOOLS: &str = r#"text(ALL_TOOLS.map((tool) => tool.name).jo
 /// What a call to the stand-in's own tool servers gives back.
 pub const TOOL_RAN: &str = "TOOL-RAN";
 
+/// The task of a helper that Antigravity starts itself: only its offer counts, not its answers.
+pub const HELPER_TASK: &str = "THE-HELPERS-TASK";
+
 #[derive(Default)]
 struct Turn {
     plan: Vec<Value>,
@@ -32,6 +35,8 @@ struct Turn {
     results: Vec<String>,
     /// The Router's and other servers' tools that the newest request with any offered.
     offered: Vec<String>,
+    /// The same for a helper with the task `HELPER_TASK`.
+    offered_to_helper: Vec<String>,
     requests: Vec<Value>,
 }
 
@@ -96,6 +101,12 @@ impl StandInModel {
     #[must_use]
     pub fn offered(&self) -> Vec<String> {
         self.turn.lock().unwrap().offered.clone()
+    }
+
+    /// The names of the tools that a helper with the task [`HELPER_TASK`] was offered.
+    #[must_use]
+    pub fn offered_to_helper(&self) -> Vec<String> {
+        self.turn.lock().unwrap().offered_to_helper.clone()
     }
 
     /// What each call that was made gave back, in the order of the plan.
@@ -180,6 +191,8 @@ async fn answer(State(turn): State<Shared>, uri: Uri, body: String) -> Response 
     } else if path.ends_with("/responses") {
         turn.receive(&body);
         openai(&mut turn, &body)
+    } else if path.contains(":generateContent") || path.contains(":streamGenerateContent") {
+        gemini(&mut turn, &body, path.contains(":stream"))
     } else {
         StatusCode::NOT_FOUND.into_response()
     }
@@ -301,4 +314,93 @@ fn openai(turn: &mut Turn, request: &Value) -> Response {
             "input_tokens": 1, "input_tokens_details": null, "output_tokens": 1,
             "output_tokens_details": null, "total_tokens": 2}}}),
     ])
+}
+
+/// The tools that Antigravity describes in its instructions, below the name of their server.
+fn antigravity_server_tools(request: &Value) -> Vec<String> {
+    let instructions: String = list(&request["systemInstruction"], "parts")
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    let described = instructions
+        .rsplit_once("<mcp_servers>")
+        .and_then(|(_, rest)| Some(rest.split_once("</mcp_servers>")?.0))
+        .unwrap_or_default();
+    let mut server = None;
+    let mut tools = Vec::new();
+    for line in described.lines() {
+        if let Some(name) = line.strip_prefix("# ") {
+            server = Some(name);
+        } else if let Some(server) = server
+            && !line.is_empty()
+            && !line.contains([' ', ':', '`', '<'])
+        {
+            tools.push(format!("mcp__{server}__{line}"));
+        }
+    }
+    tools
+}
+
+/// The name under which `server` is offered now: Antigravity adds eight signs to the name of a server
+/// that a session brings a second time.
+fn name_now(server: &str, offered: &[String]) -> String {
+    let offered = offered
+        .iter()
+        .filter_map(|tool| Some(tool.strip_prefix("mcp__")?.split_once("__")?.0));
+    let mut same = offered.filter(|name| {
+        let signs = name.strip_prefix(server);
+        signs.is_some_and(|signs| signs.is_empty() || signs.len() == 9 && signs.starts_with('_'))
+    });
+    same.next().unwrap_or(server).to_owned()
+}
+
+fn gemini(turn: &mut Turn, request: &Value, is_stream: bool) -> Response {
+    let contents: Vec<&Value> = list(request, "contents").collect();
+    let says = |content: &Value, words: &str| {
+        list(content, "parts").any(|part| {
+            part["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(words))
+        })
+    };
+    let has_tools = list(request, "tools").next().is_some();
+    let is_helper = contents
+        .first()
+        .is_some_and(|content| says(content, HELPER_TASK));
+    let call = if is_helper {
+        turn.offered_to_helper = antigravity_server_tools(request);
+        None
+    } else if has_tools {
+        turn.requests.push(request.clone());
+        turn.offered = antigravity_server_tools(request);
+        // The chat goes on after a turn; the results of this one follow its prompt.
+        let prompt = contents
+            .iter()
+            .rposition(|content| says(content, "<USER_REQUEST>"));
+        let results = contents[prompt.unwrap_or_default()..]
+            .iter()
+            .flat_map(|content| list(content, "parts"))
+            .filter(|part| !part["functionResponse"].is_null())
+            .collect();
+        turn.next_call(results, true)
+    } else {
+        None
+    };
+    let part = call.map_or_else(
+        || json!({"text": "done"}),
+        |mut call| {
+            if let Some(server) = call["input"]["ServerName"].as_str() {
+                call["input"]["ServerName"] = json!(name_now(server, &turn.offered));
+            }
+            json!({"functionCall": {"name": call["tool"], "args": call["input"]}})
+        },
+    );
+    let answer = json!({
+        "candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP", "index": 0}],
+        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2}
+    });
+    if is_stream {
+        as_events(&[answer])
+    } else {
+        as_json(&answer)
+    }
 }

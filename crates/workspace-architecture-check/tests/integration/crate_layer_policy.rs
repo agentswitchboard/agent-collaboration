@@ -561,6 +561,8 @@ const LAYER_POLICY: [(&str, &[&str]); 84] = [
         "codex-router-host",
         &[
             "switchboard-agent-skill",
+            // Which program calls the tool listener for this Mac.
+            "switchboard-local-peer-auth",
             controller_boundary_policy::CONTROLLER,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
             workspace_boundaries::HARNESS_BASELINE.0,

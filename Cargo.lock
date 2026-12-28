@@ -1625,6 +1625,7 @@ dependencies = [
  "switchboard-harness-setup",
  "switchboard-harness-shared-mechanics",
  "switchboard-link-lease",
+ "switchboard-local-peer-auth",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
@@ -6869,6 +6870,7 @@ name = "switchboard-local-peer-auth"
 version = "0.1.274"
 dependencies = [
  "libc",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -142,6 +142,7 @@ mod host_singleton_authority;
 mod lifecycle_owner;
 mod lifecycle_state;
 mod lifecycle_telemetry;
+mod local_caller_descent;
 mod managed_app_server;
 mod operator_connection;
 mod operator_messages;

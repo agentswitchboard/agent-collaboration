@@ -29,7 +29,9 @@ use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+mod local_callers;
 mod pending_bearer_settlement;
+pub use local_callers::{CallerDescent, LocalCallers, serve_local_collaboration_api};
 
 /// How many requests one listener runs at once before shedding the rest.
 pub const DEFAULT_CONCURRENT_REQUESTS: usize = 64;
@@ -250,7 +252,11 @@ pub(crate) fn collaboration_api_router_with_pending_waiters(
                     .is_some_and(|s| s.commands.is_some()),
             },
             pending_bearer_settlement::settle_pending_agent_tool_call,
-        ))
+        ));
+    if trust == ListenerTrust::AdmittedChats {
+        router = router.layer(middleware::from_fn(local_callers::offer_tools_once));
+    }
+    let mut router = router
         .layer(middleware::from_fn_with_state(
             CallerCredentials {
                 daemon,
@@ -329,11 +335,20 @@ where
         router,
         tool_calls,
         call_grace,
-        ..
     } = api;
     let serving = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown.clone().cancelled_owned())
         .into_future();
+    stop_with_its_calls(serving, tool_calls, call_grace, shutdown).await
+}
+
+/// Runs `serving` until `shutdown`, then stops its calls as [`serve_collaboration_api`] says.
+async fn stop_with_its_calls(
+    serving: impl Future<Output = io::Result<()>>,
+    tool_calls: ToolCallRegistry,
+    call_grace: Duration,
+    shutdown: CancellationToken,
+) -> io::Result<()> {
     let mut serving = std::pin::pin!(serving);
     let served = tokio::select! {
         served = &mut serving => served,

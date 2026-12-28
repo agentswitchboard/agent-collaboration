@@ -7,6 +7,7 @@
 //! Codex's app server with the arguments that the Host gives it. And both programs get an
 //! environment of their own instead of the Host's.
 mod connection_guard;
+mod tools_by_descent;
 
 use std::{
     os::unix::fs::PermissionsExt as _,
@@ -154,6 +155,13 @@ fn claude_binding(home: &Path, model: &str, plain_set: PlainSet) -> ExternalProv
     binding
 }
 
+/// Which programs the Host starts, besides Codex.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Started {
+    Claude,
+    ClaudeAndAntigravity,
+}
+
 struct WholeWay {
     central: collaboration_central_tokio::test_support::MachineLinkFixture,
     runtime: CollaborationRuntime,
@@ -163,6 +171,8 @@ struct WholeWay {
     lead: SessionRef,
     access: CollaborationAccess,
     work: PathBuf,
+    home: PathBuf,
+    service: PathBuf,
     router_port: u16,
     _codex: Child,
     _root: tempfile::TempDir,
@@ -176,6 +186,10 @@ struct Turn {
 
 impl WholeWay {
     async fn start(plain_set: PlainSet) -> Self {
+        Self::start_with(plain_set, Started::Claude).await
+    }
+
+    async fn start_with(plain_set: PlainSet, started: Started) -> Self {
         let bridge = declared("CODEX_ROUTER_BINARY");
         let clock: Arc<dyn RuntimeClock> = Arc::new(SystemRuntimeClock::new());
         let central_clock = Arc::new(ManualClock::new(clock.utc_now()));
@@ -250,6 +264,18 @@ impl WholeWay {
             executable: bridge,
             arguments: vec!["mcp-stdio-bridge".to_owned()],
         };
+        let mut providers = vec![claude_binding(&home, &model.origin(), plain_set)];
+        if started == Started::ClaudeAndAntigravity {
+            let antigravity = tools_by_descent::antigravity_binding(
+                &router_root,
+                &home,
+                &work,
+                &format!("http://{mcp_bind}"),
+                &model.origin(),
+            )
+            .await;
+            providers.push(antigravity.with_mcp_stdio_bridge(bridge.clone()));
+        }
         let mut runtime =
             CollaborationRuntime::runtime_test_start_with_authenticated_message_system(
                 CollaborationRuntimeInputs {
@@ -263,11 +289,10 @@ impl WholeWay {
                     owner_human_id: None,
                     mcp_stdio_bridge: Some(bridge),
                 },
-                vec![ExternalProviderStartup::Launch(claude_binding(
-                    &home,
-                    &model.origin(),
-                    plain_set,
-                ))],
+                providers
+                    .into_iter()
+                    .map(ExternalProviderStartup::Launch)
+                    .collect(),
                 MessageSystemTestStart {
                     router_root: router_root.clone(),
                     message_system: observed_message_system_fixture(
@@ -318,6 +343,8 @@ impl WholeWay {
             lead,
             access: CollaborationAccess::api_with_bearer_token(&service, token),
             work,
+            home,
+            service,
             router_port: mcp_bind.port(),
             _codex: app_server,
             _root: root,

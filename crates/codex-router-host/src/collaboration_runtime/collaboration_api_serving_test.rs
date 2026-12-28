@@ -31,6 +31,8 @@ struct Listeners {
     local: SocketAddr,
     proxied: SocketAddr,
     shutdown: CancellationToken,
+    /// The credential of a session that the Router started.
+    session_credential: String,
     _directory: tempfile::TempDir,
 }
 
@@ -51,7 +53,14 @@ impl Listeners {
         // Both marks, in the order admission sets them.
         tokens.require_bearer_token(&admitted_chat());
         tokens.admit_interactive_chat(&admitted_chat());
+        let mut session = admitted_chat();
+        session.session_id = SessionId::try_from("router-session".to_owned()).expect("session");
+        let bearer = tokens.mint_bound(session, None).expect("a session token");
+        let session_credential = format!("Bearer {}", bearer.bearer_token());
         let directory = tempfile::tempdir().expect("service directory");
+        // It stands still, so that no look is ever late.
+        let start = "2030-01-01T00:00:00Z".parse().expect("time");
+        let clock = Arc::new(router_clock::ManualClock::new(start));
         let shutdown = CancellationToken::new();
         let served = bound.serve(
             None,
@@ -72,6 +81,7 @@ impl Listeners {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             },
+            crate::local_caller_descent::local_callers(clock),
         );
         let local = served.local_address();
         for selector in [
@@ -91,6 +101,7 @@ impl Listeners {
             local,
             proxied,
             shutdown,
+            session_credential,
             _directory: directory,
         }
     }
@@ -198,6 +209,10 @@ async fn the_local_listener_does_not_answer_to_the_proxys_host_name() {
     }
     listeners.stop().await;
 }
+
+#[cfg(target_os = "macos")]
+#[path = "collaboration_api_serving_programs_test.rs"]
+mod started_programs;
 
 #[tokio::test]
 async fn without_remote_access_there_is_no_second_listener() {

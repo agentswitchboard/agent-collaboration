@@ -1,0 +1,135 @@
+use super::{RouterDescent, RunningProgram, router_descent};
+use std::path::Path;
+
+const CLAUDE: &str = "/Users/person/.local/share/claude/versions/2.1.358";
+
+/// The chain written from the program that asks, `agy < zsh`; `claude` stands for the
+/// installed file with its version as its name.
+fn judged(chain: &str, reaches_the_top: bool) -> RouterDescent {
+    let programs: Vec<_> = chain
+        .split(" < ")
+        .zip(1..)
+        .map(|(name, process)| match name {
+            "claude" => RunningProgram {
+                process,
+                name: "2.1.358",
+                file: Some(Path::new(CLAUDE)),
+            },
+            name => RunningProgram {
+                process,
+                name,
+                file: None,
+            },
+        })
+        .collect();
+    router_descent(&programs, reaches_the_top)
+}
+
+#[test]
+fn the_ways_in_which_a_router_starts_a_session_are_below_a_router() {
+    for chain in [
+        "agy < codex-router < zsh < zmx",
+        "claude < node < codex-router < zsh < zmx",
+        // An isolated Router that an agent of another Router runs.
+        "agy < codex-router < zsh < claude < node < codex-router",
+    ] {
+        for reaches_the_top in [true, false] {
+            assert_eq!(
+                judged(chain, reaches_the_top),
+                RouterDescent::BelowARouter,
+                "{chain}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chat_that_a_person_opens_is_not_below_a_router() {
+    for chain in [
+        "agy < zsh < login < rex",
+        "claude < zsh < zmx",
+        "codex < agent-sessions < zsh < zmx",
+        // Its parent has ended.
+        "agy",
+    ] {
+        assert_eq!(
+            judged(chain, true),
+            RouterDescent::NotBelowARouter,
+            "{chain}"
+        );
+    }
+}
+
+#[test]
+fn any_other_program_below_a_router_is_unknown() {
+    for chain in [
+        // A person's own chat in the Codex server that all chats share.
+        "codex < codex-router < zsh < zmx",
+        // An agent's shell, in a chat of each program.
+        "agy < zsh < codex < codex-router",
+        "agy < zsh < agy < codex-router",
+        "claude < zsh < claude < node < codex-router",
+        // The same, where the shell has replaced itself with the program.
+        "agy < agy < codex-router",
+        "agy < claude < node < codex-router",
+        "claude < claude < node < codex-router",
+        "claude < agy < codex-router",
+        // Not the way that program is started.
+        "agy < node < codex-router",
+        "claude < codex-router",
+        "claude < bun < codex-router",
+        "curl < codex-router",
+        "codex-router < agy < codex-router",
+    ] {
+        let RouterDescent::Unknown { why } = judged(chain, true) else {
+            panic!("{chain} was judged");
+        };
+        assert!(why.contains("codex-router("), "{why}");
+    }
+}
+
+#[test]
+fn the_reason_tells_the_runs_of_a_program_apart() {
+    let RouterDescent::Unknown { why } = judged("codex < codex-router", true) else {
+        panic!("judged");
+    };
+    assert_eq!(
+        why,
+        "not a way a Router starts a session: codex(1) < codex-router(2)"
+    );
+}
+
+#[test]
+fn a_chain_with_a_gap_is_unknown() {
+    let judged = judged("agy < zsh", false);
+    assert!(
+        matches!(judged, RouterDescent::Unknown { .. }),
+        "{judged:?}"
+    );
+}
+
+#[test]
+fn a_file_of_another_program_with_a_version_as_its_name_is_not_claude() {
+    let programs = [
+        RunningProgram {
+            process: 3,
+            name: "2.1.358",
+            file: Some(Path::new("/opt/other/versions/2.1.358")),
+        },
+        RunningProgram {
+            process: 2,
+            name: "node",
+            file: None,
+        },
+        RunningProgram {
+            process: 1,
+            name: "codex-router",
+            file: None,
+        },
+    ];
+    let judged = router_descent(&programs, true);
+    assert!(
+        matches!(judged, RouterDescent::Unknown { .. }),
+        "{judged:?}"
+    );
+}
